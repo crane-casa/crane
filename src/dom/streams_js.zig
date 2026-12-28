@@ -417,6 +417,7 @@ pub const Realm = struct {
         switch (promised) {
             .promise => |promise| return self.reactKeeping(promise, object, on_fulfilled, on_rejected),
             .internal => |promise| return promise.react(&(try WaitingSteps(on_fulfilled, on_rejected).make(self, object)).reaction),
+            .lazy => |promise| return promise.react(&(try WaitingSteps(on_fulfilled, on_rejected).make(self, object)).reaction),
             .resolved => {},
         }
         const Steps = struct {
@@ -457,10 +458,12 @@ pub const Promised = union(enum) {
     /// A promise script can never reach (BORROWED from the object whose slot
     /// it is): reacted to before anything else runs.
     internal: *runtime.InternalPromise,
+    /// The same of one that script may have been given, or that has settled.
+    lazy: *LazyPromise,
 
     pub fn deinit(self: Promised) void {
         switch (self) {
-            .resolved, .internal => {},
+            .resolved, .internal, .lazy => {},
             .promise => |promise| dispose(promise),
         }
     }
@@ -626,8 +629,8 @@ pub const slot = struct {
     /// A pipe's reader and writer, each the other's (Blink's PipeToEngine
     /// traces both): with their streams' edges, whatever can still move one end
     /// of the pipe keeps the other.
-    pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader" };
-    pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter" };
+    pub const pipe_reader: engine.TracedSlot = .{ .name = "streams:pipeReader", .field = 1 };
+    pub const pipe_writer: engine.TracedSlot = .{ .name = "streams:pipeWriter", .field = 1 };
     /// The Request or Response whose body the reader of a read of all of it is
     /// for (webidl/impls/fetch_body.zig `FullRead`): what the read's last steps
     /// ask, kept by what can still give the stream a chunk.
@@ -651,41 +654,6 @@ pub const slot = struct {
     /// transform (core/streams/transferable_streams.cc).
     pub const port: engine.TracedSlot = .{ .name = "streams:port" };
     pub const cross_realm_controller: engine.TracedSlot = .{ .name = "streams:crossRealmController" };
-    /// A stream's [[storedError]], a ReadableStream's or a WritableStream's
-    /// (Blink's ReadableStream::Trace and WritableStream::Trace visit
-    /// stored_error_). An error routinely reaches its stream - through its
-    /// stack trace's closures, or a property - so a strong handle on it kept
-    /// an errored stream, and every realm its error reached, for its realm's
-    /// life (lane rc10: streams/readable-byte-streams/crashtests/
-    /// from-cross-realm-error.html).
-    pub const stored_error: engine.TracedSlot = .{ .name = "streams:storedError" };
-    /// A ReadableStreamBYOBRequest's [[view]] (Blink:
-    /// ReadableStreamBYOBRequest::Trace visits view_).
-    pub const view: engine.TracedSlot = .{ .name = "streams:view" };
-    /// A WritableStream's [[pendingAbortRequest]]'s [[reason]] (Blink:
-    /// WritableStream::PendingAbortRequest::Trace visits reason_,
-    /// writable_stream.cc). Lane leak2: a strong handle on it kept an
-    /// aborting stream, and its realm once detached, while a write stayed in
-    /// flight.
-    pub const pending_abort_reason: engine.TracedSlot = .{ .name = "streams:pendingAbortReason" };
-    /// A tee's cancelPromise and its two cancel reasons, kept by the teed
-    /// stream - a tee locks its stream for good, so one tee per stream
-    /// (Blink: TeeEngine::Trace and ByteStreamTeeEngine::Trace visit
-    /// cancel_promise_ and reason_[0..1], tee_engine.h,
-    /// byte_stream_tee_engine.h).
-    pub const tee_cancel_promise: engine.TracedSlot = .{ .name = "streams:tee:cancelPromise" };
-    pub const tee_reason1: engine.TracedSlot = .{ .name = "streams:tee:reason1" };
-    pub const tee_reason2: engine.TracedSlot = .{ .name = "streams:tee:reason2" };
-    /// A TransformStreamDefaultController's [[finishPromise]], and the
-    /// reason its abort or cancel steps carry to the reaction that settles
-    /// it (Blink keeps the reason in that reaction's callable, a traced
-    /// member).
-    pub const finish_promise: engine.TracedSlot = .{ .name = "streams:finishPromise" };
-    pub const finish_reason: engine.TracedSlot = .{ .name = "streams:finishReason" };
-    /// ReadableStreamPipeTo's shutdown error, kept by the pipe's reader - a
-    /// reader the pipe acquired for itself (Blink: PipeToEngine::Trace
-    /// visits shutdown_error_, pipe_to_engine.h).
-    pub const pipe_error: engine.TracedSlot = .{ .name = "streams:pipe:error" };
 };
 
 /// An InternalState's `traced_fields`: how many places its interface's wrappers
@@ -723,43 +691,6 @@ pub fn forgetBoth(owner: *runtime.Instance, to_member: engine.TracedSlot, member
 /// A counted keep on a streams object, for work still pending that will touch
 /// it (runtime.ObjectHold: who gives it back, and when it has no end left).
 pub const Hold = runtime.ObjectHold;
-
-/// Keep `value` - a JavaScript value a streams object runs or hands to
-/// script, such as an underlying source's pull() - as a value traced from
-/// `owner` (engine.traceValueChecked), in slot `at`: it lives as long as
-/// `owner` does, and a value that reaches back to `owner` (a source whose
-/// closure keeps its controller) goes with it. `value` stays its holder's. A
-/// strong handle instead kept the closure, and through it the whole stream,
-/// for the realm's life.
-///
-/// error.OutOfMemory when the value could not be kept (a platform object
-/// whose wrapper could not be recorded, or a value that could not wait for
-/// `owner`'s wrapper): the slot keeps what it kept before, so the caller
-/// either fails its step or ends the slot (`forgetTraced`) - a reader must
-/// never find an older value there as if it were this one (lane traceerr1's
-/// rule for a traced edge that can fail; lane leak2).
-pub fn keepTracedChecked(owner: *runtime.Instance, at: engine.TracedSlot, value: Value) error{OutOfMemory}!void {
-    engine.traceValueChecked(owner, value.value, at) catch return error.OutOfMemory;
-}
-
-/// `keepTracedChecked`, or, when the value could not be kept, the slot
-/// ended: a reader then finds no value (undefined, or null where the slot's
-/// reader says so) - never an older one.
-pub fn keepTracedOrForget(owner: *runtime.Instance, at: engine.TracedSlot, value: Value) void {
-    keepTracedChecked(owner, at, value) catch forgetTraced(owner, at);
-}
-
-/// The value `keepTraced` keeps in `owner`'s slot `at`, as a Value of `realm`.
-/// Owned (dispose it); null when the slot holds none.
-pub fn readTraced(realm: Realm, owner: *runtime.Instance, at: engine.TracedSlot) ?Value {
-    const held = engine.tracedValue(owner, at) orelse return null;
-    return adopt(realm.ctx, held);
-}
-
-/// End `keepTraced`'s value in `owner`'s slot `at` (ClearAlgorithms).
-pub fn forgetTraced(owner: *runtime.Instance, at: engine.TracedSlot) void {
-    engine.forgetTracedChild(owner, at);
-}
 
 /// A value a streams object keeps in its own memory - a chunk in a
 /// controller's [[queue]] - traced from that object, never held strongly:
@@ -817,6 +748,56 @@ pub const TracedValue = struct {
     /// From the owner's `traceHeldNodes`, in the collection's atomic pause.
     pub fn trace(self: TracedValue, tracer: *engine.Tracer) void {
         self.hold.trace(tracer);
+    }
+};
+
+/// A value that an object's state has a member for and that is mostly not set: a stream's [[storedError]], the reason of an abort that waits
+/// for a write, a pipe's shutdown error, a tee's reasons. Traced as a `TracedValue` is, by the `traceHeldNodes` of the object whose state it is a
+/// part of (Blink's Trace of the same members: ReadableStream's and WritableStream's stored_error_, PendingAbortRequest's reason_, PipeToEngine's
+/// shutdown_error_, TeeEngine's reason_), and never held strongly: an error reaches its stream by its stack's closures or by a property, and
+/// kept both for the realm's life so (lane rc10: streams/readable-byte-streams/crashtests/from-cross-realm-error.html; lane leak2).
+///
+/// A part of the state and no named property of the object's wrapper, so that an object needs none to keep it (GitHub #2051). A pointer where
+/// nothing is set.
+pub const Kept = struct {
+    hold: ?*engine.TracedValueHold = null,
+
+    /// Set to `value` (BORROWED). Out of memory nothing is set, and nothing older is left: a reader never finds an older value there as if it
+    /// were this one.
+    pub fn set(self: *Kept, allocator: std.mem.Allocator, value: Value) error{OutOfMemory}!void {
+        self.clear(allocator);
+        const hold = try allocator.create(engine.TracedValueHold);
+        errdefer allocator.destroy(hold);
+        hold.* = engine.keepValueTraced(value.realm, value.value) catch return error.OutOfMemory;
+        self.hold = hold;
+    }
+
+    pub fn isSet(self: Kept) bool {
+        return self.hold != null;
+    }
+
+    /// The value, as one of `realm`. OWNED (dispose it); null when none is set, or its agent has ended.
+    pub fn get(self: Kept, realm: Realm) ?Value {
+        const hold = self.hold orelse return null;
+        if (hold.isEmpty()) return null;
+        return clone(.{ .value = hold.value(), .realm = realm.ctx }) catch null;
+    }
+
+    /// `get`, or undefined.
+    pub fn getOrUndefined(self: Kept, realm: Realm) Value {
+        return self.get(realm) orelse .{ .value = .undefined, .realm = realm.ctx };
+    }
+
+    pub fn clear(self: *Kept, allocator: std.mem.Allocator) void {
+        const hold = self.hold orelse return;
+        self.hold = null;
+        hold.release();
+        allocator.destroy(hold);
+    }
+
+    /// From the `traceHeldNodes` of the object that has it, in the collection's atomic pause.
+    pub fn trace(self: Kept, tracer: *engine.Tracer) void {
+        if (self.hold) |hold| hold.trace(tracer);
     }
 };
 
@@ -1223,6 +1204,11 @@ pub fn allocateBufferIn(realm: Realm, byte_length: usize) ?Value {
     return adopt(realm.ctx, buffer);
 }
 
+/// The same with a copy of `bytes` in it, which no zeros were written for before.
+pub fn bufferOf(realm: Realm, bytes: []const u8) ?Value {
+    return adopt(realm.ctx, engine.createArrayBuffer(realm.ctx, bytes) catch return null);
+}
+
 /// What a start algorithm returned: its completion, or - a TransformStream's,
 /// "an algorithm that returns startPromise" - a promise script never reaches,
 /// BORROWED from its stream.
@@ -1317,7 +1303,7 @@ pub const LazyPromise = struct {
     /// The slot's state, and the steps waiting on it.
     internal: runtime.InternalPromise,
     /// Why it was rejected: traced, since an error routinely reaches its stream
-    /// (js.slot.stored_error). Null too when it could not be kept (out of
+    /// (`Kept`). Null too when it could not be kept (out of
     /// memory): undefined then.
     reason: ?TracedValue = null,
     /// It was rejected with this instead (`rejectReleased`).
@@ -1347,6 +1333,11 @@ pub const LazyPromise = struct {
     pub fn renew(self: *LazyPromise) void {
         self.internal.renew();
         self.release();
+    }
+
+    /// Whether its owner's end has nothing to do for it: no steps wait, script never had it, and it keeps no reason.
+    pub fn holdsNothing(self: *const LazyPromise) bool {
+        return self.internal.holdsNothing() and self.reason == null and self.made == .none;
     }
 
     fn release(self: *LazyPromise) void {
@@ -1521,16 +1512,6 @@ pub const Deferred = struct {
     /// `allocator`; shared by every copy.
     settled: *Cell,
     allocator: std.mem.Allocator,
-    /// The streams object that keeps the promise, and where (`traceFrom`):
-    /// `promise` holds no handle then - only its realm - and every read of
-    /// the promise goes through the object's slot (`promiseOf`).
-    traced: ?Traced = null,
-
-    pub const Traced = struct {
-        owner: *runtime.Instance,
-        slot: engine.TracedSlot,
-    };
-
     /// The state every copy of a Deferred reads. Two bytes, in the
     /// allocator's smallest class, as the one-byte flag it replaces.
     pub const Cell = struct {
@@ -1604,14 +1585,6 @@ pub const Deferred = struct {
             self.settled.settled = false;
             return;
         };
-        // A traced promise goes into its object's slot now, while the
-        // capability still holds it (`traceFrom`): from here on only the
-        // slot does. One that could not be kept leaves the slot empty, never
-        // holding the promise it replaces: a reader then finds none
-        // (`promiseOf` answers null) rather than an older one.
-        if (self.traced) |t| {
-            if (capability.promiseValue()) |promise| keepTracedOrForget(t.owner, t.slot, .{ .value = promise, .realm = self.promise.realm }) else forgetTraced(t.owner, t.slot);
-        }
         engine.releasePromiseCapability(&capability);
         self.settled.released = true;
     }
@@ -1621,35 +1594,13 @@ pub const Deferred = struct {
         return !self.settled.settled;
     }
 
-    /// From now on `owner` keeps the promise, and the Deferred lets go of its
-    /// own hold: a streams object's promise slot - a tee's cancelPromise, a
-    /// transform controller's [[finishPromise]] - lives as long as its
-    /// object, and a promise whose result or reactions reach back to the
-    /// object no longer keeps it from the collector. While the promise is pending its capability holds
-    /// it (realm-tagged: protocol_realms weakens it at the realm's detach),
-    /// and it is read from there; it goes into `owner`'s slot `at` - traced
-    /// (keepTraced) - when it settles (`settle`), or now if it has. `owner`
-    /// is wrapped already (every streams object is, from its setup:
-    /// traceBoth).
-    ///
-    /// The slot is never emptied: a later promise of the same slot takes it
-    /// over when it settles, and it goes with the object's wrapper.
-    pub fn traceFrom(self: *Deferred, owner: *runtime.Instance, at: engine.TracedSlot) void {
-        if (self.traced != null) return;
-        if (self.settled.settled) keepTracedOrForget(owner, at, self.promise);
-        dispose(self.promise);
-        self.promise = .{ .value = .undefined, .realm = self.promise.realm };
-        self.traced = .{ .owner = owner, .slot = at };
-    }
-
     /// The promise has been handed out - a method's return value, a pull's
     /// result - and from here on the Deferred only settles it: it lets go of
     /// its own hold. While the promise is pending its capability holds it
     /// (realm-tagged: protocol_realms weakens it at the realm's detach), and
     /// once it is settled nothing here does - whoever it was handed to
     /// keeps it. A handed-over Deferred's promise is read only while it is
-    /// pending (`pendingPromise`; `promiseOf` reads it so too); `deinit` stays
-    /// as it was.
+    /// pending (`pendingPromise`); `deinit` stays as it was.
     ///
     /// A Deferred's own hold is a strong engine handle, and a read a
     /// destroyed document never finishes keeps its Deferred: a body read's
@@ -1657,8 +1608,6 @@ pub const Deferred = struct {
     /// (fetch_body.PipeStream) rooted the realm of a closed popup for the
     /// Browser's life (lane hleakoac1), and so did every streams promise a
     /// stalled read, write, pipe, tee or transform kept (lane leak2).
-    /// `traceFrom` would also do, at the price of a private property set per
-    /// settled promise, for a slot nothing reads.
     pub fn handOver(self: *Deferred) void {
         dispose(self.takePromise());
     }
@@ -1669,16 +1618,9 @@ pub const Deferred = struct {
     /// (`handOver`) from here on. The spec's "a new promise" that an
     /// algorithm returns and only settles afterwards is this.
     pub fn takePromise(self: *Deferred) Value {
-        invariant.assert(self.traced == null, @src());
         const promise = self.promise;
         self.promise = .{ .value = .undefined, .realm = promise.realm };
         return promise;
-    }
-
-    /// Whether the promise was handed over (`takePromise`, `handOver`): the
-    /// Deferred holds it no more.
-    fn handedOver(self: Deferred) bool {
-        return self.traced == null and self.promise.value == .undefined;
     }
 
     /// The promise while it is pending, OWNED (dispose it): a hold of its
@@ -1734,27 +1676,9 @@ pub const Deferred = struct {
         engine.keepPromiseCapabilityStrong(&self.capability) catch {};
     }
 
-    /// The promise, OWNED (dispose it): a second hold for an untraced
-    /// Deferred; for a traced one, a hold of its capability's promise while
-    /// pending and a read of its object's slot once settled; for a
-    /// handed-over one, `pendingPromise`. Null when there is none to give
-    /// (out of memory, the owner's realm went, or a handed-over promise
-    /// settled).
-    pub fn promiseOf(self: Deferred) ?Value {
-        if (self.traced) |t| {
-            if (!self.settled.settled) return self.pendingPromise();
-            return readTraced(.{ .ctx = self.promise.realm }, t.owner, t.slot);
-        }
-        if (self.handedOver()) return self.pendingPromise();
-        return clone(self.promise) catch null;
-    }
-
-    /// A traced promise's slot is left as it is: the next promise of the
-    /// slot takes it over when it settles, or it goes with its object
-    /// (`traceFrom`).
     pub fn deinit(self: Deferred) void {
         self.deinitResolverOnly();
-        if (self.traced == null) dispose(self.promise);
+        dispose(self.promise);
     }
 
     /// Release the capability, if the promise is still pending, and the

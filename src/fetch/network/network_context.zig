@@ -173,6 +173,8 @@ pub const NetworkContext = struct {
     /// 0) - every request bypasses it.
     http_cache: ?*HttpCache = null,
     auth_entries: auth.AuthEntries,
+    /// The orders that its requests' headers go in. Locks itself.
+    wire_orders: @import("wire_order.zig").Memo = .{},
     /// What DevTools clients keep its pages away from, for the requests that are
     /// no page's. Locks itself.
     rules_in_force: RulesInForce = .{},

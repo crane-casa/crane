@@ -97,6 +97,7 @@ pub fn parseSerializedCSP(
         // Append directive to policy
         try policy.directive_set.append(directive);
     }
+    try policy.directive_set.finish();
 
     return policy;
 }
@@ -377,14 +378,20 @@ pub fn serializePolicy(allocator: std.mem.Allocator, policy: *const types.Policy
     return out.toOwnedSlice(allocator);
 }
 
-/// A copy of `policy`: its serialization parsed again - which "parse a
-/// serialized CSP" turns into the same directive set, since every
-/// directive and expression came from that parse - with the same
-/// disposition, source, self-origin and delivery URL.
+/// A copy of `policy`, with the same disposition, source, self-origin and
+/// delivery URL. Every request has one of each of its page's policies (Fetch,
+/// "populate request from client"), so it has the same directive set where
+/// both are in the same memory - an agent's - and else the policy's
+/// serialization parsed again, which "parse a serialized CSP" turns into the
+/// same set, since every directive and expression came from that parse.
 pub fn copyPolicy(allocator: std.mem.Allocator, policy: *const types.Policy) !types.Policy {
-    const serialized = try serializePolicy(allocator, policy);
-    defer allocator.free(serialized);
-    var copy = try parseSerializedCSP(allocator, serialized, policy.source, policy.disposition);
+    var copy: types.Policy = if (policy.directive_set.share(allocator)) |set|
+        .{ .directive_set = set, .disposition = policy.disposition, .source = policy.source, .allocator = allocator }
+    else parsed: {
+        const serialized = try serializePolicy(allocator, policy);
+        defer allocator.free(serialized);
+        break :parsed try parseSerializedCSP(allocator, serialized, policy.source, policy.disposition);
+    };
     errdefer copy.deinit();
     if (policy.self_origin) |origin| {
         copy.self_origin = try types.Origin.create(allocator, origin.scheme, origin.host, origin.port);

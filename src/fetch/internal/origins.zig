@@ -14,11 +14,13 @@ const basic_parser = @import("basic_parser");
 const url_origin = @import("origin");
 
 const Allocator = std.mem.Allocator;
+const writtenOrigin = basic_parser.plain_url_parser.writtenOrigin;
 
 /// The serialization of `url`'s origin: "scheme://host[:port]" for a tuple
 /// origin (a default port omitted), "null" for an opaque origin or a string
 /// that is not a URL. OWNED.
 pub fn serializedOriginOf(allocator: Allocator, url: []const u8) ![]u8 {
+    if (writtenOrigin(url)) |origin| return allocator.dupe(u8, origin);
     var record = basic_parser.parse(allocator, url, null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return allocator.dupe(u8, "null"),
@@ -38,6 +40,9 @@ pub fn serializedOriginOf(allocator: Allocator, url: []const u8) ![]u8 {
 /// the same tuple. An opaque origin is same origin with nothing here: a
 /// serialized "null" cannot say which opaque origin it was.
 pub fn sameOrigin(allocator: Allocator, a: []const u8, b: []const u8) !bool {
+    // Fetch asks this three times for a request, whose URL and origin were
+    // both serialized: they are compared as they stand.
+    if (writtenOrigin(a)) |origin_a| if (writtenOrigin(b)) |origin_b| return std.mem.eql(u8, origin_a, origin_b);
     const origin_a = try serializedOriginOf(allocator, a);
     defer allocator.free(origin_a);
     if (std.mem.eql(u8, origin_a, "null")) return false;

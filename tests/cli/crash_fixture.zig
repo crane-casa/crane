@@ -320,6 +320,18 @@ noinline fn triggerNullRead() noreturn {
     unreachable;
 }
 
+extern "c" fn memcpy(to: ?*anyopaque, from: *const anyopaque, len: usize) ?*anyopaque;
+
+/// The most frequent crash that native code has: a copy to an address that is none. It faults in the system's memcpy (GitHub #1220), which may have no frame
+/// of its own; who asked for the copy is what a report is for.
+noinline fn copyToNowhere(len: usize) void {
+    var bytes: [70_000]u8 = @splat(1);
+    std.mem.doNotOptimizeAway(&bytes);
+    const nowhere = memcpy(@ptrFromInt(1), &bytes, len);
+    // Something after the call, or the call becomes a jump.
+    std.mem.doNotOptimizeAway(nowhere);
+}
+
 /// `--crash-log=<path>` anywhere after the mode: the crash log, as both
 /// front ends set it up at start (tools/browser_cli.zig setUpCrashLog).
 fn crashLogArgument(args: []const []const u8) ?[]const u8 {
@@ -356,6 +368,9 @@ pub fn main(init: std.process.Init) !void {
         triggerPanic();
     } else if (std.mem.eql(u8, args[1], "panic")) {
         triggerPanic();
+    } else if (std.mem.eql(u8, args[1], "copy-few") or std.mem.eql(u8, args[1], "copy-many")) {
+        // Two of the ways that a memcpy goes, by how much there is.
+        copyToNowhere(if (std.mem.eql(u8, args[1], "copy-few")) 48 else 70_000);
     } else if (std.mem.eql(u8, args[1], "recursion")) {
         recurse(300);
     } else if (std.mem.eql(u8, args[1], "check")) {

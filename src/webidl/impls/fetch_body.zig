@@ -17,6 +17,7 @@
 //! bytes, which is the same stream: nothing can read or disturb it before.
 
 const std = @import("std");
+const infra = @import("infra");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -258,6 +259,9 @@ pub const Method = enum { array_buffer, blob, bytes, form_data, json, text };
 /// everything goes through the stream. A method that reads the whole body
 /// before script asked for its stream makes none (`consume`): the stream
 /// `body` answers afterwards is made as that read left it.
+/// What keeps a body's stream for the Request or the Response that has it (`Owner.pin`).
+pub const StreamPin = same_object.TracedAt(.{ .name = "body" });
+
 pub const Owner = struct {
     instance: *runtime.Instance,
     /// This object's body's stream, once made: the [SameObject] `body`
@@ -265,7 +269,7 @@ pub const Owner = struct {
     stream: *?*runtime.Instance,
     /// Keeps that stream's wrapper for as long as this object's - an edge
     /// (same_object.Traced): `stream` is a pointer V8 cannot see.
-    pin: *same_object.Traced,
+    pin: *StreamPin,
     /// This object's body; null for a null body.
     body: ?*fetch.internal.Body,
     kind: *const Kind,
@@ -285,6 +289,8 @@ pub const Owner = struct {
         rejection: ?*const fn (instance: *runtime.Instance, realm: js.Realm) ?js.Value = null,
         /// Told of a stream just made for the body.
         made: ?*const fn (instance: *runtime.Instance, stream: *runtime.Instance) void = null,
+        /// The bytes of its body are its stream's once that is made, as those are that still arrive: nobody sends them again, as a Request's may be.
+        gives_bytes: bool = false,
     };
 };
 
@@ -318,7 +324,9 @@ fn bodyStreamReading(o: Owner, mode: blob_bytes.ReadMode) !?*runtime.Instance {
                 return err;
             };
             // A body a method read whole has nothing left for a stream.
-            if (!body.isUsed()) source.push(body.data.items);
+            if (!body.isUsed()) {
+                if (o.kind.gives_bytes) p.begin(body.giveBytes()) else source.push(body.data.items);
+            }
             source.finish();
             break :pipe_blk p;
         };
@@ -377,8 +385,9 @@ pub fn takeBackStream(o: Owner) !void {
     o.stream.* = null;
 }
 
-/// What a made stream's source had of `body`. A body of bytes still has them,
-/// and a file-backed one its source; a closed stream's body had nothing left.
+/// What a made stream's source had of `body`. A Request's body of bytes still
+/// has them, and a file-backed one its source; a closed stream's body had
+/// nothing left.
 fn takeBackPipe(body: *fetch.internal.Body, source: ?srd.Source) void {
     const s = source orelse return;
     if (s.vtable != &PipeStream.vtable) return;
@@ -388,6 +397,8 @@ fn takeBackPipe(body: *fetch.internal.Body, source: ?srd.Source) void {
     pipe_stream.pipe = null;
     pipe.consumer = null;
     body.pipe = pipe;
+    // One that had been bytes (`Kind.gives_bytes`), or has all of them by now, is bytes.
+    if (pipe.state == .closed) body.settlePipe() catch {};
 }
 
 /// Fetch §5.3 textStream().
@@ -1034,9 +1045,10 @@ const Package = struct {
             .json => try engine.parseJsonToValue(realm, self.bytes),
             // text(): "UTF-8 decode".
             .text => blk: {
-                const text = try utf8Decode(realm.allocator, self.bytes);
-                defer realm.allocator.free(text);
-                break :blk try engine.retainValue(realm, runtime.JSValue.fromStringRef(text));
+                // (Most often the bytes themselves: the engine takes UTF-8.)
+                const text = try encoding.text.ofUtf8(realm.allocator, self.bytes);
+                defer text.deinit(realm.allocator);
+                break :blk try engine.retainValue(realm, runtime.JSValue.fromStringRef(text.chars));
             },
             // blob() and formData(): the object's own.
             .blob, .form_data => blk: {
@@ -1093,7 +1105,7 @@ pub fn parseFormData(allocator: std.mem.Allocator, mime_type: ?*const @import("m
         // Step 2, multipart branch: MIME parsing keeps the first boundary,
         // removes HTTP quoted-string escapes and preserves its case.
         const index = fetch.internal.mime.parameterIndex(mime.*, "boundary") orelse return error.TypeError;
-        const boundary = try @import("infra").bytes.isomorphicEncode(allocator, mime.parameters.entries.items()[index].value);
+        const boundary = try infra.bytes.isomorphicEncode(allocator, mime.parameters.entries.items()[index].value);
         defer allocator.free(boundary);
         // RFC 2046 section 5.1.1 requires a nonempty boundary. MIME parsing
         // accepts an empty quoted parameter, but it is not a delimiter.
@@ -1119,22 +1131,6 @@ pub fn parseFormData(allocator: std.mem.Allocator, mime_type: ?*const @import("m
     }
     for (tuples) |tuple| try form_data.appendString(tuple.name, tuple.value);
     return form_data;
-}
-
-/// Encoding "UTF-8 decode" of `bytes` - a leading BOM stripped, each invalid
-/// sequence U+FFFD - held as UTF-8, as the engine takes a string. OWNED.
-fn utf8Decode(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}![]u8 {
-    const code_units = encoding.utf8Decode(allocator, bytes) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        // Only the fatal error mode reports one.
-        error.InvalidUtf8Sequence => invariant.fail(@src(), "only the fatal error mode reports an invalid sequence"),
-    };
-    defer allocator.free(code_units);
-    // A decoder's output is scalar values: no surrogate is unpaired.
-    return std.unicode.utf16LeToUtf8Alloc(allocator, code_units) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => invariant.fail(@src(), "a decoder's output has no unpaired surrogate"),
-    };
 }
 
 /// Fetch "fully read a body": read every byte, then queue a fetch task for
@@ -1429,6 +1425,11 @@ fn pipeFailure(ctx: runtime.Context, realm: js.Realm, pipe: *const BodyPipe) ?js
     return realm.fromRuntime(exception.value) catch null;
 }
 
+/// "Enqueue" a copy of `chunk` in a byte stream, a Uint8Array.
+fn enqueueBytes(realm: js.Realm, controller: *runtime.Instance, chunk: []const u8) js.Error!void {
+    return srd.byteControllerEnqueueOwn(realm, controller, js.bufferOf(realm, chunk) orelse return error.V8Failure, chunk.len);
+}
+
 /// Underlying byte source for a body made from a file-backed Blob or a
 /// FormData with file-backed Files (its lazy source is a file.BlobData,
 /// `blob_lazy_ops`): FileAPI "get stream" - each pull reads one chunk in a
@@ -1543,15 +1544,6 @@ const LazyStream = struct {
             try srd.byteControllerClose(realm, controller);
         }
         return .resolved;
-    }
-
-    fn enqueueBytes(realm: js.Realm, controller: *runtime.Instance, chunk: []const u8) js.Error!void {
-        const buffer = js.allocateBufferIn(realm, chunk.len) orelse return error.V8Failure;
-        defer js.dispose(buffer);
-        if (js.bufferBytes(buffer)) |dest| @memcpy(dest[0..chunk.len], chunk);
-        const view = try js.newView(.uint8, buffer, 0, chunk.len);
-        defer js.dispose(view);
-        try srd.byteControllerEnqueue(realm, controller, view);
     }
 
     /// Error the stream with the read failure's DOMException.
@@ -1817,12 +1809,20 @@ const PipeStream = struct {
             return true;
         }
         if (pipe.hasBytes()) {
-            const from = pipe.allocator;
-            const bytes = pipe.take() catch return false;
-            defer from.free(bytes);
-            self.enqueue(realm, controller, bytes);
-            if (self.detached) return true;
-            if (pipe.state == .closed) srd.byteControllerClose(realm, controller) catch {};
+            // What comes from here on is the stream's, read or not: the network may lend it.
+            pipe.takes_lent = true;
+            // (The reader may let the pipe go meanwhile.)
+            if (pipe.next()) |lent| {
+                enqueueBytes(realm, controller, lent.bytes) catch {};
+                lent.giveBack();
+            } else {
+                const from = pipe.allocator;
+                var bytes = pipe.takeWithRoom();
+                enqueueBytes(realm, controller, bytes.items) catch {};
+                if (self.pipe == pipe) pipe.giveRoom(bytes) else bytes.deinit(from);
+            }
+            if (self.detached or self.pipe != pipe) return true;
+            if (pipe.state == .closed and !pipe.hasBytes()) srd.byteControllerClose(realm, controller) catch {};
             return true;
         }
         if (pipe.state == .closed) {
@@ -1830,16 +1830,6 @@ const PipeStream = struct {
             return true;
         }
         return false;
-    }
-
-    fn enqueue(self: *PipeStream, realm: js.Realm, controller: *runtime.Instance, bytes: []const u8) void {
-        _ = self;
-        const buffer = js.allocateBufferIn(realm, bytes.len) orelse return;
-        defer js.dispose(buffer);
-        if (js.bufferBytes(buffer)) |dest| @memcpy(dest[0..bytes.len], bytes);
-        const view = js.newView(.uint8, buffer, 0, bytes.len) catch return;
-        defer js.dispose(view);
-        srd.byteControllerEnqueue(realm, controller, view) catch {};
     }
 
     /// Error the stream with the pipe's failure.
