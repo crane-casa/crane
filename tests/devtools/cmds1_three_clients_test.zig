@@ -153,6 +153,22 @@ const Fixture = struct {
         return reader.interface.allocRemaining(arena, .unlimited);
     }
 
+    /// How the pages are, for who reads of a failure.
+    fn sayWhere(self: *Fixture) void {
+        const watcher = &self.http.mcp_server.watcher;
+        watcher.acquire();
+        defer watcher.release();
+        const session = self.http.mcp_server.session;
+        std.debug.print("{d} tools at work, {d} answers waited for\n", .{ session.at_work.items.len, session.client.expected.items.len });
+        for (session.pages.items) |page| std.debug.print("page {d} {s}{s}{s}{s}{s}, {t}, {t}, dialog {s}, held by {?d}\n", .{
+            page.id,                                              page.url,
+            if (page.closed) ", closed" else "",                  if (page.closing) ", closing" else "",
+            if (page.in_use) ", in use" else "",                  if (page.crashed) ", crashed" else "",
+            page.start,                                           page.new_document,
+            if (page.dialog) |dialog| dialog.message else "none", if (page.held_by) |other| other.id else null,
+        });
+    }
+
     /// Whether nobody has anything of the server's session: no tool is at work or waits for an answer, and no page is held.
     fn isIdle(self: *Fixture) bool {
         const watcher = &self.http.mcp_server.watcher;
@@ -373,7 +389,10 @@ const Client = struct {
     fn look(self: *Client) !void {
         if (std.mem.indexOf(u8, self.told, "\"jsonrpc\"") == null) return error.NoAnswer;
         // Nothing here takes as long as a tool may wait for a page at most.
-        for ([_][]const u8{ "Error: Timeout", "Error: Closed", "Internal error" }) |never| if (std.mem.indexOf(u8, self.told, never) != null) return error.WrongAnswer;
+        for ([_][]const u8{ "Error: Timeout", "Error: Closed", "Internal error" }) |never| if (std.mem.indexOf(u8, self.told, never) != null) {
+            self.fx.sayWhere();
+            return error.WrongAnswer;
+        };
         if (std.mem.indexOf(u8, self.told, "uid=") != null) self.elements = self.told;
         const pages = std.mem.indexOf(u8, self.told, "## Pages") orelse return;
         self.pages.clearRetainingCapacity();
@@ -407,6 +426,7 @@ fn play(leaves: bool) !void {
     for (threads) |thread| thread.join();
     for (&clients, 0..) |*client, i| if (client.failure) |err| {
         std.debug.print("client {d}: {t}\nasked\n{s}\nand was told\n{s}\n", .{ i, err, client.asked, client.told });
+        for (&clients, 0..) |*other, k| if (other != client) std.debug.print("client {d} asked last\n{s}\n", .{ k, other.asked });
         return err;
     };
     // Another client's tools find the pages as they are.
