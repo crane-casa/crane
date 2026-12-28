@@ -2097,7 +2097,9 @@ const Breaker = struct {
                                     continue :line;
                                 };
                             }
-                            if (has_content and x + p.width + edges > band_right + grain) if (last_break orelse last_split orelse last_hyphen) |at| {
+                            // (What `text-autospace` puts behind it is not there where the line ends with it.)
+                            const fits_as_last = p.hyphen < 0 and p.break_after and x + p.width + p.hyphen + edges <= band_right + grain;
+                            if (has_content and x + p.width + edges > band_right + grain and !fits_as_last) if (last_break orelse last_split orelse last_hyphen) |at| {
                                 end = at + 1;
                                 break;
                             };

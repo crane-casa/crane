@@ -90,6 +90,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.Asked
     const question: box_tree.Item.Across = .{ .available_width = 0, .height = line, .asked = asked orelse tree.itemOf(own).?.across.asked, .tracks = tree.subgridNumber(own) };
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true, .tracks = question.tracks };
+        // (For good, whoever is only measured now: where its line is says no measure of a table, a grid or a flex container.)
+        ctx.measuring = false;
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = question.asked, .trims = ownTrims(style) }, .normal);
         tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .asked = question.asked, .tracks = question.tracks, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
     }
@@ -110,6 +112,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.Asked
         tree.itemOf(own).?.offered = given;
         _ = try block.layoutBlockLevel(ctx, own, was, .normal);
     }
+    // (What is stale in it is so in what is around it: `Tree.invalidateOverflow` stops at the first one that is.)
+    if (!tree.get(own).flags.overflow_valid) tree.invalidateOverflow(index);
     return block.evenly(width);
 }
 

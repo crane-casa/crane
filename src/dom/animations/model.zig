@@ -126,6 +126,8 @@ pub const Effect = struct {
     /// target, a composition, a timing, a state (`Animation.settle`,
     /// `registry.effectChanged`). What the time alone moves is its `place`.
     given: u64 = 0,
+    /// Whether it is on a property that makes a stacking context, as it was when that number was `given`'s (effect_stack.zig `makesLayer`).
+    layer: struct { of: u64 = std.math.maxInt(u64), makes: bool = false } = .{},
     /// Its `place` that was told last: when it was given something, or in a
     /// frame (`Animation.timeMoved`).
     seen_at: Place = .{},

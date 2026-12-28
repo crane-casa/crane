@@ -319,6 +319,7 @@ noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platfo
     if (box.replaced == .select) {
         var out = natural;
         out.width = if (style.contain_intrinsic_width >= 0) style.contain_intrinsic_width else if (style.appearance_none) 0 else drop_down_start + drop_down_end;
+        if (style.size_containment == .size and style.contain_intrinsic_height >= 0) out.height = style.contain_intrinsic_height;
         return out;
     }
     if (isControl(box.replaced)) return natural;

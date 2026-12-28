@@ -7944,18 +7944,18 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     if (effects and base.custom_reads != .all) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
-        const animated = animations.effect_stack.animated(element, pseudo, base);
+        const animated = animations.effect_stack.animated(element, pseudo);
         if (try resolveAnimated(res, element, pseudo, ctx, base)) |style| {
             // A keyframe's length: the effects stand as they are.
             if (res.unsized) {
                 style.destroy();
                 return error.Unsized;
             }
-            style.animated = animated;
+            style.about.animated = animated;
             return .{ .style = style, .base = base, .rendered = rendered, .transitions_changed = transitions_changed };
         }
         // (One that waits, and gives it nothing yet.)
-        if (animated.any()) (try ComputedStyle.writable(&base)).animated = animated;
+        if (animated.any()) (try ComputedStyle.writable(&base)).about.animated = animated;
     }
     return .{ .style = base, .base = null, .rendered = rendered, .transitions_changed = transitions_changed };
 }
@@ -10469,6 +10469,8 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         // names above are only looked at from some rule on, and what the first element of a path finds here is what the others take.)
         if (rule.scope == null and above.lacks(res, matcher, element, rule, name)) continue;
         if (rule.starting and !res.starting) continue;
+        // (What the browser's own sheet says of ::details-content every details element has, and the layout and who inherits have it of the element: `holderName`.)
+        if (element_style.Generated.of(name).details_content and contents == ua_sheet.get().?.rules) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
             if (recording and (element_style.Generated.of(name).needsNoContent() or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);

@@ -215,6 +215,37 @@ fn applies(registry: *registry_mod.Registry, animation: *model.Animation, effect
     return effect.isInEffect();
 }
 
+/// Whether `effect` is in the index: one that `applies`, and one that waits and makes something of its element's box even so (`animated`).
+fn isIndexed(registry: *registry_mod.Registry, animation: *model.Animation, effect: *model.Effect) bool {
+    return applies(registry, animation, effect) or (effect.keyframe_effect and effect.targetElement() != null and animation.replace_state != .removed and committing(registry, effect) == null and onlyWaits(effect));
+}
+
+/// Whether `effect`, one of the index, gives its element no value yet.
+fn onlyWaits(effect: *model.Effect) bool {
+    return !effect.isInEffect() and effect.isCurrent() and makesLayer(effect);
+}
+
+/// What an animation of `longhand` makes of the box of its element, whatever its value is.
+fn layerOf(longhand: Longhand) css.computed_style.Animated {
+    return switch (longhand) {
+        .transform, .translate, .rotate, .scale, .offset_path, .perspective => .{ .stacks = true, .moves = true },
+        .filter, .backdrop_filter => .{ .stacks = true, .filters = true },
+        .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => .{ .stacks = true },
+        else => .{},
+    };
+}
+
+/// Whether some property of `effect` does. (None of them has a logical name. Kept until it is given something: a page may have a thousand that wait, and this is asked in each frame.)
+fn makesLayer(effect: *model.Effect) bool {
+    if (effect.layer.of != effect.given) effect.layer = .{ .of = effect.given, .makes = for (effect.keyframes.frames.items) |frame| {
+        if (for (frame.properties.items) |property| {
+            const found = css.properties.lookup(property.name) orelse continue;
+            if (found == .longhand and layerOf(found.longhand).stacks) break true;
+        } else false) break true;
+    } else false };
+    return effect.layer.makes;
+}
+
 /// The commit that asks for the stack which `effect` is in: its target's own.
 /// What the element inherits is computed with every animation of the elements
 /// above it.
@@ -269,7 +300,7 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
         const effect = animation.effectModel() orelse continue;
-        if (!applies(registry, animation, effect)) continue;
+        if (!isIndexed(registry, animation, effect)) continue;
         const target = effect.targetElement().?;
         index.add(registry.allocator, keyOf(target), model.Link.to(effect.instance)) catch return null;
     }
@@ -314,7 +345,7 @@ fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.E
             stack.effects.shrinkRetainingCapacity(kept);
             break :had before != 0;
         } else false;
-        if (applies(registry, animation, effect)) {
+        if (isIndexed(registry, animation, effect)) {
             try index.add(registry.allocator, key, model.Link.to(effect.instance));
             if (!had) try index.addresses.append(registry.allocator, key.address);
         }
@@ -342,7 +373,7 @@ fn auditGiven(registry: *registry_mod.Registry, index: *const TargetIndex) void 
     for (registry.animations.items) |link| {
         const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
         const effect = animation.effectModel() orelse continue;
-        if (!applies(registry, animation, effect)) continue;
+        if (!isIndexed(registry, animation, effect)) continue;
         walked += 1;
         const found = for (index.effectsOf(keyOf(effect.targetElement().?)) orelse &.{}) |held| {
             if (held.instance == effect.instance and held.generation == runtime.SlabAllocator.generationOf(effect.instance)) break true;
@@ -376,7 +407,7 @@ pub fn assertIndexed(registry: *registry_mod.Registry, animation: *model.Animati
     const found = for (index.effectsOf(keyOf(target)) orelse &.{}) |link| {
         if (link.instance == effect.instance) break true;
     } else false;
-    invariant.assert(found == applies(registry, animation, effect), @src());
+    invariant.assert(found == isIndexed(registry, animation, effect), @src());
 }
 
 /// Goes over the effects that apply now to an element, of any document of the tab whose realm `realm` is, and that `asks` says
@@ -683,7 +714,7 @@ pub fn animatedBlock(allocator: Allocator, element: *runtime.Instance, pseudo: ?
     var any = false;
     for (effects) |link| {
         const effect = liveEffect(link) orelse continue;
-        if (!samePseudo(effect, pseudo) or levelOf(effect) != level) continue;
+        if (!samePseudo(effect, pseudo) or levelOf(effect) != level or onlyWaits(effect)) continue;
         any = true;
         try applyEffect(allocator, effect, base, cascader, null, .early, &early, &customs, &typed);
     }
@@ -1184,28 +1215,21 @@ pub fn movesDisplay(element: *runtime.Instance, pseudo: ?[]const u8, style: *con
 ///
 /// One that is over and fills holds nothing by that, as in Chrome 160, Firefox 162 and Safari 27.3, for all that it is in effect: a card that has come in with `transform: none` and `forwards` opens what covers the
 /// window from in there (docs/deviations.md).
-pub fn animated(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle) css.computed_style.Animated {
+pub fn animated(element: *runtime.Instance, pseudo: ?[]const u8) css.computed_style.Animated {
     var out: css.computed_style.Animated = .{};
     for (effectsOf(element) orelse return out) |link| {
         const effect = liveEffect(link) orelse continue;
         if (!samePseudo(effect, pseudo)) continue;
+        if (!makesLayer(effect)) continue;
         const is_current = effect.isCurrent();
         if (!is_current and !effect.isInEffect()) continue;
         for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
             const found = css.properties.lookup(property.name) orelse continue;
             if (found != .longhand) continue;
-            switch (style.physical(found.longhand)) {
-                .transform, .translate, .rotate, .scale, .offset_path, .perspective => {
-                    out.stacks = true;
-                    if (is_current) out.moves = true;
-                },
-                .filter, .backdrop_filter => {
-                    out.stacks = true;
-                    if (is_current) out.filters = true;
-                },
-                .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => out.stacks = true,
-                else => {},
-            }
+            const makes = layerOf(found.longhand);
+            out.stacks = out.stacks or makes.stacks;
+            out.moves = out.moves or makes.moves and is_current;
+            out.filters = out.filters or makes.filters and is_current;
         };
     }
     return out;
@@ -1216,7 +1240,7 @@ fn drives(element: *runtime.Instance, pseudo: ?[]const u8, style: *const Compute
     const effects = effectsOf(element) orelse return false;
     for (effects) |link| {
         const effect = liveEffect(link) orelse continue;
-        if (!samePseudo(effect, pseudo) or level != null and levelOf(effect) != level.?) continue;
+        if (!samePseudo(effect, pseudo) or level != null and levelOf(effect) != level.? or onlyWaits(effect)) continue;
         for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
             if (custom) |name| {
                 if (std.mem.eql(u8, property.name, name)) return true;
