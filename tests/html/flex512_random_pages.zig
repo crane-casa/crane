@@ -2,8 +2,9 @@
 //! it once or twice, and `read(true)` says every style and every box, `read(false)` a height of the page. The same seed is the same page with the same changes in
 //! every document, whatever is kept of its styles: so two of them say the same, and who is wrong is the one that keeps more.
 //!
-//! `alone`: an animation that a script begins is of a value that nobody inherits. No other one begins a transition below its element, but where every style is made
-//! anew at once: that is a change of the document's styles, and what an animation gives is one that came with it.
+//! `alone`: what an animation or a transition gives to the elements below its own comes to them with no other change. One that a script begins is of a value that nobody
+//! inherits, and before and after some of them end the page is read in full. An element whose inherited value jumps so begins no transition of its own; where the same
+//! read finds another change of what is above it, it does, and whether it does is then a matter of how far that change is taken.
 //!
 //! A helper, not a test file: flex512_restyle_memo_test.zig and flex512_random_styles_test.zig.
 
@@ -49,7 +50,7 @@ pub const script =
     \\        case 10: e.style.cssText = r(3) ? declaration() : ''; break;
     \\        case 12: if ('open' in e) e.open = !e.open; else e.lang = pick(['de', 'en', '']); break;
     \\        case 13: e.animate(globalThis.alone ? { order: [3, 3] } : { color: ['rgb(9, 9, 9)', 'rgb(9, 9, 9)'] }, 1e9); break;
-    \\        case 14: for (const a of document.getAnimations()) if (r(3)) a.cancel(); else a.finish(); break;
+    \\        case 14: if (globalThis.alone) read(true); for (const a of document.getAnimations()) if (r(3)) a.cancel(); else a.finish(); if (globalThis.alone) read(true); break;
     \\        case 15: e.focus(); break;
     \\        case 16: if ('disabled' in e) e.disabled = !e.disabled; else e.dir = pick(['rtl', 'ltr', '']); break;
     \\        case 17: { const box = document.querySelector('x-box'); if (box) box.shadowRoot.querySelector('.in').classList.toggle(pick(classes)); break; }

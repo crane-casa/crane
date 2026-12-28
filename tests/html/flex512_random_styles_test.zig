@@ -8,6 +8,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
 const dom = @import("dom");
+const interfaces = @import("interfaces");
 const helpers = @import("edges_node_holders_helpers.zig");
 const random_pages = @import("flex512_random_pages.zig");
 
@@ -15,11 +16,16 @@ fn engineOf(page: helpers.Page) !*dom.style.engine.StyleEngine {
     return dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse error.NoStyleEngine;
 }
 
-/// From here on `page` has no style of before: the next read of each makes it.
+/// From here on `page` has no style of before: the next read of each makes it. Of its root's it is only said that what animates it is not what did: a style is made
+/// again below another one, and nothing of that is a change of the page, which would begin transitions that no change of a script's begins.
 fn forgetStyles(page: helpers.Page) !void {
-    const engine = try engineOf(page);
-    engine.environmentChanged();
-    engine.layoutReadsAll();
+    const document = page.browser.current_context.?.document_instance.?;
+    const root = (try interfaces.Document.get_documentElement(document)) orelse return;
+    const state = dom.style.element_style.existingOfNode(dom.instance_bridge.getNodeBase(root).?) orelse return;
+    if (state.cached) |*cached| cached.animations +%= 1;
+    // (What was proved of the styles, and how far the last read came, is as old as they are.)
+    dom.animations.registry.valuesChanged(document.ctx);
+    (try engineOf(page)).layoutReadsAll();
 }
 
 const rounds = 6;
