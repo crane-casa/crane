@@ -11,8 +11,15 @@
 //! step is refused without the proofs of all before it. The numbers of a release
 //! are measured last and go into its pages, so the released commit is not the
 //! one on which the first steps were done: their proofs count for it when
-//! nothing but documents differs (`Difference`; tools/docs_paths.zig, the rule
-//! by which merge_gate's evidence stands).
+//! nothing but documents differs, and the line of build.zig.zon that says the
+//! version (`Difference`; tools/docs_paths.zig, the rule by which merge_gate's
+//! evidence stands). What the pages say is measured of the released commit
+//! itself, and there that line is no exception (`numbers`; the user,
+//! 2026-12-15).
+//!
+//! The released commit is one of main's, or the head of the version's own
+//! branch, `9.8`, which began at one: main goes on meanwhile (`stands`; GitHub
+//! #2009).
 //!
 //! What GitHub does not answer is not known (`Found.unknown`), and never done.
 //!
@@ -41,7 +48,7 @@ pub const Step = enum {
     /// What is true when it is done.
     pub fn says(step: Step) []const u8 {
         return switch (step) {
-            .green => "main stands at the commit, its tests are green, and no issue of the version is open",
+            .green => "the commit is main's or its branch's head, its tests are green, and no issue of the version is open",
             .forks => "every fork that the build or the tests pin has the version's tag",
             .mirror => "every package of the build is kept in a release of its own",
             .hosts => "both build hosts have what the builds need, and the Mac can sign",
@@ -62,8 +69,9 @@ pub const Step = enum {
     }
 
     /// Whether its proof for an earlier commit counts for a later one that
-    /// differs in documents alone. The steps from `numbers` on are about those
-    /// documents, or about the one commit that the tag names.
+    /// differs in documents and the version's line alone. The steps from
+    /// `numbers` on are about those documents, or about the one commit that the
+    /// tag names.
     fn standsAcrossDocuments(step: Step) bool {
         return @backingInt(step) < @backingInt(Step.numbers);
     }
@@ -416,7 +424,7 @@ fn standing(w: World, a: Allocator, r: Release, step: Step) !Standing {
     if (std.mem.eql(u8, commit, r.commit)) return .proved;
     if (!step.standsAcrossDocuments()) return .{ .other = try std.fmt.allocPrint(a, "of {s}", .{short(commit)}) };
     var eyes: Eyes = .{ .w = w, .a = a };
-    const between = difference(&eyes, commit, r.commit) catch |err| switch (err) {
+    const between = difference(&eyes, commit, r.commit, .version) catch |err| switch (err) {
         error.NoAnswer => return .{ .unknown = eyes.asked },
         else => |other| return other,
     };
@@ -430,16 +438,23 @@ fn standing(w: World, a: Allocator, r: Release, step: Step) !Standing {
 /// else.
 const Difference = union(enum) { documents, other: []const u8 };
 
+/// What may differ beside documents.
+const May = enum {
+    nothing,
+    /// The line of build.zig.zon that says the version: the program is the
+    /// same but for that text.
+    version,
+    /// All of build.zig.zon: the commit that pins a counted profile changes it.
+    build_file,
+};
+
+const build_file = "build.zig.zon";
+
 /// GitHub's comparison names no more files than these.
 const most_compared = 300;
 
 /// `from` may be the beginning of a commit's name.
-fn difference(e: *Eyes, from: []const u8, to: []const u8) !Difference {
-    return differenceBut(e, from, to, "");
-}
-
-/// `difference`, for which `but` may differ as well.
-fn differenceBut(e: *Eyes, from: []const u8, to: []const u8, but: []const u8) !Difference {
+fn difference(e: *Eyes, from: []const u8, to: []const u8, may: May) !Difference {
     if (from.len >= 7 and std.mem.startsWith(u8, to, from)) return .documents;
     const answer = try e.read(&.{
         "gh", "api",                                                                               try e.print("repos/" ++ Release.repo ++ "/compare/{s}...{s}", .{ from, to }),
@@ -450,8 +465,41 @@ fn differenceBut(e: *Eyes, from: []const u8, to: []const u8, but: []const u8) !D
     if (!std.mem.eql(u8, status, "ahead") and !std.mem.eql(u8, status, "identical")) return .{ .other = "it does not come before this one" };
     const files = std.fmt.parseInt(usize, lines.next() orelse "", 10) catch return error.NoAnswer;
     if (files >= most_compared) return .{ .other = try e.print("{d} files or more differ", .{most_compared}) };
-    while (lines.next()) |path| if (path.len > 0 and !isDocsPath(path) and !std.mem.eql(u8, path, but)) return .{ .other = try e.print("{s} differs", .{path}) };
+    while (lines.next()) |path| {
+        if (path.len == 0 or isDocsPath(path)) continue;
+        if (std.mem.eql(u8, path, build_file)) switch (may) {
+            .nothing => {},
+            .build_file => continue,
+            .version => {
+                if (sameButVersion(try buildFileAt(e, from), try buildFileAt(e, to))) continue;
+                return .{ .other = build_file ++ " differs in more than the version" };
+            },
+        };
+        return .{ .other = try e.print("{s} differs", .{path}) };
+    }
     return .documents;
+}
+
+fn buildFileAt(e: *Eyes, commit: []const u8) ![]const u8 {
+    return e.read(&.{ "gh", "api", "-H", "Accept: application/vnd.github.raw+json", try e.print("repos/" ++ Release.repo ++ "/contents/" ++ build_file ++ "?ref={s}", .{commit}) });
+}
+
+/// Whether two texts of build.zig.zon differ in the version that they say, and
+/// in nothing else. Without such a line in both they do not.
+pub fn sameButVersion(before: []const u8, since: []const u8) bool {
+    const a = aroundVersion(before) orelse return false;
+    const b = aroundVersion(since) orelse return false;
+    return std.mem.eql(u8, a[0], b[0]) and std.mem.eql(u8, a[1], b[1]);
+}
+
+/// What stands before the package's own version, and what after it. The
+/// field's four spaces tell it from one inside another field.
+fn aroundVersion(text: []const u8) ?[2][]const u8 {
+    const field = "\n    .version = \"";
+    const start = (std.mem.indexOf(u8, text, field) orelse return null) + field.len;
+    const quote = std.mem.indexOfScalarPos(u8, text, start, '"') orelse return null;
+    if (std.mem.indexOfScalar(u8, text[start..quote], '\n') != null) return null;
+    return .{ text[0..start], text[quote..] };
 }
 
 // ---- the steps that read ------------------------------------------------
@@ -462,7 +510,7 @@ fn green(e: *Eyes, r: Release) !Found {
     try ripe(e, r, &why);
     // The commit that pins the profile, and says the version, changes
     // build.zig.zon and nothing else (docs/releasing.md, "Preconditions").
-    if (r.profile_commit) |p| switch (try differenceBut(e, p, r.commit, "build.zig.zon")) {
+    if (r.profile_commit) |p| switch (try difference(e, p, r.commit, .build_file)) {
         .documents => {},
         .other => |what| try why.append(e.a, try e.print("the counted profile was recorded at {s}, and since then {s}", .{ short(p), what })),
     } else try why.append(e.a, "the counted profile that build.zig.zon pins does not say which commit it was recorded on");
@@ -470,42 +518,84 @@ fn green(e: *Eyes, r: Release) !Found {
     return .{ .done = "" };
 }
 
-/// What has to be true as long as the version is not public: main stands at the
-/// commit, its tests are green, nothing of the version is open.
+/// What has to be true as long as the version is not public: the commit is one
+/// that a release may be made of, its tests are green, nothing of the version is
+/// open.
 fn ripe(e: *Eyes, r: Release, why: *std.ArrayList([]const u8)) !void {
-    const head = try e.read(&.{ "git", "ls-remote", Release.url, "refs/heads/main" });
-    if (!std.mem.startsWith(u8, head, r.commit)) try why.append(e.a, try e.print("main is at {s}, not at {s}", .{ short(head), short(r.commit) }));
+    try stands(e, r, why);
     try tests(e, r, why);
     try open(e, r, why);
 }
 
-const workflow = "Test Suite";
-
-/// The tests of main are green when the newest of their runs that ended, of this
-/// code, is: a run of an earlier commit counts when documents alone differ.
-fn tests(e: *Eyes, r: Release, why: *std.ArrayList([]const u8)) !void {
-    const runs = try e.read(&.{
-        "gh",         "run",    "list",                      "--repo", Release.repo,
-        "--workflow", workflow, "--branch",                  "main",   "--limit",
-        "20",         "--json", "headSha,status,conclusion", "-q",     ".[] | .headSha + \" \" + .status + \" \" + .conclusion",
-    });
-    var lines = std.mem.splitScalar(u8, runs, '\n');
-    while (lines.next()) |line| {
-        var fields = std.mem.splitScalar(u8, line, ' ');
-        const commit = fields.first();
-        if (commit.len != 40) continue;
-        const status = fields.next() orelse "";
-        const conclusion = fields.next() orelse "";
-        switch (try difference(e, commit, r.commit)) {
-            .documents => {},
-            .other => break,
-        }
-        // Under way, or given up for a newer push: an older one tells.
-        if (!std.mem.eql(u8, status, "completed") or std.mem.eql(u8, conclusion, "cancelled")) continue;
-        if (!std.mem.eql(u8, conclusion, "success")) try why.append(e.a, try e.print("main's tests ended with \"{s}\" at {s}", .{ conclusion, short(commit) }));
+/// Whether a release may be made of the commit (GitHub #2009). Until the
+/// version has a branch of its own on GitHub it is a commit of main, which may
+/// have gone on since: the branch begins there. From then on it is the branch's
+/// head, and what main does is nothing to it.
+fn stands(e: *Eyes, r: Release, why: *std.ArrayList([]const u8)) !void {
+    const own = try e.print("refs/heads/{s}", .{r.minor()});
+    const heads = try e.read(&.{ "git", "ls-remote", Release.url, "refs/heads/main", own });
+    if (headOf(heads, own)) |head| {
+        if (!std.mem.eql(u8, head, r.commit)) try why.append(e.a, try e.print("the branch {s} is at {s}, not at {s}", .{ r.minor(), short(head), short(r.commit) }));
         return;
     }
-    try why.append(e.a, try e.print("no run of main's tests has ended that is of the code of {s}", .{short(r.commit)}));
+    const main = headOf(heads, "refs/heads/main") orelse return error.NoAnswer;
+    if (std.mem.eql(u8, main, r.commit)) return;
+    const since = try e.read(&.{ "gh", "api", try e.print("repos/" ++ Release.repo ++ "/compare/{s}...{s}", .{ r.commit, main }), "-q", ".status" });
+    if (std.mem.eql(u8, since, "ahead")) return;
+    try why.append(e.a, try e.print("{s} is no commit of main, which is at {s}, and GitHub has no branch {s}", .{ short(r.commit), short(main), r.minor() }));
+}
+
+/// Where `ref` stands, in what `git ls-remote` listed.
+fn headOf(listed: []const u8, ref: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, listed, '\n');
+    while (lines.next()) |line| {
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
+        if (std.mem.eql(u8, line[tab + 1 ..], ref)) return line[0..tab];
+    }
+    return null;
+}
+
+/// The released commit and the hundred before it, the newest first: what was
+/// measured of the release is measured of one of them, and not of what main has
+/// got since.
+fn behind(e: *Eyes, r: Release) ![]const u8 {
+    return e.read(&.{ "gh", "api", try e.print("repos/" ++ Release.repo ++ "/commits?sha={s}&per_page=100", .{r.commit}), "-q", ".[].sha" });
+}
+
+const workflow = "Test Suite";
+
+/// The tests are green when the newest of the runs that ended of this code is: a
+/// run of an earlier commit counts when documents and the version alone differ.
+fn tests(e: *Eyes, r: Release, why: *std.ArrayList([]const u8)) !void {
+    const runs = try e.read(&.{
+        "gh",                        "run",    "list",                                                   "--repo", Release.repo,
+        "--workflow",                workflow, "--limit",                                                "100",    "--json",
+        "headSha,status,conclusion", "-q",     ".[] | .headSha + \" \" + .status + \" \" + .conclusion",
+    });
+    var other: []const u8 = "";
+    var commits = std.mem.splitScalar(u8, try behind(e, r), '\n');
+    while (commits.next()) |commit| {
+        if (commit.len != 40 or std.mem.indexOf(u8, runs, commit) == null) continue;
+        switch (try difference(e, commit, r.commit, .version)) {
+            .documents => {},
+            .other => |what| {
+                other = try e.print(": the one before is of {s}, and {s}", .{ short(commit), what });
+                break;
+            },
+        }
+        var lines = std.mem.splitScalar(u8, runs, '\n');
+        while (lines.next()) |line| {
+            var fields = std.mem.splitScalar(u8, line, ' ');
+            if (!std.mem.eql(u8, fields.first(), commit)) continue;
+            const status = fields.next() orelse "";
+            const conclusion = fields.next() orelse "";
+            // Under way, or given up for a newer push: an older one tells.
+            if (!std.mem.eql(u8, status, "completed") or std.mem.eql(u8, conclusion, "cancelled")) continue;
+            if (!std.mem.eql(u8, conclusion, "success")) try why.append(e.a, try e.print("the tests ended with \"{s}\" at {s}", .{ conclusion, short(commit) }));
+            return;
+        }
+    }
+    try why.append(e.a, try e.print("no run of the tests has ended that is of the code of {s}{s}", .{ short(r.commit), other }));
 }
 
 /// How many open issues a refusal names.
@@ -559,31 +649,51 @@ fn numbers(e: *Eyes, r: Release) !Found {
     try why.appendSlice(e.a, r.problems);
     for (r.placeholders) |place| try why.append(e.a, try e.print("still to be filled in: {s}", .{place}));
     try ripe(e, r, &why);
-    if (try generation(e)) |measured| {
-        switch (try difference(e, measured, r.commit)) {
+    if (try generation(e, r)) |measured| {
+        switch (try difference(e, measured, r.commit, .nothing)) {
             .documents => {},
-            .other => |what| try why.append(e.a, try e.print("the newest web test generation is of {s}, and {s}", .{ short(measured), what })),
+            .other => |what| try why.append(e.a, try e.print("the newest web test generation of this release is of {s}, and {s}", .{ short(measured), what })),
         }
-        const page = try e.read(&.{ "curl", "-fsSL", "https://raw.githubusercontent.com/" ++ Release.repo ++ "/gh-pages/performance/index.html" });
-        if (std.mem.indexOf(u8, page, try e.print("<code>{s}", .{short(measured)})) == null)
-            try why.append(e.a, try e.print("the performance page has no round of {s}, which the web tests were run at", .{short(measured)}));
-    } else try why.append(e.a, "no web test generation is published");
+        if (!try hasRound(e, measured))
+            try why.append(e.a, try e.print("the performance page has had no round of {s}, which the web tests were run at", .{short(measured)}));
+    } else try why.append(e.a, try e.print("no web test generation is published of {s} or a commit before it", .{short(r.commit)}));
     if (why.items.len > 0) return .{ .refused = why.items };
     return .{ .done = "" };
 }
 
-/// The commit that the newest generation on the results site was measured at.
-fn generation(e: *Eyes) !?[]const u8 {
+/// The commit, of the release's own, that the newest generation of one of them
+/// on the results site was measured at. Main's later ones are not asked.
+fn generation(e: *Eyes, r: Release) !?[]const u8 {
     const messages = try e.read(&.{ "gh", "api", "repos/" ++ Release.repo ++ "/commits?sha=gh-pages&per_page=100", "-q", ".[].commit.message | split(\"\\n\")[0]" });
+    const own = try behind(e, r);
     var lines = std.mem.splitScalar(u8, messages, '\n');
     while (lines.next()) |line| {
         if (!std.mem.startsWith(u8, line, "results: generation ")) continue;
         const marker = ", Crane ";
         const at = std.mem.indexOf(u8, line, marker) orelse continue;
         const rest = line[at + marker.len ..];
-        return rest[0 .. std.mem.indexOfAny(u8, rest, " ,") orelse rest.len];
+        const measured = rest[0 .. std.mem.indexOfAny(u8, rest, " ,") orelse rest.len];
+        if (measured.len < 7) continue;
+        var commits = std.mem.splitScalar(u8, own, '\n');
+        while (commits.next()) |commit| if (std.mem.startsWith(u8, commit, measured)) return measured;
     }
     return null;
+}
+
+/// How many of the performance page's versions are looked through.
+const most_pages = 10;
+
+/// Whether a round of `measured` has been on the performance page. The page
+/// names the build of its newest round alone, and main has one every day.
+fn hasRound(e: *Eyes, measured: []const u8) !bool {
+    const published = try e.read(&.{ "gh", "api", try e.print("repos/" ++ Release.repo ++ "/commits?sha=gh-pages&path=performance/index.html&per_page={d}", .{most_pages}), "-q", ".[].sha" });
+    var pages = std.mem.splitScalar(u8, published, '\n');
+    while (pages.next()) |at| {
+        if (at.len == 0) continue;
+        const page = try e.read(&.{ "curl", "-fsSL", try e.print("https://raw.githubusercontent.com/" ++ Release.repo ++ "/{s}/performance/index.html", .{at}) });
+        if (std.mem.indexOf(u8, page, try e.print("<code>{s}", .{short(measured)})) != null) return true;
+    }
+    return false;
 }
 
 // ---- the steps that write -----------------------------------------------
@@ -646,9 +756,10 @@ fn tag(e: *Eyes, r: Release) !Found {
     const branch: Ref = .{ .repo = Release.repo, .ref = try e.print("refs/heads/{s}", .{r.minor()}), .commit = r.commit };
     const name: Ref = .{ .repo = Release.repo, .ref = try e.print("refs/tags/v{s}", .{r.version}), .commit = r.commit };
     const has_tag = try there(e, name, &why);
-    // Once the version is out its branch may go on.
+    // Once the version is out its branch may go on. Until then `ripe` says where
+    // it has to stand.
     var moved: std.ArrayList([]const u8) = .empty;
-    const has_branch = try there(e, branch, if (has_tag) &moved else &why);
+    const has_branch = try there(e, branch, &moved);
     // A day has passed since `green`: what opened or broke in it stops the
     // release here, before the version is public.
     if (!has_tag) try ripe(e, r, &why);

@@ -165,7 +165,7 @@ fn workerThat(comptime script: []const u8) []const u8 {
 }
 
 test "a page whose worker ends its process, ends alone" {
-    // A dedicated worker is in its page's process in all three browsers.
+    // A dedicated worker is in its page's process in all three browsers. (Small arrays without end are the other way that a worker has, and the
+    // same end: its script does not hear that it is over (GitHub #1612), and V8 ends the process when the heap has 4 GB: too much for a test.)
     try endsAlone(.{ .how = .{ .script = comptime workerThat("const list = new Array(3e7).fill(1); list[list.length + 5000] = 1") } });
-    try endsAlone(.{ .how = .{ .script = comptime workerThat("const keep = []; for (;;) keep.push(new Array(100).fill(0))") } });
 }

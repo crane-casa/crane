@@ -83,8 +83,9 @@ const Client = struct {
     pages_killed: usize = 0,
     /// The page was loaded again after that and answered right, and so did a new one.
     came_back: bool = false,
-    /// Why it got no answer.
+    /// Why it got no answer; and the command that was refused, if one was.
     failure: ?[]const u8 = null,
+    refusal: cdp_ws.Session.Refusal = .{},
     over: std.atomic.Value(bool) = .init(false),
 
     fn run(client: *Client) void {
@@ -102,6 +103,7 @@ const Client = struct {
         try ws.connect(client.io, client.port, try cdp_ws.browserPath(arena, client.io, client.port));
         defer ws.close();
         var session: cdp_ws.Session = .{ .ws = ws, .gpa = arena };
+        defer client.refusal = session.refusal;
         const page_session = try newPage(arena, &session);
         client.right = try evaluatesRight(arena, &session, page_session);
         if (!client.right) client.failure = "another answer";
@@ -463,8 +465,9 @@ pub const Processes = struct {
     came_back: bool,
     exit_status: ?u8,
     snapshot: bool,
-    /// Why the client got no further.
+    /// Why the client got no further, and by which refused command.
     failure: ?[]const u8,
+    refusal: cdp_ws.Session.Refusal = .{},
 
     pub fn passed(p: Processes) bool {
         return p.ran and p.evaluated and p.killed >= 2 and p.came_back and p.snapshot and p.exit_status != null and p.exit_status.? == 0;
@@ -475,17 +478,19 @@ pub fn runProcesses(gpa: Allocator, io: Io, binary: []const u8, log_path: []cons
     const served = try serve(gpa, io, &.{}, binary, &.{"--process-per-tab"}, log_path);
     defer gpa.free(served.text);
     const client = served.client;
-    return .{ .ran = served.ran, .evaluated = client.right, .killed = client.pages_killed, .came_back = client.came_back, .exit_status = served.exit_status, .snapshot = !startedWithoutSnapshot(served.text), .failure = client.failure };
+    return .{ .ran = served.ran, .evaluated = client.right, .killed = client.pages_killed, .came_back = client.came_back, .exit_status = served.exit_status, .snapshot = !startedWithoutSnapshot(served.text), .failure = client.failure, .refusal = client.refusal };
 }
 
 pub fn wordsOfProcesses(gpa: Allocator, p: Processes) ![]u8 {
-    return std.fmt.allocPrint(gpa, "with a process for each page: {s}, an evaluation {s}, {d} processes killed, {s}{s}{s}; exit status after SIGINT: {?d}", .{
+    return std.fmt.allocPrint(gpa, "with a process for each page: {s}, an evaluation {s}, {d} processes killed, {s}{s}{s}{s}{s}; exit status after SIGINT: {?d}", .{
         if (p.ran) "ran 42" else "NO ran 42",
         if (p.evaluated) "answered right" else "NOT ANSWERED RIGHT",
         p.killed,
         if (p.came_back) "the pages came back" else "the pages DID NOT COME BACK",
         if (p.failure == null) "" else ": ",
         p.failure orelse "",
+        if (p.refusal.len == 0) "" else ": ",
+        p.refusal.text(),
         p.exit_status,
     });
 }

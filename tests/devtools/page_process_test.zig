@@ -53,6 +53,19 @@ const Fixture = struct {
         return client;
     }
 
+    /// Every page answers: what the processes had to say of their start has been heard, that of the tab
+    /// which the server starts with as well.
+    fn pagesAnswer(self: *Fixture) !void {
+        const listed = try send(self.client, "Target.getTargets", "{}", "");
+        defer listed.deinit();
+        for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+            if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) continue;
+            const session = try attach(self.client, self.allocator, cdp.stringAt(info, "targetId").?);
+            defer self.allocator.free(session);
+            (try send(self.client, "Runtime.evaluate", "{\"expression\":\"1\"}", session)).deinit();
+        }
+    }
+
     fn stop(self: *Fixture) void {
         self.client.close();
         self.server.stop();
@@ -463,7 +476,7 @@ test "a client's word for a permission is every page's, in whichever process, an
 test "a client that holds the requests of pages in two processes knows them apart by their names" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
-    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" } });
+    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" }, .{ "/three", "three", "" } });
     defer site.stop();
     const fixture = try Fixture.start(allocator);
     defer fixture.stop();
@@ -478,9 +491,10 @@ test "a client that holds the requests of pages in two processes knows them apar
         var params: [80]u8 = undefined;
         try client.sendText(try tab.commandText(&buffer, @intCast(id), "Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"http://127.0.0.1:{d}{s}\"}}", .{ site.listener.port(), path })));
     }
-    const first = try client.waitEvent("Fetch.requestPaused");
+    // (Each page asks for its site's icon as well.)
+    const first = try client.waitNetworkEventFor("Fetch.requestPaused", .{ .url_suffix = "/one" });
     defer first.deinit();
-    const second = try client.waitEvent("Fetch.requestPaused");
+    const second = try client.waitNetworkEventFor("Fetch.requestPaused", .{ .url_suffix = "/two" });
     defer second.deinit();
     for ([_]Parsed{ first, second }, [_]Parsed{ second, first }) |held, other| {
         const name = cdp.stringAt(held.value, "params.requestId").?;
@@ -495,11 +509,11 @@ test "a client that holds the requests of pages in two processes knows them apar
     // A page that comes later, in a process that did not run yet, is held too, and has the client's answer.
     const three = try Tab.open(client, allocator);
     defer three.deinit();
-    const go = try std.fmt.allocPrint(allocator, "{{\"url\":\"http://127.0.0.1:{d}/one\"}}", .{site.listener.port()});
+    const go = try std.fmt.allocPrint(allocator, "{{\"url\":\"http://127.0.0.1:{d}/three\"}}", .{site.listener.port()});
     defer allocator.free(go);
     var command: [256]u8 = undefined;
     try client.sendText(try three.commandText(&command, 9003, "Page.navigate", go));
-    const third = try client.waitEvent("Fetch.requestPaused");
+    const third = try client.waitNetworkEventFor("Fetch.requestPaused", .{ .url_suffix = "/three" });
     defer third.deinit();
     (try send(client, "Fetch.fulfillRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\",\"responseCode\":200,\"responseHeaders\":[{{\"name\":\"Content-Type\",\"value\":\"text/html\"}}],\"body\":\"bWFkZQ==\"}}", .{cdp.stringAt(third.value, "params.requestId").?}), "")).deinit();
     (try client.answerTo(9003)).deinit();
@@ -507,7 +521,7 @@ test "a client that holds the requests of pages in two processes knows them apar
 
     // One whose page has gone with its process is no request any more, and who asks for it hears that.
     try client.sendText(try three.commandText(&command, 9004, "Page.navigate", go));
-    const gone = try client.waitEvent("Fetch.requestPaused");
+    const gone = try client.waitNetworkEventFor("Fetch.requestPaused", .{ .url_suffix = "/three" });
     defer gone.deinit();
     platform.killPageProcess(try processOf(fixture.server, three.target));
     (try client.waitEventOn("Inspector.targetCrashed", three.session)).deinit();
@@ -869,6 +883,8 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     defer fixture.stop();
     const tab = try Tab.open(fixture.client, testing.allocator);
     defer tab.deinit();
+    // (A page that stands only behind the word of the shortage has a process wait behind it again.)
+    try fixture.pagesAnswer();
     // Nothing else holds it: a page that is told collects it.
     try tab.expect(fixture.client, "globalThis.weak = new WeakRef({}), 'held'", "held");
     (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
@@ -904,6 +920,8 @@ test "a page's process is killed: its client hears it, and the other page, its c
     defer fixture.stop();
     const one = try Tab.open(fixture.client, testing.allocator);
     defer one.deinit();
+    // (One that goes before it has said a word is replaced by another, and nobody hears of it.)
+    try one.expect(fixture.client, "String(6 * 7)", "42");
     // The other page works, for a client of its own.
     const second = try fixture.connect();
     defer second.close();
