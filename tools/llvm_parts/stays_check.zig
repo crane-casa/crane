@@ -18,6 +18,9 @@ const Allocator = std.mem.Allocator;
 /// library in them.
 const parts = 12;
 
+/// Said, or each compiler asks the core that it runs on, and a machine may have two kinds of them.
+const cpu = "baseline";
+
 const Edit = struct {
     said: []const u8,
     main: []const u8 = main_text,
@@ -163,7 +166,7 @@ fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []con
     });
     // The one that stays is known by its arguments, so they are the same each time.
     const cache = try std.fs.path.join(arena, &.{ if (stay_in != null) work else out, "cache" });
-    try command.appendSlice(arena, &.{ "--", argv[0], "build-exe", "-fstrip", "-Odebug", try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), "--name", "stays", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
+    try command.appendSlice(arena, &.{ "--", argv[0], "build-exe", "-fstrip", "-Odebug", "-mcpu", cpu, try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), "--name", "stays", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
     // A file of now, by the clock of the file system.
     const now = try std.fs.path.join(arena, &.{ out, "now" });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = now, .data = "" });
@@ -198,7 +201,7 @@ fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []co
         "--",
     });
     const cache = try std.fs.path.join(arena, &.{ if (stay_in != null) work else out, "cache" });
-    try command.appendSlice(arena, &.{ argv[0], "build-exe", "-Odebug", try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), "--name", "patched", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
+    try command.appendSlice(arena, &.{ argv[0], "build-exe", "-Odebug", "-mcpu", cpu, try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), "--name", "patched", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
     if (stay_in == null) try command.append(arena, try std.mem.concat(arena, u8, &.{ "-femit-bin=", program }));
     const made = try std.process.run(arena, io, .{ .argv = command.items });
     if (made.term != .exited) return error.ToolEnded;
