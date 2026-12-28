@@ -30,8 +30,9 @@ const Client = std.zig.Client;
 
 const idle = 20 * std.time.ns_per_min;
 const least_memory = 4 << 30;
-/// The two programs of a test directory, and the small one that writes the engine's startup data.
-const most = 3;
+/// The programs of one test directory, two of most and seven of the engine adapter's, and the one that
+/// writes the engine's startup data.
+const most = 8;
 
 pub const Request = enum(u8) { update = 'u', end = 'e' };
 

@@ -116,17 +116,19 @@ zig build test-launch -j4 -Dspec=dom -Dstay -- --filter='remove_child_test*'    
 
 What stands after `--` is given to the test launcher. `-Dtest-filter` does the same, but another option is another configuration of the build, which takes longer than the change.
 
-The compiler takes a change up where it was, in a second or two. What it is on each system, from the save to the linked test programs of `src/dom`:
+The compiler takes a change up where it was, in a second or two. The tests of `src/dom`, from the save to the linked programs, in the middle of sixty commits of one week in December 2026 that were taken back and put again one after the other, on machines that had other work too:
 
-| | from nothing | after a changed function | an error |
+| | without `-Dstay` | with it | a mistake is told |
 | :--- | :--- | :--- | :--- |
-| Linux x86_64 | X86COLD | X86EDIT | X86ERROR |
-| Linux arm64, macOS | 1,100 billion instructions | ARMEDIT | ARMERROR |
+| Linux x86_64 | 1,049 billion instructions | 5 billion, 1.4 seconds | after 1.6 seconds |
+| Linux arm64 | 1,099 billion instructions | 93 billion, 10 seconds | after 3 seconds |
+
+A change of the build itself begins the programs from nothing, and on x86_64 one of a C or C++ file too.
 
 - **On Linux x86_64** the compiler makes the machine code itself, and puts the changed functions into the program that it linked before (`tools/llvm_parts/patched.zig`). The program has the names of its functions, and a trace may say wrong lines: the launcher says so when a test fails.
 - **On arm64 and on macOS** LLVM makes the code. It gets the parts of the program that are others, one to four of 64, and the program is linked anew.
-- **It holds memory:** about 3 GB for the tests of `dom`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than three stay in one cache.
-- **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program sixteen times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say.
+- **It holds memory:** about 3 GB for the tests of `dom`, 6 for those of `html`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than eight stay in one cache.
+- **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program sixteen times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
 - **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
 
 ## Getting V8
