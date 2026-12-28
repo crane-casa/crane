@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../svg/"><code>svg/</code></a></li><li aria-current="page"><code>embedded/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">63.4</span><code>svg/<wbr>embedded/</code></h1>
 <div class="figures" role="group" aria-label="svg/embedded/">
-<p class="figures-main"><span class="fg-pass">4</span><span class="fg-of"> / 8</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>4</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>3</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">6</span><span class="fg-of"> / 8</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>3</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">3 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of svg/embedded/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">3 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="1 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, of 3 files"><span class="m-clean" style="width:33.333%"></span><span class="m-partial" style="width:66.667%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>1</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="2 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 3 files"><span class="m-clean" style="width:66.667%"></span><span class="m-partial" style="width:33.333%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>2</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -39,23 +39,15 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="image-crossorigin.sub.html" data-gate="partial" data-pass="2" data-of="4" data-failed="2"><summary><span class="tf-name"><code>image-<wbr>crossorigin.<wbr>sub.<wbr>html</code></span><span class="tf-n"><b>2</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="image-crossorigin.sub.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>image-<wbr>crossorigin.<wbr>sub.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/svg/embedded/image-crossorigin.sub.html"><code>svg/<wbr>embedded/<wbr>image-<wbr>crossorigin.<wbr>sub.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ac306fd333c3"><details><summary><span class="mark">FAIL</span><span class="sub-name">Can&#39;t get pixels of canvas with CORS enabled cross origin image drawn from non-CORS element</span></summary><pre class="msg">assert_throws_dom: function &quot;function get_image_data() {
-          ctx.getImageData(0, 0, 4, 4);
-      }&quot; did not throw</pre></details><a class="self" href="#s-ac306fd333c3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7ce67a8ce381"><details><summary><span class="mark">FAIL</span><span class="sub-name">Can&#39;t get pixels of canvas with non-CORS enabled cross origin image drawn</span></summary><pre class="msg">assert_throws_dom: function &quot;function get_image_data() {
-          ctx.getImageData(0, 0, 4, 4);
-      }&quot; did not throw</pre></details><a class="self" href="#s-7ce67a8ce381" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Can get pixels of canvas with same origin image drawn</li><li>Can get pixels of canvas with CORS enabled cross origin image drawn</li></ol></details>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>Can get pixels of canvas with same origin image drawn</li><li>Can get pixels of canvas with CORS enabled cross origin image drawn</li><li>Can&#39;t get pixels of canvas with CORS enabled cross origin image drawn from non-CORS element</li><li>Can&#39;t get pixels of canvas with non-CORS enabled cross origin image drawn</li></ol></details>
 </div>
 </div>
 </details>

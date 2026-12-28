@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../html/"><code>html/</code></a></li><li aria-current="page"><code>dom/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">36.5</span><code>html/<wbr>dom/</code></h1>
 <div class="figures" role="group" aria-label="html/dom/">
-<p class="figures-main"><span class="fg-pass">70,457</span><span class="fg-of"> / 70,515</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>58</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>221</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">70,463</span><span class="fg-of"> / 70,515</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>52</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>221</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>69,980</b> / 70,489 WPT subtests passing on the same files, <span class="blk">4 blocking</span>, <span class="quiet">26 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of html/dom/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">221 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="201 clean, 20 with failures, 0 blocking, 0 with no subtests, 0 not run, of 221 files"><span class="m-clean" style="width:90.950%"></span><span class="m-partial" style="width:9.050%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>201</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>20</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="202 clean, 19 with failures, 0 blocking, 0 with no subtests, 0 not run, of 221 files"><span class="m-clean" style="width:91.403%"></span><span class="m-partial" style="width:8.597%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>202</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>19</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -122,23 +122,19 @@
 </div>
 </div>
 </details>
-<details class="tf" id="idlharness.any.js" data-gate="partial" data-pass="806" data-of="808" data-failed="2" data-ref-pass="800" data-ref-of="808"><summary><span class="tf-name"><code>idlharness.<wbr>any.<wbr>js</code></span><span class="tf-n"><b>806</b> / 808<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>800</b> / 808</span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="idlharness.any.js" data-gate="clean" data-pass="808" data-of="808" data-failed="0" data-ref-pass="800" data-ref-of="808"><summary><span class="tf-name"><code>idlharness.<wbr>any.<wbr>js</code></span><span class="tf-n"><b>808</b> / 808<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>800</b> / 808</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-partial">With failures</span> <b>800</b> / 808 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/idlharness.any.js"><code>html/<wbr>dom/<wbr>idlharness.<wbr>any.<wbr>js</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-0529434afd9b"><details><summary><span class="mark">FAIL</span><span class="sub-name">ImageBitmapRenderingContext interface: attribute canvas</span></summary><pre class="msg">assert_true: The prototype object must have a property &quot;canvas&quot; expected true got false</pre></details><a class="self" href="#s-0529434afd9b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ec06855506c1"><details><summary><span class="mark">FAIL</span><span class="sub-name">ImageBitmapRenderingContext interface: operation transferFromImageBitmap(ImageBitmap?)</span></summary><pre class="msg">assert_own_property: interface prototype object missing non-static operation expected property &quot;transferFromImageBitmap&quot; missing</pre></details><a class="self" href="#s-ec06855506c1" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<p class="omitted">806 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
+<p class="omitted">808 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
 </div>
 </div>
 </details>
-<details class="tf" id="idlharness.https.html" data-gate="partial" data-pass="6022" data-of="6055" data-failed="33" data-ref-pass="5813" data-ref-of="6055"><summary><span class="tf-name"><code>idlharness.<wbr>https.<wbr>html</code></span><span class="tf-n"><b>6,022</b> / 6,055<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>5,813</b> / 6,055</span><span class="tf-fail"><span class="fail">33</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="idlharness.https.html" data-gate="partial" data-pass="6026" data-of="6055" data-failed="29" data-ref-pass="5813" data-ref-of="6055"><summary><span class="tf-name"><code>idlharness.<wbr>https.<wbr>html</code></span><span class="tf-n"><b>6,026</b> / 6,055<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>5,813</b> / 6,055</span><span class="tf-fail"><span class="fail">29</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -146,10 +142,8 @@
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/dom/idlharness.https.html"><code>html/<wbr>dom/<wbr>idlharness.<wbr>https.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<h3 class="run-head"><code>/html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)</code> <span class="gate">OK</span> <span class="fcount"><b>1,779</b> / 1,806</span></h3>
+<h3 class="run-head"><code>/html/dom/idlharness.https.html?exclude=(Document|Window|HTML.+)</code> <span class="gate">OK</span> <span class="fcount"><b>1,781</b> / 1,806</span></h3>
 <ol class="subtests">
-<li class="sub s-fail" id="s-b7780274e3c5"><details><summary><span class="mark">FAIL</span><span class="sub-name">ImageBitmapRenderingContext interface: attribute canvas</span></summary><pre class="msg">assert_true: The prototype object must have a property &quot;canvas&quot; expected true got false</pre></details><a class="self" href="#s-b7780274e3c5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-152e22196d52"><details><summary><span class="mark">FAIL</span><span class="sub-name">ImageBitmapRenderingContext interface: operation transferFromImageBitmap(ImageBitmap?)</span></summary><pre class="msg">assert_own_property: interface prototype object missing non-static operation expected property &quot;transferFromImageBitmap&quot; missing</pre></details><a class="self" href="#s-152e22196d52" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-691403fb9935"><details><summary><span class="mark">FAIL</span><span class="sub-name">VisibilityStateEntry interface: attribute name</span></summary><pre class="msg">assert_own_property: expected property &quot;name&quot; missing</pre></details><a class="self" href="#s-691403fb9935" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-807b2563c7d3"><details><summary><span class="mark">FAIL</span><span class="sub-name">VisibilityStateEntry interface: attribute entryType</span></summary><pre class="msg">assert_own_property: expected property &quot;entryType&quot; missing</pre></details><a class="self" href="#s-807b2563c7d3" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-359d7ca57c62"><details><summary><span class="mark">FAIL</span><span class="sub-name">VisibilityStateEntry interface: attribute startTime</span></summary><pre class="msg">assert_own_property: expected property &quot;startTime&quot; missing</pre></details><a class="self" href="#s-359d7ca57c62" aria-label="Link to this subtest">&para;</a></li>
@@ -176,23 +170,21 @@
 <li class="sub s-fail" id="s-ee53cb682dbc"><details><summary><span class="mark">FAIL</span><span class="sub-name">SVGSVGElement interface: attribute onunhandledrejection</span></summary><pre class="msg">assert_true: The prototype object must have a property &quot;onunhandledrejection&quot; expected true got false</pre></details><a class="self" href="#s-ee53cb682dbc" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-e073e7b6aa19"><details><summary><span class="mark">FAIL</span><span class="sub-name">SVGSVGElement interface: attribute onunload</span></summary><pre class="msg">assert_true: The prototype object must have a property &quot;onunload&quot; expected true got false</pre></details><a class="self" href="#s-e073e7b6aa19" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<p class="omitted">1,779 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
+<p class="omitted">1,781 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
 </div>
 <div class="run">
 <h3 class="run-head"><code>/html/dom/idlharness.https.html?include=(Document|Window)</code> <span class="gate">OK</span> <span class="fcount"><b>298</b> / 298</span></h3>
 <p class="omitted">298 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/html/dom/idlharness.https.html?include=HTML.+</code> <span class="gate">OK</span> <span class="fcount"><b>3,945</b> / 3,951</span></h3>
+<h3 class="run-head"><code>/html/dom/idlharness.https.html?include=HTML.+</code> <span class="gate">OK</span> <span class="fcount"><b>3,947</b> / 3,951</span></h3>
 <ol class="subtests">
 <li class="sub s-fail" id="s-9a967d57f9a7"><details><summary><span class="mark">FAIL</span><span class="sub-name">HTMLMediaElement interface: document.createElement(&quot;video&quot;) must inherit property &quot;getStartDate()&quot; with the proper type</span></summary><pre class="msg">assert_inherits: property &quot;getStartDate&quot; not found in prototype chain</pre></details><a class="self" href="#s-9a967d57f9a7" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-17386df2c411"><details><summary><span class="mark">FAIL</span><span class="sub-name">HTMLMediaElement interface: document.createElement(&quot;audio&quot;) must inherit property &quot;getStartDate()&quot; with the proper type</span></summary><pre class="msg">assert_inherits: property &quot;getStartDate&quot; not found in prototype chain</pre></details><a class="self" href="#s-17386df2c411" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-e48c61f390cd"><details><summary><span class="mark">FAIL</span><span class="sub-name">HTMLMediaElement interface: new Audio() must inherit property &quot;getStartDate()&quot; with the proper type</span></summary><pre class="msg">assert_inherits: property &quot;getStartDate&quot; not found in prototype chain</pre></details><a class="self" href="#s-e48c61f390cd" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-ed3e5f04baea"><details><summary><span class="mark">FAIL</span><span class="sub-name">HTMLMediaElement interface: operation getStartDate()</span></summary><pre class="msg">assert_own_property: interface prototype object missing non-static operation expected property &quot;getStartDate&quot; missing</pre></details><a class="self" href="#s-ed3e5f04baea" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d00dfe4bc272"><details><summary><span class="mark">FAIL</span><span class="sub-name">HTMLCanvasElement interface: operation transferControlToOffscreen()</span></summary><pre class="msg">assert_own_property: interface prototype object missing non-static operation expected property &quot;transferControlToOffscreen&quot; missing</pre></details><a class="self" href="#s-d00dfe4bc272" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-839babe1c0c7"><details><summary><span class="mark">FAIL</span><span class="sub-name">HTMLCanvasElement interface: document.createElement(&quot;canvas&quot;) must inherit property &quot;transferControlToOffscreen()&quot; with the proper type</span></summary><pre class="msg">assert_inherits: property &quot;transferControlToOffscreen&quot; not found in prototype chain</pre></details><a class="self" href="#s-839babe1c0c7" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<p class="omitted">3,945 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
+<p class="omitted">3,947 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
 </div>
 </div>
 </details>
