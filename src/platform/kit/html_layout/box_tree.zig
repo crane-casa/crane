@@ -1062,8 +1062,8 @@ pub const Tree = struct {
     /// how large the window is that it begins in, which is said where they are not horizontal.
     page: Turn = .{},
     window: platform.Size = .{},
-    /// What that is by: how the lines run of the root element, and of its first body, whose node this is.
-    lines_of: struct { root: LayoutStyle.WritingMode = .horizontal_tb, body: LayoutStyle.WritingMode = .horizontal_tb, node: u64 = 0 } = .{},
+    /// What that is by, and which side the lines of the root element begin on: how those of the root element run, and of its first body, whose node this is.
+    lines_of: struct { root: Flow = .{}, body: Flow = .{}, node: u64 = 0 } = .{},
     /// Some box was made whose space is not the page's, `page`'s or a turned box's: until then nobody asks how a space lies.
     has_turned: bool = false,
     /// A fixed box was made in this tree: only then is a level that is
@@ -2336,9 +2336,24 @@ pub const Tree = struct {
         return .of(self.get(self.get(index).parent).style.writing_mode);
     }
 
-    /// How the lines of the page run: as those of the root element, but where that is an HTML html element with a body, and neither has any containment, as
-    /// the body's (CSS Writing Modes 4 8).
-    pub fn principalMode(self: *const Tree) LayoutStyle.WritingMode {
+    /// Which way lines run, and from where.
+    pub const Flow = struct {
+        lines: LayoutStyle.WritingMode = .horizontal_tb,
+        direction: LayoutStyle.Direction = .ltr,
+
+        pub fn of(style: *const LayoutStyle) Flow {
+            return .{ .lines = style.writing_mode, .direction = style.direction };
+        }
+
+        pub fn eql(self: Flow, other: Flow) bool {
+            return self.lines == other.lines and self.direction == other.direction;
+        }
+    };
+
+    /// How the lines of the root element run, and with them those of the page: as it says, but where it is an HTML html element with a body, and neither has
+    /// any containment, as the body says, "instead of from the root element's own values" (CSS Writing Modes 4 8). Chrome (HTMLHtmlElement
+    /// `PropagateWritingModeAndDirectionFromBody`) and Firefox (nsIFrame `PropagateWritingModeToSelfAndAncestors`) take both from it.
+    pub fn principal(self: *const Tree) Flow {
         if (self.lines_of.node == 0) return self.lines_of.root;
         const body = self.of(.{ .id = self.lines_of.node }) orelse return self.lines_of.root;
         return if (self.get(self.root).style.contained or self.get(body).style.contained) self.lines_of.root else self.lines_of.body;
@@ -2998,8 +3013,10 @@ pub const Builder = struct {
             // On a copy of its own: the computed style may be another
             // element's too.
             var blockified = rootStyle(computed);
-            blockified.writing_mode = try self.principalMode(child, computed);
-            const is_turned = self.tree.lines_of.root != .horizontal_tb or self.tree.lines_of.body != .horizontal_tb;
+            const flow = try self.principal(child, computed);
+            blockified.writing_mode = flow.lines;
+            blockified.direction = flow.direction;
+            const is_turned = self.tree.lines_of.root.lines != .horizontal_tb or self.tree.lines_of.body.lines != .horizontal_tb;
             const style = try self.tree.styles.intern(self.allocator, &blockified);
             self.tree.styles.release(self.allocator, computed);
             self.tree.page = .of(style.writing_mode);
@@ -3012,28 +3029,25 @@ pub const Builder = struct {
         if (self.tree.root != none) try self.fixup(self.tree.root);
     }
 
-    /// `Tree.principalMode` before there is a box, and what that is by.
-    fn principalMode(self: *Builder, root: LayoutNode, style: *const LayoutStyle) Allocator.Error!LayoutStyle.WritingMode {
+    /// `Tree.principal` before there is a box, and what that is by.
+    fn principal(self: *Builder, root: LayoutNode, style: *const LayoutStyle) Allocator.Error!Tree.Flow {
         const kept = &self.tree.lines_of;
-        kept.* = .{ .root = style.writing_mode };
-        const body = (try self.bodyOf(root)) orelse return style.writing_mode;
-        const own = (try self.styleOf(body)) orelse return style.writing_mode;
-        defer self.tree.styles.release(self.allocator, own);
-        if (own.display.box == .none or own.display.box == .contents) return style.writing_mode;
-        kept.body = own.writing_mode;
-        kept.node = body.id;
-        return if (style.contained or own.contained) style.writing_mode else own.writing_mode;
-    }
-
-    fn bodyOf(self: *Builder, root: LayoutNode) Allocator.Error!?LayoutNode {
+        kept.* = .{ .root = .of(style) };
         const local, const space = self.reader.name(root);
-        if (space != .html or !std.mem.eql(u8, local, "html")) return null;
+        if (space != .html or !std.mem.eql(u8, local, "html")) return kept.root;
         for (try self.reader.children(root)) |child| {
             if (self.reader.kind(child) != .element) continue;
             const named, const its_space = self.reader.name(child);
-            if (its_space == .html and std.mem.eql(u8, named, "body")) return child;
+            if (its_space != .html or !std.mem.eql(u8, named, "body")) continue;
+            const own = (try self.styleOf(child)) orelse continue;
+            defer self.tree.styles.release(self.allocator, own);
+            // (The first that has a box, as a pass that hears of another one finds it: incremental.zig `markBodies`.)
+            if (own.display.box == .none or own.display.box == .contents) continue;
+            kept.body = .of(own);
+            kept.node = child.id;
+            return if (style.contained or own.contained) kept.root else kept.body;
         }
-        return null;
+        return kept.root;
     }
 
     fn append(self: *Builder, parent: Index, box: Box) Allocator.Error!Index {

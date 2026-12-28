@@ -2512,6 +2512,24 @@ test "a page scrolls to the left when its body is right-to-left, whatever its ht
     }
 }
 
+test "the lines of the root element begin where its body's do, whatever it says itself (CSS Writing Modes 4 8; GitHub #1431)" {
+    const Direction = platform.LayoutStyle.Direction;
+    for ([_]struct { Direction, Direction, bool, f64 }{ .{ .ltr, .rtl, false, 700 }, .{ .rtl, .ltr, false, 0 }, .{ .rtl, .rtl, false, 700 }, .{ .ltr, .rtl, true, 0 } }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(html).style.direction = case[0];
+        f.tree.at(html).style.contained = case[2];
+        // "If all of the above have a computed value other than 'auto', the values are said to be 'over-constrained'": one side of it is what it comes to, by the
+        // direction of what it is in (CSS 2 10.3.3).
+        f.tree.at(body).style = sized(test_tree.block(), 100, 20);
+        f.tree.at(body).style.direction = case[1];
+        f.start();
+        errdefer std.debug.print("html {t}, body {t}\n", .{ case[0], case[1] });
+        try testing.expectEqual(case[3], (try f.rect(body)).x);
+    }
+}
+
 test "a right-to-left page's scroll positions run from 0 to the left, as far as it has something there; a left-to-right one's to the right (CSSOM View 6 `scroll an element`; GitHub #895)" {
     for ([_]struct { platform.LayoutStyle.Direction, [3]f64 }{ .{ .rtl, .{ -50, 0, -100 } }, .{ .ltr, .{ 0, 50, 0 } } }) |case| {
         var f = try Fixture.init();
