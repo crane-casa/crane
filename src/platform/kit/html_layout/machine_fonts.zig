@@ -41,9 +41,9 @@ const Machine = struct {
     fonts: std.ArrayList(*Shaped) = .empty,
     emoji: Joined = .empty,
     /// A test's own fonts, while it runs.
-    of_test: if (builtin.is_test) ?*const Find else void = if (builtin.is_test) null else {},
+    of_test: if (builtin.is_test) ?OfTest else void = if (builtin.is_test) null else {},
 
-    const Find = fn (request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool;
+    const OfTest = struct { data: []const u8 = "", find: *const fn (data: []const u8, request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool };
 };
 
 // process-wide: the fonts of the machine are the same for every page and thread, and so is what they say of a letter
@@ -175,7 +175,7 @@ fn opened(request: *const platform.FallbackRequest) ?*const Shaped {
 
 /// The protocol's `fallbackFont`; false where the platform has not got it.
 pub fn find(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
-    if (builtin.is_test) if (machine.of_test) |own| return own(request, out);
+    if (builtin.is_test) if (machine.of_test) |own| return own.find(own.data, request, out);
     return if (is_there) platform.fallbackFont(request, out) else false;
 }
 
@@ -285,7 +285,7 @@ test "a character that no built-in font has is as wide as in the machine's font,
     const Own = struct {
         var asked: std.atomic.Value(u32) = .init(0);
 
-        fn font(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+        fn font(_: []const u8, request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
             _ = asked.fetchAdd(1, .monotonic);
             if (request.character < 0xE00 or request.character > 0xE7F) return false;
             out.* = .{ .advance = if (request.weight == 700) 0.75 else if (request.has_serifs) 0.625 else 0.5 };
@@ -304,7 +304,7 @@ test "a character that no built-in font has is as wide as in the machine's font,
     const other = width(&style, "\u{915}");
     try testing.expect(before != 8);
     forget();
-    machine.of_test = Own.font;
+    machine.of_test = .{ .find = Own.font };
     defer machine.of_test = null;
     try testing.expectEqual(8, width(&style, thai));
     try testing.expectEqual(other, width(&style, "\u{915}"));
@@ -327,24 +327,29 @@ test "a character that no built-in font has is as wide as in the machine's font,
     try testing.expectEqual(before, width(&style, thai));
 }
 
-test "an emoji is as wide as the one letter that the machine's font has for all of its characters, and each of them by itself without such a letter" {
-    const testing = std.testing;
+/// For a test: `data`, a font of emoji, is the only one of the machine until `end`.
+pub fn begin(data: []const u8) void {
     forget();
-    defer forget();
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const Own = struct {
-        // process-wide: of this test, which nothing of runs beside
-        var data: []const u8 = "";
-
-        fn font(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
-            const facts = glyphs.facts.Facts.of(data, 0).?;
+    machine.of_test = .{ .data = data, .find = struct {
+        fn find(font: []const u8, request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+            const facts = glyphs.facts.Facts.of(font, 0).?;
             const glyph = facts.characters.glyphOf(@intCast(request.character));
             if (glyph == 0 or !request.in_colours) return false;
-            out.* = .{ .data = .from(data), .key = 1, .advance = facts.advanceOf(glyph) };
+            out.* = .{ .data = .from(font), .key = 1, .advance = facts.advanceOf(glyph) };
             return true;
         }
-    };
+    }.find };
+}
+
+pub fn end() void {
+    machine.of_test = null;
+    forget();
+}
+
+test "an emoji is as wide as the one letter that the machine's font has for all of its characters, and each of them by itself without such a letter" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
     const style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
     const width = struct {
         fn of(own: *const platform.LayoutStyle, text: []const u8) f64 {
@@ -353,10 +358,8 @@ test "an emoji is as wide as the one letter that the machine's font has for all 
     }.of;
     const digit = width(&style, "1");
     const heart = width(&style, "\u{2764}");
-    Own.data = try glyphs.made_fonts.emoji(arena.allocator(), &.{.{ "sbix", "" }});
-    forget();
-    machine.of_test = Own.font;
-    defer machine.of_test = null;
+    begin(try glyphs.made_fonts.emoji(arena.allocator(), &.{.{ "sbix", "" }}));
+    defer end();
     for ([_]struct { []const u8, f64 }{
         .{ "\u{1F44D}", 1024 + 8 * 8 },
         .{ "\u{1F468}\u{200D}\u{1F469}", 1024 + 8 * 11 },

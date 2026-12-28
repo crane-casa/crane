@@ -1282,3 +1282,43 @@ test "the letters of a canvas's text stand where its measure has them, filled or
     try std.testing.expectEqual([2]f32{ 0, 3 }, [2]f32{ runs[0].outline, runs[1].outline });
     for (runs) |*run| try std.testing.expectEqual(red, run.paint);
 }
+
+test "an emoji is drawn in the colours of the machine's font, one letter for all of its characters, and is a letter of the text for who reads the list" {
+    const allocator = std.testing.allocator;
+    var files: Files = .{ .allocator = allocator };
+    defer files.deinit();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const made_fonts = glyphs.made_fonts;
+    machine_fonts.begin(try made_fonts.emoji(arena.allocator(), &try made_fonts.layers(arena.allocator())));
+    defer machine_fonts.end();
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    const style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
+    const blue: dl.Paint = .of(.{ .blue = 1, .alpha = 0.5 });
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    // Letter 8 has two layers, one of them in the text's colour; the one for it with a skin tone has none, and its outline is drawn.
+    try writer.oneLine(&style, "a\u{1F44D}b\u{1F44D}\u{1F3FD}", blue, 0);
+    var made = try to.finish(.{ .x = 1, .y = 1 });
+    defer made.deinit();
+    const list = &made.list;
+    const runs = list.tables.glyphs;
+    try std.testing.expectEqual(6, runs.len);
+    const seen = [_]struct { []const u8, u16, ?dl.Color }{
+        .{ "a", 0, blue.color },
+        .{ "\u{1F44D}", 8, null },
+        .{ "", 1, dl.Color.hex(0x00FF00).withAlpha(0.5 * 128.0 / 255.0) },
+        .{ "", 2, blue.color },
+        .{ "b", 0, blue.color },
+        .{ "\u{1F44D}\u{1F3FD}", 12, blue.color },
+    };
+    const wide = 1024 + 8 * 8;
+    for (seen, runs, [_]f32{ 0, 1139, 1139, 1139, 1139 + wide, 2 * 1139 + wide }) |want, *run, x| {
+        try std.testing.expectEqualStrings(want[0], list.textOf(run.text));
+        const ids = dl.some(list.tables.glyph_ids, run.glyphs);
+        try std.testing.expectEqual(1, ids.len);
+        if (want[1] != 0) try std.testing.expectEqual(want[1], ids[0]);
+        try std.testing.expectEqual(x, dl.some(list.tables.glyph_places, run.glyphs)[0].x);
+        if (want[2]) |colour| try std.testing.expectEqual(colour, run.paint.color) else try std.testing.expectEqual(0, run.paint.color.alpha);
+    }
+}
