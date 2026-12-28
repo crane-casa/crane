@@ -10,6 +10,8 @@ const Browser = browser_mod.Browser;
 const BrowserHost = browser_mod.BrowserHost;
 const give_up = @import("give_up");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
+/// It sees memory that is given back twice.
+const Checked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true, .stack_trace_frames = 0 });
 
 /// The loop is in the optimizing compiler's code when the page asks for /loops, and has an end far off, for the test to end behind it.
 const loops =
@@ -122,9 +124,19 @@ const Stands = struct {
     }
 
     fn drop(_: ?*anyopaque) void {}
+
+    /// `BrowserHost.call`, on a thread of the caller's own.
+    fn call(self: *Stands, host: *BrowserHost, answer: *?anyerror) void {
+        host.call(self, run) catch |err| {
+            answer.* = err;
+        };
+    }
 };
 
-fn endsWithout(who: enum { page, worker }) !void {
+/// Whose the script is: a page's, in a command that nobody waits for; a page's, in one whose caller waits; a worker's.
+const Who = enum { page, called, worker };
+
+fn endsWithout(who: Who) !void {
     var tmp = testing.tmpDir(.{ .iterate = true });
     defer tmp.cleanup();
     var other = testing.tmpDir(.{});
@@ -137,25 +149,37 @@ fn endsWithout(who: enum { page, worker }) !void {
     try site.start();
     defer site.stop();
 
-    // What ends with its process gives nothing back: no allocator that looks for leaks.
-    const host = try BrowserHost.start(std.heap.page_allocator, .{ .profile_dir = dir });
+    // What ends with its process gives nothing back: nobody asks this one for what is left, and its own memory stays too.
+    const checked = try std.heap.page_allocator.create(Checked);
+    checked.* = .init;
+    const host = try BrowserHost.start(checked.allocator(), .{ .profile_dir = dir });
     var stands: Stands = .{};
-    try open(host, &site, if (who == .page) "/page" else "/page-of-worker");
-    try site.wait(&.{if (who == .page) .written else .loops});
-    if (who == .page) {
-        try testing.expect(host.post(&stands, Stands.run, Stands.drop));
-        stands.is_there.waitUncancelable(testing.io);
+    const of_page = who != .worker;
+    try open(host, &site, if (of_page) "/page" else "/page-of-worker");
+    try site.wait(&.{if (of_page) .written else .loops});
+    var caller: ?std.Thread = null;
+    var answer: ?anyerror = null;
+    switch (who) {
+        .page => try testing.expect(host.post(&stands, Stands.run, Stands.drop)),
+        .called => caller = try .spawn(.{}, Stands.call, .{ &stands, host, &answer }),
+        .worker => {},
     }
+    if (of_page) stands.is_there.waitUncancelable(testing.io);
     const thread = host.thread.?;
     host.endsWithProcess();
-    try testing.expectEqual(who == .page, host.leaveBehindIfStuck());
+    try testing.expectEqual(of_page, host.leaveBehindIfStuck());
     // It stands there still, and what is asked of it is answered at once: it is gone.
-    if (who == .page) try testing.expectError(error.BrowserGone, open(host, &site, "/reads"));
+    if (of_page) try testing.expectError(error.BrowserGone, open(host, &site, "/reads"));
+    // So is what was asked and is under way.
+    if (caller) |waits| {
+        waits.join();
+        try testing.expectEqual(error.BrowserGone, answer);
+    }
     host.stop();
     try copy(tmp.dir, other.dir);
     // (The process goes on, for once.)
     stands.may_go.set(testing.io);
-    if (who == .page) platform.joinThread(thread);
+    if (of_page) platform.joinThread(thread);
 
     const next = try BrowserHost.start(testing.allocator, .{ .profile_dir = other_dir });
     defer next.stop();
@@ -166,6 +190,10 @@ fn endsWithout(who: enum { page, worker }) !void {
 
 test "a program ends without a page's thread that nothing brings back, and has what the page kept" {
     try endsWithout(.page);
+}
+
+test "a program ends without a page's thread that nothing brings back, and who waits for the call that it is in hears so" {
+    try endsWithout(.called);
 }
 
 test "a program ends without the worker whose script nothing stops, and has what the page kept" {

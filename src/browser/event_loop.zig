@@ -3624,6 +3624,67 @@ test "a loop that leaves with its process drops what other threads posted, taken
     try testing.expectEqualStrings("", log.items);
 }
 
+/// A loop's posted tasks when it is left while it runs one: whoever ends the program does this from another
+/// thread, while the loop's own stands in a script.
+const LeftInTask = struct {
+    ordered: Ordered,
+    loop: *EventLoop,
+    killed: *std.atomic.Value(bool),
+    behind: *Ordered,
+    /// Whether `behind` was dropped by who left the loop: the task that stands may never end.
+    told: bool = false,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *LeftInTask = @ptrCast(@alignCast(data.?));
+        Ordered.run(&self.ordered);
+        self.killed.store(true, .release);
+        self.loop.leave();
+        self.told = self.behind.dropped;
+        self.behind.dropped = false;
+    }
+
+    fn drop(data: ?*anyopaque) void {
+        const self: *LeftInTask = @ptrCast(@alignCast(data.?));
+        Ordered.drop(&self.ordered);
+    }
+
+    /// What was taken before it was left has run and is not dropped; what comes behind is dropped, once.
+    fn check(way: enum { drain, batch }) !void {
+        var log: std.ArrayListUnmanaged(u8) = .empty;
+        defer log.deinit(testing.allocator);
+        var loop = try testLoop();
+        defer endTestLoop(&loop);
+        var killed: std.atomic.Value(bool) = .init(false);
+        loop.agent_killed = &killed;
+        var input: Ordered = .{ .log = &log, .name = 'i' };
+        var before: Ordered = .{ .log = &log, .name = 'b' };
+        var behind: Ordered = .{ .log = &log, .name = 'h' };
+        var left: LeftInTask = .{ .ordered = .{ .log = &log, .name = 'l' }, .loop = &loop, .killed = &killed, .behind = &behind };
+        _ = loop.taskSink().post(.{ .run = &Ordered.run, .drop = &Ordered.drop, .data = &input, .source = .user_input });
+        _ = loop.taskSink().post(before.posted());
+        _ = loop.taskSink().post(.{ .run = &run, .drop = &drop, .data = &left, .source = .internal });
+        _ = loop.taskSink().post(behind.posted());
+        switch (way) {
+            .drain => {
+                loop.takePosted();
+                try testing.expect(loop.drainTasks(TestDocument.classify, noCheckpoint));
+            },
+            .batch => try testing.expect(loop.runPostedWith(TestDocument.classify, noCheckpoint)),
+        }
+        try testing.expectEqualStrings("ibl", log.items);
+        try testing.expect(!input.dropped and !before.dropped and !left.ordered.dropped);
+        try testing.expect(left.told and !behind.dropped);
+    }
+};
+
+test "a loop that is left while a task of its drain runs drops what the drain has not come to, and not what it ran" {
+    try LeftInTask.check(.drain);
+}
+
+test "a loop that is left while it runs what other threads posted drops what it has not come to, and not what it ran" {
+    try LeftInTask.check(.batch);
+}
+
 test "the steps between tasks stop once one of them kills the agent: the urgent posts behind it stay for the loop's end to drop" {
     var loop = try testLoop();
     defer endTestLoop(&loop);
