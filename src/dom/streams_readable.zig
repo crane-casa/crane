@@ -2670,8 +2670,9 @@ const PipeState = struct {
     write_pending: bool = false,
     shutdown_waiting_for_chunk: bool = false,
     /// Step 13's promise, handed out (Deferred.takePromise): only its
-    /// capability, traced from the writer, keeps it while the pipe runs.
-    promise: Deferred,
+    /// capability, traced from the writer, keeps it while the pipe runs. Null
+    /// for a pipe whose promise nobody gets (`pipeUnseen`).
+    promise: ?Deferred,
     /// "Getting a promise to wait for all" of the abort algorithm's actions,
     /// while it waits: its promise is traced from the writer.
     actions: ?*WaitAll = null,
@@ -2729,7 +2730,7 @@ const PipeState = struct {
         invariant.assert(!self.abort_registered, @src());
         self.shutdown_error.clear(self.allocator);
         js.disposeOptional(&self.pending_chunk);
-        self.promise.deinit();
+        if (self.promise) |promise| promise.deinit();
         // (A writer that outlives a pipe which never finished: the source's realm ends. Or the destination ends, and its writer's end drops
         // what the pipe waited for.)
         if (runtime.SlabAllocator.generationOf(self.writer) == self.writer_generation) if (sw.writerOf(self.writer)) |writer| if (writer.pipe == &self.traced) {
@@ -2760,7 +2761,7 @@ const PipeState = struct {
 
     fn tracePipe(traced: *const js.AlgorithmTrace, tracer: *engine.Tracer) void {
         const self: *const PipeState = @alignCast(@fieldParentPtr("traced", traced));
-        self.promise.traceCapability(tracer);
+        if (self.promise) |*promise| promise.traceCapability(tracer);
         if (self.actions) |all| all.deferred.traceCapability(tracer);
         self.shutdown_error.trace(tracer);
     }
@@ -2777,6 +2778,34 @@ pub fn pipeTo(
     prevent_cancel: bool,
     signal: ?*runtime.Instance,
 ) js.Error!Value {
+    return (try startPipe(realm, source, dest, prevent_close, prevent_abort, prevent_cancel, signal, true)).?;
+}
+
+/// The same for an algorithm that sets the promise's [[PromiseIsHandled]] to
+/// true and gives it to nobody: whether it settles, and with what, is not to be
+/// seen, and none is made.
+pub fn pipeUnseen(
+    realm: Realm,
+    source: *runtime.Instance,
+    dest: *runtime.Instance,
+    prevent_close: bool,
+    prevent_abort: bool,
+    prevent_cancel: bool,
+    signal: ?*runtime.Instance,
+) js.Error!void {
+    _ = try startPipe(realm, source, dest, prevent_close, prevent_abort, prevent_cancel, signal, false);
+}
+
+fn startPipe(
+    realm: Realm,
+    source: *runtime.Instance,
+    dest: *runtime.Instance,
+    prevent_close: bool,
+    prevent_abort: bool,
+    prevent_cancel: bool,
+    signal: ?*runtime.Instance,
+    is_seen: bool,
+) js.Error!?Value {
     const allocator = streamSlots(source).allocator;
     // The two are linked, each by its own wrapper: one that is a side of a
     // transform has it from here.
@@ -2791,14 +2820,14 @@ pub fn pipeTo(
     // Step 11: Set source.[[disturbed]] to true.
     streamSlots(source).disturbed = true;
     // Steps 12-13
-    const promise = try Deferred.init(realm);
+    const promise: ?Deferred = if (is_seen) try .init(realm) else null;
     // The pipe's objects are linked for its length, or it does not start.
     js.traceBoth(source, js.slot.pipe_destination, dest, js.slot.pipe_source) catch |err| {
-        promise.deinit();
+        if (promise) |made| made.deinit();
         return err;
     };
     const state = allocator.create(PipeState) catch |err| {
-        promise.deinit();
+        if (promise) |made| made.deinit();
         return err;
     };
     state.* = .{
@@ -2817,9 +2846,9 @@ pub fn pipeTo(
     };
     for (state.streams(), &state.generations) |stream, *generation| generation.* = runtime.SlabAllocator.generationOf(stream);
     // The pipe only settles its promise: handed out.
-    const result = state.promise.takePromise();
+    const result: ?Value = if (state.promise) |*made| made.takePromise() else null;
     sw.writerOf(writer).?.pipe = &state.traced;
-    state.promise.keepCapabilityTraced(writer);
+    if (state.promise) |*made| made.keepCapabilityTraced(writer);
 
     // Step 14: the signal.
     if (signal) |sig| {
@@ -2864,7 +2893,7 @@ pub fn pipeTo(
     // "Closing must be propagated backward".
     if (sw.closeQueuedOrInFlight(dest_slots) or dest_slots.state == .closed) {
         const dest_closed = realm.typeError("the destination writable stream closed before all data could be piped to it") catch |err| {
-            js.dispose(result);
+            if (result) |made| js.dispose(made);
             state.release();
             return err;
         };
@@ -3403,7 +3432,7 @@ fn pipeFinalize(state: *PipeState, err: ?Value) void {
     // Released, the reader and the writer have only each other, and what the
     // writer traces would go with a collection before steps 5-6: the promise is
     // held until they have settled it.
-    state.promise.holdCapabilityStrongly();
+    if (state.promise) |*promise| promise.holdCapabilityStrongly();
     // (The pipe is over: a wait of its own has nothing left to do, and the
     // releases, which reject what it waits for, would only queue it.)
     // Step 1: Perform ! WritableStreamDefaultWriterRelease(writer).
@@ -3420,7 +3449,7 @@ fn pipeFinalize(state: *PipeState, err: ?Value) void {
     // Step 4: If signal is not undefined, remove abortAlgorithm from signal.
     state.leaveSignal();
     // Steps 5-6
-    if (err) |e| state.promise.reject(realm, e) else state.promise.resolveUndefined(realm);
+    if (state.promise) |promise| if (err) |e| promise.reject(realm, e) else promise.resolveUndefined(realm);
     // The error has done its work; and the two ends are each other's no longer.
     state.shutdown_error.clear(state.allocator);
     if (state.whole()) {
