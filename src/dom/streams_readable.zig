@@ -48,10 +48,8 @@ pub const Stream = struct {
     /// The ReadableStream these are the slots of.
     instance: *runtime.Instance,
     state: StreamState = .readable,
-    /// [[storedError]] is set: traced from `instance` (js.slot.stored_error;
-    /// `storedError`), never held strongly - an error that reaches its stream
-    /// (its stack's closures, a property) kept both for the realm's life.
-    has_stored_error: bool = false,
+    /// [[storedError]] (`storedError`): an error that reaches its stream goes with it.
+    stored_error: js.Kept = .{},
     /// A ReadableStreamDefaultReader or ReadableStreamBYOBReader instance;
     /// a traced edge both ways (js.slot.reader, js.slot.stream) while set.
     reader: ?*runtime.Instance = null,
@@ -65,25 +63,27 @@ pub const Stream = struct {
     detached: bool = false,
 
     pub fn deinit(self: *Stream) void {
-        if (self.has_stored_error) js.forgetTraced(self.instance, js.slot.stored_error);
+        self.stored_error.clear(self.allocator);
+    }
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): [[storedError]] (Blink: ReadableStream::Trace visits stored_error_).
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const self = streamOf(instance) orelse return;
+        self.stored_error.trace(tracer);
     }
 
     /// runtime.VTable.ends_plainly. (An edge is its wrapper's, and goes with that.)
     pub fn endsPlainly(state: anytype) bool {
-        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "instance", "state", "has_stored_error", "reader", "controller", "disturbed", "detached" });
+        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "instance", "state", "stored_error", "reader", "controller", "disturbed", "detached" });
         const self: *const Stream = &state._embedded;
-        return !self.has_stored_error;
+        return !self.stored_error.isSet();
     }
 };
 
 /// stream.[[storedError]], OWNED (dispose it): undefined when none is kept -
 /// never set, or its stream's realm gone.
 pub fn storedError(stream: *const Stream) Value {
-    const realm: Realm = .{ .ctx = stream.instance.ctx };
-    if (stream.has_stored_error) {
-        if (js.readTraced(realm, stream.instance, js.slot.stored_error)) |e| return e;
-    }
-    return .{ .value = .undefined, .realm = stream.instance.ctx };
+    return stream.stored_error.getOrUndefined(.{ .ctx = stream.instance.ctx });
 }
 
 /// § 4.4.2 read request.
@@ -698,23 +698,36 @@ pub const ByobRequest = struct {
     /// The ReadableStreamBYOBRequest these are the slots of.
     instance: *runtime.Instance,
     controller: ?*runtime.Instance = null,
-    /// [[view]] is set: traced from `instance` (js.slot.view; `viewOf`),
-    /// never held strongly - the view of a pull-into descriptor's buffer,
-    /// an ArrayBuffer of the reader's realm, kept that realm for as long as
-    /// the request lived (lane rc10: streams/readable-byte-streams/
-    /// crashtests/from-cross-realm.html). Unset once invalidated.
-    has_view: bool = false,
+    /// [[view]] (`viewOf`), never held strongly - the view of a pull-into
+    /// descriptor's buffer, an ArrayBuffer of the reader's realm, kept that
+    /// realm for as long as the request lived (lane rc10: streams/
+    /// readable-byte-streams/crashtests/from-cross-realm.html). Null once
+    /// invalidated.
+    view: ?js.TracedValue = null,
 
     pub fn deinit(self: *ByobRequest) void {
-        if (self.has_view) js.forgetTraced(self.instance, js.slot.view);
+        self.clearView();
+    }
+
+    fn clearView(self: *ByobRequest) void {
+        const view = self.view orelse return;
+        self.view = null;
+        view.release();
+    }
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): [[view]] (Blink: ReadableStreamBYOBRequest::Trace visits view_).
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const self = byobRequestOf(instance) orelse return;
+        if (self.view) |view| view.trace(tracer);
     }
 };
 
 /// request.[[view]], OWNED (dispose it); null once the request is
-/// invalidated, or its view could not be read (its realm gone).
+/// invalidated, or its view could not be read (its agent gone).
 pub fn viewOf(request: *const ByobRequest) ?Value {
-    if (!request.has_view) return null;
-    return js.readTraced(.{ .ctx = request.instance.ctx }, request.instance, js.slot.view);
+    const view = request.view orelse return null;
+    if (view.hold.isEmpty()) return null;
+    return view.holdStrongly() catch null;
 }
 
 // ============================================================================
@@ -1079,7 +1092,7 @@ pub fn errorStream(realm: Realm, stream_instance: *runtime.Instance, e: Value) v
     // Step 3: Set stream.[[storedError]] to e - traced from the stream. One
     // that could not be kept (out of memory) reads as undefined: a stream
     // errors once, so the slot holds no older error.
-    stream.has_stored_error = if (js.keepTracedChecked(stream_instance, js.slot.stored_error, e)) true else |_| false;
+    stream.stored_error.set(stream.allocator, e) catch {};
     // Steps 4-5: nothing more without a reader.
     const reader_instance = stream.reader orelse return;
     const reader = readerSlots(reader_instance);
@@ -2118,14 +2131,13 @@ pub fn byteGetByobRequest(realm: Realm, controller_instance: *runtime.Instance) 
             request.releaseIfUnwrapped(request_generation);
             return null;
         };
-        // Its view, traced from the request's wrapper (just made). A view
-        // that could not be kept leaves no request: its edges end, and its
-        // wrapper, nobody's then, goes with the next collection.
-        js.keepTracedChecked(request, js.slot.view, view) catch {
+        // Its view, traced from the request. A view that could not be kept
+        // leaves no request: its edges end, and its wrapper, nobody's then,
+        // goes with the next collection.
+        slots.view = js.TracedValue.keep(request, view) catch {
             js.forgetBoth(controller_instance, js.slot.byob_request, request, js.slot.controller);
             return null;
         };
-        slots.has_view = true;
         c.byob_request = request;
     }
     // Step 2
@@ -2160,8 +2172,7 @@ fn byteInvalidateByobRequest(c: *ByteController) void {
     if (byobRequestOf(request_instance)) |request| {
         // Steps 2-3
         request.controller = null;
-        if (request.has_view) js.forgetTraced(request.instance, js.slot.view);
-        request.has_view = false;
+        request.clearView();
     }
     // Step 4 - and neither keeps the other any more.
     c.byob_request = null;
@@ -2507,12 +2518,10 @@ const PipeState = struct {
     actions: ?*WaitAll = null,
     /// Pending reactions, read requests and the pipe itself, each holding one reference.
     refs: usize = 1,
-    /// A shutdown action to run once writes finish, and whether an error
-    /// goes with it: the error is traced from the pipe's reader
-    /// (js.slot.pipe_error; `pipeError`) - Blink's PipeToEngine traces its
-    /// shutdown_error_ - never held strongly.
+    /// A shutdown action to run once writes finish, and the error that goes
+    /// with it (`pipeError`): traced as the rest of the pipe is (`tracePipe`).
     pending_action: ?Action = null,
-    has_error: bool = false,
+    shutdown_error: js.Kept = .{},
     finalized: bool = false,
     /// abortAlgorithm is on the signal and holds a reference.
     abort_registered: bool = false,
@@ -2557,6 +2566,7 @@ const PipeState = struct {
         if (self.refs > 0) return;
         // Its signal would run an algorithm on freed memory (GitHub #819).
         invariant.assert(!self.abort_registered, @src());
+        self.shutdown_error.clear(self.allocator);
         js.disposeOptional(&self.pending_chunk);
         self.promise.deinit();
         // (A writer that outlives a pipe which never finished: its realm ends.)
@@ -2590,6 +2600,7 @@ const PipeState = struct {
         const self: *const PipeState = @alignCast(@fieldParentPtr("traced", traced));
         self.promise.traceCapability(tracer);
         if (self.actions) |all| all.deferred.traceCapability(tracer);
+        self.shutdown_error.trace(tracer);
     }
 };
 
@@ -2996,22 +3007,18 @@ fn pipeShutdownWithAction(state: *PipeState, action: PipeState.Action, original_
     pipeAfterWrites(state);
 }
 
-/// Keep the shutdown's error for the steps after the writes: traced from
-/// the pipe's reader, which the pipe acquired for itself
-/// (js.slot.pipe_error). One that could not be kept (out of memory) is lost,
-/// as a failed hold of it always was: the pipe then finalizes with none.
+/// Keep the shutdown's error for the steps after the writes. One that could
+/// not be kept (out of memory) is lost, as a failed hold of it always was: the
+/// pipe then finalizes with none.
 fn pipeKeepError(state: *PipeState, e: Value) void {
     if (!state.whole()) return;
-    js.keepTracedChecked(state.reader, js.slot.pipe_error, e) catch return;
-    state.has_error = true;
+    state.shutdown_error.set(state.allocator, e) catch {};
 }
 
-/// The shutdown's error, OWNED (dispose it), or null when it has none:
-/// undefined when its reader's slot could not be read.
+/// The shutdown's error, OWNED (dispose it), or null when it has none.
 fn pipeError(state: *PipeState) ?Value {
-    if (!state.has_error or !state.whole()) return null;
-    const realm: Realm = .{ .ctx = state.reader.ctx };
-    return js.readTraced(realm, state.reader, js.slot.pipe_error) orelse .{ .value = .undefined, .realm = realm.ctx };
+    if (!state.shutdown_error.isSet() or !state.whole()) return null;
+    return state.shutdown_error.getOrUndefined(.{ .ctx = state.reader.ctx });
 }
 
 /// "Shutdown".
@@ -3247,15 +3254,13 @@ fn pipeFinalize(state: *PipeState, err: ?Value) void {
     state.leaveSignal();
     // Steps 5-6
     if (err) |e| state.promise.reject(realm, e) else state.promise.resolveUndefined(realm);
-    // The error has done its work: the reader keeps it no more; and the two
-    // ends are each other's no longer.
+    // The error has done its work; and the two ends are each other's no longer.
+    state.shutdown_error.clear(state.allocator);
     if (state.whole()) {
-        if (state.has_error) js.forgetTraced(state.reader, js.slot.pipe_error);
         if (sw.writerOf(state.writer)) |writer| writer.pipe = null;
         engine.forgetTracedChild(state.reader, js.slot.pipe_writer);
         engine.forgetTracedChild(state.writer, js.slot.pipe_reader);
     }
-    state.has_error = false;
 }
 
 // ============================================================================
@@ -3273,7 +3278,11 @@ const DefaultTee = struct {
     canceled2: bool = false,
     branch1: ?*runtime.Instance = null,
     branch2: ?*runtime.Instance = null,
+    /// Handed over (Deferred.handOver): read while it is pending (`teeCancel`).
     cancel_promise: Deferred,
+    /// reason1 and reason2, traced with cancelPromise from the branch that is
+    /// not canceled yet (`TeeBranch.traceBranch`).
+    reasons: [2]js.Kept = .{ .{}, .{} },
     /// The reaction to the reader's [[closedPromise]], which errors the
     /// branches when the source errors: a part of this state, which it keeps
     /// while it waits. It holds nothing else: what can error the source reaches
@@ -3298,12 +3307,10 @@ const DefaultTee = struct {
 };
 
 /// Let go of a tee's state; the last holder frees it.
-/// Its reasons and cancelPromise stay in the teed stream's slots - the
-/// stream may be gone already (the branches and the stream are collected
-/// together) - and go with its wrapper.
 fn releaseTee(comptime T: type, state: *T) void {
     state.refs -= 1;
     if (state.refs > 0) return;
+    for (&state.reasons) |*reason| reason.clear(state.allocator);
     state.cancel_promise.deinit();
     state.allocator.destroy(state);
 }
@@ -3353,14 +3360,20 @@ const TeeBranch = struct {
     }
 
     /// While a branch has its algorithms it keeps the tee's cancelPromise,
-    /// which either branch's cancel() may return: pending until both are
-    /// canceled, it is no root for as long as the other is read (Blink's
-    /// TeeEngine traces cancel_promise_).
+    /// which either branch's cancel() may return, and the reason that the
+    /// other was canceled with: pending until both are canceled, they are no
+    /// roots for as long as one is read (Blink's TeeEngine traces
+    /// cancel_promise_ and reason_[0..1], tee_engine.h). A strong hold of a
+    /// reason kept, through a branch canceled while the other waits, the
+    /// stream and - its document destroyed - its realm (lane leak2).
     fn traceBranch(ctx: ?*anyopaque, tracer: *engine.Tracer) void {
         const self: *TeeBranch = @ptrCast(@alignCast(ctx.?));
-        if (self.byte) {
-            @as(*ByteTee, @ptrCast(@alignCast(self.tee))).cancel_promise.traceCapability(tracer);
-        } else @as(*DefaultTee, @ptrCast(@alignCast(self.tee))).cancel_promise.traceCapability(tracer);
+        if (self.byte) traceTee(@as(*ByteTee, @ptrCast(@alignCast(self.tee))), tracer) else traceTee(@as(*DefaultTee, @ptrCast(@alignCast(self.tee))), tracer);
+    }
+
+    fn traceTee(state: anytype, tracer: *engine.Tracer) void {
+        state.cancel_promise.traceCapability(tracer);
+        for (state.reasons) |reason| reason.trace(tracer);
     }
 
     const vtable = Source.VTable{ .start = start, .pull = pull, .cancel = cancelBranch, .deinit = deinitBranch, .attach = attach, .trace = traceBranch };
@@ -3379,10 +3392,9 @@ fn defaultTee(realm: Realm, stream_instance: *runtime.Instance, clone_for_branch
     const allocator = streamSlots(stream_instance).allocator;
     // Step 3: Let reader be ? AcquireReadableStreamDefaultReader(stream).
     const reader = try acquireDefaultReader(stream_instance);
-    // Steps 4-12. cancelPromise is traced from the teed stream, as its
-    // reasons are (`teeCancel`).
+    // Steps 4-12.
     var cancel_promise = try Deferred.init(realm);
-    cancel_promise.traceFrom(stream_instance, js.slot.tee_cancel_promise);
+    cancel_promise.handOver();
     const state = allocator.create(DefaultTee) catch |err| {
         cancel_promise.deinit();
         return err;
@@ -3601,18 +3613,23 @@ fn defaultTeeError(ctx: *anyopaque, _: Realm, _: Value) void {
 
 /// Steps 14-15 (cancel1Algorithm / cancel2Algorithm), for both tee kinds.
 fn teeCancel(comptime T: type, realm: Realm, state: *T, second: bool, reason: Value) js.Error!Value {
-    // 1-2: record this branch's cancelation - its reason traced from the
-    // teed stream, which the branch keeps (TeeBranch.attach): Blink's
-    // TeeEngine traces reason_[0..1] (tee_engine.h). A strong hold of it
-    // kept, through a branch canceled while the other waits, the stream
-    // and - its document destroyed - its realm (lane leak2).
-    try js.keepTracedChecked(state.stream, if (second) js.slot.tee_reason2 else js.slot.tee_reason1, reason);
+    // 4, first: cancelPromise, while its capability keeps it. A source that
+    // has closed has resolved it with undefined, and a branch with a chunk
+    // left may be canceled after that: what is returned then is not told from
+    // it (`cancel` hands on a promise of its own).
+    const result = if (state.cancel_promise.isPending())
+        state.cancel_promise.pendingPromise() orelse return error.OutOfMemory
+    else
+        try realm.promiseResolvedWithUndefined();
+    errdefer js.dispose(result);
+    // 1-2: record this branch's cancelation.
+    try state.reasons[@intFromBool(second)].set(state.allocator, reason);
     if (second) state.canceled2 = true else state.canceled1 = true;
     // 3: both canceled: cancel the stream with the composite reason.
     if (state.canceled1 and state.canceled2) {
-        const reason1 = teeReason(realm, state.stream, js.slot.tee_reason1);
+        const reason1 = state.reasons[0].getOrUndefined(realm);
         defer js.dispose(reason1);
-        const reason2 = teeReason(realm, state.stream, js.slot.tee_reason2);
+        const reason2 = state.reasons[1].getOrUndefined(realm);
         defer js.dispose(reason2);
         const composite = try js.arrayFrom(realm, &.{ reason1, reason2 });
         defer js.dispose(composite);
@@ -3620,14 +3637,7 @@ fn teeCancel(comptime T: type, realm: Realm, state: *T, second: bool, reason: Va
         defer js.dispose(cancel_result);
         state.cancel_promise.resolve(realm, cancel_result);
     }
-    // 4: Return cancelPromise.
-    return state.cancel_promise.promiseOf() orelse error.OutOfMemory;
-}
-
-/// A tee's cancel reason from its stream's `at` slot, OWNED: undefined when
-/// the slot holds none.
-fn teeReason(realm: Realm, stream_instance: *runtime.Instance, at: engine.TracedSlot) Value {
-    return js.readTraced(realm, stream_instance, at) orelse .{ .value = .undefined, .realm = realm.ctx };
+    return result;
 }
 
 // ============================================================================
@@ -3645,7 +3655,11 @@ const ByteTee = struct {
     canceled2: bool = false,
     branch1: ?*runtime.Instance = null,
     branch2: ?*runtime.Instance = null,
+    /// Handed over (Deferred.handOver): read while it is pending (`teeCancel`).
     cancel_promise: Deferred,
+    /// reason1 and reason2, traced with cancelPromise from the branch that is
+    /// not canceled yet (`TeeBranch.traceBranch`).
+    reasons: [2]js.Kept = .{ .{}, .{} },
     /// Holders, as DefaultTee's - with a reaction per reader it has had
     /// (forwardReaderError), and BYOB reads in flight.
     refs: usize = 1,
@@ -3664,10 +3678,9 @@ fn byteTee(realm: Realm, stream_instance: *runtime.Instance) ![2]*runtime.Instan
     const allocator = streamSlots(stream_instance).allocator;
     // Step 3
     const reader = try acquireDefaultReader(stream_instance);
-    // Steps 4-13. cancelPromise is traced from the teed stream, as
-    // defaultTee's.
+    // Steps 4-13.
     var cancel_promise = try Deferred.init(realm);
-    cancel_promise.traceFrom(stream_instance, js.slot.tee_cancel_promise);
+    cancel_promise.handOver();
     const state = allocator.create(ByteTee) catch |err| {
         cancel_promise.deinit();
         return err;

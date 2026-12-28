@@ -35,7 +35,7 @@ pub const StreamState = enum { writable, closed, erroring, errored };
 /// (WritableStreamAbort step 12) and read again only while it is the
 /// pending request (step 5), always pending then: its capability holds it
 /// (Deferred.pendingPromise). Its [[reason]] is traced from the stream
-/// (js.slot.pending_abort_reason; `pendingAbortReason`) - Blink's
+/// (`Stream.pending_abort_reason`) - Blink's
 /// PendingAbortRequest::Trace visits resolver_ and reason_
 /// (writable_stream.cc). Each was a strong hold: an abort waiting for a
 /// write that never settles kept a reason that reaches its stream, and the
@@ -46,8 +46,6 @@ pub const StreamState = enum { writable, closed, erroring, errored };
 /// stays in the slot, traced, until the abort algorithm's promise settles it.
 pub const PendingAbortRequest = struct {
     promise: Deferred,
-    /// [[reason]] is not undefined: kept in the stream's slot.
-    has_reason: bool,
     was_already_erroring: bool,
 };
 
@@ -61,9 +59,8 @@ pub const Stream = struct {
     /// The WritableStream these are the slots of.
     instance: *runtime.Instance,
     state: StreamState = .writable,
-    /// [[storedError]] is set: traced from `instance` (js.slot.stored_error;
-    /// `storedError`), as a ReadableStream's is - never held strongly.
-    has_stored_error: bool = false,
+    /// [[storedError]] (`storedError`), as a ReadableStream's.
+    stored_error: js.Kept = .{},
     writer: ?*runtime.Instance = null,
     controller: ?*runtime.Instance = null,
     /// The write and close requests' promises are handed out (Writable-
@@ -74,6 +71,8 @@ pub const Stream = struct {
     close_request: ?Request = null,
     in_flight_close_request: ?Request = null,
     pending_abort_request: ?PendingAbortRequest = null,
+    /// [[pendingAbortRequest]]'s [[reason]], while the request waits and that is not undefined.
+    pending_abort_reason: js.Kept = .{},
     write_requests: streams_queue.Fifo(Request) = .empty,
     backpressure: bool = false,
     /// HTML [[Detached]] (a transferable object's): set once the stream is
@@ -81,23 +80,21 @@ pub const Stream = struct {
     /// pipe may end and release its lock, but it never transfers again.
     detached: bool = false,
     pub fn deinit(self: *Stream) void {
-        clearStoredError(self);
+        self.stored_error.clear(self.allocator);
+        self.pending_abort_reason.clear(self.allocator);
         if (self.in_flight_write_request) |request| request.drop();
         if (self.close_request) |request| request.drop();
         if (self.in_flight_close_request) |request| request.drop();
-        if (self.pending_abort_request) |r| {
-            r.promise.deinit();
-            if (r.has_reason) js.forgetTraced(self.instance, js.slot.pending_abort_reason);
-        }
+        if (self.pending_abort_request) |r| r.promise.deinit();
         for (self.write_requests.items()) |request| request.drop();
         self.write_requests.deinit(self.allocator);
     }
 
     /// runtime.VTable.ends_plainly: no request of it waits. (An edge is its wrapper's, and goes with that.)
     pub fn endsPlainly(state: anytype) bool {
-        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "instance", "state", "has_stored_error", "writer", "controller", "in_flight_write_request", "close_request", "in_flight_close_request", "pending_abort_request", "write_requests", "backpressure", "detached" });
+        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "instance", "state", "stored_error", "writer", "controller", "in_flight_write_request", "close_request", "in_flight_close_request", "pending_abort_request", "pending_abort_reason", "write_requests", "backpressure", "detached" });
         const self: *const Stream = &state._embedded;
-        return !self.has_stored_error and self.in_flight_write_request == null and self.close_request == null and self.in_flight_close_request == null and self.pending_abort_request == null and self.write_requests.len() == 0;
+        return !self.stored_error.isSet() and !self.pending_abort_reason.isSet() and self.in_flight_write_request == null and self.close_request == null and self.in_flight_close_request == null and self.pending_abort_request == null and self.write_requests.len() == 0;
     }
 
     /// The room of its queue.
@@ -109,7 +106,8 @@ pub const Stream = struct {
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the pending
     /// promises of the stream's requests - [[writeRequests]],
     /// [[inFlightWriteRequest]], [[closeRequest]], [[inFlightCloseRequest]],
-    /// [[pendingAbortRequest]]'s - traced from the stream, never roots
+    /// [[pendingAbortRequest]]'s with its reason -, and [[storedError]],
+    /// traced from the stream, never roots
     /// (Blink: WritableStream::Trace visits each, PendingAbortRequest::Trace
     /// its resolver_; lane leak2). A request settles in its slot and leaves
     /// it after, so no settle finds its promise collected.
@@ -120,32 +118,15 @@ pub const Stream = struct {
         if (self.close_request) |*request| request.trace(tracer);
         if (self.in_flight_close_request) |*request| request.trace(tracer);
         if (self.pending_abort_request) |*request| request.promise.traceCapability(tracer);
+        self.pending_abort_reason.trace(tracer);
+        self.stored_error.trace(tracer);
     }
 };
 
 /// stream.[[storedError]], OWNED (dispose it): undefined when none is kept -
 /// never set, cleared, or its stream's realm gone.
 pub fn storedError(stream: *const Stream) Value {
-    const realm: Realm = .{ .ctx = stream.instance.ctx };
-    if (stream.has_stored_error) {
-        if (js.readTraced(realm, stream.instance, js.slot.stored_error)) |e| return e;
-    }
-    return .{ .value = .undefined, .realm = stream.instance.ctx };
-}
-
-/// Set stream.[[storedError]] to `e` (BORROWED), traced from the stream. One
-/// that could not be kept (out of memory) reads as undefined, never as an
-/// older error: the slot is ended.
-fn setStoredError(stream: *Stream, e: Value) void {
-    stream.has_stored_error = true;
-    js.keepTracedChecked(stream.instance, js.slot.stored_error, e) catch clearStoredError(stream);
-}
-
-/// Set stream.[[storedError]] to undefined.
-fn clearStoredError(stream: *Stream) void {
-    if (!stream.has_stored_error) return;
-    js.forgetTraced(stream.instance, js.slot.stored_error);
-    stream.has_stored_error = false;
+    return stream.stored_error.getOrUndefined(.{ .ctx = stream.instance.ctx });
 }
 
 /// A write's or a close's promise, as the stream keeps it until it settles.
@@ -700,31 +681,16 @@ pub fn abort(realm: Realm, stream_instance: *runtime.Instance, reason_in: Value)
     // Step 9: Let promise be a new promise - handed out at step 12.
     var promise = try Deferred.init(realm);
     errdefer promise.deinit();
-    // Step 10: Set stream.[[pendingAbortRequest]] - its reason traced from
-    // the stream (an undefined one is no value to keep).
-    if (!was_already_erroring) try js.keepTracedChecked(stream_instance, js.slot.pending_abort_reason, reason_in);
+    // Step 10: Set stream.[[pendingAbortRequest]] (an undefined reason is no
+    // value to keep).
+    if (!was_already_erroring) try stream.pending_abort_reason.set(stream.allocator, reason_in);
     const result = promise.takePromise();
     promise.keepCapabilityTraced(stream_instance);
-    stream.pending_abort_request = .{ .promise = promise, .has_reason = !was_already_erroring, .was_already_erroring = was_already_erroring };
+    stream.pending_abort_request = .{ .promise = promise, .was_already_erroring = was_already_erroring };
     // Step 11: If wasAlreadyErroring is false, perform ! WritableStreamStartErroring(stream, reason).
     if (!was_already_erroring) startErroring(realm, stream_instance, reason_in);
     // Step 12: Return promise.
     return result;
-}
-
-/// stream.[[pendingAbortRequest]]'s [[reason]], OWNED (dispose it):
-/// undefined when it has none, or its slot could not be read.
-fn pendingAbortReason(stream: *const Stream, request: PendingAbortRequest) Value {
-    const realm: Realm = .{ .ctx = stream.instance.ctx };
-    if (request.has_reason) {
-        if (js.readTraced(realm, stream.instance, js.slot.pending_abort_reason)) |reason| return reason;
-    }
-    return .{ .value = .undefined, .realm = realm.ctx };
-}
-
-/// The pending abort request has left the stream: its slot ends.
-fn forgetPendingAbortReason(stream: *Stream, request: PendingAbortRequest) void {
-    if (request.has_reason) js.forgetTraced(stream.instance, js.slot.pending_abort_reason);
 }
 
 /// WritableStreamClose(stream). Returns an owned promise.
@@ -846,10 +812,9 @@ fn finishErroring(realm: Realm, stream_instance: *runtime.Instance) void {
     // the stored error.
     if (abort_request.was_already_erroring) return finishAbort(realm, stream, stored_error);
     // Step 12: Let promise be ! stream.[[controller]].[[AbortSteps]](reason).
-    const reason = pendingAbortReason(stream, abort_request);
+    const reason = stream.pending_abort_reason.getOrUndefined(realm);
     defer js.dispose(reason);
-    forgetPendingAbortReason(stream, abort_request);
-    stream.pending_abort_request.?.has_reason = false;
+    stream.pending_abort_reason.clear(stream.allocator);
     const promise = abortSteps(realm, stream.controller.?, reason) catch return dropAbortRequest(stream);
     defer js.dispose(promise);
     // Steps 13-14: settle the abort request's promise with the abort
@@ -884,7 +849,7 @@ fn dropAbortRequest(stream: *Stream) void {
     const request = stream.pending_abort_request orelse return;
     stream.pending_abort_request = null;
     request.promise.deinit();
-    forgetPendingAbortReason(stream, request);
+    stream.pending_abort_reason.clear(stream.allocator);
 }
 
 /// WritableStreamFinishInFlightClose(stream)
@@ -900,7 +865,7 @@ fn finishInFlightClose(realm: Realm, stream_instance: *runtime.Instance) void {
     // Step 6: An erroring stream that closes anyway drops its error and
     // resolves a pending abort.
     if (stream.state == .erroring) {
-        clearStoredError(stream);
+        stream.stored_error.clear(stream.allocator);
         if (stream.pending_abort_request) |abort_request| {
             abort_request.promise.resolveUndefined(realm);
             dropAbortRequest(stream);
@@ -975,7 +940,7 @@ fn markFirstWriteRequestInFlight(stream: *Stream) void {
 /// WritableStreamRejectCloseAndClosedPromiseIfNeeded(stream)
 fn rejectCloseAndClosedPromiseIfNeeded(realm: Realm, stream: *Stream) void {
     // Step 1: Assert: stream.[[state]] is "errored".
-    if (!stream.has_stored_error) return;
+    if (!stream.stored_error.isSet()) return;
     const stored_error = storedError(stream);
     defer js.dispose(stored_error);
     // Step 2: reject and clear a queued close request.
@@ -997,8 +962,9 @@ fn startErroring(realm: Realm, stream_instance: *runtime.Instance, reason: Value
     const controller = controllerSlots(stream.controller.?);
     // Step 5: Set stream.[[state]] to "erroring".
     stream.state = .erroring;
-    // Step 6: Set stream.[[storedError]] to reason.
-    setStoredError(stream, reason);
+    // Step 6: Set stream.[[storedError]] to reason. One that could not be
+    // kept (out of memory) reads as undefined, never as an older error.
+    stream.stored_error.set(stream.allocator, reason) catch {};
     // Steps 7-8: reject the writer's ready promise.
     if (stream.writer) |writer_instance| ensurePromiseRejected(&writerOf(writer_instance).?.ready_promise, reason);
     // Step 9: finish erroring now when nothing is in flight and the sink has
