@@ -7,7 +7,8 @@
 //! is a page that Crane's speed is measured with (tests/perf): a published
 //! figure is then what a page gets that nobody trained on.
 //!
-//! Four groups, each of which counts for as much as any other whatever it runs:
+//! Four groups of pages, each of which counts for as much as any other whatever
+//! it runs:
 //!
 //! - `own`: tests/profile/*.html, small programs written for this, and long
 //!   documents made here (`writeDocuments`), read as HTML and as Markdown;
@@ -18,20 +19,33 @@
 //! - `wpt`: the files of the web platform tests that tests/profile/wpt.txt
 //!   names, a few from every area.
 //!
+//! The files of `own` may be kept, as a site's may (server.zig `may_be_kept`),
+//! so that what keeps them runs as well.
+//!
 //! Every process that a group starts leaves its counters in the group's
 //! directory (counted_runtime.zig).
 //!
-//! Beside them the program is opened once with nothing and once with each page of
-//! `own`, and stays open as a client of its servers has it; it reads one of the
-//! documents as HTML and as Markdown, and each session of `agent` is held once
-//! more: for the list of what runs when (by_use.zig), `lists`. Those processes
-//! count nothing.
+//! Beside them the program runs for the list of what runs when (by_use.zig),
+//! `lists`: once with nothing; with a first small page, in a window and printed;
+//! for a client over DevTools, with an empty page of its own, with that small one
+//! and to its end (`client`); once with each page of `own`; and each session of
+//! `agent` is held once more.
+//!
+//! The first of them, those that are no training page's, are a fifth group,
+//! `start`, with a quarter of another's share. No page of the four waits for a
+//! client, or comes to one that has two ports open. What the counts say never ran
+//! stands apart from the rest of its function (counted_profile.zig
+//! `apart_with_counts`), so each start read a dozen such parts from all over the
+//! program (GitHub #1868).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const testing = std.testing;
 const Server = @import("static_server").Server;
+const cdp = @import("cdp_ws");
+const by_use = @import("by_use.zig");
+const first_calls = @import("first_calls.zig");
 
 pub const Options = struct {
     /// The recording program, the commit of its tree, and the matrix's tool.
@@ -52,12 +66,28 @@ pub const Options = struct {
     calls: ?[]const u8 = null,
 };
 
-/// The directory in `work` that gets those names, a file for each run, and the
-/// file of the one with no page.
+/// The directory in `work` that gets those names, a file for each run.
 pub const lists = "calls";
-pub const at_rest = "at-rest";
 
-pub const groups = [_][]const u8{ "own", "agent", "todomvc", "wpt" };
+/// What the names of the files begin with that are for the first uses
+/// (by_use.zig `Use`, `start` to `leave`). Any other is a training page's.
+const front_files = [by_use.Use.fronts][]const u8{ "at-rest", "first-", "client-", "visit-", "leave-" };
+
+/// Which of the first uses the run is for whose names are in the file `name`;
+/// null: a training page's.
+pub fn frontOf(name: []const u8) ?usize {
+    for (front_files, 0..) |begins, i| if (std.mem.startsWith(u8, name, begins)) return i;
+    return null;
+}
+
+/// A group's directory, and what each of its counts weighs beside another
+/// group's.
+pub const Group = struct { name: []const u8, weight: f64 = 1 };
+
+const start_group = "start";
+pub const groups = [_]Group{ .{ .name = "own" }, .{ .name = "agent" }, .{ .name = "todomvc" }, .{ .name = "wpt" } } ++
+    // Its runs are the lists', which there are none of elsewhere.
+    if (first_calls.supported) [_]Group{.{ .name = start_group, .weight = 0.25 }} else [_]Group{};
 
 /// Runs every training page. A page that fails is named, and fails the
 /// recording: its area would be missing from the profile, and nothing else
@@ -65,13 +95,13 @@ pub const groups = [_][]const u8{ "own", "agent", "todomvc", "wpt" };
 pub fn run(gpa: Allocator, arena: Allocator, io: Io, options: Options) !void {
     const made = try std.fs.path.join(arena, &.{ options.work, "made" });
     try Io.Dir.cwd().createDirPath(io, made);
-    for (groups) |group| try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ options.work, group }));
+    for (groups) |group| try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ options.work, group.name }));
     var made_dir = try Io.Dir.cwd().openDir(io, made, .{});
     defer made_dir.close(io);
     try writeDocuments(arena, io, made_dir);
 
     var runner: Runner = .{ .gpa = gpa, .io = io, .options = options };
-    const own = try Server.start(gpa, io, .{ .root = options.pages, .also = made });
+    const own = try Server.start(gpa, io, .{ .root = options.pages, .also = made, .may_be_kept = true });
     defer own.stop();
     for (try htmlFiles(arena, io, options.pages)) |name| try runner.jobs.append(arena, .{ .group = "own", .what = name, .kind = .{ .page = .{
         .urls = try urls(arena, own.port(), &.{name}),
@@ -83,20 +113,7 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, options: Options) !void {
             try runner.jobs.append(arena, .{ .group = "own", .what = document.name, .kind = .{ .page = .{ .urls = url, .dump = dump } } });
         try runner.jobs.append(arena, .{ .group = "agent", .what = document.name, .kind = .{ .session = url[0] } });
     }
-    if (options.calls != null) {
-        try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ options.work, lists }));
-        try runner.jobs.append(arena, .{ .group = lists, .what = at_rest, .kind = .{ .open = "about:blank" } });
-        for (try htmlFiles(arena, io, options.pages)) |name| try runner.jobs.append(arena, .{ .group = lists, .what = name, .kind = .{ .open = (try urls(arena, own.port(), &.{name}))[0] } });
-        for (documents) |document| {
-            const url = (try urls(arena, own.port(), &.{document.name}))[0];
-            try runner.jobs.append(arena, .{ .group = lists, .what = document.name, .kind = .{ .open = url } });
-            try runner.jobs.append(arena, .{ .group = lists, .what = try std.fmt.allocPrint(arena, "session-{s}", .{document.name}), .kind = .{ .session = url } });
-        }
-        for ([_][]const u8{ "html,links", "markdown" }) |form| try runner.jobs.append(arena, .{ .group = lists, .what = try std.fmt.allocPrint(arena, "dump-{s}", .{form}), .kind = .{ .page = .{
-            .urls = try urls(arena, own.port(), &.{documents[0].name}),
-            .dump = &.{try std.fmt.allocPrint(arena, "--html-dump={s}", .{form})},
-        } } });
-    }
+    if (options.calls != null) try addLists(&runner, arena, own.port());
 
     const list = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ options.pages, "wpt.txt" }), arena, .limited(1 << 20));
     const files = try writeWptPages(arena, io, options.wpt, made_dir, list);
@@ -129,6 +146,45 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, options: Options) !void {
         try std.fmt.allocPrint(arena, "--suites-at-once={d}", .{options.at_once}),
     };
     _ = try runner.start("fw_matrix run", &matrix, "todomvc");
+}
+
+/// Runs only what the list of what runs when is made from: the names go into
+/// `<work>/calls`.
+pub fn runLists(gpa: Allocator, arena: Allocator, io: Io, options: Options) !void {
+    const made = try std.fs.path.join(arena, &.{ options.work, "made" });
+    try Io.Dir.cwd().createDirPath(io, made);
+    var made_dir = try Io.Dir.cwd().openDir(io, made, .{});
+    defer made_dir.close(io);
+    try writeDocuments(arena, io, made_dir);
+    try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ options.work, start_group }));
+    var runner: Runner = .{ .gpa = gpa, .io = io, .options = options };
+    const own = try Server.start(gpa, io, .{ .root = options.pages, .also = made, .may_be_kept = true });
+    defer own.stop();
+    try addLists(&runner, arena, own.port());
+    try runner.runAll(arena);
+}
+
+fn addLists(runner: *Runner, arena: Allocator, port: u16) !void {
+    const io = runner.io;
+    try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ runner.options.work, lists }));
+    const first = (try urls(arena, port, &.{first_page}))[0];
+    const jobs = &runner.jobs;
+    try jobs.append(arena, .{ .group = lists, .what = "at-rest", .kind = .{ .open = "about:blank" } });
+    try jobs.append(arena, .{ .group = lists, .what = "first-open", .kind = .{ .open = first } });
+    for ([_][]const u8{ "html,links", "markdown" }) |form| for ([_][2][]const u8{ .{ "first", first }, .{ "dump", (try urls(arena, port, &.{documents[0].name}))[0] } }) |read|
+        try jobs.append(arena, .{ .group = lists, .what = try std.fmt.allocPrint(arena, "{s}-{s}", .{ read[0], form }), .kind = .{ .page = .{
+            .urls = try arena.dupe([]const u8, &.{read[1]}),
+            .dump = try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "--html-dump={s}", .{form})}),
+        } } });
+    try jobs.append(arena, .{ .group = lists, .what = "client-blank", .kind = .{ .client = .{} } });
+    try jobs.append(arena, .{ .group = lists, .what = "visit-first", .kind = .{ .client = .{ .url = first } } });
+    try jobs.append(arena, .{ .group = lists, .what = "leave-first", .kind = .{ .client = .{ .url = first, .leaves = true } } });
+    for (try htmlFiles(arena, io, runner.options.pages)) |name| try jobs.append(arena, .{ .group = lists, .what = name, .kind = .{ .open = (try urls(arena, port, &.{name}))[0] } });
+    for (documents) |document| {
+        const url = (try urls(arena, port, &.{document.name}))[0];
+        try jobs.append(arena, .{ .group = lists, .what = document.name, .kind = .{ .open = url } });
+        try jobs.append(arena, .{ .group = lists, .what = try std.fmt.allocPrint(arena, "session-{s}", .{document.name}), .kind = .{ .session = url } });
+    }
 }
 
 /// How many web platform tests one process opens, each in a tab of its own.
@@ -172,8 +228,25 @@ const Job = struct {
         session: []const u8,
         /// The program with this page in it, until it rests.
         open: []const u8,
+        /// A client over DevTools (`client`).
+        client: Visit,
     },
 };
+
+/// What a client does with the page that it opened.
+const Visit = struct {
+    /// Where it goes. Null: nowhere, the page stays empty.
+    url: ?[]const u8 = null,
+    /// It closes the page when it has seen it.
+    leaves: bool = false,
+};
+
+/// The group that the counters of a job's process go to; null: they are not
+/// kept. A page's are its group's already when the list has it run again.
+fn countedIn(job: Job) ?[]const u8 {
+    if (!std.mem.eql(u8, job.group, lists)) return job.group;
+    return if (frontOf(job.what) != null) start_group else null;
+}
 
 const Runner = struct {
     gpa: Allocator,
@@ -207,11 +280,11 @@ const Runner = struct {
 
     /// What went wrong with `job`, the `i`th, or null.
     fn runOne(self: *Runner, arena: Allocator, job: Job, i: usize) !?[]const u8 {
-        // What starts the program, and where its counters go: for a list
-        // nowhere, and what starts it sees what is called.
+        // What starts the program: for a list what sees which functions are
+        // called.
         const listed = std.mem.eql(u8, job.group, lists);
-        const starts: []const []const u8 = if (listed) try self.callsOf(arena, job.what, if (job.kind == .open) 3_000 else 60_000) else &.{self.options.program};
-        const group: ?[]const u8 = if (listed) null else job.group;
+        const starts: []const []const u8 = if (listed) try self.callsOf(arena, job.what, if (job.kind == .session) 60_000 else 3_000) else &.{self.options.program};
+        const group = countedIn(job);
         const err_path = try std.fmt.allocPrint(arena, "{s}/{d}.err", .{ self.options.work, i });
         defer Io.Dir.cwd().deleteFile(self.io, err_path) catch {};
         switch (job.kind) {
@@ -225,8 +298,14 @@ const Runner = struct {
                 var argv: std.ArrayList([]const u8) = .empty;
                 try argv.appendSlice(arena, starts);
                 try argv.appendSlice(arena, &.{ "--remote-debugging-port=0", "--mcp-port=0", try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{home}), url });
-                const code = try self.finish(arena, argv.items, null, null, err_path);
+                const code = try self.finish(arena, argv.items, group, null, err_path);
                 return if (code == 0) null else try self.lastWordsOf(arena, code, err_path);
+            },
+            .client => |visit| {
+                const home = try std.fmt.allocPrint(arena, "{s}/{d}.home", .{ self.options.work, i });
+                defer Io.Dir.cwd().deleteTree(self.io, home) catch {};
+                var environ = try self.environOf(arena, group);
+                return try client(self.gpa, arena, self.io, starts, &environ, home, visit);
             },
             .page => |page| {
                 var argv: std.ArrayList([]const u8) = .empty;
@@ -365,6 +444,109 @@ fn session(arena: Allocator, io: Io, program: []const []const u8, environ: *std.
         else => "ended abnormally",
     };
 }
+
+/// A client of the program over DevTools, as Puppeteer and Playwright are: it
+/// makes a browser context and a page in it, goes where `visit` says, looks at
+/// the page, asks it and clicks in it. Then it leaves everything open, or closed
+/// if `visit` says so, until the program is ended, which must be what starts it
+/// (`program`) when it is at rest. What went wrong, or null.
+fn client(gpa: Allocator, arena: Allocator, io: Io, program: []const []const u8, environ: *std.process.Environ.Map, home: []const u8, visit: Visit) !?[]const u8 {
+    var child = try std.process.spawn(io, .{
+        .argv = try std.mem.concat(arena, []const u8, &.{ program, &.{ "--remote-debugging-port=0", "--mcp-port=0", try std.fmt.allocPrint(arena, "--user-data-dir={s}", .{home}), "about:blank" } }),
+        .environ_map = environ,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    errdefer child.kill(io);
+    const port = try portIn(arena, io, try std.fs.path.join(arena, &.{ home, "DevToolsActivePort" }));
+    const ws = try arena.create(cdp.WebSocket);
+    try ws.connect(io, port, try cdp.browserPath(arena, io, port));
+    defer ws.close();
+    var talk: Client = .{ .arena = arena, .io = io, .session = .{ .ws = ws, .gpa = gpa } };
+    _ = try talk.ask("Target.setDiscoverTargets", "{\"discover\":true}");
+    const context = try talk.string("Target.createBrowserContext", "{}", "browserContextId");
+    const page = try talk.string("Target.createTarget", try std.fmt.allocPrint(arena, "{{\"url\":\"about:blank\",\"browserContextId\":\"{s}\"}}", .{context}), "targetId");
+    talk.page = try talk.string("Target.attachToTarget", try std.fmt.allocPrint(arena, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{page}), "sessionId");
+    for ([_][2][]const u8{
+        .{ "Network.enable", "{}" },
+        .{ "Page.enable", "{}" },
+        .{ "Page.getFrameTree", "{}" },
+        .{ "Page.setLifecycleEventsEnabled", "{\"enabled\":true}" },
+        .{ "Runtime.enable", "{}" },
+        .{ "Performance.enable", "{}" },
+        .{ "Log.enable", "{}" },
+        .{ "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}" },
+        .{ "Page.addScriptToEvaluateOnNewDocument", "{\"source\":\"//# sourceURL=training\",\"worldName\":\"training\"}" },
+        .{ "Emulation.setDeviceMetricsOverride", "{\"width\":800,\"height\":600,\"deviceScaleFactor\":1,\"mobile\":false}" },
+    }) |asked| _ = try talk.ask(asked[0], asked[1]);
+    if (visit.url) |url| {
+        _ = try talk.ask("Page.navigate", try std.fmt.allocPrint(arena, "{{\"url\":\"{s}\"}}", .{url}));
+        for (0..500) |_| {
+            if (try talk.says("location.protocol === 'http:' && document.readyState === 'complete'", "true")) break;
+            try io.sleep(.fromMilliseconds(20), .awake);
+        } else return "the page did not load";
+        for ([_][2][]const u8{
+            .{ "document.title", "\"A first page\"" },
+            .{ "document.querySelectorAll('#list > li').length", "3" },
+            .{ "Promise.resolve([...document.querySelectorAll('li')].map((item) => item.textContent).join(' '))", "\"one two three\"" },
+        }) |asked| if (!try talk.says(asked[0], asked[1])) return try std.fmt.allocPrint(arena, "{s} is not {s}", .{ asked[0], asked[1] });
+        const box = try talk.ask("Runtime.evaluate", "{\"expression\":\"(({x, y, width, height}) => [x + width / 2, y + height / 2])(document.querySelector('button').getBoundingClientRect())\",\"returnByValue\":true}");
+        const at = box.object.get("result").?.object.get("value").?.array.items;
+        for ([_][]const u8{ "mousePressed", "mouseReleased" }) |kind| _ = try talk.ask("Input.dispatchMouseEvent", try std.fmt.allocPrint(arena, "{{\"type\":\"{s}\",\"x\":{f},\"y\":{f},\"button\":\"left\",\"clickCount\":1}}", .{ kind, std.json.fmt(at[0], .{}), std.json.fmt(at[1], .{}) }));
+        if (!try talk.says("document.querySelectorAll('#list > li').length", "4")) return "the click added no line";
+    }
+    if (visit.leaves) {
+        talk.page = null;
+        _ = try talk.ask("Target.closeTarget", try std.fmt.allocPrint(arena, "{{\"targetId\":\"{s}\"}}", .{page}));
+        _ = try talk.ask("Target.disposeBrowserContext", try std.fmt.allocPrint(arena, "{{\"browserContextId\":\"{s}\"}}", .{context}));
+    }
+    return switch (try child.wait(io)) {
+        .exited => |code| if (code == 0) null else try std.fmt.allocPrint(arena, "exit {d}", .{code}),
+        else => "ended abnormally",
+    };
+}
+
+/// The port that the program wrote into `path` once it listened.
+fn portIn(arena: Allocator, io: Io, path: []const u8) !u16 {
+    for (0..3_000) |_| {
+        if (Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4096))) |text| {
+            if (std.mem.indexOfScalar(u8, text, '\n')) |end| return std.fmt.parseInt(u16, text[0..end], 10);
+        } else |_| {}
+        try io.sleep(.fromMilliseconds(20), .awake);
+    }
+    return error.DoesNotListen;
+}
+
+/// `client`'s side of its connection.
+const Client = struct {
+    arena: Allocator,
+    io: Io,
+    session: cdp.Session,
+    /// The session of its page. Null: what it asks the browser.
+    page: ?[]const u8 = null,
+
+    /// The result of `method`.
+    fn ask(self: *Client, method: []const u8, params: []const u8) !std.json.Value {
+        const text = try self.session.call(method, params, self.page);
+        defer self.session.gpa.free(text);
+        const answer = try std.json.parseFromSliceLeaky(std.json.Value, self.arena, text, .{ .allocate = .alloc_always });
+        return if (answer == .object) answer.object.get("result") orelse error.Refused else error.Refused;
+    }
+
+    fn string(self: *Client, method: []const u8, params: []const u8, field: []const u8) ![]const u8 {
+        const result = try self.ask(method, params);
+        const value = if (result == .object) result.object.get(field) orelse return error.Refused else return error.Refused;
+        return if (value == .string) value.string else error.Refused;
+    }
+
+    /// Whether `expression` is in the page what `value` is in JSON.
+    fn says(self: *Client, expression: []const u8, value: []const u8) !bool {
+        const result = try self.ask("Runtime.evaluate", try std.fmt.allocPrint(self.arena, "{{\"expression\":{f},\"returnByValue\":true,\"awaitPromise\":true}}", .{std.json.fmt(expression, .{})}));
+        const said = if (result.object.get("result")) |of| of.object.get("value") orelse return false else return false;
+        return std.mem.eql(u8, value, try std.fmt.allocPrint(self.arena, "{f}", .{std.json.fmt(said, .{})}));
+    }
+};
 
 /// The uid that a snapshot (take_snapshot's text) gives the first element of
 /// the role `role`, which stands between spaces: "uid=1_12 button \"Search\"".
@@ -538,7 +720,39 @@ const Text = struct {
     }
 };
 
+/// The first small page of `lists`: a style, a script, a few lines.
+const first_page = "first.html";
+const first_page_text =
+    \\<!DOCTYPE html>
+    \\<html lang="en">
+    \\<head>
+    \\<meta charset="utf-8">
+    \\<title>A first page</title>
+    \\<style>body { font-family: sans-serif; margin: 2em } .note { color: #555 }</style>
+    \\</head>
+    \\<body>
+    \\<h1>A first page</h1>
+    \\<p class="note">It has <a href="/article.html">one link</a> and <span id="count">no</span> lines.</p>
+    \\<ul id="list"></ul>
+    \\<button id="more">More</button>
+    \\<script>
+    \\const list = document.getElementById('list');
+    \\function add(text) {
+    \\  const item = document.createElement('li');
+    \\  item.textContent = text;
+    \\  list.appendChild(item);
+    \\  document.getElementById('count').textContent = list.children.length;
+    \\}
+    \\['one', 'two', 'three'].forEach(add);
+    \\document.getElementById('more').addEventListener('click', () => add('more'));
+    \\</script>
+    \\</body>
+    \\</html>
+    \\
+;
+
 fn writeDocuments(arena: Allocator, io: Io, dir: Io.Dir) !void {
+    try dir.writeFile(io, .{ .sub_path = first_page, .data = first_page_text });
     for (documents) |document| {
         var text: Text = .{ .arena = arena };
         try text.put(
@@ -701,6 +915,42 @@ test "a page of any length, and one that ends with an error" {
     try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{s}/wpt\n", .{path}), try dir.dir.readFileAlloc(testing.io, "err", arena, .unlimited));
     try testing.expectEqual(7, try runner.finish(arena, &.{ "/bin/sh", "-c", "echo x; exit 7" }, null, null, err));
     try testing.expectEqual(255, try runner.finish(arena, &.{ "/bin/sh", "-c", "kill -9 $$" }, null, null, err));
+}
+
+test "the list has a run for each of the first uses, and one for each training page" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var dir = testing.tmpDir(.{});
+    defer dir.cleanup();
+    for ([_][]const u8{ "forms.html", "net.html", "net.js" }) |name| try dir.dir.writeFile(testing.io, .{ .sub_path = name, .data = "" });
+    var environ: std.process.Environ.Map = .init(arena);
+    const path = try dir.dir.realPathFileAlloc(testing.io, ".", arena);
+    var runner: Runner = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .program = "", .commit = "", .fw_matrix = "", .frameworks_dir = "", .pages = path, .wpt = "", .work = path, .at_once = 1, .environ = &environ, .calls = "" } };
+    try addLists(&runner, arena, 80);
+    var fronts: [by_use.Use.fronts]usize = @splat(0);
+    var names: std.StringHashMapUnmanaged(void) = .empty;
+    var pages: usize = 0;
+    for (runner.jobs.items) |job| {
+        try testing.expectEqualStrings(lists, job.group);
+        // Two runs of one name would write one file.
+        try testing.expect(!(try names.getOrPut(arena, job.what)).found_existing);
+        if (frontOf(job.what)) |front| fronts[front] += 1 else pages += 1;
+    }
+    try testing.expectEqualSlices(usize, &.{ 1, 3, 1, 1, 1 }, &fronts);
+    // The two of tests/profile; each document opened, read by an agent, and one of them printed twice.
+    try testing.expectEqual(2 + 2 * documents.len + 2, pages);
+    try testing.expectEqual(0, frontOf("at-rest"));
+    try testing.expectEqual(null, frontOf("net.html"));
+}
+
+test "what a program does before its first page is in the counts too, and no page is there twice" {
+    const open: @FieldType(Job, "kind") = .{ .open = "about:blank" };
+    for ([_][]const u8{ "at-rest", "first-open", "first-markdown", "client-blank", "visit-first", "leave-first" }) |what|
+        try testing.expectEqualStrings("start", countedIn(.{ .group = lists, .what = what, .kind = open }).?);
+    for ([_][]const u8{ "net.html", "session-shop.html", "dump-markdown" }) |what|
+        try testing.expectEqual(null, countedIn(.{ .group = lists, .what = what, .kind = open }));
+    try testing.expectEqualStrings("own", countedIn(.{ .group = "own", .what = "net.html", .kind = open }).?);
 }
 
 test "a snapshot's first element of a role" {
