@@ -6,6 +6,7 @@ const runner_build_mode = @import("tests/wpt_runner/build_mode.zig");
 /// pinned by `zig build test` (`checkEveryTestDirectoryIsASuite`).
 const test_suites = @import("tools/test_suites.zig");
 /// A Debug program that LLVM gets in parts, each in a process of its own (`compileInParts`).
+const ModuleGraph = @import("tools/module_graph.zig").ModuleGraph;
 const program_in_parts = @import("tools/llvm_parts/program_in_parts.zig");
 
 /// THE BUILD SIDE OF THE ENGINE PROTOCOL (docs/engine-protocol.md, 7b): an engine adapter's build options, its
@@ -998,77 +999,6 @@ const suite_platform_line = "pub const platform: ?type = @import(\"platform\");"
 const suite_adapter_import = "engine_adapter";
 const suite_adapter_line = "// The engine adapter's root, whose comptime block names its exports.\ncomptime {\n    _ = @import(\"" ++ suite_adapter_import ++ "\");\n}\n";
 
-/// The build's modules by number, and what each imports, for the checks that ask
-/// something of every module of every program. There are about 1,500 for each
-/// platform, with 90,000 imports between them, and a walk by the modules' own tables
-/// asks a hash map about every import: those walks were half of the 12 to 20 s that
-/// each new configuration took. Made when every module has its imports, at the end
-/// of `build`, and each module is numbered when a walk first meets it.
-const ModuleGraph = struct {
-    gpa: std.mem.Allocator,
-    numbers: std.AutoHashMapUnmanaged(*std.Build.Module, u32) = .empty,
-    modules: std.ArrayList(*std.Build.Module) = .empty,
-    imports: std.ArrayList([]const u32) = .empty,
-    /// The walk that met each module last, and the number of this one.
-    met: std.ArrayList(u32) = .empty,
-    walk: u32 = 0,
-    /// The answers so far, by root: a program is asked about more than once.
-    answers: std.AutoHashMapUnmanaged(*std.Build.Module, []const *std.Build.Module) = .empty,
-
-    /// `root` and all that it imports, and what those import, each once.
-    fn of(graph: *ModuleGraph, root: *std.Build.Module) []const *std.Build.Module {
-        if (graph.answers.get(root)) |known| return known;
-        const gpa = graph.gpa;
-        const start = graph.number(root);
-        graph.walk += 1;
-        graph.met.items[start] = graph.walk;
-        var found: std.ArrayList(*std.Build.Module) = .empty;
-        var pending: std.ArrayList(u32) = .empty;
-        defer pending.deinit(gpa);
-        pending.append(gpa, start) catch @panic("OOM");
-        while (pending.pop()) |at| {
-            found.append(gpa, graph.modules.items[at]) catch @panic("OOM");
-            for (graph.importsOf(at)) |imported| if (graph.met.items[imported] != graph.walk) {
-                graph.met.items[imported] = graph.walk;
-                pending.append(gpa, imported) catch @panic("OOM");
-            };
-        }
-        graph.answers.put(gpa, root, found.items) catch @panic("OOM");
-        return found.items;
-    }
-
-    /// The module of the program of root module `root` whose own root file is
-    /// `sub_path` (relative to the build root); null when none is.
-    fn moduleAt(graph: *ModuleGraph, root: *std.Build.Module, sub_path: []const u8) ?*std.Build.Module {
-        for (graph.of(root)) |module| {
-            const source = module.root_source_file orelse continue;
-            if (source == .src_path and std.mem.eql(u8, source.src_path.sub_path, sub_path)) return module;
-        }
-        return null;
-    }
-
-    fn number(graph: *ModuleGraph, module: *std.Build.Module) u32 {
-        const entry = graph.numbers.getOrPut(graph.gpa, module) catch @panic("OOM");
-        if (!entry.found_existing) {
-            entry.value_ptr.* = @intCast(graph.modules.items.len);
-            graph.modules.append(graph.gpa, module) catch @panic("OOM");
-            graph.imports.append(graph.gpa, &.{}) catch @panic("OOM");
-            graph.met.append(graph.gpa, 0) catch @panic("OOM");
-        }
-        return entry.value_ptr.*;
-    }
-
-    fn importsOf(graph: *ModuleGraph, at: u32) []const u32 {
-        const module = graph.modules.items[at];
-        if (graph.imports.items[at].len != module.import_table.count()) {
-            const numbers = graph.gpa.alloc(u32, module.import_table.count()) catch @panic("OOM");
-            for (module.import_table.values(), numbers) |imported, *n| n.* = graph.number(imported);
-            graph.imports.items[at] = numbers;
-        }
-        return graph.imports.items[at];
-    }
-};
-
 /// The module `root` imports as `name`, or the first that one of its imports
 /// - and theirs - imports as `name`; null when none does.
 fn findImportByName(gpa: std.mem.Allocator, root: *std.Build.Module, name: []const u8) ?*std.Build.Module {
@@ -1448,8 +1378,10 @@ fn makeWithLlvm(b: *std.Build) void {
 /// one with the thread checker or without debug information - made in `parts` parts
 /// (tools/llvm_parts/program_in_parts.zig): the analysis ends before LLVM begins, and
 /// LLVM gets a part at a time. Read once every step exists, and after every check of
-/// the programs' modules: it changes what they are made from.
-fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32) void {
+/// the programs' modules: it changes what they are made from. Fails `check` with the names
+/// of the programs that say in their own code where the startup data is
+/// (src/runtime/engine_startup_of_tests.zig); the engine adapter's own tests may.
+fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, tool: *std.Build.Step.Compile, parts: u32, check: *std.Build.Step) void {
     const makers = startupDataMakers(b, startup_inputs);
     var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -1461,22 +1393,26 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
         if (program.kind != .exe and program.kind != .@"test" and !(program.kind == .lib and program.linkage == .static)) continue;
         if (isDebugThroughLlvm(graph, engine, program)) programs.append(b.allocator, program) catch @panic("OOM");
     }
-    // The most that was seen on any system in December 2026, all of it with the engine's own
-    // tests and in four parts, and a fifth more. The build says so when a step took more, and runs two
-    // beside each other only where the machine has the memory for both.
-    const Memory = struct { analysis: u64, llvm: u64 };
-    const bare: Memory = .{ .analysis = 6_300_000_000, .llvm = 4_000_000_000 };
-    const with_names: Memory = .{ .analysis = 8_000_000_000, .llvm = 6_100_000_000 };
-    const thread_checked: Memory = .{ .analysis = 8_000_000_000, .llvm = 5_800_000_000 };
-    var made: program_in_parts.Programs = .{ .b = b, .tool = tool, .parts = parts };
+    // The most that was seen on any system in December 2026, and a fifth more: of the analysis,
+    // of LLVM on the largest of four parts, and on that of 64. The build says so when a step took
+    // more, and runs two beside each other only where the machine has the memory for both.
+    const Memory = struct { analysis: u64, of_four: u64, of_many: u64 };
+    const bare: Memory = .{ .analysis = 6_300_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
+    const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
+    const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts };
+    var waiting: std.ArrayList(u8) = .empty;
     for (programs.items) |program| {
         const root = program.root_module;
+        if (made.waitsFor(root, makers) and !(engine.facts.startup != null and root.import_table.contains(engine.facts.startup.?.test_import)))
+            waiting.print(b.allocator, "\n  {s} ({s})", .{ program.name, moduleRootName(b, root) }) catch @panic("OOM");
         const memory = if (threadCheckedModule(graph, root) != null) thread_checked else if (root.strip != true) with_names else bare;
         made.analysis_memory = memory.analysis;
-        // Each part has the tables of the whole file, a third of what LLVM holds for one of four.
-        made.llvm_memory = memory.llvm / 3 + memory.llvm * 8 / 3 / parts;
+        // What a part holds goes with its size, down to one with some of the largest functions.
+        made.llvm_memory = memory.of_many + (memory.of_four -| memory.of_many) * 4 / parts;
         _ = made.make(program);
     }
+    if (waiting.items.len > 0) check.dependOn(&b.addFail(b.fmt("these programs have the path of the engine's startup data in their code, and are compiled again whenever its bytes change (src/runtime/engine_startup_of_tests.zig):{s}", .{waiting.items})).step);
 }
 
 /// Whether LLVM makes the code of `program`, a Debug one with the whole browser in it.
@@ -4024,7 +3960,7 @@ pub fn build(b: *std.Build) void {
     const engine_startup_tests = engine.startupTestOptions(b);
     const engine_startup_test_module: ?*std.Build.Module = if (engine_startup_tests) |startup_tests| startup_tests.createModule() else null;
     const no_startup_data = b.addOptions().createModule();
-    const tests_startup_data = engine_startup_test_module orelse no_startup_data;
+    const tests_startup_data = if (engine_startup_tests) |startup_tests| engine_build.Engine.startupOfTests(b, startup_tests, target) else no_startup_data;
     // The startup data every product carries: one module for every products
     // graph, which the engine adapter fills where it makes the rest of its
     // startup data (`addStartupData`, below) - the file its generator wrote
@@ -7739,7 +7675,7 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
-    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 4; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but in an x86-64 ELF program with debug information and without -Dsanitize-thread") orelse 4;
+    const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 64; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but in an x86-64 ELF program with debug information and without -Dsanitize-thread") orelse 64;
     const llvm_parts_module = b.createModule(.{
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
@@ -9415,6 +9351,10 @@ pub fn build(b: *std.Build) void {
     }) |kind| {
         const made = b.addOptions();
         made.addOption([]const u8, "word", "made");
+        // Another program for another tool, though nothing in it reads this: the compiler writes no
+        // file for LLVM of a program that is in its cache, and the tool has it analysed again then,
+        // with other paths in its debug information (main.zig `withOwnCache`).
+        made.addOptionPath("tool", llvm_parts_exe.getEmittedBin());
         const root: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path("tools/llvm_parts/fixture.zig"),
             .target = target,
@@ -9434,8 +9374,9 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "made", .module = made.createModule() },
             },
         };
-        var one: program_in_parts.Programs = .{ .b = b, .tool = llvm_parts_exe, .parts = 1 };
-        var four: program_in_parts.Programs = .{ .b = b, .tool = llvm_parts_exe, .parts = 4, .least = 1 };
+        var fixture_graph: ModuleGraph = .{ .gpa = b.allocator };
+        var one: program_in_parts.Programs = .{ .b = b, .graph = &fixture_graph, .tool = llvm_parts_exe, .parts = 1 };
+        var four: program_in_parts.Programs = .{ .b = b, .graph = &fixture_graph, .tool = llvm_parts_exe, .parts = 4, .least = 1 };
         const object = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
         const apart = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
         // As `giveFunctionsTheirSections` has them at the end, which `make` cannot wait for.
@@ -10150,7 +10091,7 @@ pub fn build(b: *std.Build) void {
     giveFunctionsTheirSections(b);
     makeWithLlvm(b);
     if (llvm_parts > 0) {
-        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts);
+        compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, llvm_parts_check);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
     }
     claimMemory(b, &module_graph, &engine, engine_startup_inputs.items);

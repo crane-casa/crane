@@ -92,7 +92,7 @@ It fails at 12 GB (`--limit=<bytes>` for another limit), and when the build hold
 
 ### A Debug build in parts
 
-Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into four parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. So is every Debug `crane`, `crane-lib` and `crane-webdriver` made, and every test program with the browser in it.
+Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into 64 parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. A part has nothing in it that another part changes, so after a change LLVM gets only the parts that the change is in, one or two of them, and the build takes the objects of all others from the time before. So is every Debug `crane`, `crane-lib` and `crane-webdriver` made, and every test program with the browser in it.
 
 LLVM makes it on every target but x86-64 Linux, where the compiler has a back end of its own for a Debug program. There only a program without debug information (`-Dstrip-programs`, `-Dstrip-tests`) and one with the thread checker go through LLVM: without debug information that back end can take the wrong branch after a comparison of two floats ([#1861](https://github.com/crane-casa/crane/issues/1861)).
 
