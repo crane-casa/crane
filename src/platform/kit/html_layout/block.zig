@@ -3185,7 +3185,7 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
 /// (Its contents are measured once: tables may stand in one another.)
 pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const box = ctx.tree.get(index);
-    const asks = box.replaced != .no or style_mod.resolve(box.style, box.style.width, null) == null or isHeldByContents(box.style);
+    const asks = box.replaced != .no or style_mod.resolve(box.style, box.style.width, null) == null or isHeldByContents(box.style) or holdsTable(ctx.tree, index);
     const sizes: Intrinsic = if (asks) try intrinsicContent(ctx, index) else .{};
     return outerOf(ctx, index, if (asks) &sizes else null);
 }
@@ -3223,6 +3223,8 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
         else if (isHeldByContents(style)) (if (by_ratio) |w| evenly(w) else bothByRatio(style, sizes.?.*, basis, extra, extra_v)) else null;
         inner.min = within(style, inner.min, null, extra, held, 0);
         inner.max = within(style, inner.max, null, extra, held, std.math.inf(f64));
+        // (As wide as its rows make it, whatever width it has: `layoutBlockLevel`.)
+        if (holdsTable(ctx.tree, index)) inner = .{ .min = @max(inner.min, sizes.?.min), .max = @max(inner.max, sizes.?.min) };
     }
     return .{ .min = inner.min + frame + outer_margins, .max = inner.max + frame + outer_margins };
 }

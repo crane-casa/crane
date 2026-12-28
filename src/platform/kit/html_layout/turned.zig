@@ -58,9 +58,11 @@ fn ownTrims(style: *const platform.LayoutStyle) box_tree.Trims {
     return .{ .start = style.text_box_trim_start, .end = style.text_box_trim_end };
 }
 
-/// How wide the content box of box `index` is at the least and at the most by what is in its turned box. Where its line is then says `Tree.askedBaselineOf`, for who names the one that
-/// is `asked` for.
-pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.AskedBaseline) Allocator.Error!block.Intrinsic {
+/// What a grid asks of a box that is to stand by one of its lines: which one, of the box when its content box is `width` wide.
+pub const Asked = struct { baseline: box_tree.AskedBaseline, width: f64 };
+
+/// How wide the content box of box `index` is at the least and at the most by what is in its turned box. Where its line is then says `Tree.askedBaselineOf`, for who has `asked` for it.
+pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocator.Error!block.Intrinsic {
     const tree = ctx.tree;
     const own = tree.turnedIn(index);
     const turn = tree.turnOf(own);
@@ -87,11 +89,23 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.Asked
         const wide = if (style_mod.holdsHeight(style)) block.Midway.contained(tree, index, 0) else try lineWithin(ctx, index, own, around);
         break :held style_mod.clamp(style, wide, style.min_height, style.max_height, around[1], style_mod.sizingExtra(style, pad, style.border, false));
     }, around);
-    const question: box_tree.Item.Across = .{ .available_width = 0, .height = line, .asked = asked orelse tree.itemOf(own).?.across.asked };
+    var question: box_tree.Item.Across = .{ .available_width = 0, .height = line, .asked = tree.itemOf(own).?.across.asked };
+    if (asked) |one| {
+        // (One that is as wide as its contents has said where its line is with how wide it is.)
+        const last = &tree.itemOf(own).?.across;
+        question.asked = one.baseline;
+        if (last.available_width != 0 or !(@abs(last.width - one.width) < 0.01)) question.available_width = one.width;
+    }
     if (!tree.itemOf(own).?.across.isOf(&question)) {
-        tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true };
-        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = question.asked, .trims = ownTrims(style) }, .normal);
-        tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .asked = question.asked, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
+        // (As `layout` offers it to one of that width.)
+        const said: ?f64 = if (question.available_width != 0 and style_mod.resolve(style, style.width, null) != null) question.available_width else null;
+        tree.itemOf(own).?.offered = if (question.available_width != 0) .{ .width = line, .height = question.available_width, .definite = said != null } else .{ .width = line, .by_contents = true };
+        // (For good, whoever is only measured now: a table, a grid or a flex container that is measured does not say where its line is.)
+        ctx.measuring = false;
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = said, .baseline = question.asked, .trims = ownTrims(style) }, .normal);
+        question.width = if (question.available_width != 0) question.available_width else tree.get(own).height;
+        question.baseline = tree.get(own).baseline;
+        tree.itemOf(own).?.across = question;
     }
     // (Of a list box as many rows as it shows: the boxes are as that layout left them, or as the last one did that asked the same.)
     var width = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else tree.itemOf(own).?.across.width;

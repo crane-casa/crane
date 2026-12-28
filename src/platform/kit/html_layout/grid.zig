@@ -1976,9 +1976,14 @@ const Grid = struct {
         for (self.items) |*item| item.takes[0] = item.own;
         if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
         const tree = self.ctx.tree;
-        // (One that says how wide it is was not asked, and where its first line is then nobody knows yet; of any other its last one is not known.)
-        for (self.items) |*item| if (isByBaselineAcross(item) and block.crossesLines(tree.get(item.box).style) and tree.turnedIn(item.box) != box_tree.none and (item.place[0] == .last_baseline or style_mod.resolve(tree.get(item.box).style, tree.get(item.box).style.width, null) != null)) {
-            _ = try turned.widths(self.ctx, item.box, self.baselineAsked(item));
+        // (Those with lines down the column were asked how wide they are by their contents, if at all: where the line is when they are as wide as they will be nobody knows yet.)
+        for (self.items) |*item| if (isByBaselineAcross(item) and block.crossesLines(tree.get(item.box).style) and tree.turnedIn(item.box) != box_tree.none) {
+            const box = tree.get(item.box);
+            const margin = style_mod.margins(box.style, 0);
+            const pad = style_mod.paddings(box.style, 0);
+            const border = box.border();
+            const around = (margin[left] orelse 0) + (margin[right] orelse 0) + border[left] + border[right] + pad[left] + pad[right];
+            _ = try turned.widths(self.ctx, item.box, .{ .baseline = self.baselineAsked(item), .width = @max(0, item.own.max - around) });
         };
         const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
         for ([_]bool{ false, true }) |is_most| {
