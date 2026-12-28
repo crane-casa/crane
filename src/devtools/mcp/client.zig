@@ -13,6 +13,7 @@ const LocalLink = @import("../server.zig").LocalLink;
 const SessionLink = @import("../outbound.zig").SessionLink;
 const held_commands = @import("../held_commands.zig");
 const platform = @import("platform");
+const json_reader = @import("../json_reader.zig");
 
 /// A command's answer: the whole message, parsed. `deinit` frees it.
 pub const Response = struct {
@@ -359,7 +360,7 @@ pub const Client = struct {
     /// it is no JSON object.
     fn parse(self: *Client, text: []const u8) Error!?std.json.Parsed(std.json.Value) {
         if (builtin.mode == .debug) self.counts.parsed_bytes += text.len;
-        const parsed = std.json.parseFromSlice(std.json.Value, self.allocator, text, .{}) catch |err| switch (err) {
+        const parsed = json_reader.parseOwned(self.allocator, text) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };

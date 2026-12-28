@@ -701,8 +701,9 @@ fn hitAt(document: *runtime.Instance, x: f64, y: f64) ?*runtime.Instance {
 /// 0.1) keeps them until approximate geometry lands (roadmap approx-layout,
 /// 0.2); then they are removed and the MCP tools send Puppeteer's public
 /// sequence.
-pub fn dispatchRaw(session: *PageSession, method: []const u8, raw: []const u8) bool {
+pub fn dispatchRaw(session: *PageSession, _: std.mem.Allocator, command: *const json_rpc.Command) bool {
     if (!session.link.is_local) return false;
+    const method = command.method;
     const Action = enum { check, click, hover, drag_start, drag_drop };
     const action: Action = if (std.mem.eql(u8, method, "Input._craneCheckElement"))
         .check
@@ -717,21 +718,7 @@ pub fn dispatchRaw(session: *PageSession, method: []const u8, raw: []const u8) b
     else
         return false;
 
-    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const parsed = json_rpc.parse(arena, raw) catch {
-        dispatch_mod.sendError(session.link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
-        return true;
-    };
-    const cmd = switch (parsed) {
-        .failure => |f| {
-            dispatch_mod.sendError(session.link, f.id, @backingInt(f.code), f.message, null);
-            return true;
-        },
-        .command => |c| c,
-    };
-    const obj = cmd.params.object;
+    const obj = command.params.object;
     const outcome: anyerror!void = switch (action) {
         .check => handleCheckElement(session, obj),
         .click => handleClickElement(session, obj),
@@ -742,11 +729,11 @@ pub fn dispatchRaw(session: *PageSession, method: []const u8, raw: []const u8) b
     outcome catch |err| {
         const code: i32 = if (err == error.Protocol) session.failure.code else @backingInt(json_rpc.Code.server_error);
         const message: []const u8 = if (err == error.Protocol and session.failure.len != 0) session.failure.message() else @errorName(err);
-        dispatch_mod.sendError(session.link, cmd.id, code, message, null);
+        dispatch_mod.sendError(session.link, command.id, code, message, null);
         session.failure.len = 0;
         return true;
     };
-    const reply = json_rpc.encodeRawResult(session.link.allocator, cmd.id, "{}", session.link.sessionId()) catch return true;
+    const reply = json_rpc.encodeRawResult(session.link.allocator, command.id, "{}", session.link.sessionId()) catch return true;
     session.link.send(reply);
     return true;
 }
