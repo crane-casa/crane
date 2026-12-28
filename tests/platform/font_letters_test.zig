@@ -215,6 +215,40 @@ test "a font whose axes a page moves without end keeps so many of its instances"
 }
 
 // The letters outlive the face when they are taken.
+test "a font says whether it has the small capitals that are asked for" {
+    const tag = struct {
+        fn tag(comptime name: *const [4]u8) u32 {
+            return comptime std.mem.readInt(u32, name, .big);
+        }
+    }.tag;
+    const small: []const platform.FontFeature = &.{.{ .tag = tag("smcp"), .value = 1 }};
+    const all: []const platform.FontFeature = &.{ .{ .tag = tag("c2sc"), .value = 1 }, .{ .tag = tag("smcp"), .value = 1 } };
+    const Asked = struct { []const u8, []const platform.FontFeature, bool };
+    for ([_]Asked{
+        .{ support ++ "LinLibertine_Re-4.7.5.woff", small, true },
+        .{ support ++ "LinLibertine_Re-4.7.5.woff", all, true },
+        .{ support ++ "Exo-DemiBold.otf", all, true },
+        // Nobody asked, or for another one, or for one that is off, or for one of two that it has not.
+        .{ support ++ "Exo-DemiBold.otf", &.{}, false },
+        .{ support ++ "Exo-DemiBold.otf", &.{.{ .tag = tag("dlig"), .value = 1 }}, false },
+        .{ support ++ "Exo-DemiBold.otf", &.{.{ .tag = tag("smcp"), .value = 0 }}, false },
+        .{ support ++ "Exo-DemiBold.otf", &.{ .{ .tag = tag("smcp"), .value = 1 }, .{ .tag = tag("unic"), .value = 1 } }, false },
+        // A font with none.
+        .{ "fonts/noto/noto-sans-v8-latin-regular.woff", small, false },
+        .{ "fonts/Ahem.ttf", small, false },
+    }) |asked| {
+        errdefer std.debug.print("{s}, {d} features\n", .{ asked[0], asked[1].len });
+        const file = try readFont(asked[0]);
+        defer testing.allocator.free(file);
+        var own = limits;
+        own.features = asked[1].ptr;
+        own.feature_count = @intCast(asked[1].len);
+        var face = try platform.decodeFont(testing.allocator, .from(file), .{}, own);
+        defer face.deinit(testing.allocator);
+        try testing.expectEqual(asked[2], face.letters.?.has_small_capitals);
+    }
+}
+
 test "the letters are the taker's" {
     const file = try readFont("fonts/Ahem.ttf");
     defer testing.allocator.free(file);
