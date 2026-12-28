@@ -73,11 +73,38 @@ fn engages() !void {
     {
         // Markup the fast fragment parser rejects whole for its first element: the rest of it
         // is still taken in runs, inside the elements the tree builder opened token by token.
-        const input = try std.mem.concat(testing.allocator, u8, &.{ "<main><img src=x.png>", ten, "<input value=1>", ten, "<!-- c -->", ten, "</main>" });
+        const input = try std.mem.concat(testing.allocator, u8, &.{ "<main><select></select>", ten, "<input type=radio value=1>", ten, "<!-- c -->", ten, "</main>" });
         defer testing.allocator.free(input);
         const counts = try hold(document, .{ .data = input, .context = "div" });
         try expectAtLeast(30 * 22 - 2 * counts.runs, counts.nodes);
     }
+}
+
+/// A list's rows as a page of forms writes them: a checkbox, a label, a button and a picture in each, in no form.
+fn controlRuns() !void {
+    const browser = try dom_dump.openPage();
+    defer dom_dump.closePage(browser);
+    const document = browser.current_context.?.document_instance orelse return error.NoDocument;
+    const row = "<li class=todo><div class=view><input class=toggle type=checkbox checked><label>Buy milk</label><button class=destroy>x</button><img src=a.png alt=a></div><input type=hidden name=h><input class=edit value='Buy milk'></li>";
+    var rows: std.ArrayList(u8) = .empty;
+    defer rows.deinit(testing.allocator);
+    for (0..20) |_| try rows.appendSlice(testing.allocator, row);
+    const input = try std.mem.concat(testing.allocator, u8, &.{ "<!doctype html><title>t</title><ul>", rows.items, "</ul>" });
+    defer testing.allocator.free(input);
+    // li, div, input, label and its text, button and its, img, and two inputs: all in runs, but for what an element left open by one run holds
+    // behind its end tag.
+    const counts = try hold(document, .{ .data = input });
+    try expectAtLeast(20 * 10 + 1 - 2 * counts.runs, counts.nodes);
+    try expectAtLeast(counts.runs, 3);
+    // In a form each control belongs to it, which is the tree builder's to say: a run ends there, and none has one.
+    const in_form = try std.mem.concat(testing.allocator, u8, &.{ "<!doctype html><title>t</title><form><ul>", rows.items, "</ul></form>" });
+    defer testing.allocator.free(in_form);
+    const formed = try hold(document, .{ .data = in_form });
+    try testing.expect(formed.nodes < counts.nodes / 2);
+}
+
+test "parse2: controls and images go into the DOM in content runs where no form is open (GitHub #1992)" {
+    try onFreshThread(controlRuns);
 }
 
 test "parse2: simple markup goes into the DOM in content runs, in a document and between what a run does not take" {
@@ -183,10 +210,11 @@ fn randomMarkup(random: std.Random, allocator: Allocator, out: *std.ArrayList(u8
     const texts = [_][]const u8{ "x", "some words", " ", "\n  ", "&amp;", "&mdash; y", "\u{e9}\u{4e2d}", "a &lt; b" };
     const attributes = [_][]const u8{ "", "", "", " class=\"a b\"", " id=q", " title='t &amp; u'", " data-n=\"1\" hidden", "\n class=\"c\"" };
     const breaks = [_][]const u8{
-        "<img src=x>", "<!--c-->",  "</p>",       "</div>",                "<input>", "<svg><g/></svg>",        "&copy z",            "\r\n",     "\x00",       "<tr>",     "<td>",      "<li>",
-        "</b>",        "</a>",      "<select>",   "</select>",             "<form>",  "</form>",                "<template>",         "</table>", "<frameset>", "<button>", "</button>", "<nobr>",
-        "<option>",    "<caption>", "</caption>", "<div class=a class=b>", "<br/>",   "<hr>",                   "<script>s</script>", "</br>",    "<h1>",       "</tr>",    "<my-el>",   "<b is=x-y>",
-        "<object>",    "</object>", "<ruby><rt>", "<math><mi>",            "</math>", "<textarea>t</textarea>", "<DIV Title=X>",      "<",        "</",         "&",        "<p",        "<colgroup>",
+        "<img src=x>",         "<!--c-->",                      "</p>",                       "</div>",                "<input>",          "<svg><g/></svg>",    "&copy z",            "\r\n",     "\x00",        "<tr>",     "<td>",      "<li>",
+        "</b>",                "</a>",                          "<select>",                   "</select>",             "<form>",           "</form>",            "<template>",         "</table>", "<frameset>",  "<button>", "</button>", "<nobr>",
+        "<option>",            "<caption>",                     "</caption>",                 "<div class=a class=b>", "<br/>",            "<hr>",               "<script>s</script>", "</br>",    "<h1>",        "</tr>",    "<my-el>",   "<b is=x-y>",
+        "<input type=hidden>", "<input type=checkbox checked>", "<input type=radio checked>", "<input type=IMAGE>",    "<label>x</label>", "<button>x</button>", "<label>",            "</label>", "<img alt=x>", "<object>", "</object>", "<ruby><rt>",
+        "<math><mi>",          "</math>",                       "<textarea>t</textarea>",     "<DIV Title=X>",         "<",                "</",                 "&",                  "<p",       "<colgroup>",
     };
     var open: [24][]const u8 = undefined;
     var depth: usize = 0;

@@ -439,6 +439,7 @@ touched: both its sides run the harness of one tree.
 | `dom.inner-html-set` | `innerHTML =` a 100-item list (the fragment parser) | |
 | `dom.inner-html-get` | reading `innerHTML` of 1,000 items (the serializer), two elements in turn | |
 | `dom.insert-adjacent-html` | `insertAdjacentHTML('beforeend', ...)` | |
+| `dom.inner-html-controls` | `innerHTML =` a 100-item list whose rows have a checkbox, a label, a button and a field (GitHub #1972; workloads/innerhtml-controls.html) | |
 | `events.dispatch` | `dispatchEvent` to a target 10 deep, a capture and a bubble listener per level | |
 | `events.add-remove-listener` | `addEventListener` + `removeEventListener` | |
 | `events.custom-event` | `new CustomEvent` with a detail, dispatched to one listener | |

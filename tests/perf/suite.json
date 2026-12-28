@@ -39,6 +39,7 @@
     {"page": "workloads/style-custom.html", "kind": "timed", "timeout_s": 600, "workloads": ["style.custom-shared-3000", "style.custom-unique-3000", "style.custom-one"]},
     {"page": "workloads/adopted.html", "kind": "timed", "timeout_s": 600, "workloads": ["style.adopted-set", "style.adopted-push-pop", "style.adopted-read", "style.adopted-array-construct"]},
     {"page": "workloads/innerhtml.html", "kind": "timed", "timeout_s": 600, "workloads": ["dom.inner-html-set", "dom.inner-html-get", "dom.insert-adjacent-html"]},
+    {"page": "workloads/innerhtml-controls.html", "kind": "timed", "timeout_s": 600, "workloads": ["dom.inner-html-controls"]},
     {"page": "workloads/events.html", "kind": "timed", "timeout_s": 600, "workloads": ["events.dispatch", "events.add-remove-listener", "events.custom-event"]},
     {"page": "workloads/event-kinds.html", "kind": "timed", "timeout_s": 600, "workloads": ["events.unheard", "events.listener", "events.listener-object", "events.target-unheard", "events.target-listener", "events.target-listener-object", "events.window-listener", "events.signal-handler", "events.target-new-event", "events.window-new-event", "events.click", "events.click-heard", "events.target-add-remove", "events.listener-once", "events.add-remove-once", "events.target-many-types", "events.add-remove-many"]},
     {"page": "workloads/event-calls.html", "kind": "timed", "timeout_s": 600, "workloads": ["events.create-init", "events.handler-set", "events.composed-path", "events.check"]},

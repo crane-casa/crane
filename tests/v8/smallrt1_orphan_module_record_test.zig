@@ -68,7 +68,7 @@ fn none(_: ?*anyopaque, _: *protocol.ModuleRecord, _: protocol.ModuleRequest) ?*
 /// A module, parsed, linked and evaluated in `realm`, that hands the page a
 /// function touching import.meta only when called.
 fn runModule(realm: runtime.Context) !*protocol.ModuleRecord {
-    const record = switch (try protocol.parseModule(realm, "globalThis.metaUrl = () => import.meta.url;", .{}, "https://example.test/dir/m.js", &stand_in)) {
+    const record = switch (try protocol.parseModule(realm, "globalThis.metaUrl = () => import.meta.url;", .{}, "https://example.test/dir/m.js", .{ .module = &stand_in, .referrer = "" })) {
         .record => |r| r,
         .parse_error => |e| {
             e.release();

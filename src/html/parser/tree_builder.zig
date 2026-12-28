@@ -1590,7 +1590,14 @@ pub const TreeBuilder = struct {
                 if (run_scope_stops.has(elements[i].tag_id)) return null;
             }
         }
-        var base: fast_fragment.Base = .{ .model = model };
+        // "Create an element for the token" step 13 gives a control the form of the form element pointer, but in a template.
+        var base: fast_fragment.Base = .{ .model = model, .controls = self.form_element == null };
+        // "In body", an "input" start tag, the fragment case: one in a select's own content is ignored.
+        if (self.fragmentContextIs("select")) base.controls = false;
+        if (base.controls) for (elements) |element| if (run_control_stops.has(element.tag_id)) {
+            base.controls = false;
+            break;
+        };
         // "Reconstruct the active formatting elements" does nothing: the last entry, if any,
         // is a marker or an open element - before the run, and after each pop inside it, which
         // takes the run's own entry off the list.
@@ -1608,6 +1615,8 @@ pub const TreeBuilder = struct {
 
     const run_scope_ends = tag_name_intern.TagSet(&.{ "table", "td", "th", "template", "html" });
     const run_scope_stops = tag_name_intern.TagSet(&.{ "p", "select" });
+    /// Where one of these is open, the start tag of a control may do more than insert it ("in body": "button", "input").
+    const run_control_stops = tag_name_intern.TagSet(&.{ "button", "select" });
 
     /// HTML "abort a parser" step 4. This is an actual stack removal, with
     /// the same finished-parsing-children callbacks as the normal end, but

@@ -3,12 +3,15 @@
 //! forum is 23 of 100 of all that this thread does until `load`.
 //!
 //! - Counted: the instructions of the page's thread for a page with such a module, against the same page with a comment of the same length.
+//! - Shared: V8 keeps what a text was compiled to for the next document that asks for the same (GitHub #1973, speedo1_script_documents_test.zig), one that
+//!   another thread parsed as any other, and for whom: the documents of one origin below one site, and no other.
 //! - Guarded: a module does and says what it did - its imports and exports, its place among the others, `import.meta`, its errors with their
 //!   places, `import()` of it - whether another thread parsed it or not; and a page that goes while a parse runs leaves nothing behind.
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
 const engine = @import("engine");
+const runtime = @import("runtime");
 const instruction_count = @import("instruction_count");
 const loop_settle = @import("loop_settle.zig");
 const http = @import("module1_http_server.zig");
@@ -219,4 +222,90 @@ test "a page that goes while its module is being parsed leaves nothing" {
         for (0..turns) |_| _ = try page.browser.runEventLoopBlocking(1);
         if (turns % 2 == 1) try page.browser.navigate("about:blank", .window);
     }
+}
+
+extern fn crane_test_hold_script_streams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) void;
+
+/// How many texts other threads have parsed for an agent.
+const Parses = struct {
+    count: std.atomic.Value(u32) = .init(0),
+
+    fn one(context: *anyopaque) void {
+        const self: *Parses = @ptrCast(@alignCast(context));
+        _ = self.count.fetchAdd(1, .acq_rel);
+    }
+};
+
+/// How many scripts and modules of the Browser's agent V8 had compiled before.
+fn compiledBefore(browser: *browser_mod.Browser) !i64 {
+    const Read = struct {
+        value: i64 = -1,
+        fn steps(data: ?*anyopaque) void {
+            const read: *@This() = @ptrCast(@alignCast(data.?));
+            const counters = engine.diagnosticCounters(testing.allocator) catch return;
+            defer testing.allocator.free(counters);
+            for (counters) |c| if (std.mem.eql(u8, c.name, "scripts_compiled_before")) {
+                read.value = c.value;
+            };
+        }
+    };
+    var read: Read = .{};
+    try engine.runInRealm(browser.getRealm() orelse return error.NoRealm, Read.steps, &read);
+    if (read.value < 0) return error.NoSuchCounter;
+    return read.value;
+}
+
+test "a module that another thread parsed is compiled once for the documents of one origin below one site, and anew for any other" {
+    if (@import("builtin").mode != .debug) return error.SkipZigTest;
+    // Each document's module is its own, whoever compiled it: its variables, and what it knows of its URL.
+    const big = try module("let runs = 0;\n", 60_000, "runs += 1; globalThis.ran = 'run ' + runs + ' of ' + import.meta.url + ' in ' + location.host; parent.postMessage(globalThis.ran, '*');");
+    defer testing.allocator.free(big);
+    const routes = [_]http.Route{
+        .{ .path = "/big.js", .body = big },
+        .{ .path = "/frame.html", .body = "<!doctype html><script type=module src='http://own.test/big.js'></script>", .content_type = "text/html" },
+    };
+    const page = try Page.open(&routes, "<!doctype html><body><script>globalThis.seen = []; onmessage = (e) => seen.push(e.data);</script>");
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    var parses: Parses = .{};
+    crane_test_hold_script_streams(page.browser.getAgent().?, &.{ .context = &parses, .call = Parses.one });
+    defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+
+    const Step = struct { top: []const u8, frame: []const u8, found: i64 };
+    var top: []const u8 = "own.test";
+    var wrong: usize = 0;
+    for ([_]Step{
+        .{ .top = "own.test", .frame = "own.test", .found = 0 },
+        .{ .top = "own.test", .frame = "own.test", .found = 1 },
+        // Another origin of the same site, and another site, both below this one.
+        .{ .top = "own.test", .frame = "a.own.test", .found = 0 },
+        .{ .top = "own.test", .frame = "other.test", .found = 0 },
+        .{ .top = "own.test", .frame = "other.test", .found = 1 },
+        // The first origin below another site, and that site below itself.
+        .{ .top = "other.test", .frame = "own.test", .found = 0 },
+        .{ .top = "other.test", .frame = "other.test", .found = 0 },
+        .{ .top = "other.test", .frame = "own.test", .found = 1 },
+        // Back: the first ones' is there still.
+        .{ .top = "own.test", .frame = "own.test", .found = 1 },
+    }, 0..) |step, i| {
+        var text: [256]u8 = undefined;
+        if (!std.mem.eql(u8, top, step.top)) {
+            top = step.top;
+            try page.browser.navigate(try std.fmt.bufPrint(&text, "http://{s}/page.html", .{top}), .window);
+            try loop_settle.settle(page.browser);
+        }
+        const parsed = parses.count.load(.acquire);
+        // (A text of its own each time: the same one would be found compiled, and be counted.)
+        try page.browser.current_context.?.runScript(try std.fmt.bufPrint(&text, "seen.length = 0; document.body.append(Object.assign(document.createElement('iframe'), {{ src: 'http://{s}/frame.html#{d}' }}));", .{ step.frame, i }));
+        const before = try compiledBefore(page.browser);
+        try loop_settle.settle(page.browser);
+        const found = try compiledBefore(page.browser) - before;
+        const said = try page.said();
+        defer testing.allocator.free(said);
+        const expected = try std.fmt.bufPrint(&text, "run 1 of http://own.test/big.js in {s}", .{step.frame});
+        if (found == step.found and parses.count.load(.acquire) == parsed + 1 and std.mem.eql(u8, expected, said)) continue;
+        std.debug.print("{s} below {s}: {d} found compiled for {d}; {d} parsed by another thread; it said {s}\n", .{ step.frame, step.top, found, step.found, parses.count.load(.acquire) - parsed, said });
+        wrong += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
 }
