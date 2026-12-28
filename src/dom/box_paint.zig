@@ -19,6 +19,7 @@ const highlight_paint = @import("highlight_paint.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const canvas_colors = @import("canvas_colors.zig");
 const image_sources = @import("image_sources.zig");
+const interfaces = @import("interfaces");
 const node_holds = @import("node_holds.zig");
 const print_marks = @import("print_marks.zig");
 const layout_source = @import("layout_source.zig");
@@ -68,7 +69,7 @@ pub const Picturing = struct {
     waits: bool = false,
     /// In the middle of a layout no drawing is read as a document: each is the picture that a decoder makes of it (float_shapes.zig).
     only_pixels: bool = false,
-    /// The pictures that files bring with them, by the element that has each: held.
+    /// The pictures that files bring with them, by the element that has each, or by the address in the style: held.
     brought: std.AutoHashMapUnmanaged(*const anyopaque, ?*available_images.Image) = .empty,
     /// The texts of each document's list items.
     counted: std.AutoHashMapUnmanaged(*Instance, ?*generated_text.GeneratedText) = .empty,
@@ -249,8 +250,13 @@ pub const Picturing = struct {
         const document = documentOf(node) orelse return null;
         const its = resource_loading.pictureOf(document, url.*) orelse {
             if (self.only_pixels) return null;
-            const file = try self.namedFile(resource_loading.documentOf(document, url) orelse return null, url.url, document);
-            return drawn(file orelse return null);
+            if (resource_loading.documentOf(document, url)) |named| return drawn(try self.namedFile(named, url.url, document) orelse return null);
+            // A document that no window shows loads nothing, and has the pictures that it brings.
+            if (!std.ascii.startsWithIgnoreCase(url.url, "data:") or (interfaces.Document.get_defaultView(document) catch null) != null) return null;
+            const brought = try self.brought.getOrPut(self.keep, url.url.ptr);
+            if (!brought.found_existing) brought.value_ptr.* = available_images.ofData(document.ctx.allocator, url.url);
+            const own = brought.value_ptr.* orelse return null;
+            return self.pictureFrom(&.{ .size = own.sizeOf(), .encoded = @constCast(own.encoded orelse return null) }, url.url, document, to);
         };
         return self.pictureFrom(&its, url.url, document, to);
     }

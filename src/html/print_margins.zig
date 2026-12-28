@@ -213,7 +213,7 @@ fn fill(node: *NodeBase, text: []const u8) Allocator.Error!void {
 
 /// The address of `page` as Chrome prints it: without a user's name and password. OWNED.
 fn addressOf(page: *Instance, allocator: Allocator) Allocator.Error![]u8 {
-    const all = dom.document_internals.getURL(page) orelse "";
+    const all = dom.document_internals.documentURL(page) orelse "";
     const start = (std.mem.find(u8, all, "://") orelse return allocator.dupe(u8, all)) + 3;
     const end = std.mem.findAnyPos(u8, all, start, "/?#") orelse all.len;
     const at = std.mem.findScalarLast(u8, all[start..end], '@') orelse return allocator.dupe(u8, all);

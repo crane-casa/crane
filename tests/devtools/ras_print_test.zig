@@ -162,6 +162,18 @@ test "a header and a footer are on each sheet, with what a client writes there" 
         try testing.expectEqual(2, count(pdf, "/URI(https://header.example/)"));
     }
     {
+        // The pictures that a template brings are there, as an element and as a background, and so is a colour that it insists on.
+        const pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC";
+        const pdf = try file(page, .{
+            .displayHeaderFooter = true,
+            .headerTemplate = "<img style='height:20px' src='" ++ pixel ++ "'>",
+            .footerTemplate = "<div style='-webkit-print-color-adjust:exact;width:20px;height:20px;background:url(" ++ pixel ++ ")'></div><img src='https://header.example/not-asked-for.png'>",
+            .pageRanges = "1",
+        });
+        defer testing.allocator.free(pdf);
+        try testing.expectEqual(2, count(pdf, "/Subtype/Image"));
+    }
+    {
         // Who writes none has the date and the title, the address and the number, as in Chrome.
         const pdf = try file(page, .{ .displayHeaderFooter = true, .marginTop = 1, .marginBottom = 1, .pageRanges = "3" });
         defer testing.allocator.free(pdf);
