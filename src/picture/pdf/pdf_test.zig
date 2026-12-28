@@ -461,6 +461,35 @@ test "a filter of colours alone, and the shadow of one, leave what they are of a
     try testing.expectEqual(2, read.countOf("/Subtype/Image"));
 }
 
+test "what is behind a pane of glass is a picture as large as that, and what is on it is not" {
+    const allocator = testing.allocator;
+    var b: dl.Builder = .init(allocator);
+    defer b.deinit();
+    const font = try b.font(.{ .data = glyphs.sample }, &.{});
+    try run(&b, font, "abc", 10, 40, &.{ 0, 1, 2 });
+    const pane: dl.Rect = .of(20, 20, 40, 30);
+    try b.add(.layer, .{ .bounds = .of(0, 0, 200, 200), .backdrop_filters = try b.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, .{ 2, 2 }) ++ @as([18]f32, @splat(0)) }}), .behind = .{ .rect = pane } });
+    try run(&b, font, "abc", 25, 45, &.{ 0, 1, 2 });
+    try b.pop();
+    const bytes = try onePage(&b, 200, 200);
+    defer allocator.free(bytes);
+    var read: Read = try .of(allocator, bytes);
+    defer read.deinit();
+    const page = for (read.objects) |*object| {
+        if (object.has("/Type/Page/")) break object;
+    } else unreachable;
+    const text = read.objects[try std.fmt.parseInt(usize, Read.numberAfter(page.body, "/Contents "), 10) - 1].stream.?;
+    try testing.expectEqual(2, std.mem.count(u8, text, "TJ"));
+    try testing.expectEqual(0, std.mem.count(u8, text, "3 Tr"));
+    var found: usize = 0;
+    for (read.objects) |*object| if (object.has("/Subtype/Image")) {
+        found += 1;
+        // Twice as many pixels as the pane has.
+        try testing.expect(try std.fmt.parseInt(usize, Read.numberAfter(object.body, "/Width "), 10) <= 80);
+    };
+    try testing.expect(found > 0);
+}
+
 test "a filter that mixes colours in another way than a sheet does is a picture" {
     const allocator = testing.allocator;
     const half: [20]f32 = .{ 0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 1, 0 };

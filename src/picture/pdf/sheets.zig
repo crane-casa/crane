@@ -5,8 +5,8 @@
 //! so far is made a group too, and the two are put together through one another's masks. For the ones that change both (`source_atop`, `xor`, `destination_atop`) that is right wherever
 //! either is wholly there or not at all, and a little too light where both are there in part.
 //!
-//! What lies behind something and is filtered (`backdrop-filter`) is a picture of all that is there so far, as large as that is seen, over what it is made of. Within another sheet it is
-//! left as it is: what is behind that one is not known there.
+//! What lies behind something and is filtered (`backdrop-filter`) is a picture of all that is there so far, as large as that is seen, over what it is made of; and what is on it is drawn. Within another
+//! sheet it is left as it is: what is behind that one is not known there.
 
 const std = @import("std");
 const dl = @import("display_list");
@@ -155,7 +155,10 @@ fn looksUnder(list: *const dl.List, inner: dl.Range) bool {
 /// Opens `layer`, which has `inner` in it.
 pub fn open(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!void {
     const said: Said = if (self.is_unseen) .{} else saidOf(self.list, layer, inner) orelse .{};
+    const depth = self.levels.items.len;
+    const sees_behind = !self.is_unseen and layer.backdrop_filters.len != 0 and seesBehind(self);
     try openSheet(self, layer, inner, layer.opacity * said.opacity);
+    if (sees_behind) try putBehind(self, layer, inner, depth);
     if (self.is_unseen or layer.filters.len == 0) return;
     const filters = dl.some(self.list.tables.filters, layer.filters);
     if (said.shadow) |i| try castShadow(self, layer, inner, &filters[i], filters[i + 1 ..]);
@@ -176,7 +179,7 @@ const Said = struct {
 
 /// Null where some of them are not, or what they do to all of `inner` is not what they do to each thing in it.
 fn saidOf(list: *const dl.List, layer: *const dl.Layer, inner: dl.Range) ?Said {
-    if (layer.backdrop_filters.len != 0) return null;
+    if (layer.backdrop_filters.len != 0 and layer.filters.len != 0) return null;
     var out: Said = .{};
     var tints = false;
     for (dl.some(list.tables.filters, layer.filters), 0..) |*filter, i| switch (filter.kind) {
@@ -256,7 +259,7 @@ fn openSheet(self: *Player, layer: *const dl.Layer, inner: dl.Range, opacity: f3
 /// Draws `layer` as a picture where PDF cannot say it. False: it can.
 pub fn drawn(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!bool {
     if (self.is_unseen) return false;
-    if (layer.backdrop_filters.len != 0 and try withBehind(self, layer, inner)) return true;
+    if (layer.backdrop_filters.len != 0 and layer.filters.len != 0 and seesBehind(self) and try withBehind(self, layer, inner)) return true;
     if (layer.filters.len == 0 or saidOf(self.list, layer, inner) != null) return false;
     const blend = blendOf(layer.mode) orelse .Normal;
     const list = self.list;
@@ -282,9 +285,31 @@ pub fn drawn(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!bool 
     return true;
 }
 
-/// `layer` on what is behind it, with all of that. False: nobody makes pixels, or it is within another sheet.
-fn withBehind(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!bool {
+fn seesBehind(self: *const Player) bool {
     for (self.levels.items) |level| if (level.opened == .sheet) return false;
+    return true;
+}
+
+/// What is behind `layer`, which is open and has nothing in it so far, as its filters make it: a picture. It is `depth` deep in others.
+fn putBehind(self: *Player, layer: *const dl.Layer, inner: dl.Range, depth: usize) Error!void {
+    self.path.clear();
+    const is = (try shapes.shape(&self.path, self.doc.grid(), self.now.matrix, &layer.behind, .snapped)).with(self.now.clip);
+    if (is.isEmpty()) return;
+    var arena_state: std.heap.ArenaAllocator = .init(self.doc.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var alone: Alone = try .init(arena, self, &self.base, true);
+    // All commands before the layer, that itself with nothing in it, and the ends of those that are open around it.
+    try alone.commands.appendSlice(arena, self.list.tables.commands[self.first..inner.start]);
+    for (0..depth + 1) |_| try alone.add(.{ .op = .pop });
+    const content = self.content;
+    try content.clip(self.path.bytes.items, .nonzero);
+    _ = try alone.draw(self, is, .Normal, 1);
+    try content.unclip();
+}
+
+/// `layer`, which has filters of its own too, on what is behind it, with all of that. False: nobody makes pixels.
+fn withBehind(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!bool {
     var box = Box.around(self.now.matrix, layer.behind.rect);
     box.takeBox(.around(self.now.matrix, layer.bounds));
     box = box.with(self.now.clip);
