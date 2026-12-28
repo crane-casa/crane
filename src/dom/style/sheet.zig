@@ -2007,9 +2007,9 @@ const Compiler = struct {
             .font_face => try self.contents.font_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             .property => try self.contents.property_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition }),
             // Fonts 4 §6.9: feature maps contribute no element selector.
-            // Fonts4 §9.2: palette descriptors contribute no selector.
-            .page, .margin, .font_palette_values => self.contents.other_global_rules = true,
-            .font_feature_values => {
+            // Fonts4 §9.2: palette descriptors contribute no selector. (Both are asked for by who shows a text: hooks.zig `visitFeatureValues`.)
+            .page, .margin => self.contents.other_global_rules = true,
+            .font_feature_values, .font_palette_values => {
                 self.contents.other_global_rules = true;
                 try self.contents.feature_rules.append(self.contents.allocator, .{ .rule = rule, .condition = condition, .layer = layer });
             },

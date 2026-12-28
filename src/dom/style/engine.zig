@@ -12057,7 +12057,7 @@ pub fn visitFontRules(document: *runtime.Instance, callback: anytype) !void {
     }
 }
 
-/// `visit(context, rule, layer)` for each @font-feature-values rule of the document's sheets that holds, in their order, and how strong its cascade layer is. (Of a shadow tree's: APPROXIMATION, none.)
+/// `visit(context, rule, layer)` for each @font-feature-values and @font-palette-values rule of the document's sheets that holds, in their order, and how strong its cascade layer is. (Of a shadow tree's: APPROXIMATION, none.)
 pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visit: *const fn (context: *anyopaque, rule: *style_rules.Rule, layer: u16) void) anyerror!void {
     const engine = hooks.engineOf(document) orelse return;
     const active = try engine.ensureActive(document);

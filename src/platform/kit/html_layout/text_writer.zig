@@ -202,7 +202,16 @@ pub const Writer = struct {
         level: f64,
         /// It stands upright on a line that goes down: `x` and `y` are as the page has them, and not as the line has.
         is_upright: bool = false,
+        /// Which colours it has, where its font has palettes; null: those of the first one.
+        palette: ?*const platform.LayoutPalette = null,
     };
+
+    /// What `look` says of the colours of a font of the page's.
+    fn paletteOf(look: *const platform.TextLook, face: *const platform.LayoutFace) ?*const platform.LayoutPalette {
+        const all = look.palettes orelse return null;
+        for (all[0..look.palette_count]) |*own| if (own.family.len == 0 or std.ascii.eqlIgnoreCase(own.family.slice(), face.family)) return own;
+        return null;
+    }
 
     /// What a letter is moved by on a line that goes by its middle (`Font.central`), where its place says where that is: a line that goes down with letters of Han in it (CSS Writing Modes 4 4.3).
     const Middle = struct {
@@ -304,6 +313,7 @@ pub const Writer = struct {
                 const end = first.shown.ptr + found.length;
                 while (i < row.len and @intFromPtr(row[i].shown.ptr) > @intFromPtr(first.shown.ptr) and @intFromPtr(row[i].shown.ptr) < @intFromPtr(end)) i += 1;
                 var placed: Placed = .{ .font = found.font, .drawing = .{ .index = found.font.index }, .id = found.glyph, .size = font.size * found.scale, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown.ptr[0..found.length], .line = line, .along = first.x, .level = first.y };
+                if (found.face) |face| placed.palette = paletteOf(look, face);
                 if (middle) |own| own.stand(&placed, found.font.file.advanceOf(found.glyph) * placed.size, font.advance(first.character));
                 try all.append(self.scratch, placed);
                 base = null;
@@ -345,6 +355,7 @@ pub const Writer = struct {
             };
             const scale: f64 = if (owner == .page) owner.page.scale else 1;
             var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y };
+            if (owner == .page and its.font.file.has_colours) placed.palette = paletteOf(look, owner.page);
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
             const is_mark = stands != .no or page_text.Drawn.isMark(first.character);
             const follows = is_mark and all.items.len != 0 and i > 1 and row[i - 2].shown.ptr + row[i - 2].shown.len == first.shown.ptr;
@@ -366,7 +377,7 @@ pub const Writer = struct {
         }
     }
 
-    const Found = struct { font: *const Font, glyph: u16, scale: f64 = 1, length: usize };
+    const Found = struct { font: *const Font, glyph: u16, scale: f64 = 1, length: usize, face: ?*const platform.LayoutFace = null };
 
     /// The one letter for the emoji that `first` begins in its text (emoji.zig), whose first character `owner` has; null where nothing of it is in colours.
     noinline fn emojiAt(self: *Writer, first: *const page_text.Drawn.Letter, owner: Owner, font: *const text_metrics.Font) Error!?Found {
@@ -385,7 +396,7 @@ pub const Writer = struct {
             if (!page.hasAll(all)) {} else if (all.len == 1 or all.len == 2 and all[1] == emoji.as_picture) return null else {
                 const its = try self.pageFont(owner.page) orelse return null;
                 const glyph = emoji.glyphOf(&its.file, all) orelse return null;
-                return .{ .font = its, .glyph = glyph, .scale = owner.page.scale, .length = end - begins };
+                return .{ .font = its, .glyph = glyph, .scale = owner.page.scale, .length = end - begins, .face = owner.page };
             }
         };
         if (!emoji.isInColours(all)) return null;
@@ -1091,6 +1102,28 @@ pub const Writer = struct {
             try self.writer.to.add(.fill_rect, .{ .rect = rectOf(.{ .x = x, .y = y - 0.8 * letter.size, .width = letter.size, .height = letter.size }), .paint = self.ink.fill });
         }
 
+        fn numberOf(palettes: *const glyphs.coloured.Palettes, asked: ?*const platform.LayoutPalette) u16 {
+            const palette = asked orelse return 0;
+            return switch (palette.base) {
+                .light => palettes.forGround(false) orelse 0,
+                .dark => palettes.forGround(true) orelse 0,
+                // 9.2.2: "If the font doesn't have a palette by that number, ... a value of 0" counts.
+                else => if (palette.number < palettes.count) palette.number else 0,
+            };
+        }
+
+        /// 9.2.3: the last one that is said of a colour counts.
+        fn overridden(asked: ?*const platform.LayoutPalette, number_: u16) ?dl.Color {
+            const palette = asked orelse return null;
+            const colours = palette.colours orelse return null;
+            var i = palette.colour_count;
+            while (i != 0) {
+                i -= 1;
+                if (colours[i].number == number_) return colours[i].color;
+            }
+            return null;
+        }
+
         /// Draws `letter` in the colours that its font has it in (glyphs/coloured.zig); false where that has none.
         noinline fn inColours(self: *Run, letter: *const Placed, x: f64, y: f64) Error!bool {
             const writer = self.writer;
@@ -1126,11 +1159,12 @@ pub const Writer = struct {
                 var each = layers.?;
                 run.text = try to.textOf("");
                 const palettes = glyphs.coloured.Palettes.of(file);
+                const which = if (palettes) |*own| numberOf(own, letter.palette) else 0;
                 while (each.next()) |layer| {
                     if (layer.glyph >= file.glyph_count) continue;
                     run.paint = self.ink.fill;
                     if (!self.is_shadow and layer.colour != glyphs.coloured.Layer.of_text) {
-                        const colour = (palettes orelse continue).colourOf(0, layer.colour) orelse continue;
+                        const colour = overridden(letter.palette, layer.colour) orelse (palettes orelse continue).colourOf(which, layer.colour) orelse continue;
                         run.paint = .of(colour.withAlpha(colour.alpha * alpha));
                     }
                     var one = at;

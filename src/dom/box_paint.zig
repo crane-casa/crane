@@ -1081,6 +1081,11 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
         else => .letters,
     };
     if (bridge.getNodeBase(element)) |node| out.language = .from(@import("selector_matching.zig").languageOf(node));
+    if (style.get(.font_palette) != .keyword or style.keyword(.font_palette) != .normal) {
+        const palettes = try @import("font_palettes.zig").of(picturing.keep, style, documentOf(element));
+        out.palettes = palettes.ptr;
+        out.palette_count = @intCast(palettes.len);
+    }
     out.may_embolden = style.keyword(.font_synthesis_weight) != .none;
     out.may_lean = style.keyword(.font_synthesis_style) != .none;
     out.emphasis = emphasisOf(style.get(.text_emphasis_style));

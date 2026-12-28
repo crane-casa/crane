@@ -2906,6 +2906,8 @@ pub const LayoutFace = struct {
     wants_lean: f32 = 0,
     /// The font has the small capitals that the style asks for, and `advances` are of those.
     has_small_capitals: bool = false,
+    /// As the style names it.
+    family: []const u8 = "",
 
     pub const Range = struct {
         first: u21,
@@ -3329,6 +3331,22 @@ pub const LetterWriter = extern struct {
     };
 };
 
+/// Which colours a text has of a font with palettes (`CPAL`; CSS Fonts 4 9).
+pub const LayoutPalette = extern struct {
+    /// The fonts of this family of the page's (`LayoutFace.family`); empty: every font.
+    family: Str = .empty,
+    base: Base = .number,
+    /// Which palette of the font it is; the first one where that has none of the number.
+    number: u16 = 0,
+    colour_count: u32 = 0,
+    /// Those that are others than the font's.
+    colours: ?[*]const Colour = null,
+
+    /// `light` and `dark`: the first one that the font says is for such a ground.
+    pub const Base = enum(u8) { number, light, dark, _ };
+    pub const Colour = extern struct { number: u16, color: display_list.Color };
+};
+
 /// How letters look (LayoutSource.textLook). What it points to stands until the next read.
 pub const TextLook = extern struct {
     color: display_list.Color = .black,
@@ -3357,6 +3375,9 @@ pub const TextLook = extern struct {
     part_count: u32 = 0,
     /// The language of the text (BCP 47), empty where nothing says it: which of the machine's fonts has its ideographs (`FallbackRequest.language`).
     language: Str = .empty,
+    palette_count: u32 = 0,
+    /// `font-palette`.
+    palettes: ?[*]const LayoutPalette = null,
     /// Its parts that are seen in another look, each somewhere else (CSS Pseudo 4 3, "highlight pseudo-elements"): what is selected, and what a script highlights.
     parts: ?[*]const TextPart = null,
 

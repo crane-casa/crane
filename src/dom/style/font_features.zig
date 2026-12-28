@@ -168,6 +168,7 @@ fn numbersOf(document: *runtime.Instance, family: []const u8, block: Block, name
 
         fn visit(context: *anyopaque, rule: *Rule, layer: u16) void {
             const self: *@This() = @ptrCast(@alignCast(context));
+            if (rule.data != .font_feature_values) return;
             const its = &rule.data.font_feature_values.descriptors;
             const is_for = for (its.font_families.items) |one| {
                 if (one == .named and std.ascii.eqlIgnoreCase(one.named.name, self.family)) break true;
