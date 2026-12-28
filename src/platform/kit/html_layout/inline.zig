@@ -1999,7 +1999,8 @@ const Breaker = struct {
             }
         }
         const right_end = measure(on_line, from);
-        if (!wrapped) line.width = @min(right_end, @max(right_edge, right_end - (behindLine(on_line) orelse .{ 0, false })[0]));
+        const behind = if (behindLine(on_line)) |own| own[0] else 0;
+        if (!wrapped) line.width = @min(right_end, @max(right_edge, right_end - behind));
     }
 
     /// CSS Text 3 6.4 `text-align: justify`: what room is left on a line that the text goes on behind goes to the spaces between its words, as much to each; on the last one, and
