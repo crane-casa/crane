@@ -220,6 +220,10 @@ test "a scroll container is parted" {
     try expect("<div t=a style=\"overflow:hidden\"><div t=b style=\"height:150px\"></div></div>", "a=0:0,0,200,100 a=1:0,0,200,50 b=0:0,0,200,100 b=1:0,0,200,50 2");
 }
 
+test "what is in a box that clips it is seen on whatever sheet that is" {
+    try expect("<div t=a style=\"height:120px\"></div><div t=b style=\"overflow:hidden;height:30px\"><div t=c style=\"height:10px\"></div></div>", "a=0:0,0,200,100 a=1:0,0,200,20 b=1:0,20,200,30 c=1:0,20,200,10 2");
+}
+
 test "the gaps between columns are on each sheet as high as the columns there" {
     var printed: Printed = try .init("<div style=\"height:40px\"></div><div t=c style=\"column-count:2;column-gap:20px\"><div style=\"height:50px\"></div><div style=\"height:200px\"></div><div style=\"height:50px\"></div></div>", "");
     defer printed.deinit();
