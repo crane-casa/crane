@@ -442,7 +442,8 @@ input, button, textarea {
  color: FieldText;
 }
 input {
- padding: 1px 2px;
+ padding-block: 1px;
+ padding-inline: 2px;
  border: 2px inset light-dark(rgb(118, 118, 118), rgb(133, 133, 133));
  background-color: Field;
  cursor: text;
@@ -464,7 +465,8 @@ textarea {
  overflow: auto;
 }
 button, input:is([type=reset i], [type=button i], [type=submit i]) {
- padding: 1px 6px;
+ padding-block: 1px;
+ padding-inline: 6px;
  border: 2px outset ButtonBorder;
  color: ButtonText;
  background-color: ButtonFace;

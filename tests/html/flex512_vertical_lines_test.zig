@@ -59,3 +59,25 @@ test "what is in a vertical writing mode stands where Chrome, Firefox and Safari
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(stands);
 }
+
+fn paddings() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\globalThis.said = ['', 'writing-mode: vertical-rl', 'writing-mode: vertical-lr; direction: rtl'].map((style) => {
+        \\  document.body.innerHTML = `<div style="${style}"><input><button>x</button><input type=submit><input type=checkbox><textarea></textarea></div>`;
+        \\  return [...document.body.firstChild.children].map((e) => { const s = getComputedStyle(e); return s.padding + ' ' + s.margin; }).join(' | ').replaceAll('px', '');
+        \\}).join('\n');
+    );
+    const said = try page.evaluate("said");
+    defer testing.allocator.free(said);
+    try testing.expectEqualStrings(
+        \\1 2 0 | 1 6 0 | 1 6 0 | 0 3 3 3 4 | 2 0
+        \\2 1 0 | 6 1 0 | 6 1 0 | 0 3 3 3 4 | 2 0
+        \\2 1 0 | 6 1 0 | 6 1 0 | 0 3 3 3 4 | 2 0
+    , said);
+}
+
+test "the padding of a text field and of a button lies along its lines, in Chrome, Firefox and Safari alike" {
+    try helpers.onFreshThread(paddings);
+}
