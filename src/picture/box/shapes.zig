@@ -32,6 +32,8 @@ pub const Box = struct {
     window: dl.Rect = .{},
     /// What a scroll container scrolls, where that is now: what `background-attachment: local` goes by.
     scrolled: ?dl.Rect = null,
+    /// Of a row of a table, a column or a group: how far its background goes where a cell of it goes on beyond it. (Its images are placed in `whole`.)
+    cells: ?dl.Rect = null,
 
     pub fn of(border: dl.Rect) Box {
         return .{ .border = border, .whole = border };
@@ -138,6 +140,13 @@ pub fn negative(sides: Sides) Sides {
     var out = sides;
     for (&out) |*side| side.* = -side.*;
     return out;
+}
+
+/// The sides of a box are on whole pixels, and what is placed in it is with them. `zoom`: how many px of the page one is here.
+pub fn onPixels(rect: dl.Rect, zoom: f32) dl.Rect {
+    const x = @floor(rect.x * zoom + 0.5);
+    const y = @floor(rect.y * zoom + 0.5);
+    return .{ .x = x / zoom, .y = y / zoom, .width = (@floor((rect.x + rect.width) * zoom + 0.5) - x) / zoom, .height = (@floor((rect.y + rect.height) * zoom + 0.5) - y) / zoom };
 }
 
 /// `rect` without so much on each side.

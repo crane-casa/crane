@@ -266,7 +266,7 @@ pub const Runner = struct {
         while (at != no_unit) : (at = units[at].parent) {
             defer child = at;
             const own = self.list.repeats.getPtr(at) orelse continue;
-            if (child < own.first or child > own.last) continue;
+            if (!self.list.isOfRows(own, child)) continue;
             if (own.head) |unit| if (self.isRepeated(at, unit)) {
                 out[0] += own.above;
             };

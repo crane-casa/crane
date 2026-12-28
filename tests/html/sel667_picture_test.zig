@@ -63,10 +63,23 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<div style='width: 60px; height: 60px; background: #ff0000; mask-image: url(\"data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 6 6%22><style>rect { display: none } rect:target { display: inline }</style><rect id=%22a%22 width=%223%22 height=%226%22/></svg>#a\")'></div>", &.{ .{ 10, 30, 0xFF0000 }, .{ 45, 30, 0xFFFFFF } } },
     // What a closed details shows all the same, as its ::details-content says so.
     .{ "<style>summary { display: block; height: 20px } details::details-content { content-visibility: visible; background: #00ff00 }</style><details><summary></summary><div style='height: 30px'></div></details>", &.{ .{ 10, 10, 0xFFFFFF }, .{ 10, 35, 0x00FF00 }, .{ 10, 55, 0xFFFFFF } } },
+    .{ "<style>summary { display: none } details { font: 40px/40px monospace } details::details-content { color: #0000ff }</style><details open><summary></summary>\u{2588}</details>", &.{.{ 10, 20, 0x0000FF }} },
+    // The line under a text has a shadow as its letters have.
+    .{ "<p style='margin: 0; font: 40px/50px sans-serif; text-decoration: underline 10px #ff0000; text-shadow: 0 30px #0000ff'>&nbsp;&nbsp;&nbsp;&nbsp;</p>", &.{ .{ 20, 49, 0xFF0000 }, .{ 20, 64, 0xFFFFFF }, .{ 20, 79, 0x0000FF } } },
+    // The background of a row is behind all of a cell that goes on in the next one, and the row's image is where the row is.
+    .{ "<style>td { padding: 0; width: 40px; height: 40px } table { border-spacing: 0 }</style><table><tr style='background: linear-gradient(#0000ff, #0000ff) 0 0 / 20px 100% no-repeat #00ff00'><td rowspan=2><td><tr><td></table>", &.{ .{ 10, 20, 0x0000FF }, .{ 30, 20, 0x00FF00 }, .{ 10, 60, 0x00FF00 }, .{ 60, 20, 0x00FF00 }, .{ 60, 60, 0xFFFFFF } } },
+    // A line of an inline box is over what reaches down to it from the line above, of its own text too, and a picture in it is on its line.
+    .{ "<span style='font: 40px/40px monospace; padding: 20px 0; background: #00ff00; color: #ff0000'>\u{2588}<i style='display: inline-block; width: 40px; height: 30px; background: #0000ff'></i><br>&nbsp;&nbsp;&nbsp;</span>", &.{ .{ 10, 8, 0xFF0000 }, .{ 10, 33, 0x00FF00 }, .{ 50, 8, 0x0000FF }, .{ 50, 25, 0x00FF00 } } },
     // An animation that waits makes a layer of its element, which is over what is positioned before it.
     .{ "<style>@keyframes k { from, to { transform: none } }</style><div style='position: absolute; width: 60px; height: 20px; background: #ff0000'></div><div style='width: 30px; height: 20px; background: #0000ff; animation: k 100s 100s paused'></div>", &.{ .{ 10, 10, 0x0000FF }, .{ 45, 10, 0xFF0000 } } },
     // A header of a table is there again in the next column.
     .{ "<div style='columns: 2; column-gap: 0; column-fill: auto; width: 100px; height: 60px'><table style='border-spacing: 0; width: 50px'><thead style='break-inside: avoid'><tr><td style='padding: 0; height: 10px; background: #ff0000'></thead><tr><td style='padding: 0; height: 50px; background: #0000ff'><tr><td style='padding: 0; height: 40px; background: #00ff00'></table></div>", &.{ .{ 10, 5, 0xFF0000 }, .{ 10, 30, 0x0000FF }, .{ 60, 5, 0xFF0000 }, .{ 60, 30, 0x00FF00 } } },
+    // A drawing on whole pixels, whatever part of one it begins on.
+    .{ "<img style='display: block; margin-top: 10.6px; width: 60px; height: 60px' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 6 6%22><rect width=%226%22 height=%226%22 fill=%22red%22/></svg>'>", &.{ .{ 30, 10, 0xFFFFFF }, .{ 30, 11, 0xFF0000 }, .{ 30, 70, 0xFF0000 }, .{ 30, 71, 0xFFFFFF } } },
+    // What is said to be the parent's on a first line is the element's around it, and not the line's (a letter inherits the line's).
+    .{ "<style>div { font: 40px/40px monospace; background: #00ff00 } div::first-line { background: #ff0000 }</style><div><span style='background: inherit'>&nbsp;&nbsp;</span>&nbsp;&nbsp;</div>", &.{ .{ 20, 20, 0x00FF00 }, .{ 70, 20, 0xFF0000 } } },
+    // A zoomed box stands on whole pixels of the page, and its images too.
+    .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };
 
 /// The same, with a script that runs once the page is there.
@@ -81,6 +94,8 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     // A drawing that is a file: a part that it uses twice, and what it is seen through itself.
     .{ "<img style='display: block' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2260%22><defs><rect id=%22r%22 width=%2230%22 height=%2260%22 fill=%22red%22/></defs><use href=%22%23r%22 x=%2230%22/></svg>'>", "", &.{ .{ 10, 30, 0xFFFFFF }, .{ 45, 30, 0xFF0000 } } },
     .{ "<img style='display: block' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2260%22 style=%22filter: invert(1)%22><rect width=%2230%22 height=%2260%22 fill=%22red%22/></svg>'>", "", &.{ .{ 10, 30, 0x00FFFF }, .{ 45, 30, 0xFFFFFF } } },
+    // HTML in one, with the picture that it brings, as large as the image is.
+    .{ "<img style='display: block; width: 120px; height: 60px' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2230%22><foreignObject width=%2260%22 height=%2230%22><div xmlns=%22http://www.w3.org/1999/xhtml%22 style=%22width: 20px; height: 30px; background: red%22><img style=%22display: block; width: 10px%22 src=%22data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAGmVYSWZJSSoACAAAAAEAEgEDAAEAAAAGAAAAAAAAALdIESkAAAANSURBVHjaY/jPAAT/AQcAAf89fYxJAAAAAElFTkSuQmCC%22/></div></foreignObject></svg>'>", "", &.{ .{ 30, 30, 0xFF0000 }, .{ 10, 30, 0x0000FF }, .{ 45, 30, 0xFFFFFF } } },
     // What a page writes into a box to tick.
     .{ "<style>input { appearance: none; display: block; margin: 0; width: 40px; height: 40px } input::before { content: ''; display: block; width: 20px; height: 20px; background: #ff0000 } input:checked::before { background: #0000ff }</style><input type=checkbox checked><input type=checkbox>", "", &.{ .{ 10, 10, 0x0000FF }, .{ 30, 30, 0xFFFFFF }, .{ 10, 50, 0xFF0000 } } },
     // Lines between columns, and between the rows and the columns of a grid.

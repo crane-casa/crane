@@ -377,12 +377,14 @@ pub const List = struct {
         var k = begin + 1;
         while (k < units.len) : (k += 1) {
             const unit = &units[k];
-            if (unit.kind != .begin and unit.kind != .solid) continue;
+            // (Cells that are in no row, side by side in the table, are one.)
+            const are_cells = unit.kind == .beside and unit.box == units[begin].box;
+            if (unit.kind != .begin and unit.kind != .solid and !are_cells) continue;
             const box = self.tree.get(unit.box);
             const last = if (unit.kind == .begin) unit.link else k;
             defer k = last;
-            if (box.part() != .row_group and box.part() != .row) continue;
-            const group = box.style.display.internal;
+            if (!are_cells and box.part() != .row_group and box.part() != .row) continue;
+            const group: @TypeOf(box.style.display.internal) = if (are_cells) .table_row else box.style.display.internal;
             if (own.first == no_unit and own.head == null and group == .table_header_group and box.style.avoids_break) {
                 own.head = k;
                 own.above = unit.top;
@@ -404,6 +406,11 @@ pub const List = struct {
         if (own.first == no_unit or own.head == null and own.foot == null) return;
         try self.repeats.put(self.scratch, begin, own);
         self.has_frames = true;
+    }
+
+    /// Whether unit `child`, which is in the table that `own` is of, is one of its rows, and no header, footer or caption. (A cell in no row is a flow of its own, behind all of these.)
+    pub fn isOfRows(self: *const List, own: *const Repeated, child: u32) bool {
+        return child >= own.first and child <= own.last or self.tree.get(self.units.items[child].box).part() == .cell;
     }
 
     /// The flow that unit `i` is in. (Their units are one after the other as they are.)

@@ -22,7 +22,7 @@ const layers = css.image_layers;
 
 /// Under the border, but for what is seen through the letters alone (`throughLetters`).
 pub fn box(asked: *const Asked, own: *const Shapes) Error!void {
-    return paint(asked, own, null);
+    return paint(asked, own, asked.box.cells);
 }
 
 /// Whether a layer is seen through the letters of the box alone (Backgrounds 4 2.8, `background-clip: text`).
@@ -161,7 +161,7 @@ fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize,
         .size = layers.atUsed(style.get(where.size), i),
         .repeat = layers.atUsed(style.get(where.repeat), i),
         .position = if (where.y) |y| .{ layers.atUsed(style.get(where.x), i), layers.atUsed(style.get(y), i) } else @splat(layers.atUsed(style.get(where.x), i)),
-    }, onPixels(exact), exact) orelse return;
+    }, shapes.onPixels(exact, asked.zoom), exact) orelse return;
     return placed.paint(asked, image, shape);
 }
 
@@ -255,13 +255,6 @@ const luminance = [20]f32{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.2125, 
 fn elementOf(asked: *const Asked, value: Value) ?root.Masks.Mask {
     const seen = css.image_values.view(value) orelse return null;
     return if (seen == .url) asked.masks.find(asked.masks.context, &seen.url) else null;
-}
-
-/// The sides of a box are on whole pixels, and what is placed in it is with them.
-fn onPixels(rect: dl.Rect) dl.Rect {
-    const x = @floor(rect.x + 0.5);
-    const y = @floor(rect.y + 0.5);
-    return .{ .x = x, .y = y, .width = @floor(rect.x + rect.width + 0.5) - x, .height = @floor(rect.y + rect.height + 0.5) - y };
 }
 
 pub const Placed = struct {
@@ -366,7 +359,7 @@ pub fn borderImage(asked: *const Asked, own: *const Shapes) Error!bool {
     const borders = asked.box.borders;
     // 6.4: how far it is beyond the border box; a number is of the border's width.
     const outsets = try quadOf(asked, style.get(.border_image_outset), borders, .{ 0, 0 });
-    const area = onPixels(shapes.inset(own.border.rect, .{ -outsets[0], -outsets[1], -outsets[2], -outsets[3] }));
+    const area = shapes.onPixels(shapes.inset(own.border.rect, .{ -outsets[0], -outsets[1], -outsets[2], -outsets[3] }), asked.zoom);
     if (area.width <= 0 or area.height <= 0) return true;
     const size = images.sizeOf(image.natural(), null, null, .{ area.width, area.height });
     if (size[0] <= 0 or size[1] <= 0) return true;

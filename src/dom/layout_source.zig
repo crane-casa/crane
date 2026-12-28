@@ -1963,7 +1963,9 @@ fn textLook(context: ?*anyopaque, id: LayoutNode, out: *platform.TextLook) callc
     const element = if (base.node_type == NodeBase.ELEMENT_NODE) resolved.node else source.elementAround(resolved.node) orelse return false;
     var arena: std.heap.ArenaAllocator = .init(source.allocator);
     defer arena.deinit();
-    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo), out) catch return false;
+    // (What stands right in a details element is in its ::details-content.)
+    const pseudo: Pseudo = if (base.node_type != NodeBase.ELEMENT_NODE and hasContentStyle(element, bridge.getNodeBase(element) orelse base)) .details_content else resolved.pseudo;
+    const is_seen = box_paint.textLook(source, picturing, arena.allocator(), element, if (pseudo == .none) null else pseudoName(pseudo), out) catch return false;
     if (is_seen) zoomLook(out, @import("zoom.zig").used(element));
     if (is_seen and base.node_type != NodeBase.ELEMENT_NODE) {
         // (The next read has the room of its lines and its shadows.)
@@ -2165,6 +2167,8 @@ fn asFieldset(out: *LayoutStyle) void {
     if (display.box == .none or display.box == .contents) return;
     if (display.box == .normal and (display.inner == .flex or display.inner == .grid) and !out.is_webkit_box) return;
     out.is_webkit_box = false;
+    // (Nor does it cut off its lines, which are in a formatting context of that box's: WPT css-overflow/line-clamp/line-clamp-form-fieldset-001.tentative.html.)
+    out.line_clamp = 0;
     const on_a_line = display.box == .normal and display.outer == .inline_;
     display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
 }

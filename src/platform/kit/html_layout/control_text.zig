@@ -295,6 +295,9 @@ fn styleOf(box: *const Box) platform.LayoutStyle {
         style.white_space_collapse = .preserve;
         style.text_wrap_mode = .nowrap;
         style.line_height = .{ .kind = .length, .value = fieldLineOf(box) };
+    } else if (style.white_space_collapse != .break_spaces) {
+        // (`white-space: nowrap` is said so that the lines of a text area are as long as they are, and not for one line of all: Chrome 160 and Firefox 162; in Safari it is one.)
+        style.white_space_collapse = .preserve;
     }
     return style;
 }

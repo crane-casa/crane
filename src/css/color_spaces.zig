@@ -448,67 +448,21 @@ fn rgbToHwb(rgb: [3]f64) [3]f64 {
     return .{ rgbHue(rgb), @reduce(.Min, @as(@Vector(3, f64), rgb)) * 100, (1 - @reduce(.Max, @as(@Vector(3, f64), rgb))) * 100 };
 }
 
-fn inSrgb(rgb: [3]f64) bool {
-    for (rgb) |value| if (value < 0 or value > 1 or std.math.isNan(value)) return false;
-    return true;
+/// What a screen that shows sRGB shows of `origin`: each of red, green and blue as near as it can be. CSS value conversion itself never calls this.
+///
+/// Departure from Color 4 14.2, which makes such a color less vivid at one lightness until the screen has it (docs/deviations.md, "A color that the screen cannot show"): Chrome, Firefox and
+/// Safari cut each channel off, as a canvas does here too.
+pub fn shownInSrgb(origin: Components) [3]f64 {
+    const rgb = origin.convert(.srgb);
+    var out: [3]f64 = undefined;
+    for (&out, rgb.channels, 0..) |*shown, value, i| shown.* = if (rgb.absent(i) or std.math.isNan(value)) 0 else std.math.clamp(value, 0, 1);
+    return out;
 }
-fn clipped(rgb: [3]f64) [3]f64 {
-    var result = rgb;
-    for (&result) |*value| value.* = if (std.math.isNan(value.*)) 0 else std.math.clamp(value.*, 0, 1);
-    return result;
-}
-fn deltaOk(first: [3]f64, second: [3]f64) f64 {
-    var sum: f64 = 0;
-    for (first, second) |a, b| sum += (a - b) * (a - b);
-    return @sqrt(sum);
-}
-/// §14.2.2's complete binary local-MINDE algorithm, for a physical sRGB
-/// destination. CSS value conversion itself never calls this mapping.
-pub fn gamutMapSrgb(origin: Components) [3]f64 {
-    var rgb = origin.convert(.srgb);
-    for (&rgb.channels, 0..) |*value, i| if (rgb.absent(i)) {
-        value.* = 0;
-    };
-    if (inSrgb(rgb.channels)) return rgb.channels;
-    var current = origin.convert(.oklch);
-    for (&current.channels, 0..) |*value, i| if (current.absent(i)) {
-        value.* = 0;
-    };
-    if (current.channels[0] >= 1) return .{ 1, 1, 1 };
-    if (current.channels[0] <= 0) return .{ 0, 0, 0 };
-    var result = clipped(rgb.channels);
-    const jnd = 0.02;
-    const epsilon = 0.0001;
-    if (deltaOk(convertChannels(.srgb, .oklab, result), convertChannels(.oklch, .oklab, current.channels)) < jnd) return result;
-    var low: f64 = 0;
-    var high = current.channels[1];
-    var low_in_gamut = true;
-    while (high - low > epsilon) {
-        const midpoint = low + (high - low) / 2;
-        // Q91: CSS data may contain infinity. A physical adapter must
-        // terminate even when overflow or rounding prevents interval progress.
-        // Retain the last clipped result; never rewrite the source components.
-        if (!(midpoint > low and midpoint < high)) return result;
-        current.channels[1] = midpoint;
-        const candidate = convertChannels(.oklch, .srgb, current.channels);
-        if (low_in_gamut and inSrgb(candidate)) {
-            low = current.channels[1];
-            continue;
-        }
-        result = clipped(candidate);
-        const difference = deltaOk(convertChannels(.srgb, .oklab, result), convertChannels(.oklch, .oklab, current.channels));
-        if (difference < jnd) {
-            if (jnd - difference < epsilon) return result;
-            low_in_gamut = false;
-            low = current.channels[1];
-        } else high = current.channels[1];
-    }
-    return result;
-}
+
 // Q91: the UA contrast destination is deliberately a float32, clamped
 // 8-bit pipeline, following Blink Color::ToSRGB/ToXYZD50 and gfx's color
 // conversion/luminance design (integrator probes1023h/i). It is separate
-// from the unbounded CSS representation and from physical gamut mapping.
+// from the unbounded CSS representation and from what a screen shows.
 // Q94 keeps CSS Color4's transfer curves: Firefox/Safari agree for A98
 // and ProPhoto. Rec2020's 2.4 is newer than all three browsers: CSSWG12574,
 // Chromium implementer proposal, Mozilla1987176 NEW with WIP, and pinned

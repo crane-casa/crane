@@ -101,6 +101,8 @@ pub const Asked = struct {
     gap: dl.Rect = .{},
     /// It is no box, but an element in an SVG drawing.
     is_drawn: bool = false,
+    /// How many px of the page one of these is: a box that is zoomed is painted under a scale.
+    zoom: f32 = 1,
 
     /// Outer shadows, backgrounds, inner shadows, borders (CSS Backgrounds 3 7.1, CSS 2.2 E.2). With `background` where it is not painted elsewhere (`canvas`).
     pub fn decorations(self: *const Asked, background: bool) Error!void {
@@ -180,7 +182,8 @@ pub const Asked = struct {
         } else try self.placeOfObject(area, natural);
         const is_cut = own.content.isRound() or (!is_free or self.style.keyword(.overflow_x) != .visible) and (place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
         if (is_cut) try own.content.clip(self.to);
-        try image.draw(self, place);
+        // (A drawing is on whole pixels, as a picture of pixels is: an icon on a line of text is sharp then.)
+        try image.draw(self, if (image == .picture and image.picture.what == .drawing) shapes.onPixels(place, self.zoom) else place);
         if (is_cut) try self.to.pop();
     }
 

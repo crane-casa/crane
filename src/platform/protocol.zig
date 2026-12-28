@@ -3293,6 +3293,8 @@ pub const BoxToPaint = extern struct {
     scrolled: Rect = .{},
     /// Where nothing of the borders is seen: behind the legend of a fieldset (HTML 15.3.12). Of no width: nowhere.
     gap: Rect = .{},
+    /// Of a row, a column or a group of them with a cell that goes on beyond it: all that its cells are in, which its background is behind; its images are placed in `whole`. Of no width: `box`.
+    cells: Rect = .{},
     /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
     picture: u32 = 0,
     /// Of `rules`: the gaps between its items.

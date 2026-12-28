@@ -1586,7 +1586,7 @@ const Moving = struct {
                 var child = one.unit;
                 var at = units[child].parent;
                 while (at != column_units.no_unit and at != table) : (at = units[at].parent) child = at;
-                if (at == column_units.no_unit or child < own.first or child > own.last) continue;
+                if (at == column_units.no_unit or !list.isOfRows(own, child)) continue;
                 try seen.put(self.scratch, .{ one.to.row, one.to.column }, {});
             };
             for ([_]?u32{ own.head, own.foot }, 0..) |which, side| {

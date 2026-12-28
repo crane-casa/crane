@@ -7490,7 +7490,10 @@ pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *cons
     try collectMatched(&res, element, node, state, pseudo, &reads);
     if (pseudo != null and res.matched.items.len == 0) return null;
     var providers: Providers = .of(&res, element, node, pseudo);
-    const ctx = contextOf(&res, &providers, element, pseudo, parent, false);
+    var ctx = contextOf(&res, &providers, element, pseudo, parent, false);
+    if (pseudo == null) if (highlightParent(node)) |around| {
+        ctx.beyond_first_line = around.state.cached.?.style;
+    };
     const made = try css.cascade.cascade(ctx, res.matched.items);
     defer made.release();
     // What runs on the element runs there too.
@@ -13193,7 +13196,19 @@ pub fn setPaper(document: *runtime.Instance, size: @import("platform").Size, pag
     (try engine.ensureRare()).paper = .{ .size = size, .page = page };
 }
 
-const Paper = struct { size: @import("platform").Size, page: *runtime.Instance };
+/// `document`, which no window shows, is a drawing in a picture of `page`'s that has HTML in it, and is laid out as a page of `size` for that (dom.box_paint `DrawingFile`). Its fonts are its own.
+pub fn setPicture(document: *runtime.Instance, size: @import("platform").Size, page: *runtime.Instance) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    (try engine.ensureRare()).paper = .{ .size = size, .page = page, .is_printed = false };
+}
+
+const Paper = struct { size: @import("platform").Size, page: *runtime.Instance, is_printed: bool = true };
+
+/// Whether `document` is for paper (`setPaper`).
+pub fn isPrinted(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    return ((engine.rare orelse return false).paper orelse return false).is_printed;
+}
 
 pub fn paperOf(document: *runtime.Instance) ?@import("platform").Size {
     const engine = hooks.engineOf(document) orelse return null;
