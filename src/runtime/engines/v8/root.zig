@@ -158,9 +158,10 @@ pub const sandbox_allocator = @import("sandbox_allocator.zig");
 /// tests' hooks.
 pub const sandbox_allocator_exports = @import("sandbox_allocator_exports.zig");
 comptime {
-    // v8_wrapper.cpp links against the file's `export fn`s in every binary
+    // v8_wrapper.cpp links against the two files' `export fn`s in every binary
     // that links V8, whether or not any Zig code names them.
     _ = sandbox_allocator_exports;
+    _ = @import("worker_threads.zig");
 }
 /// The young generation's size, a build option of this adapter
 /// (-Dv8-young-generation-mb), as V8's ResourceConstraints take it

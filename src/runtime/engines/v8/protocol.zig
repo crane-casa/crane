@@ -254,7 +254,7 @@ pub fn initializeBeforeThreadCreation() void {
     ffi.v8_Platform_InitializeBeforeThreadCreation();
 }
 
-/// V8's worker threads are the platform's (v8_wrapper.cpp WorkerThreads).
+/// V8's worker threads are the platform's that it is given (v8_wrapper.cpp CranePlatform).
 pub fn holdThreads() void {
     ffi.v8_Platform_HoldWorkers(true);
 }
