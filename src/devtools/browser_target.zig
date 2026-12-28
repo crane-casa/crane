@@ -972,11 +972,11 @@ pub const StopLoadingTask = struct {
     }
 };
 
-const ActivateTabTask = struct {
+pub const ActivateTabTask = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
 
-    fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
         const task = side.allocator.create(ActivateTabTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab };
         _ = side.host.post(task, run, drop);

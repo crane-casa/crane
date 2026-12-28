@@ -974,6 +974,11 @@ pub fn close(session: *PageSession, params: P.close.Params) !P.close.Result {
 pub fn bringToFront(session: *PageSession, params: P.bringToFront.Params) !P.bringToFront.Result {
     _ = params;
     const browser = session.browser orelse return .{};
+    // The page hears of its focus: not while a script of it stands in a dialog.
+    if (browser.scope.existing(runtime.BrowserPause)) |pause| if (pause.isPaused()) {
+        @import("../browser_target.zig").ActivateTabTask.post(session.side.?, session.tab);
+        return .{};
+    };
     host_bridge.activateTab(browser, session.tab) catch {};
     return .{};
 }

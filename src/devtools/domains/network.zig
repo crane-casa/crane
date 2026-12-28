@@ -501,6 +501,8 @@ pub fn clearBrowserCache(session: *PageSession, _: N.clearBrowserCache.Params) !
     return .{};
 }
 
+pub const raw_methods = [_][]const u8{ N.setCookie.method, N.setCookies.method };
+
 /// Network.setCookie and Network.setCookies, whose params are read here
 /// rather than as the generated types: Chrome takes a sameSite or priority
 /// string it does not know as the default (cookies.Param).
