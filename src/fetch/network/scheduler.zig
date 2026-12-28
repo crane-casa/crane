@@ -94,6 +94,7 @@
 //! came, and the agent copied each piece again; [ruling netthread1-2]).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const invariant = @import("invariant");
@@ -218,6 +219,8 @@ pub const NetworkScheduler = struct {
     /// A job has left with `port` (`part`), which this agent's end does not
     /// close.
     port_leaves: bool = false,
+    /// Unit tests only: how many jobs were looked at to find one (GitHub #2073).
+    looks: std.atomic.Value(u64) = .init(0),
 
     /// A wake target: the agent's event loop, whose wait the network ends
     /// when it has something for the agent (`WakeTarget`).
@@ -733,6 +736,7 @@ pub const NetworkScheduler = struct {
 
     fn indexOf(self: *const NetworkScheduler, job: *const Job) ?usize {
         for (self.jobs.items, 0..) |j, i| {
+            if (builtin.is_test) _ = @constCast(&self.looks).fetchAdd(1, .monotonic);
             if (j == job) return i;
         }
         return null;
@@ -1469,6 +1473,12 @@ pub const NetworkThread = struct {
     /// The thread's loop turns: a test's probe that an idle thread does not
     /// spin (ruling netthread1-1 (b)).
     turns: std.atomic.Value(u64) = .init(0),
+    /// Unit tests only: how many transfers its turns looked at (GitHub #2073).
+    looks: std.atomic.Value(u64) = .init(0),
+
+    fn look(self: *NetworkThread) void {
+        if (builtin.is_test) _ = self.looks.fetchAdd(1, .monotonic);
+    }
 
     /// How long the thread waits when nothing it drives has a timer: curl
     /// wakes it for its sockets and timers, and a hand-over or a request of
@@ -1711,6 +1721,7 @@ pub const NetworkThread = struct {
         var i: usize = 0;
         while (i < self.driving.items.len) {
             const ex = self.driving.items[i];
+            self.look();
             lock(&ex.mutex);
             const give_up_at = if (ex.relayed) |its| its.give_up_at_ns.load(.acquire) else 0;
             const cancelled = ex.cancelled or (give_up_at != 0 and now >= give_up_at);
@@ -1837,6 +1848,7 @@ pub const NetworkThread = struct {
     fn noteEnded(self: *NetworkThread) void {
         while (self.multi.nextDone()) |done| {
             const ex = for (self.driving.items) |e| {
+                self.look();
                 if (e.in_multi and e.transfer != null and @as(*anyopaque, e.transfer.?.handle) == done.easy) break e;
             } else continue;
             if (traced) log.debug("{d} curl ended {x} code={d}", .{ traceMs(), @intFromPtr(ex), done.result });
@@ -1858,6 +1870,7 @@ pub const NetworkThread = struct {
         var i: usize = 0;
         while (i < self.driving.items.len) {
             const ex = self.driving.items[i];
+            self.look();
             const result = self.publish(ex);
             // Its destination speaks HTTP/2 from now on: its waiters start in
             // this same turn, and its transfers still connecting become
@@ -1892,6 +1905,7 @@ pub const NetworkThread = struct {
     /// where one asked: an agent whose process ends (AgentFetches.sendKept).
     fn noteSent(self: *NetworkThread) void {
         for (self.driving.items) |ex| {
+            self.look();
             if (ex.early != .no or ex.sent.load(.monotonic)) continue;
             const t = ex.transfer orelse continue;
             if (!t.requestHasLeft()) continue;
@@ -1934,6 +1948,7 @@ pub const NetworkThread = struct {
             // own connection curl keeps it on: Chromium's blocking request
             // takes the session too (UpdatePendingRequests hands it to every
             // request of the key) and its ConnectJob goes.
+            self.look();
             if (ex == winner or !ex.in_multi or ex.ended != null) continue;
             if (ex.waits_for_session and !ex.makes_connection) continue;
             if (ex.network != winner.network or !std.mem.eql(u8, ex.destination(), destination)) continue;
@@ -1961,6 +1976,7 @@ pub const NetworkThread = struct {
     fn endThrottles(self: *NetworkThread, now: u64) bool {
         var any = false;
         for (self.driving.items, 0..) |ex, index| {
+            self.look();
             if (!ex.in_multi or !ex.waits_for_session or ex.throttle_over or ex.ended != null) continue;
             if (now -| ex.added_at_ns < session_wait_ns) continue;
             const t = ex.transfer orelse continue;
@@ -2139,6 +2155,7 @@ pub const NetworkThread = struct {
             if (due != Tidier.never) wait = due -| now;
         }
         for (self.driving.items) |ex| {
+            self.look();
             const give_up_at = if (ex.relayed) |its| its.give_up_at_ns.load(.acquire) else 0;
             if (give_up_at != 0) wait = @min(wait, give_up_at -| now);
             // A wait for a session ends at its throttle (`endThrottles`).

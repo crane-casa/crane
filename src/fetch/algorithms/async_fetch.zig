@@ -41,6 +41,7 @@
 //! its agent's end, with its Browser's window agent (left_fetches.zig).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.async_fetch);
 const internal_request = @import("../internal/request.zig");
@@ -524,6 +525,7 @@ pub const AsyncFetch = struct {
         self.endRace();
         const live = &self.fetches.live;
         for (live.items, 0..) |f, i| {
+            self.fetches.look();
             if (f == self) {
                 _ = live.orderedRemove(i);
                 break;
@@ -1609,6 +1611,9 @@ pub const AgentFetches = struct {
     /// begins to wait, then once a turn until it ends. Read by tests, which
     /// count that a waiter stops being asked once it settled.
     http_cache_polls: u64 = 0,
+    /// Unit tests only: how many fetches the turns looked at (GitHub #2073), the
+    /// measure of a test that they are as few for each fetch among many.
+    looks: std.atomic.Value(u64) = .init(0),
     /// The agent's engine's ParseText(sourceText, Script), which HTTP fetch
     /// step 4.4's opaque-response-safelist check runs for its step 15
     /// (orb.ScriptParser; engine.parseTextAsScript): given by the agent's
@@ -1649,6 +1654,10 @@ pub const AgentFetches = struct {
             self.relay.cancel();
         }
     };
+
+    fn look(self: *const AgentFetches) void {
+        if (builtin.is_test) _ = @constCast(&self.looks).fetchAdd(1, .monotonic);
+    }
 
     pub fn init(allocator: Allocator) AgentFetches {
         return .{ .allocator = allocator, .scheduler = NetworkScheduler.init(allocator) };
@@ -1865,6 +1874,7 @@ pub const AgentFetches = struct {
         var i: usize = 0;
         while (i < self.live.items.len) : (i += 1) {
             const f = self.live.items[i];
+            self.look();
             if (f.askServiceWorker()) progressed = true;
             if (f.drainRelay()) progressed = true;
             if (f.pumpUpload()) progressed = true;
@@ -1981,6 +1991,7 @@ pub const AgentFetches = struct {
         var i: usize = 0;
         while (i < self.live.items.len) {
             const f = self.live.items[i];
+            self.look();
             if (f.kept_since_ms) |since| {
                 const now = now_ms orelse platform.monotonicMillis();
                 now_ms = now;
@@ -2073,6 +2084,7 @@ pub const AgentFetches = struct {
 
     fn nextDeliverable(self: *const AgentFetches) ?*AsyncFetch {
         for (self.live.items) |f| {
+            self.look();
             if (f.deliverable()) return f;
         }
         return null;
@@ -2080,6 +2092,7 @@ pub const AgentFetches = struct {
 
     fn nextOver(self: *const AgentFetches) ?*AsyncFetch {
         for (self.live.items) |f| {
+            self.look();
             if (f.over()) return f;
         }
         return null;
@@ -2114,6 +2127,7 @@ pub const AgentFetches = struct {
         if (self.stirred) return 1;
         var bound: ?u64 = if (self.scheduler.leftNewsBehind()) ask_again_ms else null;
         for (self.live.items) |f| {
+            self.look();
             if (f.awaiting_http_cache or f.deliverable() or f.over()) return 1;
             if (f.awaiting_opaque_response and f.job.waitsForParsePlace()) bound = @min(bound orelse ask_again_ms, ask_again_ms);
             const since = f.kept_since_ms orelse continue;
