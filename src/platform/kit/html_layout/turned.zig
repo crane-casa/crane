@@ -35,7 +35,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = width, .definite = true } else .{ .by_contents = true };
     if (turn.crosses) {
         const said = known orelse level.usedHeight(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
-        const line = try longEnough(ctx, own, said);
+        const line = try heldByLines(ctx, index, own, try longEnough(ctx, own, said), .{ available.width, available.height });
         tree.itemOf(own).?.offered = .{ .width = line, .height = width, .definite = !by_contents };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else width, .baseline = available.baseline, .trims = ownTrims(tree.get(index).style) }, .normal);
     } else {
@@ -77,16 +77,16 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.Asked
     defer ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished = before;
     const style = tree.get(index).style;
     const known_line = if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, index);
-    const line = if (known_line) |said| try longEnough(ctx, own, said) else held: {
-        const parent = tree.get(index).parent;
-        // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
-        // A cell is asked before its row has a height.)
-        const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (parent == box_tree.none) tree.page.size(ctx.viewport).height else if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, parent) };
+    const parent = tree.get(index).parent;
+    // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
+    // A cell is asked before its row has a height.)
+    const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (parent == box_tree.none) tree.page.size(ctx.viewport).height else if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, parent) };
+    const line = try heldByLines(ctx, index, own, if (known_line) |said| try longEnough(ctx, own, said) else held: {
         const pad = style_mod.paddings(style, around[0] orelse 0);
         // (Of one that is as high as if it were empty nothing in it is asked, as `usedHeight` has it when it is laid out.)
         const wide = if (style_mod.holdsHeight(style)) block.Midway.contained(tree, index, 0) else try lineWithin(ctx, index, own, around);
         break :held style_mod.clamp(style, wide, style.min_height, style.max_height, around[1], style_mod.sizingExtra(style, pad, style.border, false));
-    };
+    }, around);
     const question: box_tree.Item.Across = .{ .available_width = 0, .height = line, .asked = asked orelse tree.itemOf(own).?.across.asked };
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true };
@@ -115,6 +115,25 @@ fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
     return if (block.isTable(ctx.tree.get(own).style)) @max(said, (try block.intrinsicOuter(ctx, own)).min) else said;
 }
 
+/// `line`, how long those of turned box `own` are to be, held by what the least and the largest height of `index` around it say by its contents: along the lines each of `min-content`,
+/// `max-content` and `fit-content` is a length of its own (CSS Sizing 3 5.1), where they are all one across them (`block.withinHeight`).
+fn heldByLines(ctx: *block.Context, index: Index, own: Index, line: f64, around: [2]?f64) Allocator.Error!f64 {
+    const style = ctx.tree.get(index).style;
+    if (!ctx.tree.turnOf(own).crosses or !block.isHeldHigh(style)) return line;
+    const wants = try wantedAround(ctx, index, own);
+    var out = line;
+    for ([_]platform.LayoutLength{ style.max_height, style.min_height }, [_]bool{ true, false }) |length, is_most| {
+        const said = switch (length.kind) {
+            .min_content => wants.min,
+            .max_content => wants.max,
+            .fit_content => @max(wants.min, @min(wants.max, roomFor(ctx, index, own, around).inside)),
+            else => continue,
+        };
+        out = if (is_most) @min(out, said) else @max(out, said);
+    }
+    return out;
+}
+
 /// How long the lines of turned box `own` want to be, at the least and at the most.
 fn wanted(ctx: *block.Context, own: Index) Allocator.Error!block.Intrinsic {
     // (It asks this itself, and lays it out next: what is as it was measured is laid out up to there.)
@@ -131,9 +150,31 @@ fn wanted(ctx: *block.Context, own: Index) Allocator.Error!block.Intrinsic {
 pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?block.Intrinsic {
     const own = ctx.tree.turnedIn(index);
     if (own == box_tree.none or style_mod.holdsHeight(ctx.tree.get(index).style) or !ctx.tree.turnOf(own).crosses or ctx.tree.itemOf(own) == null) return null;
+    return try wantedAround(ctx, index, own);
+}
+
+/// `wanted`, with what is beside the lines in box `index`.
+fn wantedAround(ctx: *block.Context, index: Index, own: Index) Allocator.Error!block.Intrinsic {
     const wants = try wanted(ctx, own);
     const beside = list_box.besideLines(ctx.tree.get(index));
     return .{ .min = wants.min + beside, .max = wants.max + beside };
+}
+
+/// The room that there is for box `index`, which holds turned box `own`, along its lines, in what is `around` it, and for what is in it. `is_known`: something says how much, and it is not looked for (`roomAround`).
+const RoomFor = struct { all: f64, inside: f64, is_known: bool };
+
+fn roomFor(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64) RoomFor {
+    const tree = ctx.tree;
+    const style = tree.get(index).style;
+    // (One that is absolutely positioned has what its insets leave.)
+    const known = if (tree.get(index).out_of_flow.isPositioned()) ctx.placing.room_down else around[1];
+    const room = known orelse roomAround(tree, ctx.viewport, index);
+    // (A change of that is looked for: `checkRooms`.)
+    tree.itemOf(own).?.measured.available_height = if (known == null) room else std.math.nan(f64);
+    const basis = around[0] orelse 0;
+    const margins = style_mod.margins(style, basis);
+    const pad = style_mod.paddings(style, basis);
+    return .{ .all = room, .inside = room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - pad[top] - pad[bottom] - style.border[top] - style.border[bottom], .is_known = known != null };
 }
 
 /// How long the lines of box `index` are that says nothing of its height, or says it by its contents: as long as these want, in the room that what is
@@ -141,9 +182,7 @@ pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?bloc
 fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Allocator.Error!f64 {
     const tree = ctx.tree;
     const style = tree.get(index).style;
-    var wants = try wanted(ctx, own);
-    const beside = list_box.besideLines(tree.get(index));
-    wants = .{ .min = wants.min + beside, .max = wants.max + beside };
+    const wants = try wantedAround(ctx, index, own);
     // (A cell's height is its least one: "the height of a cell box is the minimum height required by the content", CSS 2 17.5.3. Its lines are as long as that says, where their words let them:
     // Chrome 160, Firefox 162 and Safari 27.3.)
     if (tree.get(index).part() == .cell) if (block.definiteHeight(ctx, index)) |said| return @max(wants.min, said);
@@ -152,26 +191,20 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
         .max_content => return wants.max,
         else => {},
     }
-    // (One that is absolutely positioned has what its insets leave.)
-    const known_room = if (tree.get(index).out_of_flow.isPositioned()) ctx.placing.room_down else around[1];
-    const room = known_room orelse roomAround(tree, ctx.viewport, index);
-    tree.itemOf(own).?.measured.available_height = if (known_room == null) room else std.math.nan(f64);
-    const basis = around[0] orelse 0;
-    const margins = style_mod.margins(style, basis);
-    const pad = style_mod.paddings(style, basis);
-    const inside = room - (margins[top] orelse 0) - (margins[bottom] orelse 0) - pad[top] - pad[bottom] - style.border[top] - style.border[bottom];
+    const room = roomFor(ctx, index, own, around);
+    const pad = style_mod.paddings(style, around[0] orelse 0);
     // (The largest height of a cell holds its lines, as the largest width of one in a horizontal table does.)
     const most = if (tree.get(index).part() == .cell) fixed(style, &style.max_height, style_mod.sizingExtra(style, pad, style.border, false)) orelse std.math.inf(f64) else std.math.inf(f64);
-    const by_contents = @max(wants.min, @min(wants.max, inside, most));
-    if (known_room != null or !(style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent)) return by_contents;
+    const by_contents = @max(wants.min, @min(wants.max, room.inside, most));
+    if (room.is_known or !(style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent)) return by_contents;
     // (An item of a grid stands in a row, whose height is known once it is sized: until then the percentage says nothing, CSS Sizing 3 5.2.1.)
     const parent = tree.get(index).parent;
     if (parent != box_tree.none and tree.get(parent).isGridContainer()) return by_contents;
     // "In such cases a percentage of the containing block's inline size cannot be defined [...] an additional constraint is used as a fallback in place of the available inline space for calculations
     // that require a definite available inline space" (7.3.1): a part of the same room. (So have it Chrome 160, Firefox 162 and Safari 27.3.)
     const extra = style_mod.sizingExtra(style, pad, style.border, false);
-    const said = if (style.height.has_percent) style_mod.contentSize(style, style.height, room, extra) orelse by_contents else by_contents;
-    return style_mod.clamp(style, said, style.min_height, style.max_height, room, extra);
+    const said = if (style.height.has_percent) style_mod.contentSize(style, style.height, room.all, extra) orelse by_contents else by_contents;
+    return style_mod.clamp(style, said, style.min_height, style.max_height, room.all, extra);
 }
 
 /// "An additional constraint is used as a fallback in place of the available inline space [...] the smallest of": the largest height that the containing
