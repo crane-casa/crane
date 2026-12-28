@@ -760,6 +760,38 @@ test "a worker of a page in a process of its own is a target: it waits for its c
     (try client.waitEventOn("Inspector.targetCrashed", tab.session)).deinit();
 }
 
+test "the workers of pages in processes of their own are targets by names that no page and no other worker has, and a client finds each by its own" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    var names: [3][32]u8 = undefined;
+    var tabs: [names.len]Tab = undefined;
+    var count: usize = 0;
+    defer for (tabs[0..count]) |tab| tab.deinit();
+    var expression: [160]u8 = undefined;
+    for (&tabs, &names, 0..) |*tab, *name, i| {
+        tab.* = try Tab.open(client, allocator);
+        count += 1;
+        (try send(client, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}", tab.session)).deinit();
+        try tab.expect(client, try std.fmt.bufPrint(&expression, "globalThis.w = new Worker(URL.createObjectURL(new Blob(['globalThis.of = \"page {d}\"']))), 'made'", .{i}), "made");
+        const attached = try client.waitEventOn("Target.attachedToTarget", tab.session);
+        defer attached.deinit();
+        name.* = cdp.stringAt(attached.value, "params.targetInfo.targetId").?[0..32].*;
+    }
+    for (names, 0..) |name, i| {
+        for (names[0..i]) |other| try testing.expect(!std.mem.eql(u8, &name, &other));
+        // (A name is somebody's half and a number: a tab's, or a count from 1. The first worker of the first tab had that tab's
+        // name, for both had one half.)
+        for (tabs) |tab| try testing.expect(!std.mem.eql(u8, name[0..16], tab.target[0..16]));
+        const session = try attach(client, allocator, &name);
+        defer allocator.free(session);
+        const worker: Tab = .{ .allocator = allocator, .target = &.{}, .session = session };
+        try worker.expect(client, "new Promise((r) => { const look = () => globalThis.of ? r(globalThis.of) : setTimeout(look, 1); look(); })", try std.fmt.bufPrint(&expression, "page {d}", .{i}));
+    }
+}
+
 test "what a page's thread stands in is answered in its process: a held request, a dialog; its window and its popup are the browser's" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
