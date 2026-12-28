@@ -208,7 +208,8 @@ fn stopServer(server: *devtools.Server, stopped: *std.atomic.Value(bool)) void {
     stopped.store(true, .release);
 }
 
-fn expectStops(comptime transport: enum { socket, pipe, pipe_of_sockets }) !void {
+/// `shut_socket`: a client that says that it has nothing more to say, and keeps its socket (Node's `socket.end()`).
+fn expectStops(comptime transport: enum { socket, shut_socket, pipe, pipe_of_sockets }) !void {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const allocator = gpa.allocator();
@@ -219,7 +220,7 @@ fn expectStops(comptime transport: enum { socket, pipe, pipe_of_sockets }) !void
     defer host.stop();
     _ = try host.createTab(.{});
     const pipes: ?Pipes = switch (transport) {
-        .socket => null,
+        .socket, .shut_socket => null,
         .pipe => try .open(.pipe),
         .pipe_of_sockets => try .open(.sockets),
     };
@@ -233,10 +234,17 @@ fn expectStops(comptime transport: enum { socket, pipe, pipe_of_sockets }) !void
         if (std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) target = cdp.stringAt(info, "targetId").?;
     }
     var client: Client = try .over(arena, if (pipes) |p| try p.client(allocator) else try cdp.Client.openWebSocket(allocator, server.port, path, null), target);
+    // A browser context that goes with the client's connection.
+    const its = try client.getOf("", "Target.createBrowserContext", "{\"disposeOnDetach\":true}", "result.browserContextId");
     for (0..2) |_| try client.tell("Runtime.evaluate", std.fmt.comptimePrint("{{\"expression\":\"self.made = (self.made || 0) + 1; 'x'.repeat({d})\"}}", .{large}));
     var other: Client = try .over(arena, reads, target);
     const making: give_up.Deadline = .default();
     while (!std.mem.eql(u8, "2", other.get("Runtime.evaluate", "{\"expression\":\"String(self.made)\"}", "result.result.value") catch "none")) try making.check("two answers");
+    if (transport == .shut_socket) {
+        try client.socket.transport.socket.shutdown(testing.io, .send);
+        const hearing: give_up.Deadline = .default();
+        while (std.mem.indexOf(u8, try other.getOf("", "Target.getBrowserContexts", "{}", "result.browserContextIds"), its) != null) try hearing.check("the server to hear of it");
+    }
 
     var stopped: std.atomic.Value(bool) = .init(false);
     const stopping = try std.Thread.spawn(.{}, stopServer, .{ server, &stopped });
@@ -252,6 +260,7 @@ fn expectStops(comptime transport: enum { socket, pipe, pipe_of_sockets }) !void
 
 test "the browser's end does not wait for a client that does not read" {
     try expectStops(.socket);
+    try expectStops(.shut_socket);
     try expectStops(.pipe);
     try expectStops(.pipe_of_sockets);
 }
