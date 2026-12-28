@@ -192,6 +192,17 @@ test "Crane's decoder says of each stream what Google's says, damaged ones too" 
     try testing.expect(invalid > 300);
 }
 
+/// Which symbols of an alphabet are taken more often than the others: those from `from` on and before `to`, one time in `other` not.
+const Often = struct {
+    from: u32 = 0,
+    to: u32,
+    other: u8 = 2,
+
+    fn pick(self: Often, random: std.Random, alphabet: u32) u32 {
+        return if (random.uintLessThan(u8, self.other) == 0) random.uintLessThan(u32, alphabet) else random.intRangeLessThan(u32, self.from, @min(self.to, alphabet));
+    }
+};
+
 /// A stream as it is written, bit for bit.
 const Bits = struct {
     bytes: [32 * 1024]u8 = @splat(0),
@@ -216,22 +227,22 @@ const Bits = struct {
         self.put(count - 1 - (@as(u32, 1) << bits), bits);
     }
 
-    /// 3.4: one to four symbols of `alphabet`, the first `common` of it as often as all others.
-    fn putSimpleCode(self: *Bits, random: std.Random, alphabet: u32, common: u32, many: u32) void {
+    /// 3.4: one to four symbols of an alphabet.
+    fn putSimpleCode(self: *Bits, random: std.Random, alphabet: u32, often: Often, many: u32) void {
         const width: u5 = @intCast(std.math.log2_int_ceil(u32, alphabet));
         self.put(1 | (many - 1) << 2, 4);
         var symbols: [4]u32 = undefined;
         for (symbols[0..many], 0..) |*symbol, i| while (true) {
-            symbol.* = random.uintLessThan(u32, if (random.boolean()) alphabet else common);
+            symbol.* = often.pick(random, alphabet);
             if (std.mem.indexOfScalar(u32, symbols[0..i], symbol.*) == null) break;
         };
         for (symbols[0..many]) |symbol| self.put(symbol, width);
         if (many == 4) self.put(random.int(u1), 1);
     }
 
-    /// 3.5: codes of lengths up to 15, for up to 256 symbols of `alphabet`.
-    fn putCode(self: *Bits, random: std.Random, alphabet: u32, common: u32) void {
-        if (random.uintLessThan(u8, 3) != 0) return self.putSimpleCode(random, alphabet, common, random.intRangeAtMost(u32, 1, 4));
+    /// 3.5: codes of lengths up to 15, for up to 256 symbols of an alphabet.
+    fn putCode(self: *Bits, random: std.Random, alphabet: u32, often: Often) void {
+        if (random.uintLessThan(u8, 3) != 0) return self.putSimpleCode(random, alphabet, often, random.intRangeAtMost(u32, 1, 4));
         // A tree whose leaves are split by chance, often one of the last: then it is deep.
         var leaves: [256]u4 = undefined;
         leaves[0..2].* = .{ 1, 1 };
@@ -247,7 +258,7 @@ const Bits = struct {
         }
         var lengths: [704]u4 = @splat(0);
         for (leaves[0..many]) |length| while (true) {
-            const symbol = random.uintLessThan(u32, if (random.uintLessThan(u8, 4) == 0) @min(common, alphabet) else alphabet);
+            const symbol = if (random.uintLessThan(u8, 4) == 0) often.pick(random, alphabet) else random.uintLessThan(u32, alphabet);
             if (lengths[symbol] == 0) {
                 lengths[symbol] = length;
                 break;
@@ -291,7 +302,7 @@ fn makeStream(random: std.Random, bits: *Bits) void {
         count.* = if (random.boolean()) 1 else random.intRangeAtMost(u32, 2, 5);
         bits.putCount(count.*);
         if (count.* == 1) continue;
-        bits.putCode(random, count.* + 2, count.* + 2);
+        bits.putCode(random, count.* + 2, .{ .to = count.* + 2 });
         const extra = [26]u5{ 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24 };
         const length = random.uintLessThan(u32, 26);
         bits.put(1, 4);
@@ -326,9 +337,15 @@ fn makeStream(random: std.Random, bits: *Bits) void {
         bits.put(random.int(u1), 1);
     }
     const alphabets = [3]u32{ 256, 704, 16 + @as(u32, direct) + (@as(u32, 48) << postfix_bits) };
-    // Distances that are short, and commands of few literals: of others, words of the dictionary and long lengths, a few end a stream.
-    const common = [3]u32{ 256, 128, 16 + @as(u32, direct) + (@as(u32, 14) << postfix_bits) };
-    for (trees, alphabets, common) |count, alphabet, often| for (0..count) |_| bits.putCode(random, alphabet, often);
+    // Distances that are short, and commands of few literals: of others, words of the dictionary and long lengths, a few end a stream. Or, one time in three,
+    // hardly anything else than words: copies of 2 to 70 bytes, from a little further back than the window goes.
+    const plainly = 16 + @as(u32, direct);
+    const beyond = plainly + (2 * (window + 10 - 2) << postfix_bits);
+    const often: [3]Often = if (random.uintLessThan(u8, 3) == 0)
+        .{ .{ .to = 256 }, .{ .from = 128, .to = 256, .other = 20 }, .{ .from = beyond, .to = beyond + (@as(u32, 4) << postfix_bits), .other = 20 } }
+    else
+        .{ .{ .to = 256 }, .{ .to = 128 }, .{ .to = plainly + (@as(u32, 14) << postfix_bits) } };
+    for (trees, alphabets, often) |count, alphabet, which| for (0..count) |_| bits.putCode(random, alphabet, which);
     const from = (bits.len + 7) / 8;
     const rest = random.uintAtMost(usize, @min(bits.bytes.len - from, 4000));
     random.bytes(bits.bytes[from..][0..rest]);

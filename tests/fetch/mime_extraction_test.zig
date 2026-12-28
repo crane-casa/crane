@@ -54,3 +54,39 @@ test "get decode split preserves quoted X-Content-Type-Options" {
     try std.testing.expectEqual(@as(usize, 1), values.len);
     try std.testing.expectEqualStrings("\"nosniff\"", values[0]);
 }
+
+test "the essence that is read off a plain Content-Type is the one that the algorithm extracts" {
+    const allocator = std.testing.allocator;
+    const Case = struct { values: []const []const u8, plain: bool };
+    const cases = [_]Case{
+        .{ .values = &.{"text/html"}, .plain = true },
+        .{ .values = &.{"text/html; charset=utf-8"}, .plain = true },
+        .{ .values = &.{"application/vnd.api+json;charset"}, .plain = true },
+        .{ .values = &.{"image/svg+xml;"}, .plain = true },
+        .{ .values = &.{"text/x-javascript; a=b; ;"}, .plain = true },
+        .{ .values = &.{"Text/HTML"}, .plain = false },
+        .{ .values = &.{"text/html ;charset=utf-8"}, .plain = false },
+        .{ .values = &.{"text/html;a=\"b;c\""}, .plain = false },
+        .{ .values = &.{"text/html, text/css"}, .plain = false },
+        .{ .values = &.{ "text/html", "text/css" }, .plain = false },
+        .{ .values = &.{"text/html/x"}, .plain = false },
+        .{ .values = &.{"*/*"}, .plain = false },
+        .{ .values = &.{"/html"}, .plain = false },
+        .{ .values = &.{"text/"}, .plain = false },
+        .{ .values = &.{"text"}, .plain = false },
+        .{ .values = &.{""}, .plain = false },
+        .{ .values = &.{}, .plain = false },
+    };
+    for (cases) |case| {
+        errdefer if (case.values.len != 0) std.debug.print("{s}\n", .{case.values[0]});
+        var headers = fetch.internal.HeaderList.init(allocator);
+        defer headers.deinit();
+        try headers.append("X-Other", "a/b");
+        for (case.values) |value| try headers.append("Content-Type", value);
+        const plain = fetch.internal.mime.plainEssence(&headers);
+        try std.testing.expectEqual(case.plain, plain != null);
+        const extracted = try fetch.internal.mime.extractMimeEssence(allocator, &headers);
+        defer if (extracted) |essence| allocator.free(essence);
+        if (plain) |essence| try std.testing.expectEqualStrings(extracted.?, essence);
+    }
+}

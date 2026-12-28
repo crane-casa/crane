@@ -357,3 +357,47 @@ test "an address is looked up ahead, and no connection made" {
     try testing.expectEqual(@as(u32, 1), server.accepted.load(.acquire));
     try testing.expectEqual(before + 1, platform.adapter.testNameLookups().asked);
 }
+
+test "a lookup sends nothing on a connection that is there already, and leaves it to who asks next" {
+    if (!kit.trust.enabled) return error.SkipZigTest;
+    const server = try KeepAliveServer.start(testing.allocator, 1);
+    defer server.stop();
+    var agent: Agent = undefined;
+    try agent.start();
+    defer agent.stop();
+    var buffer: [64]u8 = undefined;
+    const url = try server.url(&buffer, "/");
+    try agent.get(url, 1);
+    // Its connection is kept, and nobody uses it.
+    try agent.startEarly(url, .lookup);
+    try untilIs("the lookup", &agent.scheduler.port.?.early[1], 0);
+    try testing.expectEqual(@as(u32, 1), server.asked.load(.acquire));
+    try agent.get(url, 1);
+    try testing.expectEqual(@as(u32, 2), server.asked.load(.acquire));
+    try testing.expectEqual(@as(u32, 1), server.accepted.load(.acquire));
+}
+
+test "over TLS a connection that is there already is left as it is by a lookup and by one more made ahead, whichever version of HTTP it speaks" {
+    if (!http2 or !kit.trust.enabled) return error.SkipZigTest;
+    for ([_]h2.Protocols{ .h2, .http1_only }) |protocols| {
+        errdefer std.debug.print("{t}\n", .{protocols});
+        const server = try h2.Server.start(testing.allocator, .{ .protocols = protocols });
+        defer server.deinit();
+        var agent: Agent = undefined;
+        try agent.start();
+        defer agent.stop();
+        var buffer: [64]u8 = undefined;
+        const url = try server.url(&buffer, "/");
+        try agent.get(url, 1);
+        for ([_]NetworkRequest.Early{ .connection, .lookup }, 0..) |early, i| {
+            try agent.startEarly(url, early);
+            try untilIs("the one ahead", &agent.scheduler.port.?.early[i], 0);
+        }
+        try testing.expectEqual(@as(u32, 1), server.counts().requests);
+        try agent.get(url, 1);
+        const counts = server.counts();
+        try testing.expectEqual(@as(u32, 2), counts.requests);
+        try testing.expectEqual(@as(u32, 1), counts.accepted);
+        try testing.expectEqual(@as(u32, 1), counts.handshakes);
+    }
+}

@@ -142,7 +142,7 @@
 1 src/infra/set.zig
 6 src/infra/string.zig
 4 src/infra/wtf8.zig
-2 src/mimesniff/mime_type.zig
+1 src/mimesniff/mime_type.zig
 2 src/mimesniff/predicates.zig
 2 src/mimesniff/sniffing.zig
 1 src/mimesniff/string_pool.zig
