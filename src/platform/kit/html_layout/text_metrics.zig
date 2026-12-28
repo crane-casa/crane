@@ -177,6 +177,12 @@ pub const Face = struct {
         return if (self.page) |page| page.joined(is_joined, first, second) else machine_fonts.joined(self, is_joined, first, second);
     }
 
+    /// Whether `first` and `second`, a lam and an alef, are one letter in it.
+    pub fn areOne(self: *const Face, is_joined: bool, first: u21, second: u21) bool {
+        if (first != joining.lam or std.mem.indexOfScalar(u21, &joining.alefs, second) == null) return false;
+        return self.widerBy(is_joined, first, second) != self.widerBy(is_joined, first, joining.joiner) +| self.widerBy(false, joining.joiner, second);
+    }
+
     fn of(comptime face: Face) Face {
         var whole = face;
         for (0..0x80) |byte| if (std.ascii.isAlphanumeric(byte)) {
@@ -645,7 +651,7 @@ pub const Reading = struct {
         if (cp >= 0x300 and compositions.mayEnd(cp)) if (self.composes(face, cp)) return;
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
-        if (own == 0) return if (joining.isJoining(self.before)) self.parts(face, cp);
+        if (own == 0) return if (cp == joining.joiner or joining.isJoining(self.before)) self.parts(face, cp);
         self.units += @as(i64, own) + face.kerning.between(self.before, cp);
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
         // (None that may be joined: CSS Text 3 7.2.1, who "cannot expand text from a cursive script without breaking its cursive connections" applies no spacing "between any pair" of its letters. Chrome 160 and Firefox 162 the same; Safari 27 parts them.)
@@ -690,8 +696,9 @@ pub const Reading = struct {
         self.begins_joined = false;
     }
 
-    /// `cp`, which has no width, is behind a letter of Arabic: a joiner has that joined, and a non-joiner has it not joined to what comes.
+    /// `cp`, which has no width, is behind a letter of Arabic, or is a joiner before one: a joiner has it joined, and a non-joiner has it not joined to what comes.
     noinline fn parts(self: *Reading, face: *const Face, cp: u21) void {
+        if (!joining.isJoining(self.before) and self.before > ' ') return;
         if (cp == joining.joiner) self.units += face.widerBy(self.is_joined, self.before, cp);
         if (cp != joining.joiner and cp != joining.non_joiner) return;
         self.before = if (cp == joining.joiner) cp else 0;

@@ -1193,6 +1193,8 @@ pub const Drawn = struct {
     text: Text,
     style: *const LayoutStyle,
     lines: []const Line,
+    /// `Letters.beside`.
+    beside: [2]u21 = .{ 0, 0 },
     /// Where it is: the line, the letters that are left on it, and what is left of the last one's, which may show as several.
     line: usize = 0,
     letters: ?Letters = null,
@@ -1323,6 +1325,7 @@ pub const Drawn = struct {
             }
             if (self.letters == null) {
                 self.letters = lettersOf(line, self.style, self.text);
+                self.letters.?.beside = self.beside;
                 self.begins_line = true;
             }
             const before = self.letters.?.at;

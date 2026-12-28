@@ -1739,6 +1739,7 @@ pub const Painter = struct {
             // (The text of a pseudo-element is there until the next one is read.)
             text.text.shown = try self.scratch().dupe(u8, text.text.shown);
             self.text.beside = self.lettersBeside(index, text.text.shown);
+            text.beside = self.text.beside;
         }
         defer self.text.beside = .{ 0, 0 };
         const start = self.tree.startOf(index);

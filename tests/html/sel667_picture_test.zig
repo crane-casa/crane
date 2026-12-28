@@ -196,6 +196,8 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     .{ "<style>dialog { margin: 45px 70px; border: 0; padding: 0; width: 60px; height: 60px; background: #ff0000 } ::backdrop { background: #00ff00 }</style><div style='position: relative; z-index: 9; width: 200px; height: 150px; background: #0000ff'></div><dialog></dialog>", "document.querySelector('dialog').showModal()", &.{ .{ 5, 5, 0x00FF00 }, .{ 100, 75, 0xFF0000 } } },
     .{ "<div id=s style='width: 60px; height: 60px; overflow: hidden'><div style='height: 100px; background: #ff0000'></div><div style='height: 100px; background: #0000ff'></div></div>", "document.querySelector('#s').scrollTop = 70", &.{ .{ 30, 10, 0xFF0000 }, .{ 30, 50, 0x0000FF }, .{ 30, 70, 0xFFFFFF } } },
     .{ "<div style='transform: scale(0)'><dialog style='margin: 0; border: 0; padding: 0; width: 60px; height: 60px; background: #ff0000'></dialog></div>", "document.querySelector('dialog').showModal()", &.{.{ 30, 30, 0xFF0000 }} },
+    // An element that shows a picture from now on.
+    .{ "<style>#t { content: none } #t.is { content: url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'><rect width='60' height='60' fill='red'/></svg>\") }</style><div id=t>this is not seen</div>", "const t = document.querySelector('#t'); t.offsetWidth; t.className = 'is'", &.{ .{ 30, 5, 0xFF0000 }, .{ 30, 55, 0xFF0000 }, .{ 90, 30, 0xFFFFFF } } },
     .{ "<canvas width=60 height=60 style='display: block'></canvas>", "const to = document.querySelector('canvas').getContext('2d'); to.fillStyle = '#ff0000'; to.fillRect(10, 10, 20, 20); to.globalAlpha = 0.5; to.fillRect(40, 10, 10, 10)", &.{ .{ 5, 5, 0xFFFFFF }, .{ 20, 20, 0xFF0000 }, .{ 45, 15, 0xFF7F7F } } },
 };
 
@@ -358,34 +360,55 @@ fn joinedLetters() !void {
     const said = try page.evaluate("said");
     defer allocator.free(said);
     try testing.expectEqualStrings("loaded", said);
-    const area: platform.Rect = .{ .width = width, .height = height };
-    var seen: [3][]u8 = @splat(&.{});
-    defer for (seen) |one| allocator.free(one);
-    var wide: [3][]const u8 = @splat(&.{});
-    defer for (wide) |one| allocator.free(one);
-    for (&seen, &wide, [_][]const u8{
-        "\u{62A}\u{641}\u{627}\u{62D}\u{629}",
-        "<b>\u{62A}</b><b>\u{641}</b><i><b>\u{627}</b></i><b>\u{62D}</b>\u{629}",
-        "<b>\u{62A}</b><b style=\"margin-left: 1px\">\u{641}</b>\u{627}\u{62D}\u{629}",
-    }) |*out, *length, word| {
+    const word: Word = try .of(page, "\u{62A}\u{641}\u{627}\u{62D}\u{629}");
+    defer word.deinit();
+    try testing.expect(!std.mem.allEqual(u8, word.seen, 0xFF));
+    // The same in elements, one over the edges of which a lam and an alef are one letter, and one whose letters say by joiners that they are joined.
+    for ([_][2][]const u8{
+        .{ "\u{62A}\u{641}\u{627}\u{62D}\u{629}", "<b>\u{62A}</b><b>\u{641}</b><i><b>\u{627}</b></i><b>\u{62D}</b>\u{629}" },
+        .{ "\u{639}\u{644}\u{627}\u{639}", "\u{639}<b>\u{644}</b>\u{627}\u{639}" },
+        .{ "\u{639}\u{639}\u{639}", "\u{639}\u{200D}<b>\u{200D}\u{639}\u{200D}</b>\u{200D}\u{639}" },
+    }) |row| {
+        const whole: Word = try .of(page, row[0]);
+        defer whole.deinit();
+        const parted: Word = try .of(page, row[1]);
+        defer parted.deinit();
+        errdefer std.debug.print("{s}: {s} wide and {s}, {d} levels apart\n", .{ row[1], whole.wide, parted.wide, furthest(whole.seen, parted.seen) });
+        // (Each element starts at a 64th of a pixel.)
+        try testing.expect(@abs(try std.fmt.parseFloat(f64, whole.wide) - try std.fmt.parseFloat(f64, parted.wide)) < 0.05);
+        // (And a letter is painted at a quarter of one: 64 levels of grey at an edge that goes up, where a letter of another form is all of 255.)
+        try testing.expect(furthest(whole.seen, parted.seen) <= 80);
+    }
+    // One that has a margin is not joined over it.
+    const other: Word = try .of(page, "<b>\u{62A}</b><b style=\"margin-left: 1px\">\u{641}</b>\u{627}\u{62D}\u{629}");
+    defer other.deinit();
+    try testing.expect(furthest(word.seen, other.seen) > 100);
+}
+
+/// A word in the font `own` of the page: its picture, and how wide it is.
+const Word = struct {
+    seen: []u8,
+    wide: []const u8,
+
+    fn of(page: helpers.Page, word: []const u8) !Word {
+        const allocator = testing.allocator;
         const write = try std.fmt.allocPrint(allocator, "document.documentElement.innerHTML = `<head><style>b, i {{ font: inherit }}</style></head><body style=\"margin: 0\"><p style=\"margin: 0; font: 50px/80px own; direction: rtl; float: left\">{s}</p></body>`", .{word});
         defer allocator.free(write);
         try page.run(write);
         try page.settle();
-        length.* = try page.evaluate("document.querySelector('p').getBoundingClientRect().width.toFixed(1)");
+        const wide = try page.evaluate("document.querySelector('p').getBoundingClientRect().width.toFixed(2)");
+        errdefer allocator.free(wide);
+        const area: platform.Rect = .{ .width = width, .height = height };
         var picture = (try html.page_picture.of(try documentOf(page), area, allocator)) orelse return error.NoPicture;
         defer picture.deinit();
-        out.* = try html.page_picture.pixels(&picture, area, 1, .white, allocator);
+        return .{ .seen = try html.page_picture.pixels(&picture, area, 1, .white, allocator), .wide = wide };
     }
-    try testing.expect(!std.mem.allEqual(u8, seen[0], 0xFF));
-    try testing.expectEqualStrings(wide[0], wide[1]);
-    // (Each element starts at a 64th of a pixel, and a letter is painted at a quarter of one: 64 levels of grey at an edge that goes up, where a letter of another form is all of 255.)
-    const apart = [2]u8{ furthest(seen[0], seen[1]), furthest(seen[0], seen[2]) };
-    errdefer std.debug.print("levels: {d} and {d}\n", .{ apart[0], apart[1] });
-    try testing.expect(apart[0] <= 80);
-    // One that has a margin is not joined over it.
-    try testing.expect(apart[1] > 100);
-}
+
+    fn deinit(self: Word) void {
+        testing.allocator.free(self.seen);
+        testing.allocator.free(self.wide);
+    }
+};
 
 test "letters that are joined are so through the elements that they are in, as wide and as they look (CSS Text 3 7.3)" {
     try helpers.onFreshThread(joinedLetters);

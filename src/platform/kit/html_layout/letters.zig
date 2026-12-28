@@ -44,6 +44,8 @@ pub const Letters = struct {
     /// What stands before the next one is a space, or the start of a line: of several
     /// spaces that collapse, the first one stands there.
     after_space: bool = true,
+    /// The letters of other elements right before the text and right behind it that those at its ends are joined to (paint.zig `lettersBeside`); 0 for none.
+    beside: [2]u21 = .{ 0, 0 },
 
     pub fn of(style: *const LayoutStyle, text: Text, from: usize, to: usize, x: f64) Letters {
         return .{ .font = .of(style), .collapses = collapsesSpaces(style), .text = text, .at = from, .end = to, .x = x, .justifies = style.text_justify };
@@ -101,17 +103,25 @@ pub const Letters = struct {
         const next_letter = self.letterAt(after);
         var width = self.font.width(shown) + self.font.between(last, next_letter);
         if (joining.isJoining(last)) {
-            const before = self.letterBefore(from);
+            const face = self.font.face;
+            var before = self.letterBefore(from) orelse self.beside[0];
             const is_joined = joining.joins(before, last);
+            // (Over the edge of an element each has its own shape by itself, but a lam and an alef are all of them the lam's: inline.zig `widerAt`.)
+            if (before != 0 and before != joining.joiner and before == self.beside[0] and self.letterBefore(from) == null) {
+                if (is_joined and (face.areOne(false, before, last) or face.areOne(true, before, last))) return 0;
+                before = if (is_joined) joining.joiner else 0;
+            }
             var units: i32 = 0;
             switch (saidBehind(shown)) {
                 joining.non_joiner => {},
-                joining.joiner => units = self.font.face.widerBy(is_joined, last, joining.joiner),
+                joining.joiner => units = face.widerBy(is_joined, last, joining.joiner),
                 else => if (joining.isJoining(next_letter)) {
-                    units = self.font.face.joined(is_joined, last, next_letter);
+                    units = face.joined(is_joined, last, next_letter);
+                } else if (after >= own.len and joining.joins(last, self.beside[1])) {
+                    units = if (face.areOne(is_joined, last, self.beside[1])) @as(i32, face.widerBy(is_joined, last, self.beside[1])) + text_metrics.unitsOf(face, self.beside[1]) else face.widerBy(is_joined, last, joining.joiner);
                 },
             }
-            if (before == joining.joiner) units += self.font.face.widerBy(false, before, last);
+            if (before == joining.joiner) units += face.widerBy(false, before, last);
             width += @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em;
         }
         if (self.spread == 0 or shown.len == 0) return width;
@@ -124,8 +134,8 @@ pub const Letters = struct {
         return if (last == joining.joiner or last == joining.non_joiner) last else 0;
     }
 
-    /// The last letter that is shown for what is before `at` in the text, marks aside, or what says of that how it is joined; 0 where there is none, or a space.
-    fn letterBefore(self: *const Letters, at: usize) u21 {
+    /// The last letter that is shown for what is before `at` in the text, marks aside, or what says of that how it is joined; 0 for a space, and null where there is none.
+    fn letterBefore(self: *const Letters, at: usize) ?u21 {
         const own = self.text.own;
         var end = at;
         while (end != 0) {
@@ -139,7 +149,7 @@ pub const Letters = struct {
             if (last != 0) return last;
             end = from;
         }
-        return 0;
+        return null;
     }
 
     /// `at`, or behind the end of a line of the source that is there and is no space (`line_breaks.unbroken`).
