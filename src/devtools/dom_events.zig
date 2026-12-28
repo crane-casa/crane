@@ -167,7 +167,7 @@ fn titleMayHaveChanged(context: *anyopaque, document: *runtime.Instance) void {
 
 /// `tell`, with `arguments` behind the session, for each of the agents `which` of the Browser whose sink's `context` this is. An agent's handler may change the list
 /// (none does today).
-inline fn tellEach(context: *anyopaque, comptime which: []const u8, comptime tell: anytype, arguments: anytype) void {
+fn tellEach(context: *anyopaque, comptime which: []const u8, comptime tell: anytype, arguments: anytype) void {
     const side: *BrowserSide = @ptrCast(@alignCast(context));
     const agents = &@field(side, which).sessions;
     if (agents.items.len == 0) return;
