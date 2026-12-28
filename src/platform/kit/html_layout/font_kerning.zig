@@ -28,6 +28,14 @@ pub const Kerning = struct {
     last: u16 = 0,
     /// The tables are of pairs in ASCII alone; those of others this says (page_fonts.zig).
     page: ?*@import("page_fonts.zig").PageFonts = null,
+    /// The letters of a text run the other way than their script does (`backwards`): the pairs are those of this one, as they are seen.
+    seen: ?*const Kerning = null,
+
+    /// `own` for a text whose letters run from right to left though those of its script do not (`unicode-bidi: bidi-override`): the letter that comes after another one stands before it.
+    pub fn backwards(own: *const Kerning) Kerning {
+        // (Every letter begins a pair as far as the tables of ASCII say, so that `ofPair` is asked.)
+        return .{ .ascii = @splat(1), .ascii_ends = &.{@splat(std.math.maxInt(u64))}, .last = std.math.maxInt(u16), .seen = own };
+    }
 
     /// What is added to the advance of `first` where `second` comes after it, in 1/2048 em. (Most letters begin no pair, and those that do make
     /// one with few of a word's: a text asks this between any two of its letters.)
@@ -51,6 +59,7 @@ pub const Kerning = struct {
     }
 
     noinline fn ofPair(self: *const Kerning, first: u21, second: u21) i16 {
+        if (self.seen) |own| return own.between(second, first);
         const row = self.rowOf(first) orelse return 0;
         const start = self.starts[row];
         const at = find(self.seconds[start..self.starts[row + 1]], second) orelse return 0;

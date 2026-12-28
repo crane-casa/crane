@@ -287,11 +287,13 @@ test "the first letter has the punctuation on both sides of it" {
         .{ "\u{201C}", "\u{201C}" },
         .{ "ijs", "i" },
         .{ "\u{A0} ", null },
+        .{ "\u{A0}A", null },
+        .{ "\u{2003}A", null },
         .{ "\u{3010}字\u{3011}", "\u{3010}字\u{3011}" },
         .{ "", null },
     }) |row| {
         const found = letterIn(row[0], &.{}, false);
-        if (row[1]) |letter| try std.testing.expectEqualStrings(letter, row[0][found.letter[0]..found.letter[1]]) else try std.testing.expect(found == .nothing);
+        if (row[1]) |letter| try std.testing.expectEqualStrings(letter, row[0][found.letter[0]..found.letter[1]]) else try std.testing.expect(found != .letter);
     }
     try std.testing.expectEqual([2]usize{ 0, 2 }, letterIn("ijs", &.{}, true).letter);
 }

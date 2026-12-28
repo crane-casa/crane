@@ -3577,8 +3577,8 @@ const Alignment = struct {
     }
 
     /// Whether the size of `box` is what its insets leave where it is automatic: not one with a natural size, nor a table, unless it says `stretch`. The
-    /// form controls that have a size of HTML's own are stretched (Chrome, Firefox, Safari), but the bars of a progress and a meter are not (Chrome and
-    /// Safari).
+    /// form controls that have a size of HTML's own are stretched (Chrome, Firefox, Safari), and so are the bars of a progress and a meter, whose sizes are those of
+    /// HTML's style sheet, where a page says `auto`.
     fn isFilledBy(self: Alignment, tree: *const Tree, index: Index) bool {
         const box = tree.get(index);
         return switch (self.fills) {
@@ -3586,8 +3586,8 @@ const Alignment = struct {
             .all => true,
             .what_has_no_size => switch (box.replaced) {
                 .no => box.style.display.inner != .table and !holdsTable(tree, index),
-                .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
-                .image, .video, .canvas, .iframe, .frame, .embed, .object, .svg, .audio, .image_input, .meter, .progress => false,
+                .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select, .meter, .progress => true,
+                .image, .video, .canvas, .iframe, .frame, .embed, .object, .svg, .audio, .image_input => false,
             },
         };
     }

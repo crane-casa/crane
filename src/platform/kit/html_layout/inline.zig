@@ -158,6 +158,8 @@ pub const Collector = struct {
     around: Index = box_tree.none,
     /// The last letter, or space, that text which comes next may be a pair with, and its piece (`joins`).
     letter: ?struct { cp: u21, piece: usize, face: *const text_metrics.Face, size: f64 } = null,
+    /// The last piece whose last letter stands closer to the space behind it than its advance says, and by how much (`endsLine`).
+    beside_space: ?struct { piece: usize, by: f64 } = null,
     /// What is before the text that comes next, for where a line may end: the
     /// texts of a line are one, through the elements that they are in (CSS
     /// Text 3 5.5: "inline box boundaries do not introduce a ... soft wrap
@@ -176,6 +178,7 @@ pub const Collector = struct {
     mixes_fonts: bool = false,
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
+        if (self.beside_space != null and (piece.kind == .forced_break or piece.kind == .block)) self.endsLine();
         try self.append(piece);
         switch (piece.kind) {
             .word, .space => {},
@@ -513,7 +516,10 @@ pub const Collector = struct {
                         self.stood(&it, if (tab) 0 else ' ');
                         self.after_space = false;
                     } else if (!self.after_space) {
+                        const is_behind = it.word.before != 0;
+                        const before = if (is_behind) self.pieces.items[it.ended].width else 0;
                         self.joins(&it, ' ');
+                        if (is_behind and self.pieces.items[it.ended].width != before) self.beside_space = .{ .piece = it.ended, .by = self.pieces.items[it.ended].width - before };
                         try self.append(.{ .kind = .space, .box = index, .width = it.spaceWidth(), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = 1 });
                         self.stood(&it, ' ');
                         self.after_space = true;
@@ -646,6 +652,19 @@ pub const Collector = struct {
                 else => return,
             }
         }
+    }
+
+    /// Nothing comes behind the pieces on their line, but for what ends it: a space at the end of them collapses, and the letter before it is as wide as one that has nothing beside it. (Where a line
+    /// wraps, the letter stays where it is: Chrome 160. Firefox 162 has nothing between a letter and a space.)
+    noinline fn endsLine(self: *Collector) void {
+        const kept = self.beside_space orelse return;
+        self.beside_space = null;
+        for (self.pieces.items[kept.piece + 1 ..]) |*piece| switch (piece.kind) {
+            .space => if (!piece.collapsible) return,
+            .open, .close, .out_of_flow => {},
+            else => return,
+        };
+        self.pieces.items[kept.piece].width -= kept.by;
     }
 
     /// The letter `cp` begins a piece: what the face has between the one before and it is in the width of the piece before.
@@ -893,6 +912,7 @@ pub fn layout(ctx: *block.Context, index: Index, available: *const block.Availab
     // grows is an allocation and a copy each time it doubles.
     try collector.pieces.ensureTotalCapacity(collector.allocator, 32);
     try collector.collect(index);
+    if (collector.beside_space != null) collector.endsLine();
     if (collector.pieces.items.len != 0) try inLines(&collector, index, top_separated, parent_top, lines);
 }
 
@@ -929,6 +949,7 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
             ctx.reader.onLine(null);
         }
         try there.collect(index);
+        if (there.beside_space != null) there.endsLine();
         if (there.pieces.items.len == 0) return;
         if (there.may_split) try there.splitLongWords(there.container_width, indents.first);
         if (there.turns) try line_order.resolve(&there, index);
@@ -949,6 +970,7 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
     if (at < there.pieces.items.len) {
         var rest: Collector = .{ .ctx = ctx, .allocator = scratch, .available = available.*, .container_width = available.width, .turns = there.turns };
         try rest.collect(index);
+        if (rest.beside_space != null) rest.endsLine();
         if (rest.may_split) try rest.splitLongWords(rest.container_width, 0);
         const tail = for (there.pieces.items[at..]) |*piece| {
             if (try rest.onFrom(piece)) |own| break own;
@@ -3046,6 +3068,7 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
     // place here.
     var collector: Collector = .{ .ctx = ctx, .allocator = level.allocator(), .available = .{ .width = 0, .height = null }, .container_width = 0 };
     try flatten(&collector, index);
+    if (collector.beside_space != null) collector.endsLine();
     const own = try widthsOf(&collector, index);
     if (ctx.tree.has_first_lines) if (ctx.tree.first_lines.getPtr(index)) |first| return withFirst(ctx, level.allocator(), index, first, own, collector.pieces.items);
     return own;
@@ -3062,6 +3085,7 @@ noinline fn withFirst(ctx: *block.Context, scratch: Allocator, index: Index, fir
     }
     var collector: Collector = .{ .ctx = ctx, .allocator = scratch, .available = .{ .width = 0, .height = null }, .container_width = 0 };
     try flatten(&collector, index);
+    if (collector.beside_space != null) collector.endsLine();
     const there = try widthsOf(&collector, index);
     const ends = for (pieces) |*piece| {
         if (piece.kind == .forced_break or piece.kind == .block) break true;
