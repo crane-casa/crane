@@ -247,7 +247,10 @@ fn addModules(arena: Allocator, io: Io, argv: *std.ArrayList([]const u8), shared
 
 /// The time of the file system that `directory` is in.
 pub fn clock(arena: Allocator, io: Io, directory: []const u8) !i96 {
-    const path = try std.fs.path.join(arena, &.{ directory, ".now" });
+    // The programs of one build are made at the same time.
+    var own: [8]u8 = undefined;
+    io.random(&own);
+    const path = try std.fmt.allocPrint(arena, "{s}/now-{x}", .{ directory, own });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "" });
     defer Io.Dir.cwd().deleteFile(io, path) catch {};
     return (try Io.Dir.cwd().statFile(io, path, .{})).mtime.nanoseconds;
@@ -699,6 +702,27 @@ test "a file that is saved while the compiler reads it is read again" {
     try tmp.dir.deleteFile(io, "a.zig");
     try testing.expect(try savedMeanwhile(io, &files, saved + 1, 0));
     try testing.expect(try clock(arena, io, here) >= saved);
+}
+
+test "the clock of a directory is asked by several programs at once" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const here = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(here);
+    const Asker = struct {
+        fn ask(directory: []const u8, failed: *std.atomic.Value(u32)) void {
+            var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
+            defer arena.deinit();
+            for (0..200) |_| _ = clock(arena.allocator(), testing.io, directory) catch {
+                _ = failed.fetchAdd(1, .monotonic);
+            };
+        }
+    };
+    var failed: std.atomic.Value(u32) = .init(0);
+    var threads: [4]std.Thread = undefined;
+    for (&threads) |*thread| thread.* = try std.Thread.spawn(.{}, Asker.ask, .{ here, &failed });
+    for (threads) |thread| thread.join();
+    try testing.expectEqual(0, failed.raw);
 }
 
 test "an object goes that no build took for a week, and nothing else" {
