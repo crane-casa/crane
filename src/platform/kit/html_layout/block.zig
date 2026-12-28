@@ -2110,7 +2110,7 @@ pub fn asksForHeight(style: *const LayoutStyle) bool {
     return style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent;
 }
 
-/// The basis a percentage `height` of `box` resolves against, and one of `min-height` and `max-height` (Chrome 160 has these too, of which Quirks Mode 3.5 says nothing): its
+/// The basis a percentage `height` of `box` resolves against, and one of `min-height` and `max-height` (Chrome 160 and Safari 27.3 have these too, of which Quirks Mode 3.5 says nothing): its
 /// containing block's definite height, or in quirks mode, for a box that is
 /// not absolutely positioned or table-internal, Quirks Mode 3.5's walk to
 /// the nearest ancestor whose height is not auto (Available.quirk_height).
