@@ -97,6 +97,8 @@ pub const ServiceWorkerChannel = struct {
     manager: std.atomic.Value(?*Manager) = .init(null),
     /// Whether any page could have a service worker: with no registration in the browser context no fetch is asked about.
     has_registrations: std.atomic.Value(bool) = .init(false),
+    /// Whether a service worker has moved any client of the process (`WindowClient.navigate()`).
+    navigates_clients: std.atomic.Value(bool) = .init(false),
     mutex: std.Io.Mutex = .init,
     // -- Under `mutex` ---------------------------------------------------------
     environments: std.AutoArrayHashMapUnmanaged(Number, *Here) = .empty,
@@ -569,8 +571,18 @@ pub const ServiceWorkerChannel = struct {
         self.tell(.{ .window_data = .{ .environment = number, .query = query, .slot = slot, .data = data } });
     }
 
+    pub fn navigateBegins(self: *ServiceWorkerChannel, id: u64) void {
+        self.navigates_clients.store(true, .monotonic);
+        self.tell(.{ .navigate_begins = id });
+    }
+
     pub fn navigateEnded(self: *ServiceWorkerChannel, id: u64) void {
         self.tell(.{ .navigate_ended = id });
+    }
+
+    /// (A page goes to a fragment of its own as often as it likes: nobody waits for that until a service worker has moved a client of the process.)
+    pub fn navigateOver(self: *ServiceWorkerChannel, navigable: usize, environment: ?Number) void {
+        if (self.navigates_clients.load(.monotonic)) self.tell(.{ .navigate_over = .{ .navigable = navigable, .environment = environment orelse 0 } });
     }
 
     // -- A service worker's thread, in a home
@@ -1029,7 +1041,10 @@ pub const ServiceWorkerRelay = struct {
                 const data: ?WindowData = if (its.data) |*data| try data.clone(manager.allocator) else null;
                 manager.windowDataFound(there.id, its.query, its.slot, data);
             },
+            .navigate_begins => |id| manager.navigateBegins(id, self.processNumber()),
             .navigate_ended => |id| manager.navigateEnded(id, self.processNumber()),
+            // (An environment that has left meanwhile has no document that anybody stayed within.)
+            .navigate_over => |its| manager.navigateOver(self.navigableOf(its.navigable), if (self.environments.get(its.environment)) |there| there.id else null),
 
             .report => |said| {
                 try self.checkReport(said);

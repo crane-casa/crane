@@ -246,8 +246,11 @@ pub const FromProcess = union(enum) {
 
     /// The answer to `ToProcess.window_data`; null: the client is not enumerable.
     window_data: struct { environment: Number, query: u64, slot: usize, data: ?WindowData },
-    /// (`Manager.navigateEnded`.)
+    /// How `ToProcess.navigate` goes (`Manager.navigateBegins`, `navigateEnded`), by its number; and a navigation of the navigable is over
+    /// that brings no new client (`navigateOver`): it stayed within the document of `environment`, or, 0, came to nothing.
+    navigate_begins: u64,
     navigate_ended: u64,
+    navigate_over: struct { navigable: usize, environment: Number },
 
     // -- A home's -------------------------------------------------------------
     report: Reported,

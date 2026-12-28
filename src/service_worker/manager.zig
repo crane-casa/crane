@@ -2138,11 +2138,13 @@ pub const Manager = struct {
         self.postDeliveryTo(environment_id, .{ .reject = .{ .promise = promise, .why = .client_not_navigated } });
     }
 
-    /// Step 7.3 from the client's thread: the navigation `id` begins now.
-    pub fn navigateBegins(self: *Manager, id: u64) void {
+    /// Step 7.3 from the client's thread: the navigation `id` begins now. `process`:
+    /// whose client it is, by its number among those of the pages (0: this one).
+    pub fn navigateBegins(self: *Manager, id: u64, process: u64) void {
+        if (self.away) |away| return away.navigateBegins(id);
         self.lock();
         defer self.unlock();
-        for (self.navigates.items) |*pending| if (pending.id == id) {
+        for (self.navigates.items) |*pending| if (pending.id == id and pending.navigable >> 64 == process) {
             pending.has_begun = true;
         };
     }
@@ -2151,7 +2153,8 @@ pub const Manager = struct {
     /// new client: each navigate() waiting for one resolves with the client
     /// `environment_id`, of the document within which it stayed, or - null, it
     /// came to nothing - rejects with a TypeError.
-    pub fn navigateOver(self: *Manager, navigable: usize, environment_id: ?u64) void {
+    pub fn navigateOver(self: *Manager, navigable: registry_mod.Navigable, environment_id: ?u64) void {
+        if (self.away) |away| return away.navigateOver(@intCast(navigable), environment_id);
         var requests: std.ArrayListUnmanaged(WindowDataRequest) = .empty;
         defer requests.deinit(self.allocator);
         {
@@ -2178,8 +2181,7 @@ pub const Manager = struct {
 
     /// Step 7.2/7.4 from the client's thread: the navigation `id` could not
     /// start (the document is not fully active, or navigating threw) - a
-    /// TypeError. `process`: whose client it is, by its number among those of
-    /// the pages (0: this one).
+    /// TypeError. `process`: as for `navigateBegins`.
     pub fn navigateEnded(self: *Manager, id: u64, process: u64) void {
         if (self.away) |away| return away.navigateEnded(id);
         self.lock();

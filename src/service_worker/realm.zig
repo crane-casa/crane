@@ -649,7 +649,7 @@ pub const RealmEnvironment = struct {
             // throws, reject; 7.3 navigates the browsing context as its
             // document's Location would.
             .navigate => |m| {
-                self.manager.navigateBegins(m.id);
+                self.manager.navigateBegins(m.id, 0);
                 const navigated = blk: {
                     const global = globalOf(self.realm) orelse break :blk false;
                     if (!dom.document_activity.fullyActive(global, runtime.SlabAllocator.generationOf(global))) break :blk false;
