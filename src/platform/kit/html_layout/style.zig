@@ -82,6 +82,12 @@ pub fn paddings(style: *const LayoutStyle, cb_width: f64) [4]f64 {
     return out;
 }
 
+/// Whether a margin or a padding of `style` is one in percent.
+pub fn hasPercentSides(style: *const LayoutStyle) bool {
+    for (style.margin, style.padding) |margin, padding| if (margin.has_percent or padding.has_percent) return true;
+    return false;
+}
+
 /// The used margins, with `auto` as null (the formatting context decides).
 pub fn margins(style: *const LayoutStyle, cb_width: f64) [4]?f64 {
     var out: [4]?f64 = undefined;

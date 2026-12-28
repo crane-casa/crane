@@ -31,7 +31,16 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     const known = level.child_available.height;
     // (One that is as wide as its contents has no width that a part of it could be of.)
     const by_contents = isByContents(tree.get(index), block.givenTo(tree, index).width, available.width);
-    const high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, available.width) else null) orelse width;
+    // (The paddings that it has are the element's, and are of what those of this are. The layout cache does not know of it.)
+    const sides = ctx.sides;
+    defer ctx.sides = sides;
+    ctx.sides = .{ .box = own, .of = if (sides.box == index) sides.of else available.width };
+    if (style_mod.hasPercentSides(tree.get(own).style)) {
+        tree.get(own).flags.needs_layout = true;
+        // (For `widths`, which lays it out again as it was.)
+        (try tree.keepItem(ctx.allocator, own)).measured.available_width = ctx.sides.of;
+    }
+    const high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, available.width, ctx.sides.of) else null) orelse width;
     // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
     (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = high, .definite = true } else .{ .by_contents = true };
     if (turn.crosses) {
@@ -77,6 +86,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     const turn = tree.turnOf(own);
     const record = try tree.keepItem(ctx.allocator, own);
     if (!turn.crosses) return block.intrinsicOuter(ctx, own);
+    const style = tree.get(index).style;
     // Its layout is that of the box around it, which may not be laid out again for a question: it has what it had then.
     const box = tree.get(own);
     const is_current = box.flags.laid_out and !box.flags.needs_layout and !std.math.isNan(box.cache.width);
@@ -84,14 +94,16 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     const offered, const given = .{ record.offered, record.given };
     record.offered = .{ .by_contents = true };
     defer tree.itemOf(own).?.offered = offered;
-    const before = .{ ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished };
-    defer ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished = before;
-    const style = tree.get(index).style;
+    const before = .{ ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished, ctx.sides };
+    defer ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished, ctx.sides = before;
     const known_line = if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, index);
     const parent = tree.get(index).parent;
     // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
     // A cell is asked before its row has a height.)
     const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (parent == box_tree.none) tree.page.size(ctx.viewport).height else if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, parent) };
+    // (A padding in percent counts for nothing in how wide a box is by its contents: CSS Sizing 3 5.2.1.)
+    const has_sides = style_mod.hasPercentSides(tree.get(own).style);
+    if (has_sides) ctx.sides = .{ .box = own, .of = 0 };
     const line = try heldByLines(ctx, index, own, if (known_line) |said| try longEnough(ctx, own, said) else held: {
         const pad = style_mod.paddings(style, around[0] orelse 0);
         // (Of one that is as high as if it were empty nothing in it is asked, as `usedHeight` has it when it is laid out.)
@@ -99,7 +111,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         const extra: [2]f64 = .{ style_mod.sizingExtra(style, pad, style.border, true), style_mod.sizingExtra(style, pad, style.border, false) };
         break :held style_mod.clamp(style, block.heldByRatio(style, wide, false, around[0], extra[0], extra[1]), style.min_height, style.max_height, around[1], extra[1]);
     }, around);
-    const of_table = saidOfTable(tree, index, around[0]);
+    const of_table = saidOfTable(tree, index, around[0], 0);
     var question: box_tree.Item.Across = .{ .available_width = 0, .available_height = block.optional(of_table), .height = line, .asked = tree.itemOf(own).?.across.asked };
     if (asked) |one| {
         // (One that is as wide as its contents has said where its line is with how wide it is.)
@@ -113,6 +125,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         tree.itemOf(own).?.offered = if (said orelse if (question.available_width != 0) question.available_width else null) |high| .{ .width = line, .height = high, .definite = said != null } else .{ .width = line, .by_contents = true };
         // (For good, whoever is only measured now: a table, a grid or a flex container that is measured does not say where its line is.)
         ctx.measuring = false;
+        if (has_sides) tree.get(own).flags.needs_layout = true;
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = said, .baseline = question.asked, .trims = ownTrims(style) }, .normal);
         question.width = if (question.available_width != 0) question.available_width else tree.get(own).height;
         question.baseline = tree.get(own).baseline;
@@ -130,6 +143,10 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     if (is_current) {
         // (All of it, whoever is only measured now. It answers so itself where nothing was laid out.)
         ctx.measuring = false;
+        if (has_sides) {
+            ctx.sides.of = tree.itemOf(own).?.measured.available_width;
+            tree.get(own).flags.needs_layout = true;
+        }
         tree.itemOf(own).?.offered = given;
         _ = try block.layoutBlockLevel(ctx, own, was, .normal);
     }
@@ -139,12 +156,27 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
 }
 
 /// How wide `index` around a table says to be, if it does, in what is `around` wide. The rows go across there, and are laid out by that as those of any table are by its height,
-/// however much more they need: it is as wide as they are then ("return the greater of either that value or the table-root specified height", CSS Tables 3 3.10.1).
-fn saidOfTable(tree: *const box_tree.Tree, index: Index, around: ?f64) ?f64 {
+/// however much more they need, its paddings in percent being of `sides_of`: it is as wide as they are then ("return the greater of either that value or the table-root specified height", CSS Tables 3 3.10.1).
+fn saidOfTable(tree: *const box_tree.Tree, index: Index, around: ?f64, sides_of: f64) ?f64 {
     if (!block.holdsTable(tree, index)) return null;
     const style = tree.get(index).style;
-    const extra = style_mod.sizingExtra(style, style_mod.paddings(style, around orelse 0), style.border, true);
+    const extra = style_mod.sizingExtra(style, style_mod.paddings(style, around orelse 0), style.border, true) - if (style.box_sizing == .content_box) percentSides(tree, index, sides_of)[0] else 0;
     return style_mod.clamp(style, style_mod.contentSize(style, style.width, around, extra) orelse return null, style.min_width, style.max_width, around, extra);
+}
+
+/// How much wider and higher box `index` is for the paddings in percent, of `of`, that the turned box in it has: a table and a fieldset have theirs there (turn.zig `outside`).
+pub noinline fn percentSides(tree: *const box_tree.Tree, index: Index, of: f64) [2]f64 {
+    const own = tree.framedIn(index);
+    if (own == box_tree.none) return @splat(0);
+    const sides = percentsOf(tree.get(own).style, of);
+    return if (tree.turnOf(own).crosses) .{ sides[1], sides[0] } else sides;
+}
+
+/// How much wider and higher a box of `style` is for what its paddings have in percent, of `of`. (A table whose borders are those of its cells has none.)
+fn percentsOf(style: *const platform.LayoutStyle, of: f64) [2]f64 {
+    if (!style_mod.hasPercentSides(style) or (style.border_collapse and block.isTable(style))) return @splat(0);
+    const all, const none = .{ style_mod.paddings(style, of), style_mod.paddings(style, 0) };
+    return .{ all[left] + all[right] - none[left] - none[right], all[top] + all[bottom] - none[top] - none[bottom] };
 }
 
 /// Whether nothing says how wide `box` is, but what is in it. (A table that says it is asked for its least width all the same, and counts as one that shrinks.)
@@ -196,7 +228,8 @@ fn wanted(ctx: *block.Context, own: Index) Allocator.Error!block.Intrinsic {
     const offered = &ctx.tree.itemOf(own).?.offered;
     ctx.known = .{ .box = own, .height = if (offered.definite) block.numberOrNull(offered.height) else null };
     defer ctx.known = known;
-    return block.intrinsicOuter(ctx, own);
+    // (Its paddings in percent count for nothing in that, but for as much as they are where it is laid out.)
+    return (try block.intrinsicOuter(ctx, own)).with(if (ctx.sides.box == own and ctx.sides.of != 0) percentsOf(ctx.tree.get(own).style, ctx.sides.of)[0] else 0);
 }
 
 /// The same of item `index`, whose lines go down or up where those around it go across: how high its contents are at the least and at the most, where it says nothing of its height (CSS Writing

@@ -84,6 +84,9 @@ pub const Context = struct {
     placing: Placing = .{},
     /// The box that is laid out between floats now, and what `Tree.rooms` is to have of it (`besideFloats`).
     beside: struct { box: Index = box_tree.none, room: box_tree.RoomBeside = .{} } = .{},
+    /// The box whose margins and paddings in percent are of another length now than it has across: of how long the lines are of what holds it, where those go down there (CSS Writing
+    /// Modes 4 7.2), or for a turned box that has the paddings of the element, of what these are of there.
+    sides: struct { box: Index = box_tree.none, of: f64 = 0 } = .{},
     /// How many positioned boxes it placed (`placePositioned`), for a test.
     placed: u64 = 0,
     /// What an incremental pass laid out; null in a layout of the whole
@@ -1274,14 +1277,17 @@ pub const Midway = struct {
         const beside: ?f64 = if (ctx.beside.box == index) numberOrNull(ctx.beside.room.width) else null;
         if (ctx.beside.box == index or box.flags.beside_floats) try tree.setRoom(ctx.allocator, index, if (ctx.beside.box == index) ctx.beside.room else null);
         const border = box.border();
-        box.padding = style_mod.paddings(style, cb_width);
+        const sides_of = if (ctx.sides.box == index) ctx.sides.of else cb_width;
+        box.padding = style_mod.paddings(style, sides_of);
         const part = box.part();
         // A cell is as large as its table says: its margins count for nothing (CSS 2 8.3), nor does an aspect ratio, a least or a largest size (CSS
         // Sizing 4 4, CSS 2 10.7; the three browsers).
         const is_cell = part == .cell;
-        const margins: [4]?f64 = if (is_cell) @splat(0) else style_mod.margins(style, cb_width);
-        const extra_h = style_mod.sizingExtra(style, box.padding, border, true);
-        var extra_v = style_mod.sizingExtra(style, box.padding, border, false);
+        const margins: [4]?f64 = if (is_cell) @splat(0) else style_mod.margins(style, sides_of);
+        // (The paddings of a table or a fieldset whose lines run another way are in there: those in percent count beside what it says of its size, and what its contents take, from here on.)
+        const framed: [2]f64 = if (tree.has_turned) turned.percentSides(tree, index, sides_of) else @splat(0);
+        const extra_h = style_mod.sizingExtra(style, box.padding, border, true) - if (style.box_sizing == .content_box) framed[0] else 0;
+        var extra_v = style_mod.sizingExtra(style, box.padding, border, false) - if (style.box_sizing == .content_box) framed[1] else 0;
         const frame_h = box.padding[left] + box.padding[right] + border[left] + border[right];
         var frame_v = box.padding[top] + box.padding[bottom] + border[top] + border[bottom];
         box.flags.shrink = false;
@@ -1317,7 +1323,7 @@ pub const Midway = struct {
         const known: Known = if (ignored) .{ .box = index, .around = around, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = around, .height = known_height, .quirk_height = known_height orelse if (ctx.quirks == .quirks and passesQuirkHeight(box)) passedHeight(tree, index, available.quirk_height, margins, frame_v) else null };
         const holds_table = holdsTable(tree, index);
         const sizes: ?Intrinsic = if (holds_table)
-            try widthsAs(ctx, known)
+            (try widthsAs(ctx, known)).with(framed[0])
         else if (part == .table)
             tableByRatio(style, try widthsAs(ctx, known), given_width != null or style_mod.contentSize(style, style.width, cb_width, extra_h) != null, known_height, height_basis, extra_h, extra_v)
         else if (box.replaced == .no and !is_cell and isHeldByContents(style) and given_width == null)
@@ -1369,7 +1375,7 @@ pub const Midway = struct {
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
-            content_width = if (box.flags.shrink) ofContents(sizes orelse try widthsAs(ctx, known), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
+            content_width = if (box.flags.shrink) ofContents(sizes orelse (try widthsAs(ctx, known)).with(framed[0]), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
             // (Where its lines go down they were held by that, and made this width: turned.zig `widths`.)
             if (style.width.kind != .stretch and tree.turnedIn(index) == box_tree.none) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
@@ -2636,7 +2642,7 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     }
     const height: ?f64 = if (style_mod.contentSize(style, style.height, available.height, extra_v)) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
-    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
+    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
     const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else 0;
     return frame + within(style, width, available.width, extra_h, sizes, width);
@@ -2897,7 +2903,14 @@ pub fn withinHeight(style: *const LayoutStyle, height: f64, basis: ?f64, extra: 
     return if (isNamed(style.min_height)) @max(held, itself) else style_mod.clamp(style, held, style.min_height, .{ .kind = .none }, basis, extra);
 }
 
-pub const Intrinsic = struct { min: f64 = 0, max: f64 = 0 };
+pub const Intrinsic = struct {
+    min: f64 = 0,
+    max: f64 = 0,
+
+    pub fn with(self: Intrinsic, more: f64) Intrinsic {
+        return .{ .min = self.min + more, .max = self.max + more };
+    }
+};
 
 pub fn evenly(width: f64) Intrinsic {
     return .{ .min = width, .max = width };
@@ -3743,8 +3756,12 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         box.flags.needs_layout = true;
     }
     // (It may be in a container whose columns are filled now: columns.zig, `takePlaced`.)
-    const before = .{ ctx.placing, ctx.known, ctx.beside };
-    defer ctx.placing, ctx.known, ctx.beside = before;
+    const before = .{ ctx.placing, ctx.known, ctx.beside, ctx.sides };
+    defer ctx.placing, ctx.known, ctx.beside, ctx.sides = before;
+    const sides_of = if (isAlongLines(cb.writing_mode, .across)) cb.width else cb.height;
+    ctx.sides = .{ .box = index, .of = sides_of };
+    // (The layout cache does not know of it.)
+    if (sides_of != cb.width and style_mod.hasPercentSides(style)) box.flags.needs_layout = true;
     ctx.placing = .{
         .width = if (fills_width) leaves_width else null,
         .height = if (fills_height) leaves_height else null,
@@ -3758,7 +3775,7 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     // half of it each, but the start one none where there is less than
     // nothing along the lines. The insets leave no less than nothing (CSS
     // Position 3 3.5.2: the one at the end gives).
-    const margins = style_mod.margins(style, cb.width);
+    const margins = style_mod.margins(style, sides_of);
     for (&placed.margin, margins) |*used, margin| used.* = margin orelse 0;
     if (across) {
         const rest = @max(0, leaves_width) - placed.width - placed.margin[left] - placed.margin[right];
