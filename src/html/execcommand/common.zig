@@ -396,8 +396,12 @@ pub const Edit = struct {
         // Step 1: node, old parent and old index, new parent and new index.
         const old_parent = try parent(node);
         const old_index: u32 = if (old_parent != null) try indexOf(node) else 0;
-        // Every live range's adjusted points (steps 2-5), then the move, then
-        // the points written to the ranges the list still holds. The list
+        // The adjusted points (steps 2-5) of the live ranges that the move can
+        // change, then the move, then the points written to those that the list
+        // still holds. An end that is in none of the moved node, its old parent
+        // and its new one stays where it is, by these steps and by those of the
+        // DOM's removal and insertion, and most ranges have only such ends: a
+        // page's dropped ones are on the list until they are collected. The list
         // holds its ranges weakly (src/dom/live_range_list.zig): insertBefore
         // can run script and allocate, and a collection's second passes then
         // free the ranges script let go of - so nothing here keeps a range
@@ -423,10 +427,7 @@ pub const Edit = struct {
         const ranges = dom.document_internals.liveRanges(self.document);
         const live = dom.range_boundaries.liveRange();
         if (ranges != null and live != null) {
-            // Room for every range at once: grown from empty it rehashed
-            // as walk 1 filled it, on every move (lane tpc's delete-join
-            // profile). Out of memory, the puts below grow it as before.
-            adjusted.ensureTotalCapacity(self.allocator, std.math.cast(u32, ranges.?.count()) orelse std.math.maxInt(u32)) catch {};
+            const reach: Reach = .{ .moved = node, .old_parent = old_parent, .new_parent = new_parent };
             var walk: dom.document_internals.LiveObjects.Walk = undefined;
             ranges.?.beginWalk(&walk);
             defer ranges.?.endWalk(&walk);
@@ -434,6 +435,7 @@ pub const Edit = struct {
                 const points = live.?.points(range) orelse continue;
                 const start_node = points.start_container orelse continue;
                 const end_node = points.end_container orelse continue;
+                if (!reach.has(start_node) and !reach.has(end_node)) continue;
                 var entry: AdjustedRange = .{
                     .generation = runtime.SlabAllocator.generationOf(range),
                     .start = .{ .node = start_node, .offset = points.start_offset },
@@ -465,6 +467,20 @@ pub const Edit = struct {
     }
 
     const AdjustedRange = struct { generation: u64, start: Point, end: Point };
+
+    /// Where an end of a range is that a move can change.
+    const Reach = struct {
+        moved: *Instance,
+        old_parent: ?*Instance,
+        new_parent: *Instance,
+
+        fn has(self: *const Reach, node: *Instance) bool {
+            if (node == self.new_parent or node == self.moved) return true;
+            if (self.old_parent) |old| if (node == old) return true;
+            const moved = dom.instance_bridge.getNodeBase(self.moved) orelse return true;
+            return moved.firstChild() != null and dom.tree_helpers.isDescendant(moved, dom.instance_bridge.getNodeBase(node) orelse return true);
+        }
+    };
 
     fn adjustPoint(point: *Point, moved: *Instance, old_parent: ?*Instance, old_index: u32, new_parent: *Instance, new_index: u32) void {
         // Step 2: a point in the moved node or its descendants moves with it.
