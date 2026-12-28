@@ -287,10 +287,7 @@ pub const McpServer = struct {
     /// The client's roots/list answer, for the path policy (#updateRoots).
     fn setClientRoots(context: *anyopaque, roots: []const protocol.RootEntry) void {
         const session: *Session = @ptrCast(@alignCast(context));
-        var buffer: [64]paths.Root = undefined;
-        const count = @min(roots.len, buffer.len);
-        for (roots[0..count], 0..) |r, i| buffer[i] = .{ .uri = r.uri, .name = r.name };
-        session.paths.setClientRoots(buffer[0..count]) catch |err| log.warn("mcp: the client's roots: {t}", .{err});
+        session.paths.setClientRoots(roots) catch |err| log.warn("mcp: the client's roots: {t}", .{err});
     }
 };
 

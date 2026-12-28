@@ -2,3 +2,8 @@
 # that is not Crane's and reads the same as build.zig.zon's .version.
 # One line per site: <path>\t<text on that line>\t<why>. An entry that allows
 # nothing fails the lint.
+tools/fw_matrix/frameworks.zon	jquery-test-runner 0.3.0	jQuery's own test server, named with its version in the journals
+tools/fw_matrix/journal.zig	jquery-test-runner 0.3.0	jQuery's own test server, named with its version in the journals
+tools/fw_matrix/manifest.zig	jquery-test-runner 0.3.0	jQuery's own test server, named with its version in the journals
+tools/fw_matrix/report.zig	jquery-test-runner 0.3.0	jQuery's own test server, named with its version in the journals
+tools/release/engine_licenses.txt	version 0.3.0	zoneinfo64's version, a component of V8's

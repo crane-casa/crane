@@ -475,12 +475,17 @@ pub const RemoteRenderer = struct {
         side.release();
     }
 
-    /// The process itself, on the channel's thread. Where none comes of it nobody has the other end of the
-    /// channel, which is over at once: a process that went before it had begun.
+    /// The process itself, on the channel's thread. Where none comes of it the channel is over at once: a process
+    /// that went before it had begun.
+    ///
+    /// A copy may be there all the same, whose number nobody has said: the process that is copied ended in the moment
+    /// in which it had made it, or took too long. It has the other end of the channel, and works. The browser could not
+    /// end it, and waited for it at its own end, for good. So nothing is said on that channel: the copy hears that it is over, and ends.
     fn beMade(self: *RemoteRenderer, to_be: Started.ToBe) void {
         self.to_be = null;
         const id = to_be.make() catch |err| none: {
             log.warn("devtools: no process for a page: {t}", .{err});
+            platform.pageChannelShutdown(to_be.end);
             break :none 0;
         };
         to_be.drop();

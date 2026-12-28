@@ -37,13 +37,15 @@ const Liar = struct {
     one_in: u32,
     passed: std.atomic.Value(u32) = .init(0),
     is_over: std.atomic.Value(bool) = .init(false),
-    /// The last lie, for a test that fails.
-    told: [160]u8 = @splat(0),
+    /// The last lies, for a test that fails.
+    told: [most_told][160]u8 = @splat(@splat(0)),
     lies: u32 = 0,
     /// All that he is not honest about, once it is set.
     claims: std.atomic.Value(?*const Claimed) = .init(null),
     hearing: ?std.Thread = null,
     speaking: ?std.Thread = null,
+
+    const most_told = 24;
 
     fn of(page: platform.PageChannel, to_browser: platform.PageChannel, seed: u64) Liar {
         var prng: std.Random.DefaultPrng = .init(seed);
@@ -128,8 +130,10 @@ const Liar = struct {
         const length = payload.items.len;
         const Lie = enum { a_byte, a_number, shorter, longer, twice, not_at_all, to_another, another_kind, another_call, an_earlier_one, made_up, nonsense };
         const kind = random.enumValue(Lie);
+        const told = &self.told[self.lies % most_told];
         self.lies += 1;
-        _ = std.fmt.bufPrint(&self.told, "{t} in message {d}: service {d}, kind {d}, call {d}, {d} bytes", .{ kind, self.passed.load(.monotonic), header.service, header.kind, header.call, length }) catch {};
+        told.* = @splat(0);
+        _ = std.fmt.bufPrint(told, "{t} in message {d}: service {d}, kind {d}, call {d}, {d} bytes", .{ kind, self.passed.load(.monotonic), header.service, header.kind, header.call, length }) catch {};
         switch (kind) {
             .a_byte => if (length != 0) for (0..random.intRangeAtMost(u32, 1, 3)) |_| {
                 payload.items[random.uintLessThan(usize, length)] = random.int(u8);
@@ -305,13 +309,78 @@ const Fixture = struct {
     }
 };
 
+/// A browser that answers no more is a test that fails and says what it waited for, not one that is ended from outside without a word.
+const Watch = struct {
+    /// What the test waits for.
+    doing: std.atomic.Value([*:0]const u8) = .init("a browser"),
+    /// There as long as its client may be asked for something.
+    fixture: std.atomic.Value(?*Fixture) = .init(null),
+    is_over: std.atomic.Value(bool) = .init(false),
+    thread: std.Thread = undefined,
+
+    fn start(self: *Watch) !void {
+        self.thread = try std.Thread.spawn(.{}, run, .{self});
+    }
+
+    fn stop(self: *Watch) void {
+        self.is_over.store(true, .release);
+        self.thread.join();
+    }
+
+    fn run(self: *Watch) void {
+        const waiting: give_up.Deadline = .default();
+        while (!self.is_over.load(.acquire)) {
+            if (!waiting.on(std.mem.span(self.doing.load(.acquire)))) {
+                const fixture = self.fixture.load(.acquire) orelse return;
+                say(fixture) catch |err| std.debug.print("  and no more is known: {t}\n", .{err});
+                // The test's own client hears no more, and it ends.
+                return fixture.client.transport.socket.shutdown(testing.io, .both) catch {};
+            }
+            std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
+        }
+    }
+
+    /// What another client hears of its pages.
+    fn say(fixture: *Fixture) !void {
+        const allocator = std.heap.page_allocator;
+        std.debug.print("  requests that the site has not answered: {d}\n", .{fixture.site.active.load(.acquire)});
+        var path: [96]u8 = undefined;
+        const client = try cdp.Client.openWebSocket(allocator, fixture.server.port, try std.fmt.bufPrint(&path, "/devtools/browser/{s}", .{fixture.server.browser_id.slice()}), null);
+        defer client.close();
+        const listed = try client.call("Target.getTargets", "{}", "");
+        defer listed.deinit();
+        for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+            const target = cdp.stringAt(info, "targetId").?;
+            std.debug.print("  {s} {s} {s}\n", .{ cdp.stringAt(info, "type").?, target, cdp.stringAt(info, "url").? });
+            if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page") or std.mem.eql(u8, target, &fixture.target)) continue;
+            var params: [160]u8 = undefined;
+            const attached = try client.call("Target.attachToTarget", try std.fmt.bufPrint(&params, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{target}), "");
+            defer attached.deinit();
+            const there = try client.call("Runtime.evaluate", "{\"expression\":\"[document.readyState, location.href, window.at].join(' ')\"}", cdp.stringAt(attached.value, "result.sessionId") orelse continue);
+            defer there.deinit();
+            std.debug.print("    {s}\n", .{cdp.stringAt(there.value, "result.result.value") orelse "it says nothing"});
+        }
+    }
+};
+
 /// A browser one of whose processes lies, for as long as it says anything, and then what is left of it.
 fn withLies(who: @FieldType(Fixture, "who"), seed: u64) !void {
+    var watch: Watch = .{};
+    try watch.start();
+    defer watch.stop();
     var fixture: Fixture = undefined;
     try fixture.start(who, seed);
-    defer fixture.stop();
+    defer {
+        watch.fixture.store(null, .release);
+        watch.doing.store("the end of the browser", .release);
+        fixture.stop();
+    }
+    watch.fixture.store(&fixture, .release);
     const liar = &fixture.liar;
-    errdefer if (fixture.stands.load(.acquire)) std.debug.print("{t}, seed {d}: {d} messages, {d} lies, the last: {s}\n", .{ who, seed, liar.passed.load(.monotonic), liar.lies, std.mem.sliceTo(&liar.told, 0) });
+    errdefer if (fixture.stands.load(.acquire)) {
+        std.debug.print("{t}, seed {d}: {d} messages, honest for {d}, {d} lies, one in {d}, the last of them:\n", .{ who, seed, liar.passed.load(.monotonic), liar.honest, liar.lies, liar.one_in });
+        for (0..@min(liar.lies, Liar.most_told)) |back| std.debug.print("  {s}\n", .{std.mem.sliceTo(&liar.told[(liar.lies - 1 - back) % Liar.most_told], 0)});
+    };
     // The first process from here on is that of the site's workers.
     if (who == .workers) fixture.waits.store(true, .release);
     const client = fixture.client;
@@ -333,6 +402,7 @@ fn withLies(who: @FieldType(Fixture, "who"), seed: u64) !void {
     }) |command| try post(client, &id, command, session);
     var go: [200]u8 = undefined;
     try post(client, &id, try std.fmt.bufPrint(&go, "\"Page.navigate\",\"params\":{{\"url\":\"{s}/page\"}}", .{there}), session);
+    watch.doing.store("the browser's version", .release);
     // Until it said enough, or a lie ended it.
     // counted wait: its client asks for more in each round, and a page that waits for what was not said never says enough.
     for (0..400) |round| {
@@ -349,17 +419,20 @@ fn withLies(who: @FieldType(Fixture, "who"), seed: u64) !void {
         // It goes, and whatever waited for a word of it hears so: the page that asked it for so much answers its client.
         if (!fixture.stands.load(.acquire)) return error.NoWorkers;
         liar.end();
+        watch.doing.store("the page whose site's workers have gone", .release);
         const still = try client.call("Runtime.evaluate", "{\"expression\":\"'still ' + 'here'\"}", session);
         defer still.deinit();
         try testing.expectEqualStrings("still here", cdp.stringAt(still.value, "result.result.value") orelse "");
         (try client.call("Target.closeTarget", try std.fmt.bufPrint(&params, "{{\"targetId\":\"{s}\"}}", .{target}), "")).deinit();
     }
 
+    watch.doing.store("a new tab", .release);
     // Another page of the same site has all that it had to begin with.
     const made = try client.call("Target.createTarget", "{\"url\":\"about:blank\"}", "");
     defer made.deinit();
     const honest = cdp.stringAt(made.value, "result.targetId") orelse return error.NoTab;
     const own = try fixture.attach(honest);
+    watch.doing.store("another page of the site", .release);
     const waiting: give_up.Deadline = .default();
     while (true) {
         const went = try client.call("Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"{s}/honest\"}}", .{there}), &own);
@@ -368,14 +441,18 @@ fn withLies(who: @FieldType(Fixture, "who"), seed: u64) !void {
         if (cdp.stringAt(went.value, "result.errorText") == null) break;
         if (!waiting.on("another page of the site")) return error.NoPage;
     }
+    watch.doing.store("what another page of the site does", .release);
+    // (`at`: for a test that fails.)
     const works = "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":\"(async () => { while (document.readyState !== 'complete' || location.pathname !== '/honest') await new Promise((r) => setTimeout(r, 1));" ++
-        " document.cookie = 'honest=1'; localStorage.honest = 'yes'; const cache = await caches.open('honest'); await cache.put('/honest', new Response('kept')); const open = indexedDB.open('honest', 1);" ++
-        " open.onupgradeneeded = () => open.result.createObjectStore('s'); await new Promise((r, e) => { open.onsuccess = r; open.onerror = e }); await navigator.locks.request('honest', () => 1);" ++
-        " return [document.cookie.includes('honest=1'), localStorage.honest, await (await cache.match('/honest')).text(), open.result.version, await (await fetch('/data')).text()].join() })()\"}";
+        " window.at = 'cookies'; document.cookie = 'honest=1'; at = 'localStorage'; localStorage.honest = 'yes'; at = 'caches'; const cache = await caches.open('honest'); await cache.put('/honest', new Response('kept'));" ++
+        " at = 'indexedDB'; const open = indexedDB.open('honest', 1); open.onupgradeneeded = () => open.result.createObjectStore('s'); await new Promise((r, e) => { open.onsuccess = r; open.onerror = e });" ++
+        " at = 'locks'; await navigator.locks.request('honest', () => 1); at = 'the cache again'; const kept = await (await cache.match('/honest')).text(); at = 'fetch'; const data = await (await fetch('/data')).text();" ++
+        " return [document.cookie.includes('honest=1'), localStorage.honest, kept, open.result.version, data].join() })()\"}";
     const answer = try client.call("Runtime.evaluate", works, &own);
     defer answer.deinit();
     try testing.expectEqualStrings("true,yes,kept,1,some data", cdp.stringAt(answer.value, "result.result.value") orelse "");
     if (who == .workers) {
+        watch.doing.store("its workers", .release);
         // And workers. (One that it asked for as that process went could not start.)
         const has_workers = try client.call("Runtime.evaluate", "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":\"(async () => { const shared = await new Promise(function ask(r) { const w = new SharedWorker('/shared.js');" ++
             " w.onerror = () => ask(r); w.port.onmessage = (e) => r(e.data); w.port.postMessage('a') }); const all = navigator.serviceWorker, heard = new Promise((r) => { all.onmessage = (e) => r(e.data) });" ++
@@ -384,6 +461,7 @@ fn withLies(who: @FieldType(Fixture, "who"), seed: u64) !void {
         try testing.expectEqualStrings("c,back", cdp.stringAt(has_workers.value, "result.result.value") orelse "");
         return;
     }
+    watch.doing.store("the end of the tab that lied", .release);
     // The tab of the one that lied can be closed.
     const closed = try client.call("Target.closeTarget", try std.fmt.bufPrint(&params, "{{\"targetId\":\"{s}\"}}", .{target}), "");
     closed.deinit();

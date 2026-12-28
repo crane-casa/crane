@@ -81,8 +81,10 @@ pub const max_processes: u32 = 2048;
 const page_process_bytes: u64 = if (platform.capabilities.page_process_copies == .unsupported) 9 << 20 else 3 << 20;
 
 /// How many threads the engine has at the most for its own work in a page's process, and in that of a site's workers
-/// (engine.EngineOptions.most_threads).
-pub const engine_threads: u32 = 2;
+/// (engine.EngineOptions.most_threads). With four a collection takes no longer than in one process, which has up to
+/// sixteen (36 MB alive: 31 and 30 ms; with two 38, with one 46), and a small page has 1 % more memory than with two
+/// (x86-64 Linux, December 28; docs/research/a-process-for-each-page.md, "Its threads").
+pub const engine_threads: u32 = 4;
 
 /// What a page's process takes of the threads that a system allows: its page's, the one that reads its channel, the engine's, and
 /// in the browser's process the one at the other end.

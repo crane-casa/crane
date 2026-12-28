@@ -1191,6 +1191,69 @@ test "a process waits ready for the next tab, and one that was killed as it wait
     }
 }
 
+/// Stands before the process that is copied, and keeps the number of its first copy to himself: as where that process ends in the moment in which it has
+/// made one.
+const NumberLost = struct {
+    /// The process's own end of what it is asked over, and the one that the browser has in its place.
+    copier: ?platform.PageChannel = null,
+    asked: platform.PageChannel = undefined,
+    thread: ?std.Thread = null,
+    copy: std.atomic.Value(i64) = .init(0),
+
+    fn stand(context: *anyopaque, process: platform.PageProcess) platform.PageProcess {
+        const self: *NumberLost = @ptrCast(@alignCast(context));
+        if (process.copier.handle < 0 or self.copier != null) return process;
+        var pair: [2]std.c.fd_t = undefined;
+        if (std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.SEQPACKET | std.c.SOCK.CLOEXEC, 0, &pair) != 0) return process;
+        self.copier = process.copier;
+        self.asked = .{ .handle = pair[1] };
+        self.thread = std.Thread.spawn(.{}, lose, .{self}) catch @panic("no thread for a lost number");
+        var its = process;
+        its.copier = .{ .handle = pair[0] };
+        return its;
+    }
+
+    fn lose(self: *NumberLost) void {
+        defer platform.pageChannelClose(self.asked);
+        const channel = platform.waitForPageCopy(self.asked) catch return;
+        defer platform.pageChannelClose(channel);
+        self.copy.store(platform.copyPageProcess(self.copier.?, channel) catch 0, .release);
+    }
+
+    fn end(self: *NumberLost) void {
+        if (self.thread) |thread| thread.join();
+        if (self.copier) |copier| platform.pageChannelClose(copier);
+    }
+};
+
+test "a copy whose number nobody heard ends by itself, and the tab that it was made for has another process" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    var lost: NumberLost = .{};
+    defer lost.end();
+    const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true, .between = .{ .context = &lost, .stand = NumberLost.stand } });
+    defer fixture.stop();
+    const client = fixture.client;
+    const first = try Tab.open(client, testing.allocator);
+    defer first.deinit();
+    try first.expect(client, "String(6 * 7)", "42");
+    _ = try fixture.waitsReady();
+    const tab = try Tab.open(client, testing.allocator);
+    defer tab.deinit();
+    try tab.expect(client, "String(6 * 7)", "42");
+    const copy = lost.copy.load(.acquire);
+    try testing.expect(copy != 0);
+    const waiting: give_up.Deadline = .default();
+    while (std.c.waitpid(@intCast(copy), null, std.c.W.NOHANG) == 0) {
+        if (!waiting.on("the end of a copy that nobody knows")) {
+            // (Whoever ends the browser would wait for it for good.)
+            platform.killPageProcess(copy);
+            return error.StillThere;
+        }
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    try testing.expect(try processOf(fixture.server, tab.target) != 0);
+}
+
 test "pages whose processes are copies of one draw different random numbers, have threads of the engine's, and one that is killed takes none of the others with it" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
