@@ -77,6 +77,8 @@ fn everyCommand() !void {
         \\globalThis.kept = Array.from({ length: 1000 }, (_, i) => { const r = document.createRange(); r.setStart(i % 2 ? document.body : beside.firstChild, i % 3); return r; });
         \\host.focus();
         \\globalThis.ready = (caret) => {
+        \\  // The selection's earlier ranges, one for each place that it was at, are on the document's list until they are collected.
+        \\  TestUtils.gc();
         \\  host.innerHTML = '<p>one <b>foo</b> <i>two</i></p><p><span style="color:red">bar</span> three</p><p>baz</p>';
         \\  const [first, second] = host.childNodes;
         \\  if (caret) getSelection().collapse(second.firstChild.firstChild, 0); else getSelection().setBaseAndExtent(first.childNodes[1].firstChild, 1, second.lastChild, 3);
@@ -98,7 +100,7 @@ fn everyCommand() !void {
                 try page.run(try std.fmt.bufPrint(&source, "does('{s}')", .{line}));
             }
             std.log.info("{s}{s}: {d} passes over the ranges, {d} written again", .{ line, if (caret) " at a caret" else "", counts.live_visits / 1000, counts.ranges_rewritten });
-            if (counts.ranges_rewritten < 500) continue;
+            if (counts.ranges_rewritten < 100) continue;
             std.debug.print("{s}{s} wrote the ends of {d} ranges again\n", .{ line, if (caret) " at a caret" else "", counts.ranges_rewritten });
             wrong += 1;
         }
