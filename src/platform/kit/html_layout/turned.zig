@@ -11,6 +11,7 @@ const block = @import("block.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
 const list_box = @import("list_box.zig");
+const flex = @import("flex.zig");
 const Turn = @import("turn.zig").Turn;
 
 const Allocator = std.mem.Allocator;
@@ -40,7 +41,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
         // (For `widths`, which lays it out again as it was.)
         (try tree.keepItem(ctx.allocator, own)).measured.available_width = ctx.sides.of;
     }
-    const high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, available.width, ctx.sides.of) else null) orelse width;
+    const high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, level.style, available.width, ctx.sides.of) else null) orelse width;
     // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
     (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = high, .definite = true } else .{ .by_contents = true };
     if (turn.crosses) {
@@ -115,7 +116,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         const extra: [2]f64 = .{ style_mod.sizingExtra(style, pad, style.border, true), style_mod.sizingExtra(style, pad, style.border, false) };
         break :held style_mod.clamp(style, block.heldByRatio(style, wide, false, around[0], extra[0], extra[1]), style.min_height, style.max_height, around[1], extra[1]);
     }, around);
-    const of_table = saidOfTable(tree, index, around[0], 0);
+    // (A percentage says nothing here, whoever asks: its widths are kept.)
+    const of_table = saidOfTable(tree, index, style, null, 0);
     var question: box_tree.Item.Across = .{ .available_width = 0, .available_height = block.optional(of_table), .height = line, .asked = tree.itemOf(own).?.across.asked };
     if (asked) |one| {
         // (One that is as wide as its contents has said where its line is with how wide it is.)
@@ -159,11 +161,10 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     return block.evenly(width);
 }
 
-/// How wide `index` around a table says to be, if it does, in what is `around` wide. The rows go across there, and are laid out by that as those of any table are by its height,
+/// How wide `index` around a table says to be, if it does, by `style` in what is `around` wide. The rows go across there, and are laid out by that as those of any table are by its height,
 /// however much more they need, its paddings in percent being of `sides_of`: it is as wide as they are then ("return the greater of either that value or the table-root specified height", CSS Tables 3 3.10.1).
-fn saidOfTable(tree: *const box_tree.Tree, index: Index, around: ?f64, sides_of: f64) ?f64 {
+fn saidOfTable(tree: *const box_tree.Tree, index: Index, style: *const platform.LayoutStyle, around: ?f64, sides_of: f64) ?f64 {
     if (!block.holdsTable(tree, index)) return null;
-    const style = tree.get(index).style;
     const extra = style_mod.sizingExtra(style, style_mod.paddings(style, around orelse 0), style.border, true) - if (style.box_sizing == .content_box) percentSides(tree, index, sides_of)[0] else 0;
     return style_mod.clamp(style, style_mod.contentSize(style, style.width, around, extra) orelse return null, style.min_width, style.max_width, around, extra);
 }
@@ -257,7 +258,10 @@ pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?bloc
     const offered = tree.itemOf(own).?.offered;
     tree.itemOf(own).?.offered = if (is_by_contents) .{ .by_contents = true } else .{ .height = @max(0, measured.width - pad[left] - pad[right] - box.style.border[left] - box.style.border[right]), .definite = true };
     defer tree.itemOf(own).?.offered = offered;
+    const is_current = !tree.get(own).flags.needs_layout;
     var out = try wantedAround(ctx, index, own);
+    // (Its items are as they were measured for that, if it has some: so what is around it is laid out again too.)
+    if (is_current and tree.get(own).flags.needs_layout) flex.layOutAfter(ctx, index);
     for ([_]*f64{ &out.min, &out.max }) |line| line.* = block.heldByRatio(box.style, line.*, false, measured.available_width, style_mod.sizingExtra(box.style, pad, box.style.border, true), style_mod.sizingExtra(box.style, pad, box.style.border, false));
     return out;
 }
