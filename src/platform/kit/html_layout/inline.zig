@@ -2459,6 +2459,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     // counts for nothing here (CSS Text 3 8.1).
     var indent = indentOf(collector.ctx.tree, index, 0);
     var letters: Collector.Letters = .{};
+    // Behind an indent of less than nothing the words of the first line go on as long as they need no room at all: `run` has them all then, and is less than nothing.
+    var is_under = indent < 0;
     // The last thing on the line is a letter that a line may end behind.
     var taken_apart = false;
     // Behind a space that a line may end at: what is before that, and which boxes began since. What ends there, or is empty, stays on the line
@@ -2483,6 +2485,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                     run += indent;
                 }
                 indent = 0;
+                is_under = false;
                 out.max = @max(out.max, line - trailing_space + floats.most);
                 floats = .{};
                 line = 0;
@@ -2503,6 +2506,12 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 run += indent;
                 indent = 0;
                 trailing_space = if (p.collapsible) p.width else 0;
+                if (is_under and run + p.width <= 0) {
+                    run += p.width;
+                    run_space = trailing_space;
+                    continue;
+                }
+                is_under = false;
                 if (p.break_after) {
                     const own = run - run_space;
                     out.min = @max(out.min, own);
@@ -2519,6 +2528,11 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 // (An inline box with nothing in it is on the line too: Safari alone
                 // has one with no edges before the indent. GitHub #1157.)
                 line += indent + p.width;
+                // (What has no room there any more is on the next line.)
+                if (is_under and indent == 0 and (p.kind == .word or p.kind == .atomic) and run + (if (p.kind == .atomic) p.x else p.width) > 0) {
+                    is_under = false;
+                    run = 0;
+                }
                 run += indent;
                 indent = 0;
                 // Where a line ends at a soft hyphen there is room for the hyphen,
@@ -2555,7 +2569,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         run = 0;
                     }
                 }
-                if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
+                if (p.break_after and !(is_under and run <= 0) and !(keeps_pictures and isAtPicture(collector, i))) {
+                    is_under = false;
                     out.min = @max(out.min, run + hyphen);
                     run = 0;
                 }
