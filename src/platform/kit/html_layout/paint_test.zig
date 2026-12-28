@@ -156,6 +156,7 @@ test "what an inline box has behind a block in it is over what is in the block" 
     _ = try tree.text(inner, "B");
     const later = try tree.element(span, "span", test_tree.inlineBox());
     _ = try tree.text(later, "C");
+    // (The box of the block is under all that is on lines, E.2 step 4.)
     try p.expectOrder(&.{ block, span, inner, span, later });
 }
 
