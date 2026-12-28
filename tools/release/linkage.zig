@@ -49,6 +49,8 @@ pub const Linkage = struct {
     /// Mach-O: its pointers are a list that dyld works through at every start (LC_DYLD_INFO_ONLY), which makes
     /// each page of constants with one the process's own, and not chains that a page is read with.
     lists_pointers: bool = false,
+    /// Mach-O: what dyld would refuse of those chains (`refusedOfChains`); null: nothing.
+    refused_of_chains: ?[]const u8 = null,
     /// ELF: how far the address of its code and the code's place in the file
     /// stand apart, modulo `large_page`. Nought: the kernel can map it, and
     /// the processor keep its addresses, in pieces larger than a page.
@@ -197,6 +199,8 @@ fn readMachO(arena: Allocator, bytes: []const u8) ReadError!Linkage {
     var libraries: std.ArrayList([]const u8) = .empty;
     var min_macos: ?std.SemanticVersion = null;
     var lists_pointers = false;
+    var segments: std.ArrayList(std.macho.segment_command_64) = .empty;
+    var chains: ?[]const u8 = null;
     var at: u64 = 0;
     var i: u32 = 0;
     while (i < ncmds) : (i += 1) {
@@ -228,10 +232,67 @@ fn readMachO(arena: Allocator, bytes: []const u8) ReadError!Linkage {
         } else if (cmd == @backingInt(std.macho.LC.DYLD_INFO_ONLY) or cmd == @backingInt(std.macho.LC.DYLD_INFO)) {
             // dyld_info_command: cmd, cmdsize, rebase_off, rebase_size.
             lists_pointers = try int(u32, commands, at + 12) != 0;
+        } else if (cmd == @backingInt(std.macho.LC.SEGMENT_64)) {
+            const command = try slice(commands, at, @sizeOf(std.macho.segment_command_64));
+            try segments.append(arena, std.mem.bytesToValue(std.macho.segment_command_64, command[0..@sizeOf(std.macho.segment_command_64)]));
+        } else if (cmd == @backingInt(std.macho.LC.DYLD_CHAINED_FIXUPS)) {
+            // linkedit_data_command: cmd, cmdsize, dataoff, datasize.
+            chains = try slice(bytes, try int(u32, commands, at + 8), try int(u32, commands, at + 12));
         }
         at += size;
     }
-    return .{ .format = .macho, .libraries = try libraries.toOwnedSlice(arena), .min_macos = min_macos, .lists_pointers = lists_pointers };
+    const refused = if (chains) |its| try refusedOfChains(bytes, segments.items, its, libraries.items.len) else null;
+    return .{ .format = .macho, .libraries = try libraries.toOwnedSlice(arena), .min_macos = min_macos, .lists_pointers = lists_pointers, .refused_of_chains = refused };
+}
+
+/// What dyld refuses of a program's chains of pointers. Its rules are those of macOS 12's, the first that knows this
+/// form of a pointer, and of every later one's (common/MachOAnalyzer.cpp, validChainedFixupsInfo;
+/// <mach-o/fixup-chains.h>); that a chain stays in its page, and that a pointer leads into the program or to a library
+/// that it loads, the kernel and dyld take for granted. Null: nothing.
+fn refusedOfChains(bytes: []const u8, segments: []const std.macho.segment_command_64, chains: []const u8, libraries: usize) ReadError!?[]const u8 {
+    const page = 0x4000;
+    const starts, const imports, const names, const count = .{ try int(u32, chains, 4), try int(u32, chains, 8), try int(u32, chains, 12), try int(u32, chains, 16) };
+    if (try int(u32, chains, 0) != 0) return "their version";
+    if (try int(u32, chains, 20) != 1 or try int(u32, chains, 24) != 0) return "the form of their names";
+    if (starts > imports or imports + 4 * @as(u64, count) > names) return "the order of their parts";
+    for (0..count) |i| {
+        const import = try int(u32, chains, imports + 4 * i);
+        const library: i8 = @bitCast(@as(u8, @truncate(import)));
+        if (library > @as(i64, @intCast(libraries)) or library < -3) return "a name of a library that it does not load";
+        _ = try str(chains, names + (import >> 9));
+    }
+    if (try int(u32, chains, starts) != segments.len) return "how many segments they are of";
+    var base: u64 = 0;
+    var end: u64 = 0;
+    for (segments) |segment| {
+        if (segment.fileoff == 0 and segment.filesize != 0) base = segment.vmaddr;
+        end = @max(end, segment.vmaddr + segment.vmsize);
+    }
+    for (segments, 0..) |segment, i| {
+        const own = try int(u32, chains, starts + 4 + 4 * i);
+        if (own == 0) continue;
+        const from = @as(u64, starts) + own;
+        const pages: u64 = try int(u16, chains, from + 20);
+        const size = 22 + 2 * pages;
+        if (try int(u32, chains, from) < size or from + size > imports) return "how long a segment's list is";
+        if (try int(u16, chains, from + 4) != page) return "how large a page is";
+        if (try int(u16, chains, from + 6) != 6) return "the form of their pointers";
+        if (segment.vmaddr < base or try int(u64, chains, from + 8) != segment.vmaddr - base) return "where a segment is";
+        if (pages * page >= segment.filesize + page) return "how many pages a segment has";
+        for (0..pages) |k| {
+            var in_page: u64 = try int(u16, chains, from + 22 + 2 * k);
+            if (in_page == 0xffff) continue;
+            while (true) {
+                if (in_page % 4 != 0 or in_page > page - 8 or k * page + in_page + 8 > segment.filesize) return "a pointer that is not whole in its page";
+                const word = try int(u64, bytes, segment.fileoff + k * page + in_page);
+                if (if (word >> 63 == 1) word & 0xffffff >= count else word & 0xfffffffff > end - base) return "a pointer that leads nowhere";
+                const next = (word >> 51 & 0xfff) * 4;
+                if (next == 0) break;
+                in_page += next;
+            }
+        }
+    }
+    return null;
 }
 
 /// A Mach-O version, xxxx.yy.zz: 0x000c0000 is 12.0.0.
@@ -313,6 +374,10 @@ pub fn check(linkage: Linkage, floors: Floors, out: *std.Io.Writer) std.Io.Write
     }
     if (linkage.lists_pointers) {
         try out.print("linkage: dyld writes all pointers of its constants at every start (LC_DYLD_INFO_ONLY): make chains of them (platform_build.finished)\n", .{});
+        problems += 1;
+    }
+    if (linkage.refused_of_chains) |what| {
+        try out.print("linkage: dyld would refuse to start it, for {s} in its chains of pointers (tools/pointer_chains.zig)\n", .{what});
         problems += 1;
     }
     if (linkage.code_apart != 0) {
