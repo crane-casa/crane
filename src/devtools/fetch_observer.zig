@@ -53,6 +53,7 @@ const network_resources = @import("network_resources.zig");
 const refusals = @import("refusals.zig");
 const Failure = @import("failures.zig").Failure;
 const log_domain = @import("domains/log.zig");
+const issues = @import("issues.zig");
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
 
@@ -761,6 +762,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     if (refusal) |told| if (told.said) |said| log_domain.refused(side, who.tab, said, page);
     var buffer: [16]*PageSession = undefined;
     var id_buffer: [48]u8 = undefined;
+    if (failure.blocked) |why| issues.blockedByResponse(side, who.tab, who.frame, requestIdTextFor(side.token, request.request_id, &id_buffer), request.currentUrl(), why);
     for (sessionsWith(side, who.tab, "Network", &buffer)) |s| {
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(s, request.request_id, &id_buffer),

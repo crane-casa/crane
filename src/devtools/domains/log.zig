@@ -144,7 +144,7 @@ fn emitToTab(side: *BrowserSide, tab: u64, entry: L.LogEntry) void {
 /// Browser (dom.console_messages): Blink's InspectorLogAgent::
 /// ConsoleMessageAdded, for a message that is no script's.
 pub fn listener(side: *BrowserSide) dom.console_messages.Listener {
-    return .{ .context = side, .hears = hears };
+    return .{ .context = side, .hears = hears, .violated = @import("../issues.zig").violated };
 }
 
 fn hears(context: *anyopaque, window: *runtime.Instance, message: *const dom.console_messages.Message) void {
