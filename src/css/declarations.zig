@@ -417,7 +417,9 @@ pub const DeclarationBlock = struct {
         if (rules.PlainDeclarations.of(text)) |plain| if (try self.declarePlain(options, plain)) return;
         const parsed = try rules.parseDeclarationList(options.allocator, text);
         defer rules.freeDeclarationList(options.allocator, parsed);
-        for (parsed) |d| try self.addParsed(options, d.name, d.value, d.important);
+        var seen: Seen = .empty;
+        defer seen.deinit(self.allocator);
+        for (parsed) |d| try self.addParsed(options, d.name, d.value, d.important, &seen);
     }
 
     /// `setCssText` of a text whose every value is read at one look
@@ -491,11 +493,13 @@ pub const DeclarationBlock = struct {
     fn declarePlain(self: *DeclarationBlock, options: properties.ParseOptions, plain: rules.PlainDeclarations) Allocator.Error!bool {
         if (builtin.mode == .debug and !(declaresAsTokens(options.allocator, plain) catch true))
             std.debug.panic("a plain text does not declare what its tokens do: {s}", .{plain.text});
+        var seen: Seen = .empty;
+        defer seen.deinit(self.allocator);
         var declarations = plain;
         while (declarations.next()) |d| {
             if (!std.mem.startsWith(u8, d.name, "--")) {
                 if (properties.lookup(d.name)) |property| {
-                    try self.addSupported(options, property, d.value, d.important);
+                    try self.addSupported(options, property, d.value, d.important, &seen);
                     continue;
                 }
                 if (isSpecDeclarationName(d.name)) {
@@ -503,7 +507,7 @@ pub const DeclarationBlock = struct {
                     return false;
                 }
             }
-            try self.addParsed(options, d.name, d.value, d.important);
+            try self.addParsed(options, d.name, d.value, d.important, &seen);
         }
         return true;
     }
@@ -556,7 +560,9 @@ pub const DeclarationBlock = struct {
         var block = DeclarationBlock.init(options.allocator);
         block.kind.context = context;
         errdefer block.deinit();
-        for (parsed) |d| try block.addParsed(options, d.name, d.value, d.important);
+        var seen: Seen = .empty;
+        defer seen.deinit(block.allocator);
+        for (parsed) |d| try block.addParsed(options, d.name, d.value, d.important, &seen);
         return block;
     }
 
@@ -565,7 +571,12 @@ pub const DeclarationBlock = struct {
     /// reparsing the declarations already in this block.
     pub fn appendDeclarations(self: *DeclarationBlock, options: properties.ParseOptions, parsed: []const rules.Declaration) Allocator.Error!void {
         self.contentChanged();
-        for (parsed) |d| try self.addParsed(options, d.name, d.value, d.important);
+        // (To look at what is there takes longer than one declaration does.)
+        if (parsed.len == 1) return self.addParsed(options, parsed[0].name, parsed[0].value, parsed[0].important, null);
+        var seen: Seen = .empty;
+        defer seen.deinit(self.allocator);
+        seen.readAgain(self);
+        for (parsed) |d| try self.addParsed(options, d.name, d.value, d.important, &seen);
     }
 
     /// One parsed declaration into the block. A later declaration of a
@@ -573,9 +584,9 @@ pub const DeclarationBlock = struct {
     /// earlier is important and the later is not, which the cascade's
     /// order would make lose anyway (Blink's parsed declaration sets do the
     /// same).
-    fn addParsed(self: *DeclarationBlock, options: properties.ParseOptions, name: []const u8, value_text: []const u8, important: bool) Allocator.Error!void {
+    fn addParsed(self: *DeclarationBlock, options: properties.ParseOptions, name: []const u8, value_text: []const u8, important: bool, seen: ?*Seen) Allocator.Error!void {
         self.contentChanged();
-        if (self.customName(name)) |key| return self.addCustom(options, key, value_text, important);
+        if (self.customName(name)) |key| return self.addCustom(options, key, value_text, important, seen);
         // CSS Mixins 1 §2.1.2: "Unknown descriptors are invalid and ignored".
         if (self.kind.context == .function) return;
         const property = properties.lookup(name) orelse {
@@ -591,7 +602,7 @@ pub const DeclarationBlock = struct {
             try self.setUnparsed(name, value_text, important);
             return;
         };
-        return self.addSupported(options, property, value_text, important);
+        return self.addSupported(options, property, value_text, important, seen);
     }
 
     /// `addParsed` of a declaration that stands in a sheet's text as `written`
@@ -599,20 +610,20 @@ pub const DeclarationBlock = struct {
     /// readers of values take either text; what is kept for read-back alone is kept
     /// as its tokens are written.
     ///
-    /// `seen`, where the caller has it, says which longhands the block has, and is kept so (`Seen`).
+    /// `seen`, where the caller has it, says what the block has, and is kept so (`Seen`).
     pub fn addWritten(self: *DeclarationBlock, options: properties.ParseOptions, written: BlockText.Declaration, seen: ?*Seen) Allocator.Error!void {
         const name = written.name;
-        if (std.mem.startsWith(u8, name, "--") or self.kind.context == .function) return self.addParsed(options, name, written.value, written.important);
+        if (std.mem.startsWith(u8, name, "--") or self.kind.context == .function) return self.addParsed(options, name, written.value, written.important, seen);
         if (properties.lookup(name)) |property| {
             self.contentChanged();
-            return self.addSupportedTo(options, property, written.value, written.important, seen);
+            return self.addSupported(options, property, written.value, written.important, seen);
         }
         // (A name longer than any of theirs is none.)
         if (!isSpecDeclarationName(name)) return;
         var lowered: [spec_name_length]u8 = undefined;
         const text = try rules.serializeComponentValues(options.allocator, written.value);
         defer options.allocator.free(text);
-        return self.addParsed(options, std.ascii.lowerString(&lowered, name), text, written.important);
+        return self.addParsed(options, std.ascii.lowerString(&lowered, name), text, written.important, seen);
     }
 
     /// The declarations that stand in `inside` from where it is, up to the first thing that is none: what that is. (`addWritten` of each, and one whose value
@@ -680,11 +691,7 @@ pub const DeclarationBlock = struct {
 
     /// `addParsed` of a supported property's declaration, the block's content
     /// said to change.
-    fn addSupported(self: *DeclarationBlock, options: properties.ParseOptions, property: properties.Property, value_text: []const u8, important: bool) Allocator.Error!void {
-        return self.addSupportedTo(options, property, value_text, important, null);
-    }
-
-    fn addSupportedTo(self: *DeclarationBlock, options: properties.ParseOptions, property: properties.Property, value_text: []const u8, important: bool, seen: ?*Seen) Allocator.Error!void {
+    fn addSupported(self: *DeclarationBlock, options: properties.ParseOptions, property: properties.Property, value_text: []const u8, important: bool, seen: ?*Seen) Allocator.Error!void {
         if (self.kind.context != .style and !self.kind.context.allows(property, important)) return;
         // A longhand's is one declaration, with no list of them.
         if (property == .longhand) {
@@ -711,8 +718,8 @@ pub const DeclarationBlock = struct {
 
     /// `putParsed`, in the caller's own code where the longhand is new to the block: it comes behind the others, and is compared with none.
     inline fn put(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool, seen: ?*Seen) Allocator.Error!void {
-        if (seen) |longhands| if (!longhands.isSet(@backingInt(l))) {
-            longhands.set(@backingInt(l));
+        if (seen) |s| if (!s.longhands.isSet(@backingInt(l))) {
+            s.longhands.set(@backingInt(l));
             if (builtin.mode == .debug) invariant.assert(self.indexOf(l) == null, @src());
             errdefer value.release();
             return self.appendTyped(l, value, important);
@@ -731,16 +738,76 @@ pub const DeclarationBlock = struct {
         try self.appendTyped(l, value, important);
     }
 
-    /// Which longhands a block that is being read has, or had: a longhand that is new to it needs no look through the others. A `border` has seventeen,
-    /// and each was compared with all that stood before it.
-    pub const Seen = std.StaticBitSet(Longhand.count);
+    /// What a block that is being read has, or had: a declaration that is new to it needs no look through the others. A `border` has seventeen longhands, and a
+    /// page's theme has custom properties by the hundred, 1,520 in one block (GitHub #0000). Blink and WebKit read a block with a set of either beside it
+    /// (`FilterProperties`, css_parser_impl.cc; `filterProperties`, CSSParser.cpp), and Gecko keeps them with the block (`PropertyDeclarationIdSet`,
+    /// declaration_block.rs).
+    pub const Seen = struct {
+        longhands: Longhands,
+        /// The names of the block's custom properties, each its declaration's own, once there are `many`. In the block's allocator.
+        names: Names = .empty,
 
-    /// `Seen` of the block as it stands.
-    pub fn seenIn(self: *const DeclarationBlock) Seen {
-        var longhands: Seen = .empty;
-        for (self.entries.items) |*entry| if (entry.* == .typed) longhands.set(@backingInt(entry.typed.longhand));
-        return longhands;
-    }
+        const Longhands = std.StaticBitSet(Longhand.count);
+        const Names = std.HashMapUnmanaged(*const custom_properties.Text, void, ByText, 80);
+
+        /// Fewer are looked at one by one.
+        const many = 16;
+
+        pub const empty: Seen = .{ .longhands = .empty };
+
+        pub fn deinit(self: *Seen, allocator: Allocator) void {
+            self.names.deinit(allocator);
+        }
+
+        /// For another block, which has nothing yet.
+        pub fn clear(self: *Seen) void {
+            self.longhands = .empty;
+            self.names.clearRetainingCapacity();
+        }
+
+        /// For `block` as it stands.
+        pub fn readAgain(self: *Seen, block: *const DeclarationBlock) void {
+            self.clear();
+            for (block.entries.items) |*entry| if (entry.* == .typed) self.longhands.set(@backingInt(entry.typed.longhand));
+        }
+
+        /// Whether `names` says which custom properties `block` has.
+        fn knowsNames(self: *Seen, block: *const DeclarationBlock) Allocator.Error!bool {
+            if (block.custom_count < many) return false;
+            if (self.names.count() == 0) {
+                try self.names.ensureTotalCapacity(block.allocator, block.custom_count);
+                for (block.entries.items) |*entry| if (entry.* == .custom) self.names.putAssumeCapacityNoClobber(entry.custom.name, {});
+            }
+            if (builtin.mode == .debug) invariant.assert(self.names.count() == block.custom_count, @src());
+            return true;
+        }
+
+        const ByText = struct {
+            pub fn hash(_: ByText, name: *const custom_properties.Text) u64 {
+                return spread(name.hash);
+            }
+            pub fn eql(_: ByText, a: *const custom_properties.Text, b: *const custom_properties.Text) bool {
+                return a == b;
+            }
+        };
+
+        /// A name that is no declaration's, by its bytes.
+        const ByBytes = struct {
+            name_hash: u32,
+
+            pub fn hash(self: ByBytes, _: []const u8) u64 {
+                return spread(self.name_hash);
+            }
+            pub fn eql(self: ByBytes, name: []const u8, entry: *const custom_properties.Text) bool {
+                return entry.hash == self.name_hash and std.mem.eql(u8, entry.bytes, name);
+            }
+        };
+
+        /// (The table takes its place from the low bits and its mark from the high ones.)
+        fn spread(hash: u32) u64 {
+            return @as(u64, hash) *% 0x9e37_79b9_7f4a_7c15;
+        }
+    };
 
     fn setUnparsed(self: *DeclarationBlock, name: []const u8, value_text: []const u8, important: bool) Allocator.Error!void {
         self.contentChanged();
@@ -764,8 +831,8 @@ pub const DeclarationBlock = struct {
     /// unless the earlier is important and the later is not (Blink's parsed
     /// declaration sets; css-variables variable-definition.html "!important
     /// 2"). Not in @position-try (Anchor Position 1 §6.4 lists its
-    /// properties); in @keyframes only without !important.
-    fn addCustom(self: *DeclarationBlock, options: properties.ParseOptions, name: []const u8, value_text: []const u8, important: bool) Allocator.Error!void {
+    /// properties); in @keyframes only without !important. `seen` as `addWritten`'s.
+    fn addCustom(self: *DeclarationBlock, options: properties.ParseOptions, name: []const u8, value_text: []const u8, important: bool, seen: ?*Seen) Allocator.Error!void {
         self.contentChanged();
         if (!self.customAllowed(name)) return;
         switch (self.kind.context) {
@@ -777,18 +844,24 @@ pub const DeclarationBlock = struct {
             // declaration, which so replaces no earlier one).
             .keyframe, .function => if (important) return,
         }
-        if (self.indexOfCustom(name)) |i| if (self.entries.items[i].custom.important and !important) return;
+        const names: ?*Seen.Names = if (seen) |s| if (try s.knowsNames(self)) &s.names else null else null;
+        const by_bytes: Seen.ByBytes = .{ .name_hash = if (names != null) custom_properties.nameHash(name) else 0 };
+        const place = if (names != null and !names.?.containsAdapted(name, by_bytes)) null else self.indexOfCustom(name);
+        if (place) |i| if (self.entries.items[i].custom.important and !important) return;
         const value = try custom_properties.parse(options, value_text) orelse return;
         errdefer value.release();
         const name_text = try custom_properties.Text.create(self.allocator, name);
         errdefer name_text.release();
         try self.makeRoom(1);
-        if (self.indexOfCustom(name)) |i| {
+        if (names) |n| try n.ensureUnusedCapacity(self.allocator, 1);
+        if (place) |i| {
+            if (names) |n| _ = n.removeAdapted(name, by_bytes);
             var old = self.entries.orderedRemove(i);
             self.freeEntry(&old);
         }
         self.entries.appendAssumeCapacity(.{ .custom = .{ .name = name_text, .value = value, .important = important } });
         self.custom_count += 1;
+        if (names) |n| n.putAssumeCapacityNoClobber(name_text, {});
     }
 
     /// setProperty() of a custom property (CSSOM 6.6.1 steps 5-9): the value
@@ -838,10 +911,13 @@ pub const DeclarationBlock = struct {
 
     fn indexOfCustom(self: *const DeclarationBlock, name: []const u8) ?usize {
         if (self.custom_count == 0) return null;
-        for (self.entries.items, 0..) |e, i| switch (e) {
-            .custom => |c| if (std.mem.eql(u8, c.name.bytes, name)) return i,
-            else => {},
-        };
+        // From the end: a name that is declared twice is so in one place, the second time for browsers that know the newer value.
+        var i = self.entries.items.len;
+        while (i != 0) {
+            i -= 1;
+            const entry = &self.entries.items[i];
+            if (entry.* == .custom and std.mem.eql(u8, entry.custom.name.bytes, name)) return i;
+        }
         return null;
     }
 
