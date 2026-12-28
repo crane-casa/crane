@@ -29,7 +29,7 @@ pub const Picture = struct {
 
     /// Its PNG file, the caller's.
     pub fn encode(self: *const Picture, allocator: Allocator) png.Error![]u8 {
-        return png.encode(allocator, self.width, self.height, self.pixels);
+        return png.encode(allocator, self.width, self.height, self.pixels, null);
     }
 
     /// The picture of a PNG file: 8 bits to a part, grey or in colours, with an alpha or without, or of a palette; not interlaced. That is all that the browsers write. What is see-through is
@@ -151,7 +151,7 @@ test "a picture that was written is read as it was, and one that is cut off is n
 
 test "half see-through on white" {
     const testing = std.testing;
-    const file = try png.encode(testing.allocator, 1, 1, &.{ 255, 0, 0, 128 });
+    const file = try png.encode(testing.allocator, 1, 1, &.{ 255, 0, 0, 128 }, null);
     defer testing.allocator.free(file);
     var one: Picture = try .read(testing.allocator, file);
     defer one.deinit(testing.allocator);

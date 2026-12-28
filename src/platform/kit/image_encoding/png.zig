@@ -30,12 +30,15 @@ const signature = [8]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
 /// 96 dpi in pixels per metre: 96 / 0.0254 = 3779.53, rounded.
 const pixels_per_metre_96dpi: u32 = 3780;
 
+/// A colour space other than sRGB, for a reader: H.273's codes, and an ICC profile with its name.
+pub const ColorSpace = struct { primaries: u8, transfer: u8, name: []const u8, profile: []const u8 };
+
 /// Encode `width` x `height` RGBA8 pixels (straight alpha, rows top down;
 /// `pixels.len` must be width * height * 4) as a PNG datastream, OWNED by
 /// `allocator`. A dimension of zero or above `max_dimension`, or a size whose
 /// bytes cannot be counted, is TooLarge, found before anything is allocated;
 /// `pixels` of another length is UnsupportedFormat.
-pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, pixels: []const u8) Error![]u8 {
+pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, pixels: []const u8, space: ?*const ColorSpace) Error![]u8 {
     if (width == 0 or height == 0 or width > max_dimension or height > max_dimension) return error.TooLarge;
     const stride = std.math.mul(usize, width, 4) catch return error.TooLarge;
     const total = std.math.mul(usize, stride, height) catch return error.TooLarge;
@@ -61,8 +64,22 @@ pub fn encode(allocator: std.mem.Allocator, width: u32, height: u32, pixels: []c
     ihdr[12] = 0; // interlace method: none
     try writeChunk(allocator, &out, "IHDR", &ihdr);
 
-    // sRGB (PNG 11.3.2.5): rendering intent 0, perceptual.
-    try writeChunk(allocator, &out, "sRGB", &.{0});
+    if (space) |own| {
+        // cICP (11.3.2.6): no matrix, the full range.
+        try writeChunk(allocator, &out, "cICP", &.{ own.primaries, own.transfer, 0, 1 });
+        // iCCP (11.3.2.3), for who does not know that: its name, deflate, and one stored block (RFC 1950, 1951).
+        const length: u16 = @intCast(own.profile.len);
+        var chunk: std.ArrayList(u8) = .empty;
+        defer chunk.deinit(allocator);
+        try chunk.appendSlice(allocator, own.name);
+        try chunk.appendSlice(allocator, "\x00\x00" ++ "\x78\x01" ++ "\x01");
+        try chunk.appendSlice(allocator, &std.mem.toBytes(std.mem.nativeToLittle(u16, length)));
+        try chunk.appendSlice(allocator, &std.mem.toBytes(std.mem.nativeToLittle(u16, ~length)));
+        try chunk.appendSlice(allocator, own.profile);
+        try chunk.appendSlice(allocator, &std.mem.toBytes(std.mem.nativeToBig(u32, std.hash.Adler32.hash(own.profile))));
+        try writeChunk(allocator, &out, "iCCP", chunk.items);
+        // sRGB (PNG 11.3.2.5): rendering intent 0, perceptual.
+    } else try writeChunk(allocator, &out, "sRGB", &.{0});
 
     // pHYs (PNG 11.3.4.3): 96 dpi, unit 1 (the metre).
     var phys: [9]u8 = undefined;

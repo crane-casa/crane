@@ -2,7 +2,7 @@
 //!
 //! HTML 4.12.5.1.12: fillText, strokeText and measureText for whichever 2D
 //! context includes this mixin (dom.canvas_2d holds its state). The layout
-//! measures a text; nothing paints one (the user's ruling on GitHub #221).
+//! measures a text and gives its glyphs (html.canvas_text).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -51,33 +51,18 @@ fn stateOf(instance: *runtime.Instance) !*dom.canvas_2d.Context2D {
     return dom.canvas_2d.stateOf(instance) orelse error.InvalidStateError;
 }
 
-/// The fillText() and strokeText() method steps, up to painting:
-/// 1. If any of the arguments are infinite or NaN, then return.
-/// 2. Run the text preparation algorithm, passing it text, this, and maxWidth
-///    if given: the glyphs, shaped from the font, the alignment and the
-///    baseline - layout's.
-/// 3. Move the glyphs by (x, y).
-/// 4. Paint them, transformed by the current transformation matrix, with the
-///    fill (stroke) style.
-/// Steps 2-4 are a renderer's, and Crane 0.1 has none (the user's ruling on
-/// GitHub #221: no layout, no pixels): nothing is painted.
-fn textSteps(state: *dom.canvas_2d.Context2D, x: f64, y: f64, max_width: webidl.Opt(f64)) void {
-    _ = state;
-    // 1.
-    if (!std.math.isFinite(x) or !std.math.isFinite(y)) return;
-    if (max_width.wasPassed() and !std.math.isFinite(max_width.getValue())) return;
+fn widthOf(max_width: webidl.Opt(f64)) ?f64 {
+    return if (max_width.wasPassed()) max_width.getValue() else null;
 }
 
 /// Operation: strokeText(text, x, y, maxWidth).
 pub fn call_strokeText(instance: *runtime.Instance, text: runtime.DOMString, x: f64, y: f64, maxWidth: webidl.Opt(f64)) anyerror!void {
-    _ = text;
-    textSteps(try stateOf(instance), x, y, maxWidth);
+    return @import("html").canvas_text.drawText(instance, try stateOf(instance), .stroke, text.asSlice(), x, y, widthOf(maxWidth));
 }
 
 /// Operation: fillText(text, x, y, maxWidth).
 pub fn call_fillText(instance: *runtime.Instance, text: runtime.DOMString, x: f64, y: f64, maxWidth: webidl.Opt(f64)) anyerror!void {
-    _ = text;
-    textSteps(try stateOf(instance), x, y, maxWidth);
+    return @import("html").canvas_text.drawText(instance, try stateOf(instance), .fill, text.asSlice(), x, y, widthOf(maxWidth));
 }
 
 /// Operation: measureText(text): "run the text preparation algorithm,
