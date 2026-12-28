@@ -123,6 +123,8 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<style>p { margin: 0 0 0 60px; font: 40px/40px monospace } p::before { content: '\u{A0}'; display: list-item; background: #00ff00 } p::before::marker { content: '\u{2588}'; color: #ff0000 }</style><p></p>", &.{ .{ 45, 20, 0xFF0000 }, .{ 100, 20, 0x00FF00 } } },
     // The line under a text is as many whole pixels thick as there are in a tenth of its size.
     .{ "<p style='margin: 0; font: 18px/60px serif; text-decoration: underline #ff0000'>&nbsp;&nbsp;</p><p style='margin: 0; font: 48px/60px serif; text-decoration: underline #ff0000'>&nbsp;&nbsp;</p>", &.{ .{ 3, 36, 0xFFFFFF }, .{ 3, 37, 0xFF0000 }, .{ 3, 38, 0xFFFFFF }, .{ 3, 108, 0xFFFFFF }, .{ 3, 109, 0xFF0000 }, .{ 3, 112, 0xFF0000 }, .{ 3, 113, 0xFFFFFF } } },
+    // Each piece of a box in several columns is moved by itself, about its own middle or edge (WPT css-break/transform-018).
+    .{ "<div style='columns: 4; column-gap: 0; column-fill: auto; width: 160px; height: 50px; padding-top: 50px'><div style='height: 20px'></div><div style='transform: scaleY(2); transform-origin: bottom; height: 150px; background: #00ff00'></div></div>", &.{ .{ 20, 35, 0xFFFFFF }, .{ 20, 45, 0x00FF00 }, .{ 20, 99, 0x00FF00 }, .{ 60, 5, 0x00FF00 }, .{ 100, 99, 0x00FF00 }, .{ 140, 25, 0xFFFFFF }, .{ 140, 35, 0x00FF00 }, .{ 140, 69, 0x00FF00 }, .{ 140, 71, 0xFFFFFF } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
     .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };
