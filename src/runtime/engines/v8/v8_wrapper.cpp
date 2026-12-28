@@ -34559,8 +34559,8 @@ class CraneScriptSourceStream final : public ScriptCompiler::ExternalSourceStrea
 
 /// At most this many streaming parses in the process ([ruling orb1-18]) for those who ask while a body arrives, which may never end.
 static constexpr int kScriptStreamSlots = 4;
-/// And for a text that is all there, a page's script: as many as V8 has threads for work of its own, one fewer than the machine's processors and 16 at most.
-/// A page's modules come together, 26 large ones on github.com's, and with four slots the page's thread parsed two thirds of their text itself (GitHub #0000).
+/// And for a text that is all there, a page's script ([ruling sites2-28]): as many as V8 has threads for work of its own, one fewer than the machine's processors and 16 at most.
+/// A page's modules come together, 26 large ones on github.com's, and with four slots the page's thread parsed two thirds of their text itself (GitHub #2029).
 /// Blink runs each on a thread of its pool, whose size is V8's too (bindings/core/v8/script_streamer.cc); Gecko on its pool of helpers, one for each
 /// processor (js/src/vm/HelperThreads.cpp); WebKit parses on the page's thread.
 static int scriptStreamSlots(bool whole) {
