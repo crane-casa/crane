@@ -158,12 +158,8 @@ pub const longhands = [_]css.properties.Longhand{
     .font_variant_position,  .font_kerning,
 };
 
-/// Whether the document of `node` has a font of its own at all.
-pub fn areThere(node: *NodeBase) bool {
-    return (setOf(node) orelse return false).members.items.len != 0;
-}
-
-fn setOf(node: *NodeBase) ?*Set {
+/// The fonts of the document that `node` is in or is.
+pub fn setOf(node: *NodeBase) ?*Set {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return null;
     const engine = hooks.engineOf(document_base.registeredInstance() orelse return null) orelse return null;
     return (engine.resourceState() orelse return null).fontSet();
@@ -172,7 +168,11 @@ fn setOf(node: *NodeBase) ?*Set {
 /// The fonts of `style`, which `node`, an element, a text or a document, has, for the layout into `out`, whose families are those that no rule of the page declares.
 /// (Without memory for them the texts are as wide as in the next font of the list.)
 pub fn fill(node: *NodeBase, style: *const ComputedStyle, out: *LayoutStyle) void {
-    const set = setOf(node) orelse return;
+    return fillFrom(setOf(node) orelse return, style, out);
+}
+
+/// The fonts of `style` among those of `set`: a document's, or a worker's.
+pub fn fillFrom(set: *Set, style: *const ComputedStyle, out: *LayoutStyle) void {
     // (Most pages have no font of their own. A layout is told of the next one by what its texts have, and they have none now, whatever one like it had before.)
     if (set.members.items.len == 0) return set.layout_fonts.forget(set.allocator);
     const view = css.font_request.fromComputed(style) orelse return;
@@ -388,6 +388,8 @@ fn layoutFace(arena: Allocator, face: *const font_loading.Face, font: *const Loa
         .line_gap = line.line_gap,
         .x_height = line.scale * (metrics.x_height.ratio(metrics.units_per_em) orelse 0.5),
         .cap_height = line.scale * (metrics.cap_height.ratio(metrics.units_per_em) orelse metrics.ascent / em),
+        .hanging = if (metrics.hanging_baseline.ratio(metrics.units_per_em)) |its| line.scale * its else null,
+        .ideographic = if (metrics.ideographic_baseline.ratio(metrics.units_per_em)) |its| line.scale * its else null,
         .ranges = own,
         .behind = behind,
         .font = font,

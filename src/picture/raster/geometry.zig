@@ -3,6 +3,17 @@
 const std = @import("std");
 const dl = @import("display_list");
 
+/// How long a way is. (`std.math.hypot` keeps it from overflowing, with a software `fma` on most processors that this is made for: no way here is that long.)
+pub fn long(x: f64, y: f64) f64 {
+    return @sqrt(x * x + y * y);
+}
+
+/// The next whole number up, of one that is not less than 0 and far from the largest. (`@ceil` is a call where the processor may have no instruction for it.)
+pub fn up(x: f64) usize {
+    const under: usize = @intFromFloat(x);
+    return under + @intFromBool(@as(f64, @floatFromInt(under)) < x);
+}
+
 pub const P = struct {
     x: f64 = 0,
     y: f64 = 0,
@@ -92,10 +103,19 @@ pub const Matrix = struct {
         return .{ .x = x / w, .y = y / w };
     }
 
-    /// How long a step of 1 across and one down are. (Of one with a depth: where that is 1.)
+    /// What it does near `p`, without the depth: a step from there goes so. (Of one without a depth that is the same everywhere.)
+    pub fn near(self: *const Matrix, p: P) Matrix {
+        const m = &self.m;
+        const w = self.depthOf(p);
+        if (self.isAffine() or !(w > nearest)) return self.*;
+        const at = self.apply(p);
+        return .{ .m = .{ (m[0] - at.x * m[6]) / w, (m[1] - at.x * m[7]) / w, 0, (m[3] - at.y * m[6]) / w, (m[4] - at.y * m[7]) / w, 0, 0, 0, 1 } };
+    }
+
+    /// How long a step of 1 across and one down are. (Of one with a depth: ask what it is `near` somewhere.)
     pub fn scales(self: *const Matrix) P {
         const m = &self.m;
-        return .{ .x = std.math.hypot(m[0], m[3]), .y = std.math.hypot(m[1], m[4]) };
+        return .{ .x = long(m[0], m[3]), .y = long(m[1], m[4]) };
     }
 };
 
@@ -162,7 +182,7 @@ pub const Box = struct {
         var least: P = .{ .x = std.math.inf(f64), .y = std.math.inf(f64) };
         var last: P = .{ .x = -std.math.inf(f64), .y = -std.math.inf(f64) };
         for ([_]P{ .{ .x = x0, .y = y0 }, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y1 }, .{ .x = x0, .y = y1 } }) |corner| {
-            if (matrix.depthOf(corner) < near) return .{ .left = -most, .top = -most, .right = most, .bottom = most };
+            if (matrix.depthOf(corner) < nearest) return .{ .left = -most, .top = -most, .right = most, .bottom = most };
             const p = matrix.apply(corner);
             least = .{ .x = @min(least.x, p.x), .y = @min(least.y, p.y) };
             last = .{ .x = @max(last.x, p.x), .y = @max(last.y, p.y) };
@@ -172,7 +192,7 @@ pub const Box = struct {
 };
 
 /// What is nearer to who looks than that is not seen.
-pub const near = 1e-6;
+pub const nearest = 1e-6;
 
 /// `at`, a whole number, as one that can be counted with.
 pub fn whole(at: f64) i32 {
@@ -196,6 +216,13 @@ test "boxes and matrices" {
     try testing.expectEqual(P{ .x = 1, .y = 3 }, back.apply(.{ .x = 4, .y = 6 }));
     try testing.expectEqual(Box{ .left = 3, .top = 4, .right = 10, .bottom = 7 }, Box.ofRect(&.of(0, 0, 1.25, 3.125), &m));
     try testing.expectEqual(Box{}, (Box{ .left = 0, .top = 0, .right = 4, .bottom = 4 }).within(.{ .left = 4, .top = 0, .right = 8, .bottom = 4 }));
+    // One with a depth: a small step from a place goes where `near` says.
+    const deep: Matrix = .{ .m = .{ 1.1, 0.2, 3, -0.1, 0.9, 4, 0.01, 0.02, 1.2 } };
+    const p: P = .{ .x = 7, .y = -5 };
+    const one = deep.apply(p);
+    const next = deep.apply(.{ .x = p.x + 1e-5, .y = p.y });
+    try testing.expectApproxEqAbs((next.x - one.x) / 1e-5, deep.near(p).m[0], 1e-4);
+    try testing.expectApproxEqAbs((next.y - one.y) / 1e-5, deep.near(p).m[3], 1e-4);
     try testing.expectEqual(struct { f64, f64 }{ 60, 61 }, snapped(60.25, 60.375));
     try testing.expectEqual(struct { f64, f64 }{ 60, 60 }, snapped(60.25, 60.3));
 }

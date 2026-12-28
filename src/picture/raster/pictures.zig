@@ -164,6 +164,15 @@ pub const Straight = struct {
         var begin: usize = 0;
         for (out, taps.first, taps.starts[1..]) |*to, first, end| {
             const weights = taps.weights[begin..end];
+            if (taps.is_even and weights.len > 6) {
+                // All but the first and the last weigh the same: those are added as the whole numbers that they are.
+                const all = own[@intCast(first)..][0..weights.len];
+                const last = weights.len - 1;
+                const ends = part(all[0]) * @as(Exact, @splat(weights[0])) + part(all[last]) * @as(Exact, @splat(weights[last]));
+                to.* = ends + total(as_it_is, all[1..last]) * @as(Exact, @splat(weights[1]));
+                begin = end;
+                continue;
+            }
             var sum: Exact = @splat(0);
             for (weights, own[@intCast(first)..][0..weights.len]) |weight, bytes| sum += part(bytes) * @as(Exact, @splat(weight));
             to.* = sum;
@@ -171,6 +180,54 @@ pub const Straight = struct {
         }
     }
 };
+
+/// The sum of each part of some pixels, multiplied with their alpha if they are not yet.
+fn total(comptime as_it_is: bool, all: []const [4]u8) Exact {
+    const Eight = @Vector(8, u16);
+    const Four = @Vector(4, u32);
+    // Of those that hide all, and of the others as the products that they are.
+    var whole: Four = @splat(0);
+    var products: Four = @splat(0);
+    var rest = all;
+    while (rest.len >= 4) {
+        // (So many that sixteen bits have room for them: two of each part come together 128 times.)
+        const count: usize = @min(rest.len / 4, 128);
+        var sum: Eight = @splat(0);
+        for (@as([*]const [16]u8, @ptrCast(rest.ptr))[0..count]) |*bytes| {
+            const all_bytes: @Vector(16, u8) = bytes.*;
+            const halves: [2]Eight = .{ @shuffle(u8, all_bytes, undefined, [8]i32{ 0, 1, 2, 3, 4, 5, 6, 7 }), @shuffle(u8, all_bytes, undefined, [8]i32{ 8, 9, 10, 11, 12, 13, 14, 15 }) };
+            if (!as_it_is) {
+                // (Two at once, as numbers: whether an alpha is not 255, and whether one is not 0.)
+                const alpha: u64 = @bitCast([8]u8{ 0, 0, 0, 255, 0, 0, 0, 255 });
+                const pairs: [2]u64 = @bitCast(bytes.*);
+                if (pairs[0] & pairs[1] & alpha != alpha) {
+                    // Where nothing is seen no colour counts.
+                    if ((pairs[0] | pairs[1]) & alpha == 0) continue;
+                    for (halves) |two| {
+                        const own = two *% @shuffle(u16, two, @as(Eight, @splat(255)), [8]i32{ 3, 3, 3, -1, 7, 7, 7, -1 });
+                        products +%= @as(@Vector(4, u16), @shuffle(u16, own, undefined, [4]i32{ 0, 1, 2, 3 }));
+                        products +%= @as(@Vector(4, u16), @shuffle(u16, own, undefined, [4]i32{ 4, 5, 6, 7 }));
+                    }
+                    continue;
+                }
+            }
+            sum +%= halves[0] +% halves[1];
+        }
+        whole +%= @as(@Vector(4, u16), @shuffle(u16, sum, undefined, [4]i32{ 0, 1, 2, 3 }));
+        whole +%= @as(@Vector(4, u16), @shuffle(u16, sum, undefined, [4]i32{ 4, 5, 6, 7 }));
+        rest = rest[4 * count ..];
+    }
+    for (rest) |one| {
+        const own: Four = @as(@Vector(4, u8), one);
+        if (as_it_is or one[3] == 255) whole +%= own else products +%= own *% Four{ one[3], one[3], one[3], 255 };
+    }
+    return @as(Exact, @floatFromInt(whole)) + @as(Exact, @floatFromInt(products)) * @as(Exact, @splat(1.0 / 255.0));
+}
+
+/// The pixel that `place` is in; right between two of them the one before, as Chrome and Firefox have it.
+fn nearestTo(place: f64) f64 {
+    return @ceil(place) - 1;
+}
 
 /// Of each pixel along one side: from which one of the picture on it has some in it, and how much of each. Together they are 1.
 const Taps = struct {
@@ -180,6 +237,8 @@ const Taps = struct {
     weights: []f32 = &.{},
     is_nearest: bool = false,
     is_copy: bool = false,
+    /// Whether all of one pixel's weigh the same but for the first and the last.
+    is_even: bool = false,
 
     fn init(scratch: Allocator, part: f64, length: f64, from: f64, to: f64, begin: i32, count: usize, ends: [2]i32, sampling: dl.Sampling) Allocator.Error!Taps {
         const step = if (to == from) 0 else length / (to - from);
@@ -193,7 +252,7 @@ const Taps = struct {
             for (first, 0..) |*at, i| {
                 // (All of it in one go: right between two pixels a sum of rounded steps goes to either.)
                 const place = @as(f64, @floatFromInt(begin)) + @as(f64, @floatFromInt(i)) + 0.5 - from;
-                at.* = @intFromFloat(std.math.clamp(@floor(part + if (to == from) 0 else place * length / (to - from)), least, most));
+                at.* = @intFromFloat(std.math.clamp(nearestTo(part + if (to == from) 0 else place * length / (to - from)), least, most));
             }
             return .{ .first = first, .is_nearest = true, .is_copy = is_whole };
         }
@@ -240,7 +299,7 @@ const Taps = struct {
                 starts[i + 1] += 1;
             }
         }
-        return .{ .first = first, .starts = starts, .weights = weights };
+        return .{ .first = first, .starts = starts, .weights = weights, .is_even = true };
     }
 
     const Of = struct { first: i32, weights: []const f32 };
@@ -277,7 +336,7 @@ pub const Aslant = struct {
 
     /// As many places as leave none of the picture's pixels out.
     fn placesOf(a: f64, b: f64, c: f64, d: f64) usize {
-        const wide = @max(std.math.hypot(a, c), std.math.hypot(b, d));
+        const wide = @max(geometry.long(a, c), geometry.long(b, d));
         return if (wide <= 1.0001) 1 else @intFromFloat(@min(16, @ceil(wide * 1.5)));
     }
 
@@ -311,7 +370,7 @@ pub const Aslant = struct {
         const far = 1 << 30;
         const x = std.math.clamp(if (std.math.isNan(p.x)) 0 else p.x, -far, far);
         const y = std.math.clamp(if (std.math.isNan(p.y)) 0 else p.y, -far, far);
-        if (self.sampling == .nearest) return self.pick(@intFromFloat(@floor(x)), @intFromFloat(@floor(y)));
+        if (self.sampling == .nearest) return self.pick(@intFromFloat(nearestTo(x)), @intFromFloat(nearestTo(y)));
         const left = @floor(x - 0.5);
         const top = @floor(y - 0.5);
         const right: Exact = @splat(@floatCast(x - 0.5 - left));
@@ -339,3 +398,35 @@ pub const Aslant = struct {
         return std.math.clamp(at, ends[0], ends[1]);
     }
 };
+
+test "a sum of very many pixels" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = prng.random();
+    for ([_]usize{ 0, 1, 3, 4, 7, 511, 512, 513, 2051, 40_000 }) |n| {
+        const all = try allocator.alloc([4]u8, n);
+        defer allocator.free(all);
+        var plain: @Vector(4, f64) = @splat(0);
+        var multiplied: @Vector(4, f64) = @splat(0);
+        var alpha: u8 = 255;
+        for (all) |*one| {
+            // Some of them all there, some not at all, and some between.
+            if (random.uintLessThan(u8, 6) == 0) alpha = switch (random.uintLessThan(u8, 4)) {
+                0 => 0,
+                1, 2 => 255,
+                else => random.int(u8),
+            };
+            one.* = .{ random.int(u8), 255, 0, alpha };
+            const own: @Vector(4, f64) = @floatFromInt(@as(@Vector(4, u8), one.*));
+            plain += own;
+            const a = own[3] / 255;
+            multiplied += own * @Vector(4, f64){ a, a, a, 1 };
+        }
+        const far: f64 = 0.002 * @as(f64, @floatFromInt(n)) + 0.01;
+        inline for (0..4) |k| {
+            try testing.expectApproxEqAbs(plain[k], total(true, all)[k], far);
+            try testing.expectApproxEqAbs(multiplied[k], total(false, all)[k], far);
+        }
+    }
+}

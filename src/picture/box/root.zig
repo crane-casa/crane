@@ -50,6 +50,12 @@ pub const Filters = struct {
     }
 };
 
+/// The filters of `style`, for who has no box: a canvas's (HTML 4.12.5.1.20), with the `elements` that it names. They are in the list of `to`.
+pub fn filtersOf(style: *const ComputedStyle, to: *dl.Builder, scratch: Allocator, elements: Filters) Error!dl.Range {
+    const asked: Asked = .{ .style = style, .box = .of(.{}), .to = to, .scratch = scratch, .filters = elements };
+    return effects.filtersOf(&asked, style.get(.filter));
+}
+
 /// The `mask` elements that a style names (Masking 1 9), of which a layer of a mask can be made.
 pub const Masks = struct {
     context: ?*const anyopaque = null,

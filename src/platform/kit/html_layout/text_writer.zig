@@ -540,6 +540,8 @@ pub const Writer = struct {
                     const glyph = its.file.glyphOf(character);
                     if (glyph != 0) return .{ .{ .font = its, .drawing = .{ .index = its.index, .slant = drawing.slant, .embolden = drawing.embolden } }, glyph };
                 }
+                // (Nobody sees a space, whoever has none: that of ideographs is in no font here.)
+                if (text_metrics.coveredBy(face, character) == null) return null;
                 // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
                 const its = try self.builtInFont(.dejavu_sans);
                 return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
@@ -833,7 +835,7 @@ test "the letters of a canvas's text stand where its measure has them, filled or
     var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
     try writer.oneLine(&style, "AV  g", red, 0);
     try writer.oneLine(&style, "A", red, 3);
-    try writer.oneLine(&style, " ", red, 0);
+    for ([_][]const u8{ " ", "\u{2003}", "\u{3000}" }) |space| try writer.oneLine(&style, space, red, 0);
     var made = try to.finish(.{ .x = 1, .y = 1 });
     defer made.deinit();
     const runs = made.list.tables.glyphs;

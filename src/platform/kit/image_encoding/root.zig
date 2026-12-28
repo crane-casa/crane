@@ -22,10 +22,11 @@ const platform = @import("platform");
 const png = @import("png.zig");
 const Rows = @import("rows.zig").Rows;
 const codecs = @import("kit_image_codecs").encode;
+const image_colors = @import("kit_image_colors");
 
 const Encoder = struct {
     essence: []const u8,
-    encode: *const fn (std.mem.Allocator, u32, u32, *const Rows, f64) png.Error![]u8,
+    encode: *const fn (std.mem.Allocator, u32, u32, *const Rows, f64, platform.ImageSpace) png.Error![]u8,
 };
 
 // One table answers both the query and the encode, so they cannot drift.
@@ -35,12 +36,14 @@ const encoders = [_]Encoder{
     .{ .essence = "image/webp", .encode = webp },
 };
 
+const display_p3: png.ColorSpace = .{ .primaries = 12, .transfer = 13, .name = "Display P3", .profile = image_colors.display_p3_profile };
+
 /// PNG has no quality level.
-fn lossless(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows, _: f64) png.Error![]u8 {
-    return png.encode(allocator, width, height, rows);
+fn lossless(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows, _: f64, space: platform.ImageSpace) png.Error![]u8 {
+    return png.encode(allocator, width, height, rows, if (space == .display_p3) &display_p3 else null);
 }
 
-fn jpeg(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows, quality: f64) png.Error![]u8 {
+fn jpeg(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows, quality: f64, _: platform.ImageSpace) png.Error![]u8 {
     const Given = struct {
         rows: *const Rows,
         width: u32,
@@ -65,7 +68,7 @@ fn jpeg(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows
 }
 
 /// It looks at the picture more than once, and has it whole.
-fn webp(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows, quality: f64) png.Error![]u8 {
+fn webp(allocator: std.mem.Allocator, width: u32, height: u32, rows: *const Rows, quality: f64, _: platform.ImageSpace) png.Error![]u8 {
     try codecs.checkSize(width, height, codecs.webp_max);
     const pixels = try rows.all(allocator, width, height);
     defer pixels.deinit(allocator);
@@ -83,7 +86,7 @@ pub fn encodeImage(allocator: std.mem.Allocator, mime: platform.Str, source: pla
     for (encoders) |encoder| {
         if (!std.mem.eql(u8, mime.slice(), encoder.essence)) continue;
         const rows: Rows = .{ .whole = source.pixels.slice(), .made = if (source.rows) |own| .{ .context = own, .from = &rowsFrom, .is_opaque = own.is_opaque } else null };
-        const bytes = encoder.encode(allocator, source.width, source.height, &rows, quality) catch |err| return switch (err) {
+        const bytes = encoder.encode(allocator, source.width, source.height, &rows, quality, source.space) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.TooLarge,
             error.UnsupportedFormat => error.UnsupportedFormat,

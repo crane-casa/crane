@@ -1886,7 +1886,7 @@ fn controlLabel(context: ?*anyopaque, id: LayoutNode, out: *platform.ControlLabe
 }
 
 /// The file of a page's font (LayoutSource.fontFile): layout_fonts.zig has the font's address in its faces.
-fn fontFile(_: ?*anyopaque, font: *const anyopaque, out: *platform.FontFile) callconv(.c) bool {
+pub fn fontFile(_: ?*anyopaque, font: *const anyopaque, out: *platform.FontFile) callconv(.c) bool {
     return font_loading.fileOf(@ptrCast(@alignCast(@constCast(font))), out);
 }
 
@@ -2458,6 +2458,11 @@ fn naturalSizeOf(resolved: Resolved) platform.NaturalSize {
         return (image_sources.buttonPictureSize(resolved.node) orelse return standsFor(image_sources.buttonInstead(resolved.node))).natural();
     }
     if (data.name.is(.svg, "svg")) return drawingsSize(resolved.node);
+    // Of a canvas its attributes say it, but for one that an OffscreenCanvas draws for.
+    if (data.name.is(.html, "canvas")) {
+        const width, const height = image_sources.canvasShownSize(resolved.node) orelse return .{};
+        return .{ .has_width = true, .has_height = true, .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    }
     // HTML 4.8.8: "The natural width of a video element's playback area is the natural width of the poster frame, if that is available and
     // the element currently represents its poster frame; otherwise, it is the natural width of the video resource, if that is available;
     // otherwise the natural width is missing." (Chrome and Safari take the video's as soon as it is known, under its poster too, and the page
@@ -3034,9 +3039,20 @@ fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
 /// part of `fill` that a text of no box is asked with, a drawing's, as it is shown.
 /// `node`: of the document whose fonts it may have; null for none.
 pub fn textStyle(node: ?*NodeBase, style_values: *const ComputedStyle) LayoutStyle {
+    return textStyleIn(if (node) |its| layout_fonts.setOf(its) else null, style_values);
+}
+
+/// ... with the fonts of `set`: a document's, or a worker's.
+pub fn textStyleIn(set: ?*@import("style/font_loading.zig").Set, style_values: *const ComputedStyle) LayoutStyle {
+    var out = installedTextStyle(style_values);
+    if (set) |its| layout_fonts.fillFrom(its, style_values, &out);
+    return out;
+}
+
+/// ... with none but the installed ones.
+pub fn installedTextStyle(style_values: *const ComputedStyle) LayoutStyle {
     var out: LayoutStyle = .{};
     fillFont(.{ .style = style_values }, &out);
-    if (node) |its| layout_fonts.fill(its, style_values, &out);
     out.text_transform = .none;
     return out;
 }

@@ -83,10 +83,55 @@ pub const Gradient = struct {
             const t = (p.x * self.dx + p.y * self.dy) / long;
             return self.along(t, (self.back.m[0] * self.dx + self.back.m[3] * self.dy) / long, out);
         }
-        for (out, 0..) |*to, i| {
-            const p = self.back.apply(.{ .x = from.x + @as(f64, @floatFromInt(i)), .y = from.y });
-            to.* = if (self.offsetAt(p)) |t| self.colorAt(t) else 0;
+        // One pixel is mostly between the same two stops as the one before it.
+        var near: Place = .{ .t = 0, .from = 1, .to = 0, .part = null };
+        const is_plain = self.spread == .pad or self.spread == .none;
+        // Around one point the offset is how far away it is, and nothing else.
+        const is_round = self.kind == .radial and self.dx == 0 and self.dy == 0 and self.more_radius != 0 and self.back.isAffine();
+        const start = self.back.apply(from);
+        const all: Exact = @splat(self.alpha * 255);
+        var i: usize = 0;
+        while (i < out.len) : (i += 1) {
+            if (is_round and is_plain and self.is_multiplied) while (i + 4 <= out.len) : (i += 4) {
+                out[i..][0..4].* = self.fourAround(start, i, near, all) orelse break;
+            };
+            if (i == out.len) return;
+            const to = &out[i];
+            const more: f64 = @floatFromInt(i);
+            const t = if (is_round) blk: {
+                const px = start.x + more * self.back.m[0];
+                const py = start.y + more * self.back.m[3];
+                break :blk (@sqrt(px * px + py * py) - self.from_radius) / self.more_radius;
+            } else self.offsetAt(self.back.apply(.{ .x = from.x + more, .y = from.y })) orelse {
+                to.* = 0;
+                continue;
+            };
+            if (is_plain and t >= near.from and t < near.to) if (near.part) |part| if (self.is_multiplied) {
+                to.* = pixels.narrowed((part.color + part.rate * @as(Exact, @splat(@floatCast(t - part.from)))) * all);
+                continue;
+            };
+            near = self.placeOf(t) orelse {
+                to.* = 0;
+                continue;
+            };
+            to.* = self.colorOn(&near);
         }
+    }
+
+    /// Four pixels at once, from the `i`th after `start` on, where all of them are between the two stops of `near`. Null: they are not.
+    fn fourAround(self: *const Gradient, start: P, i: usize, near: Place, all: Exact) callconv(hot) ?[4]Pixel {
+        const part = near.part orelse return null;
+        const steps = Exact{ 0, 1, 2, 3 } + @as(Exact, @splat(@floatFromInt(i)));
+        const x = @as(Exact, @splat(@floatCast(start.x))) + steps * @as(Exact, @splat(@floatCast(self.back.m[0])));
+        const y = @as(Exact, @splat(@floatCast(start.y))) + steps * @as(Exact, @splat(@floatCast(self.back.m[3])));
+        const t = (@sqrt(x * x + y * y) - @as(Exact, @splat(@floatCast(self.from_radius)))) * @as(Exact, @splat(@floatCast(1 / self.more_radius)));
+        // (By a little more than a rounding: at the stop itself it is asked exactly.)
+        const close = 1e-5;
+        if (!(@reduce(.Min, t) >= near.from + close and @reduce(.Max, t) < near.to - close)) return null;
+        const after = t - @as(Exact, @splat(@floatCast(part.from)));
+        var out: [4]Pixel = undefined;
+        inline for (0..4) |k| out[k] = pixels.narrowed((part.color + part.rate * @as(Exact, @splat(after[k]))) * all);
+        return out;
     }
 
     fn level(self: *const Gradient, t: f64, out: pixels.Pixels) void {
@@ -181,7 +226,10 @@ pub const Gradient = struct {
     }
 
     fn colorAt(self: *const Gradient, at: f64) Pixel {
-        const place = self.placeOf(at) orelse return 0;
+        return self.colorOn(&(self.placeOf(at) orelse return 0));
+    }
+
+    fn colorOn(self: *const Gradient, place: *const Place) Pixel {
         const part = place.part orelse return self.done(if (place.is_after) self.last else self.first, true);
         return self.done(part.color + part.rate * @as(Exact, @splat(@floatCast(place.t - part.from))), self.is_multiplied);
     }

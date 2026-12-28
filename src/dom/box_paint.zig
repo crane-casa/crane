@@ -17,6 +17,7 @@ const control_paint = @import("control_paint.zig");
 const element_data = @import("element_data.zig");
 const highlight_paint = @import("highlight_paint.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
+const canvas_colors = @import("canvas_colors.zig");
 const image_sources = @import("image_sources.zig");
 const node_holds = @import("node_holds.zig");
 const layout_source = @import("layout_source.zig");
@@ -164,7 +165,12 @@ pub const Picturing = struct {
         const size = @as(usize, source.width) * source.height * 4;
         if (size == 0 or source.pixels.len < size) return null;
         // (They are lent for this call alone.)
-        entry.value_ptr.* = try listed(source.width, source.height, try self.keep.dupe(u8, source.pixels[0..size]), source.alpha == .premultiplied, to);
+        const own = try self.keep.dupe(u8, source.pixels[0..size]);
+        if (canvas_colors.Converter.init(source.space, .srgb)) |found| {
+            var converter = found;
+            converter.all(image_sources.asPixels(own), source.alpha);
+        }
+        entry.value_ptr.* = try listed(source.width, source.height, own, source.alpha == .premultiplied, to);
         return entry.value_ptr.*;
     }
 
@@ -195,7 +201,7 @@ pub const Picturing = struct {
         const entry = try self.images.getOrPut(self.keep, file);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
-        const its = file.decode(self.keep) catch |err| switch (err) {
+        const its = file.decode(self.keep, .srgb) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
@@ -544,7 +550,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
             .what = .{ .drawing = file },
         } });
     };
-    const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
+    const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node, .srgb, .now) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
     if (usability != .good) return if (is_image) missing(asked, style, image_sources.imageInstead(asked.node));
     const image = try asked.picturing.image(asked.node, &usability.good, asked.to) orelse return;
     const natural: box_picture.Natural = if (is_image) natural: {

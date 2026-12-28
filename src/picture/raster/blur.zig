@@ -23,8 +23,9 @@ pub fn reachOf(sigma: f64) i32 {
 /// `data` is `height` rows of `width` entries, each a number or some (`T` an `f32` or a vector of them). There is nothing around them.
 pub fn blur(comptime T: type, allocator: Allocator, data: []T, width: usize, height: usize, across: f64, down: f64) Allocator.Error!void {
     if (data.len == 0 or !(across > 0 or down > 0)) return;
-    const wide_by = timesOf(across);
-    const high_by = timesOf(down);
+    // (Single numbers go eight at once: a smaller picture would save nothing.)
+    const wide_by = if (T == f32) 1 else timesOf(across);
+    const high_by = if (T == f32) 1 else timesOf(down);
     if (wide_by == 1 and high_by == 1) return blurAll(T, allocator, data, width, height, across, down);
     var small: Small(T) = try .of(allocator, data, width, height, wide_by, high_by);
     defer allocator.free(small.data);
@@ -56,10 +57,10 @@ fn Small(comptime T: type) type {
         down: usize,
 
         const Self = @This();
-        const nothing: T = if (T == f32) 0 else @splat(0);
+        const nothing: T = @splat(0);
 
         fn each(n: f32) callconv(hot) T {
-            return if (T == f32) n else @splat(n);
+            return @splat(n);
         }
 
         fn of(allocator: Allocator, from: []const T, width: usize, height: usize, across: usize, down: usize) Allocator.Error!Self {
@@ -296,15 +297,19 @@ test "a bell of any width, held to the sum that it is" {
         }
         const before = data;
         const is_down = random.boolean();
+        var four: [n]@Vector(4, f32) = undefined;
+        for (&four, data) |*to, x| to.* = @splat(x);
         try blur(f32, allocator, &data, if (is_down) 1 else n, if (is_down) n else 1, if (is_down) 0 else sigma, if (is_down) sigma else 0);
+        try blur(@Vector(4, f32), allocator, &four, if (is_down) 1 else n, if (is_down) n else 1, if (is_down) 0 else sigma, if (is_down) sigma else 0);
         const reach: usize = @intFromFloat(@ceil(5 * sigma));
         var whole: f64 = 0;
         for (0..2 * reach + 1) |k| whole += bell(@as(f64, @floatFromInt(k)) - @as(f64, @floatFromInt(reach)), sigma);
-        for (data, 0..) |got, i| {
+        for (data, four, 0..) |got, also, i| {
             var sum: f64 = 0;
             for (before, 0..) |x, j| sum += x * bell(@as(f64, @floatFromInt(i)) - @as(f64, @floatFromInt(j)), sigma);
-            // (Pieces of a pixel or two under the mean of eight are what a wide one is least sure of: two of 255.)
-            try testing.expectApproxEqAbs(sum / whole, got, 0.008);
+            try testing.expectApproxEqAbs(sum / whole, got, 0.003);
+            // (Of a wide one over a smaller picture pieces of a pixel or two are the least sure: two of 255.)
+            try testing.expectApproxEqAbs(sum / whole, also[1], 0.008);
         }
     }
 }
