@@ -4,7 +4,8 @@
 //! but only for as long as its process lives: one line in a program of 190,000 functions
 //! is a second of work then, and a minute or two from nothing. A build ends its processes.
 //! So the first build that asks leaves one behind, for exactly the arguments that it has;
-//! the next one finds it by a socket whose name is made of them.
+//! the next one finds it by a socket whose name is made of them (where the build itself put a
+//! module of the program is no part of the name: settled.zig).
 //!
 //! What it holds is what the analysis of one program holds, about 3 GB. So it ends when
 //! nobody asked for `idle`, when the machine has less than `least_memory` left, and when

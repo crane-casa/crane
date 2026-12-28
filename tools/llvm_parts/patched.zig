@@ -29,6 +29,7 @@ const main = @import("main.zig");
 const stay = @import("stay.zig");
 const libraries = @import("libraries.zig");
 const aliases = @import("aliases.zig");
+const settle = @import("settled.zig").settle;
 
 pub const Asked = struct {
     /// The compiler, its command, and its arguments with the program's modules and all that is linked.
@@ -47,7 +48,7 @@ const asks = [_][]const u8{ "-fno-llvm", "-fno-lld", "-fnew-linker", "-fincremen
 pub fn make(arena: Allocator, io: Io, by_build: Asked) !void {
     try Io.Dir.cwd().createDirPath(io, by_build.directory);
     var asked = by_build;
-    asked.given = try libraries.withoutTwins(arena, io, asked.directory, by_build.given);
+    asked.given = (try settle(arena, io, asked.directory, try libraries.withoutTwins(arena, io, asked.directory, by_build.given))).given;
     const given = asked.given;
     var more: std.ArrayList([]const u8) = .empty;
     for (asked.data) |name| try more.append(arena, try textAt(arena, io, given, asked.directory, name));

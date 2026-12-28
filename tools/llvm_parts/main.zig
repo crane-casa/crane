@@ -69,6 +69,7 @@ const reports = @import("reports.zig");
 const program = @import("program.zig");
 const stay = @import("stay.zig");
 const patched = @import("patched.zig");
+const settle = @import("settled.zig").settle;
 const Sums = @import("sums.zig").Sums;
 const Known = @import("known.zig").Known;
 const Server = std.zig.Server;
@@ -571,7 +572,9 @@ const Stayed = struct { inputs: []const []const u8, text: []const u8, base: []co
 
 /// The same from the compiler that stays in `directory` for just these arguments; null when there
 /// is none and none can be had, or when it ended on the way.
-fn analyseByOneThatStays(arena: Allocator, io: Io, given: []const []const u8, directory: []const u8) !?Stayed {
+fn analyseByOneThatStays(arena: Allocator, io: Io, by_build: []const []const u8, directory: []const u8) !?Stayed {
+    const settled = try settle(arena, io, directory, by_build);
+    const given = settled.given;
     const here = try std.process.currentPathAlloc(io, arena);
     const place: stay.Place = try .of(arena, directory, try nameOf(arena, io, here, given));
     const tool = try std.process.executablePathAlloc(io, arena);
@@ -585,7 +588,9 @@ fn analyseByOneThatStays(arena: Allocator, io: Io, given: []const []const u8, di
         std.debug.print("llvm_parts: the compiler that stayed has ended; the program is analysed from nothing\n", .{});
         return null;
     }
-    return .{ .inputs = said.inputs, .text = try readPadded(arena, io, place.whole), .base = place.base };
+    const inputs = try arena.dupe([]const u8, said.inputs);
+    for (inputs) |*path| path.* = try settled.whereMade(arena, path.*);
+    return .{ .inputs = inputs, .text = try readPadded(arena, io, place.whole), .base = place.base };
 }
 
 /// The same command with a cache of its own, empty but for what the compiler keeps of
@@ -657,6 +662,7 @@ test {
     _ = stay;
     _ = patched;
     _ = @import("given_once.zig");
+    _ = @import("settled.zig");
     _ = @import("libraries.zig");
     _ = @import("archive.zig");
     _ = @import("aliases.zig");
