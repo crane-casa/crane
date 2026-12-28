@@ -14,6 +14,8 @@ const Site = struct {
     called: std.Io.Event = .unset,
     may_answer: std.Io.Event = .unset,
     answers: bool = true,
+    /// Its connections' threads.
+    active: std.atomic.Value(u32) = .init(0),
 
     fn start(self: *Site, answers: bool) !void {
         self.* = .{ .listener = try .open(.{}), .answers = answers };
@@ -29,6 +31,7 @@ const Site = struct {
         self.thread.join();
         self.others.join();
         self.listener.close();
+        while (self.active.load(.acquire) != 0) std.Thread.yield() catch {};
     }
 
     /// The first page is answered behind a script that ran before it, or, where none does, after a moment: that the tool is there by then
@@ -40,7 +43,9 @@ const Site = struct {
 
     fn serve(self: *Site) void {
         while (self.listener.accept()) |stream| {
+            _ = self.active.fetchAdd(1, .acq_rel);
             const thread = std.Thread.spawn(.{}, answer, .{ self, stream }) catch {
+                _ = self.active.fetchSub(1, .acq_rel);
                 stream.close(testing.io);
                 continue;
             };
@@ -49,6 +54,7 @@ const Site = struct {
     }
 
     fn answer(self: *Site, stream: std.Io.net.Stream) void {
+        defer _ = self.active.fetchSub(1, .acq_rel);
         defer stream.close(testing.io);
         self.answerTo(stream) catch {};
     }
