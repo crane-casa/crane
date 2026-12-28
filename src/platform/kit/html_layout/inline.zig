@@ -2461,6 +2461,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     var letters: Collector.Letters = .{};
     // Behind an indent of less than nothing the words of the first line go on as long as they need no room at all: `run` has them all then, and is less than nothing.
     var is_under = indent < 0;
+    // Whether the line might have ended already behind one of them.
+    var might_end = false;
     // The last thing on the line is a letter that a line may end behind.
     var taken_apart = false;
     // Behind a space that a line may end at: what is before that, and which boxes began since. What ends there, or is empty, stays on the line
@@ -2509,6 +2511,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 if (is_under and run + p.width <= 0) {
                     run += p.width;
                     run_space = trailing_space;
+                    might_end = might_end or p.break_after;
                     continue;
                 }
                 is_under = false;
@@ -2529,7 +2532,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 // has one with no edges before the indent. GitHub #1157.)
                 line += indent + p.width;
                 // (What has no room there any more is on the next line.)
-                if (is_under and indent == 0 and (p.kind == .word or p.kind == .atomic) and run + (if (p.kind == .atomic) p.x else p.width) > 0) {
+                if (is_under and might_end and (p.kind == .word or p.kind == .atomic) and run + (if (p.kind == .atomic) p.x else p.width) > 0) {
                     is_under = false;
                     run = 0;
                 }
@@ -2569,7 +2572,11 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         run = 0;
                     }
                 }
-                if (p.break_after and !(is_under and run <= 0) and !(keeps_pictures and isAtPicture(collector, i))) {
+                if (is_under and run <= 0) {
+                    might_end = might_end or p.break_after;
+                    continue;
+                }
+                if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
                     is_under = false;
                     out.min = @max(out.min, run + hyphen);
                     run = 0;
