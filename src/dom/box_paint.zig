@@ -489,8 +489,10 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             var sheet: Referenced = .{ .asked = asked };
             defer sheet.end();
             if (try sheet.clipSheet(style)) it.cut = sheet.cut();
+            if (asked.what.in_pieces) return it.endGroupOfPieces();
             try it.endGroup();
         },
+        .mask => try it.maskPiece(),
     }
     return 0;
 }

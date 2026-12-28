@@ -3221,6 +3221,8 @@ pub const BoxToPaint = extern struct {
     side: u8 = 0,
     /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
     has_edges: bool = false,
+    /// Of a `group_end`: the box is in several pieces, on lines or in columns, and each of them has a mask of its own (`mask`).
+    in_pieces: bool = false,
 
     pub const Part = enum(u8) {
         /// The background of the whole page (CSS Backgrounds 3 2.11.1), of the root's box: `box` is all of the canvas, `whole` the root's own box.
@@ -3232,7 +3234,7 @@ pub const BoxToPaint = extern struct {
         outline = 3,
         /// What is in the box's stacking context is seen through: opened here.
         group = 4,
-        /// The same, before it is closed: a mask.
+        /// The same, before it is closed: a mask. Of a box in pieces the answer is how many sheets are open for theirs.
         group_end = 5,
         /// What stands beside a list item, asked of its ::marker, which has no box there: a symbol or a picture. `box` is 0 wide, stands where the item's lines begin and is
         /// as high as the letters on its first one. What is written there is the renderer's (LayoutSource.text).
@@ -3247,6 +3249,8 @@ pub const BoxToPaint = extern struct {
         /// (`empty-cells`). From bit `ranks` on four bits for each side: how strong the style of its border is where two that are as wide meet, 0 for none, 1 for `inset` and 8 for `double` (CSS Tables 3
         /// 3.7.1.2).
         look = 10,
+        /// The mask of one piece of a box that is in several, on the sheet that its `group_end` has left open (CSS Masking 1 7.7: a mask is placed as a background is, `box-decoration-break` and all).
+        mask = 11,
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;

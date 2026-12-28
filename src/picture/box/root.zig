@@ -216,7 +216,21 @@ pub const Asked = struct {
 
     /// Before those are closed: what a clip path and a mask leave.
     pub fn endGroup(self: *const Asked) Error!void {
-        return effects.close(self);
+        for (0..try effects.close(self, false)) |_| try self.to.pop();
+    }
+
+    /// The same of a box in pieces: how many sheets are open for the masks of the pieces.
+    pub fn endGroupOfPieces(self: *const Asked) Error!u32 {
+        return effects.close(self, true);
+    }
+
+    /// The mask of this piece, on a sheet of its own.
+    pub fn maskPiece(self: *const Asked) Error!void {
+        try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6) });
+        const is_cut = try self.box.cut(self.to);
+        try backgrounds.mask(self);
+        if (is_cut) try self.to.pop();
+        try self.to.pop();
     }
 };
 

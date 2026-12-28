@@ -612,6 +612,21 @@ pub const Painter = struct {
         return if (framed == box_tree.none) self.tree.spaceOf(index).sidesOut(f64, self.tree.get(index).padding) else self.linesIn(index).sidesOut(f64, self.tree.get(framed).padding);
     }
 
+    /// (A margin that had to give way, because more is said than there is room for (CSS 2 10.3.3), is as wide as it was asked to be in the margin box of a clip path, in Chrome 160, Firefox 162 and
+    /// Safari 27.3 alike.)
+    fn marginsOf(self: *const Painter, index: Index) [4]f64 {
+        const box = self.tree.get(index);
+        var margin = box.margin;
+        if (box.out_of_flow == .no and box.parent != box_tree.none and self.tree.get(box.parent).kind != .inline_box) {
+            const holder = self.tree.get(box.parent);
+            const border = self.tree.borderOf(box.parent);
+            const asked = style_mod.margins(box.style, @max(0, holder.width - border[1] - border[3] - holder.padding[1] - holder.padding[3]));
+            const end: usize = if (holder.style.direction == .rtl) style_mod.left else style_mod.right;
+            if (asked[end]) |its| margin[end] = its;
+        }
+        return self.tree.spaceOf(index).sidesOut(f64, margin);
+    }
+
     // What the source writes.
 
     /// `part` of box `index`, piece after piece.
@@ -868,7 +883,7 @@ pub const Painter = struct {
         return self.alongPage(space);
     }
 
-    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{} };
+    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{}, in_pieces: bool = false };
 
     /// How many commands the source left open.
     fn ask(self: *Painter, index: Index, part: platform.BoxToPaint.Part, place: Rect, piece: Piece) Error!u32 {
@@ -879,12 +894,13 @@ pub const Painter = struct {
             .box = place,
             .border = self.bordersOf(index),
             .padding = self.paddingsOf(index),
-            .margin = self.tree.spaceOf(index).sidesOut(f64, box.margin),
+            .margin = self.marginsOf(index),
             .whole = piece.whole,
             .begins = piece.begins,
             .ends = piece.ends,
             .on_lines = piece.on_lines,
             .gap = piece.gap,
+            .in_pieces = piece.in_pieces,
             .has_edges = part == .box and self.hasEdges(index),
             .viewport = self.window(index),
             .scrolled = if (part == .box and fragments.isScrollContainer(self.tree, index)) self.scrolledArea(index, place) else .{},
@@ -1021,7 +1037,10 @@ pub const Painter = struct {
             if (held.opened == 0) continue;
             if (held.kind == .group) {
                 const place = try self.placeOf(held.box);
-                _ = try self.ask(held.box, .group_end, place, .{ .whole = place });
+                const in_pieces = self.tree.get(held.box).kind == .inline_box or self.tree.piecesOf(held.box) != null;
+                const sheets = try self.ask(held.box, .group_end, place, .{ .whole = place, .in_pieces = in_pieces });
+                if (sheets != 0) try self.decorate(held.box, .mask);
+                for (0..sheets) |_| try self.to.pop();
             }
             for (0..held.opened) |_| try self.to.pop();
         }
