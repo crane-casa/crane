@@ -84,14 +84,14 @@ test "an item of a grid whose lines go down is as wide as its ratio makes of a h
 }
 
 test "items of a grid whose lines go down stand by their last baselines down the page (WPT css-grid/alignment/grid-justify-baseline-003; GitHub #1431)" {
-    // The first item's last baseline is 40 px below its top, and 40 px of its own padding and margin are below that: it stands lowest. The third's lines go down as those of the grid, and it stands by the middle of its border box. Chrome 160 and Firefox 162.
+    // The first item's last baseline is 40 px below its top, and 40 px of its own padding and margin are below that: it stands lowest. The third's lines go down as those of the grid, and it stands by the middle of its border box. Chrome 160, Firefox 162 and Safari 27.3.
     try test_page.expectBrowser(&.{
         .{ .what = "last baseline", .page = "<div style=\"display:grid;grid-template-columns:120px;justify-items:last baseline;width:200px;line-height:0;writing-mode:vertical-lr\"><div t=a style=\"margin-bottom:20px;padding-bottom:20px;font-size:20px;writing-mode:horizontal-tb\"><span style=\"display:inline-block;width:20px;height:20px\"></span><br><span style=\"display:inline-block;width:20px;height:20px\"></span></div><div t=b style=\"font-size:30px;writing-mode:horizontal-tb\"><span style=\"display:inline-block;width:30px;height:30px\"></span><br><span style=\"display:inline-block;width:30px;height:30px\"></span></div><div t=c style=\"font-size:10px\"><span style=\"display:inline-block;width:10px;height:10px\"></span><br><span style=\"display:inline-block;width:10px;height:10px\"></span></div></div>", .browser = "a=0,40,63.333,60 | b=63.333,20,73.333,60 | c=136.667,75,63.333,10" },
     });
 }
 
 test "a table that stands absolutely between two insets is as long as they leave where it is to stretch along its container's lines, and no shorter than what is in it (WPT css-align/abspos/table-justify-self-stretch; GitHub #1431)" {
-    // Chrome 160. (Firefox 162 has it as wide as what is in it, whatever its alignment says; Safari 27.3 was not asked.)
+    // Chrome 160. (Firefox 162 and Safari 27.3 have it as wide as what is in it, whatever its alignment says.)
     const across = "position:relative;margin:20px;border:4px solid black;width:40px;height:40px;";
     const down = across ++ "writing-mode:vertical-rl;";
     const table = "<div t=t style=\"position:absolute;top:5px;right:5px;bottom:5px;left:5px;justify-self:stretch;display:table;";
@@ -135,7 +135,8 @@ test "an item whose width is a part of a column that is by its contents does not
 }
 
 test "items of a grid stand by the edge of their box that is under vertical lines, where they have none and letters lie along them (WPT css-grid/alignment/self-baseline/grid-self-baseline-two-dimensional; GitHub #1431)" {
-    // Chrome 160 and Firefox 162; Safari 27.3 was not asked. (In `sideways-lr` it is Firefox: Chrome has the items stand by their upper edges there, 6 px above the grid.)
+    // Chrome 160, Firefox 162 and Safari 27.3. (In `sideways-lr` it is Firefox: Chrome and Safari have the items stand by their upper edges there, which are the ends of lines that go up,
+    // and Chrome the largest one 6 px above the grid.)
     const items = "<span t=a style=\"border-top:2px solid;border-right:5px solid;border-bottom:8px solid;border-left:4px solid;padding:6px 3px 7px 8px;margin:10px 6px 4px 12px;font-size:20px\">X</span><span t=b style=\"border-top:2px solid;border-right:5px solid;border-bottom:8px solid;border-left:4px solid;padding:6px 3px 7px 8px;margin:10px 6px 4px 12px;font-size:40px;padding-left:30px\">X</span><span t=c style=\"border-top:2px solid;border-right:5px solid;border-bottom:8px solid;border-left:4px solid;padding:6px 3px 7px 8px;margin:10px 6px 4px 12px;font-size:60px\">X</span><span t=d style=\"border-top:2px solid;border-right:5px solid;border-bottom:8px solid;border-left:4px solid;padding:6px 3px 7px 8px;margin:10px 6px 4px 12px;font-size:30px\">X</span>";
     try test_page.expectBrowser(&.{
         .{ .what = "across", .page = "<div style=\"display:grid;width:fit-content;align-items:baseline;justify-items:baseline;text-orientation:sideways;line-height:1;grid-template-columns:auto auto\">" ++ items ++ "</div>", .browser = "a=12,26,40,43 | b=110,10,82,63 | c=12,87,80,83 | d=110,111,50,53" },

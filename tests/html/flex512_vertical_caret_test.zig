@@ -3,8 +3,9 @@
 //! (GitHub #1431; WPT selection/caret-position-should-be-correct-while-moveup-movedown.html). Until then a caret kept how far to the left it was,
 //! as in lines that go across.
 //!
-//! The rows are Chrome 160's, and Firefox 162's but in `sideways-lr`, whose lines go up: there its upper arrow takes the caret back. By
-//! Selection.modify() Firefox keeps no column over a line that is shorter. Safari 27.3 was not asked.
+//! The rows are Chrome 160's, and Firefox 162's but in `sideways-lr`, whose lines go up: there its upper arrow takes the caret back. In Safari
+//! 27.3 the lower arrow takes it to the next line in every mode (html/line_axes.zig). By Selection.modify() the three go on alike, but that
+//! Firefox keeps no column over a line that is shorter.
 
 const std = @import("std");
 const testing = std.testing;
