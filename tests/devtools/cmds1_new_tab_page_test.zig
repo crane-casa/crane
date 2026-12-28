@@ -107,6 +107,6 @@ test "the MCP server's navigate_page and new_page go to the address of a new tab
     try d.open("/page");
     var client: daemon_mod.Client = try .come(&d);
     try client.expect("Successfully navigated to chrome://newtab/.", "navigate_page", "{\"pageId\":1,\"type\":\"url\",\"url\":\"chrome://newtab/\"}");
-    try client.expect("(chrome://newtab/)", "list_pages", "{}");
-    try client.expect("(chrome://new-tab-page/) [selected]", "new_page", "{\"url\":\"chrome://new-tab-page/\"}");
+    try client.expect("1: chrome://newtab/ [selected]", "list_pages", "{}");
+    try client.expect("2: chrome://new-tab-page/ [selected]", "new_page", "{\"url\":\"chrome://new-tab-page/\"}");
 }
