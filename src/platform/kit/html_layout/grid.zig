@@ -1690,8 +1690,14 @@ pub const Grid = struct {
     /// How high the area of `item` is where nothing in it, and nothing that is free, has a part
     /// in that.
     fn heightAlone(self: *const Grid, item: *const Item) ?f64 {
-        for (self.sides[1].tracks[item.first[1]..item.last[1]]) |*track| if (track.min != .fixed or track.max != .fixed or track.base != track.limit) return null;
-        return self.mostOf(item, 1);
+        return if (self.isAlone(item, 1)) self.mostOf(item, 1) else null;
+    }
+
+    /// Whether nothing in it, and nothing that is free, has a part in how large its area is on side `s`.
+    fn isAlone(self: *const Grid, item: *const Item, s: usize) bool {
+        return for (self.sides[s].tracks[item.first[s]..item.last[s]]) |*track| {
+            if (track.min != .fixed or track.max != .fixed or track.base != track.limit) break false;
+        } else true;
     }
 
     /// 6.6: whether the automatic least size of `item` is that of its contents on side `s`.
@@ -2588,7 +2594,7 @@ pub const Grid = struct {
                 const style = tree.get(item.box).style;
                 const own = tree.askedBaselineOf(item.box);
                 // (As for rows: `shareBaselines`.)
-                if (std.math.isNan(own) and (style.width.has_percent or style.min_width.has_percent or style.max_width.has_percent) and self.isAsked(item, 0)) {
+                if (std.math.isNan(own) and (style.width.has_percent or style.min_width.has_percent or style.max_width.has_percent) and !self.isAlone(item, 0)) {
                     item.place[0] = if (item.place[0] == .first_baseline) .start else .end;
                     continue;
                 }

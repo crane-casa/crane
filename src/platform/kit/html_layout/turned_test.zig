@@ -103,3 +103,25 @@ test "a table that stands absolutely between two insets is as long as they leave
         .{ .what = "a table with a width of its own is not stretched", .in = across, .page = table ++ "width:12px" ++ small, .browser = "t=9,9,12,20" },
     });
 }
+
+test "a box whose lines go down is no shorter and no longer than its least and its largest height say by its contents (WPT html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/min-inline-size; GitHub #1431)" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "least, no height", .page = "<div t=t style=\"writing-mode:vertical-lr;width:0;height:0;min-height:min-content\"><div t=b style=\"width:100px;height:100px\"></div></div>", .browser = "t=0,0,0,100 | b=0,0,100,100" },
+        .{ .what = "from the right", .page = "<div t=t style=\"writing-mode:vertical-rl;width:0;height:0;min-height:min-content\"><div t=b style=\"width:100px;height:100px\"></div></div>", .browser = "t=0,0,0,100 | b=-100,0,100,100" },
+        .{ .what = "as wide as its contents, one word on a line", .page = "<div t=t style=\"writing-mode:vertical-lr;font-size:20px;line-height:1;height:10px;min-height:min-content;float:left\">XX XXX X</div>", .browser = "t=0,0,60,60" },
+        .{ .what = "all of its words on one line", .page = "<div t=t style=\"writing-mode:vertical-lr;font-size:20px;line-height:1;height:10px;min-height:max-content;float:left\">XX XXX X</div>", .browser = "t=0,0,20,160" },
+        .{ .what = "largest", .page = "<div t=t style=\"writing-mode:vertical-lr;font-size:20px;line-height:1;height:300px;max-height:max-content;float:left\">XX XXX X</div>", .browser = "t=0,0,20,160" },
+        .{ .what = "largest, as the longest word", .page = "<div t=t style=\"writing-mode:vertical-lr;font-size:20px;line-height:1;height:300px;max-height:min-content;float:left\">XX XXX X</div>", .browser = "t=0,0,60,60" },
+        .{ .what = "no height of its own", .page = "<div t=t style=\"writing-mode:vertical-lr;font-size:20px;line-height:1;max-height:min-content;float:left\">XX XXX X</div>", .browser = "t=0,0,60,60" },
+        .{ .what = "with paddings and a border", .page = "<div t=t style=\"writing-mode:vertical-lr;font-size:20px;line-height:1;height:10px;min-height:min-content;padding:1px 2px;border:3px solid;float:left\">XX XXX X</div>", .browser = "t=0,0,70,68" },
+        .{ .what = "with paddings and a border, all of it", .page = "<div t=t style=\"writing-mode:vertical-lr;font-size:20px;line-height:1;height:10px;min-height:min-content;padding:1px 2px;border:3px solid;box-sizing:border-box;float:left\">XX XXX X</div>", .browser = "t=0,0,70,68" },
+        .{ .what = "as much as there is room for", .in = "height:100px;", .page = "<div t=t style=\"writing-mode:vertical-lr;font-size:20px;line-height:1;height:10px;min-height:fit-content;float:left\">XX XXX X</div>", .browser = "t=0,0,40,100" },
+    });
+}
+
+test "an item whose width is a part of a column that is by its contents does not stand by its baseline there, though the room of the column is known (WPT css-grid/alignment/grid-self-baseline-not-applied-if-sizing-cyclic-dependency-001; GitHub #1431)" {
+    const g = "<div style=\"display:inline-grid;grid-template-rows:auto 100px;grid-template-columns:minmax(0,1fr);justify-items:baseline\"><div t=a style=\"grid-column:1;grid-row:1;writing-mode:vertical-lr;width:50px;height:50px\"></div><div t=b style=\"grid-column:1;grid-row:2;writing-mode:vertical-lr;width:200%;height:50px\"></div><div t=c style=\"grid-column:2;grid-row:1/span 2;writing-mode:vertical-lr;width:25px;height:100%\"></div></div>";
+    try test_page.expectBrowser(&.{
+        .{ .what = "cyclic", .page = g, .browser = "a=0,0,50,50 | b=0,50,100,50 | c=50,0,25,150" },
+    });
+}
