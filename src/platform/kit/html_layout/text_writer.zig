@@ -470,6 +470,20 @@ pub const Writer = struct {
         try run.end();
     }
 
+    /// Where the font of the first of the letters has the upper edge of its line under them, below the baseline, and how thick that is (`post`), in em; null where it says nothing.
+    ///
+    /// APPROXIMATION: what a variable font says of it by its axes (`MVAR`) is not read.
+    fn underlineOf(placed: []const Placed) ?[2]f64 {
+        const file = for (placed) |*letter| {
+            if (letter.font) |its| break &its.file;
+        } else return null;
+        const post = file.table("post") catch return null;
+        if (post.len < 12) return null;
+        const place: f64 = @floatFromInt(std.mem.readInt(i16, post[8..10], .big));
+        const thick: f64 = @floatFromInt(std.mem.readInt(i16, post[10..12], .big));
+        return if (thick > 0) .{ -place / file.units_per_em, thick / file.units_per_em } else null;
+    }
+
     /// The lines under, over and through the text, on each line of it from its beginning to its end.
     fn linesOf(self: *Writer, look: *const platform.TextLook, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, is_turned: bool, through: bool) Error!void {
         const all = look.lines orelse return;
@@ -478,7 +492,8 @@ pub const Writer = struct {
             // 2.4: "auto: the user agent chooses an appropriate thickness". A tenth of the letters' size is Blink's (`TextDecorationInfo::ComputeThickness`) and WebKit's
             // (`computeUnderlineOffset`, a sixteenth more or less); Gecko asks the font, which says much the same for most.
             const usual = @max(1, @floor(@max(1, line.font_size / 10) + 0.25));
-            const thick = if (std.math.isNan(line.thickness)) usual else @max(1, line.thickness);
+            const by_font = if (line.place_by_font or line.thickness_by_font) underlineOf(placed) else null;
+            const thick = if (line.thickness_by_font and by_font != null) @max(1, by_font.?[1] * line.font_size) else if (std.math.isNan(line.thickness)) usual else @max(1, line.thickness);
             const ascent = if (std.math.isNan(line.ascent)) font.ascent() else line.ascent;
             const descent = if (std.math.isNan(line.descent)) font.descent() else line.descent;
             var behind: usize = 0;
@@ -494,7 +509,7 @@ pub const Writer = struct {
                 const baseline = row.top + row.baseline + line.below;
                 const top = @round(if (line.is_across) (if (line.where == .under) baseline - ascent - thick - (if (std.math.isNan(line.offset)) 0 else line.offset) else baseline + descent) else switch (line.where) {
                     // As far below the baseline as half of it is thick, and a pixel at least. (A line that goes by its middle has none that it could be near to.)
-                    .under => baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
+                    .under => if (line.place_by_font and by_font != null) baseline + by_font.?[0] * line.font_size + if (std.math.isNan(line.offset)) 0 else line.offset else baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
                     // (One that is thicker than usual grows upwards.)
                     .over => baseline - ascent - @max(0, thick - usual) - if (line.style == .double) thick else 0,
                     .through => baseline - (if (font.central) 0 else ascent / 3) - thick / 2,

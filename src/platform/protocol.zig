@@ -3352,6 +3352,9 @@ pub const TextLine = extern struct {
     font_size: f64,
     /// Below all of the letters, and not at the font's place (`text-underline-position: under`).
     is_below: bool = false,
+    /// Where the font has its own line (`text-underline-position: from-font`), and as thick as that (`text-decoration-thickness: from-font`), where it says so.
+    place_by_font: bool = false,
+    thickness_by_font: bool = false,
     /// A line under the text is on the other side of its letters, and one over it where that would be: beside a line that goes down, `text-underline-position` says which side is which.
     is_across: bool = false,
     /// `text-decoration-inset`: how much shorter it is where the element begins, and where that ends.

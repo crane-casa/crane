@@ -1168,6 +1168,11 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
         .decoration_keywords => |all| std.mem.indexOfScalar(css.style_values.Keyword, all.items[0..all.count], .under) != null,
         else => false,
     };
+    const by_font = switch (place) {
+        .keyword => |keyword| keyword == .from_font,
+        .decoration_keywords => |all| std.mem.indexOfScalar(css.style_values.Keyword, all.items[0..all.count], .from_font) != null,
+        else => false,
+    };
     // "In vertical typographic modes [...] the underline is aligned as for under, except it is always aligned to the right edge of the text. If this causes the underline to be drawn on the "over" side of
     // the text, then an overline also switches sides and is drawn on the "under" side" (CSS Text Decoration 4 2.6).
     const mode = style.keyword(.writing_mode);
@@ -1210,6 +1215,8 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
             .offset = if (where == .under) try box_picture.lengths.of(scratch, style.get(.text_underline_offset), size) orelse nan else nan,
             .font_size = size,
             .is_below = is_below and where == .under,
+            .place_by_font = by_font and where == .under,
+            .thickness_by_font = style.get(.text_decoration_thickness).isKeyword(.from_font),
             .is_across = is_across and where != .through,
             .inset = inset,
             .inset_percent = inset_percent,

@@ -1168,6 +1168,7 @@ pub const Painter = struct {
         const font: text_metrics.Font = .of(style);
         // (The lines under the text of the block are under this too: the letters that it stands for have them.)
         look.part_count = 0;
+        look.emphasis = 0;
         for (cuts.ends.items) |*end| {
             var line: page_text.Drawn = try .written(try page_text.seenFromLeft(end.text, style.direction == .rtl, self.scratch()), style, end.x, end.y, self.scratch());
             if (self.is_mask) try self.stencil(space, &line, &font, style) else try self.writeAlong(space, &line, &font, style, &look);
