@@ -4130,17 +4130,7 @@ const TargetEventTask = struct {
     }
 
     pub fn drop(self: *TargetEventTask, allocator: Allocator) void {
-        switch (self.event) {
-            .navigated => |e| {
-                allocator.free(e.url);
-                BrowserSide.letGo(allocator, e.held);
-            },
-            .title_changed => |e| allocator.free(e.title),
-            .log => |l| allocator.free(l.text),
-            .download => |change| change.destroy(),
-            .process_gone => |remote| remote.release(),
-            else => {},
-        }
+        self.event.deinit(allocator);
     }
 };
 
