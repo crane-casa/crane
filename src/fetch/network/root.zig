@@ -59,6 +59,7 @@ pub const header_map_order = @import("header_map_order.zig");
 pub const NetworkBackend = backend.NetworkBackend;
 pub const NetworkRequest = backend.NetworkRequest;
 pub const NetworkResponse = backend.NetworkResponse;
+pub const Certificate = backend.Certificate;
 pub const NetworkError = backend.NetworkError;
 pub const MockBackend = backend.MockBackend;
 pub const HttpVersion = backend.HttpVersion;

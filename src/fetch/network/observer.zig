@@ -106,6 +106,10 @@ pub const Observer = struct {
     /// HTTP-network-or-cache fetch answered from the Browser's HTTP cache.
     served_from_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) void = null,
 
+    /// Whether somebody hears of the answer to `request`, and with it of the server's
+    /// certificate, which is read for nobody else. Asked right before `request_sent`.
+    hears_certificate: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+
     /// HTTP-network fetch hands `network_request` to the network now - the
     /// transfer starts, its headers final (what HTTP-network-or-cache fetch
     /// added included): CDP's Network.requestWillBeSentExtraInfo, which
