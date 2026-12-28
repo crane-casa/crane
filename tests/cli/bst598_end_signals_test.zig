@@ -57,6 +57,8 @@ const Way = enum { daemon, mcp };
 /// A crane on a thread of this process, as the program runs it.
 const Crane = struct {
     way: Way,
+    /// Whose memory it is: a crane that leaves with its process gives nothing back.
+    allocator: std.mem.Allocator = testing.allocator,
     options: crane.Options = .{},
     said: std.Io.Writer.Allocating = .init(testing.allocator),
     thread: std.Thread = undefined,
@@ -70,7 +72,12 @@ const Crane = struct {
     const signals = [_]posix.SIG{ .INT, .TERM, .HUP };
 
     fn start(self: *Crane, way: Way, dir: []const u8, url: []const u8) !void {
-        self.* = .{ .way = way };
+        return self.startAs(way, .apart, dir, url);
+    }
+
+    /// `ending`: `with_the_process` is the program's own, whose process ends behind it.
+    fn startAs(self: *Crane, way: Way, ending: browser_cli.Ending, dir: []const u8, url: []const u8) !void {
+        self.* = .{ .way = way, .allocator = if (ending == .apart) testing.allocator else std.heap.page_allocator };
         const profile = try std.fmt.allocPrint(testing.allocator, "--user-data-dir={s}", .{dir});
         defer testing.allocator.free(profile);
         var bad: []const u8 = "";
@@ -79,6 +86,7 @@ const Crane = struct {
             .mcp => &.{ "--mcp", profile, url },
         }, &bad);
         self.options.user_data_dir = dir;
+        self.options.ending = ending;
         // A loaded host's end is slow, and no hang.
         self.options.end_limit_ms = 4 * give_up.default_ms;
         if (way == .mcp) {
@@ -100,8 +108,8 @@ const Crane = struct {
 
     fn run(self: *Crane) void {
         self.code = switch (self.way) {
-            .daemon => crane.serveDaemon(testing.allocator, self.options, .{}, &self.said.writer),
-            .mcp => browser_cli.serveMcpStdio(testing.allocator, "crane", self.options, &self.said.writer),
+            .daemon => crane.serveDaemon(self.allocator, self.options, .{}, &self.said.writer),
+            .mcp => browser_cli.serveMcpStdio(self.allocator, "crane", self.options, &self.said.writer),
         };
     }
 
@@ -242,7 +250,7 @@ const Served = struct {
     url: []const u8,
     one: Crane,
 
-    fn start(self: *Served) !void {
+    fn start(self: *Served, ending: browser_cli.Ending) !void {
         self.tmp = testing.tmpDir(.{});
         errdefer self.tmp.cleanup();
         self.dir = try self.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
@@ -251,7 +259,7 @@ const Served = struct {
         errdefer self.site.stop();
         self.url = try self.site.url(testing.allocator, "/writes");
         errdefer testing.allocator.free(self.url);
-        try self.one.start(.mcp, self.dir, self.url);
+        try self.one.startAs(.mcp, ending, self.dir, self.url);
         try waitFor(self.site, &.{"/written"});
     }
 
@@ -269,7 +277,7 @@ test "a tool call whose script never returns does not hold the end of crane --mc
     inline for (endless_calls) |call| {
         errdefer std.debug.print("{s} {s}\n", .{ call.tool, call.arguments });
         var served: Served = undefined;
-        try served.start();
+        try served.start(.apart);
         defer served.stop();
         try beginCall(&served.one, served.site, call);
         try served.one.end(.TERM);
@@ -279,7 +287,7 @@ test "a tool call whose script never returns does not hold the end of crane --mc
 test "a script that never returns is stopped once the client of crane --mcp has closed its end, and the call answered" {
     if (!devtools.enabled) return error.SkipZigTest;
     var served: Served = undefined;
-    try served.start();
+    try served.start(.apart);
     defer served.stop();
     try beginCall(&served.one, served.site, endless_calls[0]);
     // What was asked before the end is answered too.
@@ -295,6 +303,39 @@ test "a script that never returns is stopped once the client of crane --mcp has 
     try testing.expect(std.mem.indexOf(u8, stopped, "\"id\":2") != null and std.mem.indexOf(u8, stopped, "\"isError\":true") != null);
     const next = lines.next() orelse return error.NoAnswer;
     try testing.expect(std.mem.indexOf(u8, next, "\"id\":3") != null and std.mem.indexOf(u8, next, "42") != null);
+}
+
+/// A script that nothing stops: V8 takes every check for a request to stop out of this loop once it has optimized it (GitHub #1613).
+/// It has an end minutes away, long behind every end that a test waits for.
+const unstoppable_call: @TypeOf(endless_calls[0]) = .{
+    .asks = "/called",
+    .tool = "evaluate_script",
+    .arguments = "\"function\":\"() => { const loop = n => { for (let i = 0; i < n; i++) new Array(100).fill(0); }; for (let i = 0; i < 300; i++) loop(20000); " ++ calls_site ++ " loop(2 ** 30 - 1); }\"",
+};
+
+test "a script that nothing stops does not hold the end of crane --mcp up" {
+    if (!devtools.enabled) return error.SkipZigTest;
+    // Its thread stays in the script when crane has ended, as it does until the program's process has.
+    var served: Served = undefined;
+    try served.start(.with_the_process);
+    defer served.stop();
+    try beginCall(&served.one, served.site, unstoppable_call);
+    try served.one.end(.TERM);
+}
+
+test "a script that nothing stops does not hold crane --mcp up once its client has closed its end, and the call is answered" {
+    if (!devtools.enabled) return error.SkipZigTest;
+    var served: Served = undefined;
+    try served.start(.with_the_process);
+    defer served.stop();
+    try beginCall(&served.one, served.site, unstoppable_call);
+    const said = try served.one.endOfInput();
+    defer testing.allocator.free(said);
+    errdefer std.debug.print("{s}\n", .{said});
+    var lines = std.mem.tokenizeScalar(u8, said, '\n');
+    _ = lines.next();
+    const answer = lines.next() orelse return error.NoAnswer;
+    try testing.expect(std.mem.indexOf(u8, answer, "\"id\":2") != null and std.mem.indexOf(u8, answer, "\"isError\":true") != null);
 }
 
 /// The program that ends when it is asked to (end_fixture.zig), and what it has said.
