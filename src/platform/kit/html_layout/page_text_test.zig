@@ -281,6 +281,22 @@ test "a line break that a text begins with ends the line of what stands before i
     }
 }
 
+test "a line break behind larger letters stands on their baseline, as high as its own" {
+    var f = try open();
+    defer f.deinit();
+    var style = blockOf(300);
+    style.white_space_collapse = .preserve;
+    const box = try f.tree.element(3, "div", style);
+    var large = spanOf(style);
+    large.font_size = 30;
+    const before = try f.tree.text(try f.tree.element(box, "b", large), "ab");
+    const behind = try f.tree.text(box, "\ncd");
+    try f.start();
+    // (Ahem: 24 px of the larger letters are over the baseline, and 8 of the others.)
+    const caret = (try of(&f, behind, 0)).caret;
+    try testing.expectEqual([3]f64{ 60, (try of(&f, before, 0)).caret.y + 16, 10 }, [3]f64{ caret.x, caret.y, caret.height });
+}
+
 test "a line break that comes behind spaces which collapse ends the line of what stands before it too" {
     var f = try open();
     defer f.deinit();
