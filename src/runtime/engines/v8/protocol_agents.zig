@@ -2762,13 +2762,14 @@ pub fn queueAgentMicrotask(realm: Context, steps: engine.RealmSteps, data: ?*any
     return enqueueAgentMicrotaskOf(entered.isolate, realm, steps, data);
 }
 
-/// agentCopied: V8's worker threads begin, and the isolate's random numbers go on by as many
-/// steps as this copy's number.
-pub fn agentCopied(agent: *Agent, number: u32) void {
+/// agentCopied: V8's worker threads begin, and the isolate has its random number generator,
+/// made here if it had none.
+pub fn agentCopied(agent: *Agent) bool {
     const entered = EnteredIsolate.of(agent);
     defer entered.leave();
-    ffi.v8_Isolate_StepRandomNumbers(entered.isolate, number);
+    const is_own = ffi.v8_Isolate_MakeRandomNumbers(entered.isolate);
     ffi.v8_Platform_HoldWorkers(false);
+    return is_own;
 }
 
 /// notifyMemoryPressure: Isolate::MemoryPressureNotification at both levels,

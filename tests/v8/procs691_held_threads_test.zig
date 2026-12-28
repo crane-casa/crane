@@ -50,12 +50,15 @@ test "what a page draws at random costs its process no more for how many copies 
     const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &test_process.no_hooks, .host = null, .allocator = std.heap.c_allocator });
     defer engine.destroyAgent(agent);
     const before = engine.heapStatistics(agent).used;
-    engine.agentCopied(agent, 100_000);
+    // Its seed is its own.
+    try testing.expect(engine.agentCopied(agent));
     const more = engine.heapStatistics(agent).used -| before;
     if (more > 4096) {
         std.debug.print("the hundred-thousandth copy's heap has {d} bytes more than its process gave it\n", .{more});
         return error.EachCopyPaysForTheOnesBefore;
     }
+    // One that has drawn by then: every copy of such a process would draw what this one does.
+    try testing.expect(!engine.agentCopied(agent));
 }
 
 fn compilesBeside() bool {
@@ -74,7 +77,8 @@ test "an engine whose threads were held as its agent was made compiles on them o
         break :page try Page.start();
     };
     defer page.end();
-    engine.agentCopied(page.agent, 1);
+    // (It has a page already, which has drawn.)
+    _ = engine.agentCopied(page.agent);
     ffi.v8_test_CompileSyncPoint_BlockAt(compile, 60_000);
     defer _ = ffi.v8_test_CompileSyncPoint_Resume(compile);
     try page.expect("ran", "globalThis.hot = (n) => { let s = 0; for (let i = 0; i < n; i++) s = (s + i * 3) | 0; return s; }; for (let k = 0; k < 20000; k++) hot(1000); 'ran'");

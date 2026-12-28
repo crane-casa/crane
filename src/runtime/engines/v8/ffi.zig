@@ -1099,8 +1099,9 @@ pub extern fn v8_Platform_HoldWorkers(held: bool) void;
 pub extern fn v8_Platform_LimitWorkers(most: u32) void;
 /// tests/v8 only: how much waits for the first of V8's worker threads.
 pub extern fn v8_test_Platform_WaitingForWorkers() usize;
-/// `isolate`'s random numbers go on by `steps` (engine.agentCopied).
-pub extern fn v8_Isolate_StepRandomNumbers(isolate: *Isolate, steps: u64) void;
+/// `isolate`, the current one, has its random number generator from here on, and
+/// whether it had none before (engine.agentCopied).
+pub extern fn v8_Isolate_MakeRandomNumbers(isolate: *Isolate) bool;
 /// Whether V8 runs, or will run, with thread isolation: only on a platform
 /// made by v8_Platform_InitializeBeforeThreadCreation, where libplatform
 /// could allocate a memory protection key (x86-64 Linux with PKU).
