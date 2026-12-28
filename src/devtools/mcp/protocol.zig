@@ -810,6 +810,34 @@ test "roots: asked for once initialized when the client offers them, again on li
     try testing.expectEqual(@as(usize, 1), seen.count);
 }
 
+test "roots: a client may have as many as it likes" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var dummy: u8 = 0;
+    var p = testProtocol(&dummy);
+    const Seen = struct {
+        fn set(context: *anyopaque, roots: []const RootEntry) void {
+            const last: *u32 = @ptrCast(@alignCast(context));
+            for (roots, 0..) |root, i| {
+                const number = std.fmt.parseInt(u32, root.uri["file:///".len..], 10) catch return;
+                if (number != i) return;
+                last.* = number;
+            }
+        }
+    };
+    var last: u32 = 0;
+    p.roots = .{ .context = &last, .set = Seen.set };
+    _ = (try p.handle(arena, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"roots\":{}}}}")).?;
+    _ = (try p.handle(arena, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")).?;
+    var answer: std.ArrayList(u8) = .empty;
+    try answer.appendSlice(arena, "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"roots\":[");
+    for (0..70) |i| try answer.print(arena, "{s}{{\"uri\":\"file:///{d}\"}}", .{ if (i == 0) "" else ",", i });
+    try answer.appendSlice(arena, "]}}");
+    _ = try p.handle(arena, answer.items);
+    try testing.expectEqual(69, last);
+}
+
 test "roots: a client that does not offer them is never asked and no call waits" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
