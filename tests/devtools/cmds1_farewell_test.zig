@@ -107,7 +107,8 @@ test "Target.disposeBrowserContext tells the context's pages of their end, and i
 fn contextGoes(pages_in: PagesIn) !void {
     for (States) |state| {
         errdefer std.debug.print("a page at: {s}\n", .{state.script});
-        var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = state.wait_ms };
+        // One for each page of the context, and one for the first.
+        var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = state.wait_ms, .renderer_limit = 3 };
         try fx.start(.{}, &pages);
         defer fx.stop();
         const browser: Tab = .browser(&fx);
