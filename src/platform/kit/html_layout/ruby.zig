@@ -138,6 +138,47 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
     try one.end(b, index);
 }
 
+/// 2.2, 3, "anonymous ruby wrapping": bases and texts that are in no ruby, with the white space between them, have one of nobody around them.
+pub fn wrap(b: *Builder, index: Index) Allocator.Error!void {
+    const tree = b.tree;
+    var it = tree.children(index);
+    const has_part = while (it.next()) |child| {
+        if (isLoose(b, child)) break true;
+    } else false;
+    if (!has_part) return;
+    const kids = try b.takeChildren(index);
+    var i: usize = 0;
+    while (i < kids.len) {
+        const first = i;
+        var end = i;
+        while (i < kids.len and (isLoose(b, kids[i]) or b.collapsibleWhiteSpace(kids[i], true))) : (i += 1) if (isLoose(b, kids[i])) {
+            end = i + 1;
+        };
+        // (The white space before the first one is outside of it, and so is that behind the last.)
+        var from = first;
+        while (from < end and !isLoose(b, kids[from])) : (from += 1) tree.link(index, kids[from]);
+        if (from < end) {
+            var value = box_tree.anonymousStyle(tree.nodeStyle(index));
+            value.display = .{ .outer = .inline_, .inner = .ruby };
+            const own = try b.append(index, .{ .node = .none, .node_kind = .none, .kind = .inline_box, .style = try tree.styles.intern(b.allocator, &value) });
+            for (kids[from..end]) |kid| tree.link(own, kid);
+            try arrange(b, own);
+        }
+        for (kids[end..i]) |kid| tree.link(index, kid);
+        if (i < kids.len) {
+            tree.link(index, kids[i]);
+            i += 1;
+        }
+    }
+}
+
+fn isLoose(b: *Builder, index: Index) bool {
+    return switch (kindOf(b, index)) {
+        .base, .bases, .note, .notes => true,
+        .white, .other => false,
+    };
+}
+
 /// Bases beside one another and the texts over them.
 const Segment = struct {
     bases: std.ArrayList(std.ArrayList(Index)) = .empty,
@@ -195,7 +236,10 @@ fn isHidden(b: *Builder, note: Index, bases: []const Index) bool {
     var here: Letters = .{ .b = b, .boxes = bases };
     var count: usize = 0;
     while (said.next()) |byte| : (count += 1) if (here.next() != byte) return false;
-    return count != 0 and here.next() == null;
+    if (count != 0) return here.next() == null;
+    // (Nor has white space a text over it that says nothing: it stands between two bases then, as it does without one.)
+    while (here.next()) |byte| : (count += 1) if (byte != ' ' and byte != '\n' and byte != '\t') return false;
+    return count != 0;
 }
 
 /// The bytes of all texts in some boxes.

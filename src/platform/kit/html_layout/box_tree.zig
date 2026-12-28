@@ -1948,6 +1948,11 @@ pub const Tree = struct {
     pub noinline fn isInArranged(self: *const Tree, index: Index) bool {
         var at = index;
         while (at != none) : (at = self.get(at).parent) if (arranges(self.get(at).style)) return true;
+        // (A ruby of nobody around bases that stand here by themselves: ruby.zig `wrap`.)
+        if (index != none and self.has_rubies) {
+            var it = self.children(index);
+            while (it.next()) |child| if (self.get(child).node.id == 0 and arranges(self.get(child).style)) return true;
+        }
         return false;
     }
 
@@ -4142,6 +4147,7 @@ pub const Builder = struct {
         if (tree.isFieldset(index)) tree.raiseLegend(index);
         if (box.part().isTabular()) return self.fixupTable(index);
         if (tree.has_rubies and box.kind != .anonymous_block and box.style.display.box == .normal and box.style.display.inner == .ruby and box.node.id != 0) try ruby.arrange(self, index);
+        if (tree.has_rubies and box.node.id != 0 and !ruby.isOf(&box.style.display)) try ruby.wrap(self, index);
         if (tree.has_run_ins and box.isFrame() and !box.isItemContainer()) try self.runIn(index);
         try self.fixupKinds(index);
     }
