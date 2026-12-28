@@ -7073,6 +7073,7 @@ pub fn build(b: *std.Build) void {
         }),
     }));
     crane_smoke.addFileArg(crane_release_program);
+    for (platform_without) |capability| if (std.mem.eql(u8, capability, "page_processes")) crane_smoke.addArg("--one-process");
     crane_smoke.has_side_effects = true;
     b.step("crane-smoke", "Run the release crane that this build makes, as its users do: a page, an evaluation with arguments over the DevTools port and over MCP, Ctrl-C; prints one line, crane-smoke: PASS or FAIL (tools/release/smoke.zig)").dependOn(&crane_smoke.step);
 

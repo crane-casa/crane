@@ -115,6 +115,31 @@ test "a program that ships must die of a failed check in a hot function, and say
     }
 }
 
+test "a program that is built with one process for every page must refuse the switch for the others, and say why (GitHub #2149)" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(dir);
+    for ([_]struct { script: []const u8, passes: bool }{
+        .{ .script = "[ \"$1\" = --process-per-tab ] || exit 0; echo 'crane: " ++ smoke.refusal_of_processes ++ "' >&2; exit 2", .passes = true },
+        // It starts processes all the same, or has another reason, or says it and starts.
+        .{ .script = "echo 'DevTools listening on ws://127.0.0.1:1/devtools/browser/1'", .passes = false },
+        .{ .script = "echo 'crane: --process-per-tab: unknown option' >&2; exit 2", .passes = false },
+        .{ .script = "echo 'crane: " ++ smoke.refusal_of_processes ++ "' >&2", .passes = false },
+    }, 0..) |case, i| {
+        const name = try std.fmt.allocPrint(testing.allocator, "crane-{d}", .{i});
+        defer testing.allocator.free(name);
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = case.script });
+        const program = try std.fs.path.join(testing.allocator, &.{ dir, name });
+        defer testing.allocator.free(program);
+        const log = try std.fs.path.join(testing.allocator, &.{ dir, "log" });
+        defer testing.allocator.free(log);
+        const one = try smoke.runOneProcess(testing.allocator, io, &.{"/bin/sh"}, program, log);
+        try testing.expectEqual(case.passes, one.passed());
+    }
+}
+
 test "a nightly's banner is its own name's version line: crane-nightly <date> (<sha>)" {
     const output =
         \\crane-nightly 2026-12-03 (abc123def)

@@ -464,7 +464,8 @@ pub const Capabilities = struct {
     /// of it (6.13): a page that ends its process ends every page.
     page_processes: Support,
     /// A page's process is the program started once more, and holds all that it
-    /// makes at its start for itself (6.13).
+    /// makes at its start for itself (6.13). Unsupported wherever
+    /// `page_processes` is (`withoutCapabilities`).
     page_process_copies: Support,
 };
 
@@ -480,6 +481,8 @@ pub fn withoutCapabilities(declared: Capabilities, comptime without: []const []c
             "`, which is not a platform capability (src/platform/protocol.zig Capabilities)");
         @field(result, capability) = .unsupported;
     }
+    // A copy of a page's process is a process for a page.
+    if (result.page_processes == .unsupported) result.page_process_copies = .unsupported;
     return result;
 }
 

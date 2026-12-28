@@ -693,6 +693,8 @@ const Refusal = struct {
 
 const external_browser = "Crane's MCP server runs in-process; it does not launch or attach to an external browser";
 const not_implemented = "Crane's MCP server does not implement it yet";
+/// Said where `page_processes_built_in` is false (GitHub #2149).
+pub const one_process = "this Crane is built to have every page in its one process";
 
 /// The flags refused by name, in every spelling (`--name`, `--name=<v>`,
 /// `--no-name`): an unknown flag is a mistake to report, and these are
@@ -755,6 +757,7 @@ fn spells(arg: []const u8, comptime names: []const []const u8) bool {
 
 /// Why `arg` is refused by name, if it is.
 pub fn refusalReason(arg: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, arg, "--process-per-tab")) return one_process;
     inline for (refusals) |refusal| {
         if (spells(arg, refusal.names)) return refusal.reason;
     }
