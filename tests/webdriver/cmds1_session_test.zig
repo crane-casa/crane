@@ -321,6 +321,8 @@ test "an element that is waited for is found in the page that comes meanwhile, i
         _ = try client.run("setTimeout(() => location.href = '/two', 200)");
         _ = try client.find("iframe");
         try client.expect("null", .POST, "/frame", "{\"id\":0}");
+        // (The frame's own page: a timer of the empty one before it goes with that.)
+        _ = try client.find("#b");
         _ = try client.run("setTimeout(() => location.href = '/closes', 200)");
         _ = try client.find("#a");
     }
