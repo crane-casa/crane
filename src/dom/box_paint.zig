@@ -1178,7 +1178,8 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
     // "In vertical typographic modes [...] the underline is aligned as for under, except it is always aligned to the right edge of the text. If this causes the underline to be drawn on the "over" side of
     // the text, then an overline also switches sides and is drawn on the "under" side" (CSS Text Decoration 4 2.6).
     const mode = style.keyword(.writing_mode);
-    const is_across = (mode == .vertical_rl or mode == .vertical_lr) and switch (place) {
+    // (Lines that go down with every letter on its side are set as horizontal ones: `text-orientation: sideways` in Chrome 160, Firefox 162 and Safari 27.3.)
+    const is_across = (mode == .vertical_rl or mode == .vertical_lr) and style.keyword(.text_orientation) != .sideways and switch (place) {
         .keyword => |keyword| keyword == .right,
         .decoration_keywords => |all| std.mem.indexOfScalar(css.style_values.Keyword, all.items[0..all.count], .right) != null,
         else => false,

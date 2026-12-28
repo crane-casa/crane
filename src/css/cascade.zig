@@ -628,6 +628,8 @@ const marker_longhands: LonghandSet = blk: {
         .overflow_wrap,          .tab_size,                 .text_transform,      .word_break,
         .word_spacing,           .text_decoration_skip_ink, .text_emphasis_style, .text_emphasis_color,
         .text_emphasis_position, .text_shadow,              .cursor,              .text_indent,
+        // (WPT css-writing-modes/text-orientation-020: so in Chrome, Firefox and Safari.)
+        .text_orientation,
     });
     for (0..Longhand.count) |i| {
         const l: Longhand = @fromBackingInt(@intCast(i));
