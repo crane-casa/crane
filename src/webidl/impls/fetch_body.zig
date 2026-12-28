@@ -297,8 +297,8 @@ pub const Owner = struct {
 /// The `body` getter: this's body's stream, or null for a null body.
 ///
 /// A body still arriving streams from its pipe; a body that is bytes becomes
-/// a stream of them - a pipe that has already ended. Either way the stream
-/// takes the bytes over.
+/// a stream of them (`BytesStream`). Either way the stream takes the bytes
+/// over.
 pub fn bodyStream(o: Owner) !?*runtime.Instance {
     return bodyStreamReading(o, blob_bytes.readModeFor(.blob_read));
 }
@@ -314,24 +314,15 @@ pub fn uploadBodyStream(o: Owner) !?*runtime.Instance {
 fn bodyStreamReading(o: Owner, mode: blob_bytes.ReadMode) !?*runtime.Instance {
     if (o.stream.*) |stream| return stream;
     const body = o.body orelse return null;
-    const stream = if (body.lazy) |lazy| blk: {
-        break :blk try LazyStream.create(o.instance.ctx, lazy, mode);
-    } else blk: {
-        const pipe = if (body.pipe) |p| p else pipe_blk: {
-            const source = try fetch.internal.PipeSource.create(body.allocator);
-            const p = source.branch() catch |err| {
-                source.finish();
-                return err;
-            };
-            // A body a method read whole has nothing left for a stream.
-            if (!body.isUsed()) {
-                if (o.kind.gives_bytes) p.begin(body.giveBytes()) else source.push(body.data.items);
-            }
-            source.finish();
-            break :pipe_blk p;
-        };
+    const stream = if (body.lazy) |lazy|
+        try LazyStream.create(o.instance.ctx, lazy, mode)
+    else if (body.pipe) |pipe| blk: {
         body.pipe = null;
         break :blk try PipeStream.create(o.instance.ctx, pipe);
+    } else blk: {
+        // A body a method read whole has nothing left for a stream.
+        const bytes: std.ArrayList(u8) = if (body.isUsed()) .empty else if (o.kind.gives_bytes) body.giveBytes() else .fromOwnedSlice(try body.allocator.dupe(u8, body.data.items));
+        break :blk try BytesStream.create(o.instance.ctx, body.allocator, bytes);
     };
 
     // The edge first (lane traceerr1): a body that named a stream it does
@@ -390,6 +381,14 @@ pub fn takeBackStream(o: Owner) !void {
 /// nothing left.
 fn takeBackPipe(body: *fetch.internal.Body, source: ?srd.Source) void {
     const s = source orelse return;
+    if (s.vtable == &BytesStream.vtable) {
+        const bytes_stream: *BytesStream = @ptrCast(@alignCast(s.ctx.?));
+        if (body.data.items.len > 0) return;
+        body.data.deinit(body.allocator);
+        body.data = bytes_stream.takeBytes();
+        body.length = body.data.items.len;
+        return;
+    }
     if (s.vtable != &PipeStream.vtable) return;
     const pipe_stream: *PipeStream = @ptrCast(@alignCast(s.ctx.?));
     const pipe = pipe_stream.pipe orelse return;
@@ -1429,6 +1428,85 @@ fn pipeFailure(ctx: runtime.Context, realm: js.Realm, pipe: *const BodyPipe) ?js
 fn enqueueBytes(realm: js.Realm, controller: *runtime.Instance, chunk: []const u8) js.Error!void {
     return srd.byteControllerEnqueueOwn(realm, controller, js.bufferOf(realm, chunk) orelse return error.V8Failure, chunk.len);
 }
+
+/// Underlying byte source for a body that is bytes: the first pull enqueues
+/// them all and closes the stream, as a pipe that has them and has ended does
+/// (`PipeStream.deliver`), with no pipe.
+const BytesStream = struct {
+    allocator: std.mem.Allocator,
+    /// The bytes, of `bytes_allocator`, until they are pulled.
+    bytes: std.ArrayList(u8),
+    bytes_allocator: std.mem.Allocator,
+    /// The stream is done with this source (its algorithms were cleared), or was canceled.
+    detached: bool = false,
+    canceled: bool = false,
+    /// `pull` runs: freeing waits for its end.
+    pulling: bool = false,
+
+    const vtable = srd.Source.VTable{ .start = start, .pull = pull, .cancel = cancel, .deinit = deinitSource };
+
+    /// CreateReadableByteStream over `bytes`, whose ownership passes in - on
+    /// failure too. With none it is closed: an empty queue closes at once.
+    fn create(ctx: runtime.Context, bytes_allocator: std.mem.Allocator, given: std.ArrayList(u8)) !*runtime.Instance {
+        var bytes = given;
+        const is_empty = bytes.items.len == 0;
+        const self = create: {
+            errdefer bytes.deinit(bytes_allocator);
+            break :create try ctx.allocator.create(BytesStream);
+        };
+        self.* = .{ .allocator = ctx.allocator, .bytes = bytes, .bytes_allocator = bytes_allocator };
+        // The source is the setup's from here, which ends it if it fails.
+        const realm = js.Realm.ofContext(ctx) catch |err| {
+            deinitSource(self, ctx.allocator);
+            return err;
+        };
+        const stream = try srd.createReadableByteStream(realm, ctx, .{ .ctx = self, .vtable = &vtable });
+        if (is_empty) srd.byteControllerClose(realm, srd.streamOf(stream).?.controller.?) catch {};
+        return stream;
+    }
+
+    fn takeBytes(self: *BytesStream) std.ArrayList(u8) {
+        defer self.bytes = .empty;
+        return self.bytes;
+    }
+
+    fn start(_: ?*anyopaque, realm: js.Realm, _: *runtime.Instance) js.Error!js.Started {
+        return .{ .normal = try realm.undefinedValue() };
+    }
+
+    fn pull(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance) js.Error!js.Promised {
+        const self: *BytesStream = @ptrCast(@alignCast(ctx.?));
+        self.pulling = true;
+        var bytes = self.takeBytes();
+        // (Who reads it may cancel the stream meanwhile.)
+        enqueueBytes(realm, controller, bytes.items) catch {};
+        bytes.deinit(self.bytes_allocator);
+        if (!self.detached and !self.canceled) srd.byteControllerClose(realm, controller) catch {};
+        self.pulling = false;
+        self.freeIfDone();
+        return .resolved;
+    }
+
+    fn cancel(ctx: ?*anyopaque, realm: js.Realm, _: *runtime.Instance, _: js.Value) js.Error!js.Value {
+        const self: *BytesStream = @ptrCast(@alignCast(ctx.?));
+        self.canceled = true;
+        var bytes = self.takeBytes();
+        bytes.deinit(self.bytes_allocator);
+        return realm.promiseResolvedWithUndefined();
+    }
+
+    fn deinitSource(ctx: ?*anyopaque, _: std.mem.Allocator) void {
+        const self: *BytesStream = @ptrCast(@alignCast(ctx.?));
+        self.detached = true;
+        self.freeIfDone();
+    }
+
+    fn freeIfDone(self: *BytesStream) void {
+        if (!self.detached or self.pulling) return;
+        self.bytes.deinit(self.bytes_allocator);
+        self.allocator.destroy(self);
+    }
+};
 
 /// Underlying byte source for a body made from a file-backed Blob or a
 /// FormData with file-backed Files (its lazy source is a file.BlobData,
