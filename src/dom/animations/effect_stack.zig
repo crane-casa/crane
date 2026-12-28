@@ -1178,6 +1178,27 @@ pub fn movesDisplay(element: *runtime.Instance, pseudo: ?[]const u8, style: *con
     return drives(element, pseudo, style, .display, null, null);
 }
 
+/// Whether an animation of (element, pseudo) that is current or in effect makes it a stacking context, by the properties that it is on and whatever the values of these are: "the user agent must act as if the
+/// will-change property ... on the element additionally includes all the properties animated by the animation" (CSS Animations 1 3; Web Animations 1 5.6).
+///
+/// Of a box that holds the fixed ones in it, as `will-change: transform` does by the same words, this says nothing, as in Firefox 162 and Safari 27.3: a card that has come in with `transform: none` at the end of
+/// `forwards` holds nothing any more, in Chrome 160 either, and pages open what covers the window from in there (docs/deviations.md).
+pub fn makesStack(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle) bool {
+    for (effectsOf(element) orelse return false) |link| {
+        const effect = liveEffect(link) orelse continue;
+        if (!samePseudo(effect, pseudo) or !(effect.isInEffect() or effect.isCurrent())) continue;
+        for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
+            const found = css.properties.lookup(property.name) orelse continue;
+            if (found != .longhand) continue;
+            switch (style.physical(found.longhand)) {
+                .transform, .translate, .rotate, .scale, .offset_path, .perspective, .filter, .backdrop_filter, .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => return true,
+                else => {},
+            }
+        };
+    }
+    return false;
+}
+
 /// `level`: of effects of that one alone.
 fn drives(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle, longhand: ?Longhand, custom: ?[]const u8, level: ?Level) bool {
     const effects = effectsOf(element) orelse return false;

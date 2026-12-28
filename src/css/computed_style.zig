@@ -493,6 +493,9 @@ pub const ComputedStyle = struct {
     /// these, the number below and the holders) share one: a byte more pads
     /// every style by a word (tests/css/css1_highlight_inheritance_test.zig).
     flags: Flags = .{},
+    /// An animation on a property that makes a stacking context is current or in effect (dom/animations/effect_stack.zig `makesStack`): the element is one whatever value the property has now. Not
+    /// inherited, and no value of a property: getComputedStyle() answers nothing of it.
+    animated_stack: bool = false,
     /// What the computed font-size comes from, and inherits with it: a byte in
     /// the same words.
     font_size_origin: FontSizeOrigin = .{},

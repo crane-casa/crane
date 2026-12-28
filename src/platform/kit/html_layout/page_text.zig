@@ -884,9 +884,18 @@ pub const Asked = struct {
                 const rects = self.tree.fragmentsOf(box);
                 break :last rects[rects.len - 1];
             },
-            .atomic_inline => .{ .x = box.x, .y = box.y, .width = box.width + @min(0, box.margin[style_mod.right]), .height = box.height },
+            // (With its margins: these are in the line as well.)
+            .atomic_inline => .{ .x = box.x, .y = box.y - box.margin[style_mod.top], .width = box.width + @min(0, box.margin[style_mod.right]), .height = box.height + box.margin[style_mod.top] + box.margin[style_mod.bottom] },
             else => return false,
         };
+        if (box.kind == .atomic_inline) {
+            // What a line has of the text is as high as `line-height` says, and no other line has a part of that: a sign at the top of a high line may be all over the letters.
+            const style = self.tree.get(index).style;
+            const leading = style_mod.lineHeight(style, .of(style)) - rect.height;
+            const from = rect.y - style_mod.leadingAbove(leading);
+            if (rect.x < last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack) return false;
+            return from < last.y + last.height - slack and last.y < from + rect.height + leading - slack;
+        }
         return rect.x >= last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack and rect.y < last.y + last.height and last.y < rect.y + rect.height;
     }
 

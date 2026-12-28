@@ -105,17 +105,19 @@ pub const Picturing = struct {
         return if (entry.value_ptr.*.document.get() != null) entry.value_ptr.* else null;
     }
 
-    /// `resource`, a document that a style of `owner`'s page names an element of, as a picture.
-    fn namedFile(self: *Picturing, resource: *const svg_resources.Resource, owner: *Instance) error{OutOfMemory}!*const DrawingFile {
+    /// `resource`, a document that a style of `owner`'s page names an element of by `url`, as a picture; null before the next round (`readDrawings`). (APPROXIMATION: a page that names several elements of it so has
+    /// the first one of them as its target in all.)
+    fn namedFile(self: *Picturing, resource: *const svg_resources.Resource, url: []const u8, owner: *Instance) error{OutOfMemory}!?*const DrawingFile {
         const entry = try self.named.getOrPut(self.keep, resource);
         if (!entry.found_existing) {
             errdefer _ = self.named.remove(resource);
             const own = try self.keep.create(DrawingFile);
-            own.* = .{ .file = null, .owner = owner, .is_read = true };
+            own.* = .{ .file = null, .url = try self.keep.dupe(u8, url), .owner = owner };
             own.document.set(resource.parsed.get());
             entry.value_ptr.* = own;
+            self.waits = true;
         }
-        return entry.value_ptr.*;
+        return if (entry.value_ptr.*.is_read) entry.value_ptr.* else null;
     }
 
     /// The picture in the `data:` address of `element`, an image element of a drawing that is a file, or whose picture is not there yet. BORROWED.
@@ -135,6 +137,11 @@ pub const Picturing = struct {
         for (self.drawings.values()) |file| if (!file.is_read) {
             file.is_read = true;
             engine.runInRealm(file.owner.ctx, DrawingFile.read, file) catch {};
+        };
+        var named = self.named.valueIterator();
+        while (named.next()) |file| if (!file.*.is_read) {
+            file.*.is_read = true;
+            engine.runInRealm(file.*.owner.ctx, DrawingFile.target, file.*) catch {};
         };
         self.images.clearRetainingCapacity();
         self.stored.clearRetainingCapacity();
@@ -172,14 +179,20 @@ pub const Picturing = struct {
             // (No task of this document ever runs.)
             const document = self.document.get() orelse return;
             @import("svg_use_shadow.zig").buildNow(document);
-            // HTML 7.4.6.3: the element that the fragment of the picture's URL names is this document's target (`:target`), where nobody navigates to it.
+            target(context);
+        }
+
+        /// HTML 7.4.6.3: the element that the fragment of the picture's URL names is this document's target (`:target`), where nobody navigates to it.
+        fn target(context: ?*anyopaque) void {
+            const self: *DrawingFile = @ptrCast(@alignCast(context.?));
+            const document = self.document.get() orelse return;
             const base = self.root() orelse return;
             const mark = std.mem.indexOfScalar(u8, self.url, '#') orelse return;
             if (self.url.len == mark + 1) return;
             const fragment = self.owner.ctx.allocator.dupe(u8, self.url[mark + 1 ..]) catch return;
             defer self.owner.ctx.allocator.free(fragment);
-            const target = svg_fragments.elementById(base, fragment) orelse svg_fragments.elementById(base, std.Uri.percentDecodeInPlace(fragment)) orelse return;
-            @import("target_element.zig").set(document, target.registeredInstance());
+            const its = svg_fragments.elementById(base, fragment) orelse svg_fragments.elementById(base, std.Uri.percentDecodeInPlace(fragment)) orelse return;
+            @import("target_element.zig").set(document, its.registeredInstance());
         }
     };
 
@@ -230,8 +243,8 @@ pub const Picturing = struct {
         const document = documentOf(node) orelse return null;
         const its = resource_loading.pictureOf(document, url.*) orelse {
             if (self.only_pixels) return null;
-            const file = try self.namedFile(resource_loading.documentOf(document, url) orelse return null, document);
-            return drawn(file);
+            const file = try self.namedFile(resource_loading.documentOf(document, url) orelse return null, url.url, document);
+            return drawn(file orelse return null);
         };
         return self.pictureFrom(&its, url.url, document, to);
     }
