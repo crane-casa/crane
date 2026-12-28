@@ -38,10 +38,14 @@ pub inline fn isJoining(character: u21) bool {
 }
 
 fn typeOf(character: u21) u8 {
-    if (character == 0x200D) return 'C';
+    if (character == joiner) return 'C';
     for (rows) |row| if (character >= row.first and character - row.first < row.types.len) return row.types[character - row.first];
     return if (character >= 0x300 and character < 0x370) 'T' else 'U';
 }
+
+/// ZERO WIDTH JOINER, to which every letter is joined that may be, and ZERO WIDTH NON-JOINER, to which none is: in Persian it is in every other sentence.
+pub const joiner = 0x200D;
+pub const non_joiner = 0x200C;
 
 /// Whether what is beside `character` is joined, or not, as if it was not there.
 pub fn isTransparent(character: u21) bool {
@@ -170,7 +174,10 @@ pub const Widths = struct {
 /// How much wider a text is where `after` is joined to `before` in it, which is itself joined to the letter before it if `is_joined`: 0 where the two are not. `letters` and `lam_alef` as `Widths` has them,
 /// none of a font without such letters.
 pub noinline fn wider(letters: []const [3]i16, lam_alef: *const [alefs.len][2]i16, is_joined: bool, before: u21, after: u21) i16 {
-    if (letters.len != count or !isJoining(before) or !isJoining(after) or !joins(before, after)) return 0;
+    if (letters.len != count or !joins(before, after)) return 0;
+    if (after == joiner) return if (isJoining(before)) letters[before - first][@intFromBool(is_joined)] else 0;
+    if (before == joiner) return if (isJoining(after)) letters[after - first][2] else 0;
+    if (!isJoining(before) or !isJoining(after)) return 0;
     if (before == lam) for (alefs, lam_alef) |alef, *both| if (after == alef) return both[@intFromBool(is_joined)];
     const own = &letters[before - first];
     return (if (is_joined) own[1] else own[0]) +| letters[after - first][2];
@@ -203,6 +210,10 @@ test "how wide letters are that are joined" {
     try testing.expectEqual(3, wider(&own.letters, &own.lam_alef, false, 0x628, 0x628));
     try testing.expectEqual(1, wider(&own.letters, &own.lam_alef, true, 0x628, 0x627));
     try testing.expectEqual(0, wider(&own.letters, &own.lam_alef, false, 0x627, 0x628));
+    // By a joiner a letter is as it is beside another one, and the other shape of that counts for nothing.
+    try testing.expectEqual(2, wider(&own.letters, &own.lam_alef, false, 0x628, joiner));
+    try testing.expectEqual(1, wider(&own.letters, &own.lam_alef, false, joiner, 0x628));
+    try testing.expectEqual(0, wider(&own.letters, &own.lam_alef, false, 0x628, non_joiner));
     try testing.expectEqual(0, wider(&own.letters, &own.lam_alef, false, 0x628, 'a'));
     try testing.expectEqual(-7, wider(&own.letters, &own.lam_alef, false, lam, 0x627));
     try testing.expectEqual(-6, wider(&own.letters, &own.lam_alef, true, lam, 0x627));

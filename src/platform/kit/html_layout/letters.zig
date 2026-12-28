@@ -96,16 +96,31 @@ pub const Letters = struct {
         const last = text_metrics.lastLetter(shown);
         const next_letter = self.letterAt(after);
         var width = self.font.width(shown) + self.font.between(last, next_letter);
-        if (joining.isJoining(last) and joining.isJoining(next_letter)) {
+        if (joining.isJoining(last)) {
             const before = self.letterBefore(from);
-            const units = self.font.face.joined(joining.isJoining(before) and joining.joins(before, last), last, next_letter);
+            const is_joined = joining.joins(before, last);
+            var units: i32 = 0;
+            switch (saidBehind(shown)) {
+                joining.non_joiner => {},
+                joining.joiner => units = self.font.face.widerBy(is_joined, last, joining.joiner),
+                else => if (joining.isJoining(next_letter)) {
+                    units = self.font.face.joined(is_joined, last, next_letter);
+                },
+            }
+            if (before == joining.joiner) units += self.font.face.widerBy(false, before, last);
             width += @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em;
         }
         if (self.spread == 0 or shown.len == 0) return width;
         return if (if (after >= self.end) self.spreads_last else justified.isPlace(self.justifies, last, next_letter)) width + self.spread else width;
     }
 
-    /// The last letter that is shown for what is before `at` in the text, marks aside; 0 where there is none, or a space.
+    /// The joiner or the non-joiner that a letter ends with, which are of the letter before them (UAX #29); 0 for one with neither.
+    fn saidBehind(shown: []const u8) u21 {
+        const last = text_metrics.ends(shown)[1];
+        return if (last == joining.joiner or last == joining.non_joiner) last else 0;
+    }
+
+    /// The last letter that is shown for what is before `at` in the text, marks aside, or what says of that how it is joined; 0 where there is none, or a space.
     fn letterBefore(self: *const Letters, at: usize) u21 {
         const own = self.text.own;
         var end = at;
@@ -113,7 +128,10 @@ pub const Letters = struct {
             var from = end - 1;
             while (from != 0 and own[from] & 0xC0 == 0x80) from -= 1;
             if (isSpace(own[from])) return 0;
-            const last = text_metrics.lastLetter(self.text.shownFor(from, end - from));
+            const shown = self.text.shownFor(from, end - from);
+            const said = saidBehind(shown);
+            if (said != 0) return said;
+            const last = text_metrics.lastLetter(shown);
             if (last != 0) return last;
             end = from;
         }

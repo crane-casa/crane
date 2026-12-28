@@ -230,6 +230,9 @@ pub const Writer = struct {
         var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
         var line: usize = 0;
         self.shown = text.text.shown;
+        if (text.lines.len != 0) if (text.lines[0].under) |under| {
+            self.shown = under.text.shown;
+        };
         if (font.face.page != null) switch (Owner.of(font.face, ' ')) {
             .page => |own| text.shows_spaces = if (try self.pageFont(own)) |its| its.shows_spaces else false,
             .installed => {},
@@ -350,17 +353,17 @@ pub const Writer = struct {
             entry.value_ptr.* = try .of(self.scratch, &font.file);
         }
         const forms = entry.value_ptr;
-        const form = formOf(row, at);
+        const form = self.formOf(row, at);
         var ids: [6]u16 = undefined;
         ids[0] = forms.shaped(glyph, form);
         var count: usize = 1;
         while (count < ids.len and at + count < row.len and isBeside(&row[at + count - 1], &row[at + count]) and joining.isJoining(row[at + count].character)) : (count += 1) {
             const other = font.file.glyphOf(row[at + count].character);
             if (other == 0) break;
-            ids[count] = forms.shaped(other, formOf(row, at + count));
+            ids[count] = forms.shaped(other, self.formOf(row, at + count));
         }
         if (forms.together(ids[0..count])) |one| if (one.glyph < font.file.glyph_count) {
-            const last = formOf(row, at + one.count - 1);
+            const last = self.formOf(row, at + one.count - 1);
             return .{ .glyph = one.glyph, .count = one.count, .to_after = last == .initial or last == .medial };
         };
         return .{ .glyph = if (ids[0] < font.file.glyph_count) ids[0] else glyph, .count = 1, .to_after = form == .initial or form == .medial };
@@ -371,21 +374,29 @@ pub const Writer = struct {
         return a.shown.ptr + a.shown.len == b.shown.ptr;
     }
 
-    /// The shape of letter `at` of `row`, by the nearest letters on both sides that are no marks.
-    fn formOf(row: []const page_text.Drawn.Letter, at: usize) glyphs.joining.Form {
+    /// The shape of letter `at` of `row`, by the nearest characters on both sides of it in its text that are no marks: also by those that nothing is seen of (U+200D, U+200C), and by one on the next line
+    /// ("shaped as if the word was not broken", CSS Text 3 5.6).
+    fn formOf(self: *const Writer, row: []const page_text.Drawn.Letter, at: usize) glyphs.joining.Form {
         const joining = glyphs.joining;
-        var before = at;
-        while (before != 0 and isBeside(&row[before - 1], &row[before])) {
-            before -= 1;
-            if (!joining.isTransparent(row[before].character)) break;
-        }
-        var after = at;
-        while (after + 1 < row.len and isBeside(&row[after], &row[after + 1])) {
-            after += 1;
-            if (!joining.isTransparent(row[after].character)) break;
-        }
         const own = row[at].character;
-        return .of(before != at and joining.joins(row[before].character, own), after != at and joining.joins(own, row[after].character));
+        // (A letter that somebody writes by itself is in no text.)
+        const whole = if (@intFromPtr(row[at].shown.ptr) >= @intFromPtr(self.shown.ptr) and @intFromPtr(row[at].shown.ptr) < @intFromPtr(self.shown.ptr) + self.shown.len) self.shown else row[at].shown;
+        const begins = @intFromPtr(row[at].shown.ptr) - @intFromPtr(whole.ptr);
+        var from = begins;
+        const before = while (from != 0) {
+            from -= 1;
+            while (from != 0 and whole[from] & 0xC0 == 0x80) from -= 1;
+            var end = from;
+            const character = text_metrics.decoded(whole, &end);
+            if (!joining.isTransparent(character)) break character;
+        } else 0;
+        var end = begins;
+        _ = text_metrics.decoded(whole, &end);
+        const after = while (end < whole.len) {
+            const character = text_metrics.decoded(whole, &end);
+            if (!joining.isTransparent(character)) break character;
+        } else 0;
+        return .of(joining.joins(before, own), joining.joins(own, after));
     }
 
     /// Where a mark stands that is a character of its own, "e" and U+0301 for "é" (Unicode's combining classes 230, 220 and 202, and those that go through).
