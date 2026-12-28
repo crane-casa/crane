@@ -1745,11 +1745,12 @@ pub inline fn holdThreads() void {
 }
 
 /// This process is the copy of one that called `holdThreads`, and `agent`'s thread its only
-/// one: the engine's threads may be made from here on. `number` is this copy's among all of that
-/// process, from 1: what the agent draws at random, a page's Math.random() with it, is not what
-/// another copy's does. On the agent's thread, before its next script.
-pub inline fn agentCopied(agent: *Agent, number: u32) void {
-    impl.agentCopied(agent, number);
+/// one: the engine's threads may be made from here on, and what the agent draws at random, a
+/// page's Math.random() with it, has a seed of this copy's own. False: it has not. The agent had
+/// drawn before it was copied, and every other copy goes along the same row of numbers: this one
+/// may run no page. On the agent's thread, before its next script.
+pub inline fn agentCopied(agent: *Agent) bool {
+    return impl.agentCopied(agent);
 }
 
 /// The engine's own version string, as the engine reports it (V8:
