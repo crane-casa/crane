@@ -57,6 +57,9 @@ pub const PendingPrompt = struct {
     kind: Kind = .alert,
     /// `Opening.closing`.
     closing: bool = false,
+    /// Who is to answer it, and whether that was clients who have gone all (`abandon`).
+    claim: user_prompts.Claim = .nobody,
+    abandoned: bool = false,
     /// OWNED copies, for a host that reads the prompt from another thread
     /// (WebDriver's Get Alert Text).
     message: []u8 = &.{},
@@ -100,6 +103,8 @@ pub const PendingPrompt = struct {
         self.serial = 0;
         self.answered = false;
         self.accepted = false;
+        self.claim = .nobody;
+        self.abandoned = false;
     }
 
     /// Open a prompt: its serial.
@@ -169,6 +174,32 @@ pub const PendingPrompt = struct {
         const in_the_way = serial != 0 and self.tab == tab and how.answers(self.kind, self.closing);
         self.unlock();
         return in_the_way and self.answerSerial(serial, false, "");
+    }
+
+    /// The Browser's thread: who is to answer prompt `serial`, from now on.
+    fn claimed(self: *PendingPrompt, serial: u64, claim: user_prompts.Claim) void {
+        self.lock();
+        defer self.unlock();
+        if (self.serial != serial) return;
+        self.claim = claim;
+        self.abandoned = false;
+    }
+
+    /// No client hears of tab `tab`'s open prompt any more. If they were to answer it, and no host, it is one that nobody claims. Any
+    /// thread.
+    pub fn abandon(self: *PendingPrompt, tab: u64) void {
+        self.lock();
+        const theirs = self.serial != 0 and self.tab == tab and self.claim == .clients and !self.answered;
+        if (theirs) self.abandoned = true;
+        const pause = self.pause;
+        self.unlock();
+        if (theirs) if (pause) |p| p.notify();
+    }
+
+    fn isAbandoned(self: *PendingPrompt, serial: u64) bool {
+        self.lock();
+        defer self.unlock();
+        return self.serial == serial and self.abandoned and !self.answered;
     }
 
     /// The host's door to the open prompt (`Opening.answer`).
@@ -291,7 +322,7 @@ pub fn show(allocator: Allocator, window: *runtime.Instance, kind: Kind, message
     // WebDriver BiDi "user prompt opened": the Browser's hosts hear it; one
     // that will answer claims it. Its handler is "none" - shown to the user,
     // who is that host or the platform (no BiDi session configures another).
-    var claim = false;
+    var claim: user_prompts.Claim = .nobody;
     const url = documentUrl(allocator, window);
     defer allocator.free(url);
     const opening: user_prompts.Opening = .{
@@ -309,8 +340,9 @@ pub fn show(allocator: Allocator, window: *runtime.Instance, kind: Kind, message
     // HTML "pause" step 2: timeBeforePause, the current high resolution
     // time (a monotonic moment here: step 5 takes only a duration).
     const time_before_pause_ns: i64 = @intCast(platform.monotonicNow().ns);
+    pending.claimed(serial, claim);
     // Nobody claimed it: the platform's own dialog answers.
-    if (!claim) askPlatform(realm, window, pending, serial, kind, normalized, default_normalized);
+    if (claim == .nobody) askPlatform(realm, window, pending, serial, kind, normalized, default_normalized);
 
     // Pause until the user - the claiming host, or the platform - responds.
     const Waiting = struct {
@@ -318,7 +350,7 @@ pub fn show(allocator: Allocator, window: *runtime.Instance, kind: Kind, message
         serial: u64,
         fn met(context: *anyopaque) bool {
             const self: *@This() = @ptrCast(@alignCast(context));
-            return self.pending.isAnswered(self.serial);
+            return self.pending.isAnswered(self.serial) or self.pending.isAbandoned(self.serial);
         }
     };
     var waiting: Waiting = .{ .pending = pending, .serial = serial };
@@ -327,6 +359,12 @@ pub fn show(allocator: Allocator, window: *runtime.Instance, kind: Kind, message
     // #413-5b, [ruling conc1-72]).
     dom.storage_checkpoint.flushRealm(realm);
     pause.pauseUntil(.{ .context = &waiting, .met = Waiting.met }, .dialog);
+    // The clients that were to answer it have gone: nobody claims it now.
+    if (pending.isAbandoned(serial)) {
+        pending.claimed(serial, .nobody);
+        askPlatform(realm, window, pending, serial, kind, normalized, default_normalized);
+        pause.pauseUntil(.{ .context = &waiting, .met = Waiting.met }, .dialog);
+    }
     // Answered by a host while the platform's dialog still shows: the
     // platform is asked to take it down (protocol section 4's
     // `cancelRequest`, a hint - it still completes the Reply, into nothing

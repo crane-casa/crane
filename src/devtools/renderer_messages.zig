@@ -172,6 +172,10 @@ pub const ToPage = union(enum) {
     /// The session's tab closes: what it said and did not run is dropped.
     closing: Line,
     detach: Line,
+    /// Its client has sent Page.disable, which may wait behind the page's dialog (PageSession.disables_page).
+    disables_page: Line,
+    /// One that heard of the tab's dialog may have gone (browser_side.DialogLeftTask).
+    dialog_left: TabId,
     /// The tab stands in for one whose process went, and Page.reload, the session's `command`,
     /// asked for it: it goes on, reloaded if it took over the other's history
     /// (browser_side.ReviveReloadTask). A line of 0: the session has gone.

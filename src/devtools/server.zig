@@ -2249,6 +2249,7 @@ pub const Server = struct {
         // DevToolsSession ends on the UI thread with the detach, and a
         // renderer's reply that comes after it finds no session to carry it.
         if (session.page) |page| page.link.end();
+        if (session.target) |t| if (t.dialog != null) browser_side.DialogLeftTask.post(t.context.side, t.tab);
         if (notify) if (session.parent) |parent| {
             // A session on the browser (`attachBrowserSession`) has no target of the list.
             const target = if (session.target) |t| &t.id else &self.browser_id;
@@ -2983,6 +2984,14 @@ pub const Server = struct {
                 return reply.ok(.{});
             };
         }
+        // It hears of the page's dialogs until it says this, and not until the page comes to it.
+        if (session.page) |page| if (std.mem.eql(u8, command.method, protocol.Page.disable.method)) {
+            page.disables_page.store(true, .release);
+            if (session.target) |t| {
+                if (t.context.side.remote) |remote| if (page.line != 0) remote.tell(.{ .disables_page = page.line }) catch {};
+                if (t.dialog != null) browser_side.DialogLeftTask.post(t.context.side, t.tab);
+            }
+        };
         // Page.close: answered here, whatever the page's thread stands in, and before the question that
         // the page may have for its user (`closePage`; GitHub #1864).
         if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.close.method)) {
@@ -3154,6 +3163,8 @@ pub const Server = struct {
             .dialog_opening => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = e.answer;
                 self.tellHeld(t);
+                // One of its sessions may have gone by now.
+                browser_side.DialogLeftTask.post(context.side, e.tab);
             },
             .dialog_closed => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = null;

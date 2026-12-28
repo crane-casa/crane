@@ -575,7 +575,7 @@ pub const BrowserSide = struct {
                     // This listener hears first: the sessions' were added after it.
                     self.dialog_unheard = self.departures.answers(payload.tab, payload.kind, payload.closing);
                     if (self.dialog_unheard) {
-                        payload.claim.* = true;
+                        payload.claim.* = .clients;
                         _ = payload.answer.answer(payload.answer.context, false, "");
                         return;
                     }
@@ -1204,6 +1204,34 @@ pub const TabClosesTask = struct {
 
     fn drop(context: ?*anyopaque) void {
         const task: *TabClosesTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        side.allocator.destroy(task);
+        side.release();
+    }
+};
+
+/// A dialog of `tab` is open, and a client that heard of it may have gone: if none is left that hears of it, nobody is to answer it
+/// (GitHub #1845).
+pub const DialogLeftTask = struct {
+    side: *BrowserSide,
+    tab: host_bridge.TabId,
+
+    pub fn post(side: *BrowserSide, tab: host_bridge.TabId) void {
+        if (side.remote) |remote| return remote.tell(.{ .dialog_left = tab }) catch {};
+        const task = side.allocator.create(DialogLeftTask) catch return;
+        task.* = .{ .side = side.retain(), .tab = tab };
+        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop);
+    }
+
+    fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
+        const task: *DialogLeftTask = @ptrCast(@alignCast(context.?));
+        defer drop(context);
+        for (task.side.sessions.items) |session| if (session.tab == task.tab and session.hearsDialogs()) return;
+        browser.abandonDialog(task.tab);
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *DialogLeftTask = @ptrCast(@alignCast(context.?));
         const side = task.side;
         side.allocator.destroy(task);
         side.release();
