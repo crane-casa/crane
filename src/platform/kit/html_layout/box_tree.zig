@@ -947,6 +947,23 @@ pub const RoomBeside = struct {
     const nan = std.math.nan(f64);
 };
 
+/// How high a box came out in a room between floats, which leave it less so far down.
+pub const TooHigh = struct {
+    height: f64,
+    /// `Tree.pass` when it did, or `heard`.
+    pass: u64,
+
+    /// Another layout says so that this one is held to (root.zig `hearTooHigh`).
+    pub const heard = std.math.maxInt(u64);
+
+    pub const Key = struct {
+        /// Its element: the box may be made again in the same pass.
+        node: u64,
+        /// How wide the room is, as bits.
+        width: u64,
+    };
+};
+
 /// A document's boxes. Its lists are the Browser's general allocator's, not
 /// an arena's: an arena keeps every buffer a growing list outgrows, and the
 /// tree is updated in place for as long as the document lives ([ruling
@@ -1030,6 +1047,14 @@ pub const Tree = struct {
     /// The room between floats of each box that was laid out in one (block.zig
     /// `besideFloats`; `Flags.beside_floats`): it is laid out again when that is another one.
     rooms: std.AutoArrayHashMapUnmanaged(Index, RoomBeside) = .empty,
+    /// The rooms beside floats that a box was too high for (block.zig `offeredLess`), in a document with size containers: what is in one is of its size, and may be low
+    /// again in the room that it has then, so that there would be room for it in the first one once more. No box is offered such a room again as long as the pass goes on, nor
+    /// after it until something in the box is another one (`tooHighFor`; GitHub #2074).
+    /// (Of a style that is another one and comes to the same in the room that the box has now, `1cqw` for `10cqw` where that is 0 wide, the layout hears nothing: the box stays
+    /// where it is then, though it would have room in the first one. So it is in Chrome 160.)
+    too_high: std.AutoArrayHashMapUnmanaged(TooHigh.Key, TooHigh) = .empty,
+    /// The pass that is running: `DocumentLayout.epoch`.
+    pass: u64 = 0,
     /// The boxes whose first line, or whose last one, a box around them has end with its letters (`Flags.beside_floats` of each): laid out again where that asks
     /// for something else, or for nothing.
     trimmed: std.AutoArrayHashMapUnmanaged(Index, Trims) = .empty,
@@ -1179,6 +1204,7 @@ pub const Tree = struct {
         self.content_shifts.deinit(allocator);
         self.legend_rooms.deinit(allocator);
         self.rooms.deinit(allocator);
+        self.too_high.deinit(allocator);
         self.trimmed.deinit(allocator);
         self.line_areas.deinit(allocator);
         self.suppressed.deinit(allocator);
@@ -2183,6 +2209,34 @@ pub const Tree = struct {
     /// `rooms` of `index`; null for a box that stands beside no float.
     pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?RoomBeside) Allocator.Error!void {
         if (room) |one| try self.rooms.put(allocator, index, one) else _ = self.rooms.swapRemove(index);
+    }
+
+    /// Box `index` came out `height` high in a room between floats that is `width` wide, too high for it.
+    pub fn setTooHigh(self: *Tree, allocator: Allocator, index: Index, width: f64, height: f64) Allocator.Error!void {
+        const box = self.get(index);
+        if (self.containers == 0 or box.node.id == 0) return;
+        try self.too_high.put(allocator, .{ .node = box.node.id, .width = @bitCast(width) }, .{ .height = height, .pass = self.pass });
+    }
+
+    /// How high it was there, where that is still true (`too_high`).
+    pub fn tooHighFor(self: *Tree, index: Index, width: f64) ?f64 {
+        if (self.too_high.count() == 0) return null;
+        const box = self.get(index);
+        const key: TooHigh.Key = .{ .node = box.node.id, .width = @bitCast(width) };
+        const kept = self.too_high.get(key) orelse return null;
+        if (kept.pass == self.pass or kept.pass == TooHigh.heard or (box.flags.laid_out and !box.flags.needs_layout)) return kept.height;
+        _ = self.too_high.swapRemove(key);
+        return null;
+    }
+
+    /// A pass begins, of the `whole` document or of what was reported.
+    pub fn forgetTooHigh(self: *Tree, whole: bool) void {
+        var i = self.too_high.count();
+        while (i > 0) {
+            i -= 1;
+            if (self.too_high.values()[i].pass == TooHigh.heard) continue;
+            if (whole or self.of(.{ .id = self.too_high.keys()[i].node }) == null) self.too_high.swapRemoveAt(i);
+        }
     }
 
     /// `trimmed` of `index`: nothing for any other box.
