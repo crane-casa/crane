@@ -7,6 +7,18 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const violation_events = @import("csp").violation_events;
+
+pub const Violation = violation_events.Violation;
+pub const Place = violation_events.SourceLocation;
+
+/// The URL that a policy blocked, as a report has it, OWNED by the caller; null for what is none.
+pub fn blockedUrlOf(allocator: std.mem.Allocator, violation: *const Violation) error{OutOfMemory}!?[]const u8 {
+    return switch (violation.resource) {
+        .url => |url| try violation_events.stripUrlForReports(allocator, url),
+        else => null,
+    };
+}
 
 pub const Message = struct {
     /// Whose rule it is about: a security policy's, or neither that nor the network's.
@@ -23,6 +35,9 @@ pub const Message = struct {
 pub const Listener = struct {
     context: *anyopaque,
     hears: *const fn (context: *anyopaque, window: *runtime.Instance, message: *const Message) void,
+    /// A Content Security Policy of the page's found `violation`, whether or not a message says so too. `place`: its script's, or its
+    /// element's, from 1; "" and 0 for what is not known.
+    violated: *const fn (context: *anyopaque, window: *runtime.Instance, violation: *const Violation, place: Place) void,
 };
 
 /// A Browser scope's supplement: its listener, while it has one.

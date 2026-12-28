@@ -21,6 +21,8 @@ pub const Told = struct {
     /// Network.loadingFailed's `blockedReason`, whose errorText is "", and nothing says that a resource failed to load: the rule's own
     /// word says it.
     blocked: ?N.BlockedReason = null,
+    /// Of one that has an errorText all the same, which the log has too.
+    error_text: ?[]const u8 = null,
     /// Its `corsErrorStatus`, for a rule of CORS.
     cors: ?N.CorsErrorStatus = null,
     /// What the console says; null for what it was told before: a policy's violation says itself (dom.console_messages).
@@ -40,6 +42,9 @@ pub fn of(arena: Allocator, request: *const InternalRequest, page: []const u8) e
             .text = try std.fmt.allocPrint(arena, "Mixed Content: The page at '{s}' was loaded over HTTPS, but requested an insecure {s} '{s}'. This request has been blocked; the content must be served over HTTPS.", .{ page, insecureKindOf(request), request.currentUrl() }),
         } },
         .same_origin_mode => .{ .blocked = .origin, .said = try corsSaid(arena, request, refusal) },
+        .corp_same_origin => .{ .blocked = .@"corp-not-same-origin", .error_text = "net::ERR_BLOCKED_BY_RESPONSE.NotSameOrigin" },
+        .corp_same_site => .{ .blocked = .@"corp-not-same-site", .error_text = "net::ERR_BLOCKED_BY_RESPONSE.NotSameSite" },
+        .corp_for_embedder => .{ .blocked = .@"corp-not-same-origin-after-defaulted-to-same-origin-by-coep", .error_text = "net::ERR_BLOCKED_BY_RESPONSE.NotSameOriginAfterDefaultedToSameOriginByCoep" },
         else => |rule| .{
             .cors = .{ .corsError = nameOf(rule, refusal.at_preflight), .failedParameter = try std.fmt.allocPrint(arena, "{f}", .{Hint{ .value = refusal.value }}) },
             .said = try corsSaid(arena, request, refusal),
@@ -51,7 +56,7 @@ pub fn of(arena: Allocator, request: *const InternalRequest, page: []const u8) e
 fn nameOf(rule: Refusal.Rule, at_preflight: bool) N.CorsError {
     return switch (rule) {
         // These have a word of their own (`of`).
-        .csp, .mixed_content, .same_origin_mode => .DisallowedByMode,
+        .csp, .mixed_content, .same_origin_mode, .corp_same_origin, .corp_same_site, .corp_for_embedder => .DisallowedByMode,
         .no_cors_redirect_mode => .NoCorsRedirectModeNotFollow,
         .cors_scheme => .CorsDisabledScheme,
         .cors_origin_missing => if (at_preflight) .PreflightMissingAllowOriginHeader else .MissingAllowOriginHeader,
@@ -98,7 +103,7 @@ fn write(w: *Writer, request: *const InternalRequest, refusal: Refusal, origin: 
     const attribute = if (request.initiator_type == .xmlhttprequest) " The credentials mode of requests initiated by the XMLHttpRequest is controlled by the withCredentials attribute." else "";
     switch (refusal.rule) {
         // Told elsewhere (`of`).
-        .csp, .mixed_content => {},
+        .csp, .mixed_content, .corp_same_origin, .corp_same_site, .corp_for_embedder => {},
         .same_origin_mode, .no_cors_redirect_mode => try w.writeAll("Cross origin requests are not allowed by request mode."),
         .cors_scheme => try w.writeAll("Cross origin requests are only supported for protocol schemes: data, http, https."),
         .cors_origin_missing => try w.writeAll("No 'Access-Control-Allow-Origin' header is present on the requested resource."),

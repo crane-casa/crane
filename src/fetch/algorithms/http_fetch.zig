@@ -297,7 +297,7 @@ fn safelistChecked(allocator: Allocator, params: *FetchParams, response: *Intern
 /// is still "client" was made by the user agent for itself and is not
 /// checked. Steps 4 and 6's reports go to the request's client through its
 /// coep_violation_reporter (dom.coep_reporting), when it has one.
-fn corpBlocks(allocator: Allocator, request: *const InternalRequest, response: *InternalResponse) HttpFetchError!bool {
+fn corpBlocks(allocator: Allocator, request: *InternalRequest, response: *InternalResponse) HttpFetchError!bool {
     if (isNetworkError(response)) return false;
     if (request.response_tainting != .@"opaque" and response.response_type != .@"opaque") return false;
     const origin: []const u8 = switch (request.origin) {
@@ -339,6 +339,7 @@ fn corpBlocks(allocator: Allocator, request: *const InternalRequest, response: *
             .endpoint = embedder_policy.reporting_endpoint,
         });
     }
+    if (check.result == .blocked) request.refuse(if (check.enforced_by_embedder_policy) .corp_for_embedder else if (std.mem.eql(u8, corp orelse "", "same-site")) .corp_same_site else .corp_same_origin, "");
     return check.result == .blocked;
 }
 

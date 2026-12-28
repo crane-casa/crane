@@ -238,7 +238,17 @@ pub const Event = union(enum) {
     /// navigatedWithinDocument). One of kind `intercept` goes on until the
     /// navigation API's event is done, and the navigable has then
     /// `stopped_loading`. `traverses`: a traversal's, intercepted or not.
-    same_document: struct { url: []const u8, kind: SameDocumentKind, initiator: Initiator = .document, traverses: bool = false },
+    /// `reason`: of a step to a place in the page that the page asked for.
+    same_document: struct { url: []const u8, kind: SameDocumentKind, initiator: Initiator = .document, traverses: bool = false, reason: ?Reason = null },
+    /// A document's declarative refresh has begun to wait, and `started` follows
+    /// `delay_ms` later, with this `reason` - or `refresh_given_up`, where the
+    /// page is stopped (CDP frameScheduledNavigation: Blink's
+    /// HttpRefreshScheduler). Another document's `committed` ends it too.
+    refresh_scheduled: struct { url: []const u8, delay_ms: u64, reason: Reason },
+    refresh_given_up,
+    /// A document asked for a javascript: URL, whose script runs in the document
+    /// that is there: it is over once its task has run.
+    script_address: struct { url: []const u8, reason: Reason },
     /// A started navigation ended without committing (CDP loadingFailed) -
     /// or, never reported `started`, one refused before it started
     /// (AbortReason.blocked), and one that a host asked for and was told the ID
