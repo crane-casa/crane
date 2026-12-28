@@ -2379,8 +2379,8 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
     const keeps_runs = for (lines) |*line| {
         if (line.spread != 0) break true;
     } else for (pieces) |*p| {
-        // (And how wide a tab is.)
-        if (p.tab) break true;
+        // (And how wide a tab is, or a space of another width that hangs at the end of a line.)
+        if (p.tab or p.separator) break true;
     } else false;
     for (lines, 0..) |line, li| {
         // Boxes open from before continue on this line.

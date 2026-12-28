@@ -1052,8 +1052,9 @@ pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts,
     while (it.next()) |d| declared.insert(builder.target(d.longhand));
     // (Whether the box is zoomed is of all that it is in.)
     if (declared.contains(.zoom)) return null;
-    // (And what the page says of a control's look of what it says anywhere: `declaresLook`.)
-    if (rules.keyword(.appearance) != .none and !rules.flags.has_own_look and !declared.intersectWith(appearance_disabling).eql(.empty)) return null;
+    // (And what the page says of a control's look of what it says anywhere, `declaresLook`: with `revert` it says nothing.)
+    if (declared.contains(.appearance)) return null;
+    if (rules.keyword(.appearance) != .none and !declared.intersectWith(appearance_disabling).eql(.empty)) return null;
     const adjusts = !declared.intersectWith(adjusting).eql(.empty);
     if (adjusts and facts.adjusted) return null;
     if (facts.important) for (matched) |*m| {

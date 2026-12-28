@@ -2931,13 +2931,8 @@ fn clientRectList(instance: *runtime.Instance) !*runtime.Instance {
 /// read IntersectionObserver's targetRect takes too). Empty with no box -
 /// every element, with no renderer.
 fn clientRectsOf(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]const @import("platform").Rect {
-    const rects = try @import("html").layout_reads.clientRects(instance, allocator);
-    // CSSOM View 6, in css-viewport's terms: in px of the element's own, of which the page has `zoom` for each.
-    const zoom = dom.zoom.used(instance);
-    if (zoom != 1) for (@constCast(rects)) |*rect| {
-        rect.* = .{ .x = rect.x / zoom, .y = rect.y / zoom, .width = rect.width / zoom, .height = rect.height / zoom };
-    };
-    return rects;
+    // (In px of the page, whatever `zoom` the element has: WPT css/cssom-view/getBoundingClientRect-zoom.html, and Chrome 160 and Firefox 162.)
+    return @import("html").layout_reads.clientRects(instance, allocator);
 }
 
 /// Operation: scrollBy(options) - CSSOM View 6, "The scrollBy() method":
