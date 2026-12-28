@@ -21,7 +21,6 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const html_core = @import("html_core");
 const browser_state = @import("browser_state.zig");
-const layout_source = @import("layout_source.zig");
 
 /// What the navigable containers supply.
 pub const Implementation = struct {
@@ -80,8 +79,6 @@ pub fn loadDelayMayHaveEnded(document: *runtime.Instance) void {
 /// "Completely finish loading" step 4's task: the load event steps of
 /// `container`. False when no installed container owns it.
 pub fn runLoadEventSteps(container: *runtime.Instance) bool {
-    // Its box may be as large as the document says (layout_source.zig `embeddedDrawing`).
-    layout_source.changed(container, .attribute);
     const impl = implementation.get() orelse return false;
     return impl.run_load_event_steps(container);
 }
