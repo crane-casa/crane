@@ -27,6 +27,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("platform");
+const meminfo = @import("meminfo.zig");
 
 const c = std.c;
 const Error = platform.Error;
@@ -164,6 +165,21 @@ fn ownProgram(buffer: []u8) Error![:0]const u8 {
 /// the program's path are: what it needs comes in the channel's first message.
 const max_arguments = 30;
 const text_bytes = 16 * 1024;
+
+/// Of the threads that Linux counts for a user and for a container a page's process has four: its page's, its
+/// engine's, the one that reads its channel, and in the browser's process the one at the other end.
+const threads_of_one = if (is_linux) 4 else 1;
+
+pub fn pageProcessRoom() platform.PageProcessRoom {
+    var memory: u64 = std.process.totalSystemMemory() catch 0;
+    var most: u64 = std.math.maxInt(u32);
+    var limit: c.rlimit = undefined;
+    if (c.getrlimit(.NPROC, &limit) == 0) most = @min(most, limit.cur / threads_of_one);
+    const container = meminfo.ownContainerAllows();
+    if (container.memory) |bytes| memory = @min(memory, bytes);
+    if (container.tasks) |tasks| most = @min(most, tasks / threads_of_one);
+    return .{ .memory = memory, .processes = @intCast(most) };
+}
 
 pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platform.PageProcess {
     var text: [text_bytes]u8 = undefined;

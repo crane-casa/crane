@@ -769,6 +769,11 @@ pub const protocol = struct {
         return posix.meminfo.cgroupPath(text);
     }
 
+    /// Test control: what the cgroup `path` and those above it allow, their files being under `root`.
+    pub fn containerAllows(root: []const u8, path: []const u8) posix.meminfo.Allowed {
+        return posix.meminfo.containerAllows(root, path);
+    }
+
     /// The seeded Browser's stream, else none.
     pub fn fillBrowserRandom(browser: *platform.BrowserPlatform, bytes: []u8) bool {
         return State.of(browser).extra.random.fill(bytes);
@@ -1358,6 +1363,7 @@ pub const protocol = struct {
     pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
     pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
     pub const startPageProcess = posix.startPageProcess;
+    pub const pageProcessRoom = posix.pageProcessRoom;
     pub const inheritedPageChannel = posix.inheritedPageChannel;
     pub const copyPageProcess = posix.copyPageProcess;
     pub const waitForPageCopy = posix.waitForPageCopy;

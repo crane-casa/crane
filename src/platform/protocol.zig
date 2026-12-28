@@ -6106,6 +6106,20 @@ pub inline fn startPageProcess(options: *const PageProcessOptions) Error!PagePro
     return impl.startPageProcess(options);
 }
 
+/// What there is for page's processes.
+pub const PageProcessRoom = extern struct {
+    /// Bytes of memory: the machine's, or the container's where that allows less.
+    memory: u64,
+    /// How many there can be by the system's limits for one user and for a container.
+    processes: u32,
+};
+
+/// Read afresh: what others of the user's programs have of it is not taken away. Any thread.
+pub inline fn pageProcessRoom() PageProcessRoom {
+    comptime gate(.page_processes, "pageProcessRoom");
+    return impl.pageProcessRoom();
+}
+
 /// What a page's process finds as it starts.
 pub const InheritedPageChannel = extern struct {
     /// Its end of its channel, OWNED.

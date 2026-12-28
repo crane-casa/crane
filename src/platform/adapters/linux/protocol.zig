@@ -548,6 +548,7 @@ pub const protocol = struct {
     pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
     pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
     pub const startPageProcess = posix.startPageProcess;
+    pub const pageProcessRoom = posix.pageProcessRoom;
     pub const inheritedPageChannel = posix.inheritedPageChannel;
     pub const copyPageProcess = posix.copyPageProcess;
     pub const waitForPageCopy = posix.waitForPageCopy;

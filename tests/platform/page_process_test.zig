@@ -253,3 +253,11 @@ test "a write that does not wait takes what there is room for" {
     try testing.expectEqual(taken, heard);
     try testing.expect(try platform.pageChannelWrite(ends[0], .from("room again"), .empty, false) == 10);
 }
+
+test "there is room for a page's process: memory, and the processes that the system allows" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const room = platform.pageProcessRoom();
+    try testing.expect(room.memory > 256 << 20);
+    try testing.expect(room.memory <= @as(u64, @intFromFloat(platform.deviceMemoryGiB() * (1 << 30))));
+    try testing.expect(room.processes >= 16);
+}

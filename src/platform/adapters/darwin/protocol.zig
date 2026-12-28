@@ -560,6 +560,7 @@ pub const protocol = struct {
     pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
     pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
     pub const startPageProcess = page_processes.startPageProcess;
+    pub const pageProcessRoom = page_processes.pageProcessRoom;
     pub const inheritedPageChannel = page_processes.inheritedPageChannel;
     pub const copyPageProcess = page_processes.copyPageProcess;
     pub const waitForPageCopy = page_processes.waitForPageCopy;

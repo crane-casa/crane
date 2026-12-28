@@ -156,7 +156,8 @@ pub const Options = struct {
     /// their own sharing their context's Profile - a context's tabs may run
     /// on. Null: this machine's `RendererPool.defaultCap` (lane conc1 B6b),
     /// so a Target.createBrowserContext context gets a Profile of its own;
-    /// 1 keeps every context on one Browser.
+    /// 1 keeps every context on one Browser. With `page_processes`: how many processes all
+    /// contexts' pages may have (each context one at least), else `RendererPool.processLimitOf`'s.
     renderer_limit: ?u32 = null,
     /// Browser.close, or the pipe's end: the embedder ends (the console
     /// exits, WebDriver ends its session). Called on the devtools thread.
@@ -1232,7 +1233,9 @@ pub const Server = struct {
             try renderers.append(self.allocator, c);
             try tabs.append(self.allocator, count);
         }
-        return switch (host_bridge.RendererPool.place(tabs.items, context.limit)) {
+        // The processes of all contexts are one machine's, and have the one limit together, as in Chrome.
+        const others = if (self.options.page_processes != null) self.renderers.items.len -| renderers.items.len else 0;
+        return switch (host_bridge.RendererPool.place(tabs.items, context.limit -| @as(u32, @intCast(others)))) {
             .renderer => |i| renderers.items[i],
             .new => self.anotherRenderer(context),
         };

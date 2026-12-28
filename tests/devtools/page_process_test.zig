@@ -32,12 +32,16 @@ const Fixture = struct {
     }
 
     fn startWith(allocator: std.mem.Allocator, program: devtools.remote_renderer.Program) !*Fixture {
+        return startLimited(allocator, program, 8);
+    }
+
+    fn startLimited(allocator: std.mem.Allocator, program: devtools.remote_renderer.Program, most: u32) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
         // (A host that is short of memory for a moment takes no process away from a test.)
         const profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
         errdefer profile.release();
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = 8 });
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = most });
         errdefer server.stop();
         self.* = .{ .allocator = allocator, .profile = profile, .server = server, .client = undefined };
         self.client = try self.connect();
@@ -90,7 +94,11 @@ const Tab = struct {
     session: []u8,
 
     fn open(client: *cdp.Client, allocator: std.mem.Allocator) !Tab {
-        const made = try send(client, "Target.createTarget", "{\"url\":\"about:blank\"}", "");
+        return openIn(client, allocator, "{\"url\":\"about:blank\"}");
+    }
+
+    fn openIn(client: *cdp.Client, allocator: std.mem.Allocator, params: []const u8) !Tab {
+        const made = try send(client, "Target.createTarget", params, "");
         defer made.deinit();
         const target = try allocator.dupe(u8, cdp.stringAt(made.value, "result.targetId").?);
         errdefer allocator.free(target);
@@ -854,6 +862,29 @@ fn waitDownload(client: *cdp.Client, guid: []const u8, state: []const u8) !Parse
         if (std.mem.eql(u8, cdp.stringAt(event.value, "params.guid").?, guid) and std.mem.eql(u8, cdp.stringAt(event.value, "params.state").?, state)) return event;
         event.deinit();
     }
+}
+
+test "the pages of all browser contexts have as many processes as there may be in all, and share from then on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.startLimited(testing.allocator, .{}, 4);
+    defer fixture.stop();
+    const made = try send(fixture.client, "Target.createBrowserContext", "{}", "");
+    defer made.deinit();
+    var buffer: [128]u8 = undefined;
+    const own = "{\"url\":\"about:blank\"}";
+    const others = try std.fmt.bufPrint(&buffer, "{{\"url\":\"about:blank\",\"browserContextId\":\"{s}\"}}", .{cdp.stringAt(made.value, "result.browserContextId").?});
+    var processes: [5]i64 = undefined;
+    for (&processes, [_][]const u8{ own, own, others, own, others }) |*process, params| {
+        const tab = try Tab.openIn(fixture.client, testing.allocator, params);
+        defer tab.deinit();
+        try tab.expect(fixture.client, "String(6 * 7)", "42");
+        process.* = try processOf(fixture.server, tab.target);
+    }
+    // The first tab, which the server starts with, has the fourth; the third shares that one, being its context's.
+    try testing.expectEqual(@as(usize, 4), fixture.server.renderers.items.len);
+    try testing.expect(processes[0] != processes[1] and processes[2] != processes[0] and processes[2] != processes[1] and processes[3] != processes[2]);
+    // A context's pages share with none of another's.
+    try testing.expectEqual(processes[2], processes[4]);
 }
 
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {

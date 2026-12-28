@@ -977,6 +977,10 @@ pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platf
     return error.NotSupported;
 }
 
+pub fn pageProcessRoom() platform.PageProcessRoom {
+    return .{ .memory = 0, .processes = 0 };
+}
+
 pub fn inheritedPageChannel() Error!platform.InheritedPageChannel {
     return error.NotSupported;
 }
