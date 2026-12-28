@@ -519,15 +519,10 @@ fn prepareScriptElementFor(
         switch (script_type) {
             .classic => {
                 // Step 34.2.1: Create a classic script with base URL - the
-                // document base URL now, kept by the script's [[HostDefined]]
-                // record, which the document owns, so it lives as long as the
-                // result. With no record, the document's URL, which the
-                // document keeps too. (Its errors report the document's URL
+                // document base URL now, which the element keeps with the
+                // result. (Its errors report the document's URL
                 // as their filename: runClassicScript.)
-                const script_base_url = if (classicScriptRecord(doc, base_url, script_element, credentials_mode)) |record|
-                    record.script.base_url
-                else
-                    documentUrl(doc, script_element);
+                const script_base_url = state.setScriptUrl(base_url) catch return ScriptExecutionError.OutOfMemory;
                 var script = ClassicScript.init(source_text, script_base_url);
                 script.credentials_mode = credentials_mode;
                 script.start = start orelse .{};
@@ -1515,7 +1510,16 @@ fn runClassicScriptSource(element: *runtime.Instance, document: *runtime.Instanc
     // consensus and no objection. Chromium: crbug 1082086. Follow the newer spec.
     // https://github.com/whatwg/html/pull/5753
     const import_base_url = if (muted) "about:blank" else base_url;
-    const host_defined: ?*anyopaque = if (classicScriptRecord(document, import_base_url, element, credentials_mode)) |record| &record.script else null;
+    const options = scriptFetchOptions(element, credentials_mode);
+    const script: module_script.ReferencingScript = .{ .base_url = import_base_url, .nonce = options.nonce, .referrer_policy = options.referrer_policy, .credentials_mode = options.credentials_mode, .render_blocking = options.render_blocking };
+    // Every option an import() takes over: equal-URL scripts differ in them. HTML PR 3044 specifies the inheritance; WPT 49d0a2ef3a
+    // and crbugs 1133238/1114988 cover Chromium's implementation. Chrome 155 passes; Firefox 158 and Safari 27 lag, with no
+    // Gecko/WebKit bug or negative position found. Per the newer-spec ruling, follow HTML. https://github.com/whatwg/html/pull/3044
+    // With no memory for it, an import() in the script resolves against the
+    // document's base URL with the default options.
+    const allocator = runtime.allocatorOf(document);
+    const host_defined: ?[]u8 = script.toHostDefined(allocator) catch null;
+    defer if (host_defined) |bytes| allocator.free(bytes);
     var host = ClassicScriptReport{ .realm = realm };
     // "Create a classic script" step 9: Long Animation Frames "record classic
     // script creation time" given the script and its original source URL -
@@ -1574,123 +1578,6 @@ fn reportClassicScriptError(host: ?*anyopaque, info: *const engine.ErrorInfo) vo
     _ = report_exception.reportErrorInfo(window, &extracted, .{});
 }
 
-// =============================================================================
-// Classic scripts' [[HostDefined]]
-// =============================================================================
-
-/// A classic script's [[HostDefined]] in a Window realm (engine protocol
-/// R31): the `module_script.ClassicScript` an import() in the script names as
-/// its referrer (`ImportReferrer.script`), whose base URL the specifier
-/// resolves against (HostLoadImportedModule step 6).
-///
-/// HTML's classic script lives for as long as anything can still run it - a
-/// function it defined can call import() at any time - which the spec leaves
-/// to garbage collection. Crane keeps one record per base URL and fetch
-/// options in the document's module map, under "classic:..." (the prefix
-/// tells `disposeModuleMapEntry` what it is), so it has the owner and the
-/// lifetime of the module scripts beside it (an inline module script is in no
-/// spec map either): the document frees it. The engine keeps only the
-/// record's address, so `liveClassicScript` checks it against the records of
-/// the calling realm's agent before reading it; an import() from a function
-/// that outlived its document resolves against the realm's document base URL
-/// instead. (A freed record's address reused by a new one reads as the new
-/// one - a wrong base URL, never freed memory - as `module_script.scriptOf`
-/// accepts for module scripts.)
-///
-/// The records alive are the AGENT's (`AgentHost.classic_scripts`): only the
-/// agent's realms run its scripts' functions, on its thread. As one
-/// process-wide list, linked and unlinked from two Browsers' threads at once,
-/// they lost each other's records (tests/html/instances_classic_scripts_test.zig).
-const ClassicScriptRecord = struct {
-    /// First, so the engine's pointer to it is the record's.
-    script: module_script.ClassicScript,
-    /// Its place in its agent's `ClassicScripts`.
-    live: ClassicScripts.Link = .{},
-    allocator: std.mem.Allocator,
-
-    fn destroy(self: *ClassicScriptRecord) void {
-        const alloc = self.allocator;
-        ClassicScripts.remove(&self.live);
-        alloc.free(self.script.base_url);
-        if (self.script.nonce.len > 0) alloc.free(self.script.nonce);
-        alloc.destroy(self);
-    }
-};
-
-const ClassicScripts = @import("html_core").agent_host.ClassicScripts;
-
-/// The classic script records of `realm`'s agent; null for an agent with no
-/// host - an engine-less test's, or an adapter's that keeps none.
-fn classicScriptsOf(realm: runtime.Context) ?*ClassicScripts {
-    const host: *@import("html_core").agent_host.AgentHost = @import("dom").agent_hosts.ofOwnAgent(realm) orelse return null;
-    return &host.classic_scripts;
-}
-
-const classic_script_key_prefix = "classic:";
-
-/// `document`'s classic script record for `base_url` and the fetch options
-/// an import() from the script reads, made with its own copies if absent.
-/// Scripts that agree on the URL and every retained option share one. Null when it cannot be made, or when the
-/// document's agent keeps no records to find it among - the script then runs
-/// with no [[HostDefined]], and an import() in it resolves against the
-/// document's base URL with the default options.
-fn classicScriptRecord(document: *runtime.Instance, base_url: []const u8, element: *runtime.Instance, credentials_mode: fetch.internal.CredentialsMode) ?*ClassicScriptRecord {
-    const records = classicScriptsOf(document.ctx) orelse return null;
-    const allocator = runtime.allocatorOf(document);
-    const options = scriptFetchOptions(element, credentials_mode);
-    const map = documentModuleMap(document);
-    // Include every retained option: otherwise equal-URL classics can share
-    // another script's import credentials. HTML PR 3044 specifies inheritance;
-    // WPT 49d0a2ef3a and crbugs 1133238/1114988 cover Chromium's implementation.
-    // Chrome 155 passes; Firefox 158 and Safari 27 lag, with no Gecko/WebKit
-    // bug or negative position found. Per the newer-spec ruling, follow HTML.
-    // https://github.com/whatwg/html/pull/3044
-    const key = std.mem.concat(allocator, u8, &.{ classic_script_key_prefix, options.nonce, "\x00", @tagName(options.referrer_policy), "\x00", if (options.render_blocking) "1" else "0", "\x00", @tagName(options.credentials_mode), "\x00", base_url }) catch return null;
-    defer allocator.free(key);
-    if (map.getFn(map.context, key)) |value| return @ptrCast(@alignCast(value));
-
-    const record = allocator.create(ClassicScriptRecord) catch return null;
-    const owned_base_url = allocator.dupe(u8, base_url) catch {
-        allocator.destroy(record);
-        return null;
-    };
-    const owned_nonce: []const u8 = if (options.nonce.len > 0) (allocator.dupe(u8, options.nonce) catch {
-        allocator.free(owned_base_url);
-        allocator.destroy(record);
-        return null;
-    }) else "";
-    record.* = .{ .script = .{ .base_url = owned_base_url, .nonce = owned_nonce, .referrer_policy = options.referrer_policy, .credentials_mode = options.credentials_mode, .render_blocking = options.render_blocking }, .allocator = allocator };
-    records.add(&record.live);
-    if (!map.putFn(map.context, key, record)) {
-        record.destroy();
-        return null;
-    }
-    return record;
-}
-
-/// The classic script record whose script `host_defined` is - an import()'s
-/// referrer in `realm` - while it exists. Only `realm`'s agent's records are
-/// searched: no other agent's script runs in it.
-fn liveClassicScript(realm: runtime.Context, host_defined: *anyopaque) ?*ClassicScriptRecord {
-    const records = classicScriptsOf(realm) orelse return null;
-    var it = records.first();
-    while (it) |link| : (it = link.next()) {
-        const record: *ClassicScriptRecord = @fieldParentPtr("live", link);
-        if (@as(*anyopaque, @ptrCast(&record.script)) == host_defined) return record;
-    }
-    return null;
-}
-
-/// The document's module map dispose function: its classic script records,
-/// which their "classic:" keys name, and its module scripts.
-fn disposeModuleMapEntry(key: []const u8, value: *anyopaque) void {
-    if (std.mem.startsWith(u8, key, classic_script_key_prefix)) {
-        const record: *ClassicScriptRecord = @ptrCast(@alignCast(value));
-        return record.destroy();
-    }
-    module_script.disposeEntry(value);
-}
-
 /// Step 34.2's "importmap" case, for an HTML or an SVG script whose type is
 /// "importmap": parse `source_text` relative to `base_url` and make it part of
 /// `document`'s import map ("register an import map", which executing the
@@ -1740,15 +1627,19 @@ fn scriptingEnabled(document: *runtime.Instance) bool {
 // Module scripts
 // =============================================================================
 
+/// The document's module map dispose function.
+fn disposeModuleMapEntry(_: []const u8, value: *anyopaque) void {
+    module_script.disposeEntry(value);
+}
+
 /// The document's module map, as `module_script` sees it.
 ///
 /// The map lives in the Document's internal state and dies with it: the first
 /// store installs `disposeModuleMapEntry` as the document's module dispose
-/// function, which is the only thing that frees a module script or a classic
-/// script record. Keys are "<type>:<url>" for fetched scripts,
+/// function, which is the only thing that frees a module script. Keys are "<type>:<url>" for fetched scripts, and
 /// "inline:<address>" for inline ones - an inline module script is in no spec
 /// map, but keeping it here gives it the same owner and the same lifetime as
-/// everything it imports - and "classic:..." for classic script records.
+/// everything it imports.
 fn documentModuleMap(document: *runtime.Instance) module_script.ModuleMap {
     return .{
         .context = document,
@@ -1977,20 +1868,16 @@ fn loadImportedModule(
     // is a Script or Module Record: then referencingScript is its
     // [[HostDefined]], whose base URL the specifier resolves against. An event
     // handler's, eval's or a timer string's [[ScriptOrModule]] is null.
-    const base: ImportBase = switch (referrer) {
-        .module => |host_defined| if (module_script.scriptOf(realm, host_defined)) |script| .{ .url = script.base_url } else .document,
-        .script => |host_defined| if (liveClassicScript(realm, host_defined)) |record| .{ .url = record.script.base_url } else .document,
-        .realm => .document,
+    const referencing: ?module_script.ReferencingScript = switch (referrer) {
+        .script => |host_defined| .of(host_defined),
+        .realm => null,
     };
+    const base: ImportBase = if (referencing) |script| .{ .url = script.base_url } else .document;
     // Steps 5-6: fetchOptions - the default classic script fetch options,
     // or the new descendant script fetch options for referencingScript's
     // fetch options (its nonce and referrer policy: a nonce'd script's
     // import() passes a nonce-based script-src).
-    const options: module_script.FetchOptions = switch (referrer) {
-        .module => |host_defined| if (module_script.scriptOf(realm, host_defined)) |script| script.descendantFetchOptions() else .{},
-        .script => |host_defined| if (liveClassicScript(realm, host_defined)) |record| record.script.descendantFetchOptions() else .{},
-        .realm => .{},
-    };
+    const options: module_script.FetchOptions = if (referencing) |script| script.descendantFetchOptions() else .{};
     loadImport(realm, base, specifier, type_attribute, options, request);
 }
 

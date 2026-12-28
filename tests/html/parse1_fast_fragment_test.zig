@@ -114,6 +114,55 @@ test "parse1: the fast fragment parser takes the perf rows' markup and builds th
     try testing.expect(try compare(testing.allocator, &fast_parser, "li", "plain text & more"));
 }
 
+test "parse1: the fast fragment parser takes markup with controls and images in it (GitHub #1972)" {
+    var fast_parser = fast.Parser.init(testing.allocator);
+    defer fast_parser.deinit();
+    for ([_][]const u8{
+        // What a list of things to do writes for each of them.
+        "<li data-id=\"7\" class=\"completed\"><div class=\"view\"><input class=\"toggle\" type=\"checkbox\" checked><label>Buy milk</label><button class=\"destroy\"></button></div><input class=\"edit\" value=\"Buy milk\"></li>",
+        "<p><img src=a.png alt=x> and <img src=\"b.png\"/></p>",
+        "<label for=a>x</label><input id=a><input type=hidden><input type=RADIO name=r>",
+        "<button><div><h2>x</h2><ul><li>y</li></ul><hr></div></button>",
+        // A button ends what a p element's scope reaches: nothing in it closes the p.
+        "<p><button><p>x</p><table><tr><td>y</td></tr></table></button></p>",
+        "<b><a href=x><button><i>x</i></button></a></b>",
+    }) |input| {
+        testing.expect(try compare(testing.allocator, &fast_parser, "div", input)) catch |err| {
+            std.log.err("the fast parser did not take {s}", .{input});
+            return err;
+        };
+    }
+}
+
+test "parse1: a fragment for any element the parser starts in body is the fast parser's (GitHub #1972)" {
+    // HTML 13.4 asks a context's name for the tokenizer's first state and for the insertion mode; a name that says nothing of
+    // either has its markup read as a div's.
+    var fast_parser = fast.Parser.init(testing.allocator);
+    defer fast_parser.deinit();
+    const names = parser.tag_name_intern;
+    var taken: usize = 0;
+    for (names.html_tag_names) |name| {
+        const model = fast.contextModel(names.tagId(name)) orelse continue;
+        taken += 1;
+        if (model != .flow) continue;
+        for ([_][]const u8{ "x", " \n<p>x</p>", "<li>x</li><hr><input>", "<table><tr><td>y</td></tr></table>", "<h1>x</h1><button>b</button> ", "<a href=x>y</a>" }) |input|
+            try testing.expect(try compare(testing.allocator, &fast_parser, name, input));
+    }
+    for ([_][]const u8{ "form", "fieldset", "label", "button", "dialog", "details", "summary", "center", "pre", "option", "menu" }) |name| {
+        testing.expect(fast.allowedContext(names.tagId(name))) catch |err| {
+            std.log.err("markup for a {s} is not the fast parser's", .{name});
+            return err;
+        };
+    }
+    for ([_][]const u8{ "title", "textarea", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "script", "plaintext", "html", "head", "frameset", "caption", "colgroup", "template", "select" }) |name| {
+        testing.expect(fast.contextModel(names.tagId(name)) == null) catch |err| {
+            std.log.err("markup for a {s} is taken by the fast parser", .{name});
+            return err;
+        };
+    }
+    try testing.expect(taken > 80);
+}
+
 test "parse1: every element kind the fast parser makes was audited against the insertion hooks it skips while building" {
     // dom.mutation.appendParserBuilt leaves insert step 7.7 to the fragment's insertion in its
     // target; that is unobservable only for kinds whose insertion hooks do nothing while the
@@ -132,12 +181,15 @@ test "parse1: the fast fragment parser rejects what needs the tree builder's fix
     var fast_parser = fast.Parser.init(testing.allocator);
     defer fast_parser.deinit();
     const rejected = [_][]const u8{
-        "<table><tr><td>x</table>", "<p><div>x</div></p>", "<a><a>x</a></a>",    "<p>x</p",
-        "<ul><div>x</div></ul>",    "<p>x</",              "x</p>",              "<b><i>x</b></i>",
-        "a &foo; b",                "a\r\nb",              "a\x00b",             "<!-- c -->",
-        "<my-el>x</my-el>",         "<div is=x>y</div>",   "<p a=1 a=2>x</p>",   "<div/>",
-        "<br></br>",                "<img src=x>",         "<script>x</script>", "<p class=\"a\"id=b>x</p>",
-        "<h1><h2>x</h2></h1>",      "&#0;",                "&#x80;",             "<span title='a&gt'>x</span>",
+        "<table><tr><td>x</table>",            "<p><div>x</div></p>",                        "<a><a>x</a></a>",          "<p>x</p",
+        "<ul><div>x</div></ul>",               "<p>x</",                                     "x</p>",                    "<b><i>x</b></i>",
+        "a &foo; b",                           "a\r\nb",                                     "a\x00b",                   "<!-- c -->",
+        "<my-el>x</my-el>",                    "<div is=x>y</div>",                          "<p a=1 a=2>x</p>",         "<div/>",
+        "<br></br>",                           "<select></select>",                          "<script>x</script>",       "<p class=\"a\"id=b>x</p>",
+        "<h1><h2>x</h2></h1>",                 "&#0;",                                       "&#x80;",                   "<span title='a&gt'>x</span>",
+        "<img></img>",                         "<input></input>",                            "<form><input></form>",     "<label><div>x</div></label>",
+        // A button in a button's scope closes that one; an image button's insertion asks for its image.
+        "<button><button>x</button></button>", "<button><b><button>x</button></b></button>", "<input type=image src=x>", "<input src=x type='IMAGE'>",
     };
     for (rejected) |input| {
         if (try fast_parser.parse(input)) {
@@ -201,10 +253,10 @@ test "parse1: the fast fragment parser equals the full parser on 20,000 random f
         defer fast_parser.deinit();
         var prng = std.Random.DefaultPrng.init(0x5eed_0651);
         const random = prng.random();
-        const tags = [_][]const u8{ "div", "p", "span", "a", "b", "i", "em", "strong", "ul", "ol", "li", "dl", "dt", "dd", "h1", "h3", "section", "code", "br", "hr", "wbr", "table", "td", "img", "button", "form", "nobr", "pre", "my-el", "DIV", "Span" };
+        const tags = [_][]const u8{ "div", "p", "span", "a", "b", "i", "em", "strong", "ul", "ol", "li", "dl", "dt", "dd", "h1", "h3", "section", "code", "br", "hr", "wbr", "table", "td", "img", "button", "button", "input", "input", "label", "INPUT", "form", "nobr", "pre", "my-el", "DIV", "Span" };
         const texts = [_][]const u8{ "x", " ", "\n", "hello world", "&amp;", "&lt;b&gt;", "&#65;", "&#x1F600;", "&nbsp;", "& ", "&foo;", "&amp", "a\tb", "\x0c" };
-        const attrs = [_][]const u8{ " class=\"c\"", " id=x", " data-k='v w'", " title=\"a&amp;b\"", " href=\"/p?q=1&r=2\"", " DIR=rtl", " hidden", " a=1 a=2", " is=x", " x=\"&#0;\"" };
-        const contexts = [_][]const u8{ "div", "body", "p", "li", "span", "ul" };
+        const attrs = [_][]const u8{ " class=\"c\"", " id=x", " data-k='v w'", " title=\"a&amp;b\"", " href=\"/p?q=1&r=2\"", " DIR=rtl", " hidden", " a=1 a=2", " is=x", " x=\"&#0;\"", " type=checkbox", " type=\"hidden\"", " type=image", " type=radio checked", " value=\"a &amp; b\"" };
+        const contexts = [_][]const u8{ "div", "body", "p", "li", "span", "ul", "form", "button", "label" };
         var input: std.ArrayList(u8) = .empty;
         defer input.deinit(allocator);
         for (0..20_000) |_| {

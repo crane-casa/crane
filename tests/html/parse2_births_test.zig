@@ -401,11 +401,18 @@ test "innerHTML of plain text writes the only Text nobody holds, and makes a new
 }
 
 test "an allocation that fails anywhere in an innerHTML leaves every figure as it was" {
+    // p, b, i and four Texts.
+    try expectFailuresLeaveNothing("<p>a text longer than the node's own word<b>x</b></p>and another one after it<i>y</i>", 7);
+    // A control's own state is made with what its attributes say, before the control is in the tree: div, label, button, two
+    // inputs and two Texts (GitHub #1972).
+    try expectFailuresLeaveNothing("<div><input type=\"checkbox\" checked><label>a text longer than the node's own word</label><button>x</button></div><input value=\"v\">", 7);
+}
+
+fn expectFailuresLeaveNothing(markup: []const u8, made: usize) !void {
     var failing = testing.FailingAllocator.init(testing.allocator, .{});
     var page: Page = undefined;
     try page.open(failing.allocator());
     defer page.close();
-    const markup = "<p>a text longer than the node's own word<b>x</b></p>and another one after it<i>y</i>";
     for (0..2) |_| {
         const warm = try page.element("div");
         defer drop(warm);
@@ -431,8 +438,7 @@ test "an allocation that fails anywhere in an innerHTML leaves every figure as i
                 try testing.expectEqual(now, Figures.of(&page));
             }
         }
-        // p, b, i and four Texts.
-        try testing.expectEqual(now.nodes + 7, Figures.of(&page).nodes);
+        try testing.expectEqual(now.nodes + made, Figures.of(&page).nodes);
         try hosts.append(testing.allocator, host);
     }
     try testing.expect(failed > 0);
