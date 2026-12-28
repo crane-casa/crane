@@ -70,7 +70,7 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
     }
 }
 
-/// What a reader copies out of each page of a file that Crane wrote, in the order of its drawing; the letters of a line one after the other, and each line on one of its own.
+/// What a reader copies out of each page of a file that Crane wrote, in the order of its drawing, each run of letters on a line of its own.
 const Texts = struct {
     arena: std.heap.ArenaAllocator,
     pages: []const []const u8,
@@ -157,8 +157,8 @@ test "a header and a footer are on each sheet, with what a client writes there" 
         var texts: Texts = try .of(pdf);
         defer texts.deinit();
         try testing.expectEqual(2, texts.pages.len);
-        try testing.expectEqualStrings("Second\nA page\nH\n2 of 3\n", texts.pages[0]);
-        try testing.expectEqualStrings("third\nA page\nH\n3 of 3\n", texts.pages[1]);
+        try testing.expectEqualStrings("Second\nA page\nH\n2\n of \n3\n", texts.pages[0]);
+        try testing.expectEqualStrings("third\nA page\nH\n3\n of \n3\n", texts.pages[1]);
         try testing.expectEqual(2, count(pdf, "/URI(https://header.example/)"));
     }
     {
@@ -173,7 +173,7 @@ test "a header and a footer are on each sheet, with what a client writes there" 
         try testing.expect(std.mem.endsWith(u8, date, " AM") or std.mem.endsWith(u8, date, " PM"));
         try testing.expectEqualStrings("A page", lines.next().?);
         try testing.expect(std.mem.endsWith(u8, lines.next().?, "/page"));
-        try testing.expectEqualStrings("3/3", lines.next().?);
+        for ([_][]const u8{ "3", "/", "3" }) |piece| try testing.expectEqualStrings(piece, lines.next().?);
     }
     {
         // A space is a template, and the page is as it is without.
