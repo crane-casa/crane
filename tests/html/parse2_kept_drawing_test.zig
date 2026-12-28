@@ -39,6 +39,7 @@ const drawing =
     \\  document.body.dataset.touched = ++touched;
     \\  const fresh = ask();
     \\  kept.forEach((lines, i) => { for (const [n, line] of fresh.entries()) if (lines[n] !== line) { wrong.push(`${what}, read ${i + 1}: ${lines[n]?.slice(0, 300)}\n   not ${line.slice(0, 300)}`); break; } });
+    \\  return fresh;
     \\};
 ;
 
@@ -46,7 +47,7 @@ fn changes() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(drawing ++
-        \\const seen = new Set([ask().join()]), told = (what, change) => { check(what, change); const now = ask().join(); if (seen.has(now)) wrong.push(what + ' changed nothing'); seen.add(now); };
+        \\const seen = new Set([ask().join()]), told = (what, change) => { const now = check(what, change).join(); if (seen.has(now)) wrong.push(what + ' changed nothing'); seen.add(now); };
         \\// The attributes, by name and through the objects of the SVG DOM.
         \\told('an attribute', () => $('r1').setAttribute('x', 3));
         \\told('a path', () => $('p').setAttribute('d', 'M30 30H75V75Z'));
