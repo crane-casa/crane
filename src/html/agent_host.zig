@@ -126,6 +126,11 @@ pub const AgentHost = struct {
     /// thread by the memory hook, or by the host on any thread before it
     /// asks the engine's kill.
     killed: std.atomic.Value(bool) = .init(false),
+    /// The process is a page's alone, whose window agent this is, and ends with
+    /// it, with this for its status: at the memory limit at once, for a script
+    /// that is killed there need not hear of it (GitHub #1612). Set before
+    /// the agent runs any.
+    exit_when_crashed: ?u8 = null,
     allocator: std.mem.Allocator,
 
     /// What engine.HostHooks.scriptExceededMemoryLimit records for every

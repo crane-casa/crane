@@ -90,7 +90,7 @@ pub const BrowserAdapter = struct {
     /// its service worker manager counts them.
     pub fn leftovers(self: *BrowserAdapter) journal.Leftovers {
         return .{
-            .service_worker_registrations = dom.service_worker_clients.registrationCount(self.wpt_browser.browser.scope),
+            .service_worker_registrations = dom.service_worker_clients.registrationCount(self.wpt_browser.profile.scope),
         };
     }
 

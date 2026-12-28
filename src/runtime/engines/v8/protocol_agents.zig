@@ -105,6 +105,7 @@ pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     // an earlier initializeEngine - it is a no-op; started with other flags,
     // which then stay in effect, it says so at err level.
     snapshot_loader.initializePlatformForRuntime();
+    @import("cage_budget.zig").process().agents_end_together.store(options.agents_end_together, .monotonic);
     // [code_generation_checks]: the process's dispatchers, once, before any
     // agent's thread runs; each agent enables its isolate's callbacks.
     ffi.v8_SetProtocolCodeGenerationDispatchers(onCodeGenerationFromStrings, onWasmCodeGeneration);

@@ -497,6 +497,7 @@ pub const WorkerRelay = struct {
     /// The worker's inspector channel. A reference (the relay made it).
     channel: *runtime.TaskSink,
     attached_changed: ?inspection.AttachedChanged,
+    closes: ?inspection.Closes = null,
     /// The worker's DevTools override record: its sessions' Network and
     /// Emulation commands write it (domains/worker_network.zig). The
     /// worker's thread only.
@@ -569,6 +570,7 @@ pub const WorkerRelay = struct {
             .owner_network = opening.network,
             .channel = channel,
             .attached_changed = opening.attached_changed,
+            .closes = opening.closes,
             .overrides = opening.overrides,
         };
         return self;
@@ -663,7 +665,10 @@ pub const WorkerRelay = struct {
         if (self.remote) |remote| return remote.tell(.{ .close_worker = self.id }) catch {};
         std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
         defer std.Io.Threaded.mutexUnlock(&self.link_lock);
-        if (self.link) |link| _ = link.terminate();
+        // (Its thread lets go of the link before it ends: it is there.)
+        const link = self.link orelse return;
+        if (self.closes) |closes| closes.call(closes.context);
+        _ = link.terminate();
     }
 
     fn noop(_: ?*anyopaque) void {}

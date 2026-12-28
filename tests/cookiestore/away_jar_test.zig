@@ -118,6 +118,25 @@ test "a page's process sets and reads its cookies in the browser's jar" {
     try expectHeader(&two.away, from_partition, "two=2; part=p");
 }
 
+test "what no jar takes is not said to the browser's process, however long a script has made it" {
+    var two: Two = undefined;
+    try two.start();
+    defer two.stop();
+    const long: [4096]u8 = @splat('a');
+    for ([_][]const u8{ "a=" ++ long, "a" ++ long ++ "=", long ++ "a; Path=/", "a=\x01", "", "; Path=/" }) |line| {
+        try testing.expectEqual(.ignored, try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, line, "/", secure));
+    }
+    const set = cookiestore.setCookie;
+    try testing.expectError(error.ValidationError, set(testing.allocator, &two.away, "www.example.com", .{ .name = "a", .value = &long }));
+    try testing.expectError(error.DomainError, set(testing.allocator, &two.away, "www.example.com", .{ .name = "a", .value = "1", .domain = &long }));
+    try testing.expectError(error.PathError, set(testing.allocator, &two.away, "www.example.com", .{ .name = "a", .value = "1", .path = "/" ++ long }));
+    try testing.expectEqual(0, two.page.sent.load(.acquire));
+    // An attribute that is too long is left out alone, as in one process.
+    try testing.expectEqual(.said, try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "one=1; Path=/" ++ long ++ "; Secure", "/", secure));
+    try expectHeader(&two.away, .{ .host = "www.example.com", .path = "/", .is_secure = true }, "one=1");
+    try testing.expectEqualStrings("/", two.jar.cookies.items[0].path);
+}
+
 const Told = struct {
     text: [512]u8 = undefined,
     len: usize = 0,

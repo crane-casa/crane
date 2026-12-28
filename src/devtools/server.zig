@@ -29,6 +29,7 @@ const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
+const hr_time = @import("hr_time");
 const ids = @import("ids.zig");
 const http = @import("http.zig");
 const ws = @import("websocket_server.zig");
@@ -331,6 +332,8 @@ pub const Server = struct {
     /// The pages' processes, each with the reference of who joins its channel's
     /// thread (`joinRenderer`). Devtools thread, and `start` and `stop` around it.
     renderers: std.ArrayList(*RemoteRenderer) = .empty,
+    /// What the pages and workers in them measure their times from (`settingsOf`). As `renderers`.
+    unix_epoch: ?i64 = null,
     /// The process that waits for the next renderer (Program.keeps_one_ready). As
     /// `renderers`.
     ready: ?remote_renderer.Started = null,
@@ -1075,7 +1078,7 @@ pub const Server = struct {
         const profile = config.profile.?;
         try profile.configureForProcesses(config);
         (try profile.scope.of(WorkerProcesses)).setMaker(.{ .context = self, .start = WorkersTask.start, .end = WorkersTask.end });
-        const settings: remote_renderer.Settings = .of(&config);
+        const settings = self.settingsOf(&config);
         // (One that went while it waited is heard of, and another one takes its place: `beginsAgain`.)
         const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) self.takeReady(waiting) else null else null;
         const remote: *RemoteRenderer = try .start(self.allocator, side, profile, ready orelse try self.newProcess(program, settings), tells_log);
@@ -1121,7 +1124,20 @@ pub const Server = struct {
     /// `process` is the one that waits. With what every browser context's pages have in common, as
     /// a rule: a page that has something else gets a process of its own (`startRemote`).
     fn prepareOne(self: *Server, process: platform.Error!platform.PageProcess) !void {
-        self.ready = try self.madeOf(try process, .of(&self.options.context_config));
+        const settings = self.settingsOf(&self.options.context_config);
+        self.ready = try self.madeOf(try process, settings);
+    }
+
+    /// `config` as a page's process has it. All of them measure their times from one moment, the browser's
+    /// (BrowserConfig.unix_epoch), for as long as that holds: the process that waits has the old one then.
+    fn settingsOf(self: *Server, config: *const host_bridge.BrowserConfig) remote_renderer.Settings {
+        var settings: remote_renderer.Settings = .of(config);
+        if (settings.unix_epoch != null) return settings;
+        const holds: i64 = @intCast(hr_time.time_origin.estimateThatHolds(self.unix_epoch orelse hr_time.time_origin.estimatedMonotonicTimeOfUnixEpoch()));
+        if (self.unix_epoch) |before| if (before != holds) self.endReadyProcess();
+        self.unix_epoch = holds;
+        settings.unix_epoch = holds;
+        return settings;
     }
 
     /// The process that waits, or a copy of it. Null: it gives none.
@@ -2199,7 +2215,7 @@ pub const Server = struct {
                         if (t.context == c and s.auto_attach.filter.matches(.worker)) tabs.append(self.allocator, .{ .tab = t.tab, .count = 1 }) catch {};
                         // A page session waits for its origin's service
                         // workers too (pageHasOriginOf).
-                        if (s.kind == .page and t.context == c and s.auto_attach.filter.matches(.service_worker)) {
+                        if (s.kind == .page and mayRunServiceWorkersOf(c, t) and s.auto_attach.filter.matches(.service_worker)) {
                             if (worker_relay.originOf(t.url)) |o| origins.append(self.allocator, o) catch {};
                         }
                     },
@@ -3018,7 +3034,6 @@ pub const Server = struct {
         }
     }
 
-    /// An event no context takes: what it carries goes.
     /// A line of a page's (Options.log), which names its tab where there are several.
     fn writeLog(self: *Server, context: *targets.Context, tab: host_bridge.TabId, text: []const u8) void {
         const log_ = self.options.log orelse return;
@@ -3032,6 +3047,7 @@ pub const Server = struct {
         log_.write(log_.context, if (count > 1 and place != 0) place else null, text);
     }
 
+    /// An event no context takes: what it carries for one goes.
     fn dropEvent(event: browser_side.TargetEvent) void {
         switch (event) {
             .crashed => |keep| if (keep) |k| k.destroy(),
@@ -3856,11 +3872,17 @@ pub const Server = struct {
     fn pageHasOriginOf(s: *targets.Session, target: *targets.Target) bool {
         if (s.kind != .page) return false;
         const page = s.target orelse return false;
-        if (page.context != target.context) return false;
+        if (!mayRunServiceWorkersOf(target.context, page)) return false;
         const relay = target.relay orelse return false;
         const worker_origin = relay.origin() orelse return false;
         const page_origin = worker_relay.originOf(page.url) orelse return false;
         return std.mem.eql(u8, worker_origin, page_origin);
+    }
+
+    /// Whether the service workers of `page`'s origin run in the renderer `context`: they do in the page's own, and where pages
+    /// have processes in one of their site's workers (GitHub #691).
+    fn mayRunServiceWorkersOf(context: *targets.Context, page: *const targets.Target) bool {
+        return page.context == context or (context.workers != 0 and page.context.group() == context.group());
     }
 
     /// After `page` committed a document (Chromium's FrameAutoAttacher::
@@ -4212,11 +4234,18 @@ const TargetEventTask = struct {
     event: browser_side.TargetEvent,
 
     fn run(self: *TargetEventTask, server: *Server) void {
-        defer self.drop(server.allocator);
+        defer self.heard(server.allocator);
         server.handleTargetEvent(self.side, self.event);
     }
 
+    /// The server has ended before it heard this: what a context takes goes too.
     pub fn drop(self: *TargetEventTask, allocator: Allocator) void {
+        Server.dropEvent(self.event);
+        self.heard(allocator);
+    }
+
+    /// What of the event nobody takes goes, whoever heard it.
+    fn heard(self: *TargetEventTask, allocator: Allocator) void {
         switch (self.event) {
             .navigated => |e| {
                 allocator.free(e.url);
@@ -4246,7 +4275,7 @@ const WorkerEventTask = struct {
     }
 };
 
-/// A site's shared workers want a process of their own, or need theirs no more
+/// A site's shared and service workers want a process of their own, or need theirs no more
 /// (html.worker_processes, GitHub #691).
 const WorkersTask = struct {
     /// Compared alone (Server.contextOfWorkers).
@@ -4269,10 +4298,12 @@ const WorkersTask = struct {
         switch (self.what) {
             .start => {
                 const renderer = server.anotherRenderer(context) catch |err| {
-                    log.warn("devtools: no process for a site's shared workers: {t}", .{err});
+                    log.warn("devtools: no process for a site's workers: {t}", .{err});
                     return self.processes.failed(self.home);
                 };
                 renderer.workers = self.home;
+                // Before it has a worker: which of them wait for the sessions of pages in other processes.
+                server.updateWorkerHolds();
                 if (!renderer.side.remote.?.beWorkersHome(self.home)) letGo(server, renderer);
                 server.keepOneReady();
             },
@@ -4914,4 +4945,11 @@ test "Browser.getVersion's revision is @<commit> for a hex commit, empty when th
     try std.testing.expectEqualStrings("", comptime revisionOf(""));
     const defaults: Options = .{ .default_host = undefined };
     try std.testing.expectEqualStrings(comptime revisionOf(build_options.crane_git_sha), defaults.revision);
+}
+
+test "a crash that nobody hears of any more, for the server has ended, takes along what was kept of the page" {
+    const keep = try std.testing.allocator.create(browser_side.CrashKeep);
+    keep.* = .{ .allocator = std.testing.allocator };
+    var task: TargetEventTask = .{ .side = undefined, .event = .{ .crashed = keep } };
+    task.drop(std.testing.allocator);
 }

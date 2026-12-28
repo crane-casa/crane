@@ -12,7 +12,10 @@ const testing = std.testing;
 const give_up = @import("give_up");
 const runtime = @import("runtime");
 const fetch = @import("fetch");
+const html = @import("html");
+const urlpattern = @import("urlpattern");
 const sw = @import("service_worker");
+const records = sw.cache.records;
 const Manager = sw.Manager;
 const manager_mod = sw.manager;
 const registry = sw.registry;
@@ -24,6 +27,9 @@ const Harness = struct {
     manager: Manager,
     mutex: std.Io.Mutex = .init,
     dispatches: std.ArrayListUnmanaged(Kept) = .empty,
+    /// Its worker was told to end, and was not started again since; and how many fetches it was handed all the same.
+    is_stopping: bool = false,
+    lost: usize = 0,
 
     const Kept = struct { dispatch: *manager_mod.FetchDispatch, worker: u64, generation: u64 };
 
@@ -66,7 +72,15 @@ const keeping_host: manager_mod.Host = .{
     .dispatch = fakeDispatch,
     .post_message = dropPostMessage,
     .dispatch_fetch = keepDispatchFetch,
+    .terminate = noteTerminate,
 };
+
+fn noteTerminate(manager: *Manager, _: manager_mod.Started) void {
+    const harness = Harness.of(manager);
+    std.Io.Threaded.mutexLockUncancelable(&harness.mutex);
+    defer std.Io.Threaded.mutexUnlock(&harness.mutex);
+    harness.is_stopping = true;
+}
 
 fn fakeFetch(manager: *Manager, plan: *const registry.FetchPlan) registry.FetchOutcome {
     var outcome: registry.FetchOutcome = .{ .has_updated_resources = true, .checked_network = true };
@@ -79,6 +93,12 @@ fn fakeFetch(manager: *Manager, plan: *const registry.FetchPlan) registry.FetchO
 }
 
 fn fakeStart(manager: *Manager, start: *const manager_mod.WorkerStart) anyerror!manager_mod.Started {
+    {
+        const harness = Harness.of(manager);
+        std.Io.Threaded.mutexLockUncancelable(&harness.mutex);
+        defer std.Io.Threaded.mutexUnlock(&harness.mutex);
+        harness.is_stopping = false;
+    }
     manager.report(.{ .evaluated = .{ .worker = start.worker_id, .ok = true, .handles_fetch = true } });
     return .{ .link = null };
 }
@@ -96,6 +116,7 @@ fn keepDispatchFetch(manager: *Manager, _: manager_mod.Started, dispatch: *manag
     const harness = Harness.of(manager);
     std.Io.Threaded.mutexLockUncancelable(&harness.mutex);
     defer std.Io.Threaded.mutexUnlock(&harness.mutex);
+    if (harness.is_stopping) harness.lost += 1;
     harness.dispatches.append(manager.allocator, .{ .dispatch = dispatch, .worker = worker_id, .generation = generation }) catch {
         dispatch.fail();
         manager.report(.{ .fetch_done = .{ .worker = worker_id, .generation = generation } });
@@ -132,7 +153,7 @@ const TestEndpoint = struct {
                 std.fmt.allocPrint(self.allocator, "client undefined", .{}),
             .resolve_preload_state => |m| std.fmt.allocPrint(self.allocator, "preload {d} {} {s}", .{ m.promise, m.enabled, m.header_value }),
             .resolve_undefined => |m| std.fmt.allocPrint(self.allocator, "undefined {d}", .{m.promise}),
-            .reject => |m| std.fmt.allocPrint(self.allocator, "reject {d} {s}", .{ m.promise, @tagName(m.kind) }),
+            .reject => |m| std.fmt.allocPrint(self.allocator, "reject {d} {s}", .{ m.promise, @tagName(m.why.kind()) }),
             else => std.fmt.allocPrint(self.allocator, "{s}", .{@tagName(delivery.*)}),
         } catch return;
         self.log.append(self.allocator, line) catch self.allocator.free(line);
@@ -607,35 +628,35 @@ test "Handle Fetch step 15: a GET navigation of a registration with navigation p
     manager.removeEnvironment(fixture.sw_environment);
 }
 
-/// A realm's router steps, as the test plays them: URL patterns are test
-/// suffixes; the cache holds one response for "https://example.com/cached".
-const test_router_steps: manager_mod.RouterSteps = .{ .match_url_pattern = testMatchUrl, .cache_match = testCacheMatch };
+/// The manager's scope, whose Cache Storage has one response, for
+/// "https://example.com/cached" in the cache "v1".
+const Caches = struct {
+    scope: runtime.BrowserScope,
 
-fn testMatchUrl(_: *manager_mod.Endpoint, pattern: *anyopaque, url: []const u8) bool {
-    const suffix: *const []const u8 = @ptrCast(@alignCast(pattern));
-    return std.mem.endsWith(u8, url, suffix.*);
-}
+    fn setUp(self: *Caches, manager: *Manager) !void {
+        self.scope = .init(manager.allocator);
+        errdefer self.scope.deinit();
+        try html.platform_state.create(&self.scope);
+        const browser = self.scope.existing(html.platform_state.PlatformState).?.browser.?;
+        const storage = try self.scope.of(sw.cache.store.Storage);
+        const request: records.StoredRequest = .{ .url = @constCast("https://example.com/cached"), .method = @constCast("GET") };
+        const response: records.StoredResponse = .{ .status = 299, .body = @constCast("From cache") };
+        _ = try storage.batch(browser, try storage.openCache(browser, "https://example.com", "v1"), &.{.{ .kind = .put, .request = &request, .response = &response }});
+        manager.scope = &self.scope;
+    }
 
-fn testCacheMatch(_: *manager_mod.Endpoint, allocator: std.mem.Allocator, storage_key: []const u8, cache_name: ?[]const u8, request: *const InternalRequest) ?manager_mod.CacheHit {
-    if (!std.mem.eql(u8, storage_key, "https://example.com")) return null;
-    if (cache_name) |name| if (!std.mem.eql(u8, name, "v1")) return null;
-    if (!std.mem.eql(u8, request.currentUrl(), "https://example.com/cached")) return null;
-    const response = testResponse(allocator, 299) catch return null;
-    const body = allocator.dupe(u8, "From cache") catch {
-        response.deinit();
-        return null;
-    };
-    return .{ .response = response, .body = body };
-}
-
-fn noFreePattern(_: *anyopaque, _: std.mem.Allocator) void {}
+    fn tearDown(self: *Caches, manager: *Manager) void {
+        manager.scope = null;
+        self.scope.deinit();
+    }
+};
 
 /// Give the worker `rules` (taken) as addRoutes() would have.
 fn setRules(manager: *Manager, worker_id: u64, rules: []sw.router.Rule) !void {
     std.Io.Threaded.mutexLockUncancelable(&manager.mutex);
     defer std.Io.Threaded.mutexUnlock(&manager.mutex);
     const worker = manager.registry.findWorker(worker_id).?;
-    worker.router_rules = try sw.router.Rules.create(manager.allocator, rules, .{ .free = noFreePattern });
+    worker.router_rules = try sw.router.Rules.create(manager.allocator, rules, sw.add_routes.pattern_ops);
 }
 
 fn setHandlesFetch(manager: *Manager, worker_id: u64, value: bool) void {
@@ -650,11 +671,14 @@ test "Handle Fetch step 13: a matching rule's network source goes to the network
     defer fixture.tearDown();
     const manager = &fixture.harness.manager;
     const a = manager.allocator;
-    fixture.page.endpoint.router = &test_router_steps;
+    var caches: Caches = undefined;
+    try caches.setUp(manager);
+    defer caches.tearDown(manager);
     try claim(manager, fixture.worker_id);
-    var direct: []const u8 = "/direct.txt";
+    const direct = try a.create(urlpattern.URLPattern);
+    direct.* = try .create(a, null, .{ .init = .{ .pathname = "/:where/direct.txt" } }, .{});
     const rules = try a.alloc(sw.router.Rule, 3);
-    rules[0] = .{ .condition = .{ .url_pattern = @ptrCast(&direct) }, .source = .network };
+    rules[0] = .{ .condition = .{ .url_pattern = direct }, .source = .network };
     rules[1] = .{ .condition = .{ .method = try a.dupe(u8, "GET"), .mode = .cors }, .source = .{ .cache = try a.dupe(u8, "v1") } };
     rules[2] = .{ .condition = .{ .mode = .same_origin }, .source = .fetch_event };
     try setRules(manager, fixture.worker_id, rules);
@@ -703,13 +727,42 @@ test "Handle Fetch step 13: a matching rule's network source goes to the network
     manager.removeEnvironment(fixture.sw_environment);
 }
 
+test "a fetch that comes as its worker is being stopped is not lost with it: the worker starts again" {
+    var fixture: Fixture = .{};
+    try fixture.setUp();
+    defer fixture.tearDown();
+    const manager = &fixture.harness.manager;
+    try claim(manager, fixture.worker_id);
+    // As the idle timeout does.
+    try testing.expectEqual(1, manager.terminateRunning());
+    const route = manager.routeForRealm(fixture.page.endpoint.realm).?;
+    const request = try InternalRequest.init(manager.allocator, "https://example.com/data.txt");
+    defer request.deinit();
+    const call = (try route.handle(route.context, request, route.client)).call;
+    defer call.release();
+    // The job thread has looked at it: what it was told next is done.
+    manager.report(.{ .claim = .{ .worker = fixture.worker_id, .environment = fixture.sw_environment, .promise = 9 } });
+    try drainUntil(fixture.sw_sink, &fixture.worker_realm, "undefined 9", 10_000);
+    manager.reportEnded(fixture.worker_id);
+    const kept = try fixture.harness.nextDispatch();
+    try testing.expectEqual(0, fixture.harness.lost);
+    kept.dispatch.call.answer(.fallback);
+    kept.dispatch.destroy();
+    fixture.harness.done(kept);
+    try testing.expect((call.wait(5_000, null) orelse return error.TestUnexpectedTimeout) == .fallback);
+    manager.removeEnvironment(fixture.page_environment);
+    manager.removeEnvironment(fixture.sw_environment);
+}
+
 test "Should Skip Event: a worker with no fetch listener is not asked - the network - but its router rules still are" {
     var fixture: Fixture = .{};
     try fixture.setUp();
     defer fixture.tearDown();
     const manager = &fixture.harness.manager;
     const a = manager.allocator;
-    fixture.page.endpoint.router = &test_router_steps;
+    var caches: Caches = undefined;
+    try caches.setUp(manager);
+    defer caches.tearDown(manager);
     try claim(manager, fixture.worker_id);
     setHandlesFetch(manager, fixture.worker_id, false);
     const route = manager.routeForRealm(fixture.page.endpoint.realm).?;
@@ -753,7 +806,6 @@ test "Handle Fetch step 13.3.4: a race-network-and-fetch-handler rule's GET is h
     defer fixture.tearDown();
     const manager = &fixture.harness.manager;
     const a = manager.allocator;
-    fixture.page.endpoint.router = &test_router_steps;
     try claim(manager, fixture.worker_id);
     const rules = try a.alloc(sw.router.Rule, 1);
     rules[0] = .{ .condition = .{ .mode = .cors }, .source = .race_network_and_fetch_handler };

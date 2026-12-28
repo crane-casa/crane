@@ -83,7 +83,7 @@ pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const copier: ?platform.PageChannel = if (inherited.copier.handle >= 0) inherited.copier else null;
     if (copier != null) @import("engine").holdThreads();
     // The engine and the hooks, before anybody has said which page it will be.
-    _ = try browser.Process.init(.{ .has_network = false });
+    _ = try browser.Process.init(.{ .has_network = false, .agents_end_together = true });
     try live(allocator, inherited.channel, true, hooks, copier);
     platform.endProcess(0);
 }
@@ -208,6 +208,7 @@ const RendererProcess = struct {
         @import("html").window.browsing_context.startContextIdsAt(first_id);
         var config = settings.config();
         config.away = self.away;
+        if (self.own_process) config.exit_when_crashed = crashed_exit;
         self.host = try host_bridge.BrowserHost.start(self.allocator, config);
     }
 
@@ -268,6 +269,7 @@ const RendererProcess = struct {
         // Its workers' numbers too, which their requests are named by.
         self.door.?.next_id = start.first_id;
         side.worker_door = self.door.?.retain();
+        try host.openWorkerDoor(self.door.?.htmlDoor());
         try browser_side.InstallTask.post(side);
         _ = host.post(self, tellAfterTurns, nothingToDrop);
         if (self.hooks.started) |tell_program| tell_program(host, if (start.tells_log) .{ .context = self, .say = sayLog } else null);

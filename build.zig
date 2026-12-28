@@ -5174,6 +5174,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "service_worker", .module = testing_graph.service_worker },
+            .{ .name = "urlpattern", .module = testing_graph.urlpattern },
             .{ .name = "ipc", .module = testing_graph.ipc },
             .{ .name = "storage", .module = testing_graph.storage },
             .{ .name = "html", .module = testing_graph.html },
@@ -5267,6 +5268,8 @@ pub fn build(b: *std.Build) void {
                 // What a tab's network rules come to, which a page cannot say
                 // without a clock (GitHub #1780).
                 .{ .name = "fetch", .module = testing_graph.fetch },
+                // What the pages of a browser's processes measure their times from.
+                .{ .name = "hr_time", .module = testing_graph.hr_time },
                 // Crane's version (build.zig.zon), which Browser.getVersion's
                 // product names.
                 .{ .name = "build_options", .module = build_options_module },
@@ -12498,6 +12501,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("runtime", runtime_mod);
         devtools_mod.addImport("engine", engine_mod);
         devtools_mod.addImport("fetch", fetch_mod);
+        devtools_mod.addImport("hr_time", hr_time_mod); // the browser's estimate of the Unix epoch, for its pages' processes (GitHub #691)
         devtools_mod.addImport("infra", infra_mod);
         devtools_mod.addImport("css", css_mod); // the encoding that a style sheet names (body_text.zig)
         devtools_mod.addImport("url", url_mod); // the MCP server's validateUrl (lane mcp1)

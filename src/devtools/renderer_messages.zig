@@ -88,6 +88,7 @@ pub const Settings = struct {
     back_forward_cache_ttl_seconds: u64,
     preferences: @import("platform").UserPreferences,
     js_memory_limit: ?usize = null,
+    unix_epoch: ?i64 = null,
     enable_test_utils: bool = false,
     enable_automation: bool = false,
 
@@ -102,6 +103,7 @@ pub const Settings = struct {
             .back_forward_cache_ttl_seconds = given.back_forward_cache_ttl_seconds,
             .preferences = given.preferences,
             .js_memory_limit = given.js_memory_limit,
+            .unix_epoch = given.unix_epoch,
             .enable_test_utils = given.enable_test_utils,
             .enable_automation = given.enable_automation,
         };
@@ -125,6 +127,7 @@ pub const Settings = struct {
             .back_forward_cache_ttl_seconds = self.back_forward_cache_ttl_seconds,
             .preferences = self.preferences,
             .js_memory_limit = self.js_memory_limit,
+            .unix_epoch = self.unix_epoch,
             .enable_test_utils = self.enable_test_utils,
             .enable_automation = self.enable_automation,
         };

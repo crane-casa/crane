@@ -137,10 +137,11 @@ pub const Site = struct {
         var reader = stream.reader(std.testing.io, &input);
         while (std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n") == null) try reader.interface.fillMore();
         const head_len = std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n").? + 4;
-        // A form's body, before the answer.
-        const body_len = try std.fmt.parseInt(usize, header(reader.interface.buffered()[0..head_len], "Content-Length") orelse "0", 10);
-        while (reader.interface.buffered().len < head_len + body_len) try reader.interface.fillMore();
-        const head = reader.interface.buffered()[0..head_len];
+        const head = try self.allocator.dupe(u8, reader.interface.buffered()[0..head_len]);
+        defer self.allocator.free(head);
+        // A request's body, before the answer, however long: nobody reads it.
+        const body_len = try std.fmt.parseInt(usize, header(head, "Content-Length") orelse "0", 10);
+        try reader.interface.discardAll(head_len + body_len);
         var parts = std.mem.tokenizeScalar(u8, head[0..std.mem.indexOf(u8, head, "\r\n").?], ' ');
         _ = parts.next() orelse return;
         const target = parts.next() orelse return;

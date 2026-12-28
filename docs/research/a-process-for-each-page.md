@@ -8,7 +8,7 @@ Design of December 27, 2026, brought up to date the same evening ([#691](https:/
 
 **A page's process** has one *browsing context group*: a tab, the popups that can reach it, all its frames, its dedicated workers, its back/forward cache, its layout, and the page half of each DevTools session with the engine's inspector.
 
-**A worker's process**: the shared workers of one site, and soon its service workers. It has no page, starts with the first of them and ends with the last.
+**A worker's process**: the shared workers and the service workers of one site. It has no page, starts with the first of them and ends with the last. The registrations are the browser's.
 
 | | Chrome | Firefox | Safari | Crane |
 |---|---|---|---|---|
@@ -44,11 +44,12 @@ In the middle of a script:
 | `window.open()` | a popup that can reach its opener is made in the same process |
 | permissions | one call for a site at its first question, then the browser's word of each change |
 | a blob URL that a page of another process made | a call for its data; of the page's own nothing but the name crosses, as they are made and as they go |
-| IndexedDB, Cache Storage, Web Locks (but `query()`, a call), BroadcastChannel, ports | nothing waits: messages |
+| IndexedDB, Cache Storage, Web Locks (but `query()`, a call), BroadcastChannel, ports, a service worker's events and clients | nothing waits: messages |
+| a fetch of a page that a service worker answers | the request, the answer and pieces of the bodies, by the browser; nothing where the worker listens for no fetches, which the page's process knows |
 
 ## A page's process, from start to end
 
-**What it is given:** `--type=page` and descriptor 3; all else is the first message: the program's build id, the browser context's settings, its heap's limits, its half of the frame ids. No path of the profile, no proxy or certificate, no other descriptor, no name of another page.
+**What it is given:** `--type=page` and descriptor 3; all else is the first message: the program's build id, the browser context's settings, its heap's limits, its half of the frame ids, and when the Unix epoch was on the clock that all processes read: `performance.timeOrigin` is measured from there in every page and worker, so that what one tells the other of time fits (HR-Time 4 has one such moment for all that can communicate; Chrome, Firefox and Safari estimate it for each page and worker anew). No path of the profile, no proxy or certificate, no other descriptor, no name of another page.
 
 **How it starts:** the program itself, by `posix_spawn`, on Linux and macOS: the page's process first and the browser beside it, so that the first page waits for one start and not for two. Then one more process waits, its engine started and its Browser made, for the next tab (Chrome's spare renderer, Firefox's preallocated processes, Safari's prewarmed one).
 
@@ -59,7 +60,7 @@ In the middle of a script:
 - **What stays alike:** the seed of V8's hash tables and the layout of the memory, one for all copies of a run. Chrome's have the program's layout in common, not the heap's. Whoever breaks into one page's process knows more of the next one's than there; he has still to get in.
 - **The sandbox** (piece 11) can allow it: the process that is copied never has a page, and each copy gives the right to make processes away before it hears of one. A page's process then cannot copy itself. It needs no more of the system than `clone` with `CLONE_PARENT`, in the browser's own namespace of processes; where that is refused, as some containers may, each process is started.
 
-**When it ends:** the channel closes, the system says how. The browser needs no last word: a page's process says each change of its tabs' history, their windows and its sessions' state ahead of whatever follows from it (as Chrome's renderer does; Firefox's parent and Safari's UI process hold the history in the same way). Clients hear `Inspector.targetCrashed` and `Target.targetCrashed` with the signal, in Chrome's words (Firefox 162 shows about:blank, Safari 27.3 ends the driver's session and with it every other page); WebDriver and MCP have their own. What the page held goes: transactions, locks, connections. A reload makes the same tab again in a new process, with its history and what its sessions had set. A process that ends before it has said a word has shown no page: another one takes its place, once.
+**When it ends:** the channel closes, the system says how. The browser needs no last word: a page's process says each change of its tabs' history, their windows and its sessions' state ahead of whatever follows from it (as Chrome's renderer does; Firefox's parent and Safari's UI process hold the history in the same way). Clients hear `Inspector.targetCrashed` and `Target.targetCrashed` with the signal, in Chrome's words (Firefox 162 shows about:blank, Safari 27.3 ends the driver's session and with it every other page); WebDriver and MCP have their own. What the page held goes: transactions, locks, connections; and with a worker's process the fetches that it was to answer, but no registration: the next event starts the service worker in a new one. A reload makes the same tab again in a new process, with its history and what its sessions had set. A process that ends before it has said a word has shown no page: another one takes its place, once.
 
 **When it does not answer:** its script is asked to stop, then the system ends the process, and the browser waits for neither. A client that sends the tab elsewhere gets the page it asked for, with the tab's history, and hears of no crash: the script is stopped after 1 s and the process ended 1 s later. (Chrome 160 answers and the old page stays, Firefox 162 and Safari 27.3 never answer.) A tab that closes is gone at once, as in all three; its process has 500 ms for each of the two (there up to 42 s). Where other tabs share the process and would go with it, both have about a second more: a script that hangs in a microtask is stopped later than another. `Runtime.terminateExecution` stops a script and never ends a process. None of it needs a change of the engine.
 
@@ -71,7 +72,7 @@ In the middle of a script:
 
 In `crane` on Linux and macOS, once
 
-- the service workers of two pages are one's (piece 8), and WebDriver's windows have processes (9);
+- WebDriver's windows have processes (piece 9);
 - 100 pages cost less than they do anywhere else (12);
 - the browser reads each message of a page's process to a client whole, and lets on only what is one message of that page's own session, an answer that is awaited or a page's event. A changed byte in one ended the client's connection, and with it every other page's, in the first run of a page's process that lies (December 27);
 - that page, which changes, cuts, repeats, drops and misdirects what a real page's process says, by chance, or claims by plan what is another page's, has run for an hour without a finding (`tests/devtools/page_process_lies_test.zig`).
@@ -123,11 +124,11 @@ A to D are who works on it; pieces of different letters go on beside each other.
 | 6 | Cache Storage, IndexedDB | D | run |
 | 7 | Cookies, localStorage, permissions, Web Locks, BroadcastChannel, blob URLs, Clear-Site-Data | C, A | run |
 | | **First landing, behind `--process-per-tab`** | | **December 31** |
-| 8 | Message ports between processes, shared workers in processes of their own; service workers | A; B | the first two run; January 8 |
+| 8 | Message ports between processes, shared workers in processes of their own; service workers | A; B | run |
 | 9 | A process that waits ready, the system's memory pressure, the web platform tests' runner; WebDriver's windows; the performance tools | A; open | the first three run; January 8 |
 | 12 | What 100 and 1,000 pages cost: less than anywhere else for 100 (398 MB); a page's process on Linux is a copy | A | January 9 |
 | | **On by default**, after a whole run of the web platform tests and the clients' suites in this form | all | **January 11** |
 | 10 | A navigation to another site and a popup that cannot reach its opener get a process of their own (the session history moves to the browser) | | January |
 | 11 | Frames of other sites in processes of their own (Reis et al., *Site Isolation*, USENIX Security 2019: 9 to 13 percent more memory in Chrome); the sandbox, which must leave the browser able to copy a process, and nothing in the channel may stand on a process's number | | February |
 
-Puppeteer's own suite passes as many tests with a process for each tab as in one process, but for two about service workers. What stands against January 11 are the service workers, the longest piece, and WebDriver.
+Of the 8,650 tests of Playwright's, chrome-devtools-mcp's and Puppeteer's own suites that pass in one process, eight do not with a process for each tab (December 27): requests to another origin that a script of Playwright's holds. The web platform tests of service workers are the same in both. What stands against January 11 is WebDriver.

@@ -50,6 +50,8 @@ pub fn installHooks() void {
     // creation, their active service worker decided then.
     @import("dom").service_worker_clients.install(.{
         .reserve = &service_worker.realm.reserveClient,
+        .owner_facts = &service_worker.realm.ownerFacts,
+        .reserve_for = &service_worker.realm.reserveFor,
         .route_of_reserved = &service_worker.realm.routeOfReserved,
         .created = &service_worker.realm.clientCreated,
         .navigation_over = &service_worker.realm.navigationOver,
