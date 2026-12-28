@@ -63,6 +63,7 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<div style='width: 60px; height: 60px; background: #ff0000; mask-image: url(\"data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 6 6%22><style>rect { display: none } rect:target { display: inline }</style><rect id=%22a%22 width=%223%22 height=%226%22/></svg>#a\")'></div>", &.{ .{ 10, 30, 0xFF0000 }, .{ 45, 30, 0xFFFFFF } } },
     // What a closed details shows all the same, as its ::details-content says so.
     .{ "<style>summary { display: block; height: 20px } details::details-content { content-visibility: visible; background: #00ff00 }</style><details><summary></summary><div style='height: 30px'></div></details>", &.{ .{ 10, 10, 0xFFFFFF }, .{ 10, 35, 0x00FF00 }, .{ 10, 55, 0xFFFFFF } } },
+    .{ "<style>summary { display: none } details { font: 40px/40px monospace } details::details-content { color: #0000ff }</style><details open><summary></summary>\u{2588}</details>", &.{.{ 10, 20, 0x0000FF }} },
     // An animation that waits makes a layer of its element, which is over what is positioned before it.
     .{ "<style>@keyframes k { from, to { transform: none } }</style><div style='position: absolute; width: 60px; height: 20px; background: #ff0000'></div><div style='width: 30px; height: 20px; background: #0000ff; animation: k 100s 100s paused'></div>", &.{ .{ 10, 10, 0x0000FF }, .{ 45, 10, 0xFF0000 } } },
     // A header of a table is there again in the next column.
