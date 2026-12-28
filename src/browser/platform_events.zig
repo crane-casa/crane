@@ -393,6 +393,7 @@ pub const PlatformEvents = struct {
         const loop: *EventLoop = @ptrCast(@alignCast(data.?));
         if (loop.scope) |scope| {
             dom.query_index.releaseAll(scope);
+            dom.style.restyle_memo.releaseAll(scope);
             _ = html.platform_state.releaseLayouts(scope, platform.monotonicNow(), 0);
         }
         if (loop.heap) |heap| _ = heap.relievePressure();

@@ -341,6 +341,10 @@ pub const Settings = struct {
             .will_read_frequently = settings.willReadFrequently orelse false, // 6.
         };
     }
+
+    fn cleared(self: Settings) image_sources.OutputBitmap.Clear {
+        return if (self.alpha) .transparent else .opaque_black;
+    }
 };
 
 /// The context object a `Context2D` is the state of, and the engine's steps
@@ -487,10 +491,7 @@ pub const Context2D = struct {
     /// pixel must be silently ignored", so its bitmap "starts off as opaque
     /// black" and clears to it (4.12.5.1.2).
     pub fn clearBitmap(self: *Context2D) void {
-        @memset(self.bitmap.pixels, 0);
-        if (self.settings.alpha) return;
-        var i: usize = 3;
-        while (i < self.bitmap.pixels.len) : (i += 4) self.bitmap.pixels[i] = 255;
+        self.bitmap.clear(self.settings.cleared());
     }
 
     pub fn deinit(self: *Context2D) void {
@@ -830,6 +831,27 @@ const Span = struct {
             .end_row = @intFromFloat(@ceil(bottom)),
         };
     }
+
+    const none: Span = .{ .first_column = 0, .end_column = 0, .first_row = 0, .end_row = 0 };
+
+    /// Of the pixels that `bounds` touches, which are these, those that it covers wholly; `none` where it covers none so.
+    fn whole(self: Span, bounds: Rect) Span {
+        var inside = self;
+        // (A side that is a fraction of the way into its pixel leaves that one out.)
+        if (bounds.left > @as(f64, @floatFromInt(self.first_column))) inside.first_column += 1;
+        if (bounds.top > @as(f64, @floatFromInt(self.first_row))) inside.first_row += 1;
+        if (bounds.right < @as(f64, @floatFromInt(self.end_column))) inside.end_column -= 1;
+        if (bounds.bottom < @as(f64, @floatFromInt(self.end_row))) inside.end_row -= 1;
+        return if (inside.first_column < inside.end_column and inside.first_row < inside.end_row) inside else none;
+    }
+
+    fn hasRow(self: Span, row: usize) bool {
+        return row >= self.first_row and row < self.end_row;
+    }
+
+    fn isAll(self: Span, bitmap: *const image_sources.OutputBitmap) bool {
+        return self.first_column == 0 and self.first_row == 0 and self.end_column == bitmap.width and self.end_row == bitmap.height;
+    }
 };
 
 /// Paint `color` over the area `outer` covers less what `inner` covers
@@ -839,16 +861,27 @@ fn paint(bitmap: *image_sources.OutputBitmap, outer: Rect, inner: ?Rect, color: 
     if (outer.isEmpty() or color.a == 0) return;
     const span = Span.of(bitmap, outer) orelse return;
     const stride = @as(usize, bitmap.width) * 4;
+    const pixels = bitmap.drawable();
+    // The middle of a filled rectangle is one color, and takes no arithmetic of its own for a pixel.
+    const middle: Span = if (inner == null) span.whole(outer) else .none;
+    const source = color.premultipliedSource(1);
     var row = span.first_row;
     while (row < span.end_row) : (row += 1) {
+        const has_middle = middle.hasRow(row);
+        if (has_middle) {
+            const line = image_sources.asPixels(pixels[row * stride ..][0..stride])[middle.first_column..middle.end_column];
+            if (source[3] == 255) @memset(line, source) else for (line) |*pixel| image_sources.sourceOver(pixel, source);
+        }
         var column = span.first_column;
         while (column < span.end_column) : (column += 1) {
+            if (has_middle and column == middle.first_column) column = middle.end_column;
+            if (column == span.end_column) break;
             var covered = outer.coverage(column, row);
             if (inner) |hole| if (!hole.isEmpty()) {
                 covered -= hole.coverage(column, row);
             };
             if (covered <= 0) continue;
-            const pixel: *[4]u8 = bitmap.pixels[row * stride + column * 4 ..][0..4];
+            const pixel: *[4]u8 = pixels[row * stride + column * 4 ..][0..4];
             image_sources.sourceOver(pixel, color.premultipliedSource(covered));
         }
     }
@@ -997,15 +1030,25 @@ pub fn clearRect(state: *Context2D, x: f64, y: f64, w: f64, h: f64) void {
     const rect = exact.clipped(mapped(exact.transform, x, y, w, h));
     if (rect.isEmpty()) return;
     const span = Span.of(bitmap, rect) orelse return;
+    const middle = span.whole(rect);
+    const cleared = state.settings.cleared();
+    if (middle.isAll(bitmap)) return bitmap.clear(cleared);
+    // What is clear already stays so, whatever part of it is cleared.
+    if (bitmap.cleared == cleared) return;
     const stride = @as(usize, bitmap.width) * 4;
+    const pixels = bitmap.drawable();
     var row = span.first_row;
     while (row < span.end_row) : (row += 1) {
+        const has_middle = middle.hasRow(row);
+        if (has_middle) @memset(image_sources.asPixels(pixels[row * stride ..][0..stride])[middle.first_column..middle.end_column], cleared.pixel());
         var column = span.first_column;
         while (column < span.end_column) : (column += 1) {
+            if (has_middle and column == middle.first_column) column = middle.end_column;
+            if (column == span.end_column) break;
             const covered = rect.coverage(column, row);
             if (covered <= 0) continue;
             const keep: u8 = @intFromFloat(@round((1 - std.math.clamp(covered, 0, 1)) * 255));
-            const pixel: *[4]u8 = bitmap.pixels[row * stride + column * 4 ..][0..4];
+            const pixel: *[4]u8 = pixels[row * stride + column * 4 ..][0..4];
             for (pixel) |*channel| channel.* = image_sources.premultiply(channel.*, keep);
             // alpha false: "clearRect() always results in opaque black
             // pixels" (4.12.5.1.2).
@@ -1299,6 +1342,76 @@ test "clearRect clears what it covers; strokeRect traces the rectangle's outline
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255 }, state.bitmap.pixels[0..4]);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, state.bitmap.pixels[(1 * 4 + 1) * 4 ..][0..4]);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255 }, state.bitmap.pixels[(3 * 4 + 3) * 4 ..][0..4]);
+}
+
+test "a rectangle of any place and size gives the pixels that its cover of each one gives" {
+    const allocator = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(1974);
+    const random = prng.random();
+    var expected: [13 * 11][4]u8 = undefined;
+    for (0..4000) |turn| {
+        var state = Context2D.init(allocator);
+        defer state.deinit();
+        try state.bitmap.resize(13, 11);
+        state.settings.alpha = random.boolean();
+        random.bytes(state.bitmap.drawable());
+        // (Premultiplied: no color is more than its alpha.)
+        for (image_sources.asPixels(state.bitmap.drawable())) |*pixel| {
+            if (!state.settings.alpha) pixel[3] = 255;
+            for (pixel[0..3]) |*channel| channel.* = @min(channel.*, pixel[3]);
+        }
+        @memcpy(&expected, image_sources.asPixels(state.bitmap.drawable()));
+        if (random.boolean()) state.drawing.transform = .{ .a = random.float(f64) * 4 - 2, .d = 1.5, .e = @floatFromInt(random.intRangeAtMost(i32, -3, 9)), .f = random.float(f64) };
+        if (turn % 4 == 0) {
+            var path: canvas_path.Path = .{};
+            defer path.deinit(allocator);
+            try (canvas_path.Builder{ .allocator = allocator, .path = &path }).rect(2, 1, 7, 8);
+            try state.clip(path.commands.items, ._nonzero_);
+        }
+        var at: [4]f64 = undefined;
+        for (&at) |*number| number.* = if (random.boolean()) @floatFromInt(random.intRangeAtMost(i32, -4, 16)) else random.float(f64) * 20 - 4;
+        const color: Color = .{ .r = random.int(u8), .g = random.int(u8), .b = random.int(u8), .a = if (random.boolean()) 255 else random.int(u8) };
+        state.drawing.fill_style = .{ .color = color };
+        const is_clear = random.boolean();
+        // Each pixel by itself, as the two are defined.
+        const exact = exactPainting(&state).?;
+        const rect = exact.clipped(mapped(exact.transform, at[0], at[1], at[2], at[3]));
+        for (&expected, 0..) |*pixel, i| {
+            const covered = rect.coverage(i % 13, i / 13);
+            if (covered <= 0) continue;
+            if (!is_clear) {
+                image_sources.sourceOver(pixel, color.premultipliedSource(covered));
+                continue;
+            }
+            const keep: u8 = @intFromFloat(@round((1 - covered) * 255));
+            for (pixel) |*channel| channel.* = image_sources.premultiply(channel.*, keep);
+            if (!state.settings.alpha) pixel[3] = 255;
+        }
+        if (is_clear) clearRect(&state, at[0], at[1], at[2], at[3]) else fillRect(&state, at[0], at[1], at[2], at[3]);
+        try std.testing.expectEqualSlices([4]u8, &expected, image_sources.asPixels(state.bitmap.drawable()));
+    }
+}
+
+test "a canvas that nobody has drawn on since it was cleared is not cleared again" {
+    const allocator = std.testing.allocator;
+    var state = Context2D.init(allocator);
+    defer state.deinit();
+    try state.bitmap.resize(8, 8);
+    try std.testing.expectEqual(.transparent, state.bitmap.cleared.?);
+    fillRect(&state, 1, 1, 2, 2);
+    try std.testing.expectEqual(null, state.bitmap.cleared);
+    clearRect(&state, 1, 1, 2, 2);
+    try std.testing.expectEqual(null, state.bitmap.cleared);
+    clearRect(&state, -1, 0, 10, 8);
+    try std.testing.expectEqual(.transparent, state.bitmap.cleared.?);
+    // (Nor is a part of it.)
+    clearRect(&state, 0.5, 1, 2, 2);
+    try std.testing.expectEqual(.transparent, state.bitmap.cleared.?);
+    // Without alpha it is another color that a cleared pixel has.
+    state.settings.alpha = false;
+    clearRect(&state, 0, 0, 8, 8);
+    try std.testing.expectEqual(.opaque_black, state.bitmap.cleared.?);
+    for (0..64) |i| try std.testing.expectEqual([4]u8{ 0, 0, 0, 255 }, state.bitmap.pixels[i * 4 ..][0..4].*);
 }
 
 test "save and restore carry the matrix and the clipping region; reset ends both and empties the path" {

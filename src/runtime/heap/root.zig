@@ -5588,22 +5588,49 @@ pub const Engine = struct {
             self.decommitIn(&self.satellite, now_ms, min_age_ms, budget, &result);
             self.decommitBitmapPages(&self.satellite);
         }
+        self.decommitShared(now_ms, min_age_ms, budget, &result);
+        return result;
+    }
+
+    /// `decommitAged` for the two partitions that threads share, each under its own lock and not both at once.
+    fn decommitShared(self: *Engine, now_ms: u32, min_age_ms: u32, budget: usize, result: *DecommitResult) void {
         {
             std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.objects.mutex);
             self.returnClaimsOf(&self.objects);
-            self.decommitIn(&self.objects, now_ms, min_age_ms, budget, &result);
+            self.decommitIn(&self.objects, now_ms, min_age_ms, budget, result);
             self.decommitBitmapPages(&self.objects);
         }
         if (self.bytes.lo != self.bytes.hi) {
             std.Io.Threaded.mutexLockUncancelable(&self.bytes.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.bytes.mutex);
-            self.decommitIn(&self.bytes, now_ms, min_age_ms, budget, &result);
-            self.decommitBytesRunsAged(&self.bytes, now_ms, min_age_ms, budget, &result);
-            self.discardPendingHugeAged(&self.bytes, now_ms, min_age_ms, &result);
+            self.decommitIn(&self.bytes, now_ms, min_age_ms, budget, result);
+            self.decommitBytesRunsAged(&self.bytes, now_ms, min_age_ms, budget, result);
+            self.discardPendingHugeAged(&self.bytes, now_ms, min_age_ms, result);
             self.decommitBitmapPages(&self.bytes);
         }
+    }
+
+    /// `decommitAged` of a heap that is no window agent's, a Profile's: any thread may ask, while others take from the heap and give to it. The locks
+    /// are let go after every `shared_slice` spans or runs, for a thread that waits to allocate waits for that many system calls at most.
+    pub fn decommitSharedAged(self: *Engine, now_ms: u32, min_age_ms: u32) DecommitResult {
+        invariant.assert(self.config.general_heap, @src());
+        var result: DecommitResult = .{};
+        // What the caller's own agent keeps of it for its next allocation (Browser.init `profile_cache`).
+        self.flushCachesOfThisThread(now_ms -% min_age_ms);
+        self.decommitShared(now_ms, min_age_ms, shared_slice, &result);
         return result;
+    }
+
+    /// The most spans or runs that `decommitSharedAged` gives back at a time.
+    pub const shared_slice: usize = 8;
+
+    /// Memory pressure on such a heap: all that is free in it now goes back, whenever it was freed. What other threads free meanwhile is not waited for.
+    pub fn relieveSharedPressure(self: *Engine) void {
+        const now = self.stats();
+        // (Each call gives back `shared_slice` at least where it says that there is more.)
+        var calls = (now.objects.spans_empty + now.bytes.spans_empty) / shared_slice + 1;
+        while (calls != 0) : (calls -= 1) if (!self.decommitSharedAged(self.now_ms.load(.monotonic), 0).more) return;
     }
 
     fn decommitIn(self: *Engine, p: *Partition, now_ms: u32, min_age_ms: u32, budget: usize, result: *DecommitResult) void {

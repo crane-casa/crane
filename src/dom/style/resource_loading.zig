@@ -755,13 +755,29 @@ const read_longhands = [_]css.properties.Longhand{
 /// base URL or another referrer, though it reads the same (css.computed_style.interchangeable).
 fn usesOthers(was: *const css.computed_style.ComputedStyle, now: *const css.computed_style.ComputedStyle) bool {
     if (was == now) return false;
-    inline for (read_longhands) |property| {
-        const place = comptime css.computed_style.groups.location[@backingInt(property)];
-        const a = was.slots[place.group];
-        const b = now.slots[place.group];
-        if (a != b and !css.computed_style.identical(a[place.index], b[place.index]) and !css.computed_style.interchangeable(css.style_values.Value, a[place.index], b[place.index])) return true;
+    // A group that both have is the same in all of its values: most styles that are made again differ in one or two.
+    inline for (comptime groupsOf(&read_longhands)) |group| {
+        const a = was.slots[group];
+        const b = now.slots[group];
+        if (a != b) inline for (read_longhands) |property| {
+            const place = comptime css.computed_style.groups.location[@backingInt(property)];
+            if (comptime place.group != group) continue;
+            if (!css.computed_style.identical(a[place.index], b[place.index]) and !css.computed_style.interchangeable(css.style_values.Value, a[place.index], b[place.index])) return true;
+        };
     }
     return false;
+}
+
+/// The groups of a computed style in which `properties` are, each once.
+fn groupsOf(comptime properties: []const css.properties.Longhand) []const usize {
+    comptime {
+        var found: []const usize = &.{};
+        for (properties) |property| {
+            const group: usize = css.computed_style.groups.location[@backingInt(property)].group;
+            if (std.mem.indexOfScalar(usize, found, group) == null) found = found ++ [_]usize{group};
+        }
+        return found;
+    }
 }
 
 /// Font Loading 3 §3.1 environment changes only notify a set that already

@@ -1,5 +1,5 @@
-//! A client that connects to drive the browser will most likely open an https page: the platform's trust store is read from then on, and a program that only asks for
-//! /json/version, or that no client has come to, does without (src/fetch/network/trust_ahead.zig; macOS takes 70 to 130 ms for it, once for the process).
+//! A client that drives the browser may never open an https page: the platform's trust store is not read because one has come (macOS holds 2 to 4 MB more once it
+//! is read, and takes 70 to 130 ms for it). It is read when a transfer to an https server begins (src/fetch/network/trust_ahead.zig; tests/fetch/sites2_trust_ahead_test.zig).
 
 const std = @import("std");
 const testing = std.testing;
@@ -19,7 +19,7 @@ const System = struct {
     }
 };
 
-test "the first client has the platform's trust store read ahead; a server that nobody drives leaves it unread" {
+test "a client that comes leaves the platform's trust store unread" {
     if (platform.capabilities.system_trust_store == .unsupported) return error.SkipZigTest;
     var roots: platform.adapter.SystemRoots = .{ .read = System.read };
     defer roots.arena.deinit();
@@ -46,6 +46,6 @@ test "the first client has the platform's trust store read ahead; a server that 
         try testing.expectEqual(@as(u16, 101), client.upgrade_status);
         (try client.call("Browser.getVersion", "{}", "")).deinit();
         network.trust_ahead.settle();
-        try testing.expectEqual(@as(u32, 1), System.reads.load(.acquire));
+        try testing.expectEqual(@as(u32, 0), System.reads.load(.acquire));
     }
 }

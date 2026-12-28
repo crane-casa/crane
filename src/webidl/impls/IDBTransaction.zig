@@ -498,9 +498,9 @@ fn enqueueRequest(instance: *runtime.Instance, source: *runtime.Instance, operat
     // frees it with its pending work. A queue failure calls neither run nor
     // drop, so the work is taken back and the caller keeps every native
     // argument. After a successful schedule() the task is not touched.
-    task.pending.appendAssumeCapacity(.{ .source = source, .source_realm = source.ctx, .request = request, .request_realm = request.ctx, .cursor_realm = if (operation.cursor) |cursor| cursor.ctx else null, .root = root, .cursor_root = cursor_root, .operation = captured });
+    task.pending.pushBackAssumeCapacity(.{ .source = source, .source_realm = source.ctx, .request = request, .request_realm = request.ctx, .cursor_realm = if (operation.cursor) |cursor| cursor.ctx else null, .root = root, .cursor_root = cursor_root, .operation = captured });
     task.schedule() catch |err| {
-        _ = task.pending.pop();
+        _ = task.pending.popBack();
         return err;
     };
     return request;
@@ -519,9 +519,9 @@ fn enqueueInternal(instance: *runtime.Instance, source: *runtime.Instance, opera
     captured.target_realm = source.ctx;
     // The task's before it is queued, and taken back on a queue failure, as
     // in enqueueRequest: after a successful schedule() the task is not touched.
-    task.pending.appendAssumeCapacity(.{ .source = source, .source_realm = source.ctx, .request = null, .root = root, .operation = captured });
+    task.pending.pushBackAssumeCapacity(.{ .source = source, .source_realm = source.ctx, .request = null, .root = root, .operation = captured });
     task.schedule() catch |err| {
-        _ = task.pending.pop();
+        _ = task.pending.popBack();
         return err;
     };
 }
@@ -534,7 +534,8 @@ const TransactionTask = struct {
     realm: runtime.Context,
     backend: *BackendTransaction,
     root: ?engine.Owned,
-    pending: std.ArrayList(Work) = .empty,
+    /// What waits for its task, in order: the next one goes from the front (GitHub #2001).
+    pending: std.Deque(Work) = .empty,
     current: ?Work = null,
     queued: bool = false,
     queued_task: dom.indexeddb.DatabaseTaskHandle = .{},
@@ -609,7 +610,7 @@ const TransactionTask = struct {
         // Its commit is being written on the storage sequence: the job's
         // task wakes this one when it is done (no task meanwhile, once every
         // request had its event).
-        if (self.pending.items.len == 0 and self.backend.commitWriting()) return;
+        if (self.pending.len == 0 and self.backend.commitWriting()) return;
         if (!self.realm.hasEngine()) return;
         // A closing worker's loop drops a task before queueTask returns
         // (WorkerEventLoop.queueTask), and the drop's cancel can free this
@@ -668,13 +669,14 @@ const TransactionTask = struct {
         // empty, then run commit a transaction with transaction" - in the
         // task of its last request's event.
         self.commitAhead();
-        if (self.pending.items.len != 0 or self.backend.state != .active) self.schedule() catch self.failScheduling();
+        if (self.pending.len != 0 or self.backend.state != .active) self.schedule() catch self.failScheduling();
     }
 
     /// Whether the transaction's request list has one left. An index that is
     /// filled is not a request: no event comes for it.
     fn hasRequests(self: *const TransactionTask) bool {
-        for (self.pending.items) |*work| if (work.request != null) return true;
+        var works = self.pending.iterator();
+        while (works.nextPtr()) |work| if (work.request != null) return true;
         return false;
     }
 
@@ -695,7 +697,8 @@ const TransactionTask = struct {
     fn commitAhead(self: *TransactionTask) void {
         if (!self.commitsNext()) return;
         // A cursor that moves on is what script holds, and moves in its task.
-        for (self.pending.items) |*work| if (work.operation.kind == .iterate_cursor and work.outcome == null) return;
+        var works = self.pending.iterator();
+        while (works.nextPtr()) |work| if (work.operation.kind == .iterate_cursor and work.outcome == null) return;
         self.commitNow();
     }
 
@@ -720,16 +723,18 @@ const TransactionTask = struct {
     /// transaction (step 5.3) in the task of the request that failed, after
     /// the events before it.
     fn executeAhead(self: *TransactionTask) bool {
-        if (self.pending.items.len == 0) return true;
+        if (self.pending.len == 0) return true;
         if (!self.realm.hasEngine()) return false;
         engine.runInRealm(self.realm, aheadSteps, self) catch return false;
-        for (self.pending.items) |*work| (work.outcome orelse return false) catch return false;
+        var works = self.pending.iterator();
+        while (works.nextPtr()) |work| (work.outcome orelse return false) catch return false;
         return true;
     }
 
     fn aheadSteps(data: ?*anyopaque) void {
         const self: *TransactionTask = @ptrCast(@alignCast(data.?));
-        for (self.pending.items) |*work| {
+        var works = self.pending.iterator();
+        while (works.nextPtr()) |work| {
             if (work.outcome != null) continue;
             if (work.retired()) {
                 // Not to be touched, and nobody hears of it.
@@ -783,7 +788,8 @@ const TransactionTask = struct {
                 internal.aborted = true;
                 internal.finish_event_fired = true;
             }
-            for (self.pending.items) |work| {
+            var works = self.pending.iterator();
+            while (works.nextPtr()) |work| {
                 const request_realm = work.request_realm orelse continue;
                 if (!request_realm.hasEngine()) continue;
                 const request = work.request orelse continue;
@@ -813,7 +819,7 @@ const TransactionTask = struct {
                 return err;
             };
         };
-        if (self.pending.items.len == 0) {
+        if (self.pending.len == 0) {
             if (self.backend.state == .active) return;
             // Null: the commit is being written; its job wakes this task.
             _ = (try finishTransaction(self.instance, internal.aborted)) orelse return;
@@ -822,7 +828,7 @@ const TransactionTask = struct {
         }
         // ED 5.6.5: execute FIFO; remove the request before dispatch so a cursor
         // can place the same request again from its success event.
-        self.current = self.pending.orderedRemove(0);
+        self.current = self.pending.popFront().?;
         const work = &self.current.?;
         // Retired request globals run no script. The task still releases the
         // operation and its roots after this queued step returns.
@@ -929,7 +935,10 @@ const TransactionTask = struct {
         // Releasing pending roots can synchronously destroy wrappers. This
         // task is detached before that starts and remains its own last holder.
         self.running = true;
-        for (self.pending.items) |*work| work.deinit();
+        while (self.pending.popFront()) |waiting| {
+            var work = waiting;
+            work.deinit();
+        }
         self.pending.deinit(self.allocator);
         if (self.current) |*work| work.deinit();
         if (self.root) |root| root.release();

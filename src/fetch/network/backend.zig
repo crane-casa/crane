@@ -198,9 +198,10 @@ pub const NetworkRequest = struct {
     /// Not a request, but what one will need, made before anybody asks for it.
     early: Early = .no,
     /// The IP address spaces that the request may connect to (Local Network
-    /// Access 3.1.1): one whose connection turns out to be in another ends
-    /// before a byte of it goes out (NetworkError.LocalNetworkAccess). Of the
-    /// address that the connection has, whatever the name resolved to before.
+    /// Access 3.1.1): there is no connection to an address in another, and one
+    /// for whose server no other address is left ends as
+    /// NetworkError.LocalNetworkAccess. So does one that would go out on a
+    /// connection that is there already, to such an address.
     reach: address_space.Reach = .all,
     /// Emulated network conditions (CDP Network.emulateNetworkConditions*):
     /// minimum start latency in ms and download/upload throughput caps in
