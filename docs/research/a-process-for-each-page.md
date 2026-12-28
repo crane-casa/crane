@@ -131,4 +131,4 @@ A to D are who works on it; pieces of different letters go on beside each other.
 | 10 | A navigation to another site and a popup that cannot reach its opener get a process of their own (the session history moves to the browser) | | January |
 | 11 | Frames of other sites in processes of their own (Reis et al., *Site Isolation*, USENIX Security 2019: 9 to 13 percent more memory in Chrome); the sandbox, which must leave the browser able to copy a process, and nothing in the channel may stand on a process's number | | February |
 
-Puppeteer's own suite passes as many tests with a process for each tab as in one process, but for two about service workers. What stands against January 11 are the service workers, the longest piece, and WebDriver.
+Of the 8,650 tests of Playwright's, chrome-devtools-mcp's and Puppeteer's own suites that pass in one process, 11 do not with a process for each tab (December 27), none of them about service workers, whose web platform tests are the same in both. What stands against January 11 is WebDriver.
