@@ -105,8 +105,8 @@ pub const EventLoop = struct {
     /// While a drain walks `tasks` (`drainTasks`): the slots it already took
     /// a task out of and has not compacted - `[drain_kept, drain_read)`,
     /// stale copies of tasks that ran or were dropped - which
-    /// `discardDocumentTasks` must not read. Both 0, and `draining` false,
-    /// between drains.
+    /// `discardDocumentTasks` and `leave` must not read. Both 0, and
+    /// `draining` false, between drains.
     drain_kept: usize = 0,
     drain_read: usize = 0,
     draining: bool = false,
@@ -196,6 +196,11 @@ pub const EventLoop = struct {
     /// goes with the loop's end, dropped. Null for a loop whose host keeps
     /// no such flag.
     agent_killed: ?*const std.atomic.Value(bool) = null,
+    /// Asked on the loop's thread at each boundary once the agent is killed:
+    /// whether the loop is that thread's still, or another one's, which goes on
+    /// without it (`leave`; BrowserHost.askWhoEnds). It returns when the loop
+    /// is this thread's to touch. Null for a loop that nobody leaves behind.
+    owner: ?Owner = null,
     /// A timer callback's script killed the agent, as `afterTimerTask`'s
     /// check found: the timer poll running now stops (`killedAfterTimer`
     /// reads it, so a callback costs one load of the flag; GH #418).
@@ -255,6 +260,12 @@ pub const EventLoop = struct {
     input_tasks: std.ArrayListUnmanaged(Task) = .empty,
     /// While a drain walks `input_tasks`: the ones it took out.
     input_read: usize = 0,
+
+    /// While `runPosted` runs what other threads posted: the batch, and how
+    /// many of it are taken. Whoever leaves the loop meanwhile finds the rest
+    /// here (`leave`).
+    batch: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty,
+    batch_read: usize = 0,
 
     /// What runs BETWEEN tasks, ahead of the page's queued ones, in the
     /// order it came (`runBetweenTasks`; GH #220, [ruling busynav1-1]):
@@ -368,6 +379,13 @@ pub const EventLoop = struct {
     /// with no Browser heap (a test's). BORROWED from the Browser's scope,
     /// which outlives the loop.
     heap: ?*runtime.heap.Engine = null,
+
+    /// The heap of the Browser's Profile, where the network has its bodies and
+    /// its decoders: it is no loop's, so that an idle turn of any of the
+    /// Profile's Browsers gives back what is free in it too
+    /// (`decommitWhenIdle`). Null without a Profile. BORROWED: the Browser
+    /// holds the Profile until after its loop has ended.
+    profile_heap: ?*runtime.heap.Engine = null,
 
     /// The window agent's Browser, whose documents' query indexes an idle
     /// loop frees (`releaseMemoryWhenIdle`). Null for a worker's loop, which
@@ -548,19 +566,31 @@ pub const EventLoop = struct {
     /// come to, as in the turn that the agent was killed in. Who posted it may
     /// wait for it: a host's command (BrowserHost.call), whose caller hears
     /// that the Browser is gone. The page's own tasks stand as they are.
+    ///
+    /// The loop's thread may stand in a task that nothing ends, and another
+    /// thread be here (BrowserHost.leaveBehindIfStuck, GitHub #2053). That task,
+    /// and what ran before it in the same drain or batch, is taken: its entry
+    /// is a stale copy, and what it carried is its own to free.
     pub fn leave(self: *Self) void {
         self.sink.close();
-        dropPosted(&self.tasks);
-        dropPosted(&self.input_tasks);
-        dropPosted(&self.between_tasks);
-        for (0..self.suspended.items.len) |at| dropPosted(&self.suspended.items[at].tasks);
+        while (self.batch_read < self.batch.items.len) {
+            const item = self.batch.items[self.batch_read];
+            self.batch_read += 1;
+            item.drop(item.data);
+        }
+        dropPosted(&self.tasks, 0, self.drain_kept);
+        dropPosted(&self.tasks, self.drain_read, null);
+        dropPosted(&self.input_tasks, self.input_read, null);
+        dropPosted(&self.between_tasks, 0, null);
+        for (0..self.suspended.items.len) |at| dropPosted(&self.suspended.items[at].tasks, 0, null);
     }
 
-    /// Each once: a build that looks for leaks ends the loop behind `leave`.
-    fn dropPosted(tasks: *std.ArrayListUnmanaged(Task)) void {
-        var at: usize = 0;
+    /// Those of `tasks` from `first` on, up to `end` or the last. Each once: a
+    /// build that looks for leaks ends the loop behind `leave`.
+    fn dropPosted(tasks: *std.ArrayListUnmanaged(Task), first: usize, end: ?usize) void {
+        var at = first;
         // (By their places: what one frees may queue another.)
-        while (at < tasks.items.len) : (at += 1) {
+        while (at < end orelse tasks.items.len) : (at += 1) {
             const task = tasks.items[at];
             if (!task.posted) continue;
             tasks.items[at].posted = false;
@@ -976,7 +1006,10 @@ pub const EventLoop = struct {
         // each task ends (allocator-hardening design 3.5; Chrome purges its
         // scheduler-loop quarantine at each task's end, 541ac7163f78).
         if (self.heap) |h| {
-            h.setNow(realMonotonicMs());
+            const now_ms = realMonotonicMs();
+            h.setNow(now_ms);
+            // (What a thread frees there from now on is as old as this turn.)
+            if (self.profile_heap) |of_profile| of_profile.setNow(now_ms);
             h.beginTask();
         }
         defer if (self.heap) |h| h.endTask();
@@ -1362,7 +1395,8 @@ pub const EventLoop = struct {
     /// Step 6, the heap's half: on a turn of an idle stretch past
     /// memory_release.idle_delay_ns, decommit the heap's spans that have been
     /// empty for heap.decommit_age_ms (design 5.1: libpas's 1.5 s on Mac),
-    /// on this thread - the node partition has no lock - in slices of
+    /// on this thread - the node partition has no lock - and then those of the
+    /// Profile's heap, in slices of
     /// `decommit_slice_spans` while `decommit_turn_ns` lasts (Chrome keeps
     /// its foreground reclaim to about a millisecond). Asks again when the
     /// next empty span comes of age, on the idle turn the loop wakes for
@@ -1387,15 +1421,22 @@ pub const EventLoop = struct {
         const now_ms = realMonotonicMs();
         if (self.heap_decommit_due_ms) |due| if (@as(i32, @bitCast(now_ms -% due)) < 0) return;
         h.setNow(now_ms);
+        if (self.profile_heap) |of_profile| of_profile.setNow(now_ms);
         self.heap_decommit_due_ms = null;
-        while (true) {
-            const result = h.decommitAged(now_ms, runtime.heap.decommit_age_ms, decommit_slice_spans);
-            if (result.next_due_ms) |due| self.heap_decommit_due_ms = due;
-            if (!result.more) break;
-            if (realMonotonicNs() - now_ns >= decommit_turn_ns) {
-                // The rest on the next idle turn.
-                self.heap_decommit_due_ms = now_ms;
-                break;
+        for ([_]?*runtime.heap.Engine{ h, self.profile_heap }) |either| {
+            const heap = either orelse continue;
+            while (true) {
+                const result = if (heap == h) heap.decommitAged(now_ms, runtime.heap.decommit_age_ms, decommit_slice_spans) else heap.decommitSharedAged(now_ms, runtime.heap.decommit_age_ms);
+                if (result.next_due_ms) |due| {
+                    const is_sooner = if (self.heap_decommit_due_ms) |other| @as(i32, @bitCast(due -% other)) < 0 else true;
+                    if (is_sooner) self.heap_decommit_due_ms = due;
+                }
+                if (!result.more) break;
+                if (realMonotonicNs() - now_ns >= decommit_turn_ns) {
+                    // The rest on the next idle turn.
+                    self.heap_decommit_due_ms = now_ms;
+                    return;
+                }
             }
         }
         if (self.heap_decommit_due_ms == null) self.heap_decommit_idle_done = true;
@@ -1529,22 +1570,25 @@ pub const EventLoop = struct {
     /// Once a task's script reaches the agent's memory limit, the rest of
     /// the batch never runs (`agentKilled`; GH #418).
     fn runPostedWith(self: *Self, classify: Classify, after: AfterTask) bool {
-        var posted: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty;
-        defer posted.deinit(self.allocator);
-        self.sink.takeAll(&posted, self.allocator) catch return false;
-        if (posted.items.len == 0) return false;
+        invariant.assert(self.batch.items.len == 0, @src());
+        self.sink.takeAll(&self.batch, self.allocator) catch return false;
+        if (self.batch.items.len == 0) return false;
+        defer {
+            self.batch.clearAndFree(self.allocator);
+            self.batch_read = 0;
+        }
         // As in a drain: a test's documents are no real ones.
         const real = self.documents_are_real;
         self.documents_are_real = classify == classifyTask;
         defer self.documents_are_real = real;
-        for (posted.items, 0..) |item, i| {
+        while (self.batch_read < self.batch.items.len) {
             // What the page's scheduler raised meanwhile goes first; the turn
             // may be over with it, and the next one's drain has the rest.
             if (self.scheduled.any(.raised)) {
                 @branchHint(.unlikely);
                 self.runRaised(classify, after);
                 if (self.turn_over) {
-                    for (posted.items[i..]) |rest| queueTask(self, taskOfPosted(rest));
+                    for (self.batch.items[self.batch_read..]) |rest| queueTask(self, taskOfPosted(rest));
                     break;
                 }
             }
@@ -1554,10 +1598,11 @@ pub const EventLoop = struct {
             // sink, they are no longer the sink's to drop.
             if (self.agentKilled()) {
                 @branchHint(.unlikely);
-                for (posted.items[i..]) |rest| rest.drop(rest.data);
+                for (self.batch.items[self.batch_read..]) |rest| rest.drop(rest.data);
                 break;
             }
-            const task = taskOfPosted(item);
+            const task = taskOfPosted(self.batch.items[self.batch_read]);
+            self.batch_read += 1;
             if (task.document == null) {
                 self.runTask(task, after);
                 continue;
@@ -1568,6 +1613,8 @@ pub const EventLoop = struct {
                 .gone => self.runOrDrop(task, after),
             }
         }
+        // And at the boundary after the last one, before the batch goes.
+        _ = self.agentKilled();
         return true;
     }
 
@@ -1608,10 +1655,28 @@ pub const EventLoop = struct {
         return !queue.isEmpty() or queue.finalizersWaiting();
     }
 
+    pub const Owner = struct {
+        context: *anyopaque,
+        ask: *const fn (context: *anyopaque) void,
+    };
+
     /// Whether the loop's agent is killed - its script reached its memory
     /// limit, or its host ended it (`agent_killed`): one load, at every task
-    /// boundary.
+    /// boundary. With the agent killed it is settled here whose the loop is
+    /// (`owner`), before the queues are touched. Not with a script beneath, as
+    /// where a command asks for turns in a pause: that one may never end, and
+    /// such a turn is refused (`in_run_once`).
     pub inline fn agentKilled(self: *const Self) bool {
+        if (self.isKilled()) {
+            @branchHint(.unlikely);
+            if (self.owner) |owner| if (!engine.hasRunningScript(self.agent)) owner.ask(owner.context);
+            return true;
+        }
+        return false;
+    }
+
+    /// `agentKilled` inside a task.
+    fn isKilled(self: *const Self) bool {
         const flag = self.agent_killed orelse return false;
         return flag.load(.acquire);
     }
@@ -1911,8 +1976,8 @@ pub const EventLoop = struct {
         // The tasks queued before the drain began: `drain_read` walks them.
         // Those left waiting are `self.tasks.items[0..drain_kept]`; while a
         // task runs, `[drain_kept, drain_read)` holds none - stale copies
-        // (nothing reads the queue's tasks during a drain but the drain and
-        // `discardDocumentTasks`, which skips that range; nothing but a
+        // (nothing reads the queue's tasks during a drain but the drain,
+        // `discardDocumentTasks` and `leave`, which skip that range; nothing but a
         // drain and `deinit` removes from it, and queueing appends past
         // `end`, where the walk never goes).
         const end = self.tasks.items.len;
@@ -2773,6 +2838,13 @@ pub const EventLoop = struct {
         // "Update the rendering" is queued by `queueRenderingTask`, which
         // places it at its refresh moment.
         invariant.assert(task.source != .rendering, @src());
+        // Nothing runs behind the kill, and the queues may be another thread's by now (`owner`): what a task
+        // queues on its way out goes at once.
+        if (self.isKilled()) {
+            @branchHint(.unlikely);
+            if (task.drop) |drop| drop(task.context);
+            return;
+        }
         // An input event from outside the page: its own queue (stated at
         // TaskSource.user_input).
         if (task.source == .user_input) {
@@ -2817,6 +2889,12 @@ pub const EventLoop = struct {
     pub fn queueRenderingTask(self: *Self, task: Task, due_ns: i64) void {
         invariant.assert(task.source == .rendering, @src());
         invariant.assert(task.document == null, @src());
+        // As in `queueTask`.
+        if (self.isKilled()) {
+            @branchHint(.unlikely);
+            if (task.drop) |drop| drop(task.context);
+            return;
+        }
         const at = blk: {
             // A drain walks the queue by index: never insert under it.
             if (self.draining) break :blk self.tasks.items.len;
@@ -3604,6 +3682,158 @@ test "a loop that leaves with its process drops what other threads posted, taken
     try testing.expect(own.dropped);
     try testing.expect(!taken.dropped and !urgent.dropped and !posted.dropped);
     try testing.expectEqualStrings("", log.items);
+}
+
+/// A loop's posted tasks when it is left while it runs one: whoever ends the program does this from another
+/// thread, while the loop's own stands in a script.
+const LeftInTask = struct {
+    ordered: Ordered,
+    loop: *EventLoop,
+    killed: *std.atomic.Value(bool),
+    behind: *Ordered,
+    /// Whether `behind` was dropped by who left the loop: the task that stands may never end.
+    told: bool = false,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *LeftInTask = @ptrCast(@alignCast(data.?));
+        Ordered.run(&self.ordered);
+        self.killed.store(true, .release);
+        self.loop.leave();
+        self.told = self.behind.dropped;
+        self.behind.dropped = false;
+    }
+
+    fn drop(data: ?*anyopaque) void {
+        const self: *LeftInTask = @ptrCast(@alignCast(data.?));
+        Ordered.drop(&self.ordered);
+    }
+
+    /// What was taken before it was left has run and is not dropped; what comes behind is dropped, once.
+    fn check(way: enum { drain, batch }) !void {
+        var log: std.ArrayListUnmanaged(u8) = .empty;
+        defer log.deinit(testing.allocator);
+        var loop = try testLoop();
+        defer endTestLoop(&loop);
+        var killed: std.atomic.Value(bool) = .init(false);
+        loop.agent_killed = &killed;
+        var input: Ordered = .{ .log = &log, .name = 'i' };
+        var before: Ordered = .{ .log = &log, .name = 'b' };
+        var behind: Ordered = .{ .log = &log, .name = 'h' };
+        var left: LeftInTask = .{ .ordered = .{ .log = &log, .name = 'l' }, .loop = &loop, .killed = &killed, .behind = &behind };
+        _ = loop.taskSink().post(.{ .run = &Ordered.run, .drop = &Ordered.drop, .data = &input, .source = .user_input });
+        _ = loop.taskSink().post(before.posted());
+        _ = loop.taskSink().post(.{ .run = &run, .drop = &drop, .data = &left, .source = .internal });
+        _ = loop.taskSink().post(behind.posted());
+        switch (way) {
+            .drain => {
+                loop.takePosted();
+                try testing.expect(loop.drainTasks(TestDocument.classify, noCheckpoint));
+            },
+            .batch => try testing.expect(loop.runPostedWith(TestDocument.classify, noCheckpoint)),
+        }
+        try testing.expectEqualStrings("ibl", log.items);
+        try testing.expect(!input.dropped and !before.dropped and !left.ordered.dropped);
+        try testing.expect(left.told and !behind.dropped);
+    }
+};
+
+test "a loop that is left while a task of its drain runs drops what the drain has not come to, and not what it ran" {
+    try LeftInTask.check(.drain);
+}
+
+test "a loop that is left while it runs what other threads posted drops what it has not come to, and not what it ran" {
+    try LeftInTask.check(.batch);
+}
+
+/// The task that a loop's thread stands in comes to its end just while another thread leaves the loop.
+const ReturnsMeanwhile = struct {
+    loop: *EventLoop,
+    stands: std.Io.Event = .unset,
+    may_go: std.Io.Event = .unset,
+    /// The loop's thread has asked whose the loop is, or it has gone on without that and is through.
+    is_back: std.Io.Event = .unset,
+    is_left: std.Io.Event = .unset,
+    /// What the task queues on its way out.
+    late: Behind = .{},
+    behind: [3]Behind = @splat(.{}),
+
+    const Behind = struct {
+        of: ?*ReturnsMeanwhile = null,
+        drops: u32 = 0,
+        dropped_by: std.Thread.Id = 0,
+
+        fn run(_: ?*anyopaque) void {}
+
+        fn drop(data: ?*anyopaque) void {
+            const self: *Behind = @ptrCast(@alignCast(data.?));
+            self.drops += 1;
+            self.dropped_by = std.Thread.getCurrentId();
+            const of = self.of orelse return;
+            // The first one: `leave` is in the middle of its work.
+            of.may_go.set(testing.io);
+            of.is_back.waitUncancelable(testing.io);
+        }
+    };
+
+    fn stand(data: ?*anyopaque) void {
+        const self: *ReturnsMeanwhile = @ptrCast(@alignCast(data.?));
+        self.stands.set(testing.io);
+        self.may_go.waitUncancelable(testing.io);
+        self.loop.eventLoop().queueTask(.{ .callback = &Behind.run, .context = &self.late, .drop = &Behind.drop, .source = .internal });
+    }
+
+    fn ask(context: *anyopaque) void {
+        const self: *ReturnsMeanwhile = @ptrCast(@alignCast(context));
+        self.is_back.set(testing.io);
+        self.is_left.waitUncancelable(testing.io);
+    }
+
+    fn leave(self: *ReturnsMeanwhile, killed: *std.atomic.Value(bool), by: *std.Thread.Id) void {
+        by.* = std.Thread.getCurrentId();
+        self.stands.waitUncancelable(testing.io);
+        killed.store(true, .release);
+        self.loop.leave();
+        self.is_left.set(testing.io);
+    }
+
+    fn check(way: enum { drain, batch }) !void {
+        var loop = try testLoop();
+        defer endTestLoop(&loop);
+        var killed: std.atomic.Value(bool) = .init(false);
+        loop.agent_killed = &killed;
+        var self: ReturnsMeanwhile = .{ .loop = &loop };
+        self.behind[0].of = &self;
+        loop.owner = .{ .context = &self, .ask = ask };
+        _ = loop.taskSink().post(.{ .run = &stand, .drop = &Behind.drop, .data = &self, .source = .internal });
+        for (&self.behind) |*one| _ = loop.taskSink().post(.{ .run = &Behind.run, .drop = &Behind.drop, .data = one, .source = .internal });
+        var other: std.Thread.Id = 0;
+        const thread: std.Thread = try .spawn(.{}, leave, .{ &self, &killed, &other });
+        switch (way) {
+            .drain => {
+                loop.takePosted();
+                try testing.expect(loop.drainTasks(TestDocument.classify, noCheckpoint));
+            },
+            .batch => try testing.expect(loop.runPostedWith(TestDocument.classify, noCheckpoint)),
+        }
+        self.is_back.set(testing.io);
+        thread.join();
+        // Each once, and by who has the loop.
+        for (&self.behind, 0..) |*one, i| {
+            errdefer std.debug.print("the task {d} behind: dropped {d} times\n", .{ i, one.drops });
+            try testing.expectEqual(1, one.drops);
+            try testing.expectEqual(other, one.dropped_by);
+        }
+        // Nothing is queued behind the kill.
+        try testing.expectEqual(1, self.late.drops);
+    }
+};
+
+test "a task that ends while another thread leaves the loop of a drain leaves the queues to that thread" {
+    try ReturnsMeanwhile.check(.drain);
+}
+
+test "a task that ends while another thread leaves the loop of a batch leaves the queues to that thread" {
+    try ReturnsMeanwhile.check(.batch);
 }
 
 test "the steps between tasks stop once one of them kills the agent: the urgent posts behind it stay for the loop's end to drop" {
