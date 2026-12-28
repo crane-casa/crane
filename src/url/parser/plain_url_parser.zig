@@ -411,17 +411,8 @@ const Reading = struct {
     /// the serializer writes all of it so.
     fn readAuthority(self: *Reading, at: usize, default_port: u16, utf8: bool, as_written: Of) ?Of {
         const input = self.input;
-        var end = at;
         var label = at;
-        while (end < input.len) : (end += 1) {
-            const byte = input[end];
-            if (classes[byte].label) continue;
-            if (byte != '.') break;
-            if (isEncodedLabel(input[label..end])) return null;
-            // A "." last of all begins no label.
-            if (end + 1 < input.len and (classes[input[end + 1]].label or input[end + 1] == '.')) label = end + 1;
-        }
-        if (end == at or isEncodedLabel(input[label..end])) return null;
+        var end = nameEnd(input, at, &label) orelse return null;
         // "If domain ends in a number": the last label, an IPv4 number, begins with a digit in each of its notations.
         self.address = if (classes[input[label]].digit) (writtenAddress(input[at..end]) orelse return null) else null;
         self.domain = at;
@@ -644,6 +635,42 @@ fn opaqueRun(text: []const u8) usize {
     }
     while (at < text.len and text[at] >= ' ' and text[at] <= '~' and text[at] != '?' and text[at] != '#') at += 1;
     return at;
+}
+
+/// Where the host ends that begins at `at` of `input`, the name of a domain in its ASCII form or an IPv4 address, and where its last label begins. Null
+/// where there is none, or it has a label that has to be decoded.
+fn nameEnd(input: []const u8, at: usize, label: *usize) callconv(invariant.hot) ?usize {
+    var end = at;
+    while (end < input.len) : (end += 1) {
+        const byte = input[end];
+        if (classes[byte].label) continue;
+        if (byte != '.') break;
+        if (isEncodedLabel(input[label.*..end])) return null;
+        // A "." last of all begins no label.
+        if (end + 1 < input.len and (classes[input[end + 1]].label or input[end + 1] == '.')) label.* = end + 1;
+    }
+    return if (end == at or isEncodedLabel(input[label.*..end])) null else end;
+}
+
+/// The serialization of the origin of the http(s) or ws(s) URL that `given` is, where `given` begins with it, as a URL does that was serialized before:
+/// what is behind an authority, no parse of such a URL fails for. Null where only a parse tells.
+pub fn writtenOrigin(given: []const u8) ?[]const u8 {
+    const scheme: usize = if (std.mem.startsWith(u8, given, "http")) @as(usize, 4) + @intFromBool(given.len > 4 and given[4] == 's') else if (std.mem.startsWith(u8, given, "ws")) @as(usize, 2) + @intFromBool(given.len > 2 and given[2] == 's') else return null;
+    if (!std.mem.startsWith(u8, given[scheme..], "://")) return null;
+    const host = scheme + 3;
+    var label = host;
+    var end = nameEnd(given, host, &label) orelse return null;
+    if (classes[given[label]].digit and writtenAddress(given[host..end]) == null) return null;
+    if (end < given.len and given[end] == ':') {
+        const digits = end + 1;
+        end = digits;
+        while (end < given.len and classes[given[end]].digit and end - digits < 6) end += 1;
+        const port = given[digits..end];
+        // An empty one, one with a "0" before it and a default one are written otherwise; and more than 65,535 is none.
+        if (port.len == 0 or port[0] == '0' or defaultPort(given[0..scheme]) == (std.fmt.parseInt(u16, port, 10) catch return null)) return null;
+    }
+    if (end < given.len and given[end] != '/' and given[end] != '?' and given[end] != '#') return null;
+    return given[0..end];
 }
 
 /// The address that `host` is as the IPv4 serializer writes one, or null: four numbers up to 255, in decimal, with no "0" before one. (A URL

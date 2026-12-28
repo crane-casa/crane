@@ -217,7 +217,7 @@ const Reader = struct {
     depth: usize,
     /// `declared`'s first memory: most rules have fewer.
     room: [12]Entry,
-    /// The longhands in `declared` while a rule's own are read.
+    /// What `declared` has while a rule's own are read.
     seen: DeclarationBlock.Seen,
 
     const Read = union(enum) {
@@ -238,6 +238,7 @@ const Reader = struct {
     }
 
     fn end(self: *Reader) void {
+        self.seen.deinit(self.declared.allocator);
         self.declared.deinit();
     }
 
@@ -280,7 +281,7 @@ const Reader = struct {
         // What comes behind the declarations, when the tokens had to say what it is.
         var found: ?Tokens.Item = null;
         defer if (found) |*item| item.free(self.tokens.parser.allocator);
-        self.seen = .empty;
+        self.seen.clear();
         const more = while (true) switch (try self.declared.addTexts(options.parse, &inside, &self.seen)) {
             .end => {
                 inside.at += 1;
@@ -293,7 +294,7 @@ const Reader = struct {
                     .declaration => |declaration| {
                         defer item.free(self.tokens.parser.allocator);
                         try self.declared.appendDeclarations(options.parse, &.{declaration});
-                        self.seen = self.declared.seenIn();
+                        self.seen.readAgain(&self.declared);
                     },
                     .nothing => {},
                     .end => {
@@ -334,7 +335,7 @@ const Reader = struct {
     /// The declarations from `from` to the end of their block, into `declared`: where that is. There is no rule and no at-rule among them.
     fn declarationsAt(self: *Reader, options: *const css.properties.ParseOptions, from: usize) Allocator.Error!usize {
         var inside: BlockText = .{ .text = self.text, .at = from };
-        self.seen = .empty;
+        self.seen.clear();
         while (true) switch (try self.declared.addTexts(options.*, &inside, &self.seen)) {
             .end => return inside.at,
             .rule, .at_rule => invariant.fail(@src(), "a block with a rule in it is read with its sheet"),
@@ -345,7 +346,7 @@ const Reader = struct {
                 switch (item) {
                     .declaration => |declaration| {
                         try self.declared.appendDeclarations(options.*, &.{declaration});
-                        self.seen = self.declared.seenIn();
+                        self.seen.readAgain(&self.declared);
                     },
                     .nothing => {},
                     // (Behind the brace.)

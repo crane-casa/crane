@@ -2336,7 +2336,7 @@ pub fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, adde
     for (added, 0..) |header, i| headers[next + i] = header;
     // Chrome's wire order (queue 247): only the request handed to the
     // network moves; the header list keeps Fetch's.
-    try network.wire_order.order(allocator, NetworkRequest.Header, headers, .{
+    try network.wire_order.orderKnown(if (request.network) |context| &context.wire_orders else null, allocator, NetworkRequest.Header, headers, .{
         .initiator = wireInitiator(request),
         .list_len = next,
         .accept_by_fetch = request.accept_by_fetch,

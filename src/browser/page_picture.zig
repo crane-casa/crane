@@ -8,6 +8,7 @@ const html = @import("html");
 const interfaces = @import("interfaces");
 const platform = @import("platform");
 const runtime = @import("runtime");
+const rendering = @import("rendering.zig");
 const Browser = @import("Browser.zig").Browser;
 
 const Allocator = std.mem.Allocator;
@@ -28,7 +29,68 @@ pub const Request = struct {
 /// for longer is seen as it stands.
 const soon_ms = 1000;
 
-/// Turns the event loop until nothing moves in traversable `id` that ends soon, or for half a second longer than that, whatever a page begins meanwhile. From outside of any task.
+/// And for so many frames, as long as the page has another one coming: many a framework draws its first picture in an animation frame, or in the one after it. One that asks for a frame in each frame
+/// is seen in the last of these.
+const first_frames = 8;
+
+/// One who waits for the frame that a tab has coming. What the page does there is in its picture: WebDriver 2 17.1 (Take Screenshot) has the picture made when the animation frame callbacks have run, and Chrome
+/// 160 makes Page.captureScreenshot's of the next frame that is drawn.
+pub const Coming = struct {
+    allocator: Allocator,
+    browser: *Browser,
+    id: u64,
+    context: *anyopaque,
+    then: *const fn (context: *anyopaque) void,
+    timers: runtime.TimerInterface,
+    timer: runtime.TimerId = 0,
+    /// When the update before it began.
+    before: i64,
+    looks: u32 = 0,
+
+    const look_ms = 4;
+    /// A page whose frames take longer than that is seen as it stands.
+    const most_looks = 125;
+
+    /// `then(context)` is called once, when that frame of traversable `id` is over. Null: none is coming, the page is seen as it is, and nobody is called.
+    pub fn of(browser: *Browser, id: u64, allocator: Allocator, context: *anyopaque, then: *const fn (context: *anyopaque) void) Allocator.Error!?*Coming {
+        const document = shownIn(browser, id) orelse return null;
+        if (!rendering.renderingExpectedOf(document)) return null;
+        const timers = (browser.event_loop orelse return null).timerInterface() orelse return null;
+        const self = try allocator.create(Coming);
+        self.* = .{ .allocator = allocator, .browser = browser, .id = id, .context = context, .then = then, .timers = timers, .before = rendering.lastUpdateOf(document) };
+        self.timer = self.timers.setTimeout(look_ms, look, self);
+        if (self.timer != 0) return self;
+        allocator.destroy(self);
+        return null;
+    }
+
+    /// Nobody is to be called.
+    pub fn drop(self: *Coming) void {
+        _ = self.timers.clearTimeout(self.timer);
+        self.allocator.destroy(self);
+    }
+
+    fn look(data: ?*anyopaque) void {
+        const self: *Coming = @ptrCast(@alignCast(data.?));
+        self.looks += 1;
+        const is_over = if (shownIn(self.browser, self.id)) |document| rendering.lastUpdateOf(document) != self.before else true;
+        if (!is_over and self.looks < most_looks) {
+            self.timer = self.timers.setTimeout(look_ms, look, self);
+            if (self.timer != 0) return;
+        }
+        const context, const then = .{ self.context, self.then };
+        self.allocator.destroy(self);
+        then(context);
+    }
+};
+
+/// The document that traversable `id` shows; null where it has none.
+fn shownIn(browser: *Browser, id: u64) ?*runtime.Instance {
+    return interfaces.Window.get_document(browser.traversableWindow(id) orelse return null) catch null;
+}
+
+/// Turns the event loop until nothing moves in traversable `id` that ends soon and its first frames are over, or for half a second longer than that, whatever a page begins meanwhile. From
+/// outside of any task.
 ///
 /// For `crane --screenshot`, where nobody can wait as long as he likes. Chrome 160's own is taken 80 to 240 ms after the load event, so that a transition of 120 ms is over in
 /// it most often, and Firefox 162's at the load event, with every transition at its beginning; Safari has no such command.
@@ -36,9 +98,17 @@ pub fn settle(browser: *Browser, id: u64) !void {
     const Rest = struct {
         browser: *Browser,
         id: u64,
+        frames: u32 = 0,
+        last: ?i64 = null,
 
         fn met(context: *anyopaque) bool {
             const self: *@This() = @ptrCast(@alignCast(context));
+            if (shownIn(self.browser, self.id)) |document| {
+                const last = rendering.lastUpdateOf(document);
+                self.frames += @intFromBool(last != self.last orelse last);
+                self.last = last;
+                if (self.frames < first_frames and rendering.renderingExpectedOf(document)) return false;
+            }
             const navigables = dom.browser_state.existingNavigablesIn(self.browser.scope) orelse return true;
             for (navigables.contexts()) |bc| {
                 var top = bc;

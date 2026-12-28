@@ -193,6 +193,10 @@ test "a link is all of its boxes, with what stands on its lines, and its place i
     try testing.expectEqual(6, printed.begun);
 }
 
+test "a fixed box that is higher than a sheet is cut off at its end, and is on the next one from its own beginning alone" {
+    try expect("<div t=f style=\"position:fixed;top:80px;width:10px;height:90px\"></div><div t=a style=\"height:150px\"></div>", "a=0:0,0,200,100 a=1:0,0,200,50 f=0:0,80,10,30 f=1:0,80,10,30 2");
+}
+
 test "a page that is wider than the paper is on larger sheets, if it may be" {
     const page = "<div t=a style=\"width:300px;height:10px\"></div><div t=b style=\"height:120px\"></div>";
     try expect(page, "a=0:0,0,300,10 b=0:0,10,200,90 b=1:0,0,200,30 2");
@@ -218,6 +222,10 @@ test "the first sheet has more room than the others, or less" {
 
 test "a scroll container is parted" {
     try expect("<div t=a style=\"overflow:hidden\"><div t=b style=\"height:150px\"></div></div>", "a=0:0,0,200,100 a=1:0,0,200,50 b=0:0,0,200,100 b=1:0,0,200,50 2");
+}
+
+test "what is in a box that clips it is seen on whatever sheet that is" {
+    try expect("<div t=a style=\"height:120px\"></div><div t=b style=\"overflow:hidden;height:30px\"><div t=c style=\"height:10px\"></div></div>", "a=0:0,0,200,100 a=1:0,0,200,20 b=1:0,20,200,30 c=1:0,20,200,10 2");
 }
 
 test "the gaps between columns are on each sheet as high as the columns there" {

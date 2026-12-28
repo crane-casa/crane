@@ -88,6 +88,22 @@ test "a screenshot is what the window shows, in the three formats" {
     try picture.expect(300, 200, .{ .{ 0, 0, green }, .{ 19, 49, green }, .{ 20, 50, blue }, .{ 219, 149, blue }, .{ 220, 150, green } });
 }
 
+test "a screenshot is of the frame that the page has coming, and one of a page that asks for the next in each is of the next" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.run("requestAnimationFrame(() => { document.documentElement.style.background = '#00f' })");
+    {
+        const picture = try shot(page, .{});
+        defer picture.deinit();
+        try picture.expect(300, 200, .{ .{ 3, 3, red }, .{ 100, 100, blue } });
+    }
+    try page.run("(function again() { requestAnimationFrame(again); document.documentElement.style.background = '#0f0' })()");
+    const picture = try shot(page, .{});
+    defer picture.deinit();
+    try picture.expect(300, 200, .{ .{ 3, 3, red }, .{ 100, 100, green } });
+}
+
 test "a clip is a part of the page wherever the window stands, larger or smaller, and without one the whole page" {
     var fx: events.Fixture = .{};
     const page = try start(&fx);

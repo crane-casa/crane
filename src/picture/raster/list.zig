@@ -22,8 +22,17 @@ pub const Player = struct {
     masks: *glyphs.Masks,
     /// As many as the list has.
     fonts: []Font,
-    /// Of each command whether it is a sheet that has to be one, though it is put down as it is: one in it mixes with what is on it (`Layer.mode`), or filters that.
-    is_apart: []bool,
+    /// Of each command what it has to be as a sheet for what is in it.
+    held: []Held,
+
+    const Held = packed struct(u8) {
+        /// It has to be one, though it is put down as it is: something in it mixes with what is on it (`Layer.mode`); or a backdrop filter in it, however deep, sees what is on it and nothing beyond
+        /// (`Layer.BackdropRoot`).
+        is_apart: bool = false,
+        /// Such a filter looks at what is on it, and around what is seen of it.
+        is_looked_at: bool = false,
+        _: u6 = 0,
+    };
 
     const Font = union(enum) { unread, bad, open: glyphs.Font };
 
@@ -31,20 +40,20 @@ pub const Player = struct {
         const fonts = try allocator.alloc(Font, list.fonts.len);
         errdefer allocator.free(fonts);
         @memset(fonts, .unread);
-        return .{ .allocator = allocator, .list = list, .canvas = canvas, .masks = masks, .fonts = fonts, .is_apart = try apartOf(allocator, list) };
+        return .{ .allocator = allocator, .list = list, .canvas = canvas, .masks = masks, .fonts = fonts, .held = try heldOf(allocator, list) };
     }
 
-    fn apartOf(allocator: Allocator, list: *const dl.List) Allocator.Error![]bool {
-        const out = try allocator.alloc(bool, list.tables.commands.len);
+    fn heldOf(allocator: Allocator, list: *const dl.List) Allocator.Error![]Held {
+        const out = try allocator.alloc(Held, list.tables.commands.len);
         errdefer allocator.free(out);
-        @memset(out, false);
-        for (list.tables.patterns) |*pattern| try markApart(allocator, list, pattern.commands, out);
+        @memset(out, .{});
+        for (list.tables.patterns) |*pattern| try markHeld(allocator, list, pattern.commands, out);
         // (A picture may be of some of a list's commands alone.)
-        try markApart(allocator, list, list.main, out);
+        try markHeld(allocator, list, list.main, out);
         return out;
     }
 
-    fn markApart(allocator: Allocator, list: *const dl.List, range: dl.Range, out: []bool) Allocator.Error!void {
+    fn markHeld(allocator: Allocator, list: *const dl.List, range: dl.Range, out: []Held) Allocator.Error!void {
         // The sheets that are open, and of each command that is whether it is one.
         var open: std.ArrayList(u32) = .empty;
         defer open.deinit(allocator);
@@ -53,7 +62,14 @@ pub const Player = struct {
         for (list.commandsOf(range), range.start..) |command, i| {
             if (command.op == .layer) {
                 const layer = &list.tables.layer[command.index];
-                if ((layer.mode != .normal or layer.backdrop_filters.len != 0) and open.items.len != 0) out[open.items[open.items.len - 1]] = true;
+                if (layer.mode != .normal and open.items.len != 0) out[open.items[open.items.len - 1]].is_apart = true;
+                if (layer.backdrop_filters.len != 0) for (0..open.items.len) |k| {
+                    const at = open.items[open.items.len - 1 - k];
+                    out[at].is_looked_at = true;
+                    if (list.tables.layer[list.tables.commands[at].index].root == .passes) continue;
+                    out[at].is_apart = true;
+                    break;
+                };
                 try open.append(allocator, @intCast(i));
             }
             if (command.op.holds()) try is_sheet.append(allocator, command.op == .layer);
@@ -67,7 +83,7 @@ pub const Player = struct {
             else => {},
         };
         self.allocator.free(self.fonts);
-        self.allocator.free(self.is_apart);
+        self.allocator.free(self.held);
         self.* = undefined;
     }
 
@@ -91,7 +107,7 @@ pub const Player = struct {
         const t = &self.list.tables;
         // How many commands that hold are open in one that lets nothing through: nothing is done until that ends.
         var hidden: u32 = 0;
-        for (self.list.commandsOf(range), self.is_apart[range.start..][0..range.len]) |command, is_apart| {
+        for (self.list.commandsOf(range), self.held[range.start..][0..range.len]) |command, held| {
             if (hidden != 0) {
                 if (command.op.holds()) hidden += 1 else if (command.op == .pop) hidden -= 1;
                 if (hidden != 0) continue;
@@ -118,7 +134,7 @@ pub const Player = struct {
                     if (canvas.isAllClipped()) hidden = 1;
                 },
                 .layer => |layer| {
-                    if (layer.opacity == 1 and layer.mode == .normal and layer.filters.len == 0 and layer.backdrop_filters.len == 0 and !is_apart and canvas.now.clip.mask == null) {
+                    if (layer.opacity == 1 and layer.mode == .normal and layer.filters.len == 0 and layer.backdrop_filters.len == 0 and !held.is_apart and (canvas.now.clip.mask == null or layer.root == .alone)) {
                         // What is on it may as well be drawn where it goes. (Not where a clip lets a part of a pixel through: each thing on it would be seen through that by itself.)
                         try canvas.save();
                         continue;
@@ -129,7 +145,7 @@ pub const Player = struct {
                         hidden = 1;
                         continue;
                     }
-                    try canvas.beginLayer(&.{ .bounds = layer.bounds, .opacity = layer.opacity, .mode = layer.mode, .filters = dl.some(t.filters, layer.filters), .backdrop = dl.some(t.filters, layer.backdrop_filters), .behind = layer.behind, .root = layer.root, .list = self.list, .drawer = .{ .context = self, .allocator = self.allocator, .draw = drawPattern } });
+                    try canvas.beginLayer(&.{ .bounds = layer.bounds, .opacity = layer.opacity, .mode = layer.mode, .filters = dl.some(t.filters, layer.filters), .backdrop = dl.some(t.filters, layer.backdrop_filters), .behind = layer.behind, .root = layer.root, .is_looked_at = held.is_looked_at, .list = self.list, .drawer = .{ .context = self, .allocator = self.allocator, .draw = drawPattern } });
                     if (canvas.isAllClipped()) hidden = 1;
                 },
                 .pop => try canvas.restore(),

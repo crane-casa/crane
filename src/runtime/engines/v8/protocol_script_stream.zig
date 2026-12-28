@@ -23,10 +23,12 @@
 //! a released stream can be reaped and its slot is free.
 //!
 //! Bounds ([ruling orb1-18]):
-//! - Threads: a stream holds one of the process's four slots
-//!   (v8_wrapper.cpp kScriptStreamSlots) from its begin until its parse
-//!   stops; a fifth begin is Busy, and Fetch's check waits for a slot or
-//!   parses the whole body at its end. Never one thread per response. The
+//! - Threads: a stream holds one of the process's slots (v8_wrapper.cpp
+//!   scriptStreamSlots) from its begin until its parse stops: four for
+//!   Fetch's checks, and for a text that is all there (`Stream.ended`) as
+//!   many as V8 has worker threads. One more is Busy, and Fetch's check
+//!   waits for a slot or parses the whole body at its end. Never one thread
+//!   per response. The
 //!   thread is joined when the stream is freed, not when its parse is seen to
 //!   have stopped: a thread takes some tenths of a millisecond to end, in
 //!   which the page would wait for nothing.

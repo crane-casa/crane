@@ -159,13 +159,17 @@ test "random lists" {
         if (environ.getPosix("CRANE_SAY") != null) std.debug.print("{d}\n", .{seed});
         var owned = try random_lists.make(testing.allocator, seed);
         defer owned.deinit();
-        var fault = try faultOf(&owned.list, random_lists.size, random_lists.size, 16, .{}) orelse continue;
+        const layers = try testing.allocator.dupe(dl.Layer, owned.list.tables.layer);
+        defer testing.allocator.free(layers);
+        if (seed % 2 == 0) mixRoots(layers, seed);
+        var list = owned.list;
+        list.tables.layer = layers;
+        var fault = try faultOf(&list, random_lists.size, random_lists.size, 16, .{}) orelse continue;
         wrong += 1;
         if (wrong > 12) continue;
         // What is not needed for it goes, one command after the other.
         const commands = try testing.allocator.dupe(dl.Command, owned.list.tables.commands);
         defer testing.allocator.free(commands);
-        var list = owned.list;
         list.tables.commands = commands;
         var i: usize = list.main.start;
         while (i < list.main.start + list.main.len) {
@@ -194,6 +198,21 @@ test "random lists" {
     }
     if (wrong != 0) std.debug.print("{d} of {d} lists\n", .{ wrong, count });
     try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+/// Backdrop filters see through some of `layers`, and not beyond others, some of which are for nothing else.
+fn mixRoots(layers: []dl.Layer, seed: u64) void {
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const random = prng.random();
+    for (layers) |*layer| {
+        const is_plain = layer.backdrop_filters.len == 0 and random.boolean();
+        if (is_plain) layer.* = .{ .bounds = layer.bounds };
+        layer.root = switch (random.uintLessThan(u8, if (is_plain) 3 else 2)) {
+            0 => .is,
+            1 => .passes,
+            else => .alone,
+        };
+    }
 }
 
 /// Takes the command at `i` out of the picture's, and the `pop` that goes with it.
@@ -252,12 +271,15 @@ fn movedFault(list: *const dl.List, left: u32, top: u32, wide: u32) !?[4]usize {
     defer allocator.free(one);
     const other = try raster.draw(allocator, list, .{ .x = -@as(f64, @floatFromInt(left)), .y = -@as(f64, @floatFromInt(top)), .width = wide, .height = top + size + 9 });
     defer allocator.free(other);
-    for (0..size) |y| for (one[y * size * 4 ..][0 .. size * 4], other[((y + top) * wide + left) * 4 ..][0 .. size * 4], 0..) |a, b, i| {
-        // (A colour that is hardly there is not multiplied with its alpha here: large numbers of small ones.)
-        const alpha = one[(y * size + i / 4) * 4 + 3];
-        // And each of those that lie on one another may be rounded the other way.
-        const may: u8 = if (is_far) 96 else if (alpha == 255) 4 else 40;
-        if (@max(a, b) - @min(a, b) > may) return .{ i / 4, y, a, b };
+    for (0..size) |y| for (0..size) |x| {
+        const pixels: [2]*const [4]u8 = .{ one[(y * size + x) * 4 ..][0..4], other[((y + top) * wide + left + x) * 4 ..][0..4] };
+        for (0..4) |part| {
+            // (As it is seen: a colour that is hardly there has large numbers for small ones, and the one that is next to none is 255 or nothing.)
+            var seen: [2]u32 = undefined;
+            for (&seen, pixels) |*to, pixel| to.* = if (part == 3) pixel[3] else (@as(u32, pixel[part]) * pixel[3] + 127) / 255;
+            const may: u32 = if (is_far) 96 else 4;
+            if (@max(seen[0], seen[1]) - @min(seen[0], seen[1]) > may) return .{ x, y, seen[0], seen[1] };
+        }
     };
     return null;
 }
@@ -331,6 +353,13 @@ test "a pattern on a plane that goes out of sight is there as far as that is see
     try testing.expectEqual(null, try movedFault(&random_one.list, 73, 62, 98));
 }
 
+test "a colour that is there by 1 of 255 is the same as none beside it" {
+    // (In one place its blue is 1 of 255, and in the other 0: 255 and 0, divided by how much of it is there.)
+    var owned = try random_lists.make(testing.allocator, 3280103071);
+    defer owned.deinit();
+    try testing.expectEqual(null, try movedFault(&owned.list, 26, 26, 57));
+}
+
 /// Every number in `value` becomes, now and then, one that nobody would send.
 fn shake(random: std.Random, value: anytype) void {
     const T = std.meta.Child(@TypeOf(value));
@@ -351,8 +380,10 @@ test "a good list with any numbers in it is drawn, and in good time" {
     const count: u64 = if (environ.getPosix("CRANE_FAR")) |text| try std.fmt.parseInt(u64, text, 10) else 200;
     const one: ?u64 = if (environ.getPosix("CRANE_LIST")) |text| try std.fmt.parseInt(u64, text, 10) else null;
     var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
-    for (0..count) |_| {
-        const seed = one orelse seeds.random().int(u32);
+    // One had a line wider than anything along two curves (GitHub #2119), and one a blur of what is behind it that asked for more pixels than anybody has.
+    const known = [_]u32{ 1113191644, 2572021838 };
+    for (0..count + known.len) |i| {
+        const seed = one orelse if (i < known.len) known[i] else seeds.random().int(u32);
         if (environ.getPosix("CRANE_SAY") != null) std.debug.print("{d}\n", .{seed});
         var owned = try random_lists.make(testing.allocator, seed);
         defer owned.deinit();
@@ -367,6 +398,46 @@ test "a good list with any numbers in it is drawn, and in good time" {
         testing.allocator.free(try raster.draw(testing.allocator, &owned.list, .{ .width = 24, .height = 24 }));
         if (one != null) break;
     }
+}
+
+test "a backdrop filter sees to its root and no farther, whatever is between the two; and a root that has none in it is no sheet" {
+    const inverts = dl.Filter{ .kind = .color_matrix, .numbers = .{ -1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0 } };
+    for ([_]struct { outer: dl.Layer.BackdropRoot, inner: dl.Layer.BackdropRoot, blue: u8 }{
+        .{ .outer = .passes, .inner = .passes, .blue = 255 },
+        .{ .outer = .alone, .inner = .passes, .blue = 0 },
+        .{ .outer = .is, .inner = .passes, .blue = 0 },
+        .{ .outer = .passes, .inner = .alone, .blue = 0 },
+    }) |case| {
+        var b: dl.Builder = .init(testing.allocator);
+        defer b.deinit();
+        try b.add(.fill_rect, .{ .rect = .of(0, 0, 8, 8), .paint = .of(.hex(0xFFFF00)) });
+        for ([_]dl.Layer.BackdropRoot{ case.outer, case.inner }) |root| try b.add(.layer, .{ .bounds = .of(0, 0, 8, 8), .root = root });
+        try b.add(.layer, .{ .bounds = .of(0, 0, 8, 8), .behind = .{ .rect = .of(0, 0, 8, 8) }, .backdrop_filters = try b.filtersOf(&.{inverts}) });
+        for (0..3) |_| try b.pop();
+        var owned = try b.finish(.{ .x = 8, .y = 8 });
+        defer owned.deinit();
+        const picture = try raster.draw(testing.allocator, &owned.list, .{ .width = 8, .height = 8 });
+        defer testing.allocator.free(picture);
+        errdefer std.debug.print("{t} around {t}: {any}\n", .{ case.outer, case.inner, picture[0..4] });
+        try testing.expectEqual(case.blue, picture[2]);
+    }
+    // One that is there for a backdrop filter elsewhere takes no memory of its own.
+    var made: [2]usize = undefined;
+    for (&made, [_]dl.Layer.BackdropRoot{ .passes, .alone }) |*bytes, root| {
+        var b: dl.Builder = .init(testing.allocator);
+        defer b.deinit();
+        try b.add(.layer, .{ .bounds = .of(0, 0, 200, 200), .root = root });
+        try b.add(.fill_rect, .{ .rect = .of(0, 0, 200, 200), .paint = .of(.black) });
+        try b.pop();
+        try b.add(.layer, .{ .bounds = .of(0, 0, 1, 1), .behind = .{ .rect = .of(0, 0, 1, 1) }, .backdrop_filters = try b.filtersOf(&.{inverts}) });
+        try b.pop();
+        var owned = try b.finish(.{ .x = 200, .y = 200 });
+        defer owned.deinit();
+        var counted: std.testing.FailingAllocator = .init(testing.allocator, .{});
+        testing.allocator.free(try raster.draw(counted.allocator(), &owned.list, .{ .width = 200, .height = 200 }));
+        bytes.* = counted.allocated_bytes;
+    }
+    try testing.expectEqual(made[0], made[1]);
 }
 
 test "a piece of a list, on nothing" {

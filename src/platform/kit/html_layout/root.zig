@@ -1299,7 +1299,9 @@ pub const Layout = struct {
             doc.revision = null;
         }
         seen.in_pass = false;
-        try self.paintInto(document, doc, .{ .width = its.width, .height = its.height }, to);
+        // (All that is painted is on one of the sheets: a clip ends where the last one does.)
+        const last = its.areaOf(its.count - 1);
+        try self.paintInto(document, doc, .{ .width = its.width, .height = last.y + last.height }, to);
         out.count, out.is_first_apart = .{ its.count, its.is_first_apart };
         return out;
     }

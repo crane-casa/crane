@@ -619,6 +619,11 @@ pub fn renderingExpectedOf(document: *runtime.Instance) bool {
     return frames.rendering_task != null or nextRenderDeadline(frames) != null;
 }
 
+/// When the last update of `document`'s tab began that is over; 0: there was none.
+pub fn lastUpdateOf(document: *runtime.Instance) i64 {
+    return (existingFramesOf(document.ctx) orelse return 0).last_update_start_ns;
+}
+
 /// The animations of `realm`'s event loop (update_the_rendering's Loop).
 fn animationRegistryOf(realm: runtime.Context) ?*dom_mod.animations.Registry {
     const frames = framesOf(realm) orelse return null;

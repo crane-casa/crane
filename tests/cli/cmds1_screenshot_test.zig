@@ -13,9 +13,9 @@ const page =
     \\<script>onload = () => { for (const box of document.querySelectorAll('div')) box.className = 'on' }</script>
 ;
 
-test "a picture of a page that opens has what its short transitions and animations come to, and a long one as it stands" {
-    if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
-    const site = try Site.start(testing.allocator, &.{.{ .path = "/", .body = page }});
+/// The picture that `crane --screenshot` makes of `markup` in a window of 300 by 200, OWNED by the caller.
+fn shot(markup: []const u8) !platform.DecodedImage {
+    const site = try Site.start(testing.allocator, &.{.{ .path = "/", .body = markup }});
     defer site.stop();
     const url = try site.url(testing.allocator, "/");
     defer testing.allocator.free(url);
@@ -37,11 +37,39 @@ test "a picture of a page that opens has what its short transitions and animatio
     const file = try tmp.dir.readFileAlloc(testing.io, "shot.png", testing.allocator, .unlimited);
     defer testing.allocator.free(file);
     const image = try platform.decodeImage(testing.allocator, .from("image/png"), .from(file), .{ .max_dimension = 1 << 12, .max_pixels = 1 << 22 });
-    defer testing.allocator.free(image.pixels.slice());
+    errdefer testing.allocator.free(image.pixels.slice());
     try testing.expectEqual([2]u32{ 300, 200 }, [2]u32{ image.width, image.height });
-    for ([_][3]u8{ .{ 0, 0, 255 }, .{ 0, 0, 255 }, .{ 0, 0, 255 }, .{ 255, 0, 0 } }, 0..) |color, box| {
+    return image;
+}
+
+/// The boxes of 20 by 20 pixels at the top of `image` have the colours `want`.
+fn expectBoxes(image: platform.DecodedImage, want: []const [3]u8) !void {
+    for (want, 0..) |color, box| {
         const is = image.pixels.slice()[4 * (10 * 300 + 20 * box + 10) ..][0..3];
         errdefer std.debug.print("box {d}: {any}\n", .{ box, is });
-        for (is, color) |part, want| try testing.expect(@abs(@as(i32, part) - want) <= 3);
+        for (is, color) |part, one| try testing.expect(@abs(@as(i32, part) - one) <= 3);
     }
+}
+
+test "a picture of a page that opens has what its short transitions and animations come to, and a long one as it stands" {
+    if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
+    const image = try shot(page);
+    defer testing.allocator.free(image.pixels.slice());
+    try expectBoxes(image, &.{ .{ 0, 0, 255 }, .{ 0, 0, 255 }, .{ 0, 0, 255 }, .{ 255, 0, 0 } });
+}
+
+/// Boxes that are red as the page opens. The second frame makes the first one blue, the field gets the focus in the first frame, and the third box asks for a frame in each frame.
+const later_page =
+    \\<!doctype html><title>later</title><style>body { margin: 0 } div, input { box-sizing: border-box; position: absolute; top: 0; width: 20px; height: 20px; border: 0; padding: 0; outline: 0; background: #f00 } input { left: 20px } input:focus, .on { background: #00f }</style>
+    \\<div></div><input autofocus><div style="left: 40px"></div>
+    \\<script>const [first, second] = document.querySelectorAll('div'); let n = 0;
+    \\onload = () => requestAnimationFrame(() => requestAnimationFrame(() => { first.className = 'on' }));
+    \\(function again() { requestAnimationFrame(again); if (++n == 3) second.className = 'on' })()</script>
+;
+
+test "a picture of a page that opens is of its first frames: what a frame draws, and the field that has the focus" {
+    if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
+    const image = try shot(later_page);
+    defer testing.allocator.free(image.pixels.slice());
+    try expectBoxes(image, &.{ .{ 0, 0, 255 }, .{ 0, 0, 255 }, .{ 0, 0, 255 } });
 }

@@ -175,10 +175,8 @@ pub const Canvas = struct {
     scratch: std.heap.ArenaAllocator,
     letter: glyphs.Outline = .{},
     room: shapes.Room,
-    /// So many pixels more has every sheet around what is seen of it: for backdrop filters on it, which bring in what is beside them.
+    /// So many pixels more has a sheet around what is seen of it that backdrop filters look at, which bring in what is beside them.
     margin: i32 = 0,
-    /// Whether what is drawn has a backdrop filter, for which some sheets are alone (`dl.Layer.BackdropRoot`).
-    has_backdrops: bool = false,
     /// A row of what the clip leaves of a mask, and one of a paint's colours.
     amounts: []u8 = &.{},
     colors: []Pixel = &.{},
@@ -331,12 +329,12 @@ pub const Canvas = struct {
 
     /// What comes is drawn on a sheet of its own, until the `restore` that goes with this. The filters are borrowed until then.
     pub fn beginLayer(self: *Canvas, how: *const sheets.How) Allocator.Error!void {
-        if (how.root == .alone and !self.has_backdrops) return self.save();
         const clip = self.now.clip;
         const matrix = &self.now.matrix.near(middleOf(&how.bounds));
         const bounds = Box.ofRect(&how.bounds, &self.now.matrix).wider(1, 1);
         // What of it is seen, and what of the rest its filters bring in there.
-        var box = sheets.neededFor(how.list, how.filters, matrix, clip.box).wider(self.margin, self.margin).within(bounds);
+        const margin = if (how.is_looked_at) self.margin else 0;
+        var box = sheets.neededFor(how.list, how.filters, matrix, clip.box).wider(margin, margin).within(bounds);
         // (A shadow that falls so far that all between it and what throws it is larger than any page has nothing to fall from.)
         if (box.width() * box.height() > most_of_sheet) box = clip.box.within(bounds);
         const behind: ?Sheet = if (how.backdrop.len != 0) try self.behindOf(how, box) else null;
