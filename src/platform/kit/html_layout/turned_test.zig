@@ -348,3 +348,13 @@ test "an aspect ratio goes from the length of the lines, whichever way they run"
         .{ .what = "tracks vertical-rl block 1/2 h50 text", .page = "<div t=g style=\"display:grid;width:24px;grid-template-columns:24px;grid-template-rows:32px;font-size:10px;text-orientation:sideways;line-height:1;\"><div t=t style=\"display:block;height:50%;aspect-ratio:1/2;writing-mode:vertical-rl;text-orientation:sideways;line-height:1;\">X</div></div>", .browser = "g=0,0,24,32 | t=0,0,10,16" },
     });
 }
+
+// A row that is by its contents takes as much as the lines of the item need at the least, and more up to all of them as there is room: a height in percent says nothing of that yet.
+// (Chrome 160 and Firefox 162.)
+test "a vertical item whose height is a part of its row makes that as high as its lines may be" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "vertical-lr grid w%h% in", .page = "<div t=g style=\"display:grid;width:200px;height:150px;font-size:20px;text-orientation:sideways;line-height:1;\"><div t=a style=\"writing-mode:vertical-lr;text-orientation:sideways;line-height:1;width:50%;height:50%\"><span t=b>XX XX</span> <span t=c>XXXX</span></div><div t=d>X</div></div>", .browser = "g=0,0,200,150 | a=0,0,100,65 | b=0,0,40,40 | c=40,0,20,80 | d=0,130,200,20" },
+        .{ .what = "vertical-rl grid w%h% in", .page = "<div t=g style=\"display:grid;width:200px;height:150px;font-size:20px;text-orientation:sideways;line-height:1;\"><div t=a style=\"writing-mode:vertical-rl;text-orientation:sideways;line-height:1;width:50%;height:50%\"><span t=b>XX XX</span> <span t=c>XXXX</span></div><div t=d>X</div></div>", .browser = "g=0,0,200,150 | a=0,0,100,65 | b=60,0,40,40 | c=40,0,20,80 | d=0,130,200,20" },
+        .{ .what = "sideways-lr grid w%h% in", .page = "<div t=g style=\"display:grid;width:200px;height:150px;font-size:20px;text-orientation:sideways;line-height:1;\"><div t=a style=\"writing-mode:sideways-lr;text-orientation:sideways;line-height:1;width:50%;height:50%\"><span t=b>XX XX</span> <span t=c>XXXX</span></div><div t=d>X</div></div>", .browser = "g=0,0,200,150 | a=0,0,100,65 | b=0,25,40,40 | c=40,-15,20,80 | d=0,130,200,20" },
+    });
+}

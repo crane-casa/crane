@@ -142,12 +142,12 @@ fn byRatio(ctx: *block.Context, index: Index, own: Index, level: *block.Midway, 
         level.ratio_height = across.height;
         return across.height;
     }
-    return level.usedHeight(ctx, index, available, (try block.intrinsicOuter(ctx, own)).min);
+    return level.usedHeight(ctx, index, available, (try wanted(ctx, own)).min);
 }
 
 /// `said`, which box `own` is to have for its lines: a table takes no less than its columns need ("the greater of [...] and the used min-width of the table", CSS Tables 3 3.8.1).
 fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
-    return if (block.isTable(ctx.tree.get(own).style)) @max(said, (try block.intrinsicOuter(ctx, own)).min) else said;
+    return if (block.isTable(ctx.tree.get(own).style)) @max(said, (try wanted(ctx, own)).min) else said;
 }
 
 /// `line`, how long those of turned box `own` are to be, held by what the least and the largest height of `index` around it say by its contents: along the lines each of `min-content`,

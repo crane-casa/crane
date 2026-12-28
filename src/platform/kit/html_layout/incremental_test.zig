@@ -6466,6 +6466,14 @@ test "fuzz rounds that once differed (versions 34 and 51): the unseen box of a d
     try fuzzRoundWith(0xf70659a6a81e7c0, 51, .{ .marks = true, .changes = 40 });
 }
 
+test "a fuzz round that once differed (version 37): how high a vertical box is that has a height and one of `fit-content` at the least was not asked again in the row that it was given (GitHub #1431)" {
+    try fuzzRoundWith(0xf5f73c4490818028, 37, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once stopped (version 53): what the lines of a vertical box with a ratio need was asked with no word of who asks, and all around it was laid out once more (GitHub #1431)" {
+    try fuzzRoundWith(0x5d6cb7794f3238c5, 53, .{ .marks = false, .changes = 3 });
+}
+
 test "a fuzz round that once differed (version 53): how wide a vertical table is was kept with no word of the room that it was asked in, and was read in another (GitHub #1431)" {
     try fuzzRoundWith(0xc6306e9253113d21, 53, .{});
 }

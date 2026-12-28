@@ -1102,7 +1102,7 @@ pub fn readsHeight(ctx: *const Context, index: Index) void {
     const style = tree.get(index).style;
     if (!style.height.has_percent and !style.min_height.has_percent and !style.max_height.has_percent and !style_mod.stretchesDown(style) and
         (style.position != .relative or (!style.inset[top].has_percent and !style.inset[bottom].has_percent)) and
-        (style.height.kind == .length or !crossesLines(style))) return;
+        !(crossesLines(style) and (style.height.kind != .length or style.min_height.kind == .fit_content or style.max_height.kind == .fit_content))) return;
     var at = tree.get(index).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
