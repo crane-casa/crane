@@ -35,6 +35,9 @@ pub const Tool = struct {
     /// The response shows the page's dialog (definePageTool's setPage);
     /// evaluate_script resolves its page without it.
     set_page: bool = true,
+    /// It needs nothing of the page that is there: it does not wait for one
+    /// that is still on its way as the client comes (pages.awaitStart).
+    before_load: bool = false,
     /// verifyFilesSchema: the parameters that name the server's files,
     /// checked against the path policy before the page is resolved.
     files: []const FileParam = &.{},
@@ -623,6 +626,10 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         // McpPage.init: focused-page emulation, then the DevTools universe.
         // Not of a crashed page, which answers none of it.
         if (!resolved.crashed) {
+            if (!tool.before_load) if (try pages.awaitStart(session, arena, resolved, timeoutArg(arguments.object))) |message| {
+                response.error_message = message;
+                return try response.finish(session);
+            };
             try pages.emulateFocus(&ctx, resolved);
             try logpoints.initUniverse(session, resolved);
             // Of a page that goes meanwhile, the tool's own first command says so.
