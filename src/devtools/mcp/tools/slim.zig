@@ -34,6 +34,8 @@ const stringify_value = "value => JSON.stringify(value)";
 fn selectedPage(ctx: *Context, response: *Response, check_dialog: bool) !*Page {
     ctx.session.snapshot();
     const target = ctx.session.selected orelse return ctx.fail("No page selected", .{});
+    try ctx.use(target);
+    if (target.closed) return ctx.fail("The page was closed.", .{});
     if (check_dialog) if (try pages.awaitStart(ctx.session, ctx.arena, target, null)) |message| return ctx.fail("{s}", .{message});
     try pages.emulateFocus(ctx, target);
     try logpoints.initUniverse(ctx.session, target);

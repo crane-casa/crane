@@ -702,7 +702,7 @@ pub const State = struct {
             }
             if (!pending) return .complete;
             if (platform.monotonicMillis() >= deadline) return .timed_out;
-            _ = try session.client.pump(10 * std.time.ns_per_ms);
+            try session.pause(std.math.maxInt(u64));
         }
     }
 

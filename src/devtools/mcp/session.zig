@@ -233,6 +233,16 @@ pub const Page = struct {
     /// Page, Runtime, Network and Log enabled on its session (`initPages`).
     initialized: bool = false,
     closed: bool = false,
+    /// The last call that had begun by then (`Session.calls`).
+    closed_at: u64 = 0,
+    /// A tool works on it (tools.zig `Context.use`).
+    in_use: bool = false,
+    /// The wait that tool's action runs under (wait.zig), if any.
+    watch: ?*Watch = null,
+    /// Its heap snapshot capture (tools/memory.zig), if any.
+    heap_capture: ?*HeapCapture = null,
+    /// Its file-chooser interception wait (tools/input.zig), if any.
+    file_chooser: ?*FileChooserWait = null,
     /// The page was there before this client, and may load still: that of the
     /// command line, say, whose site has not answered yet (GitHub #2067).
     /// `loads`: it does, and `Crane._craneLoaded` will say when it is over.
@@ -547,18 +557,17 @@ pub const Session = struct {
     /// new_page's isolated contexts by name: the browserContextId.
     isolated_contexts: std.StringArrayHashMapUnmanaged([]u8) = .empty,
     next_isolated_context: u32 = 1,
-    /// The wait a tool's action runs under (wait.zig), if any.
-    watch: ?*Watch = null,
     /// Test builds only: how many `waitUntil` calls reached their deadline
     /// with their event still to come - what a test reads to assert that a
     /// wait ended at its event, not at its timeout (an order, counted:
     /// tests/AGENTS.md "Tests check instruction counts and events, never
     /// elapsed time").
     given_up_waits: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {},
-    /// Active heap snapshot capture (tools/memory.zig), if any.
-    heap_capture: ?*HeapCapture = null,
-    /// Active file-chooser interception wait (tools/input.zig), if any.
-    file_chooser: ?*FileChooserWait = null,
+    /// The tools that are at work, each by its number (`beginWork`): what one of them may still have a pointer to stays.
+    at_work: std.ArrayList(u64) = .empty,
+    calls: u64 = 0,
+    /// A tool makes an isolated context: another one that asks for it by its name waits for that.
+    makes_context: bool = false,
     /// What the server says of its tools, once a client has asked
     /// (`definitions`).
     made_definitions: ?tools_mod.Definitions = null,
@@ -705,6 +714,8 @@ pub const Session = struct {
             self.allocator.destroy(p);
         }
         self.pages.deinit(self.allocator);
+        self.at_work.deinit(self.allocator);
+        self.client.expected.deinit(self.allocator);
         var it = self.isolated_contexts.iterator();
         while (it.next()) |e| {
             self.allocator.free(e.key_ptr.*);
@@ -799,12 +810,12 @@ pub const Session = struct {
         if (answer.errorMessage()) |message| log.warn("mcp: downloads are not saved: {s}", .{message});
     }
 
-    /// Free the closed pages (at a call's start) that no call works on.
+    /// Free the closed pages (at a call's start) that no call works on, or may know of.
     pub fn dropClosed(self: *Session) void {
         var i: usize = 0;
         while (i < self.pages.items.len) {
             const p = self.pages.items[i];
-            if (p.closed and p != self.selected and p.held == 0) {
+            if (p.closed and p != self.selected and p.held == 0 and !self.mayBeKnown(p)) {
                 _ = self.pages.orderedRemove(i);
                 p.deinit(self.allocator);
                 self.allocator.destroy(p);
@@ -973,7 +984,12 @@ pub const Session = struct {
         // that speaks all the time others have their turn even so.
         const came = try self.client.pump(0);
         if (came) try self.initPages();
-        if (self.watcher) |watcher| return watcher.rest(if (came) @min(most_ms, 1) else most_ms, request.idle);
+        if (self.watcher) |watcher| {
+            const turns = self.client.turns;
+            self.client.turns = null;
+            defer self.client.turns = turns;
+            return watcher.rest(if (came) @min(most_ms, 1) else most_ms, request.idle);
+        }
         if (came) return;
         const ms: u64 = @intCast(@min(@max(most_ms, 1), 10));
         _ = try self.client.pump(ms * std.time.ns_per_ms);
@@ -1007,6 +1023,7 @@ pub const Session = struct {
     pub fn pageClosed(self: *Session, page: *Page) void {
         if (page.closed) return;
         page.closed = true;
+        page.closed_at = self.calls;
         self.move(&self.list_state);
         self.move(&self.pages_state);
     }
@@ -1105,8 +1122,10 @@ pub const Session = struct {
             const page = try self.addPage(info, str(p.get("sessionId")));
             if (self.initial_attach) page.start = .unknown;
             const opener = str(info.get("openerId"));
-            if (self.watch) |w| if (std.mem.eql(u8, opener, w.page.target_id)) try w.opened.append(self.allocator, page);
-            if (self.pageByTarget(opener)) |by| try self.happened(by, .page, page.id, null, null);
+            if (self.pageByTarget(opener)) |by| {
+                if (by.watch) |w| try w.opened.append(self.allocator, page);
+                try self.happened(by, .page, page.id, null, null);
+            }
             // At once: it may wait for its rules, and a tool for it.
             return self.initPage(page);
         }
@@ -1166,7 +1185,7 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, method, "HeapProfiler.addHeapSnapshotChunk")) {
-            if (self.heap_capture) |cap| {
+            if (page.heap_capture) |cap| {
                 if (std.mem.eql(u8, cap.session_id, session_id) and !cap.failed) {
                     cap.chunks.appendSlice(cap.allocator, str(p.get("chunk"))) catch {
                         cap.failed = true;
@@ -1176,7 +1195,7 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, method, "Page.javascriptDialogOpening")) {
-            if (self.watch) |w| if (w.page == page) {
+            if (page.watch) |w| {
                 w.dialog_detected = true;
                 if (w.dialog_action.forType(str(p.get("type")))) |action| {
                     // Dialog.accept/dismiss, not awaited; a handled dialog is
@@ -1193,7 +1212,7 @@ pub const Session = struct {
                     return self.dialogOpened(page, p, if (std.mem.eql(u8, action, "dismiss")) " (dismissed by the tool that was running)" else " (accepted by the tool that was running)");
                 }
                 w.aborted = true;
-            };
+            }
             page.clearDialog(self.allocator);
             page.dialog = .{
                 .type = try self.allocator.dupe(u8, str(p.get("type"))),
@@ -1210,7 +1229,7 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, method, "Page.fileChooserOpened")) {
-            if (self.file_chooser) |fc| {
+            if (page.file_chooser) |fc| {
                 if (std.mem.eql(u8, fc.session_id, session_id) and !fc.opened) {
                     fc.opened = true;
                     fc.is_multiple = std.mem.eql(u8, str(p.get("mode")), "selectMultiple");
@@ -1223,7 +1242,7 @@ pub const Session = struct {
         }
         if (std.mem.eql(u8, method, "Page.loadEventFired")) {
             if (page.new_document == .committed) page.new_document = .loaded;
-            if (self.watch) |w| if (w.page == page and w.loaded_new_document) {
+            if (page.watch) |w| if (w.loaded_new_document) {
                 w.navigation_finished = true;
             };
             return;
@@ -1234,14 +1253,13 @@ pub const Session = struct {
             // load (`new_document`).
             if (!std.mem.eql(u8, str(p.get("frameId")), page.mainFrameId())) return;
             if (page.new_document == .committed) page.new_document = .loaded;
-            if (self.watch) |w| if (w.page == page and w.loaded_new_document) {
+            if (page.watch) |w| if (w.loaded_new_document) {
                 w.navigation_finished = true;
             };
             return;
         }
         if (std.mem.eql(u8, method, "Page.frameStartedNavigating") or std.mem.eql(u8, method, "Page.frameRequestedNavigation")) {
-            const w = self.watch orelse return;
-            if (w.page != page) return;
+            const w = page.watch orelse return;
             if (!std.mem.eql(u8, str(p.get("frameId")), page.mainFrameId())) return;
             const kind = str(p.get("navigationType"));
             if (std.mem.eql(u8, method, "Page.frameStartedNavigating") and (std.mem.eql(u8, kind, "sameDocument") or std.mem.eql(u8, kind, "historySameDocument"))) return;
@@ -1284,11 +1302,11 @@ pub const Session = struct {
             const loader_id = try self.allocator.dupe(u8, str(frame.get("loaderId")));
             if (page.loader_id) |old| self.allocator.free(old);
             page.loader_id = loader_id;
-            if (self.watch) |w| if (w.page == page) {
+            if (page.watch) |w| {
                 w.loaded_new_document = true;
                 w.navigation_started = true;
                 if (shown_again) w.navigation_finished = true;
-            };
+            }
             try self.happened(page, .navigation, 0, page.url, null);
             return;
         }
@@ -1431,9 +1449,44 @@ pub const Session = struct {
                 if (builtin.is_test) self.given_up_waits += 1;
                 return false;
             };
-            _ = try self.client.pump(@min(left_ns, 10 * std.time.ns_per_ms));
+            try self.pause(left_ns);
         }
         return true;
+    }
+
+    /// Who waits for something looks again after this: what the pages have said is recorded, and the server's other clients have had
+    /// their turn, for ten milliseconds or for `most_ns`. What the caller knew of another page than its own may be old afterwards.
+    pub fn pause(self: *Session, most_ns: u64) !void {
+        const slice_ns: u64 = 10 * std.time.ns_per_ms;
+        if (self.client.turns == null) {
+            _ = try self.client.pump(@min(most_ns, slice_ns));
+            return;
+        }
+        // Beside a page that speaks all the time others have their turn even so.
+        self.client.rest(if (try self.client.pump(0)) 1 else @min(most_ns, slice_ns));
+    }
+
+    /// A tool begins, or what reads a page as one does, until `endWork`: while it waits the server's other clients have their
+    /// turns (Client.Turns), and no page that it may know of is freed.
+    pub fn beginWork(self: *Session) !u64 {
+        try self.at_work.append(self.allocator, self.calls + 1);
+        self.calls += 1;
+        self.client.turns = if (self.watcher) |watcher| watcher.turns() else null;
+        return self.calls;
+    }
+
+    pub fn endWork(self: *Session, call: u64) void {
+        self.client.turns = null;
+        for (self.at_work.items, 0..) |one, i| if (one == call) {
+            _ = self.at_work.swapRemove(i);
+            return;
+        };
+    }
+
+    /// Whether a tool is at work that began before `page` was closed.
+    fn mayBeKnown(self: *const Session, page: *const Page) bool {
+        for (self.at_work.items) |call| if (call <= page.closed_at) return true;
+        return false;
     }
 };
 

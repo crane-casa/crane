@@ -3706,6 +3706,11 @@ pub const LocalLink = struct {
         }
     }
 
+    /// Until the server has sent something that nobody has taken, or for `timeout_ns`. From any thread; it may return for nothing.
+    pub fn awaitMessage(self: *LocalLink, timeout_ns: u64) void {
+        self.connection.outbound.wait(timeout_ns);
+    }
+
     /// `outbound.Outbound.listen` of what the server sends.
     pub fn listen(self: *LocalLink, listener: ?outbound.Outbound.Listener) void {
         self.connection.outbound.listen(listener);

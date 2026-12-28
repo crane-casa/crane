@@ -163,6 +163,8 @@ pub fn read(arena: Allocator, session: *Session, uri: []const u8) !?[]const u8 {
     try session.catchUp();
     const name = Name.parse(uri) orelse return null;
     if (!exists(session, name)) return null;
+    const work = try session.beginWork();
+    defer session.endWork(work);
     // As the tools that list the pages and read one wait for what is on its way.
     switch (name.kind) {
         .pages => try pages_tools.awaitAddresses(session, arena),

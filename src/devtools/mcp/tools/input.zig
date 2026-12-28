@@ -112,20 +112,20 @@ const Locator = struct {
     /// `.timed_out` once the timeout has passed on the clock; `.interrupted`
     /// when a dialog opened.
     fn next(self: Locator, ctx: *Context, page: *Page) !Next {
-        if (interrupted(ctx, page)) return .interrupted;
+        if (interrupted(page)) return .interrupted;
         const now = self.clock.nowMs();
         if (now >= self.deadline_ms) return .timed_out;
         const until = platform.monotonicMillis() + @min(retry_delay_ms, self.deadline_ms - now);
         while (platform.monotonicMillis() < until) {
-            _ = try ctx.session.client.pump(10 * std.time.ns_per_ms);
-            if (interrupted(ctx, page)) return .interrupted;
+            try ctx.session.pause(std.math.maxInt(u64));
+            if (interrupted(page)) return .interrupted;
         }
         return .again;
     }
 
-    fn interrupted(ctx: *Context, page: *Page) bool {
+    fn interrupted(page: *const Page) bool {
         if (page.dialog != null) return true;
-        if (ctx.session.watch) |w| return w.dialog_detected or w.aborted;
+        if (page.watch) |w| return w.dialog_detected or w.aborted;
         return false;
     }
 };
@@ -441,8 +441,8 @@ fn drag(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respon
                 else => return err,
             };
             // chrome-devtools-mcp pauses 50 ms between drag and drop.
-            var waited: u32 = 0;
-            while (waited < 50) : (waited += 10) _ = try c.session.client.pump(10 * std.time.ns_per_ms);
+            const until = platform.monotonicMillis() + 50;
+            while (platform.monotonicMillis() < until) try c.session.pause(std.math.maxInt(u64));
             const drop_params = try std.fmt.allocPrint(c.arena, "{{\"toObjectId\":{f}}}", .{std.json.fmt(to_id, .{})});
             callElementAction(c, self.page, null, "Input._craneDragDrop", drop_params) catch |err| switch (err) {
                 error.DialogAborted => return,
@@ -589,7 +589,7 @@ fn fillOne(ctx: *Context, page: *Page, uid: []const u8, raw_value: []const u8) !
     const locator = Locator.start(ctx, page, extra_ms);
     while (true) {
         switch (try fillAttempt(ctx, page, uid, element, object_id, context_id, value, toggle)) {
-            .done => return dialogOpened(ctx, page),
+            .done => return dialogOpened(page),
             .dialog => return true,
             .not_yet => {},
         }
@@ -708,9 +708,9 @@ fn fillAttempt(
     return .not_yet;
 }
 
-fn dialogOpened(ctx: *Context, page: *Page) bool {
+fn dialogOpened(page: *const Page) bool {
     if (page.dialog != null) return true;
-    if (ctx.session.watch) |w| if (w.dialog_detected) return true;
+    if (page.watch) |w| if (w.dialog_detected) return true;
     return false;
 }
 
@@ -969,9 +969,8 @@ fn uploadViaFileChooser(ctx: *Context, page: *Page, element: elements.Element, f
     }
 
     var fc_wait: session_mod.FileChooserWait = .{ .session_id = page.session_id };
-    const previous = ctx.session.file_chooser;
-    ctx.session.file_chooser = &fc_wait;
-    defer ctx.session.file_chooser = previous;
+    page.file_chooser = &fc_wait;
+    defer page.file_chooser = null;
 
     // Click the element to trigger the file chooser.
     const click_params = try std.fmt.allocPrint(ctx.arena, "{{\"objectId\":{f},\"clickCount\":1,\"checkEnabled\":true}}", .{std.json.fmt(object_id, .{})});
@@ -1179,7 +1178,7 @@ fn failInteract(ctx: *Context, uid: ?[]const u8, reason: []const u8) error{ToolF
 /// Invoke a local-only element action on `domains/input.zig`, aborting
 /// immediately if a JS dialog opens during the event dispatch.
 fn callElementAction(ctx: *Context, page: *Page, uid: ?[]const u8, method: []const u8, params: []const u8) !void {
-    var r = if (ctx.session.watch) |w|
+    var r = if (page.watch) |w|
         ctx.session.client.callOrAbort(method, params, page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
             error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
@@ -1203,7 +1202,7 @@ const Acted = enum { acted, not_rendered };
 /// element with no box yet (try again), a failure naming why for any other
 /// refusal.
 fn elementAction(ctx: *Context, page: *Page, uid: []const u8, method: []const u8, params: []const u8) !Acted {
-    var r = if (ctx.session.watch) |w|
+    var r = if (page.watch) |w|
         ctx.session.client.callOrAbort(method, params, page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
             error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
@@ -1225,7 +1224,7 @@ fn callOnString(ctx: *Context, page: *Page, context_id: i64, declaration: []cons
     try params.writer.print("{{\"functionDeclaration\":{f},\"executionContextId\":{d},\"arguments\":[{s}", .{ std.json.fmt(declaration, .{}), context_id, argument });
     if (extra_string) |s| try params.writer.print(",{{\"value\":{f}}}", .{std.json.fmt(s, .{})});
     try params.writer.writeAll("],\"returnByValue\":true,\"awaitPromise\":true,\"userGesture\":true}");
-    var r = if (ctx.session.watch) |w|
+    var r = if (page.watch) |w|
         ctx.session.client.callOrAbort("Runtime.callFunctionOn", params.written(), page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
             error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
@@ -1283,7 +1282,7 @@ fn send(ctx: *Context, page: *Page, method: []const u8, params: []const u8) !voi
 }
 
 fn sendInterruptible(ctx: *Context, page: *Page, method: []const u8, params: []const u8) !void {
-    var r = if (ctx.session.watch) |w|
+    var r = if (page.watch) |w|
         ctx.session.client.callOrAbort(method, params, page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
             error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,

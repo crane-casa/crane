@@ -71,7 +71,7 @@ fn waitFor(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
             return ctx.fail("Timed out after waiting {d}ms. Text matching is case-sensitive. DOM text must preserve spaces and newlines, whereas snapshot text may normalize whitespace. Try a shorter distinctive substring.", .{timeout_ms});
         }
         const retry_at = @min(deadline, platform.monotonicMillis() + retry_delay_ms);
-        while (platform.monotonicMillis() < retry_at) _ = try ctx.session.client.pump(10 * std.time.ns_per_ms);
+        while (platform.monotonicMillis() < retry_at) try ctx.session.pause(std.math.maxInt(u64));
     }
     try response.line("Element matching one of {s} found.", .{try json_value.text(ctx.arena, args.get("text") orelse .null, .compact)});
     response.snapshot = try capture(ctx, target, false);

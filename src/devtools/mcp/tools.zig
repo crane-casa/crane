@@ -287,6 +287,31 @@ pub const Context = struct {
     /// "Error: <message>" last.
     plain: bool = false,
 
+    /// The page that is this call's alone (`use`).
+    used: ?*Page = null,
+
+    /// `page` is this call's alone from here on: a tool of another client's that works on it goes first. (One client's come one
+    /// after the other. A tool that `waits` takes no page.) It may be closed by then.
+    pub fn use(self: *Context, page: *Page) !void {
+        if (self.used == page) return;
+        self.letGo();
+        page.held += 1;
+        errdefer page.held -= 1;
+        while (page.in_use) {
+            if (self.request.cancelled) return error.Cancelled;
+            try self.session.pause(std.math.maxInt(u64));
+        }
+        page.in_use = true;
+        self.used = page;
+    }
+
+    fn letGo(self: *Context) void {
+        const page = self.used orelse return;
+        self.used = null;
+        page.in_use = false;
+        page.held -= 1;
+    }
+
     /// End the tool with an error the response reports ("Error: ...").
     pub fn fail(self: *Context, comptime format: []const u8, args: anytype) error{ToolFailed} {
         self.failure = std.fmt.allocPrint(self.arena, format, args) catch "Error";
@@ -572,6 +597,8 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     // Whatever came since the last call is recorded first.
     _ = try session.client.pump(0);
     try session.initPages();
+    const work = try session.beginWork();
+    defer session.endWork(work);
     // Whether the tool only looks: its definition's readOnlyHint.
     var looks = false;
     // ToolHandler: the arguments against the tool's schema, strictly.
@@ -589,6 +616,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         .javascript_evaluation = session.javascript_evaluation,
         .file_navigations = session.file_navigations,
     } };
+    defer ctx.letGo();
     var response: Response = .init(arena);
     response.is_own = tool.crane;
     response.always_structured = tool.always_structured;
@@ -621,6 +649,13 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         };
         resolved.held += 1;
         page = resolved;
+        if (!tool.waits) {
+            try ctx.use(resolved);
+            if (resolved.closed) {
+                response.error_message = "No page found";
+                return try response.finish(session);
+            }
+        }
         // What a wait_for_event after this one counts begins here.
         if (!looks) resolved.happenings.mark();
         // McpPage.init: focused-page emulation, then the DevTools universe.

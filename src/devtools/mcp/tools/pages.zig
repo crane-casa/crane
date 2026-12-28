@@ -125,6 +125,8 @@ fn closePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *R
     _ = page;
     const id = registry.wholeArg(i64, args, "pageId") orelse return ctx.fail("Input validation error: Invalid arguments for tool close_page: pageId: Invalid input: expected number, received undefined", .{});
     const target = ctx.session.pageById(id) orelse return ctx.fail("No page found", .{});
+    try ctx.use(target);
+    if (target.closed) return ctx.fail("No page found", .{});
     const live = try ctx.session.livePages(ctx.arena);
     if (live.len == 1) {
         try response.line("{s}", .{close_page_error});
@@ -167,12 +169,19 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     var context_name: ?[]const u8 = null;
     // The context that this call makes, until the session has it: closed again where a step before that fails.
     var made: ?[]const u8 = null;
+    var makes = false;
+    defer if (makes) {
+        session.makes_context = false;
+    };
     errdefer if (made) |id| closeContext(ctx, id);
     if (registry.stringArg(args, "isolatedContext")) |name| {
         context_name = name;
+        while (session.makes_context) try session.pause(std.math.maxInt(u64));
         if (session.isolated_contexts.get(name)) |existing| {
             context_id = existing;
         } else {
+            session.makes_context = true;
+            makes = true;
             var created = try session.client.call("Target.createBrowserContext", "{}", "", session_mod.command_timeout_ms);
             defer created.deinit();
             if (created.errorMessage()) |message| return ctx.fail("Protocol error (Target.createBrowserContext): {s}", .{message});
@@ -195,6 +204,8 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     if (made) |id| {
         try keepContext(session, context_name.?, id);
         made = null;
+        makes = false;
+        session.makes_context = false;
     }
     const target_id = session_mod.str(created.result().?.object.get("targetId"));
     // The auto-attach announces it (Puppeteer waits for the page's target).
@@ -207,7 +218,9 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     };
     if (!try session.waitUntil(session_mod.command_timeout_ms, Waiter{ .session = session, .target_id = target_id }, Waiter.found)) return ctx.fail("Timed out waiting for the new page", .{});
     try session.initPages();
-    const new = session.pageByTarget(target_id).?;
+    const new = session.pageByTarget(target_id) orelse return error.PageClosed;
+    try ctx.use(new);
+    if (new.closed) return error.PageClosed;
     if (context_name) |name| new.isolated_context = try session.allocator.dupe(u8, name);
     try emulateFocus(ctx, new);
     session.select(new);
@@ -568,11 +581,11 @@ pub fn waitForNext(ctx: *Context, page: *Page, never_came: bool, deadline: Deadl
     if (try starts(ctx.session, page)) if (!try ctx.session.waitUntil(deadline.leftMs(), Over{ .page = page }, Over.done)) return navigationTimeout(ctx, timeout);
     if (page.crashed) return error.PageCrashed;
     // Who looks for the navigation of this tool (wait.zig) has not heard of it either.
-    if (ctx.session.watch) |watch| if (watch.page == page) {
+    if (page.watch) |watch| {
         watch.navigation_started = true;
         watch.loaded_new_document = true;
         watch.navigation_finished = true;
-    };
+    }
 }
 
 /// The load of a new document (Page.new_document, which the caller set back), by
