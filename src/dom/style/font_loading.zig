@@ -2835,6 +2835,20 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
     }
 }
 
+/// The faces that `text` in `style` needs, where it is in no node: a canvas's text asks for them when it is measured or drawn (HTML 4.12.5.1.4: a font that is not
+/// loaded yet is "treated as if it was an unknown font", so this text has another one). As cheap as nothing once all faces were asked for.
+pub fn selectForText(set: *Set, style: *const css.computed_style.ComputedStyle, text: []const u8) !void {
+    if (set.retired or set.members.items.len == 0) return;
+    const described = try set.takeDescribed();
+    defer set.giveDescribed(described);
+    if (!described.hasUnasked()) return;
+    const hold = engine.holdTeardowns(set.realm);
+    defer hold.release();
+    var selector: UsedFonts = .{ .set = set, .described = described, .auditing = false, .room = .init(set.allocator) };
+    defer selector.deinit();
+    try selector.selectText(style, text);
+}
+
 /// Q63: value writes change rendered glyphs without a DOM mutation. The
 /// common no-font-interest path is O(1), allocates nothing and never fetches.
 pub fn controlValueChanged(element: *runtime.Instance, has_style_state: bool) void {

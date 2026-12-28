@@ -242,7 +242,7 @@ fn createImageBitmap(global: *runtime.Instance, image: typedefs.ImageBitmapSourc
     };
     // colorSpaceConversion "none": "the image decoding algorithm must ignore color
     // profile metadata embedded in the source data".
-    const colors: @import("platform").ImageLimits.Colors = if (options.colorSpaceConversion == ._none_) .as_in_file else .srgb;
+    const colors: @import("platform").ImageLimits.Colors = if (options.colorSpaceConversion == ._none_) .as_in_file else .srgb_or_p3;
     const allocator = global.ctx.allocator;
     // 3, 6: the bitmap data, cropped to the source rectangle with
     //    formatting, by kind of image; an InvalidStateError when no bitmap
@@ -253,22 +253,7 @@ fn createImageBitmap(global: *runtime.Instance, image: typedefs.ImageBitmapSourc
             // 3. "Check the usability of the image argument. If this throws
             //    an exception or returns bad, then return a promise rejected
             //    with an "InvalidStateError" DOMException."
-            const usability: dom.image_sources.Usability = switch (source) {
-                .htmlor_svgimage_element => |element| switch (element) {
-                    .htmlimage_element => |img| dom.image_sources.imageUsability(img),
-                    // An SVG image element's image is not loaded here: it
-                    // has no image to give (bad).
-                    .svgimage_element => .bad,
-                },
-                // A video's readyState is not modelled past HAVE_NOTHING
-                // (no media decoding): bad.
-                .htmlvideo_element => .bad,
-                .htmlcanvas_element => |canvas| dom.image_sources.canvasUsability(canvas),
-                .image_bitmap => |source_bitmap| dom.image_sources.imageBitmapUsability(source_bitmap),
-                .offscreen_canvas => |canvas| dom.image_sources.offscreenCanvasUsability(canvas),
-                // VideoFrame is not implemented: no frame has pixels.
-                .video_frame => .bad,
-            };
+            const usability = dom.image_sources.canvasImageUsability(source, .display_p3, .now) orelse .bad;
             const good = switch (usability) {
                 .good => |good| good,
                 .bad, .invalid_state => return error.InvalidStateError,
@@ -284,6 +269,7 @@ fn createImageBitmap(global: *runtime.Instance, image: typedefs.ImageBitmapSourc
                 defer image_as_in_file.free(allocator);
                 var own = good;
                 own.pixels = image_as_in_file.pixels.slice();
+                own.space = .srgb;
                 break :blk try formatted(allocator, own, crop, formatting);
             };
             break :blk try formatted(allocator, good, crop, formatting);
@@ -297,8 +283,7 @@ fn createImageBitmap(global: *runtime.Instance, image: typedefs.ImageBitmapSourc
                 .uint8clamped_array, .float16array => |array| engine.releaseValue(.{ .value = array }),
             };
             const data = switch (data_union) {
-                .uint8clamped_array => |array| array,
-                .float16array => return error.InvalidStateError,
+                .uint8clamped_array, .float16array => |array| array,
             };
             const description = engine.describeArrayBufferView(realm, data) orelse return error.InvalidStateError;
             if (description.detached) return error.InvalidStateError;
@@ -308,11 +293,16 @@ fn createImageBitmap(global: *runtime.Instance, image: typedefs.ImageBitmapSourc
             // 3. "image's image data" - straight alpha, origin-clean.
             const width = try interfaces.ImageData.get_width(image_data);
             const height = try interfaces.ImageData.get_height(image_data);
+            // (An ImageBitmap has bytes, the nearest ones to numbers of 16 bits.)
+            const own = bytes[description.byte_offset..][0..description.byte_length];
+            const nearest: ?[]u8 = if (data_union == .float16array) try dom.canvas_colors.bytesOf(allocator, .of(own, true)) else null;
+            defer if (nearest) |copy| allocator.free(copy);
             break :blk try formatted(allocator, .{
                 .width = width,
                 .height = height,
-                .pixels = bytes[description.byte_offset..][0..description.byte_length],
+                .pixels = nearest orelse own,
                 .alpha = .straight,
+                .space = dom.canvas_colors.spaceOf(try interfaces.ImageData.get_colorSpace(image_data)),
                 .origin_clean = true,
             }, crop, formatting);
         },

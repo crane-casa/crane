@@ -11,6 +11,8 @@
 //! | the hanging baseline | 72.8, 0.8 of the ascent | 60 | 60 |
 //! | the ideographic one | -21, the descent | -22, the descent | -21, the descent |
 //!
+//! (A font's own table of baselines, BASE, goes before all of this: Chrome reads it, and so it is here.)
+//!
 //! Here they are what CSS Inline 3 says, which HTML takes these terms from: "the ascent and descent are both proportionally augmented or reduced to add up to
 //! exactly 1em" (A.1), "hanging baseline: .6em" and the descent for the ideographic one (A.2). Firefox has the same, and rounds the descent up.
 
@@ -73,28 +75,15 @@ fn measure(context: *Instance, state: *Context2D, text: []const u8) !Metrics {
         const shown = try withSpaces(allocator, text);
         defer if (shown.ptr != text.ptr) allocator.free(shown);
         // 3 and 8. (4-6: no language has figures of its own here.)
-        const style = try dom.canvas_2d.textStyle(state, documentOf(context));
+        const style = try dom.canvas_2d.textStyle(state, fontsOf(context), shown);
         const measured = platform.textInk(browser, style, shown) orelse return .{};
         // 10. "The anchor point": how far it is from where the text begins, and how high over the alphabetic baseline.
-        const x: f64 = switch (state.drawing.text_align) {
-            ._left_ => 0,
-            ._right_ => measured.width,
-            ._center_ => measured.width / 2,
-            ._start_ => if (isRightToLeft(context, state)) measured.width else 0,
-            ._end_ => if (isRightToLeft(context, state)) 0 else measured.width,
-        };
+        const anchor = anchorOf(context, state).of(style.font_size, &measured);
+        const x = anchor.x;
+        const y = anchor.y;
         const em_descent = style.font_size - measured.em_ascent;
-        const hanging = 0.6 * style.font_size;
-        const y: f64 = switch (state.drawing.text_baseline) {
-            ._alphabetic_ => 0,
-            ._top_ => measured.em_ascent,
-            ._hanging_ => hanging,
-            ._middle_ => (measured.em_ascent - em_descent) / 2,
-            ._ideographic_ => -measured.descent,
-            ._bottom_ => -em_descent,
-        };
         // 4.12.5.1.12: each figure is from the anchor point, and none of them is a zero of the other sign.
-        const ink = measured.ink;
+        const ink = if (style.fonts != null) try dom.canvas_drawing.inkOf(allocator, browser, style, shown) orelse measured.ink else measured.ink;
         return .{
             .width = measured.width,
             .actualBoundingBoxLeft = x - ink.x,
@@ -105,17 +94,54 @@ fn measure(context: *Instance, state: *Context2D, text: []const u8) !Metrics {
             .actualBoundingBoxDescent = ink.y + ink.height + y,
             .emHeightAscent = measured.em_ascent - y,
             .emHeightDescent = em_descent + y,
-            .hangingBaseline = hanging - y,
+            .hangingBaseline = measured.hanging - y,
             .alphabeticBaseline = 0 - y,
-            .ideographicBaseline = 0 - measured.descent - y,
+            .ideographicBaseline = measured.ideographic - y,
         };
     }
 }
 
-/// The document whose fonts the text may have ("font style source object", 4.12.5.1.4): the canvas's, or that of the window which has an OffscreenCanvas.
-fn documentOf(context: *Instance) ?*dom.NodeBase {
+fn anchorOf(context: *Instance, state: *const Context2D) dom.canvas_drawing.Anchor {
+    return .{
+        .across = switch (state.drawing.text_align) {
+            ._left_ => .left,
+            ._right_ => .right,
+            ._center_ => .center,
+            ._start_ => if (isRightToLeft(context, state)) .right else .left,
+            ._end_ => if (isRightToLeft(context, state)) .left else .right,
+        },
+        .down = state.drawing.text_baseline,
+    };
+}
+
+/// The fillText() and strokeText() method steps (4.12.5.1.12). The glyphs of the text, and where they go, are found when they are painted.
+pub fn drawText(context: *Instance, state: *Context2D, kind: dom.canvas_2d.StyleKind, text: []const u8, x: f64, y: f64, max_width: ?f64) !void {
+    // 1. If any of the arguments are infinite or NaN, then return.
+    if (!std.math.isFinite(x) or !std.math.isFinite(y) or !std.math.isFinite(max_width orelse 0)) return;
+    // 2. (The text preparation algorithm: "If maxWidth was provided but is less than or equal to zero [...], then return an empty array.")
+    if (max_width) |most| if (most <= 0) return;
+    if (platform.capabilities.layout == .unsupported) return;
+    const browser = platform_state.of(context.ctx) orelse return;
+    const allocator = context.ctx.allocator;
+    const shown = try withSpaces(allocator, text);
+    defer if (shown.ptr != text.ptr) allocator.free(shown);
+    if (shown.len == 0) return;
+    _ = try dom.canvas_2d.textStyle(state, fontsOf(context), shown);
+    // 3-4.
+    return dom.canvas_2d.drawText(state, kind, .{ .browser = browser, .shown = shown, .x = x, .y = y, .max_width = max_width, .anchor = anchorOf(context, state) });
+}
+
+/// The fonts that the text may have beside the installed ones ("font style source object", 4.12.5.1.4): of the canvas's document, or of the window or the worker
+/// which has an OffscreenCanvas.
+fn fontsOf(context: *Instance) ?dom.canvas_2d.Fonts {
+    return .of(setOf(context) orelse return null);
+}
+
+fn setOf(context: *Instance) ?*dom.style.font_loading.Set {
     const document = if (dom.canvas_2d.elementOf(context)) |canvas| (interfaces.Node.get_ownerDocument(canvas) catch null) else dom.animations.registry.documentOfRealm(context.ctx);
-    return dom.instance_bridge.getNodeBase(document orelse return null);
+    if (document) |its| return dom.style.layout_fonts.setOf(dom.instance_bridge.getNodeBase(its) orelse return null);
+    const set = dom.document_internals.workerFontsOf(runtime.global_tasks.realmGlobal(context.ctx) orelse return null) catch return null;
+    return dom.style.hooks.fontSetOf(set orelse return null);
 }
 
 /// "Replace all ASCII whitespace in text with U+0020 SPACE characters." `text` itself where there is none, else a copy.
