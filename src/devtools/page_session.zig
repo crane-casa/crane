@@ -289,12 +289,7 @@ pub const PageSession = struct {
     pub fn endWithBrowser(self: *PageSession) void {
         if (self.attached) {
             if (self.running == 0) self.endDomains() else page_domains.Handlers.Runtime.sessionEnded(self);
-            if (self.side) |side| {
-                for (side.sessions.items, 0..) |s, i| if (s == self) {
-                    _ = side.sessions.swapRemove(i);
-                    break;
-                };
-            }
+            if (self.side) |side| _ = side.sessions.remove(self);
             self.attached = false;
             self.link.speakFor(null);
         }

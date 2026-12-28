@@ -584,14 +584,14 @@ pub const RemoteEnd = struct {
     /// Get Window Handles (11.4): every open top-level browsing context's
     /// window handle - its id - in the Browser's order.
     fn getWindowHandles(self: *RemoteEnd, completion: Completion) void {
-        var ids: [256]u64 = undefined;
-        const count = @min(self.browser.traversableIds(&ids), ids.len);
+        const ids = self.browser.everyTraversableId(self.allocator) catch return failWith(completion, out_of_memory);
+        defer self.allocator.free(ids);
         var out: std.Io.Writer.Allocating = .init(self.allocator);
         defer out.deinit();
         const w = &out.writer;
         const written: anyerror!void = blk: {
             w.writeByte('[') catch |err| break :blk err;
-            for (ids[0..count], 0..) |id, i| {
+            for (ids, 0..) |id, i| {
                 w.print("{s}\"{d}\"", .{ if (i == 0) "" else ",", id }) catch |err| break :blk err;
             }
             w.writeByte(']') catch |err| break :blk err;
