@@ -265,6 +265,8 @@ const RendererProcess = struct {
         // The browser's session holds the requests of pages in several processes.
         self.fetches.?.next_job.store(start.first_id, .monotonic);
         self.door = try .create(self.allocator, .{ .context = self, .post = postWorkerEvent }, start.token, self.fetches.?);
+        // Its workers' numbers too, which their requests are named by.
+        self.door.?.next_id = start.first_id;
         side.worker_door = self.door.?.retain();
         try browser_side.InstallTask.post(side);
         _ = host.post(self, tellAfterTurns, nothingToDrop);
