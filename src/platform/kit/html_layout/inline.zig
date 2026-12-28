@@ -1415,7 +1415,7 @@ const Breaker = struct {
             if (!line.visible) continue;
             if (line.block) return;
             const end = line.top + line.height;
-            const trimmed = line.top + line.baseline + text_trim.edgesOf(style, Font.of(style))[1];
+            const trimmed = end - text_trim.cutsOf(style, Font.of(style), line.baseline, line.height - line.baseline, overIsLast(self.ctx.tree, self.index))[1];
             if (self.result.height <= end) self.result.height = trimmed;
             if (self.stack.cursor <= end) self.stack.cursor = trimmed;
             if (self.result.lines_end == end) self.result.lines_end = trimmed;
@@ -2428,7 +2428,7 @@ const Breaker = struct {
         line.at_edges = extent.at_edges;
         if (self.trims.start and self.result.baseline == null) {
             const style = tree.get(self.index).style;
-            line.top -= line.baseline - text_trim.edgesOf(style, Font.of(style))[0];
+            line.top -= text_trim.cutsOf(style, Font.of(style), line.baseline, line.height - line.baseline, overIsLast(tree, self.index))[0];
         }
         self.result.has_lines = true;
         self.result.lines_end = line.top + line.height;
@@ -2900,8 +2900,8 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             var descent = font.descent();
             if (b.kind == .inline_box and (b.style.text_box.trims_start or b.style.text_box.trims_end)) {
                 const edges = text_trim.edgesOf(b.style, font);
-                if (b.style.text_box.trims_start) ascent = edges[0];
-                if (b.style.text_box.trims_end) descent = edges[1];
+                if (if (is_last) b.style.text_box.trims_end else b.style.text_box.trims_start) ascent = edges[0];
+                if (if (is_last) b.style.text_box.trims_start else b.style.text_box.trims_end) descent = edges[1];
             }
             // A text stands where the inline box around it does.
             const on = if (b.kind == .inline_box) box_index else b.parent;

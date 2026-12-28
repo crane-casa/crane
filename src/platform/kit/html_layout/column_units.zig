@@ -363,8 +363,10 @@ pub const List = struct {
         const line = &lines[unit.count];
         if (line.block != box_tree.none or std.math.isNan(line.baseline)) return .{ 0, 0 };
         const style = tree.get(unit.box).style;
-        const edges = text_trim.edgesOf(style, text_metrics.Font.of(style));
-        return .{ if (sides[0]) line.baseline - edges[0] else 0, if (sides[1]) line.bottom - line.top - line.baseline - edges[1] else 0 };
+        const over_is_last = tree.has_turned and tree.spaceOf(unit.box).overIsLast();
+        const below = line.bottom - line.top - line.baseline;
+        const cuts = text_trim.cutsOf(style, text_metrics.Font.of(style), if (over_is_last) below else line.baseline, if (over_is_last) line.baseline else below, over_is_last);
+        return .{ if (sides[0]) cuts[0] else 0, if (sides[1]) cuts[1] else 0 };
     }
 
     /// The flow that unit `i` is in. (Their units are one after the other as they are.)

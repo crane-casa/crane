@@ -98,6 +98,15 @@ fn mayHaveLine(ctx: *const block.Context, index: Index) bool {
     }
 }
 
+/// How much of a line that goes `above` its baseline and `below` it is before the edge at which its block begins, and how much behind the one at which it ends. `over_is_last`: the over side of its
+/// lines is that where the next one is (`Turn.overIsLast`), so that the first of the two has the edge under its letters.
+pub fn cutsOf(style: *const LayoutStyle, font: text_metrics.Font, above: f64, below: f64, over_is_last: bool) [2]f64 {
+    const edges = edgesOf(style, font);
+    const over = above - edges[0];
+    const under = below - edges[1];
+    return if (over_is_last) .{ under, over } else .{ over, under };
+}
+
 /// How far the edge that `style` names at the start of its lines is above the baseline of `font`, and the one at the end below it (5.1, `<text-edge>`).
 pub fn edgesOf(style: *const LayoutStyle, font: text_metrics.Font) [2]f64 {
     const ascent = font.ascent();
