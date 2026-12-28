@@ -739,7 +739,7 @@ pub const DeclarationBlock = struct {
     }
 
     /// What a block that is being read has, or had: a declaration that is new to it needs no look through the others. A `border` has seventeen longhands, and a
-    /// page's theme has custom properties by the hundred, 1,520 in one block (GitHub #0000). Blink and WebKit read a block with a set of either beside it
+    /// page's theme has custom properties by the hundred, 1,520 in one block (GitHub #2025). Blink and WebKit read a block with a set of either beside it
     /// (`FilterProperties`, css_parser_impl.cc; `filterProperties`, CSSParser.cpp), and Gecko keeps them with the block (`PropertyDeclarationIdSet`,
     /// declaration_block.rs).
     pub const Seen = struct {
