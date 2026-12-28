@@ -237,7 +237,7 @@ V8's own `CHECK`s are all in the archives, and they are silent: one that fails e
 
 ### A crash of a release
 
-A crash's entry in the [crash log](crash-reports.md#the-crash-log) has its frames as offsets in the program. Two files of the release's `crane-<tag>-<target>-symbols.tar.gz` say what they are: the program's debug information, for Crane's own code, and `v8-checks.tsv` for V8's, which lists each of about 60,000 places where a check of V8's ends the process, with its line in V8's source and what stands there. Unpack that package where the program was unpacked, and give the entry, in a file, to one command:
+A crash's entry in the [crash log](crash-reports.md#the-crash-log) has its frames as offsets in the program. Two files of the release's `crane-<tag>-<target>-symbols.tar.gz` say what they are: the program's debug information, for Crane's own code (functions and lines, [no variables](releasing.md#what-a-releases-symbols-say-and-what-not)), and `v8-checks.tsv` for V8's, which lists each of about 60,000 places where a check of V8's ends the process, with its line in V8's source and what stands there. Unpack that package where the program was unpacked, and give the entry, in a file, to one command:
 
 ```bash
 zig build crash-symbols -j2 -- <unpacked release>/bin/crane entry.txt
