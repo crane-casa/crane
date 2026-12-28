@@ -52,17 +52,41 @@ pub fn pictureOf(style: *const ComputedStyle) ?css.style_values.ResourceUrl {
 /// Whose shape it is.
 pub const Of = struct { source: *layout_source.Source, node: *runtime.Instance, pseudo: ?[]const u8 };
 
-/// The rows of `style`'s shape into `out`, from the top of the margin box down: how many. Null: it has none.
-pub fn rowsOf(of: *const Of, allocator: Allocator, style: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, out: []Row) Allocator.Error!?usize {
+/// How the lines beside a float whose margin box is so large lie on it.
+pub const Lines = struct {
+    turn: platform.ShapeLines = .{},
+    width: f64,
+    height: f64,
+
+    /// How long the rows are, and how many there are.
+    fn along(self: *const Lines) f64 {
+        return if (self.turn.crosses) self.height else self.width;
+    }
+
+    fn down(self: *const Lines) f64 {
+        return if (self.turn.crosses) self.width else self.height;
+    }
+
+    /// Where a point of the margin box is for them.
+    fn point(self: *const Lines, at: canvas_path.Point) canvas_path.Point {
+        const x = if (self.turn.from_right) self.width - at.x else at.x;
+        const y = if (self.turn.from_below) self.height - at.y else at.y;
+        return if (self.turn.crosses) .{ .x = y, .y = x } else .{ .x = x, .y = y };
+    }
+};
+
+/// The rows of `style`'s shape into `out`, from the top of the margin box down, or as `turn` has them: how many. Null: it has none.
+pub fn rowsOf(of: *const Of, allocator: Allocator, style: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, turn: platform.ShapeLines, out: []Row) Allocator.Error!?usize {
     const value = style.get(.shape_outside);
     const is_image = value != .shape;
     if (is_image and !isImage(value)) return null;
-    const count = @min(out.len, @as(usize, @intFromFloat(@ceil(@max(0, boxes.margin.height)))));
+    const lines: Lines = .{ .turn = turn, .width = boxes.margin.width, .height = boxes.margin.height };
+    const count = @min(out.len, @as(usize, @intFromFloat(@ceil(@max(0, lines.down())))));
     const rows = out[0..count];
     @memset(rows, nothing);
     if (is_image) {
-        try markImage(of, allocator, style, boxes, rows);
-        try bound(allocator, style, boxes, width, rows);
+        try markImage(of, allocator, style, boxes, &lines, rows);
+        try bound(allocator, style, &lines, width, rows);
         return count;
     }
     const shape = value.shape;
@@ -82,20 +106,20 @@ pub fn rowsOf(of: *const Of, allocator: Allocator, style: *const ComputedStyle, 
         const radii = try radiiOf(allocator, style, boxes, shape.box orelse .margin_box);
         try build.roundRect(0, 0, at.width, at.height, &radii);
     } else _ = try clip_shapes.outline(allocator, shape, at, &path);
-    mark(path.commands.items, rows);
-    try bound(allocator, style, boxes, width, rows);
+    mark(path.commands.items, &lines, rows);
+    try bound(allocator, style, &lines, width, rows);
     return count;
 }
 
 /// The rows with `shape-margin`, inside of the margin box.
-fn bound(allocator: Allocator, style: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, rows: []Row) Allocator.Error!void {
+fn bound(allocator: Allocator, style: *const ComputedStyle, lines: *const Lines, width: f64, rows: []Row) Allocator.Error!void {
     const margin = switch (style.get(.shape_margin)) {
         .length => |length| if (length.unit == .percent) length.value / 100 * width else length.value,
         else => |given| layout_source.usedLength(allocator, given, width),
     };
     if (margin > 0) try grow(allocator, rows, margin);
     // "The shape is clipped to the float's margin box."
-    const right: f32 = @floatCast(boxes.margin.width);
+    const right: f32 = @floatCast(lines.along());
     for (rows) |*row| if (row.right > row.left) {
         row.* = .{ .left = std.math.clamp(row.left, 0, right), .right = std.math.clamp(row.right, 0, right) };
     };
@@ -106,13 +130,13 @@ const most_pixels = 1 << 24;
 
 /// 4.2: "the path or paths that enclose the area(s) where the opacity of the specified image is greater than the shape-image-threshold value", of an image that is "sized and positioned as if
 /// it were a replaced element whose specified width and height are the same as the element's used content box size".
-fn markImage(of: *const Of, allocator: Allocator, style: *const ComputedStyle, boxes: *const platform.ClipBoxes, rows: []Row) Allocator.Error!void {
+fn markImage(of: *const Of, allocator: Allocator, style: *const ComputedStyle, boxes: *const platform.ClipBoxes, lines: *const Lines, rows: []Row) Allocator.Error!void {
     const content = boxes.content;
     if (!(content.width > 0 and content.height > 0 and content.width * content.height < most_pixels)) return;
     var keep: std.heap.ArenaAllocator = .init(allocator);
     defer keep.deinit();
     const nobody: svg_geometry.Host = .{ .measureText = noText };
-    var picturing: box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &nobody, .documentIn = noDocument };
+    var picturing: box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &nobody, .documentIn = noDocument, .only_pixels = true };
     defer picturing.deinit();
     var to: platform.display_list.Builder = .init(allocator);
     defer to.deinit();
@@ -127,23 +151,28 @@ fn markImage(of: *const Of, allocator: Allocator, style: *const ComputedStyle, b
     defer allocator.free(pixels);
     const threshold = style.get(.shape_image_threshold);
     const least = std.math.clamp(if (threshold == .number) threshold.number else 0, 0, 1) * 255;
-    const at_x = content.x - boxes.margin.x;
-    const at_y = content.y - boxes.margin.y;
-    for (0..high) |y| {
-        const own = pixels[y * wide * 4 ..][0 .. wide * 4];
+    // A row of the lines is one of the picture's, or a column of it.
+    const crosses = lines.turn.crosses;
+    const long, const many = if (crosses) .{ high, wide } else .{ wide, high };
+    const at: canvas_path.Point = .{ .x = content.x - boxes.margin.x, .y = content.y - boxes.margin.y };
+    for (0..many) |i| {
+        const first_byte, const step = if (crosses) .{ i * 4 + 3, wide * 4 } else .{ i * wide * 4 + 3, 4 };
         var first: usize = 0;
-        while (first < wide and @as(f64, @floatFromInt(own[first * 4 + 3])) <= least) first += 1;
-        if (first == wide) continue;
-        var end: usize = wide;
-        while (@as(f64, @floatFromInt(own[(end - 1) * 4 + 3])) <= least) end -= 1;
-        const from = at_y + @as(f64, @floatFromInt(y));
+        while (first < long and @as(f64, @floatFromInt(pixels[first_byte + first * step])) <= least) first += 1;
+        if (first == long) continue;
+        var end: usize = long;
+        while (@as(f64, @floatFromInt(pixels[first_byte + (end - 1) * step])) <= least) end -= 1;
+        const n: f64 = @floatFromInt(i);
+        const begins: f64 = @floatFromInt(first);
+        const ends = @min(if (crosses) box.height else box.width, @as(f64, @floatFromInt(end)));
+        const a = lines.point(if (crosses) .{ .x = at.x + n, .y = at.y + begins } else .{ .x = at.x + begins, .y = at.y + n });
+        const b = lines.point(if (crosses) .{ .x = at.x + n + 1, .y = at.y + ends } else .{ .x = at.x + ends, .y = at.y + n + 1 });
+        const from = @min(a.y, b.y);
         if (from <= -1) continue;
-        const left: f32 = @floatCast(at_x + @as(f64, @floatFromInt(first)));
-        const right: f32 = @floatCast(at_x + @min(box.width, @as(f64, @floatFromInt(end))));
         var row: usize = @intFromFloat(@max(0, @floor(from + 1.0 / 64.0)));
         while (row < rows.len and @as(f64, @floatFromInt(row)) < from + 1 - 1.0 / 64.0) : (row += 1) {
-            rows[row].left = @min(rows[row].left, left);
-            rows[row].right = @max(rows[row].right, right);
+            rows[row].left = @min(rows[row].left, @as(f32, @floatCast(@min(a.x, b.x))));
+            rows[row].right = @max(rows[row].right, @as(f32, @floatCast(@max(a.x, b.x))));
         }
     }
 }
@@ -185,17 +214,17 @@ fn moved(radius: f64, by: f64) f64 {
 }
 
 /// How far the outline `commands` reaches in each row.
-pub fn mark(commands: []const canvas_path.Command, rows: []Row) void {
+pub fn mark(commands: []const canvas_path.Command, lines: *const Lines, rows: []Row) void {
     var here: canvas_path.Point = .{ .x = 0, .y = 0 };
     var began = here;
     for (commands) |command| switch (command) {
         .move => |p| {
-            line(here, began, rows);
+            line(here, began, lines, rows);
             here = p;
             began = p;
         },
         .line => |p| {
-            line(here, p, rows);
+            line(here, p, lines, rows);
             here = p;
         },
         .quad => |q| {
@@ -204,7 +233,7 @@ pub fn mark(commands: []const canvas_path.Command, rows: []Row) void {
                 const u = 1 - t;
                 const before = 1 - (t - 1.0 / 64.0);
                 const s = 1 - before;
-                line(between(before * before, here, 2 * before * s, q[0], s * s, q[1]), between(u * u, here, 2 * u * t, q[0], t * t, q[1]), rows);
+                line(between(before * before, here, 2 * before * s, q[0], s * s, q[1]), between(u * u, here, 2 * u * t, q[0], t * t, q[1]), lines, rows);
             }
             here = q[1];
         },
@@ -217,35 +246,37 @@ pub fn mark(commands: []const canvas_path.Command, rows: []Row) void {
                     .x = u * u * u * here.x + 3 * u * u * t * c[0].x + 3 * u * t * t * c[1].x + t * t * t * c[2].x,
                     .y = u * u * u * here.y + 3 * u * u * t * c[0].y + 3 * u * t * t * c[1].y + t * t * t * c[2].y,
                 };
-                line(last, p, rows);
+                line(last, p, lines, rows);
                 last = p;
             }
             here = c[2];
         },
         .arc => |arc| {
             const from = arc.startPoint();
-            line(here, from, rows);
+            line(here, from, lines, rows);
             var last = from;
             for (1..257) |i| {
                 const p = arc.pointAt(arc.start + arc.sweep * @as(f64, @floatFromInt(i)) / 256);
-                line(last, p, rows);
+                line(last, p, lines, rows);
                 last = p;
             }
             here = last;
         },
         .close => {
-            line(here, began, rows);
+            line(here, began, lines, rows);
             here = began;
         },
     };
-    line(here, began, rows);
+    line(here, began, lines, rows);
 }
 
 fn between(a: f64, p: canvas_path.Point, b: f64, q: canvas_path.Point, c: f64, r: canvas_path.Point) canvas_path.Point {
     return .{ .x = a * p.x + b * q.x + c * r.x, .y = a * p.y + b * q.y + c * r.y };
 }
 
-fn line(a: canvas_path.Point, b: canvas_path.Point, rows: []Row) void {
+fn line(from: canvas_path.Point, to: canvas_path.Point, lines: *const Lines, rows: []Row) void {
+    const a = lines.point(from);
+    const b = lines.point(to);
     const low = if (a.y <= b.y) a else b;
     const high = if (a.y <= b.y) b else a;
     if (!(high.y > low.y) or high.y <= 0 or low.y >= @as(f64, @floatFromInt(rows.len))) return;

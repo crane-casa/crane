@@ -3115,10 +3115,11 @@ pub const LayoutSource = extern struct {
     clipPathAt: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, x: f64, y: f64) callconv(.c) ClipPathAt = null,
     /// What the lines beside the float `node`, one with a `LayoutStyle.float_shape`, go around (CSS Shapes 1 2): how far the shape reaches in each row of a
     /// pixel, from the top of the margin box down, in pixels from that box's left edge, its `shape-margin` included and nothing outside of that box. The count of the
-    /// rows, as `children` has it. `width` is that of the containing block.
+    /// rows, as `children` has it. `width` is that of the containing block. Beside lines that go down or up, `lines` says so, a row is a column of the page: from the side where the first line is,
+    /// and counted from the end where a line begins.
     ///
     /// Asked for a layout, once the float has its size. That it is another one says the style. Optional: every line goes around the margin box.
-    floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
+    floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, lines: ShapeLines, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
     /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
     /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
     /// as `children` has it. Each is a block container in the box of `svg`, with the
@@ -3387,6 +3388,16 @@ pub const ClipBoxes = extern struct { width: f64, height: f64, margin: Rect, pad
 
 /// A row of a float's shape (LayoutSource.floatShape): from where to where it is. Nothing of it is in one whose `right` is not after its `left`.
 pub const ShapeRow = extern struct { left: f32, right: f32 };
+
+/// How the lines beside a float lie on the page (LayoutSource.floatShape).
+pub const ShapeLines = packed struct(u8) {
+    /// They go down the page, or up.
+    crosses: bool = false,
+    /// What they count from is at the right of the float, and not at its left; and at its bottom, not at its top.
+    from_right: bool = false,
+    from_below: bool = false,
+    rest: u5 = 0,
+};
 
 /// What a clip path has at a point (LayoutSource.clipPathAt). The last four: it is that
 /// edge of the box "including any corner shaping" (CSS Masking 1 5.1), which the

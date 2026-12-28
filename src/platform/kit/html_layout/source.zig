@@ -144,11 +144,11 @@ pub const Reader = struct {
     }
 
     /// The rows of the shape of float `node` (LayoutSource.floatShape), in the scratch; null for one that lines go around as they do around any other.
-    pub fn floatShape(self: Reader, node: LayoutNode, boxes: *const platform.ClipBoxes, width: f64) Allocator.Error!?[]const platform.ShapeRow {
+    pub fn floatShape(self: Reader, node: LayoutNode, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines) Allocator.Error!?[]const platform.ShapeRow {
         const ask = self.source.floatShape orelse return null;
         // (As many as it is high.)
-        const room = try self.scratch.alloc(platform.ShapeRow, @intFromFloat(std.math.clamp(@ceil(boxes.margin.height), 0, 1 << 16)));
-        return room[0..@min(room.len, ask(self.source.context, node, boxes, width, room.ptr, @intCast(room.len)))];
+        const room = try self.scratch.alloc(platform.ShapeRow, @intFromFloat(std.math.clamp(@ceil(if (lines.crosses) boxes.margin.width else boxes.margin.height), 0, 1 << 16)));
+        return room[0..@min(room.len, ask(self.source.context, node, boxes, width, lines, room.ptr, @intCast(room.len)))];
     }
 
     /// Whether there may be any in `document`.

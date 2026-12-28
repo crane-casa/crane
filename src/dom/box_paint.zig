@@ -61,6 +61,8 @@ pub const Picturing = struct {
     // tombstones: short-lived - one picture's, in its arena.
     named: std.AutoHashMapUnmanaged(*const svg_resources.Resource, *DrawingFile) = .empty,
     waits: bool = false,
+    /// In the middle of a layout no drawing is read as a document: each is the picture that a decoder makes of it (float_shapes.zig).
+    only_pixels: bool = false,
     /// The pictures that files bring with them, by the element that has each: held.
     brought: std.AutoHashMapUnmanaged(*const anyopaque, ?*available_images.Image) = .empty,
     /// The texts of each document's list items.
@@ -259,11 +261,12 @@ pub const Asked = struct {
         const self: *const Asked = @ptrCast(@alignCast(context.?));
         const document = documentOf(self.node) orelse return null;
         const its = resource_loading.pictureOf(document, url.*) orelse {
+            if (self.picturing.only_pixels) return null;
             const file = try self.picturing.namedFile(resource_loading.documentOf(document, url) orelse return null, document);
             return drawn(file);
         };
         const size = &its.size.metadata;
-        if (its.size.vector) {
+        if (its.size.vector and !self.picturing.only_pixels) {
             return drawn(try self.picturing.drawingFile(its.encoded, document) orelse return null);
         }
         const image = try self.picturing.decoded(its.encoded, to) orelse return null;

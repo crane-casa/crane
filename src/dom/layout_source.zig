@@ -2117,7 +2117,7 @@ fn skipsNothing(out: *LayoutStyle) void {
 }
 
 /// What the lines beside the float `id` go around (LayoutSource.floatShape; CSS Shapes 1).
-fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipBoxes, width: f64, out: [*]platform.ShapeRow, capacity: u32) callconv(.c) u32 {
+fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines, out: [*]platform.ShapeRow, capacity: u32) callconv(.c) u32 {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return 0;
     const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
@@ -2127,7 +2127,7 @@ fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
     defer held.release();
     const zoom = zoomOf(resolved, held.style);
     const of: float_shapes.Of = .{ .source = source, .node = resolved.node, .pseudo = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo) };
-    const count = (if (zoom == 1) float_shapes.rowsOf(&of, source.allocator, held.style, boxes, width, out[0..capacity]) else zoomedRows(&of, held.style, boxes, width, zoom, out[0..capacity])) catch {
+    const count = (if (zoom == 1) float_shapes.rowsOf(&of, source.allocator, held.style, boxes, width, lines, out[0..capacity]) else zoomedRows(&of, held.style, boxes, width, lines, zoom, out[0..capacity])) catch {
         noteOutOfMemory(source);
         return 0;
     };
@@ -2135,11 +2135,11 @@ fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
 }
 
 /// The rows of a shape in the px of the page, each from that of its own which it is in.
-fn zoomedRows(of: *const float_shapes.Of, style_values: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, zoom: f64, out: []platform.ShapeRow) std.mem.Allocator.Error!?usize {
+fn zoomedRows(of: *const float_shapes.Of, style_values: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines, zoom: f64, out: []platform.ShapeRow) std.mem.Allocator.Error!?usize {
     const allocator = of.source.allocator;
     const own = try allocator.alloc(platform.ShapeRow, @as(usize, @intFromFloat(@min(1e6, @ceil(@as(f64, @floatFromInt(out.len)) / zoom)))) + 1);
     defer allocator.free(own);
-    const count = try float_shapes.rowsOf(of, allocator, style_values, &unzoomedBoxes(boxes, zoom), width / zoom, own) orelse return null;
+    const count = try float_shapes.rowsOf(of, allocator, style_values, &unzoomedBoxes(boxes, zoom), width / zoom, lines, own) orelse return null;
     var made: usize = 0;
     while (made < out.len) : (made += 1) {
         const at: usize = @intFromFloat(@as(f64, @floatFromInt(made)) / zoom);
