@@ -75,7 +75,7 @@ pub const Programs = struct {
         analysis.setName(b.fmt("analyse {s}", .{said}));
         analysis.step.max_rss = self.analysis_memory;
         if (self.least) |bytes| analysis.addArg(b.fmt("--least={d}", .{bytes}));
-        if (self.stay) analysis.addDirectoryArg2(.{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts/stay" } }, .{ .prefix = "--stay=" });
+        if (self.stay) analysis.addDirectoryArg2(stay_at, .{ .prefix = "--stay=" });
         _ = analysis.addDepFileOutputArg2("inputs.d", .{ .prefix = "--inputs=" });
         const files = b.allocator.alloc(LazyPath, self.parts) catch @panic("OOM");
         const sums = b.allocator.alloc(LazyPath, self.parts) catch @panic("OOM");
@@ -171,9 +171,25 @@ pub const Programs = struct {
         sum: LazyPath,
     };
 
-    /// A file that the program reads where a text of the program's own says, which an object that is
-    /// linked into it has: the compiler that stays is given another object, for a place that stays.
-    pub const Data = struct { name: []const u8, object: *Compile, file: LazyPath };
+    /// A text that says where a file is that the program reads, and the object that has it in a
+    /// program that is not patched.
+    pub const Data = struct { name: []const u8, object: *Compile };
+
+    /// The step that puts `file` where the text `name` of the patched programs says: whoever runs
+    /// one that has the text waits for it.
+    pub fn keep(self: *Programs, name: []const u8, file: LazyPath) *Build.Step {
+        const run = self.b.addRunArtifact(self.tool);
+        run.setName("keep the file that the patched programs read");
+        run.addArg("keep");
+        // Another program of the build may have put another one there.
+        run.has_side_effects = true;
+        run.addDirectoryArg2(stay_at, .{ .prefix = "--stay=" });
+        run.addFileArg2(file, .{ .prefix = self.b.fmt("--data={s}=", .{name}) });
+        run.expectExitCode(0);
+        return &run.step;
+    }
+
+    const stay_at: LazyPath = .{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts/stay" } };
 
     /// `program`, a Debug one whose machine code Zig makes itself, whole and linked from a compiler
     /// that stays (patched.zig). Its own step is left as it was. `beside`: what is linked with it
@@ -185,10 +201,10 @@ pub const Programs = struct {
         run.step.max_rss = self.analysis_memory;
         // The program is changed where it is: what the build knows of it from before is true no more.
         run.has_side_effects = true;
-        run.addDirectoryArg2(.{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts/stay" } }, .{ .prefix = "--stay=" });
+        run.addDirectoryArg2(stay_at, .{ .prefix = "--stay=" });
         const out = run.addOutputFileArg2(program.name, .{ .prefix = "--program=" });
         const sum = run.addOutputFileArg2(b.fmt("{s}.sum", .{program.name}), .{ .prefix = "--sum=" });
-        if (data) |d| run.addFileArg2(d.file, .{ .prefix = b.fmt("--data={s}=", .{d.name}) });
+        if (data) |d| run.addArg(b.fmt("--data={s}", .{d.name}));
         self.say(run, program);
         run.addArg("--");
         self.arguments(run, program);

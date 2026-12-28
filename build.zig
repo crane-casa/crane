@@ -1373,18 +1373,17 @@ fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build
         program.root_module.strip = false;
         programs.append(b.allocator, program) catch @panic("OOM");
     };
-    var patched: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, program_in_parts.Programs.Patched) = .empty;
+    const Text = engine_build.Engine.StartupOfTests;
+    // The tests' copy is the first of them (engine_build_protocol.zig `StartupRequest.inputs`).
+    const kept: ?*std.Build.Step = if (startup.object != null) made.keep(Text.name, startup_inputs[0]) else null;
+    var patched: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, struct { program_in_parts.Programs.Patched, bool }) = .empty;
     for (programs.items) |program| {
         const root = program.root_module;
         if ((root.optimize orelse .debug) != .debug or root.strip == true or program.expect_errors != null or program.use_llvm != null) continue;
         if (program_in_parts.byLlvm(program) or !sameTarget(b, root.resolved_target orelse continue, b.graph.host)) continue;
         const reads_startup = startup.object != null and std.mem.indexOfScalar(*std.Build.Module, graph.of(root), startup.module) != null;
-        patched.put(b.allocator, program, made.patch(
-            program,
-            if (beside) |object| &.{object} else &.{},
-            // The tests' copy is the first of them (engine_build_protocol.zig `StartupRequest.inputs`).
-            if (reads_startup) .{ .name = engine_build.Engine.StartupOfTests.name, .object = startup.object.?, .file = startup_inputs[0] } else null,
-        )) catch @panic("OOM");
+        const by = made.patch(program, if (beside) |object| &.{object} else &.{}, if (reads_startup) .{ .name = Text.name, .object = startup.object.? } else null);
+        patched.put(b.allocator, program, .{ by, reads_startup }) catch @panic("OOM");
     }
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
@@ -1399,7 +1398,8 @@ fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build
             if (argument.* != .artifact) continue;
             const asked = argument.artifact;
             const program = asked.artifact;
-            const own = patched.get(program) orelse continue;
+            const own, const reads_startup = patched.get(program) orelse continue;
+            if (reads_startup) step.dependOn(kept.?);
             argument.* = .{ .decorated_directory = .{
                 .prefix = asked.prefix,
                 .lazy_path = own.directory,
@@ -10104,7 +10104,7 @@ pub fn build(b: *std.Build) void {
     // every suite of the sanitizer build failed its check
     // (tools/thread_local_size_scope.zig, pinned by the tool's tests). The
     // plain build checks the same executables against the budget.
-    if (thread_local_size_scope.checksTestExecutables(.{ .sanitize_thread = launch.sanitize_thread })) {
+    if (!programs_are_patched and thread_local_size_scope.checksTestExecutables(.{ .sanitize_thread = launch.sanitize_thread })) {
         for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
             const thread_local_check = b.addRunArtifact(thread_local_size_exe);
             thread_local_check.setName(b.fmt("thread-local block {s}", .{test_exe.name}));

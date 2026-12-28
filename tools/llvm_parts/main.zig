@@ -27,10 +27,12 @@
 //!
 //! Exit status: 1 when the program does not compile, with the compiler's own words.
 //!
-//!   llvm_parts --stay=<directory> --program=<file> --sum=<file> [--data=<name>=<file>]... [--shared=...] [--own=...] -- <zig> <build-exe|test> <argument>...
+//!   llvm_parts --stay=<directory> --program=<file> --sum=<file> [--data=<name>]... [--shared=...] [--own=...] -- <zig> <build-exe|test> <argument>...
+//!   llvm_parts keep --stay=<directory> --data=<name>=<file>
 //!
 //! The same for a target whose machine code the compiler makes itself: the one that stays links the
-//! program too, and puts a change into the program that it made before (patched.zig).
+//! program too, and puts a change into the program that it made before; and a file of the build at the
+//! place where such programs read it (patched.zig).
 //!
 //!   llvm_parts object --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>...
 //!
@@ -89,6 +91,7 @@ pub fn main(init: std.process.Init) !void {
     var args = try init.minimal.args.iterateAllocator(arena);
     _ = args.next();
     var object = false;
+    var keeps = false;
     var question: ?enum { linked, reports, stays } = null;
     // Where the compiler that stays is found, and the socket of the one that this process is for.
     var stay_in: ?[]const u8 = null;
@@ -103,6 +106,8 @@ pub fn main(init: std.process.Init) !void {
             while (args.next()) |rest| try argv.append(arena, rest);
         } else if (std.mem.eql(u8, a, "object")) {
             object = true;
+        } else if (std.mem.eql(u8, a, "keep")) {
+            keeps = true;
         } else if (std.mem.eql(u8, a, "stay")) {
             stay_at = args.next() orelse fail("stay where?", .{});
         } else if (std.mem.startsWith(u8, a, "--stay=")) {
@@ -142,6 +147,10 @@ pub fn main(init: std.process.Init) !void {
         if (directory == null or argv.items.len != 3) fail("usage: llvm_parts stays --in=<directory> -- <zig> <directory of its library> <its global cache>", .{});
         if (try @import("stays_check.zig").run(arena, io, try std.process.executablePathAlloc(io, arena), directory.?, argv.items)) |fault| fail("{s}", .{fault});
         return;
+    }
+    if (keeps) {
+        const name, const file = std.mem.cutScalar(u8, if (data.items.len == 1) data.items[0] else "", '=') orelse fail("usage: llvm_parts keep --stay=<directory> --data=<name>=<file>", .{});
+        return patched.keep(arena, io, stay_in orelse fail("keep it where?", .{}), name, file);
     }
     if (programs.items.len == 1 and parts.items.len == 0) {
         if (stay_in == null or sums.items.len != 1 or argv.items.len < 2) fail("usage: llvm_parts --stay=<directory> --program=<file> --sum=<file> -- <zig> <build-exe|test> <argument>...", .{});
