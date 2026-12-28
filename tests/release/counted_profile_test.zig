@@ -176,7 +176,7 @@ test "what a program runs until it rests stands in front, then what it runs with
     const other = try functionAt(file, "counted_library_unasked");
     try testing.expect(rest[0] <= other and other < rest[1]);
     // What the compiler brings itself, and where the program begins.
-    for ([_][]const u8{ "memcpy", "_start" }) |name| {
+    for ([_][]const u8{ "__udivti3", "_start" }) |name| {
         errdefer std.debug.print("{s} does not stand in front\n", .{name});
         const at = try functionAt(file, name);
         try testing.expect(start[0] <= at and at < start[1]);
