@@ -64,6 +64,8 @@ const pages = [_]struct { []const u8, []const Pixel }{
     // What a closed details shows all the same, as its ::details-content says so.
     .{ "<style>summary { display: block; height: 20px } details::details-content { content-visibility: visible; background: #00ff00 }</style><details><summary></summary><div style='height: 30px'></div></details>", &.{ .{ 10, 10, 0xFFFFFF }, .{ 10, 35, 0x00FF00 }, .{ 10, 55, 0xFFFFFF } } },
     .{ "<style>summary { display: none } details { font: 40px/40px monospace } details::details-content { color: #0000ff }</style><details open><summary></summary>\u{2588}</details>", &.{.{ 10, 20, 0x0000FF }} },
+    // The line under a text has a shadow as its letters have.
+    .{ "<p style='margin: 0; font: 40px/50px sans-serif; text-decoration: underline 10px #ff0000; text-shadow: 0 30px #0000ff'>&nbsp;&nbsp;&nbsp;&nbsp;</p>", &.{ .{ 20, 49, 0xFF0000 }, .{ 20, 64, 0xFFFFFF }, .{ 20, 79, 0x0000FF } } },
     // The background of a row is behind all of a cell that goes on in the next one, and the row's image is where the row is.
     .{ "<style>td { padding: 0; width: 40px; height: 40px } table { border-spacing: 0 }</style><table><tr style='background: linear-gradient(#0000ff, #0000ff) 0 0 / 20px 100% no-repeat #00ff00'><td rowspan=2><td><tr><td></table>", &.{ .{ 10, 20, 0x0000FF }, .{ 30, 20, 0x00FF00 }, .{ 10, 60, 0x00FF00 }, .{ 60, 20, 0x00FF00 }, .{ 60, 60, 0xFFFFFF } } },
     // A line of an inline box is over what reaches down to it from the line above, of its own text too, and a picture in it is on its line.

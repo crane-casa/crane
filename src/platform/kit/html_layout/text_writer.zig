@@ -46,6 +46,8 @@ pub const Writer = struct {
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
+    /// The colour of the shadow that the lines are drawn for (`shadowsOf`).
+    shade: ?dl.Color = null,
     /// How many spaces were in the text that was written last, which had nothing else, and on which baseline (`placeLetters`).
     between: struct { u16, f64 } = .{ 0, 0 },
     /// Of the page's fonts that have letters on lines that go down: those that stand there in the place of others.
@@ -77,6 +79,8 @@ pub const Writer = struct {
         const parts = look.parts.?[0..look.part_count];
         var own: std.ArrayList(Placed) = .empty;
         const is_turned = style.direction == .rtl;
+        // (Of the lines alone: the letters have theirs in the look that each is in.)
+        try self.shadowsOf(look, text.lines, placed, &.{}, font, is_turned);
         try self.linesOf(look, text.lines, placed, font, is_turned, false);
         for (0..parts.len + 1) |n| {
             // (First what is in no part.)
@@ -93,7 +97,9 @@ pub const Writer = struct {
                 if (part == i) try own.append(self.scratch, letter.*);
             }
             if (i == parts.len) {
-                try self.lettersOf(try self.scratch.dupe(Placed, own.items), font, style, look);
+                const letters = try self.scratch.dupe(Placed, own.items);
+                try self.shadowsOf(look, &.{}, letters, letters, font, is_turned);
+                try self.lettersOf(letters, font, style, look);
                 continue;
             }
             // (The lines of the part are where its background is.)
@@ -112,29 +118,42 @@ pub const Writer = struct {
 
     fn writePlaced(self: *Writer, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         const is_turned = style.direction == .rtl;
+        try self.shadowsOf(look, rows, placed, placed, font, is_turned);
         try self.linesOf(look, rows, placed, font, is_turned, false);
         try self.lettersOf(placed, font, style, look);
         // CSS Text Decoration 3 2.1: "line-through ... drawn over text", and the others below it.
         try self.linesOf(look, rows, placed, font, is_turned, true);
     }
 
-    /// The letters alone, with their shadows and the marks at them.
-    fn lettersOf(self: *Writer, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
-        if (look.shadows) |shadows| {
-            var i = look.shadow_count;
-            while (i != 0) {
-                i -= 1;
-                const shadow = &shadows[i];
-                if (shadow.color.alpha == 0) continue;
-                const blurs = shadow.blur > 0;
-                if (blurs) {
-                    const sigma = number(shadow.blur / 2);
-                    try self.to.add(.layer, .{ .bounds = everywhere, .filters = try self.to.filtersOf(&.{.{ .kind = .blur, .numbers = .{ sigma, sigma } ++ @as([18]f32, @splat(0)) }}) });
-                }
-                try self.shadeLetters(placed, &.{ .fill = .of(shadow.color) }, .{ .x = shadow.x, .y = shadow.y });
-                if (blurs) try self.to.pop();
+    /// CSS Text Decoration 4 4: the shadows of `letters` and of the lines at them on `rows`, "drawn behind the text itself", the last one first. `placed`: the letters that those lines go around.
+    fn shadowsOf(self: *Writer, look: *const platform.TextLook, rows: []const TextLine, placed: []const Placed, letters: []const Placed, font: *const text_metrics.Font, is_turned: bool) Error!void {
+        const shadows = look.shadows orelse return;
+        const has_lines = rows.len != 0 and look.line_count != 0;
+        if (letters.len == 0 and !has_lines) return;
+        var i = look.shadow_count;
+        while (i != 0) {
+            i -= 1;
+            const shadow = &shadows[i];
+            if (shadow.color.alpha == 0) continue;
+            const blurs = shadow.blur > 0;
+            if (blurs) {
+                const sigma = number(shadow.blur / 2);
+                try self.to.add(.layer, .{ .bounds = everywhere, .filters = try self.to.filtersOf(&.{.{ .kind = .blur, .numbers = .{ sigma, sigma } ++ @as([18]f32, @splat(0)) }}) });
             }
+            try self.shadeLetters(letters, &.{ .fill = .of(shadow.color) }, .{ .x = shadow.x, .y = shadow.y });
+            if (has_lines) {
+                self.shade = shadow.color;
+                defer self.shade = null;
+                try self.to.add(.transform, .translation(number(shadow.x), number(shadow.y)));
+                for ([_]bool{ false, true }) |through| try self.linesOf(look, rows, placed, font, is_turned, through);
+                try self.to.pop();
+            }
+            if (blurs) try self.to.pop();
         }
+    }
+
+    /// The letters alone, with the marks at them.
+    fn lettersOf(self: *Writer, placed: []const Placed, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
         if (look.color.alpha != 0 or look.stroke > 0) try self.drawLetters(placed, &inkOf(look), .{});
         if (look.emphasis != 0 and look.emphasis_color.alpha != 0) try self.emphasize(placed, font, style, look);
     }
@@ -766,7 +785,7 @@ pub const Writer = struct {
 
     fn draw(self: *Writer, like: *const platform.TextLine, from: f64, until: f64, top: f64, thick: f64) Error!void {
         const to = self.to;
-        const paint: dl.Paint = .of(like.color);
+        const paint: dl.Paint = .of(self.shade orelse like.color);
         switch (like.style) {
             .double => for ([2]f64{ top, top + 2 * thick }) |y| try to.add(.fill_rect, .{ .rect = rectOf(.{ .x = from, .y = y, .width = until - from, .height = thick }), .paint = paint }),
             .dotted, .dashed => {
