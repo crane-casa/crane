@@ -61,7 +61,7 @@ fn resizePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *
     response.include_pages = true;
     // A page in a dialog has its new size once that is answered, as in Chrome,
     // and nobody waits for it here.
-    if (target.dialog != null) return ctx.session.client.post("Browser.setContentsSize", params, target.session_id);
+    if (target.standsIn() != null) return ctx.session.client.post("Browser.setContentsSize", params, target.session_id);
     var r = try ctx.session.client.call("Browser.setContentsSize", params, target.session_id, session_mod.command_timeout_ms);
     defer r.deinit();
     if (r.errorMessage()) |message| return ctx.fail("Protocol error (Browser.setContentsSize): {s}", .{message});
@@ -91,7 +91,7 @@ fn restoreWindow(ctx: *Context, page: *Page, window_id: i64) !void {
     const restore = try std.fmt.allocPrint(ctx.arena, "{{\"windowId\":{d},\"bounds\":{{\"windowState\":\"normal\"}}}}", .{window_id});
     const times: usize = if (std.mem.eql(u8, state, "fullscreen")) 2 else 1;
     for (0..times) |_| {
-        if (page.dialog != null) {
+        if (page.standsIn() != null) {
             try ctx.session.client.post("Browser.setWindowBounds", restore, "");
             continue;
         }
@@ -243,8 +243,8 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
         // A dialog-blocked load stays open for handle_dialog (the pages are
         // listed); otherwise the previous selection comes back and the new
         // tab is closed.
-        if (new.dialog != null) response.include_pages = true;
-        if (new.dialog == null) {
+        if (new.standsIn() != null) response.include_pages = true;
+        if (new.standsIn() == null) {
             // Unless another client has selected one meanwhile.
             if (session.selected == new) if (previous) |id| if (session.pageById(id)) |p| session.select(p);
             if (session.staysWithout(new)) {
@@ -292,7 +292,7 @@ fn handleDialog(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
 /// stands in a dialog, which would answer once that is gone, and one that has
 /// not come yet (`awaitStart`).
 pub fn emulateFocus(ctx: *Context, page: *Page) !void {
-    if (page.focus_emulated or page.dialog != null or try starts(ctx.session, page)) return;
+    if (page.focus_emulated or page.standsIn() != null or try starts(ctx.session, page)) return;
     page.focus_emulated = true;
     var r = ctx.session.client.call("Emulation.setFocusEmulationEnabled", "{\"enabled\":true}", page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -498,7 +498,7 @@ fn waitForNavigation(ctx: *Context, page: *Page, deadline: Deadline, timeout: u3
     const Navigated = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.dialog != null;
+            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.standsIn() != null;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Navigated{ .page = page }, Navigated.done)) return navigationTimeout(ctx, timeout);
@@ -541,7 +541,7 @@ pub fn awaitStart(session: *Session, arena: std.mem.Allocator, page: *Page, limi
         page: *Page,
         fn done(self: @This()) bool {
             // A dialog of its script's is the tool's to speak of.
-            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.dialog != null;
+            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.standsIn() != null;
         }
     };
     if (try session.waitUntil(limit, Started{ .page = page }, Started.done)) return null;
@@ -586,7 +586,7 @@ pub fn waitForNext(ctx: *Context, page: *Page, never_came: bool, deadline: Deadl
     const Over = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.dialog != null;
+            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.standsIn() != null;
         }
     };
     if (try starts(ctx.session, page)) if (!try ctx.session.waitUntil(deadline.leftMs(), Over{ .page = page }, Over.done)) return navigationTimeout(ctx, timeout);
@@ -609,7 +609,7 @@ pub fn waitForLoad(ctx: *Context, page: *Page, deadline: Deadline, timeout: u32)
             // further until that is answered, by who waits here: the answer
             // names it (GitHub #1848). Puppeteer's LifecycleWatcher waits its
             // time out.
-            return self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.dialog != null;
+            return self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.standsIn() != null;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Loaded{ .page = page }, Loaded.done)) return navigationTimeout(ctx, timeout);

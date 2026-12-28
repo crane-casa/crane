@@ -116,8 +116,7 @@ test "a dialog of another page on the same thread ends a tool as the page's own 
         errdefer std.debug.print("{s}\n", .{said.text});
         try testing.expect(said.is_error and std.mem.indexOf(u8, said.text, try std.fmt.allocPrint(arena, "A dialog is open on page {d} (" ++ dialog ++ ")", .{one.asks})) != null);
         const way = try std.fmt.allocPrint(arena, "# Open dialog on page {d}\n" ++ dialog ++ ".\nCall handle_dialog with pageId {d} to handle it before continuing.", .{ one.asks, one.asks });
-        // (evaluate_script says the first alone, of a dialog of its own page's too.)
-        try testing.expect(std.mem.indexOf(u8, said.text, way) != null or std.mem.eql(u8, call[0], "evaluate_script"));
+        try testing.expect(std.mem.indexOf(u8, said.text, way) != null);
         if (i != 6) continue;
         // Its dialog is not this page's to answer, and once it is answered, this one is there again.
         const refused = try h.tool("handle_dialog", try std.fmt.allocPrint(arena, "{{\"pageId\":{d},\"action\":\"accept\"}}", .{one.held}));

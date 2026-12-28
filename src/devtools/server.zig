@@ -2407,9 +2407,7 @@ pub const Server = struct {
     /// answers itself (content/browser/devtools/protocol/page_handler.cc:
     /// PageHandler::Navigate, Reload, NavigateToHistoryEntry).
     fn startsNavigation(method: []const u8) bool {
-        return std.mem.eql(u8, method, protocol.Page.navigate.method) or
-            std.mem.eql(u8, method, protocol.Page.reload.method) or
-            std.mem.eql(u8, method, protocol.Page.navigateToHistoryEntry.method);
+        return held_commands.navigates(method);
     }
 
     /// Whether the page's session answers `command` from what it keeps itself:

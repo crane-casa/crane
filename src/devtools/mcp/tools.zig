@@ -673,8 +673,10 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         }
         if (tool.set_page) response.page = resolved;
         response.routed_page = resolved;
-        if (tool.blocked_by_dialog) if (resolved.dialog) |d| {
-            response.error_message = try std.fmt.allocPrint(arena, "A dialog is open ({s}: {s}).", .{ d.type, d.message });
+        if (tool.blocked_by_dialog) if (try resolved.dialogText(arena)) |text| {
+            response.error_message = text;
+            // Another page's is not to be guessed: the answer says how it is handled.
+            if (resolved.dialog == null) response.page = resolved;
             return try response.finish(session);
         };
     }
@@ -683,7 +685,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         // It opened one that the tool does not answer: whoever called has to.
         error.DialogOpen => if (page) |resolved| {
             response.page = resolved;
-            response.error_message = if (resolved.dialog) |d| try std.fmt.allocPrint(arena, "A dialog is open ({s}: {s}).", .{ d.type, d.message }) else "A dialog was open.";
+            response.error_message = try resolved.dialogText(arena) orelse "A dialog was open.";
         } else {
             response.error_message = "A dialog is open: handle_dialog answers it.";
         },

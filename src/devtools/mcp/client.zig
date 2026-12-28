@@ -59,8 +59,9 @@ pub const EventSink = struct {
 };
 
 /// A tab, for who waits on it: it may have crashed, and not be back, or be
-/// closed, or stand in a dialog that nobody has answered.
-pub const Fate = enum { open, crashed, closed, stands };
+/// closed, or stand in a dialog that nobody has answered: `stands` in its own,
+/// `held` in another tab's, by the thread that both are on.
+pub const Fate = enum { open, crashed, closed, stands, held };
 
 /// The tab a call waits on. One that crashes answers nothing any more: its
 /// browser holds the command that was running, and most that come after it,
@@ -72,8 +73,9 @@ const Tab = struct {
     sink: ?EventSink,
     session_id: []const u8,
     fate: Fate = .open,
-    /// Whether the command is one that an open dialog holds up.
-    is_the_pages: bool = true,
+    /// Whether the command is one that an open dialog of the tab holds up, and whether one of another tab does.
+    waits_for_its: bool = true,
+    waits_for_others: bool = true,
 
     fn of(client: *const Client, session_id: []const u8) Tab {
         var tab: Tab = .{ .sink = client.sink, .session_id = session_id };
@@ -90,12 +92,14 @@ const Tab = struct {
 
     /// Whether a command that is sent now is answered.
     fn takes(self: *Tab, method: []const u8) error{ PageCrashed, PageClosed, DialogOpen }!void {
-        self.is_the_pages = held_commands.waitsForDialog(method);
+        self.waits_for_its = held_commands.waitsForDialog(method);
+        self.waits_for_others = self.waits_for_its or held_commands.navigates(method);
         switch (self.fate) {
             .open => {},
             .crashed => if (held_commands.waitsForReload(method)) return error.PageCrashed,
             .closed => return error.PageClosed,
-            .stands => if (self.is_the_pages) return error.DialogOpen,
+            .stands => if (self.waits_for_its) return error.DialogOpen,
+            .held => if (self.waits_for_others) return error.DialogOpen,
         }
     }
 
@@ -109,7 +113,8 @@ const Tab = struct {
             .open => {},
             .crashed => error.PageCrashed,
             .closed => error.PageClosed,
-            .stands => if (self.is_the_pages) error.DialogOpen else {},
+            .stands => if (self.waits_for_its) error.DialogOpen else {},
+            .held => if (self.waits_for_others) error.DialogOpen else {},
         };
     }
 };
@@ -145,7 +150,7 @@ pub const Client = struct {
 
     /// PageCrashed: the tab of the call's session crashed, before it or in it,
     /// and would answer only at its reload. PageClosed: the tab is closed.
-    /// DialogOpen: it stands in a dialog, and would answer once that is gone.
+    /// DialogOpen: it stands in a dialog, its own or another tab's, and would answer once that is gone.
     pub const Error = error{ Timeout, Closed, OutOfMemory, PageCrashed, PageClosed, DialogOpen };
 
     /// Send `method` with `params_json` (an object's text; "{}" when none)

@@ -259,6 +259,9 @@ pub const Page = struct {
     dialog: ?Dialog = null,
     /// How many it has opened: whether one is still that one.
     dialogs: u32 = 0,
+    /// The page of the same thread in whose dialog that thread stands (`Crane._craneHeld`): one that this page has opened, say, or that has
+    /// opened it. As long as a tool that is at work there has not answered it, this one answers nothing either (`standsIn`).
+    held_by: ?*Page = null,
     /// The loaderId of the main frame's newest document (Page.frameNavigated's),
     /// the one `new_document` is about; null before the first. OWNED.
     loader_id: ?[]u8 = null,
@@ -519,6 +522,21 @@ pub const Page = struct {
     /// page target's id until a frameNavigated names it.
     pub fn mainFrameId(self: *const Page) []const u8 {
         return self.main_frame_id orelse self.target_id;
+    }
+
+    /// The page whose open dialog this one stands in: itself, or another of its thread. Null where it goes on.
+    pub fn standsIn(self: *const Page) ?*const Page {
+        if (self.dialog != null) return self;
+        const other = self.held_by orelse return null;
+        return if (other.dialog != null and !other.closed and !other.crashed) other else null;
+    }
+
+    /// Which dialog that is, for a tool that has to end. Null: none is open.
+    pub fn dialogText(self: *const Page, arena: Allocator) Allocator.Error!?[]const u8 {
+        const page = self.standsIn() orelse return null;
+        const dialog = page.dialog.?;
+        if (page == self) return try std.fmt.allocPrint(arena, "A dialog is open ({s}: {s}).", .{ dialog.type, dialog.message });
+        return try std.fmt.allocPrint(arena, "A dialog is open on page {d} ({s}: {s}).", .{ page.id, dialog.type, dialog.message });
     }
 
     pub fn clearDialog(self: *Page, allocator: Allocator) void {
@@ -824,6 +842,9 @@ pub const Session = struct {
             const p = self.pages.items[i];
             if (p.closed and p != self.selected and p.held == 0 and !self.mayBeKnown(p)) {
                 _ = self.pages.orderedRemove(i);
+                for (self.pages.items) |other| if (other.held_by == p) {
+                    other.held_by = null;
+                };
                 p.deinit(self.allocator);
                 self.allocator.destroy(p);
                 continue;
@@ -1081,9 +1102,9 @@ pub const Session = struct {
     fn fateOf(context: *anyopaque, session_id: []const u8) client_mod.Fate {
         const self: *const Session = @ptrCast(@alignCast(context));
         for (self.pages.items) |page| {
-            if (!page.crashed and !page.closed and page.dialog == null) continue;
+            if (!page.crashed and !page.closed and page.standsIn() == null) continue;
             const its = std.mem.eql(u8, page.session_id, session_id) or if (page.debugger_session_id) |universe| std.mem.eql(u8, universe, session_id) else false;
-            if (its) return if (page.closed) .closed else if (page.crashed) .crashed else .stands;
+            if (its) return if (page.closed) .closed else if (page.crashed) .crashed else if (page.dialog != null) .stands else .held;
         }
         return .open;
     }
@@ -1191,6 +1212,10 @@ pub const Session = struct {
         }
         if (std.mem.eql(u8, method, "Crane._craneLoaded")) {
             if (page.start != .unknown) page.start = .over;
+            return;
+        }
+        if (std.mem.eql(u8, method, "Crane._craneHeld")) {
+            page.held_by = self.pageByTarget(str(p.get("by")));
             return;
         }
         if (std.mem.eql(u8, method, "Crane._craneDocumentChanged")) {

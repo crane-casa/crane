@@ -66,7 +66,7 @@ fn waitFor(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     if (registry.boolArg(args, "visible") orelse false) return ctx.fail("visible is not supported by Crane's MCP server: Crane has no layout to tell whether text is visible.", .{});
     const deadline = platform.monotonicMillis() + timeout_ms;
     while (!(try textOnPage(ctx, target, texts))) {
-        if (target.dialog != null) return error.DialogOpen;
+        if (target.standsIn() != null) return error.DialogOpen;
         if (platform.monotonicMillis() >= deadline) {
             return ctx.fail("Timed out after waiting {d}ms. Text matching is case-sensitive. DOM text must preserve spaces and newlines, whereas snapshot text may normalize whitespace. Try a shorter distinctive substring.", .{timeout_ms});
         }

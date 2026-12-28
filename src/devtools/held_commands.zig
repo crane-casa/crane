@@ -583,6 +583,12 @@ pub fn waitsForDialog(method: []const u8) bool {
     return !beside_a_dialog.has(method);
 }
 
+/// Whether a command takes the page elsewhere: away from a dialog of its own, but not by the thread that stands in another page's.
+pub fn navigates(method: []const u8) bool {
+    for ([_][]const u8{ "Page.navigate", "Page.navigateToHistoryEntry", "Page.reload" }) |one| if (std.mem.eql(u8, method, one)) return true;
+    return false;
+}
+
 const beside_a_dialog = setOf(&.{
     "Fetch.continueRequest",
     "Fetch.continueResponse",

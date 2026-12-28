@@ -43,6 +43,13 @@ pub const Loaded = struct {
     pub const Params = struct {};
 };
 
+/// The page's thread stands in a dialog that a page of another tab of its has opened, and answers nothing until somebody has answered that:
+/// `by` is the other tab's target. Null: that dialog is closed. Said by itself, to the MCP server alone.
+pub const Held = struct {
+    pub const method = "Crane._craneHeld";
+    pub const Params = struct { by: ?[]const u8 = null };
+};
+
 pub const State = struct {
     on: std.EnumSet(What) = .empty,
     /// `Crane._craneLoaded` is owed.

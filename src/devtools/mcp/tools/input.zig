@@ -124,7 +124,7 @@ const Locator = struct {
     }
 
     fn interrupted(page: *const Page) bool {
-        if (page.dialog != null) return true;
+        if (page.standsIn() != null) return true;
         if (page.watch) |w| return w.dialog_detected or w.aborted;
         return false;
     }
@@ -231,7 +231,7 @@ fn clickAt(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
         try response.line("Successfully clicked at the coordinates", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 // ============================================================================
@@ -306,7 +306,7 @@ fn click(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respo
         .role = target_info.role,
         .dbl_click = dbl_click,
     });
-    if (result.dialog_detected or target.dialog != null) {
+    if (result.dialog_detected or target.standsIn() != null) {
         if (dbl_click) {
             try response.line("The element was double clicked and it opened a dialog.", .{});
         } else {
@@ -318,7 +318,7 @@ fn click(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respo
         try response.line("Successfully clicked on the element", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 const NativeOption = enum { selected, disabled, not_native };
@@ -399,13 +399,13 @@ fn hover(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respo
     };
 
     const result = try wait.afterAction(ctx, target, .{}, Hover{ .page = target, .uid = uid, .element = element });
-    if (result.dialog_detected or target.dialog != null) {
+    if (result.dialog_detected or target.standsIn() != null) {
         try response.line("The element was hovered and it opened a dialog.", .{});
     } else {
         try response.line("Successfully hovered over the element", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 // ============================================================================
@@ -454,7 +454,7 @@ fn drag(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respon
     const result = try wait.afterAction(ctx, target, .{}, Drag{ .page = target, .from = from_el, .to = to_el });
     try response.line("Successfully dragged an element", .{});
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 // ============================================================================
@@ -478,13 +478,13 @@ fn fill(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Respon
     };
 
     const result = try wait.afterAction(ctx, target, .{}, Fill{ .page = target, .uid = uid, .value = value });
-    if (result.dialog_detected or target.dialog != null) {
+    if (result.dialog_detected or target.standsIn() != null) {
         try response.line("The element was filled out and it opened a dialog.", .{});
     } else {
         try response.line("Successfully filled out the element", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 fn fillForm(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
@@ -507,7 +507,7 @@ fn fillForm(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
                 const uid = registry.stringArg(item.object, "uid") orelse "";
                 const value = registry.stringArg(item.object, "value") orelse "";
                 const opened_dialog = try fillOne(c, self.page, uid, value);
-                if (opened_dialog or self.page.dialog != null) {
+                if (opened_dialog or self.page.standsIn() != null) {
                     self.dialog_uid.* = uid;
                     self.has_remaining.* = (i + 1 < self.items.len);
                     return;
@@ -532,7 +532,7 @@ fn fillForm(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
         try response.line("Successfully filled out the form", .{});
     }
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 /// Fill one element (`chrome-devtools-mcp` `fillFormElements` + Puppeteer
@@ -709,7 +709,7 @@ fn fillAttempt(
 }
 
 fn dialogOpened(page: *const Page) bool {
-    if (page.dialog != null) return true;
+    if (page.standsIn() != null) return true;
     if (page.watch) |w| if (w.dialog_detected) return true;
     return false;
 }
@@ -948,7 +948,7 @@ fn uploadFile(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *
         try uploadViaFileChooser(ctx, target, element, files.items);
     }
 
-    if ((registry.boolArg(args, "includeSnapshot") orelse false) and target.dialog == null) {
+    if ((registry.boolArg(args, "includeSnapshot") orelse false) and target.standsIn() == null) {
         response.snapshot = try snapshot_tools.capture(ctx, target, false);
     }
     try response.line("File uploaded from {s}.", .{try std.mem.join(ctx.arena, ", ", files.items)});
@@ -1117,7 +1117,7 @@ fn pressKey(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
     try names.writer.writeAll(keys[0].input);
     try response.line("Successfully pressed key: {s}", .{names.written()});
     response.wait_result = result.forResponse();
-    if (include_snapshot and target.dialog == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
+    if (include_snapshot and target.standsIn() == null) response.snapshot = try snapshot_tools.capture(ctx, target, false);
 }
 
 fn typeText(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {

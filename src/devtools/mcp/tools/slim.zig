@@ -41,9 +41,7 @@ fn selectedPage(ctx: *Context, response: *Response, check_dialog: bool) !*Page {
     try logpoints.initUniverse(ctx.session, target);
     try logpoint_tools.syncSourceMaps(ctx, target);
     response.page = target;
-    if (check_dialog) if (target.dialog) |d| {
-        return ctx.fail("A dialog is open ({s}: {s}).", .{ d.type, d.message });
-    };
+    if (check_dialog) if (try target.dialogText(ctx.arena)) |text| return ctx.fail("{s}", .{text});
     return target;
 }
 
