@@ -21,6 +21,8 @@ pub const Route = struct {
     /// until the site stops - a subresource that delays its document's load
     /// event for as long as a test runs.
     hang: bool = false,
+    /// The body is how many requests the route of this path has had: a page waits for one of them.
+    count_of: ?[]const u8 = null,
 };
 
 pub const max_routes = 16;
@@ -135,6 +137,8 @@ pub const Site = struct {
             route.content_type = "text/markdown; charset=utf-8";
             route.body = markdown;
         };
+        var number: [16]u8 = undefined;
+        if (route.count_of) |its| route.body = try std.fmt.bufPrint(&number, "{d}", .{self.count(its)});
         if (route.hang) {
             while (!self.listener.isStopping()) std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake) catch {};
             return;
