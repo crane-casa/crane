@@ -1,8 +1,8 @@
 //! Zig's analysis of one program in a process of its own, and what LLVM gets of it in
 //! several files (GitHub #1817, #1818).
 //!
-//!   llvm_parts [--least=<bytes>] --inputs=<file> --part=<file>... [--shared=<file> [--shared-file=<file>]...]
-//!       [--own=<file> [--own-file=<file>]...] -- <zig> <build-exe|test> <argument>...
+//!   llvm_parts [--least=<bytes>] --inputs=<file> (--part=<file> --sum=<file>)... [--shared=<file>
+//!       [--shared-file=<file>]...] [--own=<file> [--own-file=<file>]...] -- <zig> <build-exe|test> <argument>...
 //!
 //! Zig compiles a program as one piece, and LLVM takes the whole of it at once: a
 //! Debug crane for arm64 Linux held 8.7 GB in LLVM beside the analysis's 2.8. Here the
@@ -16,15 +16,18 @@
 //! `--shared`, `--own`: the program's modules, as program.zig has them, with the root
 //! files that the build makes. Their arguments go before the others.
 //!
+//! `--sum`: a sum of the bytes of the part before it, by which the build knows it: the
+//! parts of one program are 180 MB, and the build would read each of them again.
+//!
 //! `--inputs`: every file that the compiler read, as the prerequisites of a rule for
 //! make, so that the build does this again when one of them changes and only then.
 //!
 //! Exit status: 1 when the program does not compile, with the compiler's own words.
 //!
-//!   llvm_parts object --kept=<directory> --part=<file> --out=<file> -- <zig> build-obj <argument>...
+//!   llvm_parts object --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>...
 //!
 //! One part through LLVM. The object is kept in the directory under a name that is made
-//! of the part's bytes, the arguments and the compiler, and taken from there the next
+//! of the part's sum, the arguments and the compiler, and taken from there the next
 //! time. The build cannot do that: to it a file in another place is another file, and
 //! each analysis writes its parts in a place of their own. So a change of the source
 //! that changes nothing in the program - a comment, a test, a function that this program
@@ -62,6 +65,8 @@ pub fn main(init: std.process.Init) !void {
     const arena = arena_state.allocator();
     const io = init.io;
     var parts: std.ArrayList([]const u8) = .empty;
+    var sums: std.ArrayList([]const u8) = .empty;
+    var directory: ?[]const u8 = null;
     var inputs_path: ?[]const u8 = null;
     var argv: std.ArrayList([]const u8) = .empty;
     var shared: Described = .{};
@@ -93,16 +98,21 @@ pub fn main(init: std.process.Init) !void {
             object_path = a["--out=".len..];
         } else if (std.mem.startsWith(u8, a, "--part=")) {
             try parts.append(arena, a["--part=".len..]);
+        } else if (std.mem.startsWith(u8, a, "--sum=")) {
+            try sums.append(arena, a["--sum=".len..]);
+        } else if (std.mem.startsWith(u8, a, "--in=")) {
+            directory = a["--in=".len..];
         } else if (std.mem.startsWith(u8, a, "--inputs=")) {
             inputs_path = a["--inputs=".len..];
         } else if (!try shared.take(arena, a, "--shared") and !try own.take(arena, a, "--own")) fail("what is {s}?", .{a});
     }
     if (question) |asked| return compare(arena, io, asked == .reports, programs.items, parts.items);
-    if (parts.items.len == 0 or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> --part=<file>... -- <zig> <build-exe|test> <argument>...", .{});
+    if (parts.items.len == 0 or sums.items.len != parts.items.len or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> (--part=<file> --sum=<file>)... -- <zig> <build-exe|test> <argument>...", .{});
 
     if (object) {
-        if (parts.items.len != 1 or kept == null or object_path == null) fail("usage: llvm_parts object --kept=<directory> --part=<file> --out=<file> -- <zig> build-obj <argument>...", .{});
-        return compilePart(arena, io, parts.items[0], object_path.?, kept.?, argv.items);
+        if (parts.items.len != 1 or directory == null or kept == null or object_path == null) fail("usage: llvm_parts object --kept=<directory> --sum=<file> --in=<directory> --part=<name> --out=<file> -- <zig> build-obj <argument>...", .{});
+        const sum = try Io.Dir.cwd().readFileAlloc(io, sums.items[0], arena, .limited(1024));
+        return compilePart(arena, io, sum, try std.fs.path.join(arena, &.{ directory.?, parts.items[0] }), object_path.?, kept.?, argv.items);
     }
     if (own.path != null) {
         const below = try shared.modules(arena, io, argv.items, &.{});
@@ -131,26 +141,80 @@ pub fn main(init: std.process.Init) !void {
     const worth: u32 = @intCast(@min(parts.items.len, @max(1, text.len / least)));
     if (worth > 1) {
         var splitter = split.Splitter.init(arena, padded, worth) catch |err| fail(refused, .{err});
-        // Each part takes the memory of the one before.
-        splitter.out.gpa = std.heap.smp_allocator;
-        var checker: check.Checker = .init(std.heap.smp_allocator, text);
-        for (parts.items[0..worth], 0..) |path, number| {
-            const part = splitter.part(@intCast(number)) catch |err| fail(refused, .{err});
-            if (try checker.next(part)) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
-            try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = part });
+        var checker: check.Checker = .init(std.heap.smp_allocator, padded, try splitter.namesOfAll(), splitter.alike);
+        if (try checker.read()) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
+        // Each thread makes a part and compares it, and then the next one that nobody has.
+        var makers: [most_threads]PartMaker = undefined;
+        const beside = makers[0..@min(worth, @max(1, std.Thread.getCpuCount() catch 1), most_threads)];
+        var next: std.atomic.Value(u32) = .init(0);
+        for (beside) |*maker| maker.* = .{ .io = io, .splitter = &splitter, .checker = &checker, .next = &next, .paths = parts.items[0..worth], .sums = sums.items[0..worth] };
+        for (beside[1..]) |*maker| maker.thread = try .spawn(.{}, PartMaker.run, .{maker});
+        beside[0].run();
+        for (beside) |*maker| {
+            if (maker.thread) |thread| thread.join();
+            checker.join(&maker.own);
         }
         if (checker.end()) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
     } else {
         // One part is the file as it is: nothing of it is used from elsewhere, and the
         // program is the same byte for byte as the compiler's own.
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = parts.items[0], .data = text });
+        try writePart(io, parts.items[0], sums.items[0], text);
     }
     if (worth < parts.items.len) {
         const nothing = try split.nothing(arena, text);
-        for (parts.items[worth..]) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = nothing });
+        for (parts.items[worth..], sums.items[worth..]) |path, sum| try writePart(io, path, sum, nothing);
     }
     try Io.Dir.cwd().deleteFile(io, whole);
     if (inputs_path) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try rule(arena, inputs) });
+}
+
+/// More than this many beside each other wait for the memory.
+const most_threads = 8;
+
+/// One of the threads that make the parts of a file.
+const PartMaker = struct {
+    io: Io,
+    /// What was learnt of the file, once for all of them.
+    splitter: *const split.Splitter,
+    checker: *const check.Checker,
+    next: *std.atomic.Value(u32),
+    paths: []const []const u8,
+    sums: []const []const u8,
+    own: check.Checker = undefined,
+    thread: ?std.Thread = null,
+
+    fn run(self: *PartMaker) void {
+        self.make() catch |err| fail(refused, .{err});
+    }
+
+    fn make(self: *PartMaker) !void {
+        const gpa = std.heap.smp_allocator;
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        var splitter = try self.splitter.beside(arena_state.allocator());
+        // Each part takes the memory of the one before.
+        splitter.out.gpa = gpa;
+        try self.own.beside(self.checker, gpa);
+        while (true) {
+            const number = self.next.fetchAdd(1, .monotonic);
+            if (number >= self.paths.len) return;
+            const part = try splitter.part(number);
+            if (try self.own.compare(number, part)) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
+            try writePart(self.io, self.paths[number], self.sums[number], part.text);
+        }
+    }
+};
+
+fn writePart(io: Io, path: []const u8, sum_path: []const u8, text: []const u8) !void {
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = sum_path, .data = &sumOf(text) });
+}
+
+/// As the build system knows its files.
+fn sumOf(text: []const u8) [32]u8 {
+    var hasher = std.Build.Cache.hasher_init;
+    hasher.update(text);
+    return std.Build.Cache.binToHex(hasher.finalResult());
 }
 
 const refused = "the compiler's file cannot be split: {t}";
@@ -167,13 +231,13 @@ fn readPadded(arena: Allocator, io: Io, path: []const u8) ![]const u8 {
     return bytes;
 }
 
-/// Every part has the file's tables, which LLVM reads each time. Under this many bytes of
-/// the file for each part it does more work for them than for the parts' own functions.
-const default_least = 24 << 20;
+/// Under this many bytes of the file for each part the start of LLVM is work that counts.
+const default_least = 1 << 20;
 
-/// Gives `part` to LLVM as `argv` says, or takes what it made of the same bytes before.
-fn compilePart(arena: Allocator, io: Io, part: []const u8, out: []const u8, kept: []const u8, argv: []const []const u8) !void {
-    const known = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ kept, try nameOf(arena, io, part, argv) });
+/// Gives `part` to LLVM as `argv` says, or takes what it made of the same bytes before. `sum`:
+/// of the part's bytes.
+fn compilePart(arena: Allocator, io: Io, sum: []const u8, part: []const u8, out: []const u8, kept: []const u8, argv: []const []const u8) !void {
+    const known = try std.fmt.allocPrint(arena, "{s}/{s}.o", .{ kept, try nameOf(arena, io, sum, argv) });
     try Io.Dir.cwd().createDirPath(io, kept);
     // The build gives a step the same place for the same inputs, so it may be here from
     // another time. It is a kept one's second name then: it goes, and is not written to.
@@ -233,29 +297,12 @@ fn compare(arena: Allocator, io: Io, checked: bool, programs: []const []const u8
     try Io.File.stdout().writeStreamingAll(io, said);
 }
 
-/// The name of what `argv` makes of the file `part`, of which this holds little: LLVM is
-/// to have the memory. The compiler is what its program file is.
-fn nameOf(arena: Allocator, io: Io, part: []const u8, argv: []const []const u8) ![]const u8 {
-    var hasher: std.crypto.hash.Blake3 = .init(.{});
+/// The name of what `argv` makes of a part with that sum. The compiler is what its program
+/// file is.
+fn nameOf(arena: Allocator, io: Io, sum: []const u8, argv: []const []const u8) ![]const u8 {
     const compiler = try Io.Dir.cwd().statFile(io, argv[0], .{});
-    hasher.update(try std.fmt.allocPrint(arena, "{d} {d} {d}\n", .{ compiler.size, compiler.mtime.nanoseconds, argv.len }));
-    for (argv) |a| {
-        hasher.update(a);
-        hasher.update("\x00");
-    }
-    const file = try Io.Dir.cwd().openFile(io, part, .{});
-    defer file.close(io);
-    const buffer = try arena.alloc(u8, 1 << 20);
-    var at: u64 = 0;
-    while (true) {
-        const n = try file.readPositionalAll(io, buffer, at);
-        hasher.update(buffer[0..n]);
-        at += n;
-        if (n < buffer.len) break;
-    }
-    var digest: [16]u8 = undefined;
-    hasher.final(&digest);
-    return std.fmt.allocPrint(arena, "{x}", .{&digest});
+    const said = try std.fmt.allocPrint(arena, "{s} {d} {d} {d}\n", .{ sum, compiler.size, compiler.mtime.nanoseconds, argv.len });
+    return arena.dupe(u8, &sumOf(try std.mem.concat(arena, u8, &.{ said, try std.mem.join(arena, "\x00", argv) })));
 }
 
 /// A file of program.zig's, and the root files that the build makes for its modules.
@@ -359,16 +406,21 @@ fn withOwnCache(arena: Allocator, io: Io, argv: []const []const u8, own: []const
 /// The paths of the compiler's message: each begins with a byte that says which
 /// directory it is relative to, and the compiler was told where each of them is.
 fn pathsOf(arena: Allocator, body: []const u8, argv: []const []const u8) ![]const []const u8 {
+    // Looked for once: a program has a hundred thousand arguments and thousands of files.
+    const zig_lib = directoryOf(argv, "--zig-lib-dir");
+    const local_cache = directoryOf(argv, "--cache-dir");
+    const global_cache = directoryOf(argv, "--global-cache-dir");
+    const build_root = directoryOf(argv, "--build-root");
     var out: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, body, 0);
     while (it.next()) |prefixed| {
         if (prefixed.len == 0) continue;
         const root: ?[]const u8 = switch (@as(Server.Message.PathPrefix, @fromBackingInt(@intCast(prefixed[0] - 1)))) {
             .cwd => "",
-            .zig_lib => directoryOf(argv, "--zig-lib-dir"),
-            .local_cache => directoryOf(argv, "--cache-dir"),
-            .global_cache => directoryOf(argv, "--global-cache-dir"),
-            .build_root => directoryOf(argv, "--build-root"),
+            .zig_lib => zig_lib,
+            .local_cache => local_cache,
+            .global_cache => global_cache,
+            .build_root => build_root,
         };
         const path = prefixed[1..];
         try out.append(arena, if (root) |dir| if (dir.len == 0) path else try std.fs.path.join(arena, &.{ dir, path }) else fail("the compiler read a file in a directory that it was not given: {s}", .{path}));
@@ -395,8 +447,10 @@ fn rule(arena: Allocator, inputs: []const []const u8) ![]const u8 {
 
 test {
     _ = @import("parts_test.zig");
+    _ = @import("names_test.zig");
     _ = program;
-    _ = @import("bitstream.zig");
+    _ = bitstream;
+    _ = @import("records.zig");
     _ = split;
     _ = check;
     _ = linked;
