@@ -6777,6 +6777,15 @@ struct IsolateData {
     /// (readsCloneFacts).
     uint64_t plain_clones = 0;
     MapFacts clone_facts = MapFacts::kNotAsked;
+    /// What an array has where it has nothing, compressed: one object of V8's own that no collection moves. Known with `clone_facts`.
+    uint32_t hole = 0;
+    /// The Object.prototype and the Array.prototype of the realm whose plain data was cloned last, compressed, as they were since `collection` (PlainClone).
+    struct {
+        uint32_t context = 0;
+        uint32_t object = 0;
+        uint32_t array = 0;
+        uint32_t collection = 0;
+    } cloned_in;
     /// The maps of the platform objects that were gone over last (iteratesAsMade).
     static constexpr size_t kIterationReads = 2;
     IterationReads iteration_reads[kIterationReads];
@@ -17624,13 +17633,13 @@ public:
 
     PlainClone(Isolate* isolate, Local<Context> context, IsolateData* record, const PlatformClone* platform)
         : isolate_(isolate), context_(context), record_(record), platform_(platform) {
-        Local<Array> one = Array::New(isolate, 1);
+        const auto addressOf = [](Local<Data> of) { return static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*of)); };
+        auto& known = record->cloned_in;
+        if (known.context == addressOf(context) && known.collection == record->collection_serial) [[likely]] return;
         Local<Value> objects = Object::New(isolate)->GetPrototype();
         Local<Value> arrays = keptArrayPrototype(isolate, context);
-        // (Where they are now, that all of them are there.)
-        hole_ = elementAt(taggedAddress(one), 0);
-        object_prototype_ = taggedAddress(objects);
-        array_prototype_ = taggedAddress(arrays);
+        // (Where they are now, that both are there.)
+        known = {addressOf(context), addressOf(objects), addressOf(arrays), record->collection_serial};
     }
 
     /// The clone of `value`, or an empty handle: it is no plain data.
@@ -17717,7 +17726,7 @@ private:
         const int type = internal::Internals::GetInstanceType(value);
         if (type < internal::Internals::kFirstNonstringType || type == internal::Internals::kOddballType) return true;
         if (type == internal::Internals::kJSObjectType) return false;
-        return value == hole_ || lookAt(&value)->IsNumber() || lookAt(&value)->IsBigInt();
+        return static_cast<uint32_t>(value) == record_->hole || lookAt(&value)->IsNumber() || lookAt(&value)->IsBigInt();
     }
 
     /// Look at what a place has. False: the value has no clone this way. `*object`: it is an object.
@@ -17741,7 +17750,7 @@ private:
         if (type == internal::Internals::kJSObjectType) {
             const internal::Address map = mapOf(object);
             const MapFacts facts = MapFacts::of(map);
-            if (facts.inDictionary() || prototypeOf(map) != object_prototype_ || elementsOf(object) != record_->no_elements) return false;
+            if (facts.inDictionary() || static_cast<uint32_t>(prototypeOf(map)) != record_->cloned_in.object || elementsOf(object) != record_->no_elements) return false;
             how = facts.isForClones() ? kWithMap : kByMember;
             const uint32_t count = facts.ownNames();
             for (uint32_t i = 0; i < count; i++) {
@@ -17757,7 +17766,7 @@ private:
             const MapFacts facts = MapFacts::of(map);
             const int kind = elementsKindOf(object);
             // (The one property of its own is its length.)
-            if (kind > kHoleyDoubles || facts.inDictionary() || facts.ownNames() != 1 || !facts.isForClones() || prototypeOf(map) != array_prototype_ || !OwnProperty::at(map, 0).facts.isWritable()) return false;
+            if (kind > kHoleyDoubles || facts.inDictionary() || facts.ownNames() != 1 || !facts.isForClones() || static_cast<uint32_t>(prototypeOf(map)) != record_->cloned_in.array || !OwnProperty::at(map, 0).facts.isWritable()) return false;
             how = kWithMap;
             if (kind == kPacked || kind == kHoley) {
                 const uint32_t length = lookAt(&object).As<Array>()->Length();
@@ -17836,9 +17845,6 @@ private:
     const Local<Context> context_;
     IsolateData* const record_;
     const PlatformClone* const platform_;
-    internal::Address hole_;
-    internal::Address object_prototype_;
-    internal::Address array_prototype_;
     Seen seen_;
     /// How each object is cloned, in the order in which the first walk came to them.
     List<uint8_t, 32> how_;
@@ -17883,6 +17889,7 @@ static bool readsCloneFacts(Isolate* isolate, Local<Context> context, IsolateDat
     ask(mapFactsOf(stuck).inDictionary() || !property(stuck, 0).isWritable());
     const bool right = wrong == 0;
     record->clone_facts = right ? Answer::kRead : Answer::kElsewhere;
+    record->hole = static_cast<uint32_t>(elementAt(taggedAddress(Array::New(isolate, 1)), 0));
     // Elsewhere, a value is cloned through bytes, which is right too.
 #if CRANE_FOR_TESTS
     if (!right) {
