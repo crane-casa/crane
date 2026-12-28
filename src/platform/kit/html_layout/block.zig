@@ -2424,6 +2424,7 @@ noinline fn offeredLess(ctx: *Context, child: Index, available: *const Available
         room.first_width = room.width;
         room.first_height = high;
     }
+    try ctx.tree.setTooHigh(ctx.allocator, child, room.width, high);
     try besideFloats(ctx, child, available, floats, offer, high, room);
     return true;
 }
@@ -2449,6 +2450,7 @@ noinline fn heightBefore(ctx: *const Context, child: Index, available: *const Av
     var at = tree.get(child).parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) between += @intFromBool(tree.rooms.contains(at));
     if (between >= most_between) return as_high_as_can_be;
+    if (tree.tooHighFor(child, room.width)) |high| return high;
     const c = tree.get(child);
     if (tree.rooms.get(child)) |kept| if (kept.first_width == room.width and isAsBefore(ctx, child, offer.available, .normal)) {
         room.first_width = kept.first_width;
@@ -2585,6 +2587,8 @@ noinline fn besideFloats(ctx: *Context, child: Index, available: *const Availabl
             const known = heightBefore(ctx, child, available, offer, &room);
             if (known <= offer.reach or !isNarrower(floats, available, offer, known)) break;
             offer.reach = known;
+            // (It may have been too high for the next one too.)
+            if (tree.too_high.count() != 0) is_asked = false;
             continue;
         }
         below = true;
