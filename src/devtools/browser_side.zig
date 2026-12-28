@@ -42,6 +42,7 @@ const SessionLink = @import("outbound.zig").SessionLink;
 const fetch_observer = @import("fetch_observer.zig");
 const contexts = @import("contexts.zig");
 const log_domain = @import("domains/log.zig");
+const issues = @import("issues.zig");
 const console_messages = @import("dom").console_messages;
 const page_domain = @import("domains/page.zig");
 const downloads_domain = @import("domains/downloads.zig");
@@ -278,6 +279,8 @@ pub const BrowserSide = struct {
     fetch_state: fetch_observer.State = .{},
     /// Browser thread only: each tab's kept Log entries (domains/log.zig).
     log_storage: log_domain.Storage = .{},
+    /// The tabs' issues, for an Audits.enable that comes (issues.zig).
+    issues: issues.Storage = .{},
     /// Any thread (locked): the requests a session holds
     /// (fetch_interception.zig) - the devtools thread answers them.
     interceptions: fetch_interception.Table = .{},
@@ -445,6 +448,7 @@ pub const BrowserSide = struct {
         // run, and a fetch task this uninstall overtook still looks in it.
         fetch_interception.release(self, null, .any);
         self.log_storage.deinit(self.allocator);
+        self.issues.deinit(self.allocator);
         // No session is left to hold for a navigation still in flight.
         self.navigations.deinit(self.allocator);
         self.loading.deinit(self.allocator);
@@ -465,6 +469,7 @@ pub const BrowserSide = struct {
             } }),
             .tab_destroyed => |destroyed| {
                 log_domain.tabGone(self, destroyed.tab);
+                self.issues.forget(self.allocator, destroyed.tab);
                 // A tab closed while it navigated: its navigations go with
                 // it (its sessions detach, dropping what they held).
                 self.navigations.forget(destroyed.tab);
@@ -535,6 +540,7 @@ pub const BrowserSide = struct {
     fn fanOutNavigation(self: *BrowserSide, milestone: *const host_bridge.Milestone) void {
         fetch_observer.onMilestone(self, milestone);
         log_domain.onMilestone(self, milestone);
+        issues.onMilestone(self, milestone);
         page_domain.onBrowserMilestone(self, milestone);
         switch (milestone.event) {
             // A top-level document's title, once its parser has had the

@@ -53,6 +53,8 @@ pub const State = struct {
     next_script: u64 = 1,
     /// Where they ran (`Started`), by navigable.
     started: std.ArrayListUnmanaged(Started) = .empty,
+    /// The navigations that frames have scheduled, until each has come or is given up.
+    scheduled: std.ArrayListUnmanaged(Scheduled) = .empty,
     /// Page.navigate calls waiting for their navigation to be ready to
     /// commit (or to end).
     pending: std.ArrayListUnmanaged(Pending) = .empty,
@@ -86,6 +88,11 @@ const Deferred = struct {
     kind: @import("html").navigation.observer.SameDocumentKind,
     stops: bool,
 };
+
+/// A navigation that a document of `navigable` has asked for (`schedule`). `navigation_id`: 0 while a refresh waits.
+const Scheduled = struct { navigable: u64, navigation_id: u64 };
+/// The `navigation_id` of what stays in the page, a place in it or a script's address, and has none.
+const in_the_page: u64 = std.math.maxInt(u64);
 
 const Script = struct {
     identifier: u64,
@@ -308,6 +315,7 @@ pub fn sessionEnded(session: *PageSession) void {
     for (s.scripts.items) |script| freeScript(session.allocator, script);
     s.scripts.deinit(session.allocator);
     s.started.deinit(session.allocator);
+    s.scheduled.deinit(session.allocator);
     for (s.pending.items) |pending| pending.reply.drop();
     s.pending.deinit(session.allocator);
     for (s.deferred.items) |d| session.allocator.free(d.url);
@@ -1114,12 +1122,19 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
     switch (milestone.event) {
         // Settled replies first: they need no frame to exist any more.
         .ready_to_commit => |ready| return answerPending(session, milestone.navigation_id, ready.outcome, ready.error_text),
-        .aborted => return answerPending(session, milestone.navigation_id, .network_error, "net::ERR_ABORTED"),
+        .aborted => {
+            unschedule(session, navigable, milestone.navigation_id);
+            return answerPending(session, milestone.navigation_id, .network_error, "net::ERR_ABORTED");
+        },
         // A page's frames go with it, and Chrome says nothing of them: its
         // frame host is gone.
         .navigable_destroyed => |gone| {
             for (s.started.items, 0..) |started, i| if (started.navigable == navigable) {
                 _ = s.started.swapRemove(i);
+                break;
+            };
+            for (s.scheduled.items, 0..) |scheduled, i| if (scheduled.navigable == navigable) {
+                _ = s.scheduled.swapRemove(i);
                 break;
             };
             if (s.enabled and navigable != session.tab and gone.with != session.tab and frames.inTab(session, navigable)) {
@@ -1155,21 +1170,18 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             // traversal: its History asks the browser, which starts it.
             const initial_frame = navigable != session.tab and if (frames.navigable(session, navigable)) |bc| (if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.lendsItsWindow(document) else true) else false;
             const asked = started.initiator == .document and (initial_frame or started.kind != .traverse);
+            // Chrome schedules a form's once it has asked for it, and no frame's first and no
+            // window.open(): those go at once.
+            const schedules = asked and !initial_frame and started.reason != .window_open;
+            const of_form = started.reason == .form_get or started.reason == .form_post;
+            if (schedules and !of_form) schedule(session, navigable, milestone.navigation_id, started.reason, started.url);
             if (asked) session.emit(P.frameRequestedNavigation, .{
                 .frameId = frame_id.slice(),
-                .reason = if (initial_frame) .initialFrameNavigation else switch (started.reason) {
-                    .script => .scriptInitiated,
-                    .hyperlink => .anchorClick,
-                    .form_get => .formSubmissionGet,
-                    .form_post => .formSubmissionPost,
-                    .meta_refresh => .metaTagRefresh,
-                    .header_refresh => .httpHeaderRefresh,
-                    .window_open => .other,
-                    .reload => .reload,
-                },
+                .reason = if (initial_frame) .initialFrameNavigation else clientReason(started.reason),
                 .url = started.url,
                 .disposition = .currentTab,
             });
+            if (schedules and of_form) schedule(session, navigable, milestone.navigation_id, started.reason, started.url);
             session.emit(P.frameStartedNavigating, .{
                 .frameId = frame_id.slice(),
                 .url = started.url,
@@ -1182,8 +1194,18 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             });
             session.emit(P.frameStartedLoading, .{ .frameId = frame_id.slice() });
         },
+        .refresh_scheduled => |refresh| if (s.enabled) {
+            session.emit(P.frameScheduledNavigation, .{ .frameId = frame_id.slice(), .delay = @as(f64, @floatFromInt(refresh.delay_ms)) / std.time.ms_per_s, .reason = clientReason(refresh.reason), .url = refresh.url });
+            s.scheduled.append(session.allocator, .{ .navigable = navigable, .navigation_id = 0 }) catch {};
+        },
+        .refresh_given_up => unschedule(session, navigable, 0),
+        .script_address => |address| if (s.enabled) {
+            schedule(session, navigable, in_the_page, address.reason, address.url);
+            unschedule(session, navigable, in_the_page);
+        },
         .committed => |committed| {
             const bc = frames.navigable(session, navigable) orelse return;
+            unschedule(session, navigable, null);
             if (navigable == session.tab) {
                 if (s.script_on_load) |old| session.allocator.free(old);
                 s.script_on_load = s.script_on_next_load;
@@ -1242,7 +1264,11 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             if (contexts.isEdgeSession(session, .first)) if (frames.documentOf(bc)) |document| tellStays(session, bc, document, .other);
         },
         // document.open() says so itself (`document_opened`).
-        .same_document => |same| if (s.enabled and same.kind != .open and !(navigable == session.tab and isNewTab(session))) emitWithinDocument(session, navigable, same),
+        .same_document => |same| if (s.enabled and same.kind != .open and !(navigable == session.tab and isNewTab(session))) {
+            if (same.reason) |reason| schedule(session, navigable, in_the_page, reason, same.url);
+            emitWithinDocument(session, navigable, same);
+            if (same.reason != null) unschedule(session, navigable, in_the_page);
+        },
         .dom_content_loaded => {
             const bc = frames.navigable(session, navigable) orelse return;
             if (s.enabled and navigable == session.tab) session.emit(P.domContentEventFired, .{ .timestamp = frames.monotonicSeconds() });
@@ -1280,6 +1306,54 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
         },
         else => {},
     }
+}
+
+/// A document of frame `navigable` asks for a navigation, which goes at once: Page.frameScheduledNavigation - but for a refresh, which told of
+/// itself as it began to wait. (Blink's FrameLoader::StartNavigation, for each navigation with a ClientNavigationReason.)
+fn schedule(session: *PageSession, navigable: u64, navigation_id: u64, reason: Reason, url: []const u8) void {
+    const s = state(session);
+    if (reason == .meta_refresh or reason == .header_refresh) {
+        for (s.scheduled.items) |*scheduled| if (scheduled.navigable == navigable and scheduled.navigation_id == 0) {
+            scheduled.navigation_id = navigation_id;
+            return;
+        };
+    }
+    const frame_id = session.frameId(navigable);
+    session.emit(P.frameScheduledNavigation, .{ .frameId = frame_id.slice(), .delay = 0, .reason = clientReason(reason), .url = url });
+    s.scheduled.append(session.allocator, .{ .navigable = navigable, .navigation_id = navigation_id }) catch {};
+}
+
+/// The navigation `navigation_id` that frame `navigable` had scheduled has come, or is given up; null: whichever there is.
+/// Page.frameClearedScheduledNavigation, once. (Chrome says it twice where a refresh waited as the frame went elsewhere.)
+fn unschedule(session: *PageSession, navigable: u64, navigation_id: ?u64) void {
+    const s = state(session);
+    var i: usize = 0;
+    var cleared = false;
+    while (i < s.scheduled.items.len) {
+        const scheduled = s.scheduled.items[i];
+        if (scheduled.navigable == navigable and (navigation_id == null or scheduled.navigation_id == navigation_id.?)) {
+            _ = s.scheduled.swapRemove(i);
+            cleared = true;
+        } else i += 1;
+    }
+    if (!cleared or !s.enabled) return;
+    const frame_id = session.frameId(navigable);
+    session.emit(P.frameClearedScheduledNavigation, .{ .frameId = frame_id.slice() });
+}
+
+const Reason = @import("html").navigation.observer.Reason;
+
+fn clientReason(reason: Reason) P.ClientNavigationReason {
+    return switch (reason) {
+        .script => .scriptInitiated,
+        .hyperlink => .anchorClick,
+        .form_get => .formSubmissionGet,
+        .form_post => .formSubmissionPost,
+        .meta_refresh => .metaTagRefresh,
+        .header_refresh => .httpHeaderRefresh,
+        .window_open => .other,
+        .reload => .reload,
+    };
 }
 
 // ----------------------------------------------------------------------------
