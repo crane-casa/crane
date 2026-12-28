@@ -476,7 +476,25 @@ const Start = struct {
     entry: *const fn (?*anyopaque) callconv(.c) void,
     context: ?*anyopaque,
     name: [16:0]u8,
+    qos: platform.ThreadQos,
 };
+
+/// Whether this system has classes of service for threads: Darwin's (pthread/qos.h). Linux has nice levels, which a process may lower and not raise.
+pub const thread_qos: platform.Support = if (builtin.os.tag.isDarwin()) .native else .unsupported;
+
+extern "c" fn pthread_set_qos_class_self_np(class: c_uint, relative_priority: c_int) c_int;
+
+/// sys/qos.h's classes.
+fn darwinClass(qos: platform.ThreadQos) ?c_uint {
+    return switch (qos) {
+        // What the thread that starts it hands on.
+        .default => null,
+        .user_interactive => 0x21,
+        .user_initiated => 0x19,
+        .utility => 0x11,
+        .background => 0x09,
+    };
+}
 
 fn threadMain(start: *Start) void {
     const entry = start.entry;
@@ -488,6 +506,12 @@ fn threadMain(start: *Start) void {
             _ = std.c.pthread_setname_np(std.c.pthread_self(), &start.name);
         }
     }
+    // Before anything else runs on it: by its class the system chooses the thread's core (GitHub #2117). As Chromium's base/threading/platform_thread_apple.mm
+    // SetCurrentThreadTypeImpl, WebKit's wtf/Threading.cpp setCurrentThreadIsUserInteractive and Gecko's xpcom/threads/nsThread.cpp SetThreadQoS. It fails for a
+    // thread whose scheduling was set by hand, which none of ours is.
+    if (comptime thread_qos == .native) if (darwinClass(start.qos)) |class| {
+        _ = pthread_set_qos_class_self_np(class, 0);
+    };
     std.heap.c_allocator.destroy(start);
     // Every thread the platform starts has its alternate signal stack
     // (signal_stack.zig), released when its entry returns.
@@ -496,11 +520,11 @@ fn threadMain(start: *Start) void {
     entry(context);
 }
 
-/// A std.Thread; `qos` is ignored (thread_qos is unsupported until built).
+/// A std.Thread, with the class of service asked for where the system has them (`thread_qos`).
 pub fn spawnThread(options: platform.ThreadOptions, entry: *const fn (?*anyopaque) callconv(.c) void, context: ?*anyopaque) Error!platform.Thread {
     const start = std.heap.c_allocator.create(Start) catch return error.OutOfMemory;
     errdefer std.heap.c_allocator.destroy(start);
-    start.* = .{ .entry = entry, .context = context, .name = @as([16:0]u8, @splat(0)) };
+    start.* = .{ .entry = entry, .context = context, .name = @as([16:0]u8, @splat(0)), .qos = options.qos };
     const name = options.name.slice();
     @memcpy(start.name[0..@min(name.len, 15)], name[0..@min(name.len, 15)]);
     const thread = std.heap.c_allocator.create(std.Thread) catch return error.OutOfMemory;
