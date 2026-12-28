@@ -72,6 +72,36 @@ pub const Marks = struct {
     }
 };
 
+/// `color`, of a text whose background is not printed, as dark as a white sheet asks for: at least 4.5 times as dark as that by the contrast that a reader with low vision needs (WCAG 2.2 1.4.3), in its own
+/// hue. "Fiddling with colors in order to increase contrast" is the user agent's to choose (CSS Color Adjustment 1 3). Chrome 160 and Safari 27.3 take the same amount off each colour that is near white, so
+/// that `#ccc` is `#808080` and white is `#aaa`; Firefox 162 makes grey text black and leaves yellow as it is.
+pub fn readable(color: dl.Color) dl.Color {
+    const most = 1.05 / 4.5 - 0.05;
+    var out = color;
+    var luminance: f32 = 0;
+    inline for (.{ "red", "green", "blue" }, .{ 0.2126, 0.7152, 0.0722 }) |name, share| luminance += share * linear(@field(color, name));
+    if (luminance <= most) return color;
+    inline for (.{ "red", "green", "blue" }) |name| @field(out, name) = encoded(linear(@field(color, name)) * most / luminance);
+    return out;
+}
+
+/// sRGB's curve, and back.
+fn linear(part: f32) f32 {
+    return if (part <= 0.04045) part / 12.92 else std.math.pow(f32, (part + 0.055) / 1.055, 2.4);
+}
+
+fn encoded(part: f32) f32 {
+    return if (part <= 0.0031308) part * 12.92 else 1.055 * std.math.pow(f32, part, 1.0 / 2.4) - 0.055;
+}
+
+test "a pale text is darker on paper, and a dark one is as it was" {
+    for ([_]u24{ 0, 0x336699, 0xff0000, 0x767676 }) |dark| if (dark != 0xff0000) try std.testing.expectEqual(dl.Color.hex(dark), readable(.hex(dark)));
+    const grey = readable(.white);
+    try std.testing.expectApproxEqAbs(@as(f32, 0x76) / 255.0, grey.red, 0.005);
+    const yellow = readable(.hex(0xffff00));
+    try std.testing.expect(yellow.blue == 0 and yellow.red == yellow.green and yellow.red < 0.5);
+}
+
 fn levelOf(name: *const @import("element_name.zig").ElementName) ?u32 {
     inline for (.{ "h1", "h2", "h3", "h4", "h5", "h6" }, 1..) |own, level| if (name.is(.html, own)) return level;
     return null;

@@ -27,7 +27,11 @@ pub fn box(asked: *const Asked, own: *const Shapes) Error!void {
 
 /// Whether a layer is seen through the letters of the box alone (Backgrounds 4 2.8, `background-clip: text`).
 pub fn hasLetters(asked: *const Asked) bool {
-    const given = asked.style.get(.background_clip);
+    return cutsBackground(asked.style);
+}
+
+pub fn cutsBackground(style: *const css.computed_style.ComputedStyle) bool {
+    const given = style.get(.background_clip);
     for (0..layers.count(given)) |i| if (isText(layers.at(given, i))) return true;
     return false;
 }

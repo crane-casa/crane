@@ -921,6 +921,17 @@ fn endOf(keep: Allocator, value: css.style_values.Value, is_turned: bool) Error!
     return (if (is_turned) ends[0] else ends[1] orelse ends[0]) orelse "";
 }
 
+/// Whether text in `element` is seen by what is behind it alone (`background-clip: text`).
+fn isCutOut(source: *Source, element: *Instance) Error!bool {
+    var at: ?*Instance = element;
+    while (at) |own| : (at = source.elementAround(own)) {
+        const held = (try source.readStyleOf(own, null)) orelse return false;
+        defer held.release();
+        if (box_picture.cutsBackground(held.style)) return true;
+    }
+    return false;
+}
+
 /// How the letters of a text look that is in `element`, or its pseudo-element; false where nobody sees them.
 pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, pseudo: ?[]const u8, out: *platform.TextLook) Error!bool {
     const held = (try source.readStyleOf(element, pseudo)) orelse return false;
@@ -947,6 +958,13 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     }
     try shadowsOf(picturing, scratch, style);
     try linesOf(source, picturing, scratch, element, style, pseudo != null);
+    if (picturing.marks) |marks| if (!marks.has_backgrounds and style.keyword(.print_color_adjust) != .exact) {
+        const color = out.color;
+        out.color = if (color.alpha == 0 and out.stroke == 0 and try isCutOut(source, element)) .black else print_marks.readable(color);
+        for (picturing.lines.items) |*line| if (std.meta.eql(line.color, color)) {
+            line.color = out.color;
+        };
+    };
     if (picturing.shadows.items.len != 0) {
         out.shadows = picturing.shadows.items.ptr;
         out.shadow_count = @intCast(picturing.shadows.items.len);

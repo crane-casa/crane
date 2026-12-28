@@ -12,6 +12,7 @@ const dl = @import("display_list");
 const shapes = @import("shapes.zig");
 const borders = @import("borders.zig");
 const backgrounds = @import("backgrounds.zig");
+pub const cutsBackground = backgrounds.cutsBackground;
 const gradients = @import("gradients.zig");
 pub const images = @import("images.zig");
 pub const effects = @import("effects.zig");
