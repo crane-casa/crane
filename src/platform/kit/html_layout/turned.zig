@@ -44,7 +44,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     }
     var high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, level.style, available.width, ctx.sides.of) else null) orelse width;
     // (What is in one that is wider than its ratio says, for what is in it, was a part of that width and stays so.)
-    if (shrinks and !by_contents and turn.crosses and !block.holdsTable(tree, index) and !isColumn(tree.get(own).style)) {
+    if (shrinks and !by_contents and turn.crosses and !block.holdsTable(tree, index) and !standsInAll(tree, own)) {
         const line = if (level.specified_height != null) known else if (tree.itemOf(own)) |item| block.numberOrNull(item.across.height) else null;
         const pad = tree.get(index).padding;
         if (line) |length| high = @min(high, block.ratioWidth(level.style, length, style_mod.sizingExtra(level.style, pad, level.style.border, true), style_mod.sizingExtra(level.style, pad, level.style.border, false)));
@@ -80,8 +80,8 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
         if (level.ratio_height != null and level.specified_height == null) {
             needed = neededBy(tree, own);
             const needs = level.usedHeight(ctx, index, available, needed);
-            // (Items below one another share all of the height that they make.)
-            if (isColumn(tree.get(own).style) and needs > tree.get(own).height + 0.001) {
+            // (Items stand in all of the height that they make.)
+            if (standsInAll(tree, own) and needs > tree.get(own).height + 0.001) {
                 tree.itemOf(own).?.offered = .{ .width = width, .height = needs, .definite = true };
                 _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = needs, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
             }
@@ -197,17 +197,26 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     return block.evenly(width);
 }
 
-/// Whether the items of a flex container of `style` are below one another. (These share the height that there is, and take no less than their own where a ratio says it.)
-fn isColumn(style: *const platform.LayoutStyle) bool {
-    return style.display.inner == .flex and (style.flex_direction == .column or style.flex_direction == .column_reverse);
+/// Whether what is in turned box `own` stands in all of the height that it makes for a box with a ratio that needs more than that says: the items of a container do, but where one of a line
+/// is a part of that height, which is of what the ratio says.
+fn standsInAll(tree: *const box_tree.Tree, own: Index) bool {
+    const box = tree.get(own);
+    if (!box.isItemContainer()) return false;
+    if (!box.isFlexContainer() or box.style.flex_direction == .column or box.style.flex_direction == .column_reverse) return true;
+    var child = box.first_child;
+    while (child != box_tree.none) : (child = tree.get(child).next_sibling) {
+        const style = tree.get(child).style;
+        if (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) return false;
+    }
+    return true;
 }
 
 /// How high turned box `own` has to be for what is in it, which was laid out in a height that a ratio says: how far its items reach, where it has some. (Those that are stretched need no more than there is.)
 fn neededBy(tree: *const box_tree.Tree, own: Index) f64 {
     const contents = tree.itemOf(own).?.contents.height;
     if (!tree.get(own).isFlexContainer()) return contents;
-    var least: f64 = 0;
-    var most: f64 = contents;
+    var least: f64 = std.math.inf(f64);
+    var most: f64 = -std.math.inf(f64);
     var child = tree.get(own).first_child;
     while (child != box_tree.none) : (child = tree.get(child).next_sibling) {
         const box = tree.get(child);
@@ -215,7 +224,7 @@ fn neededBy(tree: *const box_tree.Tree, own: Index) f64 {
         least = @min(least, box.y - box.margin[top]);
         most = @max(most, box.y + box.height + box.margin[bottom]);
     }
-    return most - least;
+    return @max(contents, most - least);
 }
 
 /// How wide `index` around a table says to be, if it does, by `style` in what is `around` wide. The rows go across there, and are laid out by that as those of any table are by its height,

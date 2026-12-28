@@ -185,7 +185,8 @@ pub fn framesInside(role: box_tree.HtmlRole, display: platform.LayoutDisplay.Inn
 pub fn outside(style: *LayoutStyle, role: box_tree.HtmlRole) void {
     const initial: LayoutStyle = .{};
     if (style.display.box == .normal and framesInside(role, style.display.inner, style)) {
-        // (What it says of its size is of all of the turned box. APPROXIMATION: a border that is one with those of the cells is taken for half of its own.
+        // (What it says of its size is of all of the turned box. APPROXIMATION: a border that is one with those of the cells is taken for half of its own,
+        // and an aspect ratio goes by the size with the borders and the paddings, that of a content box too.
         // What a padding in percent adds is known in the layout: turned.zig `percentSides`.)
         if (style.box_sizing == .content_box) {
             const part: f64 = if (style.border_collapse and style.display.inner == .table) 0.5 else 1;
