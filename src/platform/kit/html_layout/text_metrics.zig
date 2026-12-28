@@ -696,7 +696,9 @@ pub fn letterLength(text: []const u8) usize {
     while (at < text.len) {
         var next = at;
         const cp = decoded(text, &next);
-        if (before.takes(.{ .strictness = .anywhere }, cp, text[next..]) and !isZeroWidth(cp)) break;
+        const may_end = before.takes(.{ .strictness = .anywhere }, cp, text[next..]) and !isZeroWidth(cp);
+        // (Thai's and Lao's sara am, a letter for a line's end and a part of the one before it for a reader: UAX #29, SpacingMark.)
+        if (may_end and cp != 0xE33 and cp != 0xEB3) break;
         at = next;
     }
     return at;
