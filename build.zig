@@ -3599,7 +3599,7 @@ fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []
 const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: []const []const u8 = &.{} }{
     .{ .name = "sorting", .root = "src/base/sorting.zig" },
     .{ .name = "display_list", .root = "src/picture/display_list/root.zig" },
-    .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{"display_list"} },
+    .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{ "sorting", "display_list" } },
     .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "sorting", "display_list", "glyphs" } },
     .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain" } },
     .{ .name = "pdf", .root = "src/picture/pdf/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain", "raster" } },
