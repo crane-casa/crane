@@ -3877,6 +3877,22 @@ pub const Builder = struct {
         return namespace == .html and (std.mem.eql(u8, local, "frame") or std.mem.eql(u8, local, "frameset"));
     }
 
+    /// Whether text `node`, which `style` has combined, is spaces alone where a line of block `parent` begins: they collapse there, and are no letter. (Behind something on a line they are one, as in
+    /// Chrome 160, Firefox 162 and Safari 27.3.)
+    noinline fn beginsWithNothing(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) bool {
+        if (parent == none or self.tree.get(parent).kind == .inline_box or !@import("letters.zig").collapsesSpaces(style)) return false;
+        for (self.reader.text(node)) |byte| if (!std.ascii.isWhitespace(byte)) return false;
+        var before: ?Index = null;
+        var it = self.tree.children(parent);
+        while (it.next()) |child| if (self.tree.get(child).inFlow()) {
+            before = child;
+        };
+        return switch (self.tree.get(before orelse return true).kind) {
+            .text, .inline_box, .atomic_inline, .line_break, .anonymous_block => false,
+            .block => true,
+        };
+    }
+
     /// Flat-tree child `child` of `parent`: a text has its box here; an element that is to have one (`box`), or its children in
     /// its place (`contents`), is `met`.
     noinline fn meet(self: *Builder, parent: Index, child: LayoutNode, parent_style: *const LayoutStyle, met: *Met) Allocator.Error!enum { passed, contents, box } {
@@ -3895,6 +3911,10 @@ pub const Builder = struct {
                 }
                 // (One in an element without a box is on the lines of what is around that.)
                 const is_one = parent_style.combines and self.space.crosses;
+                if (is_one and self.beginsWithNothing(parent, child, parent_style)) {
+                    self.noBox(child);
+                    return .passed;
+                }
                 const holder = if (is_one) try self.combined(parent, parent_style, child) else parent;
                 const own_style = if (is_one) self.tree.get(holder).style else parent_style;
                 self.tree.styles.retain(own_style);
