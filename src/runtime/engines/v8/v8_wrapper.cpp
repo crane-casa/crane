@@ -17867,7 +17867,7 @@ static bool readsCloneFacts(Isolate* isolate, Local<Context> context, IsolateDat
     if (object.IsEmpty() || above.IsEmpty() || doubles.IsEmpty() || frozen.IsEmpty() || stuck.IsEmpty()) return false;
     // A bit each, so that a report says which.
     uint32_t wrong = 0;
-    const auto ask = [&wrong, at = 0](bool holds) mutable { wrong |= (holds ? 0u : 1u) << at++; };
+    auto ask = [&wrong, at = 0](bool holds) mutable { wrong |= (holds ? 0u : 1u) << at++; };
     ask(mapFactsOf(object).isForClones() && mapFactsOf(above).isForClones() && mapFactsOf(frozen).isForClones());
     ask(property(object, 0).isDouble() && !property(object, 1).isDouble() && !property(object, 2).isDouble());
     ask(property(object, 0).isFree() && property(object, 2).isFree() && property(stuck, 0).isWritable());
