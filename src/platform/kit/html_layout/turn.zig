@@ -197,6 +197,12 @@ pub fn outside(style: *LayoutStyle, role: box_tree.HtmlRole) void {
                 if (@field(style, down).kind == .length) @field(style, down).px += frame[1];
             }
         }
+        // (And so is the size of one that is as if it were empty, which is of its content box.)
+        if (style.size_containment != .none) {
+            const pad = style_mod.paddings(style, 0);
+            style.contain_intrinsic_width = @max(0, style.contain_intrinsic_width) + pad[left] + pad[right] + style.border[left] + style.border[right];
+            style.contain_intrinsic_height = @max(0, style.contain_intrinsic_height) + pad[top] + pad[bottom] + style.border[top] + style.border[bottom];
+        }
         style.border = initial.border;
         style.border_hidden = 0;
         style.padding = initial.padding;

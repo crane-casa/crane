@@ -693,3 +693,12 @@ test "the items of a container with a ratio stand in all of the height that they
         .{ .what = "r14-434", .page = "<div t=g style=\"position:relative;width:300px;height:250px;font-size:20px;line-height:1\"><div t=c style=\"display:inline-flex;writing-mode:vertical-lr;text-orientation:sideways;aspect-ratio:1/2\"><div t=i style=\"writing-mode:vertical-rl;text-orientation:sideways;width:80px;align-self:self-start\"></div></div></div>", .browser = "g=0,0,300,250 | c=0,16,80,0 | i=0,16,80,0" },
     });
 }
+
+// Chrome 160 and Firefox 162.
+test "a fieldset with other lines that is as if it were empty has its borders all the same (GitHub #1431)" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "vertical-rl size;contain-intrinsic-width:30px;contain-intrinsic-height:40px F [display:flex;]", .page = "<div t=g style=\"position:relative;writing-mode:horizontal-tb;width:300px;height:200px;font-size:20px;line-height:1;text-orientation:sideways\"><div t=h style=\"display:flex;\"><fieldset t=a style=\"writing-mode:vertical-rl;text-orientation:sideways;contain:size;contain-intrinsic-width:30px;contain-intrinsic-height:40px;border:2px solid;margin:0;padding:0\"><div t=b>X XX</div></fieldset></div></div>", .browser = "g=0,0,300,200 | h=0,0,300,44 | a=0,0,34,44 | b=-8,2,40,40" },
+        .{ .what = "vertical-rl size F [display:grid;]", .page = "<div t=g style=\"position:relative;writing-mode:horizontal-tb;width:300px;height:200px;font-size:20px;line-height:1;text-orientation:sideways\"><div t=h style=\"display:grid;\"><fieldset t=a style=\"writing-mode:vertical-rl;text-orientation:sideways;contain:size;border:2px solid;margin:0;padding:0\"><div t=b>X XX</div></fieldset></div></div>", .browser = "g=0,0,300,200 | h=0,0,300,4 | a=0,0,300,4 | b=258,2,40,0" },
+        .{ .what = "vertical-rl inline-size F []", .page = "<div t=g style=\"position:relative;writing-mode:horizontal-tb;width:300px;height:200px;font-size:20px;line-height:1;text-orientation:sideways\"><div t=h style=\"\"><fieldset t=a style=\"writing-mode:vertical-rl;text-orientation:sideways;contain:inline-size;border:2px solid;margin:0;padding:0\"><div t=b>X XX</div></fieldset></div></div>", .browser = "g=0,0,300,200 | h=0,0,300,4 | a=0,0,44,4 | b=2,2,40,0" },
+    });
+}

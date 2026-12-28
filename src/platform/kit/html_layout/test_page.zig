@@ -362,6 +362,7 @@ const Reader = struct {
         style.writing_mode = around.writing_mode;
         style.letters = around.letters;
         style.text_align = around.text_align;
+        style.text_indent = around.text_indent;
         style.aligns_blocks = around.aligns_blocks;
         style.visibility = around.visibility;
         style.white_space_collapse = around.white_space_collapse;
@@ -495,7 +496,9 @@ pub const Style = struct {
                 out.paint_containment = true;
                 return;
             }
-            out.size_containment = if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
+            // (As layout_source.zig `Containment` has it: a table and its parts have none.)
+            const has_none = out.display.inner == .table or (out.display.box == .internal and out.display.internal != .table_caption);
+            out.size_containment = if (has_none) .none else if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
         } else if (eql(u8, name, "transform")) {
             // (One that moves nothing: what is positioned in the box is held by it.)
             if (!eql(u8, value, "translate(0,0)")) return error.UnknownValue;
