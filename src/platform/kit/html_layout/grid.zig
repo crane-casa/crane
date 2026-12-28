@@ -1694,6 +1694,15 @@ pub const Grid = struct {
         return if (self.isAlone(item, 1)) self.mostOf(item, 1) else null;
     }
 
+    /// Whether how high the area of `item` is goes by what is in its rows: in those of a subgrid also once the grid around has them sized, so that an item stands there as it did when it was measured.
+    fn isByContents(self: *const Grid, item: *const Item) bool {
+        if (!self.sides[1].fixed) return self.heightAlone(item) == null;
+        const it = self.handed(1) orelse return self.heightAlone(item) == null;
+        return for (it.tracks[@min(item.first[1], it.tracks.len)..@min(item.last[1], it.tracks.len)]) |*track| {
+            if (track.min != .fixed or track.max != .fixed or track.base != track.limit) break true;
+        } else false;
+    }
+
     /// Whether nothing in it, and nothing that is free, has a part in how large its area is on side `s`.
     fn isAlone(self: *const Grid, item: *const Item, s: usize) bool {
         return for (self.sides[s].tracks[item.first[s]..item.last[s]]) |*track| {
@@ -2331,7 +2340,7 @@ pub const Grid = struct {
             // fallback alignment": so it is where its edge is what it would stand by, in Chrome and
             // Firefox. One with a line in it does.
             if (!is_lender and (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) and
-                (style.writing_mode != .horizontal_tb or std.math.isNan(baseline)) and self.heightAlone(item) == null)
+                (style.writing_mode != .horizontal_tb or std.math.isNan(baseline)) and self.isByContents(item))
             {
                 item.place[1] = if (item.place[1] == .first_baseline) .start else .end;
                 continue;
