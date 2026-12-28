@@ -92,7 +92,7 @@ const Liar = struct {
     fn lie(self: *Liar, arena: std.mem.Allocator, header: *Header, payload: *std.ArrayListUnmanaged(u8), earlier: []const u8) !u32 {
         const random = self.prng.random();
         const length = payload.items.len;
-        const Lie = enum { a_byte, a_number, shorter, longer, twice, not_at_all, to_another, another_kind, another_call, an_earlier_one, nonsense };
+        const Lie = enum { a_byte, a_number, shorter, longer, twice, not_at_all, to_another, another_kind, another_call, an_earlier_one, made_up, nonsense };
         const kind = random.enumValue(Lie);
         self.lies += 1;
         _ = std.fmt.bufPrint(&self.told, "{t} in message {d}: service {d}, kind {d}, call {d}, {d} bytes", .{ kind, self.passed.load(.monotonic), header.service, header.kind, header.call, length }) catch {};
@@ -117,6 +117,24 @@ const Liar = struct {
             .an_earlier_one => {
                 payload.clearRetainingCapacity();
                 try payload.appendSlice(arena, earlier);
+            },
+            // A field of a union, and behind it what fields are made of (src/ipc/wire.zig): numbers that somebody may have, texts,
+            // marks. Many are a message of the service's.
+            .made_up => {
+                if (random.boolean()) header.service = random.uintAtMost(u16, 13);
+                payload.clearRetainingCapacity();
+                try payload.appendSlice(arena, &.{ random.uintAtMost(u8, 30), 0 });
+                for (0..random.uintAtMost(u32, 5)) |_| switch (random.uintLessThan(u32, 4)) {
+                    0 => try payload.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u64, random.uintAtMost(u64, 6)))),
+                    1 => try payload.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u32, random.uintAtMost(u32, 6)))),
+                    2 => try payload.append(arena, @intFromBool(random.boolean())),
+                    else => {
+                        const from = random.uintAtMost(usize, earlier.len);
+                        const text = earlier[from..][0..@min(earlier.len - from, random.uintAtMost(usize, 40))];
+                        try payload.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u32, @as(u32, @intCast(text.len)))));
+                        try payload.appendSlice(arena, text);
+                    },
+                };
             },
             .nonsense => {
                 try payload.resize(arena, random.uintAtMost(usize, 200));
