@@ -846,7 +846,10 @@ pub const Writer = struct {
                     const glyph = its.file.glyphOf(character);
                     if (glyph != 0) return .{ .{ .font = its, .drawing = .{ .index = its.index, .slant = drawing.slant, .embolden = drawing.embolden } }, glyph };
                 }
-                if (try self.machineFont(face, style, look, character)) |found| return found;
+                if (try self.machineFont(face, style, look, character)) |found| {
+                    // (A key in colours is none for a digit that is a letter of the text: `emojiAt` has the two as one, or they are not to be.)
+                    return if (character == emoji.key_cap and found[0].font.file.has_colours) null else found;
+                }
                 // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
                 machine_fonts.tellNone(&self.files.told, character);
                 const its = try self.builtInFont(.dejavu_sans);

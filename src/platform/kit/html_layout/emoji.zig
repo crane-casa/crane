@@ -17,7 +17,7 @@ pub fn isSelector(cp: u21) bool {
 }
 
 const joiner = 0x200D;
-const key_cap = 0x20E3;
+pub const key_cap = 0x20E3;
 
 /// The characters of an emoji as they come, the first one with them.
 pub const Sequence = struct {
@@ -66,8 +66,8 @@ pub inline fn mayGoOn(cp: u21) bool {
     return cp == joiner or cp == key_cap or (cp >= as_text and (cp <= as_picture or cp >= 0x1F1E6));
 }
 
-/// Whether `cp` is shown as a letter or as a picture, whichever is asked for. (Of those that are letters of Latin 1, U+00A9 and U+00AE, a selector behind them alone says so: APPROXIMATION. And of the signs
-/// that a font for emoji has not got, nothing comes of it.)
+/// Whether `cp` is shown as a letter or as a picture, whichever is asked for. (Of those that are letters of Latin 1, the digits, "#", "*", U+00A9 and U+00AE, a selector behind them alone says so: APPROXIMATION. By CSS Fonts 4, and in
+/// Chrome 160, `font-variant-emoji: emoji` makes a picture of each digit of a text. And of the signs that a font for emoji has not got, nothing comes of it.)
 pub fn hasTwoLooks(cp: u21) bool {
     return isPicture(cp) or (cp >= 0x203C and cp <= 0x2139) or switch (cp) {
         0x3030, 0x303D, 0x3297, 0x3299 => true,
