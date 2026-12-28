@@ -187,7 +187,10 @@ pub const Writer = struct {
                 // (It is no character of the text.)
                 here.shown = "";
                 here.spaces, here.spaces_behind = .{ 0, 0 };
-                try run.addPlaced(&here, .{ .x = letter.along + (own - wide) / 2, .y = letter.level + down });
+                const along = letter.along + (own - wide) / 2;
+                const level = letter.level + down;
+                // (One that stands upright is where the page has it: `Placed.is_upright`.)
+                try run.addPlaced(&here, if (here.is_upright) .{ .x = -level, .y = along } else .{ .x = along, .y = level });
             }
         }
         try run.end();
