@@ -604,6 +604,8 @@ pub const Engine = struct {
             ),
             .target = target,
             .strip = true,
+            // It is linked with every test program, and a thread-checked one on Linux is loaded anywhere in memory: where the path is may not stand in what is only read.
+            .pic = true,
         });
         said.addImport("startup", options.createModule());
         // Rooted at a copy, as the products' is (`ProductStartup.create`).
