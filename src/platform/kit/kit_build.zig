@@ -442,7 +442,7 @@ pub const LibrariesRequest = struct {
 /// its own.
 pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?PrepareC, request: LibrariesRequest) Libraries {
     const brotli_libraries = brotli.buildBrotli(b, target, mode, sanitize_c, prepare);
-    const codecs = image_codecs.buildImageCodecs(b, target, mode, sanitize_c, prepare);
+    const codecs = image_codecs.buildImageCodecs(b, target, mode, sanitize_c, request.units, prepare);
     if (request.image_codecs_step) {
         const image_codecs_step = b.step("platform-image-codecs", "Build the testing JPEG, WebP, AV1 and SVG libraries (also for cross targets)");
         if (codecs) |library| image_codecs_step.dependOn(&b.addInstallArtifact(library, .{}).step);
@@ -494,8 +494,8 @@ pub const one_by_one = [_][]const u8{
     // libjpeg-turbo compiles one text three times, for samples of 8, 12 and 16
     // bits: each of its files gives the same macros and functions another meaning.
     "jpeg",
-    // The assembler of the x86-64 picture decoder, made once for the machine that
-    // builds: not tried yet.
+    // The assembler of the x86-64 picture decoder, a program for the machine that
+    // builds. A tenth of its files have structures of one name.
     "nasm",
 };
 
