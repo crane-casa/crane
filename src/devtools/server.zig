@@ -3105,21 +3105,28 @@ pub const Server = struct {
                     while (page.link.takeNavigation()) |raw| again.append(self.allocator, .{ .connection = s.connection_id, .raw = raw }) catch self.allocator.free(raw);
                     page.link.takeExpected(self.allocator, &s.crash_held) catch {};
                 }
-                s.emit(protocol.Inspector.targetCrashed, .{});
-                s.crash_told = true;
             }
-            for (self.sessions.items) |s| {
-                const filter = s.discover orelse continue;
-                if (filter.matches(t.type)) s.emit(protocol.Target.targetCrashed, .{ .targetId = t.id.slice(), .status = end.status, .errorCode = end.code });
-            }
+            self.tellCrash(t, end);
         }
         while (self.endedTargetOf(context)) |t| {
             const why = t.ended_for.?;
             t.ended_for = null;
             switch (why) {
                 .closing => self.removeTarget(t, true),
-                .navigation => self.goOnElsewhere(t),
+                .navigation => self.goOnElsewhere(t, end),
             }
+        }
+    }
+
+    /// The page of `target` has ended: every session on it hears so, and then who discovers targets.
+    fn tellCrash(self: *Server, target: *targets.Target, end: browser_side.CrashKeep.End) void {
+        for (self.sessions.items) |s| if (s.target == target) {
+            s.emit(protocol.Inspector.targetCrashed, .{});
+            s.crash_told = true;
+        };
+        for (self.sessions.items) |s| {
+            const filter = s.discover orelse continue;
+            if (filter.matches(target.type)) s.emit(protocol.Target.targetCrashed, .{ .targetId = target.id.slice(), .status = end.status, .errorCode = end.code });
         }
     }
 
@@ -3151,7 +3158,7 @@ pub const Server = struct {
     /// Chrome's answer for a page that was left before it gave one (content/browser/devtools/
     /// devtools_session.cc kTargetClosedMessage). No other browser ends a page for a navigation:
     /// Chrome 160 answers the command and stays, Firefox 162 and Safari 27.3 never answer (GitHub #691).
-    fn goOnElsewhere(self: *Server, target: *targets.Target) void {
+    fn goOnElsewhere(self: *Server, target: *targets.Target, end: browser_side.CrashKeep.End) void {
         var navigations: std.ArrayListUnmanaged(Again) = .empty;
         defer navigations.deinit(self.allocator);
         defer for (navigations.items) |n| self.allocator.free(n.raw);
@@ -3167,13 +3174,10 @@ pub const Server = struct {
             for (left.items) |id| dispatch.sendError(s.link, id, @backingInt(json_rpc.Code.server_error), "Inspected target navigated or closed", null);
         }
         if (navigations.items.len != 0) if (self.tabAgain(target, navigations.items)) return;
-        // Who asked has gone, or there is no process for it: the page has ended, and that is what is
-        // said of it now.
+        // Nobody asked for another (`stopHungScripts`), who asked has gone, or there is no process for
+        // it: the page has ended, and that is what is said of it now.
         for (navigations.items) |n| dispatch.sendError(n.session.link, n.command, @backingInt(json_rpc.Code.server_error), "Target crashed", null);
-        for (self.sessions.items) |s| if (s.target == target) {
-            s.emit(protocol.Inspector.targetCrashed, .{});
-            s.crash_told = true;
-        };
+        self.tellCrash(target, end);
     }
 
     /// Whether the message `raw`, of a navigation, is Page.reload.
