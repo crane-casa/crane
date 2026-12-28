@@ -37,6 +37,7 @@ const NetworkResponse = backend.NetworkResponse;
 const NetworkError = backend.NetworkError;
 const FromPage = messages.FromPage;
 const FromBrowser = messages.FromBrowser;
+const GivenHeaders = @import("given_headers.zig").GivenHeaders;
 const sockets = @import("sockets.zig");
 const RelayedSocket = sockets.RelayedSocket;
 const CookieJar = @import("cookiestore").CookieJar;
@@ -124,11 +125,18 @@ pub const NetworkRelay = struct {
         sent: *const fn (context: *anyopaque, watched: NetworkRequest.Watched, url: []const u8, headers: []const NetworkRequest.Header) void,
         /// It was answered with these, `Set-Cookie` among them: the final response's.
         answered: *const fn (context: *anyopaque, watched: NetworkRequest.Watched, response: *const NetworkResponse) void,
+        /// The icon at `url` is not there, and a client is told so unless one was before: whether one
+        /// was. `again`: whoever was is told once more. On the channel's thread.
+        icon_told: *const fn (context: *anyopaque, url: []const u8, again: bool) bool = toldNobody,
         /// The relay goes, which had a reference to `context`: a request that outlives its page has it
         /// until then.
         release: *const fn (context: *anyopaque) void = keepsNone,
 
         fn keepsNone(_: *anyopaque) void {}
+
+        fn toldNobody(_: *anyopaque, _: []const u8, _: bool) bool {
+            return false;
+        }
     };
 
     /// What becomes of a request.
@@ -227,7 +235,7 @@ pub const NetworkRelay = struct {
         const self: *NetworkRelay = @ptrCast(@alignCast(context));
         defer _ = self.arena.reset(.{ .retain_with_limit = kept_arena });
         const all = try ipc.wire.decode(message.bytes, self.arena.allocator(), FromPage);
-        if ((all == .remembers_preflight) != (message.call != null)) return error.Malformed;
+        if (all.isCall() != (message.call != null)) return error.Malformed;
         switch (all) {
             .start => |*said| try self.asked(said),
             .more_body => |said| {
@@ -290,6 +298,20 @@ pub const NetworkRelay = struct {
                 const is_needed = http_fetch.corsPreflightNeeded(self.allocator, request) catch return channel.refuse(.network, message.call.?);
                 channel.answerWith(.network, message.call.?, bool, !is_needed);
             },
+            .icon => |*its| {
+                if (its.site.len + its.url.len > messages.piece_len) return error.Malformed;
+                const icons = &self.context.missing_icons;
+                const is_so = switch (its.what) {
+                    .missing => {
+                        _ = icons.note(its.site, its.url);
+                        return;
+                    },
+                    .again => return icons.forget(its.site, its.url),
+                    .is_missing => icons.has(its.site, its.url),
+                    .tells, .tells_again => if (self.watcher) |watcher| watcher.icon_told(watcher.context, its.url, its.what == .tells_again) else false,
+                };
+                channel.answerWith(.network, message.call.?, bool, is_so);
+            },
             .socket => |*said| try self.askedOfSocket(said),
         }
     }
@@ -329,7 +351,7 @@ pub const NetworkRelay = struct {
     fn openSocket(self: *NetworkRelay, asked_: *const messages.Socket.Open) ipc.wire.Error!void {
         if (asked_.id <= self.last) return error.Malformed;
         self.last = asked_.id;
-        if (sockets.refusal(asked_)) |why| {
+        if (sockets.refusal(asked_, &self.context.given_headers)) |why| {
             log.warn("a page's process asked for a WebSocket that may not be opened: {s}", .{why});
             return self.saySocket(.{ .over = .{ .id = asked_.id, .lost = false } });
         }
@@ -380,7 +402,7 @@ pub const NetworkRelay = struct {
         if (said.id <= self.last or said.body_len < first.len or (said.request.body == null and said.body_len != 0)) return error.Malformed;
         const body_len = std.math.cast(usize, said.body_len) orelse return error.Malformed;
         self.last = said.id;
-        if (refusal(&said.request, body_len)) |why| {
+        if (refusal(&said.request, body_len, &self.context.given_headers)) |why| {
             log.warn("a page's process asked for what may not be sent: {s}", .{why});
             return self.sayEnd(said.id, NetworkError.InvalidUrl, .{});
         }
@@ -1093,7 +1115,7 @@ pub const NetworkRelay = struct {
 
 /// Why a request that a page's process asks for does not go out, if it does not: it is
 /// none that Fetch makes there.
-pub fn refusal(request: *const messages.Request, body_len: usize) ?[]const u8 {
+pub fn refusal(request: *const messages.Request, body_len: usize, given: *GivenHeaders) ?[]const u8 {
     const url = request.url;
     if (!std.ascii.startsWithIgnoreCase(url, "http://") and !std.ascii.startsWithIgnoreCase(url, "https://")) return "a URL that is no HTTP(S) one";
     // (A URL record's serialization is ASCII without spaces: whatever else is in one is
@@ -1105,38 +1127,44 @@ pub fn refusal(request: *const messages.Request, body_len: usize) ?[]const u8 {
         if (!messages.isToken(header.name)) return "a header's name that is none";
         for (header.value) |byte| if (byte == 0 or byte == '\r' or byte == '\n') return "a header's value that has another line";
         if (std.ascii.eqlIgnoreCase(header.name, "cookie") and request.cookies == null and !request.cookie_given) return "cookies, which it has none of";
-        for (unsafe_headers) |name| if (std.ascii.eqlIgnoreCase(header.name, name)) return "a header that is the network's";
-        if (std.ascii.eqlIgnoreCase(header.name, "connection") and !std.ascii.eqlIgnoreCase(header.value, "keep-alive")) return "a header that is the network's";
         if (std.ascii.eqlIgnoreCase(header.name, "content-length")) {
-            const said = std.fmt.parseUnsigned(usize, header.value, 10) catch return "a length that is none";
-            if (said != body_len) return "another length than the body's";
-        }
+            // (Fetch adds it in the page's process here.)
+            if ((std.fmt.parseUnsigned(usize, header.value, 10) catch null) == body_len) continue;
+        } else if (std.ascii.eqlIgnoreCase(header.name, "connection")) {
+            if (std.ascii.eqlIgnoreCase(header.value, "keep-alive")) continue;
+        } else if (!GivenHeaders.isNetworks(header.name)) continue;
+        if (!given.has(header.name, header.value)) return "a header that is the network's, and no client gave it";
     }
     return null;
 }
 
-/// Chrome's list (header_util.cc kUnsafeHeaders), but for `Content-Length`, which Fetch adds in the
-/// page's process here.
-const unsafe_headers = [_][]const u8{ "Host", "Trailer", "TE", "Upgrade", "Cookie2", "Keep-Alive", "Transfer-Encoding", "Proxy-Connection" };
-
 test "what a page's process may not ask for" {
     const testing = std.testing;
+    var given: GivenHeaders = .init(testing.allocator);
+    defer given.deinit();
     const good: messages.Request = .of(&.{ .url = "https://a.test/x?y", .method = "POST", .headers = &.{ .{ .name = "Connection", .value = "keep-alive" }, .{ .name = "content-length", .value = "3" }, .{ .name = "x", .value = "\xC3\xA4 \t" } }, .body = "abc" });
-    try testing.expectEqual(null, refusal(&good, 3));
-    try testing.expect(refusal(&good, 4) != null);
+    try testing.expectEqual(null, refusal(&good, 3, &given));
+    try testing.expect(refusal(&good, 4, &given) != null);
     inline for (.{ "file:///etc/passwd", "ftp://a.test/", "https://a.test/\r\nX: y", "https://a.test/a b", "" }) |url| {
         var bad = good;
         bad.url = url;
-        try testing.expect(refusal(&bad, 3) != null);
+        try testing.expect(refusal(&bad, 3, &given) != null);
     }
     inline for (.{ "", "GET /x", "connect", "TRACE", "a\nb" }) |method| {
         var bad = good;
         bad.method = method;
-        try testing.expect(refusal(&bad, 3) != null);
+        try testing.expect(refusal(&bad, 3, &given) != null);
     }
     inline for (.{ .{ "Host", "b.test" }, .{ "a:b", "" }, .{ "", "x" }, .{ "x", "a\r\nb: c" }, .{ "x", "a\x00" }, .{ "transfer-encoding", "chunked" }, .{ "Connection", "upgrade" }, .{ "Content-Length", "-1" } }) |header| {
         var bad = good;
         bad.headers = &.{.{ .name = header[0], .value = header[1] }};
-        try testing.expect(refusal(&bad, 3) != null);
+        try testing.expect(refusal(&bad, 3, &given) != null);
+    }
+    // But what a client gave.
+    try given.note("Host", "b.test");
+    for ([_][]const u8{ "b.test", "c.test" }) |host| {
+        var bad = good;
+        bad.headers = &.{.{ .name = "host", .value = host }};
+        try testing.expectEqual(host[0] == 'c', refusal(&bad, 3, &given) != null);
     }
 }

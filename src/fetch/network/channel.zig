@@ -156,10 +156,25 @@ pub const NetworkChannel = struct {
     /// Whether the preflight to `url` that `ask` stands for need not go out, for what an earlier
     /// one allowed. It waits for the browser's process.
     pub fn remembersPreflight(self: *NetworkChannel, url: []const u8, ask: *const NetworkRequest.PreflightAsk) bool {
+        return self.is(.{ .remembers_preflight = .{ .url = url, .ask = ask.* } });
+    }
+
+    /// What of the icon at `url` waits for no answer (NetworkContext.noteMissingIcon and
+    /// forgetMissingIcon).
+    pub fn tellOfIcon(self: *NetworkChannel, what: FromPage.Icon.What, site: []const u8, url: []const u8) void {
+        _ = self.tell(.{ .icon = .{ .what = what, .site = site, .url = url } });
+    }
+
+    /// And what does (NetworkContext.isIconMissing; devtools/fetch_observer.zig `iconToldOf`).
+    pub fn askOfIcon(self: *NetworkChannel, what: FromPage.Icon.What, site: []const u8, url: []const u8) bool {
+        return self.is(.{ .icon = .{ .what = what, .site = site, .url = url } });
+    }
+
+    /// The answer of the browser's process. False: there is none.
+    fn is(self: *NetworkChannel, question: FromPage) bool {
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
-        // (What cannot be asked for is not remembered.)
-        return self.channel.ask(.network, FromPage, .{ .remembers_preflight = .{ .url = url, .ask = ask.* } }, bool, arena.allocator()) catch false;
+        return self.channel.ask(.network, FromPage, question, bool, arena.allocator()) catch false;
     }
 
     // -- WebSockets -----------------------------------------------------------

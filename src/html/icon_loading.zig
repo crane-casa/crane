@@ -326,12 +326,11 @@ const IconLoad = struct {
         self.allocator.destroy(self);
     }
 
-    /// The icons that were not there for the pages of this document's browser
-    /// context (fetch.network.MissingIcons); null where none is remembered.
-    fn missingIcons(self: *const IconLoad) ?*fetch.network.MissingIcons {
+    /// Where the icons are remembered that were not there for the pages of this document's
+    /// browser context (fetch.network.MissingIcons); null where none is.
+    fn rememberedBy(self: *const IconLoad) ?*fetch.network.NetworkContext {
         if (self.site == null) return null;
-        const network = dom.browser_state.networkOf(self.realm) orelse return null;
-        return &network.missing_icons;
+        return dom.browser_state.networkOf(self.realm);
     }
 };
 
@@ -1036,8 +1035,8 @@ fn startCandidateFetch(load: *IconLoad, cand: *const Candidate) !?*AsyncFetch {
         if (!fetch.internal.request_client.isOpaqueTopLevelSite(site)) load.site = try allocator.dupe(u8, site);
     };
     if (load.past_cache) request.cache_mode = .reload;
-    if (load.missingIcons()) |missing| {
-        if (load.past_cache) missing.forget(load.site.?, cand.url) else if (missing.has(load.site.?, cand.url)) return null;
+    if (load.rememberedBy()) |network| {
+        if (load.past_cache) network.forgetMissingIcon(load.site.?, cand.url) else if (network.isIconMissing(load.site.?, cand.url)) return null;
     }
 
     request_owned = false;
@@ -1069,8 +1068,8 @@ fn fetchDone(context: *anyopaque, outcome: fetch.algorithms.FetchError!fetch.alg
         defer result.deinit();
         const response = result.response;
         if (response.response_type == .@"error") break :blk false;
-        if (fetch.network.MissingIcons.notThere(response.status)) if (load.missingIcons()) |missing| {
-            _ = missing.note(load.site.?, load.candidates.items[load.next_candidate].url);
+        if (fetch.network.MissingIcons.notThere(response.status)) if (load.rememberedBy()) |network| {
+            network.noteMissingIcon(load.site.?, load.candidates.items[load.next_candidate].url);
         };
         break :blk fetch.internal.isOkStatus(response.status);
     };

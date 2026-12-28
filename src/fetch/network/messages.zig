@@ -66,8 +66,9 @@ pub const FromPage = union(enum) {
     /// was for has failed (main fetch 12).
     forget_preflight: struct { partition: []const u8, origin: []const u8, url: []const u8 },
     /// Whether one to `url` that `ask` stands for is not needed, as an earlier one allowed that
-    /// (`NetworkChannel.remembersPreflight`). The one that is a call: a `bool` answers it.
+    /// (`NetworkChannel.remembersPreflight`). A call, which a `bool` answers.
     remembers_preflight: struct { url: []const u8, ask: NetworkRequest.PreflightAsk },
+    icon: Icon,
     socket: Socket.Ask,
 
     pub const Start = struct {
@@ -77,6 +78,31 @@ pub const FromPage = union(enum) {
         body_len: u64,
     };
     pub const Piece = struct { id: Id, bytes: []const u8 };
+
+    /// Of the icon at `url`, for a page below the site `site` (missing_icons.zig): it was not
+    /// there, or is asked for once more. And as calls, which a `bool` answers: whether it is known
+    /// that it is not there; and whether a client of the browser's has been told so (`tells`), who
+    /// is after this, in whatever browser context (NetworkRelay.Watcher.icon_told) - `tells_again`:
+    /// a page was loaded past the cache.
+    pub const Icon = struct {
+        what: What,
+        site: []const u8,
+        url: []const u8,
+
+        pub const What = enum { missing, again, is_missing, tells, tells_again };
+    };
+
+    /// Whether the page waits for an answer.
+    pub fn isCall(self: *const FromPage) bool {
+        return switch (self.*) {
+            .remembers_preflight => true,
+            .icon => |*its| switch (its.what) {
+                .missing, .again => false,
+                .is_missing, .tells, .tells_again => true,
+            },
+            else => false,
+        };
+    }
 };
 
 pub const FromBrowser = union(enum) {
