@@ -1194,6 +1194,8 @@ pub fn build(options: BuildOptions, parsed: *const css.rules.Rule, position: Pos
         if (position != .imports_allowed or parsed.has_block) return null;
         return buildImport(a, parsed.prelude);
     }
+    // "@media;" is none: each of these says what its block is (css-syntax-3 8, "at-rules that are defined [...] to have a block").
+    if (!parsed.has_block and css.import_rules.isKnown(name) and !std.mem.eql(u8, name, "layer")) return null;
     if (std.mem.eql(u8, name, "namespace")) {
         if (position != .imports_allowed and position != .namespaces_allowed) return null;
         if (parsed.has_block) return null;
