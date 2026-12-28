@@ -44,6 +44,20 @@ const Page = struct {
     }
 };
 
+test "what a page draws at random costs its process no more for how many copies there were before it" {
+    if (comptime engine.capabilities.memory_limit == .unsupported) return error.SkipZigTest;
+    test_process.start();
+    const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &test_process.no_hooks, .host = null, .allocator = std.heap.c_allocator });
+    defer engine.destroyAgent(agent);
+    const before = engine.heapStatistics(agent).used;
+    engine.agentCopied(agent, 100_000);
+    const more = engine.heapStatistics(agent).used -| before;
+    if (more > 4096) {
+        std.debug.print("the hundred-thousandth copy's heap has {d} bytes more than its process gave it\n", .{more});
+        return error.EachCopyPaysForTheOnesBefore;
+    }
+}
+
 fn compilesBeside() bool {
     const flags = v8.snapshot_loader.RUNTIME_V8_FLAGS;
     return std.mem.indexOf(u8, flags, "--jitless") == null and std.mem.indexOf(u8, flags, "--no-concurrent-recompilation") == null;
