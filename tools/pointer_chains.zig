@@ -403,7 +403,8 @@ pub fn convert(arena: Allocator, bytes: []u8) Error!Report {
 
     const moved = try p.moveConstants();
     const fixups = try p.chain(base orelse return error.NotAProgram);
-    // They take the place of the lists, which lie before the program's exported names.
+    // They take the place of the lists, all of it, zeros behind them: the program's exported names lie behind that, and
+    // Apple's own tools (strip) want no gap.
     if (info.export_off < info.rebase_off or fixups.len > info.export_off - info.rebase_off) return error.Unexpected;
     const room = bytes[info.rebase_off..info.export_off];
     @memset(room, 0);
@@ -426,7 +427,7 @@ pub fn convert(arena: Allocator, bytes: []u8) Error!Report {
                 try commands.appendSlice(arena, std.mem.sliceAsBytes(its.sections.items));
             },
             .DYLD_INFO, .DYLD_INFO_ONLY => {
-                const chains: macho.linkedit_data_command = .{ .cmd = .DYLD_CHAINED_FIXUPS, .dataoff = info.rebase_off, .datasize = @intCast(fixups.len) };
+                const chains: macho.linkedit_data_command = .{ .cmd = .DYLD_CHAINED_FIXUPS, .dataoff = info.rebase_off, .datasize = @intCast(room.len) };
                 try commands.appendSlice(arena, std.mem.asBytes(&chains));
                 const exported: macho.linkedit_data_command = .{ .cmd = .DYLD_EXPORTS_TRIE, .dataoff = info.export_off, .datasize = info.export_size };
                 if (info.export_size != 0) try commands.appendSlice(arena, std.mem.asBytes(&exported)) else number -= 1;

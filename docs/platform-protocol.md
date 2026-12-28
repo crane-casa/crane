@@ -1380,7 +1380,9 @@ declared), and it reads what it needs of the machine at make time, through tools
 (`resolve`). It answers `forwarded` (what a cross-target sub-build takes from this build),
 `prepareC` (what C for the target needs beyond what Zig finds: an SDK's paths), `linkArtifact` (what
 crane's library and executable link: darwin's system frameworks on macOS), `afterTestBuild`
-(darwin's dSYM bundle beside a test executable, for a race report's lines), `layOut` (linux's: the
+(darwin's dSYM bundle beside a test executable, for a race report's lines), `finished` (darwin's: the
+release crane's constants with their pointers in chains, which the system writes as it first reads a page:
+`tools/pointer_chains.zig`, GitHub #1219), `layOut` (linux's: the
 code of a shipped or measured program at addresses that agree with its place in the file modulo 2 MB,
 so that the kernel can map it in large pages; GitHub #790) and `needsStandIns` / `addStandIns` (linux's
 stand-ins for the system libraries of a cross target with no sysroot here, in a compile that links
