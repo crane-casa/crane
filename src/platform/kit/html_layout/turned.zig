@@ -40,8 +40,16 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
         tree.itemOf(own).?.offered = .{ .width = line, .height = high, .definite = !by_contents };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else high, .baseline = available.baseline, .trims = ownTrims(tree.get(index).style) }, .normal);
     } else {
-        tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(known), .definite = known != null };
-        _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = known, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
+        var down = known;
+        while (true) {
+            tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(down), .definite = down != null };
+            _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = down, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
+            // One that a ratio says the height of is no lower than what is in it (CSS Sizing 4 5.1.1).
+            if (level.ratio_height == null or level.specified_height != null or down == null or down.? != known.?) break;
+            const needs = level.usedHeight(ctx, index, available, tree.itemOf(own).?.contents.height);
+            if (needs <= down.?) break;
+            down = needs;
+        }
     }
     const box = tree.get(own);
     const size = turn.size(.{ .width = box.width, .height = box.height });

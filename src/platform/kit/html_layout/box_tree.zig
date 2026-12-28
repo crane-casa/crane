@@ -2981,7 +2981,7 @@ pub const Builder = struct {
 
     /// The style of the box of nobody in `box`, whose element's own is `style`.
     pub fn insideStyle(box: *const Box, style: *const LayoutStyle) LayoutStyle {
-        var value = turn_mod.inside(style, Turn.of(box.style.writing_mode).within(@bitCast(box.style.space)), box.html_role);
+        var value = turn_mod.inside(style, .of(style.writing_mode), box.html_role);
         // (A button has its contents in its middle, HTML 15.5.3: here that is across.)
         if (box.html_role == .input_button or (box.html_role == .button and value.display.inner == .flow_root)) value.align_content = .{ .position = .center };
         // "vertical-align" of a cell is about its own lines, whichever way those of the table run (CSS Align 3 5.1.1; Chrome 160, Firefox 162 and Safari 27.3).

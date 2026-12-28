@@ -411,3 +411,23 @@ test "contain: inline-size holds the height of a picture whose lines go down" {
         .{ .what = "horizontal-tb height auto turned", .page = "<div t=g style=\"width:300px;height:200px;writing-mode:vertical-rl;\"><canvas t=a width=40 height=20 style=\"contain:inline-size;writing-mode:horizontal-tb;display:inline-block;contain-intrinsic-height:50px;\"></canvas><div t=b style=\"contain:inline-size;writing-mode:horizontal-tb;display:inline-block;contain-intrinsic-height:50px;\"><div style=\"width:40px;height:20px\"></div></div></div>", .browser = "g=0,0,300,200 | a=295,0,0,20 | b=295,20,0,20" },
     });
 }
+
+// Their lines lie alike, and they are two modes all the same (CSS Writing Modes 4 3.2). (Chrome 160 and Firefox 162.)
+test "a box in sideways-rl has a formatting context of its own in one with vertical-rl, and so the other way" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "r1-260", .page = "<div t=g style=\"position:relative;width:300px;height:250px;font-size:20px;line-height:1\"><div t=a style=\"writing-mode:vertical-rl\"><div t=c style=\"writing-mode:sideways-rl\"><div t=e style=\"float:left\">X</div></div></div></div>", .browser = "g=0,0,300,250 | a=0,0,20,20 | c=0,0,20,20 | e=0,0,20,20" },
+        .{ .what = "r3-30", .page = "<div t=g style=\"position:relative;width:300px;height:250px;font-size:20px;line-height:1\"><div t=c style=\"writing-mode:vertical-rl\"><div t=d style=\"float:right\">X</div><div t=e style=\"writing-mode:sideways-rl\"></div></div></div>", .browser = "g=0,0,300,250 | c=0,0,20,20 | d=0,0,20,20 | e=20,0,0,0" },
+        .{ .what = "r3-432", .page = "<div t=g style=\"position:relative;width:300px;height:250px;font-size:20px;line-height:1\"><div t=c style=\"writing-mode:vertical-rl\"><div t=j style=\"writing-mode:sideways-rl\"><div t=l style=\"float:right\">X</div></div></div></div>", .browser = "g=0,0,300,250 | c=0,0,20,20 | j=0,0,20,20 | l=0,0,20,20" },
+        .{ .what = "r2-112", .page = "<div t=g style=\"position:relative;width:300px;height:250px;font-size:20px;line-height:1\"><div t=a style=\"writing-mode:sideways-rl\"><div t=b style=\"writing-mode:vertical-rl\"><div t=c style=\"margin:3px 7px 11px 2px\"></div></div></div></div>", .browser = "g=0,0,300,250 | a=0,0,7,14 | b=0,0,7,14 | c=0,3,0,0" },
+    });
+}
+
+// (Chrome 160 and Firefox 162.)
+test "a box whose lines begin at the other side is no lower than its contents, whatever its ratio says" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "r1-132", .page = "<div t=g style=\"position:relative;width:300px;height:250px;font-size:20px;line-height:1\"><div t=k style=\"writing-mode:vertical-rl\"><div t=l style=\"writing-mode:sideways-lr;aspect-ratio:1/2\">X</div></div></div>", .browser = "g=0,0,300,250 | k=0,0,20,20 | l=0,0,20,20" },
+        .{ .what = "r1-379", .page = "<div t=g style=\"position:relative;width:300px;height:250px;font-size:20px;line-height:1\"><div t=h style=\"writing-mode:vertical-rl\"><div t=i style=\"writing-mode:vertical-lr;aspect-ratio:1/2\">X</div></div></div>", .browser = "g=0,0,300,250 | h=0,0,20,20 | i=0,0,20,20" },
+        .{ .what = "r2-464", .page = "<div t=g style=\"position:relative;width:300px;height:250px;font-size:20px;line-height:1\"><div t=i style=\"writing-mode:vertical-lr\"><div t=l style=\"writing-mode:vertical-rl;aspect-ratio:1/2\">X</div></div></div>", .browser = "g=0,0,300,250 | i=0,0,20,20 | l=0,0,20,20" },
+        .{ .what = "r3-390", .page = "<div t=g style=\"position:relative;width:300px;height:250px;font-size:20px;line-height:1\"><div t=a style=\"writing-mode:sideways-rl\"><div t=b style=\"writing-mode:vertical-lr;aspect-ratio:1/2\">X</div></div></div>", .browser = "g=0,0,300,250 | a=0,0,20,20 | b=0,0,20,20" },
+    });
+}

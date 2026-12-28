@@ -36,7 +36,9 @@ pub const Turn = packed struct(u8) {
     /// It begins at the right of what is around it, and not at the left; and at the bottom, not at the top.
     from_right: bool = false,
     from_below: bool = false,
-    rest: u5 = 0,
+    /// Of `sideways-rl`, whose lines lie as those of `vertical-rl`, and which is another mode all the same.
+    sideways: bool = false,
+    rest: u4 = 0,
 
     pub fn isNone(self: Turn) callconv(hot) bool {
         return @as(u8, @bitCast(self)) == 0;
@@ -52,31 +54,36 @@ pub const Turn = packed struct(u8) {
     pub fn of(lines: LayoutStyle.WritingMode) Turn {
         return switch (lines) {
             .horizontal_tb => .{},
-            .vertical_rl, .sideways_rl => .{ .crosses = true, .from_right = true },
+            .vertical_rl => .{ .crosses = true, .from_right = true },
+            .sideways_rl => .{ .crosses = true, .from_right = true, .sideways = true },
             .vertical_lr => .{ .crosses = true },
             .sideways_lr => .{ .crosses = true, .from_below = true },
             .horizontal_bt => .{ .from_below = true },
             .mirrored_tb => .{ .from_right = true },
             .mirrored_bt => .{ .from_right = true, .from_below = true },
             .mirrored_vertical_rl => .{ .crosses = true, .from_right = true, .from_below = true },
+            .other_tb => .{ .sideways = true },
         };
     }
 
     /// The mode whose lines lie so.
     pub fn mode(self: Turn) LayoutStyle.WritingMode {
         if (self.crosses) return if (self.from_right) (if (self.from_below) .mirrored_vertical_rl else .vertical_rl) else if (self.from_below) .sideways_lr else .vertical_lr;
-        return if (self.from_right) (if (self.from_below) .mirrored_bt else .mirrored_tb) else if (self.from_below) .horizontal_bt else .horizontal_tb;
+        return if (self.from_right) (if (self.from_below) .mirrored_bt else .mirrored_tb) else if (self.from_below) .horizontal_bt else if (self.sideways) .other_tb else .horizontal_tb;
     }
 
     /// A space that lies so in one that lies `around` in a third: how it lies there.
     pub fn within(self: Turn, around: Turn) Turn {
         const from_right, const from_below = if (around.crosses) .{ self.from_below, self.from_right } else .{ self.from_right, self.from_below };
-        return .{ .crosses = self.crosses != around.crosses, .from_right = from_right != around.from_right, .from_below = from_below != around.from_below };
+        var out: Turn = .{ .crosses = self.crosses != around.crosses, .from_right = from_right != around.from_right, .from_below = from_below != around.from_below };
+        // (Only where that is all that differs.)
+        out.sideways = out.isNone() and self.sideways != around.sideways;
+        return out;
     }
 
     /// How the space around lies in this one.
     pub fn back(self: Turn) Turn {
-        return if (self.crosses) .{ .crosses = true, .from_right = self.from_below, .from_below = self.from_right } else self;
+        return if (self.crosses) .{ .crosses = true, .from_right = self.from_below, .from_below = self.from_right, .sideways = self.sideways } else self;
     }
 
     /// `own`, a rectangle here, in the space around, where the corner that both count from is the same point.
