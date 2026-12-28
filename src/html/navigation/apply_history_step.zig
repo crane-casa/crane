@@ -1682,6 +1682,21 @@ pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
     tellStopped(top, ended.items);
 }
 
+/// The browser's own Stop, for the history of the tab `top`: every traversal and every
+/// reload ends, whatever it changes, and the history stays at its step. HTML 7.5.11,
+/// at "stop loading": "Through their user interface, user agents also allow stopping
+/// traversals", which window.stop() does not. What else is on its way the caller ends
+/// (dom.content_navigables.stopLoading).
+pub fn stopTraversals(top: *BrowsingContext, allocator: Allocator) void {
+    const queue = top.traversal_queue orelse return;
+    var ended: std.ArrayListUnmanaged(u64) = .empty;
+    defer ended.deinit(allocator);
+    giveWayQueued(queue, .user);
+    var begun = queue.waiting();
+    while (begun.next()) |item| if (givesWay(item, .user)) abandonInto(queue, top, item, allocator, &ended);
+    tellStopped(top, ended.items);
+}
+
 /// `abandon`s `item`: the navigables that it was taking elsewhere go into `ended`.
 fn abandonInto(queue: *TraversalQueue, top: *BrowsingContext, item: *Item, allocator: Allocator, ended: *std.ArrayListUnmanaged(u64)) void {
     const self: *ApplyItem = @fieldParentPtr("item", item);

@@ -886,6 +886,15 @@ pub fn reload(session: *PageSession, params: P.reload.Params) !P.reload.Result {
     return .{};
 }
 
+/// Of a tab that was not made when the client asked; the server answers it otherwise
+/// (Server.handleMessage).
+pub fn stopLoading(session: *PageSession, params: P.stopLoading.Params) !P.stopLoading.Result {
+    _ = params;
+    const browser = session.browser orelse return .{};
+    @import("../browser_target.zig").StopLoadingTask.carryOut(session.side.?, browser, session.tab);
+    return .{};
+}
+
 /// Chrome's PageHandler::GetNavigationHistory
 /// (content/browser/devtools/protocol/page_handler.cc): the tab's
 /// NavigationController entries - here, each step of the traversable's

@@ -920,6 +920,57 @@ pub const CloseTabTask = struct {
     }
 };
 
+/// Page.stopLoading: what the tab is on its way to, and what its page loads, ends
+/// (Browser.stopTraversable).
+pub const StopLoadingTask = struct {
+    side: *browser_side.BrowserSide,
+    tab: host_bridge.TabId,
+
+    /// Behind what its sessions have sent it, and ahead of what its page has queued. An
+    /// open dialog stays, and holds it up.
+    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+        const task = make(side, tab) orelse return;
+        _ = host_bridge.postSessionMessageUrgent(side.host, task, run, drop);
+    }
+
+    /// Now, on the tab's thread; or, where its script stands at a breakpoint below this,
+    /// once that has ended: what ends then may run script of the page's.
+    pub fn carryOut(side: *browser_side.BrowserSide, b: *host_bridge.Browser, tab: host_bridge.TabId) void {
+        if (host_bridge.standsAtBreakpoint(b, tab)) {
+            const task = make(side, tab) orelse return;
+            _ = side.host.postUrgent(task, run, drop);
+            return;
+        }
+        b.stopTraversable(tab) catch |err| switch (err) {
+            // It has closed.
+            error.NoSuchTraversable => {},
+            error.OutOfMemory => {},
+        };
+    }
+
+    fn make(side: *browser_side.BrowserSide, tab: host_bridge.TabId) ?*StopLoadingTask {
+        const task = side.allocator.create(StopLoadingTask) catch return null;
+        task.* = .{ .side = side.retain(), .tab = tab };
+        return task;
+    }
+
+    fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
+        const task: *StopLoadingTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        const tab = task.tab;
+        side.allocator.destroy(task);
+        defer side.release();
+        carryOut(side, b, tab);
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *StopLoadingTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        side.allocator.destroy(task);
+        side.release();
+    }
+};
+
 const ActivateTabTask = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
