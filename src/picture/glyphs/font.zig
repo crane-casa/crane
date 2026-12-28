@@ -150,7 +150,7 @@ pub const Font = struct {
     }
 
     /// The letters that `letters` are shown by in a font of Apple's (morx.zig), into the front of them: how many they are. All of them in another font.
-    pub fn joined(self: *const Font, letters: []u16) usize {
+    pub fn shownAs(self: *const Font, letters: []u16) usize {
         return if (self.table("morx")) |table_| morx.applied(table_, letters) else |_| letters.len;
     }
 
