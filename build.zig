@@ -3783,7 +3783,7 @@ pub fn build(b: *std.Build) void {
     );
     const strip_programs = strip_programs_option == true and !sanitize_thread_option;
     const debug_through_llvm = optimize == .debug and program_in_parts.llvmMakesDebugFor(target.result);
-    const programs_stay = b.option(bool, "stay", "Leave the compiler of each Debug test program behind, for the next build of the same program: a changed line is a second or two of its work in place of a minute or more. For one build after another of one test directory (-Dspec, -Dtest-file), with or without a filter; the check before a merge does not use it. Each holds about 3 GB, at most three stay, and one ends when nobody asked for 20 minutes (docs/building.md; not with -Dsanitize-thread)") orelse false;
+    const programs_stay = b.option(bool, "stay", "Leave the compiler of each Debug test program behind, for the next build of the same program: a changed line is a second or two of its work in place of a minute or more. For one build after another of one test directory (-Dspec, -Dtest-file); what stands after -- is given to the test launcher (-- --filter='mutation_test*'). The check before a merge does not use it. Each holds about 3 GB, at most three stay, and one ends when nobody asked for 20 minutes (docs/building.md; not with -Dsanitize-thread)") orelse false;
     // Where the compiler makes a Debug program's machine code itself, the one that stays patches the
     // program too (`patchPrograms`). It has its debug information then: `makeWithLlvm` says why.
     const programs_are_patched = programs_stay and optimize == .debug and !debug_through_llvm and !sanitize_thread_option and
@@ -10177,6 +10177,9 @@ pub fn build(b: *std.Build) void {
         };
     }
     giveFunctionsTheirSections(b);
+    // What stands after `--` is each launcher's then: another option is another configuration of the
+    // build, a third of all that an edit takes, and the name of a test is another one each time.
+    if (programs_stay) for (launch.test_runs.items) |run| run.addPassthruArgs();
     if (programs_are_patched) patchPrograms(b, &module_graph, &engine, launch, tests_startup, engine_startup_inputs.items, platform_build.besidePatched(b, target), llvm_parts_exe);
     makeWithLlvm(b);
     if (llvm_parts > 0) {

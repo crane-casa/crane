@@ -107,19 +107,27 @@ What a crash or a failed test says then has no names, and a line of it says whic
 
 ### A compiler that stays
 
-`-Dstay` leaves the compiler of each Debug program that is made in parts behind when the build ends, for the next build of the same program:
+Whoever changes a line and wants to know whether the tests still pass gets the answer in seconds with `-Dstay`. The build leaves the compiler of each test program behind when it ends, and the next build asks it:
 
 ```bash
-zig build test-launch -j2 -Dspec=dom -Dstay
+zig build test-launch -j4 -Dspec=dom -Dstay                                       # once: as long as ever
+zig build test-launch -j4 -Dspec=dom -Dstay -- --filter='remove_child_test*'      # after each edit
 ```
 
-The first one takes as long as ever. After an edit the compiler takes the change up where it was, in a second or two, LLVM gets the parts that differ, and the program is linked: on Linux arm64 a changed function in `src/dom` is 190 billion instructions to the linked test program, in place of 1,100, and an error is 65.
+What stands after `--` is given to the test launcher. `-Dtest-filter` does the same, but another option is another configuration of the build, which takes longer than the change.
 
-- **It holds memory:** 2.7 GB for the tests of `dom`. It ends when nobody has asked for 20 minutes, when the machine has less than 4 GB left, or when a third one begins in the same cache.
-- **What it makes is what a build from nothing makes,** part for part: `zig build check-llvm-parts` edits a small program and compares the two. Only the numbers of errors can be others.
-- **A program with the thread checker** is made from nothing all the same. A program that was patched keeps marks of functions that the checker would then leave out.
-- **On Linux x86_64** it is for programs without debug information (`-Dstrip-tests`, `-Dstrip-programs`), which LLVM makes. The compiler's own back end makes the others, from nothing.
-- The check before a merge is made without it.
+The compiler takes a change up where it was, in a second or two. What it is on each system, from the save to the linked test programs of `src/dom`:
+
+| | from nothing | after a changed function | an error |
+| :--- | :--- | :--- | :--- |
+| Linux x86_64 | X86COLD | X86EDIT | X86ERROR |
+| Linux arm64, macOS | 1,100 billion instructions | ARMEDIT | ARMERROR |
+
+- **On Linux x86_64** the compiler makes the machine code itself, and puts the changed functions into the program that it linked before (`tools/llvm_parts/patched.zig`). The program has the names of its functions, and a trace may say wrong lines: the launcher says so when a test fails.
+- **On arm64 and on macOS** LLVM makes the code. It gets the parts of the program that are others, one to four of 64, and the program is linked anew.
+- **It holds memory:** about 3 GB for the tests of `dom`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than three stay in one cache.
+- **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program sixteen times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say.
+- **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
 
 ## Getting V8
 
