@@ -263,6 +263,8 @@ pub const Writer = struct {
     fn placeRow(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, all: *std.ArrayList(Placed)) Error!void {
         // Of the letter that marks stand on, with those that do already.
         var base: ?[4]f64 = null;
+        // That letter among `all`.
+        var under: ?usize = null;
         const middle: ?Middle = .of(font, style);
         // Where the last letter ends, where it is joined to the next one.
         var joined_at: ?f64 = null;
@@ -319,27 +321,53 @@ pub const Writer = struct {
             const scale: f64 = if (owner == .page) owner.page.scale else 1;
             var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y };
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
-            if (stands == .no) {
-                base = null;
-            } else if (all.items.len != 0 and i > 1 and row[i - 2].shown.ptr + row[i - 2].shown.len == first.shown.ptr) {
+            const is_mark = stands != .no or page_text.Drawn.isMark(first.character);
+            const follows = is_mark and all.items.len != 0 and i > 1 and row[i - 2].shown.ptr + row[i - 2].shown.len == first.shown.ptr;
+            if (stands == .no) base = null;
+            if (!follows) under = null else if (under == null) under = all.items.len - 1;
+            if (follows and base == null and stands == .above) dotless(&all.items[all.items.len - 1]);
+            if (follows and middle == null and self.standAsSaid(all.items, under.?, &placed)) {
+                // (Another one that the font says nothing of is over it.)
+                if (base) |*box| if (try self.boxOf(&placed)) |own| {
+                    box.* = .{ box[0], @min(box[1], own[1]), box[2], @max(box[3], own[3]) };
+                };
+            } else if (follows and stands != .no) {
                 if (base == null) {
-                    const letter = &all.items[all.items.len - 1];
-                    // (An "i" gives up its dot for what stands over it, and a "j".)
-                    const plain: u21 = switch (letter.character) {
-                        'i' => 0x131,
-                        'j' => 0x237,
-                        else => 0,
-                    };
-                    if (plain != 0 and stands == .above) if (letter.font) |of_it| {
-                        const dotless = of_it.file.glyphOf(plain);
-                        if (dotless != 0) letter.id = dotless;
-                    };
-                    base = try self.boxOf(letter);
+                    base = try self.boxOf(&all.items[all.items.len - 1]);
                 }
                 if (base) |*box| try self.standOn(box, &placed, stands);
             }
             try all.append(self.scratch, placed);
         }
+    }
+
+    /// An "i" gives up its dot for what stands over it, and a "j".
+    fn dotless(letter: *Placed) void {
+        const plain: u21 = switch (letter.character) {
+            'i' => 0x131,
+            'j' => 0x237,
+            else => return,
+        };
+        const font = letter.font orelse return;
+        const other = font.file.glyphOf(plain);
+        if (other != 0) letter.id = other;
+    }
+
+    /// Puts `mark`, which comes behind all of `letters`, where its font says that it stands: on the mark before it, or on letter `under`. False: the font says nothing of it.
+    fn standAsSaid(_: *const Writer, letters: []const Placed, under: usize, mark: *Placed) bool {
+        const font = mark.font orelse return false;
+        const gpos = font.file.table("GPOS") catch return false;
+        const last = letters.len - 1;
+        for ([_]usize{ last, under }, [_]glyphs.marks.On{ .mark, .letter }) |at, on| {
+            const base = &letters[at];
+            if (on == .mark and last == under or base.font != font) continue;
+            const place = glyphs.marks.placeOf(gpos, base.id, mark.id, on) orelse continue;
+            const em = mark.size / font.file.units_per_em;
+            mark.x = base.x + @as(f64, @floatFromInt(place[0])) * em;
+            mark.y = base.y - @as(f64, @floatFromInt(place[1])) * em;
+            return true;
+        }
+        return false;
     }
 
     const Shape = struct { glyph: u16, count: usize, to_after: bool };
@@ -413,7 +441,7 @@ pub const Writer = struct {
                 0x316...0x319, 0x31C...0x320, 0x323...0x326, 0x329...0x333, 0x339...0x33C, 0x347...0x349, 0x34D...0x34E, 0x353...0x356, 0x20E8, 0x20EC...0x20EF => .below,
                 // (And what goes around a letter.)
                 0x327, 0x328, 0x334...0x338, 0x591...0x5C7, 0x20D2, 0x20D3, 0x20D8...0x20DA, 0x20DD...0x20E0, 0x20E2...0x20E6, 0x20EA, 0x20EB => .through,
-                // Arabic's vowels and other marks (Unicode's combining classes 27 to 35, 220 and 230), for a font whose own places are not read (`GPOS`, `mark`).
+                // Arabic's vowels and other marks (Unicode's combining classes 27 to 35, 220 and 230), for a font that has no places for them (`GPOS`, `mark`).
                 0x64B, 0x64C, 0x64E, 0x64F, 0x651...0x654, 0x657...0x65B, 0x65D, 0x65E, 0x670, 0x610...0x61A => .above,
                 0x64D, 0x650, 0x655, 0x656, 0x65C, 0x65F => .below,
                 // (Those of the other scripts have a place of their own beside each letter, which only the font knows: they are where it draws them by themselves.)
@@ -433,8 +461,6 @@ pub const Writer = struct {
 
     /// Puts `mark` over or under the middle of what is in `base`, which it is a part of then: for a font that says nothing of it, as HarfBuzz does it
     /// (hb-ot-shape-fallback.cc `position_mark`, read for the rule: a sixteenth of an em between the two, and one that has more stays where it is).
-    ///
-    /// APPROXIMATION: what a font says itself (`GPOS`, `mark`) is not read.
     fn standOn(self: *Writer, base: *[4]f64, mark: *Placed, stands: Stands) Error!void {
         const own = try self.boxOf(mark) orelse return;
         const across = (base[0] + base[2] - own[0] - own[2]) / 2;

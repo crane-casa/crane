@@ -146,7 +146,8 @@ const Style = struct {
 
 /// How many there are as a reader counts them, for `pad` ("grapheme clusters", 3.6).
 fn characters(text: []const u8) usize {
-    if (std.unicode.utf8CountCodepoints(text)) |count| if (count == text.len) return count else |_| return text.len;
+    const letters = std.unicode.utf8CountCodepoints(text) catch return text.len;
+    if (letters == text.len) return letters;
     var clusters = @import("intl").segmenter.GraphemeIterator.init(text);
     var count: usize = 0;
     while (clusters.next() != null) count += 1;

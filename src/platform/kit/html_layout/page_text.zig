@@ -1305,7 +1305,7 @@ pub const Drawn = struct {
     }
 
     /// One that has no room of its own and is seen all the same: an accent that stands on the letter before it.
-    fn isMark(character: u21) bool {
+    pub fn isMark(character: u21) bool {
         return text_metrics.isZeroWidth(character) and !text_metrics.isIgnorable(character);
     }
 };
