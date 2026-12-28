@@ -1847,17 +1847,16 @@ const Breaker = struct {
 
     /// How much less room is the most with which there are no more than `count` lines.
     fn balanced(self: *Breaker, pieces: []Piece, widths: []const f64, start: *const Before, count: usize) Allocator.Error!f64 {
-        const room = self.lines.items[0].room;
-        // They cannot be so narrow that all of it has no room; a word that has none by itself is alone on its line whatever they are.
-        var filled: f64 = 0;
+        // They cannot be so narrow that all of it has no room; a word that has none by itself is alone on its line whatever they are. (Beside a float a line has less room than below it.)
+        var empty: f64 = 0;
         var sharing: f64 = 0;
-        for (self.lines.items) |*line| if (line.width - line.left <= room) {
-            filled += line.width - line.left;
+        for (self.lines.items) |*line| if (line.width - line.left <= line.room) {
+            empty += line.room - (line.width - line.left);
             sharing += 1;
         };
         if (sharing == 0) return 0;
         var most: f64 = 0;
-        var too_much = @max(1, room - filled / sharing + 1);
+        var too_much = @max(1, empty / sharing + 1);
         while (too_much - most > 1) {
             const middle = (most + too_much) / 2;
             try self.again(pieces, widths, start, 0, middle);

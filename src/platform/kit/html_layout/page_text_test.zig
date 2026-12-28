@@ -475,7 +475,7 @@ test "a justified line goes from side to side, but for the last one and one that
 }
 
 test "text-wrap-style: with balance the lines are as long as one another, with pretty the last one is no word alone (CSS Text 4 5.3)" {
-    const Row = struct { width: f64, text: []const u8, auto: []const u8, balance: []const u8, pretty: []const u8, indent: f64 = 0 };
+    const Row = struct { width: f64, text: []const u8, auto: []const u8, balance: []const u8, pretty: []const u8, indent: f64 = 0, float: f64 = 0 };
     for ([_]Row{
         // One line more is never made, and one that is alone stays as it is.
         .{ .width = 200, .text = "aaaa bbbb cccc dddd", .auto = "aaaa bbbb cccc dddd", .balance = "aaaa bbbb cccc dddd", .pretty = "aaaa bbbb cccc dddd" },
@@ -491,6 +491,8 @@ test "text-wrap-style: with balance the lines are as long as one another, with p
         // The last paragraph is one line, which `pretty` leaves.
         .{ .width = 200, .text = "aaaa bbbb cccc dddd\nee", .auto = "aaaa bbbb cccc dddd|ee", .balance = "aaaa bbbb cccc dddd|ee", .pretty = "aaaa bbbb cccc dddd|ee" },
         .{ .width = 200, .text = "aaaa bbbb cccc dddd e\nff", .auto = "aaaa bbbb cccc dddd|e|ff", .balance = "aaaa bbbb|cccc dddd e|ff", .pretty = "aaaa bbbb cccc dddd|e|ff" },
+        // Beside a float, two lines high, there is less room than below it: the lines are as much shorter as it takes (Chrome 160, Firefox 162).
+        .{ .width = 235, .float = 70, .text = "abc de fg hij klm nop qrst uvw xyz!", .auto = "abc de fg hij|klm nop qrst uvw|xyz!", .balance = "abc de fg|hij klm|nop qrst uvw xyz!", .pretty = "abc de fg hij|klm nop qrst|uvw xyz!" },
     }) |row| inline for (.{ "auto", "balance", "pretty" }) |name| {
         errdefer std.debug.print("{s} of \"{s}\"\n", .{ name, row.text });
         var f = try open();
@@ -501,6 +503,12 @@ test "text-wrap-style: with balance the lines are as long as one another, with p
         style.text_indent = LayoutLength.fixed(row.indent);
         style.text_align = .right;
         const box = try f.tree.element(3, "div", style);
+        if (row.float != 0) {
+            var beside = blockOf(row.float);
+            beside.height = LayoutLength.fixed(40);
+            beside.float = .left;
+            _ = try f.tree.element(box, "div", beside);
+        }
         const text = try f.tree.text(box, row.text);
         try f.start();
         var found: std.ArrayList(u8) = .empty;
