@@ -95,6 +95,83 @@ test "a page hears its response's head before the body, and the body as it arriv
     try testing.expectEqual(3, rig.browser_end.sent.load(.acquire));
 }
 
+/// The network thread stands still from when it `stands` until it `may_go`: what reaches the browser's process meanwhile reaches it in one turn.
+const Standstill = struct {
+    stands: std.atomic.Value(bool) = .init(false),
+    may_go: std.atomic.Value(bool) = .init(false),
+    is_gone: std.atomic.Value(bool) = .init(false),
+
+    fn begin(self: *Standstill, rig: *Rig) !void {
+        try rig.browser.networkThread().?.attendTo(.{ .context = self, .turn = turn, .gone = gone });
+        try await_("the network thread to stand still", &self.stands, isSet);
+    }
+
+    fn end(self: *Standstill) !void {
+        self.may_go.store(true, .release);
+        try await_("the network thread to go on", &self.is_gone, isSet);
+    }
+
+    fn turn(context: *anyopaque, _: u64, _: *network.scheduler.NetworkThread.Waits) ?u64 {
+        const self: *Standstill = @ptrCast(@alignCast(context));
+        self.stands.store(true, .release);
+        await_("the test to let the network thread go on", &self.may_go, isSet) catch {};
+        return null;
+    }
+
+    fn gone(context: *anyopaque) void {
+        const self: *Standstill = @ptrCast(@alignCast(context));
+        self.is_gone.store(true, .release);
+    }
+
+    fn isSet(flag: *std.atomic.Value(bool)) bool {
+        return flag.load(.acquire);
+    }
+};
+
+test "answers that reach the browser's process together wake the page's once" {
+    var server: HoldServer = undefined;
+    try server.start();
+    defer server.stop();
+    var rig: Rig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    var scheduler: NetworkScheduler = .init(testing.allocator);
+    defer scheduler.deinit();
+
+    // As many as a host has connections for.
+    var heard: [6]Heard = @splat(.{});
+    defer for (&heard) |*one| one.deinit();
+    var url_buf: [128]u8 = undefined;
+    const request = get(try server.url(&url_buf, "/hold"));
+    for (&heard) |*one| _ = try scheduler.startStreaming(testing.allocator, &request, &rig.route(), one.client());
+    try server.awaitHolds(heard.len);
+    var standstill: Standstill = .{};
+    try standstill.begin(&rig);
+    server.release();
+    try await_("the server's answers", &server, struct {
+        fn f(its: *HoldServer) bool {
+            return its.answered.load(.acquire) == 6;
+        }
+    }.f);
+    const said = rig.browser_end.sent.load(.acquire);
+    const writes = rig.browser_end.writes.load(.acquire);
+    try standstill.end();
+    try until(&scheduler, "every end", &heard, struct {
+        fn f(all: *[6]Heard) bool {
+            for (all) |*one| if (!one.ended) return false;
+            return true;
+        }
+    }.f);
+    for (&heard) |*one| {
+        try testing.expectEqual(null, one.err);
+        try testing.expect(one.in_order);
+        try testing.expectEqualStrings("ok", one.body.items);
+    }
+    try testing.expectEqual(6, rig.browser_end.sent.load(.acquire) - said);
+    // (Not one: a system may give the thread an answer a moment after the server has written it.)
+    try testing.expect(rig.browser_end.writes.load(.acquire) - writes <= 3);
+}
+
 test "a whole answer, and one that a thread waits for" {
     const server = try TestServer.start(testing.allocator);
     defer server.stop();

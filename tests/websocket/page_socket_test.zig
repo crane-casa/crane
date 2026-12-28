@@ -334,6 +334,26 @@ test "a server that does not read holds the page back, and neither process has m
     try testing.expectEqual(0, connection.bufferedAmount());
 }
 
+test "messages that reach the browser's process together wake the page's once" {
+    const count = 200;
+    var peer: Peer = .{ .listener = undefined, .greetings = count, .greeting_len = 10 };
+    try peer.start();
+    defer peer.stop();
+    var rig: Rig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    const connection = try opened(&rig, &peer);
+    defer connection.deinit();
+    var received: Received = .{ .connection = connection };
+    for (0..count) |_| {
+        const message = try received.next();
+        try testing.expectEqualStrings("gggggggggg", message.data);
+    }
+    try testing.expect(rig.browser_end.sent.load(.acquire) >= count);
+    // (The server writes them at once: they arrive in a few pieces.)
+    try testing.expect(rig.browser_end.writes.load(.acquire) <= count / 8);
+}
+
 test "messages that a page does not read wait at the server, and all of them arrive once it does" {
     const count = 4000;
     var peer: Peer = .{ .listener = undefined, .greetings = count, .greeting_len = 5000 };
