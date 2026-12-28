@@ -39,6 +39,8 @@ Any client that reads the common `mcpServers` JSON:
 { "mcpServers": { "crane": { "command": "/Users/<you>/.local/bin/crane", "args": ["--mcp"] } } }
 ```
 
+An address after `--mcp` is the first page: `crane --mcp https://app.example/`. The server answers its client at once; a tool that comes before that page has loaded waits for it, as `navigate_page` waits for the one that it goes to (10 seconds, or the tool's own `timeout`). `navigate_page` itself waits for nothing and goes elsewhere.
+
 ### Watching what the agent does
 
 Add `--remote-debugging-port=9222` to the arguments (`"args": ["--mcp", "--remote-debugging-port=9222"]`). MCP and CDP then share one browser, so the pages the agent opens are listed in Chrome's `chrome://inspect` (which looks at `localhost:9222` by default; `http://127.0.0.1:9222/json/list` lists them too), and Chrome's DevTools attaches to the page the agent is driving.

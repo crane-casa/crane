@@ -75,6 +75,7 @@
 //!   `session_idle_timeout_ms`.
 
 const std = @import("std");
+const json_reader = @import("../json_reader.zig");
 const Allocator = std.mem.Allocator;
 const json = std.json;
 const platform = @import("platform");
@@ -1506,7 +1507,7 @@ pub const HttpServer = struct {
         body: []const u8,
         close_after: bool,
     ) ConnOutcome {
-        const parsed = json.parseFromSliceLeaky(json.Value, arena, body, .{}) catch {
+        const parsed = json_reader.parse(arena, body) catch {
             const err_body = protocol.errorMessage(arena, .null, .parse_error, "Parse error", null) catch return .close;
             writeJsonResponse(io, arena, 400, null, err_body, close_after) catch return .close;
             return if (close_after) .close else .keep_alive;
@@ -1918,7 +1919,7 @@ pub const HttpServer = struct {
     }
 
     fn modernHttpStatus(arena: Allocator, response_json: []const u8) u16 {
-        const parsed = json.parseFromSliceLeaky(json.Value, arena, response_json, .{}) catch return 200;
+        const parsed = json_reader.parse(arena, response_json) catch return 200;
         if (parsed != .object) return 200;
         const err_val = parsed.object.get("error") orelse return 200;
         if (err_val != .object) return 200;

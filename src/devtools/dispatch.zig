@@ -222,7 +222,7 @@ fn dispatchIn(comptime H: type, comptime domain_name: []const u8, session: anyty
         }
     }
     if (comptime @hasDecl(H, "dispatchRaw")) {
-        if (H.dispatchRaw(session, command.method, command.raw)) return;
+        if (H.dispatchRaw(session, arena, command)) return;
     }
     sendNotFound(session.link, command);
 }

@@ -2600,16 +2600,22 @@ fn parseSnapshot(text: []const u8) !std.StringHashMap(Values) {
     return map;
 }
 
-/// The serials of each labelled element's cached style and of its ::before
-/// and ::after (0: none cached), the document's and every shadow tree's.
-const Serials = struct { element: u32, before: u32, after: u32 };
+/// What tells one resolution of each labelled element's cached style, and of
+/// its ::before and ::after, from the next (0: none cached), the document's
+/// and every shadow tree's.
+const Serials = struct { element: u64, before: u64, after: u64, held: [3]?*const Cached.Style = @splat(null) };
 
-/// What tells one resolution of a cached style from the next: its serial
-/// (every resolution but one that keeps it for its children - batch 7, the
-/// serial chain: a style whose new values no child reads) and its base
-/// serial (every style change event, those included).
-fn resolution(c: dom.style.element_style.Cached) u32 {
-    return c.serial +% c.base_serial *% 0x9e3779b1;
+const Cached = struct {
+    const Style = std.meta.Child(@FieldType(dom.style.element_style.Cached, "style"));
+};
+
+/// A resolution's serial, and the style that came of it: a style whose new
+/// values no child reads keeps the serial for the children (batch 7, the
+/// serial chain). It is held, so that no later one is made in its place.
+fn resolution(c: dom.style.element_style.Cached, held: *?*const Cached.Style) u64 {
+    c.style.retain();
+    held.* = c.style;
+    return @intFromPtr(c.style) +% @as(u64, c.serial) *% 0x9e3779b97f4a7c15;
 }
 
 fn serialsOf(document: *runtime.Instance) !std.StringHashMap(Serials) {
@@ -2622,11 +2628,12 @@ fn serialsOf(document: *runtime.Instance) !std.StringHashMap(Serials) {
         const data = dom.element_data.of(e) orelse continue;
         const n = data.findAttribute(null, "data-n") orelse continue;
         const state = dom.style.element_style.existingOf(e);
-        const serials: Serials = if (state) |st| .{
-            .element = if (st.cached) |c| resolution(c) else 0,
-            .before = if (st.pseudoCached("before")) |p| resolution(p.cached) else 0,
-            .after = if (st.pseudoCached("after")) |p| resolution(p.cached) else 0,
-        } else .{ .element = 0, .before = 0, .after = 0 };
+        var serials: Serials = .{ .element = 0, .before = 0, .after = 0 };
+        if (state) |st| {
+            if (st.cached) |c| serials.element = resolution(c, &serials.held[0]);
+            if (st.pseudoCached("before")) |p| serials.before = resolution(p.cached, &serials.held[1]);
+            if (st.pseudoCached("after")) |p| serials.after = resolution(p.cached, &serials.held[2]);
+        }
         const key = try std.testing.allocator.dupe(u8, n.value);
         errdefer std.testing.allocator.free(key);
         try map.put(key, serials);
@@ -2637,13 +2644,15 @@ fn serialsOf(document: *runtime.Instance) !std.StringHashMap(Serials) {
 fn freeSerials(map: *std.StringHashMap(Serials)) void {
     var it = map.keyIterator();
     while (it.next()) |key| std.testing.allocator.free(key.*);
+    var values = map.valueIterator();
+    while (values.next()) |serials| for (serials.held) |held| if (held) |style| @constCast(style).release();
     map.deinit();
 }
 
 /// The push path's proof (main's condition for this lane): every element,
 /// ::before and ::after whose values a resolution from scratch changed
 /// since `before` was resolved again by the time the forced read returned -
-/// its serial moved between `serials_before` and `serials_after`, at a read
+/// it has another number in `serials_after` than in `serials_before`, at a read
 /// during the changes or at the forced read itself: each resolution whose
 /// inputs moved is its style change event, so none is left for later. But
 /// those that nothing displays, `hidden` (`hidden_script`).
@@ -2665,7 +2674,7 @@ fn checkPushed(seed: u32, step: usize, before: []const u8, scratch: []const u8, 
         const now = entry.value_ptr.*;
         const s0 = serials_before.get(label) orelse continue;
         const s1 = serials_after.get(label) orelse continue;
-        const parts = [_]struct { name: []const u8, was: []const u8, now: []const u8, s0: u32, s1: u32 }{
+        const parts = [_]struct { name: []const u8, was: []const u8, now: []const u8, s0: u64, s1: u64 }{
             .{ .name = "element", .was = was.element, .now = now.element, .s0 = s0.element, .s1 = s1.element },
             .{ .name = "::before", .was = was.before, .now = now.before, .s0 = s0.before, .s1 = s1.before },
             .{ .name = "::after", .was = was.after, .now = now.after, .s0 = s0.after, .s1 = s1.after },

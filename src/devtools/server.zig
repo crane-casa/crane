@@ -2750,7 +2750,9 @@ pub const Server = struct {
     // ------------------------------------------------------------------
 
     fn handleMessage(self: *Server, connection: *Connection, raw: []const u8) void {
-        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        var room: [json_rpc.message_room]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&room, self.allocator);
+        var arena_state = std.heap.ArenaAllocator.init(first.allocator());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const fallback_link = if (connection.implicit_session) |s| s.link else return;
@@ -2830,7 +2832,7 @@ pub const Server = struct {
         // these in the browser's process too. What script may not see of them never
         // goes to the page's.
         if (session.kind == .page) if (session.target) |t| if (cookiesOf(t.context)) |jar| {
-            if (network_domain.isOfCookies(&command) and network_domain.answerWithJar(session.link, jar, command.method, raw, t.url, self.allocator)) return;
+            if (network_domain.isOfCookies(&command) and network_domain.answerWithJar(session.link, jar, arena, &command, t.url)) return;
         };
         // And the addresses that the page is kept away from, for what is fetched for no page.
         if (session.kind == .page and std.mem.eql(u8, domain, "Network")) if (session.target) |t| if (t.context.side.remote != null) if (networkOf(t.context)) |network| {
@@ -3346,7 +3348,7 @@ pub const Server = struct {
         // later commands wait); an id the tab never had, InvalidParams
         // (`answerFromKept`).
         if (std.mem.eql(u8, method, protocol.Page.navigateToHistoryEntry.method)) {
-            if (self.answerFromKept(session, target, command, raw)) return true;
+            if (self.answerFromKept(session, target, command)) return true;
             self.reviveTab(session, target, command, raw);
             return true;
         }
@@ -3385,7 +3387,7 @@ pub const Server = struct {
         // ClearDeviceMetricsOverride: Response::Success() when
         // GetWebContents()->IsCrashed()).
         if (std.mem.eql(u8, method, protocol.Emulation.setDeviceMetricsOverride.method) or std.mem.eql(u8, method, protocol.Emulation.clearDeviceMetricsOverride.method)) {
-            if (self.answerFromKept(session, target, command, raw)) return true;
+            if (self.answerFromKept(session, target, command)) return true;
         }
         if (held_commands.answeredInBrowser(method)) {
             // A command no page domain here takes: answered as for a live
@@ -3396,7 +3398,7 @@ pub const Server = struct {
             }
             // What the browser keeps (result2-chrome-state.txt, -history.txt,
             // -window.txt; result-chrome-flat-reload-browser.txt).
-            if (self.answerFromKept(session, target, command, raw)) return true;
+            if (self.answerFromKept(session, target, command)) return true;
             // One the browser has nothing kept for: "Target crashed".
             dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.server_error), "Target crashed", null);
             return true;
@@ -3416,7 +3418,7 @@ pub const Server = struct {
     /// keeps of the tab (GH #420): the session's state
     /// (PageSession.kept - taken up by the reload), the tab's history and
     /// the renderer's cookies (browser_side.CrashKeep). True when answered.
-    fn answerFromKept(self: *Server, session: *targets.Session, target: *targets.Target, command: *const json_rpc.Command, raw: []const u8) bool {
+    fn answerFromKept(self: *Server, session: *targets.Session, target: *targets.Target, command: *const json_rpc.Command) bool {
         const method = command.method;
         const link = session.link;
         var arena_state = std.heap.ArenaAllocator.init(self.allocator);
@@ -3424,7 +3426,7 @@ pub const Server = struct {
         const arena = arena_state.allocator();
         // The renderer's cookies, the browser context's.
         if (target.context.crash_jar) |jar| {
-            if (network_domain.answerWithJar(link, jar, method, raw, null, self.allocator)) return true;
+            if (network_domain.answerWithJar(link, jar, arena, command, null)) return true;
         } else if (std.mem.startsWith(u8, method, "Network.") and std.mem.endsWith(u8, method, "ookies")) {
             dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.internal_error), "Internal error", null);
             return true;

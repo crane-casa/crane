@@ -35,6 +35,9 @@ pub const Tool = struct {
     /// The response shows the page's dialog (definePageTool's setPage);
     /// evaluate_script resolves its page without it.
     set_page: bool = true,
+    /// It needs nothing of the page that is there: it does not wait for one
+    /// that is still on its way as the client comes (pages.awaitStart).
+    before_load: bool = false,
     /// verifyFilesSchema: the parameters that name the server's files,
     /// checked against the path policy before the page is resolved.
     files: []const FileParam = &.{},
@@ -632,10 +635,14 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         // McpPage.init: focused-page emulation, then the DevTools universe.
         // Not of a crashed page, which answers none of it.
         if (!resolved.crashed) {
+            if (!tool.before_load) if (try pages.awaitStart(session, arena, resolved, timeoutArg(arguments.object))) |message| {
+                response.error_message = message;
+                return try response.finish(session);
+            };
             try pages.emulateFocus(&ctx, resolved);
             try logpoints.initUniverse(session, resolved);
             // Of a page that goes meanwhile, the tool's own first command says so.
-            logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err != error.PageCrashed and err != error.PageClosed) return err;
+            logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err != error.PageCrashed and err != error.PageClosed and err != error.DialogOpen) return err;
         }
         if (tool.set_page) response.page = resolved;
         response.routed_page = resolved;
@@ -646,6 +653,13 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     }
     const crashes = if (page) |resolved| resolved.crashes else 0;
     tool.run(&ctx, arguments.object, page, &response) catch |err| switch (err) {
+        // It opened one that the tool does not answer: whoever called has to.
+        error.DialogOpen => if (page) |resolved| {
+            response.page = resolved;
+            response.error_message = if (resolved.dialog) |d| try std.fmt.allocPrint(arena, "A dialog is open ({s}: {s}).", .{ d.type, d.message }) else "A dialog was open.";
+        } else {
+            response.error_message = "A dialog is open: handle_dialog answers it.";
+        },
         error.ToolFailed, error.PageCrashed, error.PageClosed => {
             // Whatever the tool made of it, the crash or the end is why.
             const crashed = err == error.PageCrashed or (page != null and page.?.crashed);

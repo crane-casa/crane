@@ -55,6 +55,13 @@ pub const Format = enum {
 /// The limits that a page's pictures have (src/dom/style/available_images.zig).
 pub const page_limits: platform.ImageLimits = .{ .max_dimension = 1 << 15, .max_pixels = 1 << 26 };
 
+/// ... and those of a changed file: every other one is for a canvas that has more colours than sRGB (GitHub #2011).
+pub fn limitsOf(file: []const u8) platform.ImageLimits {
+    var limits = page_limits;
+    if (file.len % 2 == 1) limits.colors = .srgb_or_p3;
+    return limits;
+}
+
 /// Some bytes of a file.
 pub const Place = struct { at: usize, len: usize };
 

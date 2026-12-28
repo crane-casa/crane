@@ -20,6 +20,7 @@
 //! the `layout` capability. CDP code never computes geometry itself.
 
 const std = @import("std");
+const json_reader = @import("../json_reader.zig");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -133,7 +134,7 @@ fn originUrlOf(session: *PageSession, node: *runtime.Instance) ?[]u8 {
 /// The first frame's non-empty `url` in a Runtime.StackTrace's JSON, OWNED
 /// (V8StackTraceImpl::firstNonEmptySourceURL over the synchronous frames).
 fn firstSourceUrl(allocator: Allocator, json: []const u8) ?[]u8 {
-    const parsed = std.json.parseFromSlice(std.json.Value, allocator, json, .{}) catch return null;
+    const parsed = json_reader.parseOwned(allocator, json) catch return null;
     defer parsed.deinit();
     if (parsed.value != .object) return null;
     const call_frames = parsed.value.object.get("callFrames") orelse return null;

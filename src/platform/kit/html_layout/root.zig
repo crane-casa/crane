@@ -741,6 +741,7 @@ pub const Layout = struct {
         defer doc.in_pass = false;
         self.passes += 1;
         doc.epoch = self.nextNumber();
+        doc.tree.pass = doc.epoch;
         doc.moved_in_pass = false;
         doc.moves.clear();
         sticky.unstick(&doc.tree);
@@ -763,6 +764,7 @@ pub const Layout = struct {
         var whole = doc.revision == null or doc.revision.?.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0 or doc.tree.root == box_tree.none;
         var made_whole = false;
         var is_another = false;
+        if (doc.tree.too_high.count() != 0) doc.tree.forgetTooHigh(whole);
         // One round, but where there are size containers: what is in one is
         // read, or read again, once the source knows how large it is.
         var rounds: usize = 0;
@@ -837,7 +839,8 @@ pub const Layout = struct {
     /// of which settles one more container: the next lays the document out with
     /// what is in the containers, whose sizes stay as they are, and is the last.
     /// Nothing that a container holds changes the size that is asked for
-    /// (`size_containment`): no page is known that comes here.
+    /// (`size_containment`), but where a box beside a float is narrower for being higher, and that is asked for once (box_tree.Tree.too_high): no page is known that
+    /// comes here.
     fn tooMany(doc: *const DocumentLayout, rounds: usize) bool {
         return rounds > 16 + 2 * doc.containers.count();
     }
@@ -954,6 +957,7 @@ pub const Layout = struct {
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
         whole.tree.lays_out_skipped = doc.tree.lays_out_skipped;
+        hearTooHigh(self.allocator, &whole, doc) catch return;
         layOut(&whole, self.allocator, src, document, true) catch return;
         // The incremental pass read everything it needed (`ensure` asked
         // first); a read of this whole layout ran out of memory, so it is not
@@ -984,6 +988,20 @@ pub const Layout = struct {
             verify.describe(&doc.tree, &whole.tree, at, Names{ .src = src }, &writer);
             std.debug.panic("html_layout: an incremental layout differs from the whole document's: {s}\n{s}", .{ difference, writer.buffered() });
         }
+    }
+
+    /// `whole`, a layout of the same document that `doc` is held to, hears for which rooms a box was too high in that: which of them it stands in is no question of the
+    /// sizes of the containers alone (box_tree.Tree.too_high).
+    pub fn hearTooHigh(allocator: Allocator, whole: *DocumentLayout, doc: *const DocumentLayout) Allocator.Error!void {
+        const heard = try doc.tree.too_high.clone(allocator);
+        whole.tree.too_high.deinit(allocator);
+        whole.tree.too_high = heard;
+        for (whole.tree.too_high.values()) |*one| one.pass = box_tree.TooHigh.heard;
+    }
+
+    /// `hearTooHigh` of the first layout of `document` here, for the layout's own tests.
+    pub fn holdTo(self: *Layout, document: LayoutNode, doc: *const DocumentLayout) Allocator.Error!void {
+        try hearTooHigh(self.allocator, self.layoutOf(document) orelse return error.OutOfMemory, doc);
     }
 
     fn boxOf(self: *Layout, document: LayoutNode, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
@@ -1538,6 +1556,12 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
         pub fn textInk(browser: *BrowserPlatform, text_style: *const platform.LayoutStyle, text: []const u8) ?platform.TextInk {
             _ = browser;
             return letters.ink(text_style, text);
+        }
+
+        /// The letters are not drawn yet: this knows how wide they are, and has no outlines (GitHub #717).
+        pub fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(platform.LayoutSource, "fontFile"), text_style: *const platform.LayoutStyle, text: []const u8, paint: platform.display_list.Paint, outline: f32, to: *platform.display_list.Builder) platform.Error!bool {
+            _ = .{ browser, font_file, text_style, text, paint, outline, to };
+            return false;
         }
 
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {

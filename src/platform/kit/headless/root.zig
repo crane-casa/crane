@@ -188,6 +188,11 @@ pub fn textInk(browser: *BrowserPlatform, style: *const platform.LayoutStyle, te
     return null;
 }
 
+pub fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(platform.LayoutSource, "fontFile"), style: *const platform.LayoutStyle, text: []const u8, paint: platform.display_list.Paint, outline: f32, to: *platform.display_list.Builder) Error!bool {
+    _ = .{ browser, font_file, style, text, paint, outline, to };
+    return false;
+}
+
 pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
     _ = .{ browser, document, node };
     return .{};
