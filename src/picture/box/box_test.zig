@@ -276,6 +276,23 @@ test "gradients: along the sides, into a corner, and in the middle" {
     for ([_]struct { u32, u32, u24 }{ .{ 15, 5, 0xFF0000 }, .{ 5, 5, 0x0000FF }, .{ 5, 15, 0xFF0000 }, .{ 55, 5, 0xFF0000 }, .{ 45, 45, 0x0000FF } }) |p| try checks.expect(p[0], p[1], p[2]);
 }
 
+test "gradients with a prefix: from a side, from a corner to the other one, and an angle against the clock (Compatibility 3.1; Chrome 160 and Firefox 162)" {
+    var down = try shown("background: -webkit-linear-gradient(top, red 50%, blue 50%)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
+    defer down.deinit();
+    try down.expect(50, 29, 0xFF0000);
+    try down.expect(50, 30, 0x0000FF);
+    var corner = try shown("background: -webkit-linear-gradient(top left, red 50%, blue 50%)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
+    defer corner.deinit();
+    for ([_]struct { u32, u32, u24 }{ .{ 65, 0, 0xFF0000 }, .{ 70, 0, 0x0000FF }, .{ 30, 59, 0xFF0000 }, .{ 35, 59, 0x0000FF } }) |p| try corner.expect(p[0], p[1], p[2]);
+    // (Up and to the right.)
+    var angle = try shown("background: -webkit-linear-gradient(30deg, red 50%, blue 50%)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
+    defer angle.deinit();
+    for ([_]struct { u32, u32, u24 }{ .{ 30, 0, 0xFF0000 }, .{ 36, 0, 0x0000FF }, .{ 63, 59, 0xFF0000 }, .{ 70, 59, 0x0000FF } }) |p| try angle.expect(p[0], p[1], p[2]);
+    var ring = try shown("background: -webkit-radial-gradient(30px 30px, circle cover, red 20px, blue 20px)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
+    defer ring.deinit();
+    for ([_]struct { u32, u24 }{ .{ 8, 0x0000FF }, .{ 12, 0xFF0000 }, .{ 48, 0xFF0000 }, .{ 52, 0x0000FF } }) |p| try ring.expect(p[0], 30, p[1]);
+}
+
 test "a gradient's places: a hint, and colours in another space" {
     var hint = try shown("background: linear-gradient(90deg, black, 25%, white)", boxAt(0, 0, 100, 60, 0, 0), .decorations);
     defer hint.deinit();

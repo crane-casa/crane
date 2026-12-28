@@ -87,6 +87,8 @@ const gradients = .{
     .{ "linear-gradient(red 0% 20%, blue)", "linear-gradient(red 0%, red 20%, blue)", "linear-gradient(rgb(255, 0, 0) 0%, rgb(255, 0, 0) 20%, rgb(0, 0, 255))" },
     .{ "conic-gradient(red 0deg 90deg, blue)", "conic-gradient(red 0deg, red 90deg, blue)", "conic-gradient(rgb(255, 0, 0) 0deg, rgb(255, 0, 0) 90deg, rgb(0, 0, 255))" },
     .{ "radial-gradient(black 0% 0.5em, 25%, white)", "radial-gradient(black 0%, black 0.5em, 25%, white)", "radial-gradient(rgb(0, 0, 0) 0%, rgb(0, 0, 0) 8px, 25%, rgb(255, 255, 255))" },
+    .{ "-webkit-linear-gradient(top left, red 50%, blue)", "-webkit-linear-gradient(left top, red 50%, blue)", "-webkit-linear-gradient(left top, rgb(255, 0, 0) 50%, rgb(0, 0, 255))" },
+    .{ "-webkit-radial-gradient(10px 20px, circle contain, red, blue)", "-webkit-radial-gradient(10px 20px, circle closest-side, red, blue)", "-webkit-radial-gradient(10px 20px, circle closest-side, rgb(255, 0, 0), rgb(0, 0, 255))" },
     .{ "repeating-linear-gradient(red 0px 1em, blue 2em)", "repeating-linear-gradient(red 0px, red 1em, blue 2em)", "repeating-linear-gradient(rgb(255, 0, 0) 0px, rgb(255, 0, 0) 16px, rgb(0, 0, 255) 32px)" },
     .{ "linear-gradient(currentcolor 0% 20%, blue)", "linear-gradient(currentcolor 0%, currentcolor 20%, blue)", "linear-gradient(rgb(0, 0, 0) 0%, rgb(0, 0, 0) 20%, rgb(0, 0, 255))" },
 };
