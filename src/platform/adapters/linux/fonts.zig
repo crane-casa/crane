@@ -259,8 +259,11 @@ pub fn systemFont(allocator: std.mem.Allocator, keyword: platform.SystemFontKeyw
 // The installed font fallback (GitHub #2048)
 // ---------------------------------------------------------------------------
 
+// page-allocator: of an arena that grows by whole pages: the names and the first tables of the machine's fonts, once in a process
+const pages = std.heap.page_allocator;
+
 // process-wide: the fonts of the machine, which are the same for every Browser and thread, and stay mapped for as long as the process (kit/font_files); behind its own lock
-var library: font_files.Library = .init(std.heap.page_allocator);
+var library: font_files.Library = .init(pages);
 
 // process-wide: `PlatformOptions.without_font_fallback`, written once at the process's start, before any Browser
 var without_fallback = false;

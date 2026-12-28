@@ -7,6 +7,7 @@
 //! https://www.unicode.org/terms_of_use.html
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const Font = @import("font.zig").Font;
 const Ligatures = @import("ligatures.zig").Ligatures;
 const Ligature = @import("ligatures.zig").Ligature;
@@ -32,8 +33,7 @@ const rows = [_]Row{
 };
 
 /// Whether `character` may be joined to another, or stands among such: nearly no text has one, and who asks does so of each letter.
-pub inline fn isJoining(character: u21) bool {
-    // inline: a line's measure asks this of each letter behind ASCII
+pub fn isJoining(character: u21) callconv(hot) bool {
     return character -% 0x600 < 0x300;
 }
 

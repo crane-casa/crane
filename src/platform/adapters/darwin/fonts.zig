@@ -424,8 +424,11 @@ pub fn systemFont(allocator: std.mem.Allocator, keyword: platform.SystemFontKeyw
 // Chrome 160 and Safari 27 take their answers from too). A font of its own that nobody else can read is passed over: PingFang's outlines are in `hvgl`, a table of Apple's, since macOS 15, and the
 // emoji are pictures; what comes after them in the list is taken, and at last whatever is in the directories.
 
+// page-allocator: of an arena that grows by whole pages: the names and the first tables of the machine's fonts, once in a process
+const pages = std.heap.page_allocator;
+
 // process-wide: the fonts of the machine, which are the same for every Browser and thread, and stay mapped for as long as the process (kit/font_files); behind its own lock
-var library: font_files.Library = .init(std.heap.page_allocator);
+var library: font_files.Library = .init(pages);
 
 // process-wide: CoreText's order for each kind of a text (`Order`), asked once; under `library`'s lock
 var orders: [Order.count]?[]const *const font_files.Face = @splat(null);

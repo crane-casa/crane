@@ -371,6 +371,7 @@ test "the lines of a control are in the order that they are read in: a part for 
         var style = blockOf(300);
         style.direction = row[1];
         style.unicode_bidi = row[2];
+        // utf-8: a literal of the test
         const letters: f64 = @floatFromInt(try std.unicode.utf8CountCodepoints(row[0]));
         const lines = [_]page_text.Line{.{ .first = 0, .last = @intCast(row[0].len), .left = 0, .right = 10 * letters, .top = 0, .height = 10, .baseline = 8 }};
         const parts = try page_text.bothWays(.same(row[0]), &style, &lines, arena.allocator());

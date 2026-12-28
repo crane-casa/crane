@@ -24,7 +24,7 @@ pub const Metric = enum {
             .ch_width => "ch-width",
             .ic_width => "ic-width",
             .ic_height => "ic-height",
-            .ch_height => unreachable,
+            .ch_height => invariant.fail(@src(), "no style says how high a zero is"),
         };
     }
     fn parse(stream: *properties.Stream) ?Metric {

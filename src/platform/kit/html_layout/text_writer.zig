@@ -822,7 +822,7 @@ pub const Writer = struct {
                 }
                 if (try self.machineFont(face, style, look, character)) |found| return found;
                 // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
-                machine_fonts.tellNone(character);
+                machine_fonts.tellNone(&self.files.told, character);
                 const its = try self.builtInFont(.dejavu_sans);
                 return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
             },
@@ -1224,6 +1224,8 @@ pub const Writer = struct {
 pub const Files = struct {
     allocator: Allocator,
     each: [glyphs.builtin.count]std.atomic.Value(?*const []const u8) = @splat(.init(null)),
+    /// The scripts that somebody was told of who has no font for them: a line of text on standard error for each picture is one too many (machine_fonts.zig `tellNone`).
+    told: std.atomic.Value(u64) = .init(0),
 
     pub fn deinit(self: *Files) void {
         for (&self.each) |*file| if (file.raw) |data| self.free(data);

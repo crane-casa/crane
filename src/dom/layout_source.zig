@@ -2657,7 +2657,7 @@ pub fn viewOf(element: *Instance, computed: *const ComputedStyle, width: f64, he
     const value = computed.get(.object_view_box);
     if (value != .shape) return null;
     if (element_data.of(element)) |data| if (data.name.is(.svg, "svg")) return null;
-    const part = clip_shapes.partOf(std.heap.c_allocator, value.shape, width, height) orelse return null;
+    const part = clip_shapes.partOf(element.ctx.allocator, value.shape, width, height) orelse return null;
     return if (part.width > 0 and part.height > 0) part else null;
 }
 
@@ -3311,7 +3311,7 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     if (adjust == .font_size_adjust) if (adjust.font_size_adjust.aspect) |aspect| if (aspect == .number) {
         out.font_size_adjust = aspect.number;
         out.font_size_adjust_by = switch (adjust.font_size_adjust.metric) {
-            .ch_height => unreachable,
+            .ch_height => invariant.fail(@src(), "no style says how high a zero is"),
             inline else => |metric| @field(platform.LayoutFontMeasure, @tagName(metric)),
         };
     };

@@ -64,6 +64,7 @@ pub const Library = struct {
     arena: std.heap.ArenaAllocator,
     mutex: std.Io.Mutex = .init,
     /// By their paths; none are in a file that nobody can use.
+    // tombstones: one goes only where the memory for it ran out
     files: std.StringHashMapUnmanaged([]Face) = .empty,
     /// All of the directories, once they were gone through, in the order of their paths.
     all: ?[]const *const Face = null,

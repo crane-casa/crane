@@ -2,6 +2,7 @@
 //! The data is a TIFF file (TIFF 6.0 section 2), in a JPEG's APP1 marker and in a PNG's eXIf chunk.
 
 const std = @import("std");
+const invariant = @import("invariant");
 
 pub const Said = struct {
     /// TIFF 6.0's Orientation: 1 is not turned, 5 to 8 lie on their side.
@@ -143,7 +144,7 @@ fn written(comptime order: std.builtin.Endian, orientation: u16, resolution: [2]
                 try to.writeInt(u32, 10, order);
             }
         }
-    }).all(&writer, orientation, resolution, unit, size) catch unreachable;
+    }).all(&writer, orientation, resolution, unit, size) catch invariant.fail(@src(), "the room is as large as what is written");
     return out;
 }
 
