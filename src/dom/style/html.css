@@ -539,7 +539,17 @@ select:-internal-list-box :is(option, optgroup) {
 /* Nor in the text: the button that a drop-down box may have as its first child is
  * none of a list box's rows. It is not there in any browser. */
 select:-internal-list-box > button:first-child { display: none; }
-:is(button, input, select, textarea):disabled { color: GrayText; }
+/* What is disabled looks so: its border and its face are pale, as Chrome, Firefox and
+ * Safari each have it in greys of their own (these are Chrome's). */
+:is(button, input, select, textarea):disabled {
+ color: GrayText;
+ border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(133, 133, 133, 0.3));
+ cursor: default;
+}
+:is(button, textarea, input:not([type=checkbox i], [type=radio i], [type=range i], [type=file i], [type=image i], [type=hidden i])):disabled {
+ background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3));
+}
+select:-internal-list-box option:disabled { color: GrayText; }
 /* Not in the text: a label has the pointer of the control that it is for, in Chrome
  * and Firefox. */
 label { cursor: default; }

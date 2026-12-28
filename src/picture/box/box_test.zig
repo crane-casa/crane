@@ -167,14 +167,23 @@ test "borders: double, inset, groove, dashed and dotted" {
     defer inset.deinit();
     try inset.expect(40, 12, 0x2C2C2C);
     try inset.expect(12, 30, 0x2C2C2C);
-    try inset.expect(40, 47, 0x808080);
-    try inset.expect(67, 30, 0x808080);
+    try inset.expect(40, 47, 0xD4D4D4);
+    try inset.expect(67, 30, 0xD4D4D4);
     var groove = try shown("border: 10px groove #808080", boxAt(10, 10, 60, 40, 10, 0), .decorations);
     defer groove.deinit();
     try groove.expect(40, 12, 0x2C2C2C);
-    try groove.expect(40, 17, 0x808080);
+    try groove.expect(40, 17, 0xD4D4D4);
     try groove.expect(40, 42, 0x2C2C2C);
-    try groove.expect(40, 47, 0x808080);
+    try groove.expect(40, 47, 0xD4D4D4);
+
+    // The dark side and the light one of a colour, as Chrome 160 and Safari 27.3 have them.
+    for ([_][3]u24{ .{ 0x3388CC, 0x1E5078, 0x3FAAFF }, .{ 0x000000, 0x545454, 0xA8A8A8 }, .{ 0x202020, 0x747474, 0xC8C8C8 }, .{ 0xCCCCCC, 0x787878, 0xFFFFFF }, .{ 0xF0F0F0, 0x9C9C9C, 0xF0F0F0 }, .{ 0x004000, 0x000000, 0x009400 } }) |row| {
+        const shades = @import("colors.zig").shaded(.hex(row[0]));
+        for ([_]dl.Color{ shades.dark, shades.light }, row[1..]) |found, wanted| {
+            const other: dl.Color = .hex(wanted);
+            inline for (.{ "red", "green", "blue" }) |part| try testing.expectApproxEqAbs(@field(other, part), @field(found, part), 1.01 / 255.0);
+        }
+    }
 
     var dashed = try shown("border: 4px dashed black", boxAt(10, 10, 60, 40, 4, 0), .decorations);
     defer dashed.deinit();
