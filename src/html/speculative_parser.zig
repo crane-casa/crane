@@ -83,6 +83,9 @@ pub const Kind = enum {
     preload,
     /// A modulepreload link's href.
     modulepreload,
+    /// The href of a link that names a site (link_types.Hint): it is followed, and nothing fetched.
+    preconnect,
+    dns_prefetch,
 };
 
 /// One speculative fetch the scanner found. Its strings are BORROWED for the
@@ -535,6 +538,14 @@ pub const Scanner = struct {
         f.nonce = nonceOf(tag, false);
         f.fetch_priority = priority(attr(tag, "fetchpriority"));
         f.initiator_type = .link;
+        if (link_types.hintOf(rel)) |hint| {
+            var named = f;
+            named.kind = switch (hint) {
+                .preconnect => .preconnect,
+                .dns_prefetch => .dns_prefetch,
+            };
+            report(sink, &named);
+        }
         switch (link_types.relLinkType(rel)) {
             .stylesheet => {
                 // An alternative style sheet is not applied, nor fetched ahead

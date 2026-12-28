@@ -47,6 +47,7 @@ const dom = @import("dom");
 const fetch = @import("fetch");
 const csp = @import("csp");
 const speculative_parser = @import("speculative_parser.zig");
+const link_hints = @import("link_hints.zig");
 const script_request = @import("script_request.zig");
 const script_execution = @import("script_execution.zig");
 const script_encodings = @import("html_core").parser.encoding_sniffing;
@@ -197,6 +198,11 @@ pub const Speculation = struct {
         const url = (try self.resolve(found)) orelse return;
         defer allocator.free(url);
         if (!std.ascii.startsWithIgnoreCase(url, "http:") and !std.ascii.startsWithIgnoreCase(url, "https:")) return;
+        switch (found.kind) {
+            .preconnect => return link_hints.follow(document, .preconnect, url, found.cors, self.policies.items),
+            .dns_prefetch => return link_hints.follow(document, .dns_prefetch, url, found.cors, self.policies.items),
+            else => {},
+        }
 
         const request = try fetch.internal.InternalRequest.init(allocator, url);
         var request_owned = true;
@@ -228,7 +234,9 @@ pub const Speculation = struct {
         if (!resources.beginSpeculativeFetch(url, request)) return;
         request.speculative_preload = true;
         const client = try Detached.create(allocator, document.ctx);
-        const encoding: ?script_encodings.Encoding = if (found.kind == .classic_script) request.no_cors_javascript_fallback_encoding else null;
+        // A classic script, or what a link preloads for one: that link's element takes this over, with the entry.
+        const is_script = found.kind == .classic_script or found.kind == .preload and found.destination == .script;
+        const encoding: ?script_encodings.Encoding = if (is_script) request.no_cors_javascript_fallback_encoding else null;
         // The fetch owns the request from here, even when it fails to start.
         request_owned = false;
         const started = AsyncFetch.start(allocator, request, .{}, dom.agent_fetches.of(document.ctx), client.client()) catch |err| {
@@ -320,6 +328,8 @@ fn buildRequest(request: *fetch.internal.InternalRequest, found: *const Found) !
             script_request.createPotentialCorsRequest(request, .style, .no_cors);
             request.render_blocking = found.render_blocking;
         },
+        // No request (`fetchFound`).
+        .preconnect, .dns_prefetch => {},
     }
 }
 

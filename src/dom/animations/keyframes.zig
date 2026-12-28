@@ -137,7 +137,9 @@ pub const Brings = packed struct(u8) {
     /// A custom property takes numbers or colours. None of them names an image or a font, but what a style makes of one may
     /// change with it (`font-weight: var(--w)`).
     numbers: bool = false,
-    _: u5 = 0,
+    /// The element has a box, or has none, by them (`display`).
+    boxes: bool = false,
+    _: u4 = 0,
 };
 
 /// A keyframe effect's keyframes, loosely sorted by offset.

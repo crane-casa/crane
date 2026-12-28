@@ -273,6 +273,8 @@ pub const ReadPathCounts = struct {
     /// GitHub #764: the reads of a kept attribute answered with the object its
     /// node has, and the objects made for one (held_objects.returnedKept).
     kept_reads: DebugCount = debug_zero,
+    /// GitHub #1973: the scripts and modules whose text, URL, place and referrer V8 had compiled before, for whichever document.
+    scripts_compiled_before: DebugCount = debug_zero,
     kept_objects_made: DebugCount = debug_zero,
     /// Objects of numbers that became the wrapper of an instance (number_objects.zig `become`).
     number_objects_bound: DebugCount = debug_zero,
@@ -1087,6 +1089,15 @@ pub fn agentClusterOf(isolate: *ffi.Isolate, realm: Context) u64 {
     const record = callbackRecordOf(isolate) orelse return 0;
     const call = record.hooks.agentClusterOf orelse return 0;
     return call(record.host, realm);
+}
+
+/// HostHooks.scriptPartition for `realm` of the agent whose isolate this is: whose scripts one of the realm's may share a compiled
+/// form with, BORROWED until the host runs again. "" - nobody's - where the host names none, for an agent without the hook, and for
+/// an isolate createAgent did not make.
+pub fn scriptPartitionOf(isolate: *ffi.Isolate, realm: Context) []const u8 {
+    const record = callbackRecordOf(isolate) orelse return "";
+    const call = record.hooks.scriptPartition orelse return "";
+    return call(record.host, realm) orelse "";
 }
 
 /// HostHooks.recordTimingInfoForUserCallback of the agent whose isolate this

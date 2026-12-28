@@ -257,6 +257,22 @@ pub fn differing(allocator: Allocator, a: ?*const CustomProperties, b: ?*const C
     out.items.len = inOrder(out.items).len;
 }
 
+/// The same names as they are written, each perhaps twice, and borrowed from the records.
+pub fn namesDiffering(allocator: Allocator, a: ?*const CustomProperties, b: ?*const CustomProperties, out: *std.ArrayList([]const u8)) Allocator.Error!void {
+    if (a == b) return;
+    for ([_][2]?*const CustomProperties{ .{ a, b }, .{ b, a } }) |pair| {
+        var record = pair[0];
+        above: while (record) |r| : (record = r.parent) {
+            var other = pair[1];
+            while (other) |o| : (other = o.parent) if (o == r) break :above;
+            for (r.entries) |*entry| {
+                const y: CustomProperties.Lookup = if (pair[1]) |other_record| other_record.lookupHashed(entry.name.bytes, entry.name.hash) else .absent;
+                if (!sameLookup(pair[0].?.lookupHashed(entry.name.bytes, entry.name.hash), y)) try out.append(allocator, entry.name.bytes);
+            }
+        }
+    }
+}
+
 /// `differing`, of two records over the same one: their own entries side by side,
 /// which both keep in the names' order.
 fn differingOver(allocator: Allocator, a: *const CustomProperties, b: *const CustomProperties, out: *std.ArrayList(u32)) Allocator.Error!void {

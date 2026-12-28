@@ -96,17 +96,18 @@ fn webSocketThatClosedReleasesOnce() !void {
     const page = try Page.open();
     defer page.close();
     try page.run(
-        \\globalThis.closed = false;
+        \\globalThis.socketClosed = false;
         \\globalThis.weak = (() => {
         \\  const socket = new WebSocket('ws://127.0.0.1:9/');
-        \\  socket.onclose = () => { globalThis.closed = true; };
+        \\  socket.onclose = () => { socketClosed = true; };
         \\  return new WeakRef(socket);
         \\})();
     );
     const waiting: give_up.Deadline = .default();
-    while (waiting.on("String(closed)")) {
+    while (true) {
+        if (!waiting.on("the socket closed")) return error.SocketNeverClosed;
         try page.turn();
-        const answer = try page.evaluate("String(closed)");
+        const answer = try page.evaluate("String(socketClosed)");
         defer std.testing.allocator.free(answer);
         if (std.mem.eql(u8, answer, "true")) break;
     }

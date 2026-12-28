@@ -355,6 +355,8 @@ pub const WptBrowser = struct {
         const window = page.window_instance orelse return out;
         const agent = window.ctx.agent orelse return out;
         while (out.rounds < settle_max_rounds) : (out.rounds += 1) {
+            // (Those in Browsers of their own hear of the page's end in their own time.)
+            if (self.worker_homes) |homes| homes.closeOrphansNow();
             engine.requestGarbageCollection(agent);
             self.browser.agent_host.deferred_teardown.drainAll();
             out.pending_work = if (self.browser.event_loop) |loop| loop.hasPendingWork() else false;
@@ -404,6 +406,7 @@ pub const WptBrowser = struct {
         if (self.resume_js) |js| self.allocator.free(js);
         self.allocator.free(self.wpt_root);
         const downloads: ?[]u8 = if (self.profile.scope.existing(html.downloads.Store)) |store| if (store.temporary) |folder| self.allocator.dupe(u8, folder) catch null else null else null;
+        if (self.side_end) |end| end.close();
         self.browser.deinit();
         if (self.worker_homes) |homes| homes.stop();
         if (self.side_end) |end| end.stop();

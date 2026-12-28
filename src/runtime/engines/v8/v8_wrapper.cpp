@@ -1620,10 +1620,22 @@ V8ErrorInfo* v8_Exception_GetErrorInfo(Global<Context>* context, Global<Value>* 
 // These "_Safe" variants wrap V8 operations with TryCatch to capture exception
 // details when operations fail. This enables proper error reporting in Zig.
 
+/// What the host says of a script or a module that is compiled (ffi.zig
+/// ScriptHostDefined): what an import() in it names as its referrer, whose
+/// scripts it may share a compiled form with, and its muted errors.
+struct V8ScriptHostDefined {
+    const char* referrer;
+    size_t referrer_len;
+    const char* partition;
+    size_t partition_len;
+    bool muted_errors;
+};
+
 /// Result structure for safe script compilation
 struct V8ScriptCompileResult {
     Global<Script>* script;      // nullptr if compilation failed
     V8ErrorInfo* error;          // nullptr if compilation succeeded
+    bool compiled_before;        // V8 had the text compiled (compileClassicScript)
 };
 
 /// Result structure for safe script execution
@@ -1642,6 +1654,7 @@ struct V8FunctionCallResult {
 struct V8ModuleCompileResult {
     Global<Module>* module;      // nullptr if compilation failed
     V8ErrorInfo* error;          // nullptr if compilation succeeded
+    bool compiled_before;        // as V8ScriptCompileResult's
 };
 
 /// Result structure for safe module evaluation
@@ -6942,6 +6955,9 @@ struct IsolateData {
     /// and v8_FunctionTemplate_New (v8_Debug_FunctionTemplatesMade, for
     /// tests: a second realm asks for none).
     uint64_t function_templates_made = 0;
+    /// The members and constructs put on an object by a call each, not by the
+    /// template that the object was made from (v8_Debug_MembersDefined).
+    uint64_t members_defined = 0;
     void (*platform_wrappers_weak)(void* data) = nullptr;
     /// What the record's object held leaves the figure with the answer: that
     /// many bytes, a multiple of 8, and one more when the record's finalizer
@@ -22209,6 +22225,12 @@ Global<Function>* v8_Context_MemberFunction(Global<Context>* context, const Memb
     return trackHandle(new Global<Function>(isolate, function));
 }
 
+/// One member more that was put on an object by itself
+/// (v8_Debug_MembersDefined).
+static void countMember(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) record->members_defined++;
+}
+
 /// Define operation `member` on `object`: a data property of its name holding
 /// `context`'s function for it - defined, never assigned (a [[Set]] would run
 /// whatever the prototype chain has under the name).
@@ -22221,6 +22243,7 @@ bool v8_Object_DefineOperation(Global<Object>* object, Global<Context>* context,
     Local<String> name;
     Local<Function> function;
     if (!memberFunction(isolate, ctx, member, &name).ToLocal(&function)) return false;
+    countMember(isolate);
     return object->Get(isolate)->DefineOwnProperty(ctx, name, function, static_cast<PropertyAttribute>(attributes)).FromMaybe(false);
 }
 
@@ -22253,7 +22276,30 @@ bool v8_Object_DefineAccessor(Global<Object>* object, Global<Context>* context, 
     PropertyDescriptor desc(Local<Value>(getter_function), setter_value);
     desc.set_enumerable((attributes & DontEnum) == 0);
     desc.set_configurable((attributes & DontDelete) == 0);
+    countMember(isolate);
     return object->Get(isolate)->DefineProperty(ctx, name, desc).FromMaybe(false);
+}
+
+/// The same two for every object made from `object_template` (BORROWED), a global
+/// among them, and of every realm: each realm's object has a function of its own,
+/// an accessor's from the moment that something reads the accessor itself. They
+/// come with the startup data where the template does.
+void v8_ObjectTemplate_DefineOperation(Global<ObjectTemplate>* object_template, const MemberFunction* member, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<String> name;
+    Local<FunctionTemplate> function;
+    if (memberTemplate(isolate, member, &function, &name)) object_template->Get(isolate)->Set(name, function, static_cast<PropertyAttribute>(attributes));
+}
+
+void v8_ObjectTemplate_DefineAccessor(Global<ObjectTemplate>* object_template, const MemberFunction* getter, const MemberFunction* setter, int attributes) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<String> name, setter_name;
+    Local<FunctionTemplate> getter_function, setter_function;
+    if (!memberTemplate(isolate, getter, &getter_function, &name)) return;
+    if (setter && !memberTemplate(isolate, setter, &setter_function, &setter_name)) return;
+    object_template->Get(isolate)->SetAccessorProperty(name, getter_function, setter_function, static_cast<PropertyAttribute>(attributes));
 }
 
 /// sizeof and offsets of MemberFunction, which ffi.zig mirrors, for its test.
@@ -22273,6 +22319,13 @@ void v8_MemberFunction_Layout(size_t* out) {
 uint64_t v8_Debug_FunctionTemplatesMade(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->function_templates_made : 0;
+}
+
+/// The members that the binding has put on this isolate's objects one by one
+/// (IsolateData.members_defined).
+uint64_t v8_Debug_MembersDefined(Isolate* isolate) {
+    IsolateData* record = isolate ? isolateData(isolate) : nullptr;
+    return record ? record->members_defined : 0;
 }
 
 // Create a property descriptor object for Object.getOwnPropertyDescriptor callbacks
@@ -22549,6 +22602,7 @@ bool v8_Object_SetLazyDataPropertyIndexed(
     HandleScope handle_scope(isolate);
     Local<String> key;
     if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized, name_len).ToLocal(&key)) return false;
+    countMember(isolate);
     return object->Get(isolate)
         ->SetLazyDataProperty(context->Get(isolate), key, getter, Integer::New(isolate, index),
                               static_cast<PropertyAttribute>(v8::DontEnum), SideEffectType::kHasNoSideEffect)
@@ -25000,10 +25054,10 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
     return isolate;
 }
 
-/// A context restored from the snapshot's context 0 - the Window context the
-/// generator added (AddContext), with its global proxy and every WebIDL
-/// interface - or null when it cannot be: an isolate made without the
-/// snapshot (it has no context 0), a null isolate, or a failed
+/// A context restored from the snapshot's context `index` - one of the Window
+/// contexts the generator added (AddContext; snapshot_maker.zig), with its global
+/// proxy and all of its WebIDL members - or null when it cannot be: an isolate
+/// made without the snapshot (it has no such context), a null isolate, or a failed
 /// deserialization. Says nothing: the caller decides whether that matters and
 /// logs it (protocol_realms builds the realm afresh, at debug). It printed
 /// seven unguarded stderr lines per failure - every iframe and popup realm of
@@ -25013,7 +25067,7 @@ Isolate* v8_Isolate_NewFromSnapshotWithOptions(
 ///
 /// @param isolate - Isolate created from v8_Isolate_NewFromSnapshot
 /// @return New context with snapshot state, or null
-Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* microtask_queue) {
+Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, size_t index, MicrotaskQueue* microtask_queue) {
     if (!isolate) return nullptr;
     // An isolate made afresh has no context 0 to restore.
     IsolateData* record = isolateData(isolate);
@@ -25025,14 +25079,14 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     // A failed deserialization's exception stays here.
     TryCatch try_catch(isolate);
 
-    // Use Context::FromSnapshot(isolate, 0) to retrieve the context that was
+    // Context::FromSnapshot gives back the context that was
     // added via AddContext() during snapshot creation. This preserves the
     // global proxy (unlike the default context from SetDefaultContext).
     // The DeserializeInternalFieldsCallback handles any internal field restoration.
     // `microtask_queue`: its window agent's [window_agent_microtask_queues],
     // or null for the isolate's default.
     MaybeLocal<Context> maybe_context = Context::FromSnapshot(
-        isolate, 0,
+        isolate, index,
         DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr),
         nullptr, MaybeLocal<Value>(), microtask_queue);
 
@@ -25044,7 +25098,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
     return trackHandle(new Global<Context>(isolate, context));
 }
 
-/// Create a context from the snapshot's context 0 around an EXISTING global
+/// Create a context from the snapshot's context `index` around an EXISTING global
 /// proxy - one whose previous context was detached with
 /// v8_Context_DetachGlobal. The proxy keeps its identity: every reference to
 /// it (iframe.contentWindow, window.open()'s return value, a parent's
@@ -25063,7 +25117,7 @@ Global<Context>* v8_Context_NewFromSnapshot(Isolate* isolate, MicrotaskQueue* mi
 /// @param global_proxy - The detached global proxy to reuse (not consumed)
 /// @return A new context, owned by the caller (dispose with
 ///         v8_Context_Dispose), or null on failure
-Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<Object>* global_proxy, MicrotaskQueue* microtask_queue) {
+Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, size_t index, Global<Object>* global_proxy, MicrotaskQueue* microtask_queue) {
     if (!isolate || !global_proxy) return nullptr;
 
     Isolate::Scope isolate_scope(isolate);
@@ -25073,7 +25127,7 @@ Global<Context>* v8_Context_NewFromSnapshotWithGlobal(Isolate* isolate, Global<O
     Local<Object> proxy = global_proxy->Get(isolate);
     forgetLastCall(isolate);
     MaybeLocal<Context> maybe_context = Context::FromSnapshot(
-        isolate, 0,
+        isolate, index,
         DeserializeInternalFieldsCallback(DeserializeInternalFields, nullptr),
         nullptr,
         MaybeLocal<Value>(proxy),
@@ -28572,6 +28626,8 @@ bool v8_Isolate_HasJavaScriptOnStack(Isolate* isolate) {
     return StackTrace::CurrentStackTrace(isolate, 1, StackTrace::kExposeFramesAcrossSecurityOrigins)->GetFrameCount() > 0;
 }
 
+static Local<Data> protocolHostDefinedOptions(Isolate* isolate, const V8ScriptHostDefined* defined);
+
 /// An event handler content attribute's function (HTML "getting the current
 /// value of the event handler" step 3.9): named `name`, with the parameters
 /// `parameter_names` (event; evt for SVG; the five of a Window's onerror), its
@@ -28589,9 +28645,9 @@ bool v8_Isolate_HasJavaScriptOnStack(Isolate* isolate) {
 /// `resource_name` (null: none) - the document's URL - so what it throws and
 /// a violation inside it report the document's URL and line, as Blink's
 /// JSEventHandlerForContentAttribute compiles with the handler's
-/// TextPosition. No host-defined options: the function has no
-/// [[ScriptOrModule]], and an import() in it names no referrer
-/// (ProtocolHostImportModuleDynamically reads only those).
+/// TextPosition. `defined` has no referrer: the function has no
+/// [[ScriptOrModule]], and an import() in it names none
+/// (ProtocolHostImportModuleDynamically reads only that).
 ///
 /// Returns the function (Global<Value>*, caller owns), or nullptr with
 /// `*out_error` set (v8_FreeErrorInfo; its `exception` is the SyntaxError)
@@ -28610,6 +28666,7 @@ Global<Value>* v8_CompileEventHandlerWithParameters(
     int resource_name_len,
     int line_offset,
     int column_offset,
+    const V8ScriptHostDefined* defined,
     V8ErrorInfo** out_error
 ) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -28652,7 +28709,7 @@ Global<Value>* v8_CompileEventHandlerWithParameters(
         if (!String::NewFromUtf8(isolate, resource_name, NewStringType::kNormal, resource_name_len).ToLocal(&named)) return nullptr;
         origin_name = named;
     }
-    ScriptOrigin origin(origin_name, line_offset, column_offset);
+    ScriptOrigin origin(origin_name, line_offset, column_offset, false, -1, Local<Value>(), false, false, false, protocolHostDefinedOptions(isolate, defined));
     ScriptCompiler::Source source(source_text, origin);
     Local<Function> function;
     if (!ScriptCompiler::CompileFunction(
@@ -28676,14 +28733,37 @@ Global<Value>* v8_CompileEventHandlerWithParameters(
 }
 
 /// A script or module's ScriptOrigin host-defined options for the engine
-/// protocol: [kind, host_defined, muted_errors], the host's pointer as a Number (exact: a
-/// user-space address is below 2^53). `kind` is 0 for a classic script, 1
-/// for a module - what HostLoadImportedModule's referrer is.
-static Local<PrimitiveArray> protocolHostDefinedOptions(Isolate* isolate, int kind, void* host_defined, bool muted_errors = false) {
+/// protocol: [referrer, muted_errors, partition] - what the host defined of
+/// the script for the import()s in it (engine.ScriptHostDefined) as a string
+/// of one character a byte, and whose scripts it may share a compiled form
+/// with (engine.HostHooks.scriptPartition).
+///
+/// V8 compares them, element by element with StrictEquals, before it takes a
+/// text's compiled form for another script (src/objects/compilation-cache-
+/// table.cc ScriptCacheKey::MatchesScript): so they say the same for the same
+/// script in two documents. They had the address of the host's record, and no
+/// document ever found what another had compiled (GitHub #1973). Blink's say
+/// as much of the script as the first two (bindings/core/v8/
+/// referrer_script_info.cc ToV8HostDefinedOptions).
+///
+/// The third is why nobody learns from how long a compile takes what another
+/// site has run: V8 has one such table for an isolate, and all tabs of a
+/// Browser are in one. With no partition it is a symbol of this script's own,
+/// which no other script's equals.
+static Local<Data> protocolHostDefinedOptions(Isolate* isolate, const V8ScriptHostDefined* defined) {
+    const auto text = [isolate](const char* bytes, size_t len, NewStringType type) {
+        Local<String> made;
+        return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), type, static_cast<int>(len)).ToLocal(&made) ? made : Local<String>();
+    };
+    Local<String> referrer = text(defined->referrer, defined->referrer_len, NewStringType::kNormal);
+    if (referrer.IsEmpty()) referrer = String::Empty(isolate);
     Local<PrimitiveArray> options = PrimitiveArray::New(isolate, 3);
-    options->Set(isolate, 0, Integer::New(isolate, kind));
-    options->Set(isolate, 1, Number::New(isolate, static_cast<double>(reinterpret_cast<uintptr_t>(host_defined))));
-    options->Set(isolate, 2, Boolean::New(isolate, muted_errors));
+    options->Set(isolate, 0, referrer);
+    options->Set(isolate, 1, Boolean::New(isolate, defined->muted_errors));
+    // (Internalized: the scripts of a partition have one string between them.)
+    Local<String> partition;
+    if (defined->partition_len > 0) partition = text(defined->partition, defined->partition_len, NewStringType::kInternalized);
+    options->Set(isolate, 2, partition.IsEmpty() ? Symbol::New(isolate).As<Primitive>() : partition.As<Primitive>());
     return options;
 }
 
@@ -28695,23 +28775,21 @@ bool v8_Isolate_CurrentScriptHasMutedErrors(Isolate* isolate) {
     Local<Data> options;
     if (!isolate->GetCurrentHostDefinedOptions().ToLocal(&options) || !options->IsFixedArray()) return false;
     Local<PrimitiveArray> array = Local<PrimitiveArray>::Cast(options);
-    if (array->Length() < 3) return false;
-    Local<Primitive> kind = array->Get(isolate, 0);
-    return kind->IsInt32() && kind.As<Int32>()->Value() == 0 &&
-           array->Get(isolate, 2)->IsTrue();
+    // (A module's errors are never muted.)
+    return array->Length() == 3 && array->Get(isolate, 1)->IsTrue();
 }
 
 struct CraneScriptStream;
 static ScriptCompiler::StreamedSource* streamedSourceOf(CraneScriptStream* stream);
 static V8ScriptCompileResult* compileClassicScript(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
-                                                   int line_offset, int column_offset, void* host_defined, bool muted_errors, CraneScriptStream* stream);
+                                                   int line_offset, int column_offset, const V8ScriptHostDefined* defined, CraneScriptStream* stream);
 
 /// Compile a classic script with a ScriptOrigin naming `resource_name` (null:
 /// the empty string), at `line_offset` / `column_offset` in it (0-based: an
 /// inline script's start in its document, the engine protocol's
 /// SourcePosition less one; the column offset applies to the first line
-/// only), and carrying `host_defined` (null: none) - so that an import()
-/// from it names its host script as the referrer. As
+/// only), and carrying what the host defined of it, `defined` - whose
+/// referrer an import() from it names. As
 /// v8_Script_CompileWithOrigin_Safe otherwise.
 V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     Global<Context>* context,
@@ -28719,10 +28797,9 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined,
-    bool muted_errors
+    const V8ScriptHostDefined* defined
 ) {
-    return compileClassicScript(context, source, resource_name, line_offset, column_offset, host_defined, muted_errors, nullptr);
+    return compileClassicScript(context, source, resource_name, line_offset, column_offset, defined, nullptr);
 }
 
 /// v8_Script_CompileWithHostDefined_Safe of a text that `stream` has parsed to
@@ -28731,11 +28808,10 @@ V8ScriptCompileResult* v8_Script_CompileStreamed_Safe(
     Global<Context>* context,
     Global<String>* source,
     Global<String>* resource_name,
-    void* host_defined,
-    bool muted_errors,
+    const V8ScriptHostDefined* defined,
     CraneScriptStream* stream
 ) {
-    return compileClassicScript(context, source, resource_name, 0, 0, host_defined, muted_errors, stream);
+    return compileClassicScript(context, source, resource_name, 0, 0, defined, stream);
 }
 
 } // extern "C"
@@ -28747,8 +28823,7 @@ static V8ScriptCompileResult* compileClassicScript(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined,
-    bool muted_errors,
+    const V8ScriptHostDefined* defined,
     CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -28762,9 +28837,10 @@ static V8ScriptCompileResult* compileClassicScript(
     V8ScriptCompileResult* result = new V8ScriptCompileResult();
     result->script = nullptr;
     result->error = nullptr;
+    result->compiled_before = false;
 
-    Local<Data> host_defined_options;
-    if (host_defined || muted_errors) host_defined_options = protocolHostDefinedOptions(isolate, 0, host_defined, muted_errors);
+    const bool muted_errors = defined->muted_errors;
+    Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // A classic script's origin as Blink's ClassicScript::CreateScriptOrigin
     // makes it (third_party/blink/renderer/core/script/classic_script.cc;
     // BSD-3 - reproduced, not copied): shared cross-origin unless its errors
@@ -28776,9 +28852,17 @@ static V8ScriptCompileResult* compileClassicScript(
     ScriptOrigin origin(local_resource_name, line_offset, column_offset, !muted_errors, -1, Local<Value>(), muted_errors, false, false, host_defined_options);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Script> maybe_script = stream
-        ? ScriptCompiler::Compile(local_context, streamedSourceOf(stream), local_source, origin)
-        : Script::Compile(local_context, local_source, &origin);
+    MaybeLocal<Script> maybe_script;
+    ScriptCompiler::InMemoryCacheResult memory;
+    if (stream) {
+        maybe_script = ScriptCompiler::Compile(local_context, streamedSourceOf(stream), local_source, origin);
+        memory = streamedSourceOf(stream)->compilation_details().in_memory_cache_result;
+    } else {
+        ScriptCompiler::Source script_source(local_source, origin);
+        maybe_script = ScriptCompiler::Compile(local_context, &script_source);
+        memory = script_source.GetCompilationDetails().in_memory_cache_result;
+    }
+    result->compiled_before = memory == ScriptCompiler::InMemoryCacheResult::kHit;
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -28817,8 +28901,7 @@ int v8_Script_RunRethrowingErrors(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined,
-    bool muted_errors
+    const V8ScriptHostDefined* defined
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -28828,8 +28911,8 @@ int v8_Script_RunRethrowingErrors(
     Local<String> local_source = source->Get(isolate);
     Local<Value> local_resource_name = resource_name ? resource_name->Get(isolate).As<Value>() : String::Empty(isolate).As<Value>();
 
-    Local<Data> host_defined_options;
-    if (host_defined || muted_errors) host_defined_options = protocolHostDefinedOptions(isolate, 0, host_defined, muted_errors);
+    const bool muted_errors = defined->muted_errors;
+    Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // A classic script's origin as Blink's ClassicScript::CreateScriptOrigin
     // makes it (third_party/blink/renderer/core/script/classic_script.cc;
     // BSD-3 - reproduced, not copied): shared cross-origin unless its errors
@@ -29215,26 +29298,28 @@ void v8_Isolate_ClearProtocolPromiseRejectCallback(Isolate* isolate) {
 
 // ---- modules through the engine protocol ----
 
-/// The host's pointer in host-defined options protocolHostDefinedOptions
-/// made: `*kind` 0 for a classic script, 1 for a module; -1 (and null) for
-/// options it did not make - an event handler's, eval's, another path's.
-static void protocolReadHostDefined(Isolate* isolate, Local<Data> options, int* kind, void** host_defined) {
-    *kind = -1;
-    *host_defined = nullptr;
-    if (options.IsEmpty() || !options->IsFixedArray()) return;
+/// The host's bytes in the options protocolHostDefinedOptions made: false for
+/// none - an event handler has none - and for options it did not make.
+static bool protocolReadReferrer(Isolate* isolate, Local<Data> options, std::string* referrer) {
+    if (options.IsEmpty() || !options->IsFixedArray()) return false;
     Local<PrimitiveArray> array = Local<PrimitiveArray>::Cast(options);
-    if (array->Length() < 2) return;
-    Local<Primitive> k = array->Get(isolate, 0);
-    Local<Primitive> p = array->Get(isolate, 1);
-    if (!k->IsInt32() || !p->IsNumber()) return;
-    *kind = k.As<Int32>()->Value();
-    *host_defined = reinterpret_cast<void*>(static_cast<uintptr_t>(p.As<Number>()->Value()));
+    if (array->Length() != 3) return false;
+    Local<Primitive> first = array->Get(isolate, 0);
+    if (!first->IsString()) return false;
+    Local<String> text = first.As<String>();
+    if (text->Length() == 0) return false;
+    referrer->resize(static_cast<size_t>(text->Length()));
+    text->WriteOneByte(isolate, 0, static_cast<uint32_t>(referrer->size()), reinterpret_cast<uint8_t*>(referrer->data()));
+    return true;
 }
+
+static V8ModuleCompileResult* compileModule(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
+                                            int line_offset, int column_offset, const V8ScriptHostDefined* defined, CraneScriptStream* stream);
 
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name`, puts it at `line_offset` / `column_offset` (0-based,
 /// as v8_Script_CompileWithHostDefined_Safe's: an inline module script's
-/// start in its document) and carries `host_defined` as a module's (kind 1),
+/// start in its document) and carries `defined` as a script does,
 /// in `context`. Free with v8_FreeModuleCompileResult; its module is OWNED.
 V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     Global<Context>* context,
@@ -29242,7 +29327,32 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined
+    const V8ScriptHostDefined* defined
+) {
+    return compileModule(context, source, resource_name, line_offset, column_offset, defined, nullptr);
+}
+
+/// v8_Module_CompileWithHostDefined_Safe of a text that `stream` has parsed to
+/// its end as a module's (v8_ScriptStream_State 2), once: `source` is that text.
+V8ModuleCompileResult* v8_Module_CompileStreamed_Safe(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    const V8ScriptHostDefined* defined,
+    CraneScriptStream* stream
+) {
+    return compileModule(context, source, resource_name, 0, 0, defined, stream);
+}
+
+/// The two above: made here from `source`, or from the parse that `stream` has of it.
+static V8ModuleCompileResult* compileModule(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    int line_offset,
+    int column_offset,
+    const V8ScriptHostDefined* defined,
+    CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -29254,16 +29364,25 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     V8ModuleCompileResult* result = new V8ModuleCompileResult();
     result->module = nullptr;
     result->error = nullptr;
+    result->compiled_before = false;
 
-    Local<Data> host_defined_options;
-    if (host_defined) host_defined_options = protocolHostDefinedOptions(isolate, 1, host_defined);
+    Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // Shared cross-origin, as Blink's JSModuleScript::CreateScriptOrigin
     // (module scripts are CORS: their errors are never muted).
     ScriptOrigin origin(local_name, line_offset, column_offset, true, -1, Local<Value>(), false, false, true, host_defined_options);
-    ScriptCompiler::Source script_source(local_source, origin);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Module> maybe_module = ScriptCompiler::CompileModule(isolate, &script_source);
+    MaybeLocal<Module> maybe_module;
+    ScriptCompiler::InMemoryCacheResult memory;
+    if (stream) {
+        maybe_module = ScriptCompiler::CompileModule(local_context, streamedSourceOf(stream), local_source, origin);
+        memory = streamedSourceOf(stream)->compilation_details().in_memory_cache_result;
+    } else {
+        ScriptCompiler::Source script_source(local_source, origin);
+        maybe_module = ScriptCompiler::CompileModule(isolate, &script_source);
+        memory = script_source.GetCompilationDetails().in_memory_cache_result;
+    }
+    result->compiled_before = memory == ScriptCompiler::InMemoryCacheResult::kHit;
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -29496,8 +29615,8 @@ done:
 typedef void (*ProtocolDynamicImportDispatch)(
     Isolate* isolate,
     Global<Context>* context,
-    int referrer_kind,
-    void* referrer,
+    const char* referrer,
+    size_t referrer_len,
     const char* specifier,
     int specifier_len,
     const char* type_attribute,
@@ -29539,9 +29658,8 @@ static MaybeLocal<Promise> ProtocolHostImportModuleDynamically(
         (void)resolver->Reject(context, Exception::TypeError(String::NewFromUtf8Literal(isolate, "import() is not supported here")));
         return handle_scope.Escape(resolver->GetPromise());
     }
-    int kind = -1;
-    void* referrer = nullptr;
-    protocolReadHostDefined(isolate, host_defined_options, &kind, &referrer);
+    std::string referrer;
+    const bool has_referrer = protocolReadReferrer(isolate, host_defined_options, &referrer);
     String::Utf8Value specifier_utf8(isolate, specifier);
     // A dynamic import's attributes are (key, value) pairs.
     bool has_unsupported_key = false;
@@ -29562,8 +29680,8 @@ static MaybeLocal<Promise> ProtocolHostImportModuleDynamically(
     dispatch(
         isolate,
         new Global<Context>(isolate, context),
-        kind,
-        referrer,
+        has_referrer ? referrer.data() : nullptr,
+        referrer.size(),
         *specifier_utf8 ? *specifier_utf8 : "",
         specifier_utf8.length(),
         type_attribute,
@@ -34692,11 +34810,11 @@ static void forgetText(CraneScriptStream* stream) {
 
 extern "C" {
 
-/// A streaming parse of a classic Script in `isolate` (entered), its task
-/// made and not yet run; `bounded`: under kScriptStreamBytes with the others.
+/// A streaming parse of a classic Script, or of a Module (`module`), in
+/// `isolate` (entered), its task made and not yet run; `bounded`: under kScriptStreamBytes with the others.
 /// `*status`: 1 made; -1 busy (kScriptStreamSlots
 /// parses hold the process's slots); -2 out of memory.
-CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* status) {
+CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, bool module, int* status) {
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
         if (used >= kScriptStreamSlots) {
@@ -34715,7 +34833,7 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* stat
         std::make_unique<CraneScriptSourceStream>(stream), ScriptCompiler::StreamedSource::UTF8);
     {
         HandleScope handle_scope(isolate);
-        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), ScriptType::kClassic));
+        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), module ? ScriptType::kModule : ScriptType::kClassic));
     }
     if (!stream->task) {
         stream->source.reset();
@@ -35205,6 +35323,20 @@ public:
 
     // ---- V8InspectorClient ----
 
+    /// A session is about to enable the Runtime domain (V8RuntimeAgentImpl::enable, its only caller). From here on V8 asks for the line of each
+    /// Error that is made, and for that of every function on the stack (Isolate::CaptureAndSetErrorStack, while
+    /// capture_stack_trace_for_uncaught_exceptions_), and it compiles functions with no table of their positions, to save the memory: the first
+    /// Error in one has it parsed a second time, whole (SharedFunctionInfo::EnsureSourcePositionsAvailable). Pages make many: 7.5 of 100 of what
+    /// the page's thread did until `load` on 43 recorded pages. So an agent with such a client keeps the positions from the first compile, as V8 does
+    /// where the Debugger domain is enabled or a profile is taken (Isolate::NeedsSourcePositions), as SpiderMonkey always does (its source notes)
+    /// and JavaScriptCore (UnlinkedCodeBlock's expression info). An agent without a client does without them. V8 collects those of what is
+    /// compiled already, once; nothing takes it back when the client goes.
+    void beginEnsureAllContextsInGroup(int) override {
+        if (keeps_source_positions_) return;
+        keeps_source_positions_ = true;
+        CpuProfiler::UseDetailedSourcePositionsForProfiling(isolate_);
+    }
+
     /// The inspector's ids (each context's unique id, the isolate's, which
     /// every object's begins with) from a counter of the agent's own, which
     /// begins where nobody else's does (v8_Inspector_New): by default it draws
@@ -35339,6 +35471,8 @@ private:
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
     int64_t unique_id_;
+    /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
+    bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
     std::unordered_map<int, Known> contexts_;
 };

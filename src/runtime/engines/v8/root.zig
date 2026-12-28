@@ -352,6 +352,8 @@ test {
     _ = @import("memory_limit.zig");
     // The string caches' keys and slots (GitHub #621): arithmetic only.
     _ = @import("string_caches.zig");
+    // Which texts have one byte for each character (GitHub #1979): arithmetic only.
+    _ = @import("binding_plumbing.zig");
     // Which named getters' answers are whole (GitHub #621): a rule.
     _ = @import("named_members.zig");
     // Where an interface is in a realm's table (GitHub #865): arithmetic only.

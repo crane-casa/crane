@@ -149,7 +149,7 @@ const RendererProcess = struct {
 
     /// For a process that goes on (`serve` in a test): the Browser ends, and its record.
     fn deinit(self: *RendererProcess) void {
-        if (self.side) |side| browser_side.uninstallAndWaitAborting(side, 0, null);
+        if (self.side) |side| browser_side.uninstallAndWaitAborting(side, 0, null, null);
         if (self.host) |host| host.stop();
         for (self.tellers.values()) |*teller| teller.deinit(self.allocator);
         self.tellers.deinit(self.allocator);
@@ -222,6 +222,8 @@ const RendererProcess = struct {
     const copying_threads = 2;
 
     fn serveCopies(self: *RendererProcess) noreturn {
+        // What a page makes when it first asks for a style is made once for all of them.
+        @import("dom").style.ua_sheet.build();
         while (platform.waitForPageCopy(self.copier.?)) |stream| {
             self.copies += 1;
             var asked: Copy = .{ .process = self, .stream = stream };

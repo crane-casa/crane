@@ -142,6 +142,7 @@ test "an event handler compiled with a scope only a weak handle holds sees that 
             0,
             0,
             0,
+            &.of("", "the test's", false),
             &parse_error,
         ) orelse return error.CompileFailed;
         defer ffi.v8_Value_Dispose(function);

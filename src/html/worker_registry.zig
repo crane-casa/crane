@@ -21,7 +21,10 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const engine = @import("engine");
+const platform = @import("platform");
 const WorkerLink = @import("worker_link.zig").WorkerLink;
+
+const log = std.log.scoped(.worker_registry);
 
 pub const WorkerRegistry = struct {
     allocator: Allocator,
@@ -365,6 +368,29 @@ pub const WorkerRegistry = struct {
             defer link.release();
             link.join();
         }
+    }
+
+    /// How long a terminated worker has for its end before the process ends without it.
+    const stuck_after_ms: u64 = 2000;
+
+    /// `joinAll` for a process that ends behind it: but for the workers that do not end. V8 takes every
+    /// check for a request to stop out of some loops (GitHub #1613), and such a worker ends with the
+    /// process alone, as in Chrome, Firefox and Safari.
+    pub fn joinThoseThatEnd(self: *WorkerRegistry) void {
+        const until_ns = platform.monotonicNow().ns + stuck_after_ms * std.time.ns_per_ms;
+        while (self.someRun()) {
+            if (platform.monotonicNow().ns >= until_ns) return log.warn("a worker's script cannot be stopped: the browser ends without it", .{});
+            platform.sleepThread(std.time.ns_per_ms);
+        }
+        self.joinAll();
+    }
+
+    /// Whether a worker has not come to its end.
+    fn someRun(self: *WorkerRegistry) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.links.items) |link| if (link.hasThread() and !link.hasEnded()) return true;
+        return false;
     }
 
     /// An outer worker's end: terminate the workers whose owner's loop posts

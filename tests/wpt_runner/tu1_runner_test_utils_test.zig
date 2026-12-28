@@ -15,6 +15,11 @@
 const std = @import("std");
 const testing = std.testing;
 
+const browser = @import("browser");
+const ipc = @import("ipc");
+const ToProcess = @import("service_worker").away_messages.ToProcess;
+const WorkerProcesses = browser.shared_state.WorkerProcesses;
+const WorkerHomes = @import("browser_side_end.zig").WorkerHomes;
 const WptBrowser = @import("wpt_browser.zig").WptBrowser;
 const give_up = @import("give_up");
 
@@ -78,4 +83,87 @@ test "--process-per-tab: the page has no Profile, and asks the other end for wha
         _ = try wb.browser.runEventLoopBlocking(10);
     }
     return error.NoWord;
+}
+
+/// The browser has something to say to a process at every moment, until nobody hears it there.
+const Talker = struct {
+    channel: *ipc.Channel,
+    thread: std.Thread,
+
+    /// It has begun when this returns.
+    fn start(to: *ipc.Channel) !Talker {
+        const channel = to.retain();
+        errdefer channel.release();
+        const thread: std.Thread = try .spawn(.{}, talk, .{channel});
+        while (channel.sent.load(.monotonic) < 1000 and !channel.isOver()) std.Thread.yield() catch {};
+        return .{ .channel = channel, .thread = thread };
+    }
+
+    fn talk(channel: *ipc.Channel) void {
+        while (!channel.isOver()) {
+            if (waits(channel) < 100) {
+                // Any that the process's Manager is asked about: no service worker has this number.
+                _ = channel.tell(.service_workers, ToProcess, .{ .terminate = std.math.maxInt(u64) });
+            } else std.Thread.yield() catch {};
+        }
+    }
+
+    /// What the system has not taken yet.
+    fn waits(channel: *ipc.Channel) usize {
+        std.Io.Threaded.mutexLockUncancelable(&channel.sending);
+        defer std.Io.Threaded.mutexUnlock(&channel.sending);
+        return channel.queue.len;
+    }
+
+    /// Once the process has ended.
+    fn join(self: Talker) void {
+        self.thread.join();
+        self.channel.release();
+    }
+};
+
+test "--process-per-tab: a site's workers' Browser ends while the browser still talks to it, and no word is heard for a Browser that has gone" {
+    if (comptime !@import("browser_side_end.zig").supported) return error.SkipZigTest;
+    const profile = try browser.Profile.create(testing.allocator, .{ .enable_test_utils = true });
+    defer profile.release();
+    const homes: *WorkerHomes = try .start(testing.allocator, profile, .{});
+    defer homes.stop();
+    const processes = try profile.scope.of(WorkerProcesses);
+    {
+        processes.lock();
+        defer processes.unlock();
+        try testing.expect(try processes.homeOf("https://a.test") != null);
+    }
+    const waiting: give_up.Deadline = .default();
+    const talker = while (true) : (try waiting.check("a site's workers' process")) {
+        if (channelOfHome(processes)) |channel| {
+            defer channel.release();
+            break try Talker.start(channel);
+        }
+    };
+    {
+        // As with the end of its last worker.
+        processes.lock();
+        defer processes.unlock();
+        processes.endIfIdle(processes.homes.values()[0]);
+    }
+    talker.join();
+}
+
+/// A reference to the browser's end of its one home, once that is there.
+fn channelOfHome(processes: *WorkerProcesses) ?*ipc.Channel {
+    processes.lock();
+    defer processes.unlock();
+    return (processes.homes.values()[0].relay orelse return null).channel.retain();
+}
+
+test "--process-per-tab: the page's Browser ends while the browser still talks to it, and no word is heard for a Browser that has gone" {
+    if (comptime !@import("browser_side_end.zig").supported) return error.SkipZigTest;
+    const wb = try WptBrowser.initWith(testing.allocator, wpt_root, .{ .poison_freed_state = false, .process_per_tab = true });
+    const talker = Talker.start(wb.side_end.?.other) catch |err| {
+        wb.deinit();
+        return err;
+    };
+    wb.deinit();
+    talker.join();
 }

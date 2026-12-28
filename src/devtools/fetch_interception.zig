@@ -1240,6 +1240,11 @@ fn holdPage(side: *BrowserSide, request: *const InternalRequest, network_request
     return true;
 }
 
+/// Some session holds requests: of this page or of another, which of them only its request would tell.
+pub fn decidesRequests(context: *anyopaque) bool {
+    return interceptingDoor(fetch_observer.sideOf(context) orelse return false) != null;
+}
+
 pub fn interceptRequest(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest, interception: observer.Interception) bool {
     const side = fetch_observer.sideOf(context) orelse return false;
     return holdPage(side, request, network_request, interception, null, null);

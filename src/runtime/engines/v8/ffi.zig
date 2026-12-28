@@ -2566,6 +2566,9 @@ pub extern fn v8_Object_DefineOperation(object: *Object, context: *Context, memb
 /// whose functions are `context`'s for `getter` and `setter` (null:
 /// undefined), visible to Object.getOwnPropertyDescriptor, with `attributes`.
 pub extern fn v8_Object_DefineAccessor(object: *Object, context: *Context, getter: *const MemberFunction, setter: ?*const MemberFunction, attributes: c_int) bool;
+/// The same two for every object that is made from `object_template` (BORROWED).
+pub extern fn v8_ObjectTemplate_DefineOperation(object_template: *ObjectTemplate, member: *const MemberFunction, attributes: c_int) void;
+pub extern fn v8_ObjectTemplate_DefineAccessor(object_template: *ObjectTemplate, getter: *const MemberFunction, setter: ?*const MemberFunction, attributes: c_int) void;
 /// sizeof and offsets of the C++ side's MemberFunction, for the test that
 /// pins this file's against them.
 pub extern fn v8_MemberFunction_Layout(out: *[8]usize) void;
@@ -2758,6 +2761,9 @@ pub const V8ScriptCompileResult = extern struct {
     script: ?*Script,
     /// Error information (null if compilation succeeded)
     error_info: ?*V8ErrorInfo,
+    /// V8 had the text compiled, from a script of the same URL, place and
+    /// host-defined options.
+    compiled_before: bool,
 };
 
 /// Result of safe script execution
@@ -2782,6 +2788,8 @@ pub const V8ModuleCompileResult = extern struct {
     module: ?*Module,
     /// Error information (null if compilation succeeded)
     error_info: ?*V8ErrorInfo,
+    /// As V8ScriptCompileResult's.
+    compiled_before: bool,
 };
 
 /// Result of safe module evaluation
@@ -3511,6 +3519,10 @@ pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 /// `isolate` (v8_FunctionCallbackInfo_SetReturnUtf8), in the builds that
 /// test alone.
 pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
+
+/// The members and constructs that were put on the isolate's objects by a call
+/// each (v8_wrapper.cpp IsolateData.members_defined); 0 for null.
+pub extern fn v8_Debug_MembersDefined(isolate: ?*Isolate) u64;
 
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetLength(tpl: *FunctionTemplate, length: c_int) void;
@@ -4993,22 +5005,17 @@ pub fn v8_Isolate_NewFromSnapshot(
     return isolate_entries.v8_Isolate_NewFromSnapshot(snapshot_data, snapshot_size, external_references);
 }
 
-/// Create a context from the snapshot's default context
-///
-/// This creates a new context based on the default context that was
-/// set in the snapshot. The context starts with all the state
-/// (including registered interfaces) from snapshot creation time.
-///
-/// @param isolate - Isolate created from v8_Isolate_NewFromSnapshot
-/// @return New context with snapshot state
-pub extern fn v8_Context_NewFromSnapshot(isolate: *Isolate, microtask_queue: ?*MicrotaskQueue) ?*Context;
+/// Create a context from the snapshot's context `index`, one of
+/// snapshot_maker.zig's `WindowContext`: with everything that its global had
+/// when the snapshot was made. OWNED; null for an isolate without a snapshot.
+pub extern fn v8_Context_NewFromSnapshot(isolate: *Isolate, index: usize, microtask_queue: ?*MicrotaskQueue) ?*Context;
 
-/// Create a context from the snapshot's context 0 around an existing,
+/// Create a context from the snapshot's context `index` around an existing,
 /// detached global proxy (v8_Context_DetachGlobal), which keeps its identity:
 /// a navigable's WindowProxy across the Windows its navigations create
 /// (Blink's LocalWindowProxy::CreateContext). The returned context is the
 /// caller's; `global_proxy` is not consumed.
-pub extern fn v8_Context_NewFromSnapshotWithGlobal(isolate: *Isolate, global_proxy: *Object, microtask_queue: ?*MicrotaskQueue) ?*Context;
+pub extern fn v8_Context_NewFromSnapshotWithGlobal(isolate: *Isolate, index: usize, global_proxy: *Object, microtask_queue: ?*MicrotaskQueue) ?*Context;
 
 /// Create a NEW context for an isolate that was created from a snapshot
 ///
@@ -5434,7 +5441,7 @@ pub extern fn v8_Isolate_HasJavaScriptOnStack(isolate: *Isolate) bool;
 /// Window's), at most 8; each may be a weak cache handle (read before
 /// anything allocates; an empty one fails the compile). The body is compiled
 /// in a resource named `resource_name` (the document's URL; len 0: none) at
-/// the 0-based `line_offset` / `column_offset`, with no host-defined options.
+/// the 0-based `line_offset` / `column_offset`, with `defined` (no referrer).
 /// The function is OWNED (a Global<Value>*); on a SyntaxError null, with
 /// `out_error` set (v8_FreeErrorInfo).
 pub extern fn v8_CompileEventHandlerWithParameters(
@@ -5451,19 +5458,38 @@ pub extern fn v8_CompileEventHandlerWithParameters(
     resource_name_len: c_int,
     line_offset: c_int,
     column_offset: c_int,
+    defined: *const ScriptHostDefined,
     out_error: *?*V8ErrorInfo,
 ) ?*Value;
+
+/// What the host says of a script or a module that is compiled, which V8 copies into the script's host-defined options, and
+/// compares before it takes a text's compiled form for another script.
+pub const ScriptHostDefined = extern struct {
+    /// engine.ScriptHostDefined: what an import() in it names as its referrer. Length 0: nothing.
+    referrer: [*]const u8 = "",
+    referrer_len: usize = 0,
+    /// engine.HostHooks.scriptPartition's answer for its realm: the scripts that it may share a compiled form with. Length 0:
+    /// none, not even another of no partition.
+    partition: [*]const u8 = "",
+    partition_len: usize = 0,
+    /// HTML's muted errors. A module's are never.
+    muted_errors: bool = false,
+
+    pub fn of(referrer: []const u8, partition: []const u8, muted_errors: bool) ScriptHostDefined {
+        return .{ .referrer = referrer.ptr, .referrer_len = referrer.len, .partition = partition.ptr, .partition_len = partition.len, .muted_errors = muted_errors };
+    }
+};
 
 /// Compile a classic script whose ScriptOrigin names `resource_name` (null:
 /// ""), puts it at the 0-based `line_offset` / `column_offset` (an inline
 /// script's start in its document; the column only on the first line) and
-/// carries `host_defined` (null: none). Free the result with
+/// carries what the host defined of it, `defined`. Free the result with
 /// v8_FreeScriptCompileResult; its script is OWNED.
-pub extern fn v8_Script_CompileWithHostDefined_Safe(context: *Context, source: *String, resource_name: ?*String, line_offset: c_int, column_offset: c_int, host_defined: ?*anyopaque, muted_errors: bool) *V8ScriptCompileResult;
+pub extern fn v8_Script_CompileWithHostDefined_Safe(context: *Context, source: *String, resource_name: ?*String, line_offset: c_int, column_offset: c_int, defined: *const ScriptHostDefined) *V8ScriptCompileResult;
 /// The same of a text that `stream` has parsed to its end
 /// (v8_ScriptStream_State 2), once: `source` is that text, a resource of its
 /// own.
-pub extern fn v8_Script_CompileStreamed_Safe(context: *Context, source: *String, resource_name: ?*String, host_defined: ?*anyopaque, muted_errors: bool, stream: *ScriptStream) *V8ScriptCompileResult;
+pub extern fn v8_Script_CompileStreamed_Safe(context: *Context, source: *String, resource_name: ?*String, defined: *const ScriptHostDefined, stream: *ScriptStream) *V8ScriptCompileResult;
 /// HostPromiseRejectionTracker step 2: the running script's muted-errors
 /// flag, read from its host-defined options. No handles leave this query.
 pub extern fn v8_Isolate_CurrentScriptHasMutedErrors(isolate: *Isolate) bool;
@@ -5471,7 +5497,7 @@ pub extern fn v8_Isolate_CurrentScriptHasMutedErrors(isolate: *Isolate) bool;
 /// on an abrupt completion TryCatch::ReThrow (the original message kept).
 /// 0 normal; 1 the exception is pending again; 2 it was muted and cleared;
 /// -1 the isolate is terminating.
-pub extern fn v8_Script_RunRethrowingErrors(context: *Context, source: *String, resource_name: ?*String, line_offset: c_int, column_offset: c_int, host_defined: ?*anyopaque, muted_errors: bool) c_int;
+pub extern fn v8_Script_RunRethrowingErrors(context: *Context, source: *String, resource_name: ?*String, line_offset: c_int, column_offset: c_int, defined: *const ScriptHostDefined) c_int;
 
 /// Whether V8's platform is initialized in this process.
 pub extern fn v8_Platform_IsInitialized() bool;
@@ -5535,9 +5561,13 @@ pub extern fn v8_Debug_HasMessageListener(isolate: *Isolate) bool;
 
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name` (null: ""), puts it at the 0-based `line_offset` /
-/// `column_offset`, and carries `host_defined` (null: none) as a module's.
+/// `column_offset`, and carries `defined`, as a script does.
 /// Free with v8_FreeModuleCompileResult; its module is OWNED.
-pub extern fn v8_Module_CompileWithHostDefined_Safe(context: *Context, source: *String, resource_name: ?*String, line_offset: c_int, column_offset: c_int, host_defined: ?*anyopaque) *V8ModuleCompileResult;
+pub extern fn v8_Module_CompileWithHostDefined_Safe(context: *Context, source: *String, resource_name: ?*String, line_offset: c_int, column_offset: c_int, defined: *const ScriptHostDefined) *V8ModuleCompileResult;
+/// The same of a text that `stream` has parsed to its end as a module's
+/// (v8_ScriptStream_State 2), once: `source` is that text, a resource of its
+/// own.
+pub extern fn v8_Module_CompileStreamed_Safe(context: *Context, source: *String, resource_name: ?*String, defined: *const ScriptHostDefined, stream: *ScriptStream) *V8ModuleCompileResult;
 
 /// The host's answer for one module request during a Link: the resolved
 /// module (the host keeps it), or null. `referrer` is BORROWED for the call.
@@ -5562,13 +5592,14 @@ pub extern fn v8_Module_EvaluateForProtocol(context: *Context, module: *Module, 
 pub extern fn v8_DynamicImport_ContinueWithModule(context: *anyopaque, resolver: *anyopaque, module: *Module) void;
 
 /// The protocol's import() dispatcher: `context` and `resolver` OWNED by it
-/// until the import is finished; `referrer_kind` 0 script, 1 module, -1
-/// none; the strings BORROWED for the call.
+/// until the import is finished; `referrer` what the host defined of the
+/// script or module the import() is in, null for none; the strings BORROWED
+/// for the call.
 pub const ProtocolDynamicImportDispatch = *const fn (
     isolate: *Isolate,
     context: *Context,
-    referrer_kind: c_int,
-    referrer: ?*anyopaque,
+    referrer: ?[*]const u8,
+    referrer_len: usize,
     specifier: [*]const u8,
     specifier_len: c_int,
     type_attribute: ?[*:0]const u8,
@@ -6163,8 +6194,9 @@ pub extern fn v8_ParseTextAsScript(isolate: *Isolate, matcher: ?*PatternMatcher,
 pub const ScriptStream = opaque {};
 /// A streaming parse in `isolate` (entered); `bounded`: the copies of its text
 /// count under the process's bound, and it is refused what would pass it.
+/// `module`: it is parsed as a module's.
 /// `status`: 1 made; -1 busy (the process's four slots are held); -2 out of memory.
-pub extern fn v8_ScriptStream_New(isolate: *Isolate, bounded: bool, status: *c_int) ?*ScriptStream;
+pub extern fn v8_ScriptStream_New(isolate: *Isolate, bounded: bool, module: bool, status: *c_int) ?*ScriptStream;
 /// The parse, start to stop, on its own thread - never the agent's.
 pub extern fn v8_ScriptStream_Run(stream: *ScriptStream) void;
 /// More text, copied. 1 queued (or dropped: the input ended, or the parse

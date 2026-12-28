@@ -215,6 +215,14 @@ test "bst598 custom reads: the names that two records have another value of, wha
         try testing.expectEqual(case[2].len, names.items.len);
         try testing.expect(std.sort.isSorted(u32, names.items, {}, std.sort.asc(u32)));
         for (case[2]) |name| try testing.expect(std.mem.indexOfScalar(u32, names.items, css.custom_properties.nameHash(name)) != null);
+        // As they are written, some of them twice.
+        var written: std.ArrayList([]const u8) = .empty;
+        defer written.deinit(testing.allocator);
+        try custom_reads.namesDiffering(testing.allocator, pair[0], pair[1], &written);
+        for (case[2]) |name| try testing.expect(for (written.items) |one_of_them| {
+            if (std.mem.eql(u8, one_of_them, name)) break true;
+        } else false);
+        for (written.items) |name| try testing.expect(std.mem.indexOfScalar(u32, names.items, css.custom_properties.nameHash(name)) != null);
     };
     for (one.entries, 0..) |entry, i| try testing.expectEqualSlices(u32, &.{@intCast(i)}, one.placesOf(entry.name.hash));
     for ([_]u32{ 0, 1, css.custom_properties.nameHash("--a"), std.math.maxInt(u32) }) |hash| try testing.expectEqual(@as(usize, 0), one.placesOf(hash).len);
