@@ -85,6 +85,8 @@ pub const Piece = struct {
     /// How wide the hyphen is that is seen behind this word where a line ends at it:
     /// it ends with a soft one (CSS Text 3 5.3). The line has to have room for that.
     ///
+    /// Less than nothing: what `text-autospace` puts between its last letter and the one behind it, which is not there where a line ends between the two (CSS Text 4 8.4).
+    ///
     /// Of the start of a box that has its edges on each line (LayoutStyle.frames_each_piece): how wide the one at its end is, for which a line that ends in the box has to have room; of its end that
     /// much less than nothing (`Breaker.breakTo`).
     hyphen: f32 = 0,
@@ -671,7 +673,11 @@ pub const Collector = struct {
     inline fn joins(self: *Collector, it: *Passage, cp: u21) void {
         const units = it.font.face.kerning.between(it.word.before, cp) +| it.font.face.joined(it.word.is_joined, it.word.before, cp);
         if (units != 0) self.pieces.items[it.ended].width += @as(f64, @floatFromInt(units)) * it.font.size / text_metrics.units_per_em;
-        if (it.word.autospace.any() and it.word.autospace.isBetween(it.word.before, cp)) self.pieces.items[it.ended].width += it.font.size / 8;
+        if (it.word.autospace.any() and it.word.autospace.isBetween(it.word.before, cp)) {
+            const piece = &self.pieces.items[it.ended];
+            piece.width += it.font.size / 8;
+            if (piece.kind == .word and piece.hyphen == 0) piece.hyphen = @floatCast(-it.font.size / 8);
+        }
         it.word.before = 0;
     }
 
@@ -2056,9 +2062,9 @@ const Breaker = struct {
             }
             const last = &pieces[end - 1];
             // One that ends at a soft hyphen, and not where the text does.
-            const hyphenated = end < pieces.len and last.kind == .word and last.break_after and last.hyphen != 0;
+            const hyphenated = end < pieces.len and last.kind == .word and last.break_after and last.hyphen > 0;
             const last_word: ?usize = if (hyphenated) end - 1 else null;
-            if (hyphenated) last.width += last.hyphen;
+            if (hyphenated or end < pieces.len and last.kind == .word and last.break_after and last.hyphen < 0) last.width += last.hyphen;
             end = self.endOfBoxes(pieces, end, next, band_right);
             // (It was for the choice of its end alone.)
             band_right += narrow;

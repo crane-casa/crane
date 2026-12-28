@@ -158,3 +158,8 @@ globalThis.smallSpaces = () => ['\u200b', '\u00ad', '\u200d', '\u2060', '\ufeff'
   r.setStart(text, text.length - 1); r.setEnd(text, text.length);
   const said = Math.round((r.getBoundingClientRect().x - span.getBoundingClientRect().x) / wide * 10) / 10; at.remove(); return said;
 }).join();
+// Where the lines of a text end that has an eighth of an em between its ideographs and its letters: that is not there where a line ends between the two (`text-autospace`, CSS Text 4 8.4).
+globalThis.autospaced = () => ['82px|<span>国国国国X国</span>', '82px|<span>XXXX国X</span>', '82px|国<span>国X国</span>', 'min-content|<span>国X</span>', 'max-content|<span>国X</span>'].map((row) => {
+  const [width, html] = row.split('|'), at = document.body.appendChild(document.createElement('div')); at.style.cssText = `position: absolute; left: 0; top: 0; width: ${width}; font: 20px/1 Ahem; text-autospace: normal`; at.innerHTML = html;
+  const said = [...at.querySelector('span').getClientRects()].map((r) => [r.x, r.y, r.width].map((v) => Math.round(v * 10) / 10).join()).join('+'); at.remove(); return said;
+}).join(' | ');
