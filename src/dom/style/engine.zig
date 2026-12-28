@@ -6637,7 +6637,7 @@ const Known = struct {
                     made = selector_matching.StyleMatcher.in(root, reads, has_cache) orelse return .{ .unfit = true };
                     break :make &made.?;
                 };
-                const holds = matcher.isIn(node, step.rule.own_states) and matcher.matchesCandidate(node, step.rule.complex, name);
+                const holds = mayMake(matcher, node, step.rule, name);
                 said.note(holds);
                 if (!holds) continue;
             }
@@ -9728,7 +9728,7 @@ noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.
         if (step.retest) {
             replay.noteRetest();
             const matcher = replay.matcherOf() orelse return;
-            const holds = matcher.isIn(node, step.rule.own_states) and matcher.matchesCandidate(node, step.rule.complex, name);
+            const holds = mayMake(matcher, node, step.rule, name);
             if (res.notes) replay.said.note(holds);
             if (!holds) continue;
         }
@@ -10354,19 +10354,25 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
-            if (recording and (std.mem.eql(u8, name, "marker") or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
+            if (recording and (std.mem.eql(u8, name, "marker") or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null or @as(u8, @bitCast(rule.own_states)) != 0);
             continue;
         }
         // ::before and ::after only from a rule that declares `content`.
         if (!std.mem.eql(u8, name, "marker") and !sheet_mod.declaresContent(try rule.declarations(contents))) continue;
         if (recording) matcher.matcher.state_reads.?.beyond_path = false;
-        const holds = matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
+        const holds = mayMake(matcher, node, rule, name);
         if (recording) {
             const retest = matcher.matcher.state_reads.?.beyond_path;
             if (holds or retest) try noteGeneratedStep(res, rule, retest);
         }
         if (holds) found.* = found.with(.of(name));
     }
+}
+
+/// Whether `rule`, one for the pseudo-element `name`, may be one of `node`'s: asked alike of the element whose rules are written down for its path and of each that takes them.
+/// A rule of a scope is taken for one, in the states that it says: outside of the scope its selector says something else.
+fn mayMake(matcher: *selector_matching.StyleMatcher, node: *NodeBase, rule: *const RuleData, name: []const u8) callconv(hot) bool {
+    return matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
 }
 
 fn noteGeneratedStep(res: *Resolution, rule: *const RuleData, retest: bool) Error!void {
