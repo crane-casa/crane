@@ -113,8 +113,8 @@ pub const Server = struct {
     allocator: Allocator,
     config: Config,
     sessions: SessionManager,
-    running: bool,
-    server: ?net.Server,
+    server: ?net.Server = null,
+    is_stopping: std.atomic.Value(bool) = .init(false),
 
     /// Initialize the WebDriver server
     pub fn init(allocator: Allocator, config: Config) Server {
@@ -122,59 +122,68 @@ pub const Server = struct {
         // Every session's Browser takes the command line's TestUtils switch.
         sessions.enable_test_utils = config.enable_test_utils;
         if (config.process_per_tab) sessions.page_processes = .{};
-        return .{
-            .allocator = allocator,
-            .config = config,
-            .sessions = sessions,
-            .running = false,
-            .server = null,
-        };
+        return .{ .allocator = allocator, .config = config, .sessions = sessions };
     }
 
-    /// Clean up server resources
+    /// The end of a server that has stopped (`stop`), or never ran.
     pub fn deinit(self: *Server) void {
-        self.stop();
         self.sessions.deinit();
+        if (self.server) |*server| server.deinit(host.io());
     }
 
-    /// Start the server and listen for connections
+    /// Listen on the port that was asked for, and answer clients until `stop`.
     pub fn run(self: *Server) !void {
-        const io = host.io();
+        try self.listen();
+        try self.take();
+    }
+
+    /// Port 0 is one that the system has free (`port`).
+    pub fn listen(self: *Server) !void {
         const address = try net.IpAddress.parseIp4(self.config.host, self.config.port);
+        self.server = try address.listen(host.io(), .{ .reuse_address = true });
+        std.log.info("WebDriver server listening on {s}:{d}", .{ self.config.host, self.port() });
+    }
 
-        self.server = try address.listen(io, .{
-            .reuse_address = true,
-        });
-        defer {
-            if (self.server) |*s| s.deinit(io);
-            self.server = null;
-        }
+    pub fn port(self: *const Server) u16 {
+        return self.server.?.socket.address.getPort();
+    }
 
+    /// Answer clients, one after the other, until `stop`.
+    pub fn take(self: *Server) !void {
+        const io = host.io();
         // One buffer for the whole request: the head, then its body.
         const buffer = try self.allocator.alloc(u8, max_head_bytes + max_body_bytes);
         defer self.allocator.free(buffer);
+        while (self.next(io)) |stream| {
+            defer stream.close(io);
+            self.handleConnection(io, stream, buffer) catch |err| std.log.err("Request handling error: {}", .{err});
+        }
+    }
 
-        self.running = true;
-        std.log.info("WebDriver server listening on {s}:{d}", .{ self.config.host, self.config.port });
-
-        while (self.running) {
-            // accept blocks until a client connects.
+    /// The next client; null once the server stops.
+    fn next(self: *Server, io: std.Io) ?net.Stream {
+        while (!self.is_stopping.load(.acquire)) {
             const stream = self.server.?.accept(io) catch |err| {
                 std.log.err("Accept error: {}", .{err});
                 continue;
             };
-            defer stream.close(io);
-
-            // Handle the request
-            self.handleConnection(io, stream, buffer) catch |err| {
-                std.log.err("Request handling error: {}", .{err});
-            };
+            if (!self.is_stopping.load(.acquire)) return stream;
+            stream.close(io);
         }
+        return null;
     }
 
-    /// Stop the server
+    /// No client is answered from now on: `take` returns.
     pub fn stop(self: *Server) void {
-        self.running = false;
+        self.is_stopping.store(true, .release);
+        self.wake();
+    }
+
+    /// Who waits for a client has one: a connection of the server's own.
+    fn wake(self: *Server) void {
+        const io = host.io();
+        const stream = self.server.?.socket.address.connect(io, .{ .mode = .stream }) catch return;
+        stream.close(io);
     }
 
     /// Handle a single HTTP connection

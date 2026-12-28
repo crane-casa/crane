@@ -123,21 +123,7 @@ pub fn main(init: std.process.Init) !void {
     var server = Server.init(allocator, config);
     defer server.deinit();
 
-    // Set up signal handler for graceful shutdown
-    const handler = struct {
-        // process-wide: a signal handler takes no context argument, so the one server this WebDriver executable runs is reached through it; set once by main before the handler can run, on main's thread, and only read after
-        var server_ptr: *Server = undefined;
-
-        fn handle(_: c_int) callconv(.C) void {
-            std.debug.print("\nShutting down...\n", .{});
-            server_ptr.stop();
-        }
-    };
-    handler.server_ptr = &server;
-
-    // Note: Signal handling may need platform-specific implementation
-    // For now, Ctrl+C will still work via default behavior
-
+    // A signal ends the program by the system's own doing.
     try server.run();
 }
 
