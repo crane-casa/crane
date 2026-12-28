@@ -3713,7 +3713,8 @@ fn standsIn(tree: *const Tree, index: Index, static: box_tree.Static) box_tree.S
     out.x = room.x + along(on_x.edge, room.width);
     out.y = room.y + along(on_y.edge, room.height);
     for (&out.safe, [2]*const Alignment{ &on_x, &on_y }, [2]f64{ room.width, room.height }) |*safe, alignment, length| {
-        safe.* = if (alignment.overflow == .safe) .{ .room = length, .edge = if (alignment.from_last) .last else .first } else null;
+        // (In a rectangle that is no room at all everything is unsafe: a block's own, between what is above it and what is below it. Chrome 160 and Firefox 162.)
+        safe.* = if (alignment.overflow == .safe and length > 0) .{ .room = length, .edge = if (alignment.from_last) .last else .first } else null;
     }
     return out;
 }
