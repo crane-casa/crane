@@ -2209,12 +2209,12 @@ test "every group of the suite is a kind of work or named as none: a new one is 
     const a = arena.allocator();
     const s = try suite.parse(a,
         \\{"format":"crane-perf-suite/1","pages":[
-        \\ {"page":"a.html","kind":"timed","workloads":["dom.a","overhead.empty","canvas.fill","canvas.stroke"]},
+        \\ {"page":"a.html","kind":"timed","workloads":["dom.a","overhead.empty","no-such-kind.a","no-such-kind.b"]},
         \\ {"page":"b.html","kind":"timed","workloads":["workers.start-stop"]}]}
     );
     const left = try unplaced(a, s);
     try testing.expectEqual(@as(usize, 1), left.len);
-    try testing.expectEqualStrings("canvas", left[0]);
+    try testing.expectEqualStrings("no-such-kind", left[0]);
     // A group is in one place.
     for (kinds, 0..) |k, i| for (k.groups) |g| {
         try testing.expect(!listHas(&kindless, g));
