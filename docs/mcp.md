@@ -39,6 +39,8 @@ Any client that reads the common `mcpServers` JSON:
 { "mcpServers": { "crane": { "command": "/Users/<you>/.local/bin/crane", "args": ["--mcp"] } } }
 ```
 
+An address after `--mcp` is the first page: `crane --mcp https://app.example/`. The server answers its client at once; a tool that comes before that page has loaded waits for it, as `navigate_page` waits for the one that it goes to (10 seconds, or the tool's own `timeout`). `navigate_page` itself waits for nothing and goes elsewhere.
+
 ### Watching what the agent does
 
 Add `--remote-debugging-port=9222` to the arguments (`"args": ["--mcp", "--remote-debugging-port=9222"]`). MCP and CDP then share one browser, so the pages the agent opens are listed in Chrome's `chrome://inspect` (which looks at `localhost:9222` by default; `http://127.0.0.1:9222/json/list` lists them too), and Chrome's DevTools attaches to the page the agent is driving.
@@ -190,7 +192,7 @@ Downloaded report.pdf to /tmp/crane-downloads-5b1f.../report.pdf (48210 bytes).
 
 ## Element input
 
-`click`, `hover`, `drag`, `fill` and `fill_form` act on the element a snapshot uid names, through Crane's own trusted input pipeline (WebDriver's element origin): the same events, order, `isTrusted`, focus and `:hover`/`:active` as Chrome.
+`click`, `hover`, `drag`, `fill` and `fill_form` act on the element a snapshot uid names, through Crane's own trusted input pipeline (WebDriver's element origin): the events of a person's hand in their order, `isTrusted`, with the focus, `:hover` and `:active` that follow from them.
 
 What Puppeteer's locator waits for, Crane waits for the same way: an element with no box (`display: none`) is acted on once it has one, a form control with a `disabled` attribute once it loses it, and a fill that cannot be made yet (a read-only field, a value the field does not take, no such option) is tried again every 100 ms; after the locator's timeout (5 s, times the CPU throttling rate) the answer is Chrome's "The element did not become interactive within the configured timeout."
 

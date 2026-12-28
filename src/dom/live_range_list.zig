@@ -81,6 +81,7 @@ pub fn LiveList(comptime T: type) type {
             /// The next entry still on the list, or null at its end.
             pub fn nextEntry(self: *Walk) ?T {
                 const link = self.next orelse return null;
+                @import("work_counts.zig").add(.live_visits);
                 self.next = link.next;
                 return link.entry;
             }

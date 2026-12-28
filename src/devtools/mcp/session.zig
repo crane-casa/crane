@@ -233,6 +233,11 @@ pub const Page = struct {
     /// Page, Runtime, Network and Log enabled on its session (`initPages`).
     initialized: bool = false,
     closed: bool = false,
+    /// The page was there before this client, and may load still: that of the
+    /// command line, say, whose site has not answered yet (GitHub #2067).
+    /// `loads`: it does, and `Crane._craneLoaded` will say when it is over.
+    /// tools/pages.zig `awaitStart` has it.
+    start: enum { unknown, loads, over } = .over,
     /// Its renderer crashed, its script out of memory: the browser holds what
     /// it is asked until it is reloaded or navigated (GitHub #831).
     crashed: bool = false,
@@ -1050,9 +1055,9 @@ pub const Session = struct {
     fn fateOf(context: *anyopaque, session_id: []const u8) client_mod.Fate {
         const self: *const Session = @ptrCast(@alignCast(context));
         for (self.pages.items) |page| {
-            if (!page.crashed and !page.closed) continue;
+            if (!page.crashed and !page.closed and page.dialog == null) continue;
             const its = std.mem.eql(u8, page.session_id, session_id) or if (page.debugger_session_id) |universe| std.mem.eql(u8, universe, session_id) else false;
-            if (its) return if (page.closed) .closed else .crashed;
+            if (its) return if (page.closed) .closed else if (page.crashed) .crashed else .stands;
         }
         return .open;
     }
@@ -1087,6 +1092,7 @@ pub const Session = struct {
                 try replace(self.allocator, &known.session_id, str(p.get("sessionId")));
                 try replace(self.allocator, &known.url, str(info.get("url")));
                 try replace(self.allocator, &known.title, str(info.get("title")));
+                known.start = .unknown;
                 return self.initPage(known);
             }
             // TargetManager #onAttachedToTarget: during the initial attach,
@@ -1101,6 +1107,7 @@ pub const Session = struct {
                 }
             }
             const page = try self.addPage(info, str(p.get("sessionId")));
+            if (self.initial_attach) page.start = .unknown;
             const opener = str(info.get("openerId"));
             if (self.watch) |w| if (std.mem.eql(u8, opener, w.page.target_id)) try w.opened.append(self.allocator, page);
             if (self.pageByTarget(opener)) |by| try self.happened(by, .page, page.id, null, null);
@@ -1152,6 +1159,10 @@ pub const Session = struct {
             page.document_changes += 1;
             self.move(&page.content_state);
             if (page.watching_changes != 0 or page.watching_content != 0) try self.watchDocument(page);
+            return;
+        }
+        if (std.mem.eql(u8, method, "Crane._craneLoaded")) {
+            if (page.start == .loads) page.start = .over;
             return;
         }
         if (std.mem.eql(u8, method, "Crane._craneDocumentChanged")) {

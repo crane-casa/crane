@@ -122,9 +122,16 @@ fn whole(comptime count: usize, len: usize) callconv(hot) usize {
 
 /// All of `row` is `pixel`.
 pub fn set(row: Pixels, pixel: Pixel) void {
-    const each: @Vector(some, u32) = @splat(pixel);
-    for (pieces(4 * some, row)) |*piece| piece.* = @bitCast([4]@Vector(some, u32){ each, each, each, each });
-    for (row[whole(4 * some, row.len)..]) |*to| to.* = pixel;
+    if (row.len < some) {
+        for (row) |*to| to.* = pixel;
+        return;
+    }
+    const each: [some]Pixel = @splat(pixel);
+    for (pieces(4 * some, row)) |*piece| piece.* = @bitCast([4][some]Pixel{ each, each, each, each });
+    const rest = row[whole(4 * some, row.len)..];
+    for (pieces(some, rest)) |*piece| piece.* = each;
+    // What is left is in the last piece that ends with the row: some of its pixels get the same twice.
+    row[row.len - some ..][0..some].* = each;
 }
 
 /// `color` over all of `row`.
@@ -135,6 +142,29 @@ pub fn fill(row: Pixels, color: Solid) void {
     const rest: Wide = @splat(~color.parts[3]);
     for (pieces(some, row)) |*piece| piece.* = @bitCast(narrow(c +| product(wide(@bitCast(piece.*)), rest)));
     for (row[whole(some, row.len)..]) |*to| to.* = overOne(to.*, color.parts);
+}
+
+/// The same for `rows` rows of `width` pixels each, which stand `stride` from one another in `to`; that ends with the last of them.
+pub fn fillBlock(to: Pixels, stride: usize, width: usize, rows: usize, color: Solid) void {
+    if (to.len == 0 or color.isNothing()) return;
+    std.debug.assert(width <= stride and to.len == (rows - 1) * stride + width);
+    const first = to.ptr;
+    // (Each row is within `to`, as was just asked: a thin side of a box is one pixel in each of many rows.)
+    if (width == 1) {
+        const is_opaque = color.isOpaque();
+        const pixel = color.pixel();
+        for (0..rows) |i| {
+            const one = &first[i * stride];
+            one.* = if (is_opaque) pixel else overOne(one.*, color.parts);
+        }
+        return;
+    }
+    if (color.isOpaque()) {
+        const pixel = color.pixel();
+        for (0..rows) |i| set(first[i * stride ..][0..width], pixel);
+        return;
+    }
+    for (0..rows) |i| fill(first[i * stride ..][0..width], color);
 }
 
 /// One pixel with a colour over it.
@@ -168,7 +198,17 @@ pub fn fillMasked(row: Pixels, color: Solid, mask: []const u8) callconv(hot) voi
         piece.* = @bitCast(narrow(over(wide(@bitCast(piece.*)), product(c, eachOf(amounts)))));
     }
     const done = whole(some, row.len);
-    for (row[done..], mask[done..]) |*to, amount| {
+    if (done == row.len) return;
+    if (done != 0) {
+        // The last piece begins among those that are done, which get nothing more.
+        const amounts: @Vector(some, u8) = mask[row.len - some ..][0..some].*;
+        const places: @Vector(some, usize) = std.simd.iota(usize, some);
+        const own = @select(u8, places >= @as(@Vector(some, usize), @splat(some - (row.len - done))), amounts, @as(@Vector(some, u8), @splat(0)));
+        const piece = row[row.len - some ..][0..some];
+        piece.* = @bitCast(narrow(over(wide(@bitCast(piece.*)), product(c, eachOf(own)))));
+        return;
+    }
+    for (row, mask) |*to, amount| {
         if (amount == 0) continue;
         to.* = if (amount == 255 and is_opaque) all_of_it else overOne(to.*, timesOne(color.parts, @as(u32, amount) * 257));
     }
@@ -261,6 +301,13 @@ pub fn narrowed(parts: Exact) callconv(hot) Pixel {
 /// The same for one part, of 0 to 1.
 pub fn byteOf(part: f32) callconv(hot) u8 {
     return @truncate(@as(u32, @bitCast(@min(@max(part, 0), 1) * 255 + 8388608)));
+}
+
+/// The same for some at once.
+pub fn bytesOf(comptime count: usize, parts: @Vector(count, f32)) callconv(hot) [count]u8 {
+    const V = @Vector(count, f32);
+    const bits: @Vector(count, u32) = @bitCast(@min(@max(parts, @as(V, @splat(0))), @as(V, @splat(1))) * @as(V, @splat(255)) + @as(V, @splat(8388608)));
+    return @as(@Vector(count, u8), @truncate(bits));
 }
 
 /// `color`, multiplied with its alpha.

@@ -47,6 +47,14 @@ pub const Sheet = struct {
         return self.pixels[@as(usize, @intCast(y - self.box.top)) * width ..][@intCast(from - self.box.left)..@intCast(to - self.box.left)];
     }
 
+    /// From the first pixel of so many rows to the last of them, with what is beside them in between: the next row begins as many pixels on as the sheet is wide.
+    pub fn block(self: *const Sheet, y: i32, rows: usize, from: i32, to: i32) pixels.Pixels {
+        if (rows == 0 or to <= from) return &.{};
+        const width = self.box.width();
+        const start = @as(usize, @intCast(y - self.box.top)) * width + @as(usize, @intCast(from - self.box.left));
+        return self.pixels[start..][0 .. (rows - 1) * width + @as(usize, @intCast(to - from))];
+    }
+
     /// Whoever draws in `box`, or reads there, asks for it first: a part that nobody asked for before is cleared.
     pub fn ready(self: *const Sheet, box: Box) void {
         const parts = self.parts orelse return;

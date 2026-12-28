@@ -7,6 +7,7 @@
 //! newlines"; nothing but MCP messages on stdout).
 
 const std = @import("std");
+const json_reader = @import("../json_reader.zig");
 const Allocator = std.mem.Allocator;
 const DevtoolsServer = @import("../server.zig").Server;
 const LocalLink = @import("../server.zig").LocalLink;
@@ -671,7 +672,7 @@ fn waitForRoots(allocator: Allocator, server: *McpServer, stdio: *Stdio, deadlin
 fn isResponse(allocator: Allocator, line: []const u8) bool {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), std.mem.trim(u8, line, " \t\r\n"), .{}) catch return false;
+    const parsed = json_reader.parse(arena_state.allocator(), std.mem.trim(u8, line, " \t\r\n")) catch return false;
     if (parsed != .object) return false;
     return parsed.object.get("method") == null and parsed.object.get("id") != null;
 }

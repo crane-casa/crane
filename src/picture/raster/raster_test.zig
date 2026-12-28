@@ -242,6 +242,11 @@ test "no memory at any moment: nothing is left of what was drawn" {
 /// The first number of a pixel, its place and both of them, that is another one where `list` is `left`, `top` further in a picture `wide` across.
 fn movedFault(list: *const dl.List, left: u32, top: u32, wide: u32) !?[4]usize {
     const allocator = testing.allocator;
+    // (Tiles that go on to where nobody sees one of them are a picture of one of them, put down again and again: and whether they do depends on how much there is to see.)
+    var is_far = false;
+    if (list.tables.patterns.len != 0) for (list.tables.commands) |command| {
+        is_far = is_far or command.op == .projection;
+    };
     const size = random_lists.size;
     const one = try raster.draw(allocator, list, .{ .width = size, .height = size });
     defer allocator.free(one);
@@ -251,7 +256,7 @@ fn movedFault(list: *const dl.List, left: u32, top: u32, wide: u32) !?[4]usize {
         // (A colour that is hardly there is not multiplied with its alpha here: large numbers of small ones.)
         const alpha = one[(y * size + i / 4) * 4 + 3];
         // And each of those that lie on one another may be rounded the other way.
-        const may: u8 = if (alpha == 255) 4 else 40;
+        const may: u8 = if (is_far) 96 else if (alpha == 255) 4 else 40;
         if (@max(a, b) - @min(a, b) > may) return .{ i / 4, y, a, b };
     };
     return null;
@@ -299,6 +304,31 @@ test "a list has the same pixels wherever in the picture it is" {
         std.debug.print("{s}\n", .{text.written()});
         return error.TestUnexpectedResult;
     }
+}
+
+test "a pattern on a plane that goes out of sight is there as far as that is seen" {
+    var b: dl.Builder = .init(testing.allocator);
+    defer b.deinit();
+    // Stripes away from who looks, on a floor whose end is at the height of 8 pixels: x' = 12 + 12 u / v and y' = 8 + 16 / v.
+    try b.beginPattern();
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 0.5, 2000), .paint = .of(.black) });
+    const stripes = try b.endPattern(.{ .tile = .of(0, 0, 1, 2000), .step = .{ .x = 1, .y = 2000 } }, 1);
+    try b.add(.projection, .{ .m = .{ 12, 12, 0, 0, 8, 16, 0, 1, 0 } });
+    try b.add(.fill_rect, .{ .rect = .of(-1000, 0.5, 2000, 1000), .paint = stripes });
+    try b.pop();
+    var owned = try b.finish(.{ .x = 24, .y = 24 });
+    defer owned.deinit();
+    const picture = try raster.draw(testing.allocator, &owned.list, .{ .width = 24, .height = 24 });
+    defer testing.allocator.free(picture);
+    var seen: [24]u8 = undefined;
+    for (&seen, 0..) |*one, x| one.* = if (picture[(23 * 24 + x) * 4] < 64) '#' else if (picture[(23 * 24 + x) * 4] > 192) '.' else '?';
+    for ([_]usize{ 2, 14 }) |x| try testing.expectEqualStrings("#", seen[x..][0..1]);
+    for ([_]usize{ 8, 20 }) |x| try testing.expectEqualStrings(".", seen[x..][0..1]);
+    for (picture[0 .. 7 * 24 * 4]) |byte| try testing.expectEqual(255, byte);
+    // Letters in tiles: in the larger picture a corner of their box is where the plane is no more, and they were gone.
+    var random_one = try random_lists.make(testing.allocator, 549495208);
+    defer random_one.deinit();
+    try testing.expectEqual(null, try movedFault(&random_one.list, 73, 62, 98));
 }
 
 /// Every number in `value` becomes, now and then, one that nobody would send.
@@ -524,6 +554,37 @@ test "a line along a circle: one wider than that is round goes over what it turn
         try canvas.strokePath(.{ .verbs = verbs[0 .. 1 + case.quarters], .points = points[0 .. 1 + 3 * case.quarters] }, &case.line, .{ .color = .hex(0xFFFFFF) });
         for (case.covered) |at| try testing.expectEqual([4]u8{ 255, 255, 255, 255 }, bytes[at[1] * 100 + at[0]]);
         for (case.free) |at| try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, bytes[at[1] * 100 + at[0]]);
+    }
+}
+
+test "a rectangle whose sides are between pixels is what its path is, in one colour" {
+    var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = seeds.random();
+    for (0..2000) |i| {
+        var pictures: [2]Small = .{ .{}, .{} };
+        var sides: [4]f32 = undefined;
+        for (&sides) |*side| side.* = if (i & 1 == 0) @as(f32, @floatFromInt(random.intRangeAtMost(i32, -16, 80))) / 8 else random.float(f32) * 12 - 2;
+        const rect: dl.Rect = .of(sides[0], sides[1], sides[2] - sides[0], sides[3] - sides[1]);
+        const verbs: [5]dl.Verb = .{ .move, .line, .line, .line, .close };
+        const points: [4]dl.Point = .{ .{ .x = sides[0], .y = sides[1] }, .{ .x = sides[2], .y = sides[1] }, .{ .x = sides[2], .y = sides[3] }, .{ .x = sides[0], .y = sides[3] } };
+        const paint: raster.Paint = .{ .color = if (i % 3 == 0) .hex(0x3366CC) else .{ .red = 0.9, .green = 0.2, .blue = 0.4, .alpha = 0.6 } };
+        const turned: raster.Matrix = .{ .m = .{ 0, -1, 8, 0.5, 0, 1, 0, 0, 1 } };
+        for (&pictures, 0..) |*picture, which| {
+            try picture.begin();
+            const canvas = &picture.canvas;
+            defer canvas.deinit();
+            try canvas.fillRect(&.of(0, 0, 8, 8), .exact, .{ .color = .{ .red = 0.1, .green = 0.7, .blue = 0.3, .alpha = 0.5 } });
+            if (i % 5 == 0) try canvas.clipRect(&.{ .rect = .of(1, 1, 5.5, 5), .radii = @splat(.{ .x = 2, .y = 2 }) }, .exact);
+            if (i % 7 == 0) try canvas.clipRect(&.{ .rect = .of(2, 1, 4, 5) }, .exact);
+            if (i % 4 == 1) canvas.setMatrix(&turned);
+            if (which == 0) try canvas.fillRect(&rect, .exact, paint) else try canvas.fillPath(.{ .verbs = &verbs, .points = &points }, .nonzero, paint);
+        }
+        for (std.mem.asBytes(&pictures[0].pixels), std.mem.asBytes(&pictures[1].pixels), 0..) |a, b, at| {
+            // (A run and a mask of one amount are rounded each in its own way.)
+            if (@max(a, b) - @min(a, b) <= 1) continue;
+            std.debug.print("{d}: rectangle {any}, byte {d}: {d} for {d}\n", .{ i, sides, at, a, b });
+            return error.TestUnexpectedResult;
+        }
     }
 }
 

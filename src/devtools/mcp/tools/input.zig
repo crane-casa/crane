@@ -1181,7 +1181,7 @@ fn failInteract(ctx: *Context, uid: ?[]const u8, reason: []const u8) error{ToolF
 fn callElementAction(ctx: *Context, page: *Page, uid: ?[]const u8, method: []const u8, params: []const u8) !void {
     var r = if (ctx.session.watch) |w|
         ctx.session.client.callOrAbort(method, params, page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
-            error.Aborted => return error.DialogAborted,
+            error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
         }
     else
@@ -1205,7 +1205,7 @@ const Acted = enum { acted, not_rendered };
 fn elementAction(ctx: *Context, page: *Page, uid: []const u8, method: []const u8, params: []const u8) !Acted {
     var r = if (ctx.session.watch) |w|
         ctx.session.client.callOrAbort(method, params, page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
-            error.Aborted => return error.DialogAborted,
+            error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
         }
     else
@@ -1227,7 +1227,7 @@ fn callOnString(ctx: *Context, page: *Page, context_id: i64, declaration: []cons
     try params.writer.writeAll("],\"returnByValue\":true,\"awaitPromise\":true,\"userGesture\":true}");
     var r = if (ctx.session.watch) |w|
         ctx.session.client.callOrAbort("Runtime.callFunctionOn", params.written(), page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
-            error.Aborted => return error.DialogAborted,
+            error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
         }
     else
@@ -1285,7 +1285,7 @@ fn send(ctx: *Context, page: *Page, method: []const u8, params: []const u8) !voi
 fn sendInterruptible(ctx: *Context, page: *Page, method: []const u8, params: []const u8) !void {
     var r = if (ctx.session.watch) |w|
         ctx.session.client.callOrAbort(method, params, page.session_id, session_mod.command_timeout_ms, &w.aborted) catch |err| switch (err) {
-            error.Aborted => return error.DialogAborted,
+            error.Aborted, error.DialogOpen => return error.DialogAborted,
             else => return err,
         }
     else

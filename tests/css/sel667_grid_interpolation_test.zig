@@ -69,7 +69,14 @@ const cases = .{
     .{ Op.interpolate, "grid-template-columns", "minmax(10px, 1fr) minmax(20px, 2fr)", "minmax(20px, 2fr) minmax(30px, auto)", 0.6, "minmax(16px, 1.6fr) minmax(26px, auto)" },
     .{ Op.interpolate, "grid-template-columns", "10px 10px", "1fr minmax(20px, 2fr)", 0.4, "10px 10px" },
     .{ Op.interpolate, "grid-template-columns", "1fr repeat(2, 2fr auto 30px) 1fr", "2fr repeat(2, 3fr 30px 40px) 2fr", 0.6, "1.6fr repeat(2, 2.6fr 30px 36px) 1.6fr" },
-    .{ Op.interpolate, "grid-auto-columns", "10px 1fr", "20px 3fr", 0.5, "15px 2fr" },
+    // The tracks that nothing in the template has jump from the one list to the other, in Chrome 160, Firefox 162 and Safari 27.3 (web-animations/animation-model/
+    // animation-types/interpolation-per-property-001.html).
+    .{ Op.interpolate, "grid-auto-columns", "10px 1fr", "20px 3fr", 0.4, "10px 1fr" },
+    .{ Op.interpolate, "grid-auto-columns", "10px 1fr", "20px 3fr", 0.5, "20px 3fr" },
+    .{ Op.interpolate, "grid-auto-rows", "1px", "5px", 0.25, "1px" },
+    .{ Op.interpolate, "grid-auto-rows", "1px", "5px", 0.75, "5px" },
+    .{ Op.add, "grid-auto-rows", "1px", "5px", 0, "5px" },
+    .{ Op.accumulate, "grid-auto-columns", "1px", "5px", 0, "5px" },
     // None of these is a list of as many.
     .{ Op.interpolate, "grid-template-columns", "10px 20px 30px", "20px 30px", 0.4, "10px 20px 30px" },
     .{ Op.interpolate, "grid-template-columns", "10px 20px", "none", 0.6, "none" },
@@ -101,4 +108,10 @@ test "a change of as many tracks is one that a transition runs for" {
         defer b.destroy();
         try testing.expectEqual(row[2], try interpolation.transitionable(allocator, .grid_template_rows, a.get(.grid_template_rows), b.get(.grid_template_rows)));
     }
+    // (That of what jumps does with `transition-behavior: allow-discrete` alone.)
+    const a = try computeOne(allocator, "grid-auto-rows", "1px");
+    defer a.destroy();
+    const b = try computeOne(allocator, "grid-auto-rows", "5px");
+    defer b.destroy();
+    try testing.expect(!try interpolation.transitionable(allocator, .grid_auto_rows, a.get(.grid_auto_rows), b.get(.grid_auto_rows)));
 }

@@ -35,6 +35,7 @@ const stringify_value = "value => JSON.stringify(value)";
 fn selectedPage(ctx: *Context, response: *Response, check_dialog: bool) !*Page {
     ctx.session.snapshot();
     const target = ctx.session.selected orelse return ctx.fail("No page selected", .{});
+    if (check_dialog) if (try pages.awaitStart(ctx.session, ctx.arena, target, null)) |message| return ctx.fail("{s}", .{message});
     try pages.emulateFocus(ctx, target);
     try logpoints.initUniverse(ctx.session, target);
     try logpoint_tools.syncSourceMaps(ctx, target);
@@ -62,6 +63,7 @@ fn navigate(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
             // rules`)` (out/Default/gen/src/third_party/index.js:68681,
             // TargetManager.isUrlAllowed; --blockedUrlPattern / --allowedUrlPattern).
             if (!try c.session.url_policy.isUrlAllowed(c.arena, self.url)) return c.fail("Navigation to {s} is blocked by blocklist/allowlist rules", .{self.url});
+            const never_came = pages.neverCame(self.page);
             const params = try std.fmt.allocPrint(c.arena, "{{\"url\":{f}}}", .{std.json.fmt(self.url, .{})});
             var r = try c.session.client.call("Page.navigate", params, self.page.session_id, slim_navigation_timeout_ms);
             defer r.deinit();
@@ -71,7 +73,7 @@ fn navigate(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
             if (error_text.len != 0) return c.fail("{s} at {s}", .{ error_text, self.url });
             const loader_id = result.get("loaderId") orelse return;
             pages.expectDocument(self.page, session_mod.str(loader_id));
-            try pages.waitForLoad(c, self.page, .after(slim_navigation_timeout_ms), slim_navigation_timeout_ms);
+            try pages.waitForNext(c, self.page, never_came, .after(slim_navigation_timeout_ms), slim_navigation_timeout_ms);
         }
     };
 
