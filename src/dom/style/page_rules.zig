@@ -58,15 +58,11 @@ pub const Place = enum {
     left_top,
 
     fn of(name: []const u8) ?Place {
-        inline for (std.meta.tags(Place)) |place| {
-            if (std.mem.eql(u8, name, comptime text: {
-                var out = @tagName(place).*;
-                std.mem.replaceScalar(u8, &out, '_', '-');
-                const own = out;
-                break :text &own;
-            })) return place;
-        }
-        return null;
+        var buffer: [32]u8 = undefined;
+        if (name.len > buffer.len) return null;
+        const own = buffer[0..name.len];
+        for (own, name) |*to, c| to.* = if (c == '-') '_' else c;
+        return std.meta.stringToEnum(Place, own);
     }
 };
 
