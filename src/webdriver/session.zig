@@ -747,15 +747,7 @@ pub const Session = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const implicit = self.timeouts.implicit orelse protocol.Timeouts.default_implicit;
-        const params = try std.fmt.allocPrint(arena, "{{\"command\":\"{t}\",\"id\":{f},\"id2\":{f},\"script\":{f},\"implicit\":{d},\"top\":{},\"parameters\":{s}}}", .{
-            name,
-            std.json.fmt(id, .{}),
-            std.json.fmt(id2, .{}),
-            std.json.fmt(self.timeouts.script, .{}),
-            implicit,
-            window.starts_at_top,
-            if (body.len == 0) "null" else body,
-        });
+        const params = try paramsOf(arena, name, id, id2, self.timeouts.script, implicit, window.starts_at_top, body);
         window.starts_at_top = false;
         // The remote end keeps the command's own timeouts (the script timeout, the implicit wait);
         // this bounds only a page that never answers. No script timeout is no bound at all.
@@ -779,14 +771,36 @@ pub const Session = struct {
         };
     }
 
+    /// The command as its domain takes it (devtools crane_webdriver.zig), without what is as it is
+    /// there where nothing says otherwise.
+    fn paramsOf(arena: Allocator, name: remote_end.Command, id: []const u8, id2: []const u8, script: ?u64, implicit: u64, top: bool, body: []const u8) Allocator.Error![]u8 {
+        var text: std.ArrayList(u8) = try .initCapacity(arena, 256 + body.len);
+        try text.appendSlice(arena, "{\"command\":\"");
+        try text.appendSlice(arena, @tagName(name));
+        try text.append(arena, '"');
+        for ([_][2][]const u8{ .{ "id", id }, .{ "id2", id2 } }) |its| if (its[1].len != 0) try text.print(arena, ",\"{s}\":{f}", .{ its[0], std.json.fmt(its[1], .{}) });
+        if (script) |ms| try text.print(arena, ",\"script\":{d}", .{ms});
+        if (implicit != 0) try text.print(arena, ",\"implicit\":{d}", .{implicit});
+        if (top) try text.appendSlice(arena, ",\"top\":true");
+        if (body.len != 0) {
+            try text.appendSlice(arena, ",\"parameters\":");
+            try text.appendSlice(arena, body);
+        }
+        try text.append(arena, '}');
+        return text.items;
+    }
+
     // ----------------------------------------------------------------- prompts
 
     /// "Handle any user prompts" (16.2) with the unhandled prompt behaviour "dismiss and notify",
     /// the default: an open prompt is dismissed, and the command fails.
+    ///
+    /// What the page said before its last answer is here by now, for it says all in one order: one
+    /// message more to the browser would only wait for what no command was the cause of.
     pub fn handleUserPrompts(self: *Session) Error!void {
         self.acquire();
         defer self.release();
-        try self.catchUp();
+        _ = self.client.pump(0) catch |err| return errorOf(err);
         if (self.prompt != null) return self.refuseForPrompt();
     }
 

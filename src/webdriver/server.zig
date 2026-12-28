@@ -150,6 +150,10 @@ pub const Server = struct {
             self.server = null;
         }
 
+        // One buffer for the whole request: the head, then its body.
+        const buffer = try self.allocator.alloc(u8, max_head_bytes + max_body_bytes);
+        defer self.allocator.free(buffer);
+
         self.running = true;
         std.log.info("WebDriver server listening on {s}:{d}", .{ self.config.host, self.config.port });
 
@@ -162,7 +166,7 @@ pub const Server = struct {
             defer stream.close(io);
 
             // Handle the request
-            self.handleConnection(io, stream) catch |err| {
+            self.handleConnection(io, stream, buffer) catch |err| {
                 std.log.err("Request handling error: {}", .{err});
             };
         }
@@ -174,12 +178,10 @@ pub const Server = struct {
     }
 
     /// Handle a single HTTP connection
-    fn handleConnection(self: *Server, io: std.Io, stream: net.Stream) !void {
-        // One buffer for the whole request: the head, then its body. Nothing is
-        // consumed from it, so the reader never moves what it holds and the
-        // slices parseHttpRequest returns stay valid.
-        var buf: [max_head_bytes + max_body_bytes]u8 = undefined;
-        var reader = stream.reader(io, &buf);
+    fn handleConnection(self: *Server, io: std.Io, stream: net.Stream, buffer: []u8) !void {
+        // Nothing is consumed from the buffer, so the reader never moves what it
+        // holds and the slices parseHttpRequest returns stay valid.
+        var reader = stream.reader(io, buffer);
 
         // Read until the end of the request head.
         while (std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n") == null) {
