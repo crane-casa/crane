@@ -421,7 +421,10 @@ pub fn effectChanged(effect: *model.Effect) void {
 }
 
 /// `valuesChanged` for an animation with no effect, which moves nobody. (One that lets its effect go says so: `Animation.setEffect`.)
-pub fn noEffectChanged(realm: runtime.Context) void {
+/// It may have something to tell all the same: one of CSS that loses its effect is over, and a frame tells that (css_events.zig).
+pub fn noEffectChanged(animation: *model.Animation) void {
+    wake(animation);
+    const realm = animation.instance.ctx;
     if (of(realm)) |registry| registry.valuesMoved(realm);
 }
 
