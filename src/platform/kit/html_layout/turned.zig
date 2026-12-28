@@ -44,12 +44,13 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     }
     var high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, level.style, available.width, ctx.sides.of) else null) orelse width;
     // (What is in one that is wider than its ratio says, for what is in it, was a part of that width and stays so.)
-    if (shrinks and !by_contents and turn.crosses and !block.holdsTable(tree, index)) if (tree.itemOf(own)) |item| if (!std.math.isNan(item.across.height)) {
+    if (shrinks and !by_contents and turn.crosses and !block.holdsTable(tree, index) and !isColumn(tree.get(own).style)) if (tree.itemOf(own)) |item| if (!std.math.isNan(item.across.height)) {
         const pad = tree.get(index).padding;
         high = @min(high, block.ratioWidth(level.style, item.across.height, style_mod.sizingExtra(level.style, pad, level.style.border, true), style_mod.sizingExtra(level.style, pad, level.style.border, false)));
     };
     // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
     (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = high, .definite = true } else .{ .by_contents = true };
+    var needed: f64 = 0;
     if (turn.crosses) {
         const around: [2]?f64 = .{ available.width, available.height };
         const said = (if (level.ratio_height != null and level.specified_height == null) ratio: {
@@ -69,7 +70,21 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
             break :least if (says > 0) says else null;
         } else null;
         tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(down), .definite = down != null };
+        // (How far its items reach is asked then, `neededBy`, and one that is measured does not say that.)
+        const measuring = ctx.measuring;
+        defer ctx.measuring = measuring;
+        if (level.ratio_height != null and tree.get(own).isFlexContainer()) ctx.measuring = false;
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = down, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
+        // One that a ratio says the height of is no lower than what is in it (CSS Sizing 4 5.1.1).
+        if (level.ratio_height != null and level.specified_height == null) {
+            needed = neededBy(tree, own);
+            const needs = level.usedHeight(ctx, index, available, needed);
+            // (Items below one another share all of the height that they make.)
+            if (isColumn(tree.get(own).style) and needs > tree.get(own).height + 0.001) {
+                tree.itemOf(own).?.offered = .{ .width = width, .height = needs, .definite = true };
+                _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = needs, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
+            }
+        }
         // (One that is held higher or lower than what is in it says that to its lines, and to what stands in them: a percentage is of no such height.)
         if (down == null and (tree.get(own).isItemContainer() or block.alignsContents(tree.get(own).style))) {
             const high_own = tree.get(own).height;
@@ -82,8 +97,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     }
     const box = tree.get(own);
     const size = turn.size(.{ .width = box.width, .height = box.height });
-    // One that a ratio says the height of is no lower than what is in it (CSS Sizing 4 5.1.1).
-    const contents = if (!turn.crosses and level.ratio_height != null and level.specified_height == null) @max(size.height, neededBy(tree, own)) else size.height;
+    const contents = @max(size.height, needed);
     level.content_height = contents;
     const height = level.usedHeight(ctx, index, available, contents);
     box.x = if (turn.from_right) width - size.width else 0;
@@ -182,6 +196,11 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     return block.evenly(width);
 }
 
+/// Whether the items of a flex container of `style` are below one another. (These share the height that there is, and take no less than their own where a ratio says it.)
+fn isColumn(style: *const platform.LayoutStyle) bool {
+    return style.display.inner == .flex and (style.flex_direction == .column or style.flex_direction == .column_reverse);
+}
+
 /// How high turned box `own` has to be for what is in it, which was laid out in a height that a ratio says: how far its items reach, where it has some. (Those that are stretched need no more than there is.)
 fn neededBy(tree: *const box_tree.Tree, own: Index) f64 {
     const contents = tree.itemOf(own).?.contents.height;
@@ -223,7 +242,7 @@ fn percentsOf(style: *const platform.LayoutStyle, of: f64) [2]f64 {
 
 /// Whether nothing says how wide `box` is, but what is in it. (A table that says it is asked for its least width all the same, and counts as one that shrinks.)
 fn isByContents(box: *const box_tree.Box, given_width: f64, basis: ?f64) bool {
-    return box.flags.shrink and std.math.isNan(given_width) and style_mod.resolve(box.style, box.style.width, basis) == null;
+    return box.flags.shrink and std.math.isNan(given_width) and box.style.width.kind != .stretch and style_mod.resolve(box.style, box.style.width, basis) == null;
 }
 
 /// How long the lines of turned box `own` are where `index` around it has a ratio and says nothing of its height. One that has a width goes by that, and its lines are no shorter than
