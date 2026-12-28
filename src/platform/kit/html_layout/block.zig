@@ -3642,8 +3642,9 @@ pub const Stand = struct {
 };
 
 /// That of `item`, `size` large on `axis`, in `container`: `own` is its baseline (`Tree.baselineOf`), NaN for none. One without, or whose lines do not lie
-/// along those of the others, has it made of its border box (9.1, "synthesize baselines"): on the side under them, and never in the middle, where lines go by that too, which the text would have
-/// ("synthesize the central baseline"; Chrome 160 and Firefox 162, and WPT css-grid/alignment/self-baseline/grid-self-baseline-changes-grid-area-size-009.html).
+/// along those of the others, has it made of its border box (9.1, "synthesize baselines"): on the side under them; of one whose lines go by their middle that is where the text has it
+/// ("synthesize the central baseline"), but not of one that has no line, for which it is that side as well (Chrome 160 and Firefox 162, and WPT
+/// css-grid/alignment/self-baseline/grid-self-baseline-changes-grid-area-size-009.html).
 pub fn standOf(tree: *const Tree, container: Index, item: Index, axis: Axis, own: f64, size: f64) Stand {
     const style = tree.get(item).style;
     const turn: Turn = .of(style.writing_mode);
@@ -3655,6 +3656,7 @@ pub fn standOf(tree: *const Tree, container: Index, item: Index, axis: Axis, own
         return .{ .at = if (is_opposite == over_is_last) size else 0, .is_opposite = is_opposite };
     }
     if (axis == .down) return .{ .at = edgeBaseline(tree, container, size) };
+    if (style.letters != .along_lines) return .{ .at = size / 2 };
     // (Under the lines is the left side of lines that go down, and the lower one of others.)
     const space = tree.spaceOf(container);
     return .{ .at = if (!space.crosses or space.from_below) 0 else size };
