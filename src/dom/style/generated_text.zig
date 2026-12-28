@@ -43,7 +43,7 @@ const none = std.math.maxInt(u32);
 const read_longhands = [_]Longhand{
     .display,             .counter_reset, .counter_increment,  .counter_set, .content,        .quotes,
     .list_style_type,     .contain,       .content_visibility, .appearance,  .container_type, .list_style_image,
-    .list_style_position,
+    .list_style_position, .direction,     .writing_mode,
 };
 
 /// Whether a count may find something else where the style of an element, or of one of its pseudo-elements, is `new` and was `old`.
@@ -110,6 +110,13 @@ pub const Marker = union(enum) {
         };
     }
 };
+
+/// Where the lines of `style` run.
+fn pointerOf(style: *const ComputedStyle) css.counter_representation.Styles.Pointer {
+    const is_rtl = style.keyword(.direction) == .rtl;
+    if (style.keyword(.writing_mode) == .horizontal_tb) return if (is_rtl) .left else .right;
+    return if (is_rtl != (style.keyword(.writing_mode) == .sideways_lr)) .up else .down;
+}
 
 fn isKeyword(value: css.style_values.Value, word: css.style_values.Keyword) bool {
     return value == .keyword and value.keyword == word;
@@ -865,7 +872,9 @@ const Walk = struct {
             // (Step 3.3 leaves the element that sets it before it adds what that one counts.)
             if (!then_set) start.sum -= by;
         }
-        counter.value +|= by;
+        // One that would go over 32 bits is not counted ("the value must be clamped to that range" in Lists 3 4; Chrome 162, Firefox 164 and Safari 27.3 leave the counter as it is, and so does WPT
+        // css-lists/counter-reset-increment-overflow-underflow.html): the number that is shown is one that something had.
+        counter.value = std.math.add(Value, counter.value, by) catch counter.value;
     }
 
     /// The style of the pseudo-element `name` of `element`, whose own was read last; null for one without a box.
@@ -891,6 +900,7 @@ const Walk = struct {
         try self.reach(Words.list_item);
         const at = self.innermost.items[Words.list_item];
         const start = self.characters.items.len;
+        self.kept.styles.pointer = pointerOf(style);
         try self.kept.styles.writeMarker(&self.characters, self.kept.allocator, if (at == none) 0 else self.counters.items[at].value, number.style, number.scope);
         try self.keep(element, .marker, start, self.ends.items.len);
     }
@@ -915,6 +925,7 @@ const Walk = struct {
         const start = self.characters.items.len;
         const ends = self.ends.items.len;
         const keeps_ends = self.kept.parts or hasPicture(content);
+        self.kept.styles.pointer = pointerOf(style);
         var counted = false;
         for (shownItems(content)) |item| {
             switch (item.kind) {

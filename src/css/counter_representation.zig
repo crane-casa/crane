@@ -49,6 +49,8 @@ const Style = struct {
     fallback: []const u8 = "decimal",
     /// How an additive system goes on past 9,999.
     myriads: ?*const Myriads = null,
+    /// It is `disclosure-closed`, or extends that: its symbol points where the lines run (6.3).
+    points: bool = false,
 
     /// Whether the value is in the style's range (3.5).
     fn includes(self: *const Style, value: Value) bool {
@@ -288,8 +290,12 @@ pub const Styles = struct {
     arena: std.heap.ArenaAllocator,
     compiled: std.ArrayList(Entry) = .empty,
     page: ?Page = null,
+    /// Where the lines run that the next value is written on.
+    pointer: Pointer = .right,
 
     const Entry = struct { name: []const u8, scope: u64, style: *const Style };
+
+    pub const Pointer = enum { right, left, down, up };
 
     /// The page's own @counter-style rules.
     pub const Page = struct {
@@ -325,6 +331,12 @@ pub const Styles = struct {
         const start = out.items.len;
         // 3.7: a style whose fallbacks come round to it falls back to decimal, which writes every value.
         for (0..16) |_| {
+            if (style.points) return out.appendSlice(allocator, switch (self.pointer) {
+                .right => "\u{25B8}",
+                .left => "\u{25C2}",
+                .down => "\u{25BE}",
+                .up => "\u{25B4}",
+            });
             if (style.includes(value) and try style.write(out, allocator, value)) return;
             out.shrinkRetainingCapacity(start);
             style = try self.styleOf(style.fallback, scope, 0) orelse &decimal;
@@ -357,6 +369,7 @@ pub const Styles = struct {
         defer data.deinit();
         var style = try self.fromData(a, &data, scope, depth);
         style.myriads = Myriads.of(name);
+        style.points = std.mem.eql(u8, name, "disclosure-closed");
         if (style.myriads != null) style.ranges = &.{.{ std.math.minInt(Value), std.math.maxInt(Value) }};
         return style;
     }
