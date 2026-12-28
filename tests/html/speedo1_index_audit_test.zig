@@ -9,10 +9,10 @@ const helpers = @import("edges_node_holders_helpers.zig");
 fn anEffectWithoutItsAnimation(comptime where: []const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
-    // On an element that is in no document: an animation that is over and fills is kept there by nobody.
+    // Nobody keeps it: it stands (no frame is asked for, and no event waits for one), and its element is in no document.
     try page.run(
         \\globalThis.e = document.createElement('div'); globalThis.shown = document.body.appendChild(document.createElement('p'));
-        \\(() => { const a = e.animate({ opacity: [0, 0.5] }, { duration: 1, fill: 'forwards' }); a.finish(); globalThis.effect = a.effect; })();
+        \\(() => { const a = new Animation(new KeyframeEffect(e, { opacity: [0, 0.5] }, 1000)); a.currentTime = 500; globalThis.effect = a.effect; })();
         \\// The index is built with it.
         \\getComputedStyle(shown).opacity;
     );
@@ -21,6 +21,7 @@ fn anEffectWithoutItsAnimation(comptime where: []const u8) !void {
     try page.run("globalThis.b = " ++ where ++ ".animate({ opacity: [0.25, 0.25] }, { duration: 100000, fill: 'both' }); b.pause();");
     try page.run(
         \\getComputedStyle(shown).opacity;
+        \\// The new one alone: 2 where the first was not collected.
         \\globalThis.said = document.getAnimations().length + e.getAnimations().length + ' ' + (effect.target === e);
     );
     const said = try page.evaluate("said");
