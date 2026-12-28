@@ -1771,11 +1771,15 @@ const Breaker = struct {
         }
     }
 
-    /// `text-wrap-style` counts, for lines that have nothing but their own content beside them and in them. (One beside a float has another room when its height is another.)
+    /// `text-wrap-style` counts, for lines whose floats are where they are however the lines are broken: those that come before the first letter, and those of the blocks before.     /// text goes with the word that it stands behind. Chrome 160 leaves the lines as they are where a float is anywhere behind the first letter.)
     fn mayChoose(self: *const Breaker, collector: *const Collector) bool {
         if (!self.wraps or self.has_block or self.ctx.lines_of_text != null) return false;
-        if (self.available.floats) |floats| if (floats.count != 0) return false;
-        for (collector.pieces.items) |*p| if (p.kind == .out_of_flow and self.ctx.tree.get(p.box).out_of_flow.isFloat()) return false;
+        var begun = false;
+        for (collector.pieces.items) |*p| switch (p.kind) {
+            .out_of_flow => if (begun and self.ctx.tree.get(p.box).out_of_flow.isFloat()) return false,
+            .word, .atomic, .forced_break => begun = true,
+            else => {},
+        };
         return true;
     }
 
