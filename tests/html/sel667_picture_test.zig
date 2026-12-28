@@ -306,10 +306,12 @@ fn joinedLetters() !void {
     }
     try testing.expect(!std.mem.allEqual(u8, seen[0], 0xFF));
     try testing.expectEqualStrings(wide[0], wide[1]);
-    // (Each element starts at a 64th of a pixel, which is four levels of grey at an edge that goes up.)
-    try testing.expect(furthest(seen[0], seen[1]) <= 12);
+    // (Each element starts at a 64th of a pixel, and a letter is painted at a quarter of one: 64 levels of grey at an edge that goes up, where a letter of another form is all of 255.)
+    const apart = [2]u8{ furthest(seen[0], seen[1]), furthest(seen[0], seen[2]) };
+    errdefer std.debug.print("levels: {d} and {d}\n", .{ apart[0], apart[1] });
+    try testing.expect(apart[0] <= 80);
     // One that has a margin is not joined over it.
-    try testing.expect(furthest(seen[0], seen[2]) > 100);
+    try testing.expect(apart[1] > 100);
 }
 
 test "letters that are joined are so through the elements that they are in, as wide and as they look (CSS Text 3 7.3)" {

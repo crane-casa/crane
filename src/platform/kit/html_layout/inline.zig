@@ -2314,7 +2314,10 @@ const Breaker = struct {
         var at = self.lines.items.len;
         while (at > 0) : (at -= 1) {
             const line = &self.lines.items[at - 1];
-            if (!line.block) break;
+            if (!line.block) {
+                if (line.visible) break;
+                continue;
+            }
             const child = self.ctx.tree.get(pieces[line.start].box);
             if (!child.flags.collapses_through) break;
             child.y = self.stack.cursor;
