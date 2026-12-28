@@ -2,7 +2,8 @@
 //! `u32`; so a canvas has them. In between, a colour has sixteen bits for each part, so that a thin edge of a see-through box is rounded once and not three times.
 
 const std = @import("std");
-const hot = @import("invariant").hot;
+const invariant = @import("invariant");
+const hot = invariant.hot;
 const dl = @import("display_list");
 
 pub const Pixel = u32;
@@ -147,7 +148,7 @@ pub fn fill(row: Pixels, color: Solid) void {
 /// The same for `rows` rows of `width` pixels each, which stand `stride` from one another in `to`; that ends with the last of them.
 pub fn fillBlock(to: Pixels, stride: usize, width: usize, rows: usize, color: Solid) void {
     if (to.len == 0 or color.isNothing()) return;
-    std.debug.assert(width <= stride and to.len == (rows - 1) * stride + width);
+    invariant.assert(width <= stride and to.len == (rows - 1) * stride + width, @src());
     const first = to.ptr;
     // (Each row is within `to`, as was just asked: a thin side of a box is one pixel in each of many rows.)
     if (width == 1) {
