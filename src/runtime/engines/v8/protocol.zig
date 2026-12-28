@@ -2105,6 +2105,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // The constructs that the current agent's realms have built so far
         // (isolate_templates.countConstruct).
         .{ .name = "constructs_made", .value = @intCast(isolate_templates.constructsMadeOfCurrent()) },
+        // The contexts that its Window realms have got: a realm that waits for
+        // its own has none (waiting_realm.zig).
+        .{ .name = "window_contexts_made", .value = @intCast(isolate_templates.windowContextsMadeOfCurrent()) },
         // The members that were put on its objects by a call each, a new
         // realm's global among them (v8_Debug_MembersDefined).
         .{ .name = "members_defined", .value = @intCast(ffi.v8_Debug_MembersDefined(ffi.v8_Isolate_GetCurrent())) },

@@ -410,6 +410,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // Memory/Table also adapt V8 13.1's old `index` descriptor spelling.
     ffi.v8_WebAssembly_InstallAddressDescriptors(isolate, context);
     ffi.v8_Realm_InstallErrorStack(isolate, context);
+    @import("isolate_templates.zig").countWindowContext(isolate);
     // Entered while the realm is made, and left at the end (below), as every
     // Window realm's context is.
     ffi.v8_Context_Enter(context);
