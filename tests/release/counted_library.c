@@ -12,3 +12,13 @@ uint64_t counted_library(const uint32_t *numbers, uint32_t len) {
         sum += counted_step(sum, numbers + i, i % 3);
     return sum;
 }
+
+/* What the program calls when no run asks for it. */
+uint8_t counted_library_unasked(uint32_t len) {
+    return (uint8_t)(len % 7);
+}
+
+/* What the program never calls. */
+uint8_t counted_library_uncalled(uint32_t len) {
+    return (uint8_t)(len % 5);
+}
