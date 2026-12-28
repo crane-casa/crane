@@ -1427,11 +1427,7 @@ fn pipeFailure(ctx: runtime.Context, realm: js.Realm, pipe: *const BodyPipe) ?js
 
 /// "Enqueue" a copy of `chunk` in a byte stream, a Uint8Array.
 fn enqueueBytes(realm: js.Realm, controller: *runtime.Instance, chunk: []const u8) js.Error!void {
-    const buffer = js.bufferOf(realm, chunk) orelse return error.V8Failure;
-    defer js.dispose(buffer);
-    const view = try js.newView(.uint8, buffer, 0, chunk.len);
-    defer js.dispose(view);
-    try srd.byteControllerEnqueue(realm, controller, view);
+    return srd.byteControllerEnqueueOwn(realm, controller, js.bufferOf(realm, chunk) orelse return error.V8Failure, chunk.len);
 }
 
 /// Underlying byte source for a body made from a file-backed Blob or a

@@ -1895,6 +1895,26 @@ pub fn byteControllerEnqueue(realm: Realm, controller_instance: *runtime.Instanc
     if (js.isDetachedBuffer(buffer)) return throwTypeError(realm, "chunk's buffer is detached");
     // Step 7: Let transferredBuffer be ? TransferArrayBuffer(buffer).
     const transferred = js.transferBuffer(buffer) orelse return throwTypeError(realm, "chunk's buffer cannot be transferred");
+    return byteEnqueueTransferred(realm, controller_instance, transferred, info.byte_offset, info.byte_length);
+}
+
+/// ReadableByteStreamControllerEnqueue(controller, chunk) where the chunk is a Uint8Array
+/// over all of `buffer`, an ArrayBuffer of `length` bytes that an algorithm of Crane's own
+/// has just made for it: OWNED, and nobody else has it. Steps 3 to 7 take the chunk's
+/// buffer from who enqueued it - by a second ArrayBuffer, whose bytes no script can reach by
+/// the first any more. Here nobody could to begin with, and so neither that one nor the
+/// view is made.
+pub fn byteControllerEnqueueOwn(realm: Realm, controller_instance: *runtime.Instance, buffer: Value, length: usize) js.Error!void {
+    const c = byteControllerOf(controller_instance).?;
+    // Step 2
+    if (c.close_requested or streamSlots(c.stream).state != .readable) return js.dispose(buffer);
+    return byteEnqueueTransferred(realm, controller_instance, buffer, 0, length);
+}
+
+/// ReadableByteStreamControllerEnqueue from step 8 on: `transferred` is OWNED.
+fn byteEnqueueTransferred(realm: Realm, controller_instance: *runtime.Instance, transferred: Value, byte_offset: usize, byte_length: usize) js.Error!void {
+    const c = byteControllerOf(controller_instance).?;
+    const stream = streamSlots(c.stream);
     var transferred_owned = true;
     defer if (transferred_owned) js.dispose(transferred);
     // Step 8: the first pending pull-into gives up its buffer.
@@ -1915,7 +1935,7 @@ pub fn byteControllerEnqueue(realm: Realm, controller_instance: *runtime.Instanc
         byteProcessReadRequestsUsingQueue(realm, c);
         if (getNumReadRequests(stream) == 0) {
             // 9.2
-            byteEnqueueChunkToQueue(c, transferred, info.byte_offset, info.byte_length);
+            byteEnqueueChunkToQueue(c, transferred, byte_offset, byte_length);
             transferred_owned = false;
         } else {
             // 9.3.2: a default-reader pull-into is superseded by this chunk.
@@ -1924,13 +1944,13 @@ pub fn byteControllerEnqueue(realm: Realm, controller_instance: *runtime.Instanc
                 shifted.buffer.release();
             }
             // 9.3.3-9.3.4
-            const view = try js.newView(.uint8, transferred, info.byte_offset, info.byte_length);
+            const view = try js.newView(.uint8, transferred, byte_offset, byte_length);
             defer js.dispose(view);
             fulfillReadRequest(realm, stream, view, false);
         }
     } else if (hasByobReader(stream)) {
         // 10.1
-        byteEnqueueChunkToQueue(c, transferred, info.byte_offset, info.byte_length);
+        byteEnqueueChunkToQueue(c, transferred, byte_offset, byte_length);
         transferred_owned = false;
         // 10.2-10.3
         var filled = byteProcessPullIntoDescriptorsUsingQueue(c);
@@ -1938,7 +1958,7 @@ pub fn byteControllerEnqueue(realm: Realm, controller_instance: *runtime.Instanc
         for (filled.items) |d| byteCommitPullIntoDescriptor(realm, stream, d);
     } else {
         // 11.2
-        byteEnqueueChunkToQueue(c, transferred, info.byte_offset, info.byte_length);
+        byteEnqueueChunkToQueue(c, transferred, byte_offset, byte_length);
         transferred_owned = false;
     }
     // Step 12

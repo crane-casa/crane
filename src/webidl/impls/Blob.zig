@@ -765,11 +765,7 @@ const BlobStream = struct {
             if (self.position < bytes.len) {
                 const chunk = bytes[self.position..][0..@min(chunk_size, bytes.len - self.position)];
                 self.position += chunk.len;
-                const buffer = js.bufferOf(realm, chunk) orelse return error.V8Failure;
-                defer js.dispose(buffer);
-                const view = try js.newView(.uint8, buffer, 0, chunk.len);
-                defer js.dispose(view);
-                try srd.byteControllerEnqueue(realm, controller, view);
+                try srd.byteControllerEnqueueOwn(realm, controller, js.bufferOf(realm, chunk) orelse return error.V8Failure, chunk.len);
             }
             if (!self.detached and self.position >= bytes.len) {
                 self.done = true;
@@ -801,11 +797,7 @@ const BlobStream = struct {
 
         if (chunk.len > 0) {
             self.position += chunk.len;
-            const buffer = js.bufferOf(realm, chunk) orelse return error.V8Failure;
-            defer js.dispose(buffer);
-            const view = try js.newView(.uint8, buffer, 0, chunk.len);
-            defer js.dispose(view);
-            try srd.byteControllerEnqueue(realm, controller, view);
+            try srd.byteControllerEnqueueOwn(realm, controller, js.bufferOf(realm, chunk) orelse return error.V8Failure, chunk.len);
         }
         if (!self.detached and self.position >= blob_data.size()) {
             self.done = true;
