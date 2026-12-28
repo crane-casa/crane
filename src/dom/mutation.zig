@@ -1079,7 +1079,10 @@ const InsertSteps = enum {
 ///   first test while the node is disconnected - the generic ones (resource_loading,
 ///   autofocus, link-expect, nonce, SMIL) test is_connected first - and the hooks that act
 ///   on a disconnected node are keyed on kinds the fast parser never makes: track, select,
-///   option, details, input, media (and a child of one), selectedcontent and picture.
+///   option, details, media (and a child of one), selectedcontent and picture. Two of the kinds it makes declare steps of their
+///   own (GitHub #1972): an img's are for a picture parent, and an input's for an Image Button, which the fast parser does not
+///   make, and for a checked Radio Button that a document or a form holds, which nothing in a new fragment is. (A content run, whose target may
+///   be in a form of a template's contents, has no Radio Button.)
 /// The steps run once, for the whole subtree, when the fragment's children are inserted in
 /// their target (replace all / pre-insert of the fragment: insert step 7.7 over each child's
 /// shadow-including inclusive descendants), as they do for the full parser's tree.
@@ -1093,8 +1096,8 @@ pub fn appendParserBuilt(node: *NodeBase, parent: *NodeBase) DOMException!void {
 /// fragment parser starts to make must be audited against every insertion hook and added
 /// here, or its test (tests/html/parse1_fast_fragment_test.zig) fails. The steps dispatched by
 /// kind hold the audit to the steps as they are (lane ins653): for every kind listed here, and
-/// Text, tests/dom/ins653_node_steps_test.zig checks that the kind declares no insertion, removing
-/// or children changed step and that no generic one passes its filter in a detached tree
+/// Text, tests/dom/ins653_node_steps_test.zig checks that no insertion or removing step the kind declares does anything for it
+/// there, that it declares no children changed step, and that no generic one passes its filter in a detached tree
 /// (node_steps.genericMayActDetached).
 ///
 /// forgetUnnotifiedChildren rests on the same list ([ruling parse1-14], GitHub #677): each
@@ -1105,7 +1108,7 @@ pub fn appendParserBuilt(node: *NodeBase, parent: *NodeBase) DOMException!void {
 /// select, option, selectedcontent, picture's img and source, base, iframe, frame, embed,
 /// object, link, meta, style, script, title, dialog, use, a processing instruction) - and
 /// each children changed step returns for a DocumentFragment parent. A new kind is audited
-/// against both.
+/// against both. (An img's removing steps are for a picture it was in, not for a DocumentFragment.)
 ///
 /// The table kinds (lane parse2, [ruling parse2-14]): HTMLTableElement, HTMLTableSectionElement,
 /// HTMLTableRowElement and HTMLTableCellElement register no insertion, removing or
@@ -1119,7 +1122,7 @@ pub const fast_parser_audited_kinds = [_][]const u8{
     "em",      "i",       "kbd",   "mark",       "q",       "s",          "samp",   "small",
     "span",    "strong",  "sub",   "sup",        "time",    "u",          "var",    "ul",
     "ol",      "dl",      "br",    "wbr",        "hr",      "table",      "tbody",  "thead",
-    "tfoot",   "tr",      "td",    "th",
+    "tfoot",   "tr",      "td",    "th",         "label",   "button",     "input",  "img",
 };
 
 /// DOM "clone a node" step 4 - "if parent is non-null, then append copy to parent" - for a copy

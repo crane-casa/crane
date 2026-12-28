@@ -40,6 +40,7 @@ const helpers = webidl.helpers;
 
 // Import generated interfaces
 const interfaces = @import("interfaces");
+const namespaces = @import("namespaces");
 const global_constructor_handler = @import("global_constructor_handler.zig");
 const external_references = @import("external_references.zig");
 
@@ -503,6 +504,18 @@ fn interfaceObjectMaker(comptime T: type) *const fn (*v8.Isolate, *v8.Context) ?
     }.make;
 }
 
+fn namespaceMaker(comptime T: type) *const fn (*v8.Isolate, *v8.Context) ?*v8.Function {
+    return struct {
+        fn make(isolate: *v8.Isolate, context: *v8.Context) ?*v8.Function {
+            if (comptime external_references.names_only) external_references.called(@src());
+            // One of the realm's own objects, whose script ever reads the property.
+            v8.v8_Context_Enter(context);
+            defer v8.v8_Context_Exit(context);
+            return @ptrCast(V8Namespace(T).createObject(isolate, context));
+        }
+    }.make;
+}
+
 fn factoryMaker(comptime factory_name: []const u8, comptime T: type) *const fn (*v8.Isolate, *v8.Context) ?*v8.Function {
     return struct {
         fn make(isolate: *v8.Isolate, context: *v8.Context) ?*v8.Function {
@@ -516,9 +529,9 @@ fn factoryMaker(comptime factory_name: []const u8, comptime T: type) *const fn (
 
 /// Every exposed construct of every global, in the order a global gets its
 /// properties: the interface objects (declaration order), the
-/// [LegacyFactoryFunction]s, then the aliases - HTML's HTMLDocument and the
-/// [LegacyWindowAlias]es. A construct's index here is its lazy property's
-/// data.
+/// [LegacyFactoryFunction]s, the aliases - HTML's HTMLDocument and the
+/// [LegacyWindowAlias]es - then the namespace objects (WebIDL 3.13). A
+/// construct's index here is its lazy property's data.
 pub const constructs = blk: {
     @setEvalBranchQuota(100_000_000);
     const decl_names = @typeInfo(interfaces).@"struct".decl_names;
@@ -581,6 +594,21 @@ pub const constructs = blk: {
             };
             n += 1;
         }
+    }
+    // Until GitHub #1868 each realm built every namespace object as it was made:
+    // 88 functions of console and CSS, for a page that reads one of them or none.
+    // Not among them: what the engine has itself, and the testing APIs, which only
+    // some Browsers' realms have (installNamespaces).
+    for (@typeInfo(namespaces).@"struct".decl_names) |name| {
+        const T = @field(namespaces, name);
+        if (!isNamespace(T) or namespaceIsEngineProvided(name) or @import("namespace.zig").testingOnly(T)) continue;
+        buf[n] = .{
+            .name = name,
+            .exposure = exposureOf(T),
+            .secure = isSecureContextOnly(T),
+            .make = namespaceMaker(T),
+        };
+        n += 1;
     }
     const final = buf[0..n].*;
     break :blk final;
@@ -650,7 +678,12 @@ pub fn installExposedConstructs(comptime scope: helpers.GlobalScope, global_temp
 /// secure_context, recorded before this). A realm that is not one never has
 /// them - nothing is installed and then hidden.
 pub fn installConditionalConstructs(comptime scope: helpers.GlobalScope, context: *v8.Context) void {
-    if (!interface_mod.realmIsSecureContext(context)) return;
+    if (interface_mod.realmIsSecureContext(context)) installSecureConstructs(scope, context);
+}
+
+/// Those constructs, on the global of a context of a secure page: the snapshot
+/// generator's too, where no realm says so.
+pub fn installSecureConstructs(comptime scope: helpers.GlobalScope, context: *v8.Context) void {
     // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return;
     defer v8.v8_Object_Dispose(global);
@@ -719,7 +752,7 @@ pub fn installForScope(
 ///
 /// This is the **main entry point** for V8 interface binding setup.
 /// Entry points (WPT runner, REPL) should call this, then register
-/// namespaces separately using registerNamespacesGeneric.
+/// what is left of the namespaces with installNamespaces.
 ///
 /// Steps performed:
 /// 1. Register all interfaces as global constructors (except mixins and LegacyNamespace)
@@ -730,7 +763,7 @@ pub fn installForScope(
 /// // In WPT runner, REPL, or any V8 entry point:
 /// interface_bindings.initializeBindings(isolate, context);
 /// // Then register namespaces:
-/// interface_bindings.registerNamespacesGeneric(namespaces, isolate, context);
+/// interface_bindings.installNamespaces(isolate, context);
 /// ```
 pub fn initializeBindings(
     isolate: *v8.Isolate,
@@ -754,15 +787,8 @@ pub fn initializeBindings(
     // icu1 retired the Zig binding these steps installed.)
     registerLegacyInterfaceAliases(isolate, context);
 
-    // Step 5: SKIP namespace registration during snapshot creation!
-    //
-    // Namespaces (console, CSS, WebAssembly, etc.) contain function callbacks
-    // with memory addresses specific to the snapshot creator binary.
-    // These callbacks cannot be invoked at runtime because they point to
-    // different addresses in the runtime binary.
-    //
-    // Instead, namespaces are registered at runtime via registerNamespacesGeneric()
-    // in browser/Context.zig, which uses the runtime binary's callback addresses.
+    // Step 5: no namespace: a realm's are lazy constructs, and what is left of
+    // them is `installNamespaces`'.
 
     // NOTE: Window properties as own properties on the global are registered
     // in createChildContext AFTER the Window instance is bound to the global.
@@ -809,7 +835,7 @@ pub fn initializeBindingsWithGlobalTemplate(
     // (Intl and toLocaleString are V8's own: see initializeBindings.)
     registerLegacyInterfaceAliases(isolate, context);
 
-    // Step 5: SKIP namespace registration - done at runtime via registerNamespacesGeneric()
+    // Step 5: no namespace (initializeBindings).
     // (See comment in initializeBindings for explanation)
 }
 
@@ -849,7 +875,7 @@ pub fn initializeBindingsForScope(
     // (Intl and toLocaleString are V8's own: see initializeBindings.)
     registerLegacyInterfaceAliases(isolate, context);
 
-    // Step 5: SKIP namespace registration - done at runtime via registerNamespacesGeneric()
+    // Step 5: no namespace (initializeBindings).
     // (See comment in initializeBindings for explanation)
 }
 
@@ -1082,125 +1108,36 @@ pub fn registerLegacyFactoryFunctions(
     @import("legacy_factory_functions.zig").install(isolate, context);
 }
 
-/// Register all WebIDL namespaces as global objects (generic version)
-///
-/// This is a comptime generic function that takes the namespaces module as a parameter,
-/// allowing it to be called from entry points that have access to the namespaces module.
-///
-/// This registers all namespaces (e.g., console, WebAssembly, CSS) and attaches
-/// interfaces with [LegacyNamespace] attribute to their parent namespace.
-///
-/// Example:
-/// ```zig
-/// const namespaces = @import("namespaces");
-/// interface_bindings.registerNamespacesGeneric(namespaces, isolate, context);
-/// ```
-pub fn registerNamespacesGeneric(
-    comptime namespaces_mod: type,
-    isolate: *v8.Isolate,
-    context: *v8.Context,
-) void {
-    @setEvalBranchQuota(50_000_000);
-    const ns_decls = zig017DeclsOf(@typeInfo(namespaces_mod).@"struct".decl_names);
-    const iface_decls = zig017DeclsOf(@typeInfo(interfaces).@"struct".decl_names);
-
-    // [inspector_protocol] (-Dcdp): V8's own console object, kept in the
-    // realm's context before the Console Standard's namespace replaces it,
-    // so a host's inspector session hears the realm's console calls from V8
-    // itself (protocol_inspector.consoleMessage). Its cost: one slot of the
-    // context's embedder data, holding the object and the builtin functions
-    // V8 already made with the context - nothing is allocated for it.
-    if (comptime build_options.cdp and @hasDecl(namespaces_mod, "console")) v8.v8_Context_KeepEngineConsole(context);
-
-    inline for (ns_decls) |decl| {
-        install_namespace: {
-            const NamespaceType = @field(namespaces_mod, decl.name);
-
-            // Only bind types that have Meta (actual namespaces), and never one the
-            // engine already defines - that would shadow it, and its
-            // [LegacyNamespace] interfaces with it.
-            if (@typeInfo(NamespaceType) == .@"struct" and @hasDecl(NamespaceType, "Meta") and
-                comptime !namespaceIsEngineProvided(decl.name))
-            {
-                if (!@import("namespace.zig").namespaceIsExposed(NamespaceType, context)) break :install_namespace;
-                // Use V8Namespace to create object with all methods bound
-                const NamespaceBinding = V8Namespace(NamespaceType);
-                NamespaceBinding.registerGlobal(isolate, context, decl.name);
-
-                // Get the namespace object we just created. Every handle here is
-                // owned and released: each points into `context`, and one leaked
-                // per namespace kept every context alive.
-                // realm-global: the realm is being made: its WindowProxy is its own
-                const global_obj = v8.v8_Context_Global(context);
-                defer if (global_obj) |g| v8.v8_Object_Dispose(g);
-                // Note: This should always succeed for valid comptime string literals
-                const ns_key_str = v8.v8_String_NewFromUtf8(isolate, decl.name.ptr, @intCast(decl.name.len)).?;
-                defer v8.v8_String_Dispose(ns_key_str);
-                const ns_obj_value = v8.v8_Object_Get(global_obj.?, context, @ptrCast(ns_key_str));
-                defer if (ns_obj_value) |v| v8.v8_Value_Dispose(v);
-                const ns_obj: ?*v8.Object = @ptrCast(ns_obj_value);
-
-                // Attach interfaces with [LegacyNamespace=<this namespace>] as properties
-                const namespace_name = decl.name;
-                inline for (iface_decls) |iface_decl| {
-                    // Skip interfaces in skip list
-                    if (comptime shouldSkipInterface(iface_decl.name)) continue;
-
-                    const InterfaceType = @field(interfaces, iface_decl.name);
-                    if (@typeInfo(InterfaceType) == .@"struct" and @hasDecl(InterfaceType, "Meta")) {
-                        // Check if this interface belongs to this namespace
-                        const belongs_here = comptime blk: {
-                            const Meta = InterfaceType.Meta;
-                            if (@hasDecl(Meta, "extended_attributes")) {
-                                const ext_attrs = Meta.extended_attributes;
-                                for (ext_attrs) |attr| {
-                                    if (std.mem.eql(u8, attr.name, "LegacyNamespace")) {
-                                        const val = attr.value;
-                                        if (@hasField(@TypeOf(val), "identifier")) {
-                                            if (std.mem.eql(u8, val.identifier, namespace_name)) {
-                                                break :blk true;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            break :blk false;
-                        };
-
-                        if (belongs_here) {
-                            // Create the interface constructor
-                            const InterfaceBinding = V8Interface(InterfaceType);
-                            const template = InterfaceBinding.createTemplate(isolate);
-                            const constructor = v8.v8_FunctionTemplate_GetFunction(template, context);
-                            defer if (constructor) |c| v8.v8_Function_Dispose(c);
-
-                            // Attach as property: WebAssembly.Instance = constructor
-                            // Per WebIDL spec, namespace properties are non-writable, non-enumerable, non-configurable
-                            const iface_key = v8.v8_String_NewFromUtf8(isolate, iface_decl.name.ptr, @intCast(iface_decl.name.len));
-                            defer if (iface_key) |k| v8.v8_String_Dispose(k);
-                            _ = v8.v8_Object_DefineProperty(
-                                @ptrCast(ns_obj),
-                                context,
-                                @ptrCast(iface_key),
-                                @ptrCast(constructor),
-                                false, // writable
-                                false, // enumerable
-                                false, // configurable
-                            );
-                        }
-                    }
-                }
-
-                // The namespace object stays an ordinary, extensible object
-                // (WebIDL 3.13.1: OrdinaryObjectCreate, then its attributes,
-                // operations and constants - each configurable). It used to be
-                // sealed here (v8_Object_PreventExtensions seals), which made
-                // every operation and attribute non-configurable; idlharness
-                // asserts Object.isExtensible(namespaceObject) and configurable
-                // members, as Chrome, Firefox and Safari have them.
-            }
-        }
+/// What a new realm of any scope still needs of its namespaces: their objects are
+/// constructs (`constructs`), which its global has from its template, and these two
+/// are not for a template to give.
+pub fn installNamespaces(isolate: *v8.Isolate, context: *v8.Context) void {
+    // realm-global: the realm is being made: its WindowProxy is its own
+    const global = v8.v8_Context_Global(context) orelse return;
+    defer v8.v8_Object_Dispose(global);
+    // V8 gives each context a console of its own, and keeps it where the template
+    // has one too (bootstrapper.cc Genesis::TransferNamedProperties: "If the
+    // property is already there we skip it"). The Console Standard's namespace
+    // takes its place.
+    //
+    // [inspector_protocol] (-Dcdp): V8's stays in the realm's context, so that a
+    // host's inspector session hears the realm's console calls from V8 itself
+    // (protocol_inspector.consoleMessage). Its cost: one slot of the context's
+    // embedder data, holding the object and the builtin functions that V8 made
+    // with the context - nothing is allocated for it.
+    const console = "console";
+    if (comptime build_options.cdp) v8.v8_Context_KeepEngineConsole(context);
+    _ = v8.v8_Object_SetLazyDataPropertyIndexed(global, context, console.ptr, console.len, global_constructor_handler.lazyConstructGetter, comptime constructNamed(console).?);
+    // A testing API: only where the realm's Browser enables it, which
+    // registerGlobal asks (namespaceIsExposed; GitHub #601).
+    inline for (@typeInfo(namespaces).@"struct".decl_names) |name| {
+        const T = @field(namespaces, name);
+        if (comptime isNamespace(T) and @import("namespace.zig").testingOnly(T)) V8Namespace(T).registerGlobal(isolate, context, name);
     }
+}
+
+fn isNamespace(comptime T: type) bool {
+    return @typeInfo(T) == .@"struct" and @hasDecl(T, "Meta");
 }
 
 /// Set up DOMException prototype inheritance from Error per WebIDL spec.

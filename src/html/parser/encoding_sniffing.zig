@@ -31,7 +31,6 @@
 //! three (whatwg/html#6962, open, describes the shared behaviour).
 
 const std = @import("std");
-const invariant = @import("invariant");
 const encoding_mod = @import("encoding");
 const mimesniff = @import("mimesniff");
 
@@ -339,26 +338,22 @@ fn indexOfIgnoreCase(haystack: []const u8, start: usize, needle: []const u8) ?us
 // Decode
 // =============================================================================
 
-/// Encoding "decode" of `bytes` with `encoding` as the fallback, to UTF-8
-/// owned by `allocator`: a BOM decides the encoding and is removed; errors
-/// become U+FFFD ("replacement" error mode).
+pub const Text = encoding_mod.text.Text;
+
+/// Encoding "decode" of `bytes` with `encoding` as the fallback, to UTF-8:
+/// a BOM decides the encoding and is removed; errors become U+FFFD
+/// ("replacement" error mode). The bytes themselves where they are that.
 ///
 /// Spec: https://encoding.spec.whatwg.org/#decode
+pub const textOf = encoding_mod.text.of;
+
+/// `textOf` where it is no work: a part of the bytes. Null where they have to
+/// be decoded.
+pub const asItIs = encoding_mod.text.asItIs;
+
+/// `textOf`, owned by `allocator`.
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, encoding: Encoding) ![]u8 {
-    var chosen = encoding;
-    var input = bytes;
-    // 1-2. BOM sniffing.
-    if (encoding_mod.bom.sniff(bytes)) |found| {
-        chosen = switch (found) {
-            .utf8 => &enc.UTF_8,
-            .utf16be => &enc.UTF_16BE,
-            .utf16le => &enc.UTF_16LE,
-        };
-        input = bytes[encoding_mod.bom.length(found)..];
-    }
-    // Valid UTF-8 decodes to itself.
-    if (chosen == &enc.UTF_8 and std.unicode.utf8ValidateSlice(input)) return allocator.dupe(u8, input);
-    return decodeWith(allocator, input, chosen);
+    return (try textOf(allocator, bytes, encoding)).toOwned(allocator);
 }
 
 /// Encoding "UTF-8 decode" of `bytes`, to UTF-8 owned by `allocator`: a
@@ -367,11 +362,7 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, encoding: Encodin
 ///
 /// Spec: https://encoding.spec.whatwg.org/#utf-8-decode
 pub fn utf8Decode(allocator: std.mem.Allocator, bytes: []const u8) ![]u8 {
-    // 1-2. Peek three bytes; if they are 0xEF 0xBB 0xBF, read them.
-    const input = if (std.mem.startsWith(u8, bytes, "\xEF\xBB\xBF")) bytes[3..] else bytes;
-    // 3. Process the queue with an instance of UTF-8's decoder.
-    if (std.unicode.utf8ValidateSlice(input)) return allocator.dupe(u8, input);
-    return decodeWith(allocator, input, &enc.UTF_8);
+    return (try encoding_mod.text.ofUtf8(allocator, bytes)).toOwned(allocator);
 }
 
 /// The length of the byte order mark `bytes` start with, or 0.
@@ -414,93 +405,8 @@ pub fn mayStartXmlDeclaration(bytes: []const u8) bool {
 /// Decode `input` with `encoding`'s decoder, without BOM sniffing, errors as
 /// U+FFFD. Owned by `allocator`.
 pub fn decodeWith(allocator: std.mem.Allocator, input: []const u8, encoding: Encoding) ![]u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer out.deinit(allocator);
-    try out.ensureTotalCapacity(allocator, input.len + input.len / 2);
-    var stream = StreamDecoder.init(encoding);
-    try stream.decodeInto(allocator, &out, input, true);
-    return out.toOwnedSlice(allocator);
+    return (try encoding_mod.text.withoutBom(allocator, input, encoding)).toOwned(allocator);
 }
 
-/// Encoding's "decode" of a byte stream that arrives in pieces - a
-/// navigation's response body - with `encoding`'s decoder, without BOM
-/// sniffing, errors as U+FFFD. A byte sequence, or a UTF-16 surrogate pair,
-/// split between two pieces decodes as one: the decoder keeps what it has
-/// not finished until the next piece (Encoding "decode" step 4's "I/O queue"
-/// read as items arrive; Blink's TextResourceDecoder::Decode feeds its codec
-/// each received chunk the same way, flushing at the end).
-pub const StreamDecoder = struct {
-    encoding: Encoding,
-    decoder: enc.Decoder,
-    /// A high surrogate at the end of one piece whose low half is in the next.
-    pending_high: ?u16 = null,
-    /// Whether the UTF-8 decoder has bytes of an unfinished sequence.
-    partial: bool = false,
-
-    pub fn init(encoding: Encoding) StreamDecoder {
-        return .{ .encoding = encoding, .decoder = encoding.newDecoder() };
-    }
-
-    /// Decode `input`, the stream's next bytes, appending UTF-8 to `out`.
-    /// `last`: the stream ends with them - an unfinished sequence is an
-    /// error (U+FFFD) rather than kept for more.
-    pub fn decodeInto(self: *StreamDecoder, allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), input: []const u8, last: bool) !void {
-        // Valid UTF-8, with nothing pending, decodes to itself.
-        if (self.encoding == &enc.UTF_8 and !self.partial and self.pending_high == null and std.unicode.utf8ValidateSlice(input)) {
-            try out.appendSlice(allocator, input);
-            return;
-        }
-        var units: [4096]u16 = undefined;
-        var position: usize = 0;
-        while (true) {
-            const result = self.decoder.decodeReplacement(input[position..], &units, last);
-            position += result.bytes_consumed;
-            try appendUtf16(allocator, out, units[0..result.code_units_written], &self.pending_high);
-            switch (result.status) {
-                .input_empty => break,
-                .output_full => continue,
-                // Replacement mode retains restored bytes and handler state.
-                // A malformed result here is the shared loop's no-progress guard.
-                .malformed => return error.DecodingError,
-            }
-        }
-        // Without `last` the UTF-8 decoder may hold the start of a sequence,
-        // which the shortcut above must not skip.
-        self.partial = switch (self.decoder.state) {
-            .utf8 => |state| state.bytes_needed != 0,
-            else => false,
-        };
-        if (last) try flushPending(allocator, out, &self.pending_high);
-    }
-};
-
-fn flushPending(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), pending_high: *?u16) !void {
-    if (pending_high.*) |_| {
-        try out.appendSlice(allocator, "\u{FFFD}");
-        pending_high.* = null;
-    }
-}
-
-/// Append UTF-16 `units` to `out` as UTF-8, joining surrogate pairs (also
-/// across chunks) and writing a lone surrogate as U+FFFD.
-fn appendUtf16(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), units: []const u16, pending_high: *?u16) !void {
-    for (units) |unit| {
-        var cp: u21 = unit;
-        if (pending_high.*) |high| {
-            pending_high.* = null;
-            if (unit >= 0xDC00 and unit <= 0xDFFF) {
-                cp = 0x10000 + ((@as(u21, high) - 0xD800) << 10) + (unit - 0xDC00);
-            } else {
-                try out.appendSlice(allocator, "\u{FFFD}");
-            }
-        }
-        if (cp >= 0xD800 and cp <= 0xDBFF) {
-            pending_high.* = unit;
-            continue;
-        }
-        if (cp >= 0xDC00 and cp <= 0xDFFF) cp = 0xFFFD;
-        var buf: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(cp, &buf) catch |err| invariant.unexpected(err, @src());
-        try out.appendSlice(allocator, buf[0..n]);
-    }
-}
+/// "Decode" of a byte stream that arrives in pieces: a navigation's body.
+pub const StreamDecoder = encoding_mod.text.Stream;

@@ -99,6 +99,67 @@ struct crane_jpeg *crane_jpeg_open(const unsigned char *data, size_t length,
     return self;
 }
 
+static struct crane_jpeg_huffman huffman(const JHUFF_TBL *table) {
+    struct crane_jpeg_huffman none = { NULL, NULL };
+    return table ? (struct crane_jpeg_huffman){ table->bits, table->huffval } : none;
+}
+
+int crane_jpeg_plan(const struct crane_jpeg *self, struct crane_jpeg_plan *plan) {
+    const struct jpeg_decompress_struct *d = &self->decoder;
+    memset(plan, 0, sizeof(*plan));
+    if (self->warning || d->data_precision != 8 || d->arith_code) return 0;
+    /* A lossless scan has another first number. (What a progressive one has is
+     * looked at with those after it.) */
+    if (!d->progressive_mode && (d->comps_in_scan != d->num_components || d->Ss != 0 || d->Se != DCTSIZE2 - 1 || d->Ah != 0 || d->Al != 0)) return 0;
+    if (d->num_components == 1 ? d->jpeg_color_space != JCS_GRAYSCALE : d->num_components != 3 || d->jpeg_color_space != JCS_YCbCr) return 0;
+    /* A scan of one component has its blocks one by one, whatever its factors. */
+    plan->across = plan->down = 1;
+    if (d->num_components == 3) {
+        for (int i = 1; i < 3; ++i)
+            if (d->comp_info[i].h_samp_factor != 1 || d->comp_info[i].v_samp_factor != 1) return 0;
+        plan->across = (uint32_t)d->comp_info[0].h_samp_factor;
+        plan->down = (uint32_t)d->comp_info[0].v_samp_factor;
+        /* The library takes a colour of two columns as it is (jdsample.c). */
+        if (plan->across > 2 || plan->down > plan->across || (plan->across == 2 && d->image_width <= 4)) return 0;
+    }
+    for (int i = 0; i < d->num_components; ++i) {
+        const jpeg_component_info *part = &d->comp_info[i];
+        /* Which the file says, and nothing has looked at yet. */
+        if (part->quant_tbl_no >= NUM_QUANT_TBLS) return 0;
+        const JQUANT_TBL *table = d->quant_tbl_ptrs[part->quant_tbl_no];
+        if (!table) return 0;
+        plan->parts[i].table = table->quantval;
+        plan->parts[i].id = (uint32_t)part->component_id;
+    }
+    /* In the picture's own order, which scans are written in. */
+    for (int i = 0; i < d->comps_in_scan; ++i) {
+        const jpeg_component_info *part = d->cur_comp_info[i];
+        plan->scan_parts[i] = (uint32_t)part->component_index;
+        if (i > 0 && plan->scan_parts[i] <= plan->scan_parts[i - 1]) return 0;
+        if (part->dc_tbl_no >= NUM_HUFF_TBLS || part->ac_tbl_no >= NUM_HUFF_TBLS) return 0;
+        plan->parts[part->component_index].dc = (uint32_t)part->dc_tbl_no;
+        plan->parts[part->component_index].ac = (uint32_t)part->ac_tbl_no;
+    }
+    for (int i = 0; i < NUM_HUFF_TBLS; ++i) {
+        plan->dc[i] = huffman(d->dc_huff_tbl_ptrs[i]);
+        plan->ac[i] = huffman(d->ac_huff_tbl_ptrs[i]);
+    }
+    plan->is_progressive = d->progressive_mode ? 1 : 0;
+    plan->scan_components = (uint32_t)d->comps_in_scan;
+    plan->scan_first = (uint32_t)d->Ss;
+    plan->scan_last = (uint32_t)d->Se;
+    plan->scan_high = (uint32_t)d->Ah;
+    plan->scan_low = (uint32_t)d->Al;
+    plan->data = d->src->next_input_byte;
+    plan->length = d->src->bytes_in_buffer;
+    plan->width = d->image_width;
+    plan->height = d->image_height;
+    plan->restart_interval = d->restart_interval;
+    plan->components = (uint32_t)d->num_components;
+    plan->kernels = crane_jpeg_kernels();
+    return 1;
+}
+
 static unsigned char sample(struct crane_jpeg *self, size_t index) {
     int bits = self->decoder.data_precision;
     if (bits == 8) return ((unsigned char *)self->row)[index];

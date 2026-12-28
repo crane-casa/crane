@@ -161,7 +161,7 @@ fn setUp(comptime Kind: type, isolate: *ffi.Isolate, context: *ffi.Context, opti
     // (Console Standard). CSS, TestUtils and the GPU namespaces are not
     // exposed to worklets, and WebAssembly is the engine's own.
     interface_bindings.installForScope(isolate, context, Kind.scope);
-    interface_bindings.registerNamespacesGeneric(@import("namespaces"), isolate, context);
+    interface_bindings.installNamespaces(isolate, context);
     // HTML "create a new realm" step 5: no SharedArrayBuffer global where the
     // owner's agent cluster is not cross-origin isolated.
     @import("shared_array_buffer_exposure.zig").apply(isolate, context, options.agent_cluster_cross_origin_isolated);

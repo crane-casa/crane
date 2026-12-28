@@ -31,10 +31,12 @@ fn str(text: []const u8) runtime.DOMString {
     return runtime.DOMString.initInterned(text);
 }
 
+fn engineOf(page: helpers.Page) ?*dom.style.engine.StyleEngine {
+    return dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?);
+}
+
 fn cacheOf(page: helpers.Page) ?*dom.style.matched_properties_cache.MatchedPropertiesCache {
-    const document = page.browser.current_context.?.document_instance.?;
-    const engine = dom.style.engine.engineOf(document) orelse return null;
-    return engine.matched_properties;
+    return (engineOf(page) orelse return null).matched_properties;
 }
 
 fn hits(page: helpers.Page) u32 {
@@ -218,7 +220,11 @@ fn lifetimeBalances() !void {
     for (styles.items) |s| if (s.custom == record) try holders.put(testing.allocator, s, {});
     for (cache.buckets.values()) |*bucket| for (bucket.items[0..bucket.len]) |entry| {
         if (entry.style.custom == record) try holders.put(testing.allocator, entry.style, {});
-        if (entry.hit) |hit| if (hit.parent.custom == record) try holders.put(testing.allocator, hit.parent, {});
+        if (entry.hit) |hit| if (hit.parent) |parent| if (parent.custom == record) try holders.put(testing.allocator, parent, {});
+    };
+    // And what the document keeps of styles that were made again (restyle_memo.zig).
+    if (engineOf(page).?.rare) |rare| for (rare.restyles.entries) |*place| if (place.*) |*known| {
+        for ([_]*const ComputedStyle{ known.outcome.style, known.key.parent, known.key.last }) |s| if (s.custom == record) try holders.put(testing.allocator, s, {});
     };
     // And the custom-property store's entries (GH #426): each holds its
     // parent's records and its result records.

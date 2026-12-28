@@ -3069,10 +3069,17 @@ pub fn V8Interface(comptime Interface: type) type {
         pub fn registerExternalReferences() void {
             const constructor: v8.FunctionCallback = if (has_constructor) constructorCallback else nonConstructorCallback;
             external_references.register(interface_name ++ ".constructor", @intFromPtr(constructor));
-            // A [Global] interface's members are the global object's own, made
-            // with each realm (members_on_global_object).
-            if (comptime members_on_global_object) return;
             inline for (methods) |method| external_references.register(interface_name ++ "." ++ method[1], @intFromPtr(&MethodCallback(method[1]).callback));
+            // A [Global] interface's attributes are on its globals' template
+            // (installOwnMembersOnTemplate). The others' stand on their
+            // prototypes, and the snapshot has no such interface but
+            // EventTarget, which has none.
+            if (comptime !members_on_global_object) return;
+            inline for (eager_properties) |prop| {
+                const own = comptime ownAccessor(prop);
+                external_references.register(interface_name ++ "." ++ prop[1], @intFromPtr(own.getter.callback));
+                if (own.setter) |setter| external_references.register(interface_name ++ "." ++ prop[0] ++ "=", @intFromPtr(setter.callback));
+            }
         }
 
         /// Register interface as a global constructor in V8
@@ -3524,8 +3531,13 @@ pub fn V8Interface(comptime Interface: type) type {
         /// `object` - for a [Global] interface, the global object that holds
         /// them as own properties.
         pub fn hideSecureContextMembers(isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) void {
+            if (!realmIsSecureContext(context)) removeSecureContextMembers(isolate, context, object);
+        }
+
+        /// The same with nothing asked: for a context that the snapshot
+        /// generator makes, which no realm has yet.
+        pub fn removeSecureContextMembers(isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) void {
             if (comptime !@hasDecl(Meta, "secure_context_members")) return;
-            if (realmIsSecureContext(context)) return;
             hideNames(isolate, context, object, Meta.secure_context_members);
         }
 
@@ -3572,77 +3584,86 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (comptime hasExposureOverride(Interface, prop_name, false)) {
                         if (!memberIsExposed(Interface, prop_name, false, realmExposureScope(context))) break :install_member;
                     }
-                    const getter_name: []const u8 = prop[1];
-                    const setter_name: ?[]const u8 = prop[2];
-
-                    // `window`, `self` and `frames` are accessors like any other
-                    // member, the global's own (WebIDL 3.7.6, [Global]); their
-                    // getters answer the global (answerWindowGetter), and `self`
-                    // and `frames` are [Replaceable]: their setter defines an own
-                    // data property in the accessor's place.
-
-                    // Check if this property has [PutForwards] extended attribute
-                    const put_forwards_target: ?[]const u8 = comptime blk: {
-                        if (!@hasDecl(Meta, "put_forwards_attributes")) break :blk null;
-                        for (Meta.put_forwards_attributes) |pf| {
-                            if (std.mem.eql(u8, pf[0], prop_name)) {
-                                break :blk pf[1];
-                            }
-                        }
-                        break :blk null;
-                    };
-
-                    // Generate setter callback
-                    const setter_cb: ?v8.FunctionCallback = comptime if (put_forwards_target) |forward_prop|
-                        PutForwardsSetterCallback(prop_name, forward_prop).callback
-                    else if (setter_name) |s_name|
-                        makeSetterCallback(interface_name, s_name)
-                    else
-                        null;
-
-                    // Window's `document`, `window`, `self` and `frames`: a
-                    // getter V8 does not call for a property read - it reads
-                    // the value the realm keeps on its global
-                    // (realm_global's cache keys, set by protocol_realms.
-                    // bindWindowToGlobal before this runs; lane docfast1,
-                    // GitHub #556). V8 never inline-caches an API getter on a
-                    // global (its holder has dictionary properties), so each
-                    // read ran the getter through the runtime; Blink's
-                    // [CachedAccessor] and Gecko's [StoreInSlot] read a stored
-                    // value the same way.
-                    // STATED DEVIATION ([ruling docfast1-4] D4; docs/
-                    // deviations.md): HTML's WindowProxy [[Get]] step 2 checks
-                    // a same-origin read of `window`, `self` or `frames` from
-                    // another realm for an access report, and the report is
-                    // in these getters (reportWindowAccess), which a read no
-                    // longer runs. Chrome is the same: its report is in the
-                    // getter its [CachedAccessor=kWindowProxy] bypasses
-                    // (bind_gen/interface.py make_report_coop_access);
-                    // Firefox and Safari report no access. A cross-origin
-                    // read still reports (V8's access check sends it down the
-                    // cross-origin path), and so does every other member.
-                    const cache_key: ?[]const u8 = comptime if (std.mem.eql(u8, interface_name, "Window")) realm_global.windowCacheKey(prop_name) else null;
-                    // An accessor property of the target's own, visible to
-                    // Object.getOwnPropertyDescriptor. Each function runs
-                    // WebIDL's security check for a cross-origin `this` unless
-                    // HTML lists it (cross_origin.zig).
-                    const getter = v8.MemberFunction.of(.{
-                        .kind = .getter,
-                        .name = prop_name,
-                        .callback = PropertyGetterCallback(interface_name, getter_name).callback,
-                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .getter),
-                        .cache_key = cache_key,
-                    });
-                    const setter: ?*const v8.MemberFunction = comptime if (setter_cb) |callback| v8.MemberFunction.of(.{
-                        .kind = .setter,
-                        .name = prop_name,
-                        .callback = callback,
-                        .length = 1,
-                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .setter),
-                    }) else null;
-                    _ = v8.v8_Object_DefineAccessor(target_object, context, getter, setter, comptime if (isUnforgeableMember(prop_name)) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None);
+                    const own = comptime ownAccessor(prop);
+                    _ = v8.v8_Object_DefineAccessor(target_object, context, own.getter, own.setter, own.attributes);
                 }
             }
+        }
+
+        const OwnAccessor = struct { getter: *const v8.MemberFunction, setter: ?*const v8.MemberFunction, attributes: c_int };
+
+        /// An attribute's functions, where the attribute is an object's own.
+        fn ownAccessor(comptime prop: anytype) OwnAccessor {
+            const prop_name: []const u8 = prop[0];
+            const getter_name: []const u8 = prop[1];
+            const setter_name: ?[]const u8 = prop[2];
+
+            // `window`, `self` and `frames` are accessors like any other
+            // member, the global's own (WebIDL 3.7.6, [Global]); their
+            // getters answer the global (answerWindowGetter), and `self`
+            // and `frames` are [Replaceable]: their setter defines an own
+            // data property in the accessor's place.
+
+            // Check if this property has [PutForwards] extended attribute
+            const put_forwards_target: ?[]const u8 = blk: {
+                if (!@hasDecl(Meta, "put_forwards_attributes")) break :blk null;
+                for (Meta.put_forwards_attributes) |pf| {
+                    if (std.mem.eql(u8, pf[0], prop_name)) {
+                        break :blk pf[1];
+                    }
+                }
+                break :blk null;
+            };
+
+            // Generate setter callback
+            const setter_cb: ?v8.FunctionCallback = if (put_forwards_target) |forward_prop|
+                PutForwardsSetterCallback(prop_name, forward_prop).callback
+            else if (setter_name) |s_name|
+                makeSetterCallback(interface_name, s_name)
+            else
+                null;
+
+            // Window's `document`, `window`, `self` and `frames`: a
+            // getter V8 does not call for a property read - it reads
+            // the value the realm keeps on its global
+            // (realm_global's cache keys, set by protocol_realms.
+            // bindWindowToGlobal before any script of the realm; lane
+            // docfast1, GitHub #556). V8 never inline-caches an API getter on a
+            // global (its holder has dictionary properties), so each
+            // read ran the getter through the runtime; Blink's
+            // [CachedAccessor] and Gecko's [StoreInSlot] read a stored
+            // value the same way.
+            // STATED DEVIATION ([ruling docfast1-4] D4; docs/
+            // deviations.md): HTML's WindowProxy [[Get]] step 2 checks
+            // a same-origin read of `window`, `self` or `frames` from
+            // another realm for an access report, and the report is
+            // in these getters (reportWindowAccess), which a read no
+            // longer runs. Chrome is the same: its report is in the
+            // getter its [CachedAccessor=kWindowProxy] bypasses
+            // (bind_gen/interface.py make_report_coop_access);
+            // Firefox and Safari report no access. A cross-origin
+            // read still reports (V8's access check sends it down the
+            // cross-origin path), and so does every other member.
+            const cache_key: ?[]const u8 = if (std.mem.eql(u8, interface_name, "Window")) realm_global.windowCacheKey(prop_name) else null;
+            // An accessor property of the target's own, visible to
+            // Object.getOwnPropertyDescriptor. Each function runs
+            // WebIDL's security check for a cross-origin `this` unless
+            // HTML lists it (cross_origin.zig).
+            const getter = v8.MemberFunction.of(.{
+                .kind = .getter,
+                .name = prop_name,
+                .callback = PropertyGetterCallback(interface_name, getter_name).callback,
+                .accepts_any_receiver = acceptsAnyReceiver(prop_name, .getter),
+                .cache_key = cache_key,
+            });
+            const setter: ?*const v8.MemberFunction = if (setter_cb) |callback| v8.MemberFunction.of(.{
+                .kind = .setter,
+                .name = prop_name,
+                .callback = callback,
+                .length = 1,
+                .accepts_any_receiver = acceptsAnyReceiver(prop_name, .setter),
+            }) else null;
+            return .{ .getter = getter, .setter = setter, .attributes = if (isUnforgeableMember(prop_name)) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None };
         }
 
         /// Reinstall accessor callbacks on a prototype object after loading from snapshot
@@ -3679,31 +3700,61 @@ pub fn V8Interface(comptime Interface: type) type {
             inline for (methods) |method| {
                 install_member: {
                     const method_name: []const u8 = method[0];
-                    const zig_name: []const u8 = method[1];
                     if (comptime conditional_only and !(isUnforgeableMember(method_name) and hasExposureOverride(Interface, method_name, false))) continue;
                     if (comptime hasExposureOverride(Interface, method_name, false)) {
                         if (!memberIsExposed(Interface, method_name, false, realmExposureScope(context))) break :install_member;
                     }
-                    // WebIDL 3.7.6 (create an operation function): its `length`
-                    // is the shortest overload's required argument count and its
-                    // `name` the operation's identifier - as on the prototype,
-                    // where createTemplate sets both. Left out here, every
-                    // window operation read `length` 0 and `name` "".
-                    const operation = v8.MemberFunction.of(.{
-                        .kind = .operation,
-                        .name = method_name,
-                        .callback = MethodCallback(zig_name).callback,
-                        .length = if (method.len >= 3) method[2] else 0,
-                        // WebIDL's security check for a cross-origin `this`,
-                        // unless HTML lists the operation (cross_origin.zig).
-                        .accepts_any_receiver = !engineChecksReceiver(method_name, zig_name),
-                    });
                     // Defined, never assigned (a [[Set]] runs whatever the
-                    // prototype chain has under the name): { writable,
-                    // enumerable, configurable }, WebIDL 3.7.6 for a regular
-                    // operation.
-                    _ = v8.v8_Object_DefineOperation(target_object, context, operation, comptime if (isUnforgeableMember(method_name)) v8.PropertyAttribute.ReadOnly | v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None);
+                    // prototype chain has under the name).
+                    const own = comptime ownOperation(method);
+                    _ = v8.v8_Object_DefineOperation(target_object, context, own.operation, own.attributes);
                 }
+            }
+        }
+
+        const OwnOperation = struct { operation: *const v8.MemberFunction, attributes: c_int };
+
+        /// An operation's function, where the operation is an object's own:
+        /// { writable, enumerable, configurable }, WebIDL 3.7.6 for a regular one.
+        fn ownOperation(comptime method: anytype) OwnOperation {
+            const method_name: []const u8 = method[0];
+            const zig_name: []const u8 = method[1];
+            // WebIDL 3.7.6 (create an operation function): its `length`
+            // is the shortest overload's required argument count and its
+            // `name` the operation's identifier - as on the prototype,
+            // where createTemplate sets both. Left out here, every
+            // window operation read `length` 0 and `name` "".
+            const operation = v8.MemberFunction.of(.{
+                .kind = .operation,
+                .name = method_name,
+                .callback = MethodCallback(zig_name).callback,
+                .length = if (method.len >= 3) method[2] else 0,
+                // WebIDL's security check for a cross-origin `this`,
+                // unless HTML lists the operation (cross_origin.zig).
+                .accepts_any_receiver = !engineChecksReceiver(method_name, zig_name),
+            });
+            return .{ .operation = operation, .attributes = if (isUnforgeableMember(method_name)) v8.PropertyAttribute.ReadOnly | v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None };
+        }
+
+        /// The members of a [Global] interface on the template that its global
+        /// objects are made from (WebIDL 3.7.6 and 3.7.7: they are the global
+        /// object's own), for globals of the scope `scope`. Every realm's
+        /// global has them from it, out of the startup data where that has the
+        /// template, and its functions are made as something reads them. The
+        /// [SecureContext] ones are among them: `hideSecureContextMembers`
+        /// takes them from a global that is not to have them.
+        pub fn installOwnMembersOnTemplate(comptime scope: webidl.helpers.GlobalScope, template: *v8.ObjectTemplate) void {
+            comptime invariant.assert(members_on_global_object, @src());
+            @setEvalBranchQuota(100_000);
+            inline for (eager_properties) |prop| {
+                if (comptime !memberIsExposed(Interface, prop[0], false, scope)) continue;
+                const own = comptime ownAccessor(prop);
+                v8.v8_ObjectTemplate_DefineAccessor(template, own.getter, own.setter, own.attributes);
+            }
+            inline for (methods) |method| {
+                if (comptime !memberIsExposed(Interface, method[0], false, scope)) continue;
+                const own = comptime ownOperation(method);
+                v8.v8_ObjectTemplate_DefineOperation(template, own.operation, own.attributes);
             }
         }
 
@@ -4494,6 +4545,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn PropertyGetterCallback(comptime iface_name: []const u8, comptime getter_name: []const u8) type {
             return struct {
                 pub fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime external_references.names_only) external_references.called(@src());
                     // Debug builds count the cached Window attributes' getters
                     // (lane docfast1: a property read never runs them -
                     // tests/html/docfast1_read_paths_test).
@@ -9117,6 +9169,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// A [CEReactions] attribute's setter is dispatched in a
                 /// binding catch scope (engine.withPendingExceptionSetAside).
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime external_references.names_only) external_references.called(@src());
                     if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
                         inline for (kept_views) |View| if (held.kind == View.kept_number)
                             return binding_plumbing.heldSetter(info, &View.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
@@ -9396,6 +9449,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
 
                 pub fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime external_references.names_only) external_references.called(@src());
                     const isolate_inner = info.getIsolate();
                     const context = v8.v8_Isolate_GetCurrentContext(isolate_inner) orelse {
                         conv.throwError(isolate_inner, "No context available");
