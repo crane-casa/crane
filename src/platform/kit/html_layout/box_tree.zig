@@ -4143,6 +4143,12 @@ pub const Builder = struct {
         if (box.part().isTabular()) return self.fixupTable(index);
         if (tree.has_rubies and box.kind != .anonymous_block and box.style.display.box == .normal and box.style.display.inner == .ruby and box.node.id != 0) try ruby.arrange(self, index);
         if (tree.has_run_ins and box.isFrame() and !box.isItemContainer()) try self.runIn(index);
+        try self.fixupKinds(index);
+    }
+
+    /// What `fixupLevel` does where each child of `index` stands in the box that it is to be in.
+    fn fixupKinds(self: *Builder, index: Index) Allocator.Error!void {
+        const tree = self.tree;
         var shape = shapeOf(tree, index);
         if (shape.has_part) {
             try self.wrapParts(index);
@@ -4183,7 +4189,8 @@ pub const Builder = struct {
             const own = try self.takeChildren(lines);
             tree.link(lines, kids[i]);
             for (own) |child| tree.link(lines, child);
-            if (lines == into) try self.fixupLevel(into);
+            // (Not `fixupLevel`: the box that ran in stands in its block now, and does not look for one there.)
+            if (lines == into) try self.fixupKinds(into);
         }
         for (kids, gone) |kid, is_gone| if (!is_gone) tree.link(index, kid);
     }

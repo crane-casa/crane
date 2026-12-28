@@ -1377,6 +1377,7 @@ const Breaker = struct {
             var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .pieces = pieces, .lines = lines, .in_flow = in_flow, .first = self.first };
             try placing.all(collector.paragraphs.items);
             for (try tree.setLineTops(self.ctx.allocator, index, lines.len), lines) |*own, *line| own.* = line.top;
+            if (tree.has_rubies) fillColumn(tree, self.index, placing.spans.items, lines);
             try keepFragments(self.ctx, self.allocator, placing.spans.items, lines, cut, self.first);
         } else {
             defer if (self.first) |first| first.set(self.ctx.tree, false);
@@ -1387,7 +1388,9 @@ const Breaker = struct {
             if (self.first) |first| first.set(self.ctx.tree, false);
             // The text of a control is asked for its lines, and for nothing else.
             if (self.ctx.lines_of_text) |out| try keepLines(&self.ctx.tree.given_text.?, pieces, lines, out) else {
-                try keepFragments(self.ctx, self.allocator, try spansOf(tree, self.allocator, pieces, lines, self.has_frames), lines, cut, self.first);
+                const spans = try spansOf(tree, self.allocator, pieces, lines, self.has_frames);
+                if (tree.has_rubies) fillColumn(tree, self.index, spans, lines);
+                try keepFragments(self.ctx, self.allocator, spans, lines, cut, self.first);
             }
         }
         if (cut < lines.len) for (pieces[lines[cut].start..]) |*p| switch (p.kind) {
@@ -2822,6 +2825,17 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
     return spans.items;
 }
 
+/// The base and the texts of a ruby are as wide as their column: `ruby-align` says where in them their contents are (CSS Ruby 1 4.2). So in Chrome 160, Firefox 162 and Safari 27.3.
+noinline fn fillColumn(tree: *const Tree, index: Index, spans: []Span, lines: []const Line) void {
+    for (spans) |*span| {
+        const b = tree.get(span.box);
+        if (b.parent != index or !ruby.isPart(b)) continue;
+        const line = &lines[span.line];
+        span.x0 = line.left + b.margin[left];
+        span.x1 = @max(span.x0, line.left + line.room - b.margin[right]);
+    }
+}
+
 /// The fragments of each inline box and text box in the context: one rect
 /// per span that it has (CSS 2 9.4.2, CSSOM View 6's getClientRects: the
 /// border box of each fragment). Those of the lines from `cut` on are cut off.
@@ -2866,6 +2880,14 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
                 // A line with nothing on it has no height, nor has what is on
                 // it.
                 const from = if (std.math.isInf(sp.x0)) line.left else sp.x0;
+                // (But a ruby's base is there without anything in it: block.zig gives its block the height of a line.)
+                if (!line.block and tree.has_rubies and ruby.isPart(b) and tree.get(b.parent).style.line_if_empty) {
+                    const own_font = Font.of(b.style);
+                    const height = own_font.ascent() + own_font.descent();
+                    const style = tree.get(b.parent).style;
+                    try rects.append(scratch, .{ .x = from, .y = line.top + (style_mod.lineHeight(style, Font.of(style)) - height) / 2, .width = sp.x1 - from, .height = height });
+                    continue;
+                }
                 try rects.append(scratch, .{ .x = from, .y = line.top, .width = if (line.block) sp.x1 - from else 0, .height = line.height });
                 if (line.block) on_block_line = true;
                 continue;

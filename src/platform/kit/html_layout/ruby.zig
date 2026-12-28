@@ -32,6 +32,11 @@ pub fn isOf(display: *const platform.LayoutDisplay) bool {
     };
 }
 
+/// Whether that is the base or a text of one column, in the block that is its place there.
+pub fn isPart(box: *const box_tree.Box) bool {
+    return box.kind == .inline_box and box.node.id != 0 and box.style.display.box == .internal and (box.style.display.internal == .ruby_base or box.style.display.internal == .ruby_text);
+}
+
 /// Whether line break `index` is in one: "convert all forced line breaks inside ruby [...] as defined for collapsible segment breaks" (2.2, 7), which there is none of between two letters of `<br>`.
 pub fn hasLineBreak(tree: *const box_tree.Tree, index: Index) bool {
     var at = tree.get(index).parent;

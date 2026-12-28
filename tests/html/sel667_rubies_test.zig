@@ -12,9 +12,9 @@ fn stand() !void {
         \\globalThis.said = [];
         \\const put = (html) => { document.body.innerHTML = `<div id=d>${html}</div>`; const at = d.getBoundingClientRect();
         \\  said.push([...d.querySelectorAll('[id]')].map((one) => { const r = one.getBoundingClientRect(); return one.id + '=' + [r.x - at.x, r.y - at.y, r.width, r.height].join(); }).join(' ') + ' ' + at.height); };
-        \\// The note is over the middle of its base, right on it, and its letters are apart where it is the narrower one (4.2: "space-around").
+        \\// The note is over the middle of its base, right on it, and as wide as that, with its letters apart in it (4.2: "space-around").
         \\put('<ruby id=r>AAAA<rt id=n>b</rt></ruby>');
-        \\// A base with nothing in it is there, and white space behind the note is none (2.2).
+        \\// A base with nothing in it is there, as wide as its column, and white space behind the note is none (2.2).
         \\put('<ruby><rb id=b></rb><rt id=n>bb</rt> </ruby>');
         \\put('<ruby><rb></rb><rt id=n><div id=i style="width: 40px">bb</div></rt>\n</ruby>');
         \\// The text of a paragraph is indented, and what is over a base is none.
@@ -28,9 +28,9 @@ fn stand() !void {
     defer testing.allocator.free(said);
     try testing.expectEqualStrings(
         \\r=0,5,40,10 n=0,0,40,5 20
-        \\b=5,5,0,10 n=0,0,10,5 20
-        \\n=0,0,40,5 i=0,-2.5,40,10 20
-        \\s=32.5,0,5,5 20
+        \\b=0,5,10,10 n=0,0,10,5 20
+        \\n=0,0,40,5 i=0,0,40,5 20
+        \\s=37.5,0,5,5 20
         \\ 60
         \\ 60
         \\ 40

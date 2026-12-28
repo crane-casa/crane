@@ -2560,8 +2560,15 @@ fn numberOf(allocator: std.mem.Allocator, comptime longhand: Longhand, value: cs
 /// CSS Images 5 3.1, `object-view-box`: "For all purposes, the element is now treated as having natural sizes equal to the view box's width and height", if it has both of its own.
 fn partSeen(element: *Instance, computed: *const ComputedStyle, size: platform.NaturalSize) platform.NaturalSize {
     comptime checkRead(.object_view_box);
-    if (!size.has_width or !size.has_height) return size;
-    const part = viewOf(element, computed, size.width, size.height) orelse return size;
+    if (computed.get(.object_view_box) != .shape) return size;
+    var whole = size;
+    // (The size of a canvas is left to its attributes where they say it.)
+    if (!whole.has_width) if (element_data.of(element)) |data| if (data.name.is(.html, "canvas")) switch (image_sources.canvasUsability(element)) {
+        .good => |bitmap| whole = .{ .has_width = true, .has_height = true, .width = @floatFromInt(bitmap.width), .height = @floatFromInt(bitmap.height) },
+        else => {},
+    };
+    if (!whole.has_width or !whole.has_height) return size;
+    const part = viewOf(element, computed, whole.width, whole.height) orelse return size;
     return .{ .has_width = true, .has_height = true, .width = part.width, .height = part.height, .ratio = part.width / part.height };
 }
 
