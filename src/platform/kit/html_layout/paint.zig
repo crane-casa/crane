@@ -1782,8 +1782,7 @@ pub const Painter = struct {
             };
             // (Of one that is on several lines each piece of the text is as long as the piece of it.)
             if (!line.clones and (line.inset_percent[0] != 0 or line.inset_percent[1] != 0)) {
-                var length: f64 = 0;
-                for (tree.fragmentsOf(tree.get(owner))) |*piece| length += piece.width;
+                const length = self.decorated(owner);
                 for (&line.inset, &line.inset_percent) |*to, *percent| {
                     to.* += percent.* * length / 100;
                     percent.* = 0;
@@ -1793,6 +1792,32 @@ pub const Painter = struct {
                 line.inset[i] = 0;
                 line.inset_percent[i] = 0;
             };
+        }
+    }
+
+    /// How long the lines of box `owner` are together: of a block, those of the texts in it that they are at.
+    noinline fn decorated(self: *const Painter, owner: Index) f64 {
+        const tree = self.tree;
+        var length: f64 = 0;
+        for (tree.fragmentsOf(tree.get(owner))) |*piece| length += piece.width;
+        if (tree.get(owner).kind == .inline_box) return length;
+        var at = owner;
+        while (true) {
+            const box = tree.get(at);
+            const goes_in = at == owner or box.kind == .inline_box or box.inFlow() and box.isBlockLevel();
+            if (box.kind == .text) for (tree.shownFragments(at)) |*piece| {
+                length += piece.width;
+            };
+            if (goes_in and box.first_child != box_tree.none) {
+                at = box.first_child;
+                continue;
+            }
+            while (tree.get(at).next_sibling == box_tree.none) {
+                if (at == owner) return length;
+                at = tree.get(at).parent;
+            }
+            if (at == owner) return length;
+            at = tree.get(at).next_sibling;
         }
     }
 
