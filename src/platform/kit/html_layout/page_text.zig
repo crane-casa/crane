@@ -25,6 +25,7 @@ const bidi = @import("bidi.zig");
 const box_tree = @import("box_tree.zig");
 const columns = @import("columns.zig");
 const first_letter = @import("first_letter.zig");
+const first_line = @import("first_line.zig");
 const fragments = @import("fragments.zig");
 const letters_mod = @import("letters.zig");
 const source_mod = @import("source.zig");
@@ -327,8 +328,8 @@ pub const Asked = struct {
         }
         if (far > 0) {
             // The first line is as high as its block begins.
-            const first_line = @min(top, self.contentTop(index));
-            if (on_line.ptr == all.items.ptr and point.y < first_line) return self.edgeOf(&on_line[0], .start);
+            const first_top = @min(top, self.contentTop(index));
+            if (on_line.ptr == all.items.ptr and point.y < first_top) return self.edgeOf(&on_line[0], .start);
             if (&on_line[on_line.len - 1] == &all.items[all.items.len - 1] and point.y >= top) return self.edgeOf(lastOn(on_line), .end);
         }
         return self.nearestOn(on_line, point, null);
@@ -792,8 +793,20 @@ pub const Asked = struct {
             made.before = self.endBefore(index);
             made.text = box_tree.shownOf(self.tree, self.reader, index);
         }
+        const under = if (self.tree.under.count() == 0) null else self.tree.under.getPtr(index);
+        const own_style, const own_text = .{ made.style, made.text };
+        if (under) |other| {
+            const there = try self.reader.scratch.create(Line.Under);
+            there.* = .{ .style = other.style, .text = try self.shownUnder(index, other) };
+            // (That one read another text.)
+            made.text = box_tree.shownOf(self.tree, self.reader, index);
+            made.under = there;
+        }
         if (runs) |own| {
-            for (rects, own, 0..) |rect, run, i| try made.fillRun(origin.rect(rect), run, i == 0);
+            for (rects, own, 0..) |rect, run, i| {
+                made.isOn(i, if (under) |other| other.count else 0, own_style, own_text);
+                try made.fillRun(origin.rect(rect), run, i == 0);
+            }
             try made.finish();
             return made.lines.items;
         }
@@ -804,12 +817,24 @@ pub const Asked = struct {
             const at = origin.rect(rect);
             // The hyphen that a line ends with has one of its own beside that of the letters (inline.zig `collectFragments`).
             const is_first = i == 0;
-            const ends_with_hyphen = i + 1 < rects.len and isHyphenOf(rects[i + 1], rect, hyphen);
+            made.isOn(i, if (under) |other| other.count else 0, own_style, own_text);
+            const ends_with_hyphen = i + 1 < rects.len and isHyphenOf(rects[i + 1], rect, if (made.style == own_style) hyphen else Font.of(made.style).hyphen(made.style));
             if (ends_with_hyphen) i += 1;
-            try made.fill(at, if (ends_with_hyphen) hyphen else 0, is_first, is_first and begins_with_space);
+            try made.fill(at, if (ends_with_hyphen) rects[i].width else 0, is_first, is_first and begins_with_space);
         }
         try made.finish();
         return made.lines.items;
+    }
+
+    /// What is shown for the text of box `index` on the first line that it stands on, which has the style of `under`: in the scratch.
+    fn shownUnder(self: Asked, index: Index, under: *const first_line.Under) Allocator.Error!Text {
+        const kept = self.tree.first_lines.getPtr(under.line) orelse return box_tree.shownOf(self.tree, self.reader, index);
+        self.reader.onFirstLine(kept.blocks.items);
+        defer self.reader.onFirstLine(&.{});
+        const text = box_tree.shownIn(self.tree, self.reader, index, under.style);
+        const scratch = self.reader.scratch;
+        const starts: ?[*]const u32 = if (text.starts) |own| (try scratch.dupe(u32, own[0 .. text.own.len + 1])).ptr else null;
+        return .{ .own = try scratch.dupe(u8, text.own), .shown = try scratch.dupe(u8, text.shown), .starts = starts, .base = text.base };
     }
 
     /// Where the line has come to that the text of box `index` goes on, as high as its letters: at the end
@@ -978,6 +1003,16 @@ const Made = struct {
     /// What is before it is in the lines, or on none.
     at: usize = 0,
     lines: std.ArrayList(Line) = .empty,
+    /// How the text is on the first line, if it is otherwise there.
+    under: ?*const Line.Under = null,
+
+    /// Fragment `i` comes next, one of the `count` that are on that line or one behind them, which are in `style` and show `text`.
+    fn isOn(self: *Made, i: usize, count: usize, style: *const LayoutStyle, text: Text) void {
+        const under = self.under orelse return;
+        self.style = if (i < count) under.style else style;
+        self.text = if (i < count) under.text else text;
+        if (i >= count) self.under = null;
+    }
 
     /// The lines that the line breaks end which come before the letters from `shown` on, those with `rect`. The first one is that of the line before
     /// it, or of what stands before the text.
@@ -1016,6 +1051,7 @@ const Made = struct {
             .baseline = Font.of(self.style).ascent(),
             .level = run.level,
             .spread = run.spread,
+            .under = self.under,
         });
     }
 
@@ -1035,6 +1071,7 @@ const Made = struct {
             .height = rect.height,
             .baseline = Font.of(self.style).ascent(),
             .hyphen = hyphen,
+            .under = self.under,
         });
     }
 
@@ -1162,7 +1199,7 @@ pub const Drawn = struct {
                 const character = text_metrics.decoded(self.shown, &at);
                 const own = self.shown[0..at];
                 self.shown = self.shown[at..];
-                const font: Font = .of(self.style);
+                const font: Font = .of(self.styleOn(line));
                 const width = font.width(own);
                 const x = self.x;
                 self.x += width;
@@ -1179,7 +1216,7 @@ pub const Drawn = struct {
             const letter = self.letters.?.next() orelse {
                 if (line.hyphen != 0 and !self.has_hyphen) {
                     self.has_hyphen = true;
-                    self.shown = Font.of(self.style).hyphenText(self.style);
+                    self.shown = Font.of(self.styleOn(line)).hyphenText(self.styleOn(line));
                     self.x = line.right - line.hyphen;
                     continue;
                 }
@@ -1188,9 +1225,26 @@ pub const Drawn = struct {
                 self.line += 1;
                 continue;
             };
-            self.shown = self.text.shownFor(before, self.letters.?.at - before);
+            const text: *const Text = if (line.under) |under| &under.text else &self.text;
+            self.shown = text.shownFor(before, self.letters.?.at - before);
             self.x = letter.left;
         }
+    }
+
+    fn styleOn(self: *const Drawn, line: *const Line) *const LayoutStyle {
+        return if (line.under) |under| under.style else self.style;
+    }
+
+    /// Those of its lines that are on a first line of another style (first_line.zig): they are the first ones, and the others are left in this one.
+    pub fn takeFirst(self: *Drawn) ?Drawn {
+        var count: usize = 0;
+        while (count < self.lines.len and self.lines[count].under != null) count += 1;
+        if (count == 0) return null;
+        var out = self.*;
+        out.style = self.lines[0].under.?.style;
+        out.lines = self.lines[0..count];
+        self.lines = self.lines[count..];
+        return out;
     }
 
     /// One that has no room of its own and is seen all the same: an accent that stands on the letter before it.
@@ -1463,7 +1517,7 @@ fn edgeOn(line: *const Line, style: *const LayoutStyle, text: Text, offset: usiz
 
 /// Its letters, from left to right.
 fn lettersOf(line: *const Line, style: *const LayoutStyle, text: Text) Letters {
-    var letters: Letters = .of(style, text, line.first, line.last, line.left);
+    var letters: Letters = if (line.under) |under| .of(under.style, under.text, line.first, line.last, line.left) else .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
     letters.hyphen = line.hyphen;
     letters.spread = line.spread;

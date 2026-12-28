@@ -226,6 +226,7 @@ const Reader = struct {
         var declared: []const u8 = "";
         var named: []const u8 = "";
         var letter: []const u8 = "";
+        var line: []const u8 = "";
         const created = try tree.element(parent, name, style);
         while (true) {
             attributes = std.mem.trimStart(u8, attributes, " \n");
@@ -237,7 +238,7 @@ const Reader = struct {
             const to = std.mem.indexOfScalarPos(u8, attributes, from, if (quoted) '"' else ' ') orelse attributes.len;
             const value = attributes[from..to];
             attributes = attributes[@min(attributes.len, to + 1)..];
-            if (std.mem.eql(u8, key, "style")) declared = value else if (std.mem.eql(u8, key, "t")) named = value else if (std.mem.eql(u8, key, "letter")) letter = value else try tree.setAttribute(created, key, value);
+            if (std.mem.eql(u8, key, "style")) declared = value else if (std.mem.eql(u8, key, "t")) named = value else if (std.mem.eql(u8, key, "letter")) letter = value else if (std.mem.eql(u8, key, "line")) line = value else try tree.setAttribute(created, key, value);
         }
         // Its box is in that of the nearest one that has any.
         var up = parent;
@@ -257,6 +258,14 @@ const Reader = struct {
             try Style.read(self.page.grids.allocator(), own, letter, &style);
             tree.at(created).letter = own;
             style.first_letter = .of_one;
+        }
+        // (`line="..."`: the same of its ::first-line.)
+        if (line.len != 0) {
+            const own = try self.page.grids.allocator().create(LayoutStyle);
+            own.* = inherited(&style);
+            try Style.read(self.page.grids.allocator(), own, line, &style);
+            tree.at(created).line = own;
+            style.has_first_line = true;
         }
         tree.at(created).style = style;
         // (The layout asks for round corners where a point is in a box: they are no part of a style.)

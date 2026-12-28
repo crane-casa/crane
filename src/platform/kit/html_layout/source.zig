@@ -94,6 +94,12 @@ pub const Reader = struct {
         return node;
     }
 
+    /// What is asked from here on is of what stands on the first line of `blocks`, or anywhere if there are none (LayoutSource.onFirstLine).
+    pub fn onFirstLine(self: Reader, blocks: []const LayoutNode) void {
+        const tell = self.source.onFirstLine orelse return;
+        tell(self.source.context, blocks.ptr, @intCast(blocks.len));
+    }
+
     /// The pass's number for what `style` would answer for `node`
     /// (LayoutSource.styleNumber; GitHub #847); 0 when there is none.
     pub fn styleNumber(self: Reader, node: LayoutNode) u32 {

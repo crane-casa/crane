@@ -18,6 +18,7 @@ const platform = @import("platform");
 const bidi = @import("bidi.zig");
 const block = @import("block.zig");
 const box_tree = @import("box_tree.zig");
+const first_line = @import("first_line.zig");
 const inline_layout = @import("inline.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
@@ -233,6 +234,8 @@ pub const Placing = struct {
     lines: []const Line,
     /// Anything is on the lines but boxes out of the flow (inline.zig `Shown`).
     in_flow: bool,
+    /// The styles of what is on the first line, where those are others.
+    first: ?*first_line.Kept = null,
     spans: std.ArrayList(Span) = .empty,
     /// The inline boxes that go on from the line before.
     open: std.ArrayList(Index) = .empty,
@@ -278,7 +281,9 @@ pub const Placing = struct {
     /// All of them; `paragraphs`: `resolve`'s.
     pub fn all(self: *Placing, paragraphs: []const Paragraph) Allocator.Error!void {
         var paragraph: usize = 0;
+        defer if (self.first) |first| first.set(self.ctx.tree, false);
         for (self.lines, 0..) |*own, i| {
+            if (self.first) |first| first.set(self.ctx.tree, i == 0);
             while (paragraph + 1 < paragraphs.len and paragraphs[paragraph].end <= own.start) paragraph += 1;
             try self.line(i, if (paragraphs.len == 0) 0 else paragraphs[paragraph].level);
         }

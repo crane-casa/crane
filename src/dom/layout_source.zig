@@ -184,6 +184,8 @@ pub const Source = struct {
     /// What each ::first-letter that a layout has a box of is in, by the number of its block (`letterStyle`).
     // tombstones: nothing is taken out but all of them at once.
     letters: std.AutoHashMapUnmanaged(u64, LayoutNode) = .empty,
+    /// What is asked is asked of a first line (`onFirstLine`).
+    line: Line = .{},
     /// The Browser's platform, which `revision` reads the environment's
     /// revision from (html.platform_state sets it with the source): a
     /// read's revision asks no supplement lookup for it.
@@ -258,6 +260,10 @@ pub const Source = struct {
             if (pass.reader) |*reader| reader.deinit();
             pass.numbered.deinit(self.allocator);
         }
+        self.line.leave();
+        self.line.blocks.deinit(self.allocator);
+        self.line.layers.deinit(self.allocator);
+        self.line.styles.deinit(self.allocator);
         self.scratch.deinit(self.allocator);
         self.shown.deinit(self.allocator);
         self.steps.deinit(self.allocator);
@@ -288,6 +294,8 @@ pub const Source = struct {
     /// renderer asks of a node it was told of - whether its style changed, its
     /// number, its values - is one read of the style engine (GitHub #847).
     fn heldStyleOf(self: *Source, id: LayoutNode, element: *Instance) style_engine.Error!?style_engine.HeldStyle {
+        // held-style: the caller releases it
+        if (self.line.isOn()) return self.readStyleOf(element, null);
         const pass = self.openPass() orelse {
             return style_engine.computedStyle(element, null);
         };
@@ -316,6 +324,12 @@ pub const Source = struct {
     /// The computed style of `element`, or of its pseudo-element `pseudo`, held
     /// for the caller: the one that is there, where it is current, else read.
     pub fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+        if (self.line.isOn()) if (try self.styleOnLine(element, pseudo)) |on_line| return on_line;
+        return self.styleAnywhere(element, pseudo);
+    }
+
+    /// The same, whatever line it is asked of.
+    pub fn styleAnywhere(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
         if (pseudo) |pseudo_name| if (self.letters.count() != 0 and std.mem.eql(u8, pseudo_name, pseudoName(.first_letter))) return self.styleOfLetter(element);
         const reader = self.passReader() orelse {
             return style_engine.computedStyle(element, pseudo);
@@ -335,6 +349,44 @@ pub const Source = struct {
         const above = (try self.readStyleOf(around.node, if (around.pseudo == .none) null else pseudoName(around.pseudo))) orelse return null;
         defer above.release();
         return style_engine.styleUnder(element, pseudoName(.first_letter), above.style);
+    }
+
+    /// The style that `element`, or its pseudo-element `pseudo`, has on the first line that is asked of; null where it is not in the block of that.
+    fn styleOnLine(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+        const blocks = self.line.blocks.items;
+        const block = (self.resolveRead(blocks[blocks.len - 1]) orelse return null).node;
+        const own = pseudo orelse return self.elementOnLine(element, block);
+        const is_letter = std.mem.eql(u8, own, pseudoName(.first_letter));
+        if (!is_letter and !std.mem.eql(u8, own, pseudoName(.before)) and !std.mem.eql(u8, own, pseudoName(.after))) return null;
+        const around: Resolved = if (is_letter) self.resolveRead(self.letters.get(idOf(element, .none).id) orelse return null) orelse return null else .{ .node = element, .pseudo = .none };
+        const above = (try if (around.pseudo == .none) self.elementOnLine(around.node, block) else self.styleOnLine(around.node, pseudoName(around.pseudo))) orelse return null;
+        defer above.release();
+        return style_engine.styleUnder(element, own, above.style);
+    }
+
+    /// `element` in `block`, or this itself: "the first-line pseudo-element ... inherits" from the block as the innermost of those that have one there, and what is on the line from that.
+    fn elementOnLine(self: *Source, element: *Instance, block: *Instance) style_engine.Error!?style_engine.HeldStyle {
+        const line = &self.line;
+        if (line.styles.get(element)) |known| return held_style.hold(element.ctx, known.style);
+        var made: style_engine.HeldStyle = undefined;
+        if (element == block) {
+            made = (try self.styleAnywhere(block, null)) orelse return null;
+            errdefer made.release();
+            for (line.blocks.items) |one| {
+                const its = (self.resolveRead(one) orelse continue).node;
+                const above = made;
+                made = (try style_engine.styleUnder(its, "first-line", above.style)) orelse continue;
+                above.release();
+                try line.layers.append(self.allocator, .{ .node = its, .held = held_style.hold(element.ctx, made.style) });
+            }
+        } else {
+            const above = (try self.elementOnLine(self.elementAround(element) orelse return null, block)) orelse return null;
+            defer above.release();
+            made = (try style_engine.styleUnder(element, null, above.style)) orelse return null;
+        }
+        errdefer made.release();
+        try line.styles.put(self.allocator, element, made);
+        return held_style.hold(element.ctx, made.style);
     }
 
     /// The reader of the innermost open pass, its scope opened now if this is
@@ -408,6 +460,7 @@ pub const Source = struct {
             .boxesMade = boxesMade,
             .shownText = shownText,
             .letterStyle = letterStyle,
+            .onFirstLine = onFirstLine,
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
@@ -1138,6 +1191,35 @@ fn letterStyle(context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out:
     return if (style(context, node, out)) node else .none;
 }
 
+/// What is asked is asked of the first line of `blocks` (LayoutSource.onFirstLine).
+fn onFirstLine(context: ?*anyopaque, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void {
+    const source = sourceOf(context);
+    source.line.leave();
+    if (count != 0) source.line.blocks.appendSlice(source.allocator, blocks.?[0..count]) catch noteOutOfMemory(source);
+}
+
+/// The blocks that the line which is asked of is the first one of, the outermost first, and the styles that were made for it: held until another one is asked of.
+pub const Line = struct {
+    blocks: std.ArrayList(LayoutNode) = .empty,
+    /// What each ::first-line says that there is, in that order.
+    layers: std.ArrayList(Layer) = .empty,
+    styles: std.AutoArrayHashMapUnmanaged(*Instance, style_engine.HeldStyle) = .empty,
+
+    pub const Layer = struct { node: *Instance, held: style_engine.HeldStyle };
+
+    pub fn isOn(self: *const Line) bool {
+        return self.blocks.items.len != 0;
+    }
+
+    fn leave(self: *Line) void {
+        for (self.styles.values()) |held| held.release();
+        self.styles.clearRetainingCapacity();
+        for (self.layers.items) |*layer| layer.held.release();
+        self.layers.clearRetainingCapacity();
+        self.blocks.clearRetainingCapacity();
+    }
+};
+
 /// What a pseudo-element of `element` has written in its box, as the layout of the Browser of `source` reads it: until the next read.
 pub fn generatedTextOf(source: *Source, element: *Instance, pseudo: Pseudo) []const u8 {
     return text(source, idOf(element, pseudo)).slice();
@@ -1557,14 +1639,15 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.size_container = source.isContainer(resolved.node, held.style);
         if (state) |s| if (s.cached) |*cached| {
             if (cached.generated.first_letter and holdsLines(&out.display)) out.first_letter = if (isDutch(resolved.nodeBase())) .of_two else .of_one;
+            out.has_first_line = cached.generated.first_line and holdsLines(&out.display);
         };
         // What was answered is the layout's now (`styleChanged`).
-        if (state) |s| s.layout.answered(now.bits());
+        if (state) |s| if (!source.line.isOn()) s.layout.answered(now.bits());
     } else {
         if (breaksByLanguage(held.style)) if (bridge.getNodeBase(resolved.node)) |node| {
             out.line_break_ideographic = isIdeographic(node);
         };
-        if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
+        if (state) |s| if (!source.line.isOn()) s.layout.answeredPseudo(@tagName(resolved.pseudo));
     }
     const effects: Effects = .of(held.style, resolved.pseudo == .none and isDocumentElement(resolved.node));
     out.holds = effects.holds;

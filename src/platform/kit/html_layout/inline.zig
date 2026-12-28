@@ -39,6 +39,7 @@ const block = @import("block.zig");
 const line_order = @import("line_order.zig");
 const line_breaks = @import("line_breaks.zig");
 const columns = @import("columns.zig");
+const first_line = @import("first_line.zig");
 const style_mod = @import("style.zig");
 const text_trim = @import("text_trim.zig");
 const text_metrics = @import("text_metrics.zig");
@@ -695,6 +696,26 @@ pub const Collector = struct {
         }
     };
 
+    /// The pieces from where `piece`, one of the same content in another style, begins: a word that this is a part of is parted.
+    noinline fn onFrom(self: *Collector, piece: *const Piece) Allocator.Error![]Piece {
+        const pieces = self.pieces.items;
+        const is_text = piece.kind == .word or piece.kind == .space or piece.kind == .forced_break and self.ctx.tree.get(piece.box).kind == .text;
+        for (pieces, 0..) |*own, i| {
+            if (own.box != piece.box) continue;
+            if (!is_text) if (own.kind == piece.kind) return pieces[i..] else continue;
+            if (own.from + own.len <= piece.from and own.len != 0) continue;
+            if (own.from < piece.from) {
+                const letters = box_tree.shownOf(self.ctx.tree, self.ctx.reader, own.box).shown;
+                own.len = own.from + own.len - piece.from;
+                own.from = piece.from;
+                const style = self.ctx.tree.get(own.box).style;
+                own.width = Font.of(style).width(letters[@min(own.from, letters.len)..@min(own.from + own.len, letters.len)]);
+            }
+            return pieces[i..];
+        }
+        return pieces[pieces.len..];
+    }
+
     fn appendLetters(self: *Collector, out: *std.ArrayList(Piece), letters: *Letters, piece: Piece) Allocator.Error!void {
         const style = self.ctx.tree.get(piece.box).style;
         if (piece.kind != .word or style.overflow_wrap == .normal or style.text_wrap_mode != .wrap) return out.append(self.allocator, piece);
@@ -803,6 +824,7 @@ pub fn layout(ctx: *block.Context, index: Index, available: *const block.Availab
     // geo2-21, geo2-23]); an inline-block inside it takes the next depth.
     const level = try ctx.scratch.enter();
     defer level.leave();
+    if (ctx.tree.has_first_lines) if (ctx.tree.first_lines.getPtr(index)) |first| return layoutWithFirst(ctx, level.allocator(), first, index, available, top_separated, parent_top, lines);
     var collector: Collector = .{ .ctx = ctx, .allocator = level.allocator(), .available = available.*, .container_width = available.width };
     collector.turns = ctx.tree.get(index).style.direction == .rtl;
     // Room for a short paragraph's pieces at once: an arena's list that
@@ -825,6 +847,67 @@ noinline fn inLines(collector: *Collector, index: Index, top_separated: bool, pa
     const chosen = collector.ctx.tree.get(index).style.text_wrap_style;
     if (chosen == .auto or !breaker.mayChoose(collector)) try breaker.breakLines(collector.pieces.items) else try breaker.choose(collector.pieces.items, chosen);
     try breaker.finish(collector, index);
+    lines.* = breaker.result;
+}
+
+/// `layout` of a block whose first line looks otherwise (first_line.zig): its pieces as they are on that, which is filled with them, and then those behind it as they are anywhere.
+noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *first_line.Kept, index: Index, available: *const block.Available, top_separated: bool, parent_top: *box_tree.Strut, lines: *Lines) Allocator.Error!void {
+    const tree = ctx.tree;
+    first.begin(tree);
+    var there: Collector = .{ .ctx = ctx, .allocator = scratch, .available = available.*, .container_width = available.width, .turns = tree.get(index).style.direction == .rtl };
+    var breaker: Breaker = undefined;
+    var at: usize = 0;
+    {
+        ctx.reader.onFirstLine(first.blocks.items);
+        first.set(tree, true);
+        defer {
+            first.set(tree, false);
+            ctx.reader.onFirstLine(&.{});
+        }
+        try there.collect(index);
+        if (there.pieces.items.len == 0) return;
+        if (there.may_split) try there.splitLongWords(there.container_width, indentOf(tree, index, there.container_width));
+        if (there.turns) try line_order.resolve(&there, index);
+        try breaker.begin(&there, index, top_separated, parent_top);
+        breaker.first = first;
+        // (One that a float has emptied is none yet.)
+        while (true) {
+            breaker.most = breaker.lines.items.len + 1;
+            const goes_on = try breaker.breakTo(there.pieces.items, &at);
+            const made = breaker.lines.items;
+            if (!goes_on or made.len == 0 or !made[made.len - 1].emptied) break;
+        }
+        breaker.most = std.math.maxInt(usize);
+    }
+    try first.narrow(scratch, there.pieces.items[0..at]);
+    if (at < there.pieces.items.len) {
+        var rest: Collector = .{ .ctx = ctx, .allocator = scratch, .available = available.*, .container_width = available.width, .turns = there.turns };
+        try rest.collect(index);
+        if (rest.may_split) try rest.splitLongWords(rest.container_width, 0);
+        const tail = try rest.onFrom(&there.pieces.items[at]);
+        // (A float that stands already is where it is.)
+        for (there.pieces.items[at..]) |*piece| if (piece.kind == .out_of_flow and piece.placed) for (tail) |*own| if (own.kind == .out_of_flow and own.box == piece.box) {
+            own.* = piece.*;
+        };
+        var pieces: std.ArrayList(Piece) = .empty;
+        try pieces.appendSlice(scratch, there.pieces.items[0..at]);
+        try pieces.appendSlice(scratch, tail);
+        there.pieces = pieces;
+        there.has_block = there.has_block or rest.has_block;
+        there.paragraphs = .empty;
+        there.turns = there.turns or rest.turns;
+        // (What is on the first line has one level each, and keeps it.)
+        if (there.turns) try line_order.resolve(&there, index);
+        breaker.goOn(&there);
+        while (true) {
+            if (!try breaker.breakTo(there.pieces.items, &at)) break;
+            try breaker.placeBlock(there.pieces.items[at].box, at);
+            breaker.result.height = breaker.stack.next();
+            at += 1;
+        }
+    }
+    try breaker.finish(&there, index);
+    first.area = breaker.areaOfFirst(there.pieces.items);
     lines.* = breaker.result;
 }
 
@@ -860,6 +943,10 @@ pub const TextLine = struct {
     level: bidi.Level = 0,
     /// How much wider its spaces are than in the font (`Line.spread`).
     spread: f64 = 0,
+    /// It is on a first line where the text is in another style, and may be shown as another one (first_line.zig).
+    under: ?*const Under = null,
+
+    pub const Under = struct { style: *const LayoutStyle, text: text_metrics.Text };
 };
 
 /// Where a layout's lines go to when they are asked for.
@@ -1107,6 +1194,8 @@ const Breaker = struct {
     cut: ?usize = null,
     /// The directions that the lines run in, where some letters run the other way (`Collector.turns`).
     paragraphs: []const line_order.Paragraph = &.{},
+    /// The styles of what is on the first line, where those are others.
+    first: ?*first_line.Kept = null,
     /// So much less room than there is have the lines from number `narrow_from` on (`choose`), and there are no more than `most` made.
     narrow: f64 = 0,
     narrow_from: usize = 0,
@@ -1152,6 +1241,40 @@ const Breaker = struct {
         try self.lines.ensureTotalCapacity(self.allocator, 4);
     }
 
+    /// The first line is full, and those behind it have the block's own style. (What is `collector`'s now has the pieces of all of them.)
+    noinline fn goOn(self: *Breaker, collector: *const Collector) void {
+        const style = self.ctx.tree.get(self.index).style;
+        self.line_estimate = style_mod.lineHeight(style, Font.of(style));
+        self.strut = metricsOf(style, Font.of(style));
+        self.tabs = Font.of(style).tabsOf(style);
+        self.has_block = collector.has_block;
+        self.paragraphs = collector.paragraphs.items;
+    }
+
+    /// The styles are those of line `at`.
+    fn styledAs(self: *const Breaker, at: usize) void {
+        if (self.first) |first| first.set(self.ctx.tree, at == 0);
+    }
+
+    /// Where the letters of the first line are, once they have their places.
+    noinline fn areaOfFirst(self: *const Breaker, pieces: []const Piece) platform.Rect {
+        if (self.lines.items.len == 0) return .{};
+        const line = &self.lines.items[0];
+        if (!line.visible or line.block) return .{};
+        var from = std.math.inf(f64);
+        var to = -from;
+        for (pieces[line.start..line.end]) |*piece| {
+            if (piece.skipped or piece.kind == .out_of_flow) continue;
+            from = @min(from, piece.x);
+            to = @max(to, piece.x + if (piece.kind == .forced_break) 0 else piece.width);
+        }
+        if (to <= from) return .{};
+        self.styledAs(0);
+        defer self.styledAs(1);
+        const font: Font = .of(self.ctx.tree.get(self.index).style);
+        return .{ .x = from, .y = line.top + line.baseline - font.ascent(), .width = to - from, .height = font.ascent() + font.descent() };
+    }
+
     /// Every line has its height: what stands on it has its place, and the inline
     /// boxes their fragments.
     noinline fn finish(self: *Breaker, collector: *const Collector, index: Index) Allocator.Error!void {
@@ -1164,15 +1287,20 @@ const Breaker = struct {
         // One that is on a line and was met on none stands at the corner of its container, over what is there.
         if (builtin.mode == .debug) for (pieces) |*p| if (self.isWaitingFloat(p)) std.debug.panic("html_layout: a float that was put nowhere", .{});
         if (collector.turns) {
-            var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .pieces = pieces, .lines = lines, .in_flow = in_flow };
+            var placing: line_order.Placing = .{ .ctx = self.ctx, .scratch = self.allocator, .index = index, .width = self.width, .pieces = pieces, .lines = lines, .in_flow = in_flow, .first = self.first };
             try placing.all(collector.paragraphs.items);
             for (try tree.setLineTops(self.ctx.allocator, index, lines.len), lines) |*own, *line| own.* = line.top;
-            try keepFragments(self.ctx, self.allocator, placing.spans.items, lines, cut);
+            try keepFragments(self.ctx, self.allocator, placing.spans.items, lines, cut, self.first);
         } else {
-            for (lines) |*line| try place(self.ctx, index, self.width, pieces, line, in_flow);
+            defer self.styledAs(1);
+            for (lines, 0..) |*line, i| {
+                self.styledAs(i);
+                try place(self.ctx, index, self.width, pieces, line, in_flow);
+            }
+            self.styledAs(1);
             // The text of a control is asked for its lines, and for nothing else.
             if (self.ctx.lines_of_text) |out| try keepLines(&self.ctx.tree.given_text.?, pieces, lines, out) else {
-                try keepFragments(self.ctx, self.allocator, try spansOf(tree, self.allocator, pieces, lines), lines, cut);
+                try keepFragments(self.ctx, self.allocator, try spansOf(tree, self.allocator, pieces, lines), lines, cut, self.first);
             }
         }
         if (cut < lines.len) for (pieces[lines[cut].start..]) |*p| switch (p.kind) {
@@ -2474,8 +2602,9 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
 /// The fragments of each inline box and text box in the context: one rect
 /// per span that it has (CSS 2 9.4.2, CSSOM View 6's getClientRects: the
 /// border box of each fragment). Those of the lines from `cut` on are cut off.
-fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: []const Line, cut: usize) Allocator.Error!void {
+fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: []const Line, cut: usize, first_of_block: ?*first_line.Kept) Allocator.Error!void {
     const tree = ctx.tree;
+    defer if (first_of_block) |kept| kept.set(tree, false);
     // Fragments in box order: each box's spans, in the order they were
     // met (line by line), become its rects - the spans sorted by box, stably.
     sorting.stable(Span, spans, {}, struct {
@@ -2500,7 +2629,12 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
         var area: ?platform.Rect = null;
         var on_block_line = false;
         var shown: ?usize = null;
+        var on_first: usize = 0;
         for (own) |sp| {
+            if (first_of_block) |kept| kept.set(tree, sp.line == 0);
+            defer if (sp.line == 0) {
+                on_first = rects.items.len;
+            };
             if (sp.line >= cut and shown == null) shown = rects.items.len;
             const line = lines[sp.line];
             if (!line.visible and b.kind == .text) continue;
@@ -2540,6 +2674,10 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             try rects.append(scratch, rect);
             if (sp.run.last != 0) try runs.append(scratch, sp.run);
             area = if (area) |a| around(a, rect) else rect;
+        }
+        if (first_of_block) |kept| {
+            kept.set(tree, false);
+            try kept.stands(tree, ctx.allocator, box_index, on_first);
         }
         if (on_block_line) try tree.setLineArea(ctx.allocator, box_index, area orelse .{});
         // In the box's own slots while they are enough (Tree.reserveFragments).
@@ -2581,7 +2719,29 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
     // place here.
     var collector: Collector = .{ .ctx = ctx, .allocator = level.allocator(), .available = .{ .width = 0, .height = null }, .container_width = 0 };
     try flatten(&collector, index);
-    return widthsOf(&collector, index);
+    const own = try widthsOf(&collector, index);
+    if (ctx.tree.has_first_lines) if (ctx.tree.first_lines.getPtr(index)) |first| return withFirst(ctx, level.allocator(), index, first, own, collector.pieces.items);
+    return own;
+}
+
+/// How wide a block with another first line is, `own` without that: at the most as wide as all of it on that one, unless a line break ends it.
+noinline fn withFirst(ctx: *block.Context, scratch: Allocator, index: Index, first: *first_line.Kept, own: block.Intrinsic, pieces: []const Piece) Allocator.Error!block.Intrinsic {
+    first.begin(ctx.tree);
+    ctx.reader.onFirstLine(first.blocks.items);
+    first.set(ctx.tree, true);
+    defer {
+        first.set(ctx.tree, false);
+        ctx.reader.onFirstLine(&.{});
+    }
+    var collector: Collector = .{ .ctx = ctx, .allocator = scratch, .available = .{ .width = 0, .height = null }, .container_width = 0 };
+    try flatten(&collector, index);
+    const there = try widthsOf(&collector, index);
+    const ends = for (pieces) |*piece| {
+        if (piece.kind == .forced_break or piece.kind == .block) break true;
+    } else false;
+    const max = if (ends) @max(own.max, there.max) else there.max;
+    // APPROXIMATION: at the least as wide as its widest word on either, but for one of a single word, which is on the first line.
+    return .{ .min = if (there.min >= there.max) there.min else @min(max, @max(own.min, there.min)), .max = max };
 }
 
 /// The table cell width calculation quirk (Quirks Mode 3.8): in how narrow such a cell can be, a picture "must not have a soft wrap opportunity before or after"

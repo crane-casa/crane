@@ -1084,7 +1084,7 @@ fn linesOf(source: *Source, picturing: *Picturing, scratch: Allocator, element: 
     if (!is_pseudo) for (picturing.lines.items) |*line| {
         line.owner = layout_source.idOf(element, .none);
     };
-    if (endsLines(own)) return;
+    if (endsLines(own) or !is_pseudo and try addBlockLines(source, picturing, scratch, element)) return;
     var at: ?*Instance = if (is_pseudo) element else source.elementAround(element);
     while (at) |around| : (at = source.elementAround(around)) {
         const held = (try source.readStyleOf(around, null)) orelse break;
@@ -1092,9 +1092,30 @@ fn linesOf(source: *Source, picturing: *Picturing, scratch: Allocator, element: 
         const before = picturing.lines.items.len;
         try addLines(picturing, scratch, held.style);
         for (picturing.lines.items[before..]) |*line| line.owner = layout_source.idOf(around, .none);
-        if (endsLines(held.style)) break;
+        if (endsLines(held.style) or try addBlockLines(source, picturing, scratch, around)) break;
     }
     std.mem.reverse(platform.TextLine, picturing.lines.items);
+}
+
+/// The lines of the block whose first line is asked of, if `element` is that: its style there is that of its own ::first-line, and around this are those of the blocks around it, and the block itself. Whether
+/// they go no farther.
+fn addBlockLines(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance) Error!bool {
+    if (!source.line.isOn()) return false;
+    const blocks = source.line.blocks.items;
+    const id = layout_source.idOf(element, .none);
+    if (blocks[blocks.len - 1].id != id.id) return false;
+    const layers = source.line.layers.items;
+    var i = layers.len -| 1;
+    while (i > 0) {
+        i -= 1;
+        try addLines(picturing, scratch, layers[i].held.style);
+    }
+    const held = (try source.styleAnywhere(element, null)) orelse return true;
+    defer held.release();
+    const before = picturing.lines.items.len;
+    try addLines(picturing, scratch, held.style);
+    for (picturing.lines.items[before..]) |*line| line.owner = id;
+    return endsLines(held.style);
 }
 
 fn endsLines(style: *const ComputedStyle) bool {

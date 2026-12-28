@@ -1665,4 +1665,5 @@ test {
     _ = @import("text_trim_test.zig");
     _ = @import("first_letter.zig");
     _ = @import("first_letter_test.zig");
+    _ = @import("first_line_test.zig");
 }

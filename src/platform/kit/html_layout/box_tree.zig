@@ -67,6 +67,7 @@ const text_metrics = @import("text_metrics.zig");
 const gaps_mod = @import("gaps.zig");
 const ruby = @import("ruby.zig");
 const first_letter = @import("first_letter.zig");
+const first_line = @import("first_line.zig");
 const grid_mod = @import("grid.zig");
 const subgrid_mod = @import("subgrid.zig");
 const columns_mod = @import("columns.zig");
@@ -995,6 +996,10 @@ pub const Tree = struct {
     /// Some block's first letter looks otherwise (first_letter.zig): such a tree too. And which part of its text each box shows where one text is in several.
     has_letters: bool = false,
     text_cuts: std.AutoArrayHashMapUnmanaged(Index, first_letter.Cut) = .empty,
+    /// The first lines that look otherwise, by the box that each is in, and the boxes that stand on them (first_line.zig). `has_first_lines`: some box has a style for one.
+    has_first_lines: bool = false,
+    first_lines: std.AutoArrayHashMapUnmanaged(Index, first_line.Kept) = .empty,
+    under: std.AutoArrayHashMapUnmanaged(Index, first_line.Under) = .empty,
     breaks_columns: bool = false,
     /// Some box is such a container since the last layout, or is none any more: how many are around another one is asked again (`columns.Kept.around`).
     containers_moved: bool = false,
@@ -1229,6 +1234,9 @@ pub const Tree = struct {
         self.across.deinit(allocator);
         self.trims.deinit(allocator);
         self.text_cuts.deinit(allocator);
+        self.dropFirstLines(allocator);
+        self.first_lines.deinit(allocator);
+        self.under.deinit(allocator);
         for (self.answers.values()) |*kept| kept.deinit(allocator);
         self.answers.deinit(allocator);
         self.by_node.deinit(allocator);
@@ -1304,6 +1312,8 @@ pub const Tree = struct {
         self.subgrids.clearRetainingCapacity();
         self.trims.clearRetainingCapacity();
         self.text_cuts.clearRetainingCapacity();
+        self.dropFirstLines(allocator);
+        self.has_first_lines = false;
         self.has_run_ins = false;
         self.has_rubies = false;
         self.has_letters = false;
@@ -1907,6 +1917,12 @@ pub const Tree = struct {
         entry.value_ptr.* = lines;
     }
 
+    fn dropFirstLines(self: *Tree, allocator: Allocator) void {
+        for (self.first_lines.values()) |*kept| kept.deinit(self, allocator);
+        self.first_lines.clearRetainingCapacity();
+        self.under.clearRetainingCapacity();
+    }
+
     pub fn setTrims(self: *Tree, allocator: Allocator, index: Index, sides: text_trim.Sides) Allocator.Error!void {
         if (sides.start or sides.end) try self.trims.put(allocator, index, sides) else _ = self.trims.swapRemove(index);
     }
@@ -1921,6 +1937,7 @@ pub const Tree = struct {
         if (style.display.box == .normal and style.display.outer == .run_in) self.has_run_ins = true;
         if (style.display.box == .normal and style.display.inner == .ruby) self.has_rubies = true;
         if (style.first_letter != .as_it_is) self.has_letters = true;
+        if (style.has_first_line) self.has_first_lines = true;
         if (style.column_span or style.break_before != .auto or style.break_after != .auto) self.breaks_columns = true;
         if (style.column_span) {
             const kept = try self.across.getOrPut(allocator, index);
@@ -3129,6 +3146,7 @@ pub const Builder = struct {
             break;
         }
         if (self.tree.root != none) try self.fixup(self.tree.root);
+        if (self.tree.root != none and self.tree.has_first_lines) try first_line.arrange(self);
     }
 
     /// `Tree.principal` before there is a box, and what that is by.
@@ -4405,8 +4423,13 @@ pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []cons
 
 /// ... and what is shown for it (LayoutStyle.text_transform), borrowed as that is.
 pub fn shownOf(tree: *const Tree, reader: source_mod.Reader, index: Index) text_metrics.Text {
+    return shownIn(tree, reader, index, tree.get(index).style);
+}
+
+/// The same in `style`, that of the box on a first line: the source is asked of that then.
+pub fn shownIn(tree: *const Tree, reader: source_mod.Reader, index: Index, style: *const LayoutStyle) text_metrics.Text {
     if (tree.given_text) |text| return text;
-    if (tree.get(index).style.text_transform == .none) return .same(textOf(tree, reader, index));
+    if (style.text_transform == .none) return .same(textOf(tree, reader, index));
     const around = boxWithText(tree, index) orelse return .{};
     var text = reader.shownText(tree.get(around).node, if (tree.letterAround(index)) |letter| tree.get(letter).node else .none);
     if (tree.get(around).style.picture_count != 0) {
