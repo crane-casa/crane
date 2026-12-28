@@ -44,6 +44,8 @@ pub const Programs = struct {
     /// How many bytes of the compiler's file make a part worth its cost: main.zig's
     /// `default_least`, or this.
     least: ?usize = null,
+    /// Whether the compiler is left behind for the next build (stay.zig).
+    stay: bool = false,
     /// What a program's analysis and what LLVM on one part of it may hold in memory
     /// (`std.Build.Step.max_rss`); 0 says nothing.
     analysis_memory: u64 = 0,
@@ -72,6 +74,7 @@ pub const Programs = struct {
         analysis.setName(b.fmt("analyse {s}", .{said}));
         analysis.step.max_rss = self.analysis_memory;
         if (self.least) |bytes| analysis.addArg(b.fmt("--least={d}", .{bytes}));
+        if (self.stay) analysis.addDirectoryArg2(.{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts/stay" } }, .{ .prefix = "--stay=" });
         _ = analysis.addDepFileOutputArg2("inputs.d", .{ .prefix = "--inputs=" });
         const files = b.allocator.alloc(LazyPath, self.parts) catch @panic("OOM");
         const sums = b.allocator.alloc(LazyPath, self.parts) catch @panic("OOM");

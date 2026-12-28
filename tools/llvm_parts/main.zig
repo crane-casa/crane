@@ -1,7 +1,7 @@
 //! Zig's analysis of one program in a process of its own, and what LLVM gets of it in
 //! several files (GitHub #1817, #1818).
 //!
-//!   llvm_parts [--least=<bytes>] --inputs=<file> (--part=<file> --sum=<file>)... [--shared=<file>
+//!   llvm_parts [--least=<bytes>] [--stay=<directory>] --inputs=<file> (--part=<file> --sum=<file>)... [--shared=<file>
 //!       [--shared-file=<file>]...] [--own=<file> [--own-file=<file>]...] -- <zig> <build-exe|test> <argument>...
 //!
 //! Zig compiles a program as one piece, and LLVM takes the whole of it at once: a
@@ -15,6 +15,9 @@
 //!
 //! `--shared`, `--own`: the program's modules, as program.zig has them, with the root
 //! files that the build makes. Their arguments go before the others.
+//!
+//! `--stay`: the compiler is left behind for the next build of the same program, which finds it
+//! by the directory (stay.zig).
 //!
 //! `--sum`: a sum of the bytes of the part before it, by which the build knows it: the
 //! parts of one program are 180 MB, and the build would read each of them again.
@@ -51,6 +54,7 @@ const check = @import("check.zig");
 const linked = @import("linked.zig");
 const reports = @import("reports.zig");
 const program = @import("program.zig");
+const stay = @import("stay.zig");
 const Server = std.zig.Server;
 const Client = std.zig.Client;
 
@@ -75,6 +79,9 @@ pub fn main(init: std.process.Init) !void {
     _ = args.next();
     var object = false;
     var question: ?enum { linked, reports } = null;
+    // Where the compiler that stays is found, and the socket of the one that this process is for.
+    var stay_in: ?[]const u8 = null;
+    var stay_at: ?[]const u8 = null;
     var programs: std.ArrayList([]const u8) = .empty;
     var least: usize = default_least;
     var kept: ?[]const u8 = null;
@@ -84,6 +91,10 @@ pub fn main(init: std.process.Init) !void {
             while (args.next()) |rest| try argv.append(arena, rest);
         } else if (std.mem.eql(u8, a, "object")) {
             object = true;
+        } else if (std.mem.eql(u8, a, "stay")) {
+            stay_at = args.next() orelse fail("stay where?", .{});
+        } else if (std.mem.startsWith(u8, a, "--stay=")) {
+            stay_in = a["--stay=".len..];
         } else if (std.mem.eql(u8, a, "linked")) {
             question = .linked;
         } else if (std.mem.eql(u8, a, "reports")) {
@@ -106,6 +117,10 @@ pub fn main(init: std.process.Init) !void {
             inputs_path = a["--inputs=".len..];
         } else if (!try shared.take(arena, a, "--shared") and !try own.take(arena, a, "--own")) fail("what is {s}?", .{a});
     }
+    if (stay_at) |socket| {
+        if (argv.items.len != 3) fail("usage: llvm_parts stay <socket> -- <zig> <build-exe|test> <file of the arguments>", .{});
+        return stay.stay(arena, io, socket, argv.items);
+    }
     if (question) |asked| return compare(arena, io, asked == .reports, programs.items, parts.items);
     if (parts.items.len == 0 or sums.items.len != parts.items.len or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> (--part=<file> --sum=<file>)... -- <zig> <build-exe|test> <argument>...", .{});
 
@@ -122,8 +137,9 @@ pub fn main(init: std.process.Init) !void {
     }
     const out = std.fs.path.dirname(parts.items[0]) orelse ".";
     const whole = try std.fs.path.join(arena, &.{ out, "whole.bc" });
-    var inputs = try analyse(arena, io, argv.items, whole);
-    const padded = readPadded(arena, io, whole) catch |first| again: {
+    const stayed = if (stay_in) |where| try analyseByOneThatStays(arena, io, argv.items, where) else null;
+    var inputs = if (stayed) |answer| answer.inputs else try analyse(arena, io, argv.items, whole);
+    const padded = if (stayed) |answer| answer.text else readPadded(arena, io, whole) catch |first| again: {
         // The compiler has the result of this in its cache, from a run that ended
         // before its parts were written, and then it writes no file.
         if (first != error.FileNotFound) return first;
@@ -164,7 +180,7 @@ pub fn main(init: std.process.Init) !void {
         const nothing = try split.nothing(arena, text);
         for (parts.items[worth..], sums.items[worth..]) |path, sum| try writePart(io, path, sum, nothing);
     }
-    try Io.Dir.cwd().deleteFile(io, whole);
+    if (stayed == null) try Io.Dir.cwd().deleteFile(io, whole);
     if (inputs_path) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try rule(arena, inputs) });
 }
 
@@ -334,26 +350,10 @@ const Described = struct {
 
 /// Runs the compiler to its file at `whole`. The files that it read.
 fn analyse(arena: Allocator, io: Io, given: []const []const u8, whole: []const u8) ![]const []const u8 {
-    var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(arena, given);
-    try argv.appendSlice(arena, &.{ "-fllvm", "-fno-libllvm", "-fno-emit-bin", try std.fmt.allocPrint(arena, "--verbose-llvm-bc={s}", .{whole}), "--listen=-" });
-    // The arguments of a program of 1,400 modules go through a file, and are written in it
-    // as the build system writes them: who watches a build reads the program's name there.
     const listed = try std.fmt.allocPrint(arena, "{s}.arguments", .{whole});
-    {
-        var text: std.Io.Writer.Allocating = .init(arena);
-        for (argv.items[2..]) |a| {
-            try text.writer.writeByte('"');
-            for (a) |c| {
-                if (c == '"' or c == '\\') try text.writer.writeByte('\\');
-                try text.writer.writeByte(c);
-            }
-            try text.writer.writeAll("\" ");
-        }
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = listed, .data = text.written() });
-    }
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = listed, .data = try argumentsFor(arena, given, whole, &.{}) });
     defer Io.Dir.cwd().deleteFile(io, listed) catch {};
-    var child = try std.process.spawn(io, .{ .argv = &.{ argv.items[0], argv.items[1], try std.fmt.allocPrint(arena, "@{s}", .{listed}) }, .stdin = .pipe, .stdout = .pipe });
+    var child = try std.process.spawn(io, .{ .argv = &.{ given[0], given[1], try std.fmt.allocPrint(arena, "@{s}", .{listed}) }, .stdin = .pipe, .stdout = .pipe });
     errdefer child.kill(io);
     {
         var writer = child.stdin.?.writer(io, &.{});
@@ -363,30 +363,81 @@ fn analyse(arena: Allocator, io: Io, given: []const []const u8, whole: []const u
     }
     var buffer: [1 << 16]u8 = undefined;
     var reader = child.stdout.?.readerStreaming(io, &buffer);
-    var inputs: []const []const u8 = &.{};
-    var wrong = false;
-    while (true) {
-        const header = reader.interface.takeStruct(Server.Message.Header, .little) catch |err| switch (err) {
+    const said = try hear(arena, io, &reader.interface, given);
+    const term = try child.wait(io);
+    if (said.wrong) std.process.exit(1);
+    if (term != .exited or term.exited != 0) fail("the compiler ended with {f}", .{term});
+    if (said.inputs.len == 0) fail("the compiler did not say what it read", .{});
+    return said.inputs;
+}
+
+/// The compiler's arguments in a file, as the build system writes them: a program has 1,400
+/// modules, and who watches a build reads the program's name there. The compiler writes its file
+/// for LLVM at `whole`.
+fn argumentsFor(arena: Allocator, given: []const []const u8, whole: []const u8, more: []const []const u8) ![]const u8 {
+    const asked = [_][]const u8{ "-fllvm", "-fno-libllvm", "-fno-emit-bin", try std.fmt.allocPrint(arena, "--verbose-llvm-bc={s}", .{whole}), "--listen=-" };
+    var text: std.Io.Writer.Allocating = .init(arena);
+    for ([_][]const []const u8{ given[2..], &asked, more }) |arguments| for (arguments) |a| {
+        try text.writer.writeByte('"');
+        for (a) |c| {
+            if (c == '"' or c == '\\') try text.writer.writeByte('\\');
+            try text.writer.writeByte(c);
+        }
+        try text.writer.writeAll("\" ");
+    };
+    return text.written();
+}
+
+/// The compiler's messages of one update, up to its end or that of the stream.
+const Said = struct { inputs: []const []const u8 = &.{}, wrong: bool = false, all: bool = false };
+
+fn hear(arena: Allocator, io: Io, reader: *Io.Reader, given: []const []const u8) !Said {
+    var said: Said = .{};
+    while (!said.all) {
+        const header = reader.takeStruct(Server.Message.Header, .little) catch |err| switch (err) {
             error.EndOfStream => break,
             else => |e| return e,
         };
-        const body = try reader.interface.readAlloc(arena, header.bytes_len);
+        const body = reader.readAlloc(arena, header.bytes_len) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => |e| return e,
+        };
         switch (header.tag) {
+            // The last of an update's, empty or not.
             .error_bundle => {
+                said.all = true;
                 const errors = try Server.allocErrorBundle(arena, body);
                 if (errors.errorMessageCount() == 0) continue;
                 try errors.renderToStderr(io, .{}, .auto);
-                wrong = true;
+                said.wrong = true;
             },
-            .file_system_inputs => inputs = try pathsOf(arena, body, given),
+            .file_system_inputs => said.inputs = try pathsOf(arena, body, given),
             else => {},
         }
     }
-    const term = try child.wait(io);
-    if (wrong) std.process.exit(1);
-    if (term != .exited or term.exited != 0) fail("the compiler ended with {f}", .{term});
-    if (inputs.len == 0) fail("the compiler did not say what it read", .{});
-    return inputs;
+    return said;
+}
+
+const Stayed = struct { inputs: []const []const u8, text: []const u8 };
+
+/// The same from the compiler that stays in `directory` for just these arguments; null when there
+/// is none and none can be had, or when it ended on the way.
+fn analyseByOneThatStays(arena: Allocator, io: Io, given: []const []const u8, directory: []const u8) !?Stayed {
+    const here = try std.process.currentPathAlloc(io, arena);
+    const place: stay.Place = try .of(arena, directory, try nameOf(arena, io, here, given));
+    const tool = try std.process.executablePathAlloc(io, arena);
+    const stream = try stay.ask(io, place, tool, given, try argumentsFor(arena, given, place.whole, &.{"-fincremental"})) orelse return null;
+    // Until then the file is this process's.
+    defer stream.close(io);
+    var buffer: [1 << 16]u8 = undefined;
+    var reader = stream.reader(io, &buffer);
+    const said = hear(arena, io, &reader.interface, given) catch |err| if (err == error.ReadFailed) return null else return err;
+    if (said.wrong) std.process.exit(1);
+    if (!said.all or said.inputs.len == 0) {
+        std.debug.print("llvm_parts: the compiler that stayed has ended; the program is analysed from nothing\n", .{});
+        return null;
+    }
+    return .{ .inputs = said.inputs, .text = try readPadded(arena, io, place.whole) };
 }
 
 /// The same command with a cache of its own, empty but for what the compiler keeps of
@@ -455,6 +506,7 @@ test {
     _ = check;
     _ = linked;
     _ = reports;
+    _ = stay;
 }
 
 const testing = std.testing;
