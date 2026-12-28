@@ -356,7 +356,7 @@ pub const Collector = struct {
         const style = box.style;
         // Read from the source (borrowed until its next read: nothing below
         // reads it again before the text is segmented).
-        const read = box_tree.shownOf(self.ctx.tree, self.ctx.reader, index);
+        const read = box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
         const data = read.shown;
         const font = Font.of(style);
         const face = font.face;
