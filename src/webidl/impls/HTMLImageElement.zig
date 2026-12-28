@@ -784,6 +784,7 @@ fn imageUsability(instance: *runtime.Instance) dom.image_sources.Usability {
             // "Not origin-clean if image's current request's image data is
             // CORS-cross-origin."
             .origin_clean = image.cors_same_origin,
+            .file = if (image.converted) image.encoded else null,
         },
     };
 }

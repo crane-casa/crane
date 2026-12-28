@@ -14,9 +14,9 @@
 //! there ImageMagick 7.1.2's alpha was the reference), and for 16-bit
 //! samples within one step of PIL's high-byte truncation, since Crane
 //! rescales as PNG 13.12's "most accurate" equation does: round(v / 257).
-//! No colour management: gAMA, cHRM, sRGB, iCCP and cICP are ignored, so the
-//! g*, c* and similar files decode to their stored samples (decision 19:
-//! sRGB conversion only where a spec requires it).
+//! gAMA, cHRM and sRGB are not looked at, so the g*, c* and similar files
+//! decode to their stored samples; what a profile does is
+//! picture_colors_test.zig's.
 
 const std = @import("std");
 const platform = @import("platform");

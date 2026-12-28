@@ -40,6 +40,9 @@ pub const ImageSource = struct {
     /// img whose image data is CORS-cross-origin, and for a canvas whose
     /// bitmap's origin-clean flag is false.
     origin_clean: bool,
+    /// The file that a decoded image is of, where its numbers are not the file's:
+    /// they were made sRGB's (GitHub #2011).
+    file: ?*const available_images.Encoded = null,
 };
 
 /// HTML "check the usability of the image argument" (4.12.5.1.9), with the

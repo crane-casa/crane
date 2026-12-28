@@ -20,13 +20,13 @@ const canvas = wpt ++ "html/canvas/element/manual/wide-gamut-canvas/resources/";
 const orientation = wpt ++ "css/css-images/image-orientation/support/";
 
 const files: std.EnumArray(damage.Format, []const []const u8) = .init(.{
-    .png = &.{ wpt ++ "images/apng.png", wpt ++ "images/anim-gr.png", wpt ++ "images/threecolors.png", wpt ++ "images/smiley.png", wpt ++ "images/transparent50.png", wpt ++ "images/lcp-100x50.png", wpt ++ "css/css-images/support/checkerboard.png", canvas ++ "sRGB-FFFF00000000CCCC.png", wpt ++ "css/css-ui/support/PTS/basi6a16.png", wpt ++ "css/css-ui/support/PTS/basi3p04.png" },
+    .png = &.{ wpt ++ "images/apng.png", wpt ++ "images/anim-gr.png", wpt ++ "images/threecolors.png", wpt ++ "images/smiley.png", wpt ++ "images/transparent50.png", wpt ++ "images/lcp-100x50.png", wpt ++ "css/css-images/support/checkerboard.png", canvas ++ "sRGB-FFFF00000000CCCC.png", wpt ++ "css/css-ui/support/PTS/basi6a16.png", wpt ++ "css/css-ui/support/PTS/basi3p04.png", own ++ "colors/profile.png", own ++ "colors/numbers.png" },
     .gif = &.{ wpt ++ "images/anim-gr.gif", wpt ++ "images/anim-rgb.gif", wpt ++ "images/red-green-animated.gif", canvas ++ "pattern-srgb.gif" },
     .bmp = &.{ own ++ "image-py-28.bmp", own ++ "image-py-29.bmp", canvas ++ "pattern-srgb.bmp", canvas ++ "pattern-srgb-transparent.bmp", wpt ++ "permissions-policy/reporting/image.bmp" },
     .ico = &.{ wpt ++ "css/css-ui/support/cursors/arrows.ico", wpt ++ "css/css-ui/support/green.ico", wpt ++ "css/CSS2/ui/support/cursor.cur", wpt ++ "css/support/blue32x32.ico", canvas ++ "pattern-srgb-transparent.ico" },
-    .jpeg = &.{ wpt ++ "images/computer.jpg", wpt ++ "images/arrow-oriented-upright.jpg", orientation ++ "exif-orientation-6-ru.jpg", canvas ++ "Generic-CMYK-FF000000.jpg", canvas ++ "pattern-srgb.jpg" },
-    .webp = &.{ own ++ "webp/lossy.webp", own ++ "webp/lossy-alpha.webp", own ++ "webp/lossless.webp", own ++ "webp/lossless-palette.webp", own ++ "webp/extended.webp", own ++ "webp/animated.webp" },
-    .avif = &.{ own ++ "avif/420.avif", own ++ "avif/444-10.avif", own ++ "avif/alpha.avif", own ++ "avif/grid.avif", own ++ "avif/sequence.avif", own ++ "avif/grain.avif" },
+    .jpeg = &.{ wpt ++ "images/computer.jpg", wpt ++ "images/arrow-oriented-upright.jpg", orientation ++ "exif-orientation-6-ru.jpg", canvas ++ "Generic-CMYK-FF000000.jpg", canvas ++ "pattern-srgb.jpg", own ++ "colors/profile.jpg" },
+    .webp = &.{ own ++ "webp/lossy.webp", own ++ "webp/lossy-alpha.webp", own ++ "webp/lossless.webp", own ++ "webp/lossless-palette.webp", own ++ "webp/extended.webp", own ++ "webp/animated.webp", own ++ "colors/profile.webp" },
+    .avif = &.{ own ++ "avif/420.avif", own ++ "avif/444-10.avif", own ++ "avif/alpha.avif", own ++ "avif/grid.avif", own ++ "avif/sequence.avif", own ++ "avif/grain.avif", own ++ "colors/numbers.avif" },
     .svg = &.{ wpt ++ "images/colors.svg", wpt ++ "images/checkerboard.svg", wpt ++ "images/pattern.svg", canvas ++ "pattern-srgb.svg", wpt ++ "svg/painting/reftests/paint-order-001.svg", own ++ "drawing.svg" },
 });
 
@@ -52,7 +52,10 @@ fn expectPicturesOrNone(format: damage.Format) !void {
     for (0..counted + turns) |turn| {
         const seed: u64 = if (turn < counted) counted_seed else testing.random_seed;
         errdefer std.debug.print("turn {d} of the seed {d}, at its {t}\n", .{ turn, seed, stage });
-        const result = try damage.twice(testing.allocator, format, try damager.make(seed, turn), limits, &stage, null);
+        const changed = try damager.make(seed, turn);
+        var own_limits = limits;
+        own_limits.colors = damage.limitsOf(changed).colors;
+        const result = try damage.twice(testing.allocator, format, changed, own_limits, &stage, null);
         if (turn < counted) became.getPtr(result.became).* += 1;
     }
     // Changes that no file bears, or that none sees, are no test.
