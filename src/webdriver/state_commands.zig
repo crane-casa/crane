@@ -328,6 +328,55 @@ pub fn permissionHeard(remote: *RemoteEnd, key: []const u8, completion: Completi
     _ = sink.post(.{ .run = Behind.run, .drop = Behind.run, .data = behind, .source = .permissions });
 }
 
+/// What the command before had the page queue - a click on `javascript:window.close()` does - has run
+/// once this is answered: the windows' commands are the browser's side's, which hears of it by then.
+pub fn settle(remote: *RemoteEnd, completion: Completion) void {
+    const context = remote.currentBrowsingContext() orelse return remote_end.failWith(completion, no_such_window);
+    const top: *Instance = @ptrCast(@alignCast(context.getTop().getActiveWindow() orelse return remote_end.failWith(completion, no_such_window)));
+    const sink = top.ctx.task_sink orelse return remote_end.succeedWith(completion, "null");
+    const Settling = struct {
+        allocator: std.mem.Allocator,
+        completion: Completion,
+        sink: *runtime.TaskSink,
+        top: *Instance,
+        generation: u64,
+        /// The task that this one came behind may have queued another, and that one a third.
+        turns: u8 = 2,
+        /// A window that is closing goes a task or two later. (One whose page asks its user first stays.)
+        closing_turns: u8 = 100,
+
+        fn run(data: ?*anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            const is_closing = runtime.SlabAllocator.generationOf(self.top) == self.generation and (interfaces.Window.get_closed(self.top) catch false);
+            if (is_closing and self.closing_turns != 0) {
+                self.closing_turns -= 1;
+                return self.post();
+            }
+            if (!is_closing and self.turns != 0) {
+                self.turns -= 1;
+                return self.post();
+            }
+            answer(data);
+        }
+
+        fn post(self: *@This()) void {
+            _ = self.sink.post(.{ .run = run, .drop = answer, .data = self, .source = .internal });
+        }
+
+        fn answer(data: ?*anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            defer {
+                self.sink.release();
+                self.allocator.destroy(self);
+            }
+            remote_end.succeedWith(self.completion, "null");
+        }
+    };
+    const settling = remote.allocator.create(Settling) catch return remote_end.failWith(completion, out_of_memory);
+    settling.* = .{ .allocator = remote.allocator, .completion = completion, .sink = sink.retain(), .top = top, .generation = runtime.SlabAllocator.generationOf(top) };
+    settling.post();
+}
+
 /// The permission of `key` is `state` for `remote`'s browser, and `completion` hears of it once
 /// the page has.
 pub fn setPermissionOf(remote: *RemoteEnd, key: []const u8, descriptor: permissions.PermissionDescriptor, state: permissions.PermissionState, completion: Completion) void {

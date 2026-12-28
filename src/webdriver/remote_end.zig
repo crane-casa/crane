@@ -93,6 +93,8 @@ pub const Command = enum {
     cookie_scope,
     permission_key,
     permission_heard,
+    // Answered once the page has done what the command before had it queue (`state_commands.settle`).
+    settle,
 };
 
 /// The session timeouts a command reads (8.4): the script timeout, null
@@ -349,6 +351,7 @@ pub const RemoteEnd = struct {
             .cookie_scope => state_commands.cookieScope(self, completion),
             .permission_key => state_commands.permissionKey(self, request.parameters, completion),
             .permission_heard => state_commands.permissionHeard(self, request.id, completion),
+            .settle => state_commands.settle(self, completion),
             inline .add_virtual_authenticator,
             .remove_virtual_authenticator,
             .add_credential,

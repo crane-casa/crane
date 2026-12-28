@@ -484,9 +484,27 @@ pub const Session = struct {
         return self.client.callOrAbort(method, params, session, timeout_ms, &self.was_prompted) catch |err| if (err == error.Aborted) null else errorOf(err);
     }
 
+    /// How long a page may take for what the command before had it queue, before the browser's own answer
+    /// is what it is: a page that is busy with something else says nothing about its window.
+    const settle_ms = 1000;
+
+    /// The current page has done what the command before had it queue: it may have closed its window.
+    fn settle(self: *Session) Error!void {
+        const window = self.currentWindow() catch return;
+        if (window.has_crashed or self.prompt != null) return;
+        self.was_prompted = false;
+        var answer = self.client.callTextOrAbort(commands_in_pages.method, "{\"command\":\"" ++ @tagName(remote_end.Command.settle) ++ "\"}", window.session, settle_ms, &self.was_prompted) catch |err| return switch (err) {
+            error.OutOfMemory, error.Closed => errorOf(err),
+            // It went, it stands in a prompt, or it is busy.
+            else => {},
+        };
+        answer.deinit();
+    }
+
     /// Everything that the browser has said by now is heard after this: an answer of its own comes
     /// behind it.
     fn catchUp(self: *Session) Error!void {
+        try self.settle();
         var answer = self.client.call("Browser.getVersion", "{}", "", command_ms) catch |err| return errorOf(err);
         answer.deinit();
     }
@@ -580,6 +598,7 @@ pub const Session = struct {
     pub fn currentUrl(self: *Session, allocator: Allocator) Error![]u8 {
         self.acquire();
         defer self.release();
+        try self.settle();
         const window = try self.currentWindow();
         const params = try std.fmt.allocPrint(self.allocator, "{{\"targetId\":\"{s}\"}}", .{window.target});
         defer self.allocator.free(params);
