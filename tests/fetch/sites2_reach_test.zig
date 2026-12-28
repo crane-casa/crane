@@ -11,6 +11,8 @@ const address_space = network.address_space;
 const NetworkError = network.NetworkError;
 const NetworkResponse = network.NetworkResponse;
 const KeepAliveServer = @import("keep_alive_server.zig").KeepAliveServer;
+const RefusingPort = @import("loopback_listener").RefusingPort;
+const kit = @import("kit_curl_share");
 
 const Agent = struct {
     context: network.NetworkContext,
@@ -125,7 +127,7 @@ test "where every address of a name is out of reach the request fails as one hel
 }
 
 test "an address with nobody at it is out of reach as one with somebody is" {
-    const refusing = try @import("loopback_listener").RefusingPort.hold();
+    const refusing = try RefusingPort.hold();
     defer refusing.release();
     var agent: Agent = undefined;
     try agent.start("");
@@ -142,7 +144,7 @@ test "an address with nobody at it is out of reach as one with somebody is" {
 }
 
 test "a public address that nobody listens at is told as that" {
-    const refusing = try @import("loopback_listener").RefusingPort.hold();
+    const refusing = try RefusingPort.hold();
     defer refusing.release();
     var word: [64]u8 = undefined;
     var agent: Agent = undefined;
@@ -151,4 +153,67 @@ test "a public address that nobody listens at is told as that" {
     var buffer: [64]u8 = undefined;
     const url = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}/", .{refusing.port()});
     try testing.expectEqual(@as(NetworkError!u16, NetworkError.ConnectionRefused), try agent.get(url, .public_alone));
+}
+
+test "a name whose public address answers nobody, and whose other one is out of reach, is held back from that one" {
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    const server = KeepAliveServer.startOn(testing.allocator, 1, .{ .address = .{ .ip6 = .loopback(refusing.port()) } }) catch |err| switch (err) {
+        error.AddressUnavailable, error.AddressFamilyUnsupported => return error.SkipZigTest,
+        else => return err,
+    };
+    defer server.stop();
+    var word: [64]u8 = undefined;
+    var agent: Agent = undefined;
+    try agent.start(try std.fmt.bufPrint(&word, "127.0.0.1:{d}=public", .{refusing.port()}));
+    defer agent.stop();
+    var buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buffer, "http://localhost:{d}/", .{refusing.port()});
+    try testing.expectEqual(@as(NetworkError!u16, NetworkError.LocalNetworkAccess), try agent.get(url, .public_alone));
+    try testing.expectEqual(@as(u32, 0), connections(server));
+    try testing.expectEqual(@as(NetworkError!u16, 200), try agent.get(url, .all));
+}
+
+/// curl's `struct curl_sockaddr` with room for an address of either family.
+fn Asked(comptime Address: type) type {
+    return extern struct { family: c_int, socktype: c_int = std.c.SOCK.STREAM, protocol: c_int = 0, addrlen: c_uint = @sizeOf(Address), addr: Address };
+}
+
+fn expectSpace(expected: address_space.AddressSpace, text: []const u8, port: u16, asked: *const kit.options.SocketAddress) !void {
+    var buffer: [40]u8 = undefined;
+    const said = asked.say(&buffer).?;
+    try testing.expectEqualStrings(text, said.address);
+    try testing.expectEqual(port, said.port);
+    try testing.expectEqual(expected, address_space.of(said.address, said.port, &.{}));
+}
+
+test "the address that a socket is asked for is sorted into its space as one of a connection is" {
+    const in = std.c.sockaddr.in;
+    const in6 = std.c.sockaddr.in6;
+    for ([_]struct { [4]u8, []const u8, address_space.AddressSpace }{
+        .{ .{ 0, 0, 0, 0 }, "0.0.0.0", .loopback },
+        .{ .{ 127, 0, 0, 1 }, "127.0.0.1", .loopback },
+        .{ .{ 192, 168, 18, 7 }, "192.168.18.7", .local },
+        .{ .{ 169, 254, 1, 2 }, "169.254.1.2", .local },
+        .{ .{ 255, 200, 100, 111 }, "255.200.100.111", .public },
+    }) |row| {
+        const asked: Asked(in) = .{ .family = std.c.AF.INET, .addr = .{ .port = std.mem.nativeToBig(u16, 8080), .addr = @bitCast(row[0]) } };
+        try expectSpace(row[2], row[1], 8080, @ptrCast(&asked));
+    }
+    for ([_]struct { [16]u8, []const u8, address_space.AddressSpace }{
+        .{ @as([15]u8, @splat(0)) ++ .{1}, "0:0:0:0:0:0:0:1", .loopback },
+        .{ @splat(0), "0:0:0:0:0:0:0:0", .loopback },
+        .{ @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 127, 0, 0, 1 }, "0:0:0:0:0:ffff:7f00:1", .loopback },
+        .{ @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 10, 0, 0, 1 }, "0:0:0:0:0:ffff:a00:1", .local },
+        .{ @as([10]u8, @splat(0)) ++ .{ 0xff, 0xff, 8, 8, 8, 8 }, "0:0:0:0:0:ffff:808:808", .public },
+        .{ .{ 0xfe, 0x80 } ++ @as([14]u8, @splat(0xab)), "fe80:abab:abab:abab:abab:abab:abab:abab", .local },
+        .{ .{ 0x26, 0x06, 0x47, 0 } ++ @as([11]u8, @splat(0)) ++ .{9}, "2606:4700:0:0:0:0:0:9", .public },
+    }) |row| {
+        const asked: Asked(in6) = .{ .family = std.c.AF.INET6, .addr = .{ .port = std.mem.nativeToBig(u16, 443), .flowinfo = 0, .addr = row[0], .scope_id = 0 } };
+        try expectSpace(row[2], row[1], 443, @ptrCast(&asked));
+    }
+    // A socket of the file system is at no address.
+    var buffer: [40]u8 = undefined;
+    const asked: Asked(in) = .{ .family = std.c.AF.UNIX, .addr = .{ .port = 0, .addr = 0 } };
+    try testing.expect(@as(*const kit.options.SocketAddress, @ptrCast(&asked)).say(&buffer) == null);
 }
