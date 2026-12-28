@@ -326,7 +326,7 @@ pub const DatabaseRelay = struct {
         id: Id,
         database: *Database,
         environment: *Environment,
-        /// What it opened. RETAINED.
+        /// What it opened: a lease of its own (`deinit`), beside the server's that owns it.
         durable: *IDBDatabase,
         /// The version that it was opened to raise the database to, until that is done.
         upgrade: ?u64,
@@ -356,7 +356,7 @@ pub const DatabaseRelay = struct {
     fn leaveConnection(self: *DatabaseRelay, connection: *Connection) void {
         connection.uses -= 1;
         if (connection.uses != 0) return;
-        connection.durable.releaseHeapOwnership();
+        connection.durable.deinit();
         self.leaveEnvironment(connection.environment);
         self.leaveDatabase(connection.database);
         self.allocator.destroy(connection);
@@ -705,7 +705,7 @@ pub const DatabaseRelay = struct {
         connection.* = .{ .relay = self, .number = its.connection, .id = opened.id, .database = database, .environment = environment, .durable = opened.durable, .upgrade = if (its.version > opened.old_version) its.version else null };
         errdefer {
             server.closePending(record, opened.id);
-            opened.durable.releaseHeapOwnership();
+            opened.durable.deinit();
         }
         if (connection.upgrade != null and !was_alone) return error.Malformed;
         try self.tellOpened(id, opened.durable, opened.old_version);
