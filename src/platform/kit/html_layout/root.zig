@@ -1540,6 +1540,12 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return letters.ink(text_style, text);
         }
 
+        /// The letters are not drawn yet: this knows how wide they are, and has no outlines (GitHub #717).
+        pub fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(platform.LayoutSource, "fontFile"), text_style: *const platform.LayoutStyle, text: []const u8, paint: platform.display_list.Paint, outline: f32, to: *platform.display_list.Builder) platform.Error!bool {
+            _ = .{ browser, font_file, text_style, text, paint, outline, to };
+            return false;
+        }
+
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
             return layoutOf(browser).hitTest(document, point, targets, allocator);
         }

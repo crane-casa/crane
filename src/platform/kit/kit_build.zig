@@ -701,6 +701,11 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?Prepar
     kit_image_decoding.addImport("kit_inflate", kit_modules[9]);
     kit_image_decoding.addImport("kit_image_codecs", kit_modules[8]);
     kit_image_decoding.addImport("kit_image_colors", kit_modules[kit_parts.len - 1]);
+    // kit/image_encoding: a PNG that is not in sRGB has its profile in it.
+    const image_encoding_part = comptime for (kit_parts, 0..) |part, i| {
+        if (std.mem.eql(u8, part, "image_encoding")) break i;
+    } else unreachable;
+    kit_modules[image_encoding_part].addImport("kit_image_colors", kit_modules[kit_parts.len - 1]);
     // kit/media_decoding (lane wptcfg D4, the user 2026-11-09): the media
     // decoders darwin, linux and testing build in - WAV linear PCM - its
     // canPlayType parsing with MIME Sniffing's parser. Found by name too.

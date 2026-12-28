@@ -50,6 +50,15 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     internal.allocator.destroy(internal);
 }
 
+pub fn installHooks() void {
+    dom.image_sources.installCanvasGradient(styleOf);
+}
+
+fn styleOf(instance: *runtime.Instance) ?dom.canvas_2d.GradientStyle {
+    const internal = getInternal(instance) orelse return null;
+    return .{ .geometry = internal.geometry, .stops = internal.stops.items };
+}
+
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
     const state = instance.stateAs(State) orelse return null;
     return state.own._internal;
@@ -65,8 +74,9 @@ pub fn call_addColorStop(instance: *runtime.Instance, offset: f64, color: runtim
     //    passed to the parser because CanvasGradient objects are
     //    canvas-neutral."
     // 3. If parsed color is failure, throw a "SyntaxError" DOMException.
-    const parsed = dom.canvas_2d.parseColor(color.asSlice()) orelse return error.SyntaxError;
+    const parsed = try dom.canvas_2d.parseColorIn(internal.allocator, color.asSlice(), null) orelse return error.SyntaxError;
+    defer if (parsed.text) |text| internal.allocator.free(text);
     // 4. Place a new stop on the gradient, at offset offset relative to the
     //    whole gradient, and with the color parsed color.
-    try dom.canvas_2d.placeStop(internal.allocator, &internal.stops, .{ .offset = offset, .color = parsed });
+    try dom.canvas_2d.placeStop(internal.allocator, &internal.stops, .{ .offset = offset, .color = parsed.color });
 }

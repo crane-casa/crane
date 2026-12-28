@@ -157,7 +157,8 @@ test "the [HTMLConstructor] table is the 77 interfaces HTML and its applicable s
 /// start() and stop() with lane blk10 (HTML 16.3.1; 13 -> 15), HTMLInputElement
 /// webkitdirectory (63 -> 64) and HTMLVideoElement disablePictureInPicture and
 /// requestPictureInPicture() (11 -> 13) with GH #227, and HTMLElement's scrollParent
-/// is an operation, as CSSOM View has it now, with GH #223 (153). Three lost the names that a page on a computer has not
+/// is an operation, as CSSOM View has it now, with GH #223 (153). HTMLCanvasElement
+/// transferControlToOffscreen() came back with GH #243 (7 -> 8). Three lost the names that a page on a computer has not
 /// (GH #145, src/webidl/codegen/unshipped_members.zig): HTMLElement the touch events' four handlers, onfencedtreeclick, onsnapchanged
 /// and onsnapchanging (153 -> 146), HTMLBodyElement onorientationchange and onportalactivate (30 -> 28), HTMLFrameSetElement
 /// onportalactivate (25 -> 24). HTMLPortalElement, back on the Window since the
@@ -174,7 +175,7 @@ const prototype_shapes = "{" ++
     "'HTMLBodyElement':'70d25de2/28'," ++
     "'HTMLButtonElement':'1946241d/23'," ++
     "'HTMLCameraElement':'1781070d/7'," ++
-    "'HTMLCanvasElement':'760e9fb8/7'," ++
+    "'HTMLCanvasElement':'c6bbf805/8'," ++
     "'HTMLDListElement':'1f1b9d0d/3'," ++
     "'HTMLDataElement':'187007e9/3'," ++
     "'HTMLDataListElement':'924d8fd1/3'," ++
