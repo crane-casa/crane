@@ -419,6 +419,52 @@ test "what is made a picture and stands on each page is in the document once" {
     try testing.expectEqual(4, read.countOf("/Subtype/Image"));
 }
 
+/// `draw` for pictures that have something on them: another one is work for nobody.
+fn drawSeen(allocator: Allocator, list: *const dl.List, of: root.Drawing) Allocator.Error![]u8 {
+    const out = try draw(allocator, list, of);
+    if (!std.mem.allEqual(u8, out, 0)) return out;
+    allocator.free(out);
+    return error.OutOfMemory;
+}
+
+test "of a box that is broken over the sheets only the piece on a sheet is drawn there, whatever groups are around each" {
+    const allocator = testing.allocator;
+    var b: dl.Builder = .init(allocator);
+    defer b.deinit();
+    const everywhere: dl.Rect = .of(-1e6, -1e6, 2e6, 2e6);
+    const blur = try b.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, .{ 3, 3 }) ++ @as([18]f32, @splat(0)) }});
+    const cast = try b.filtersOf(&.{ .{ .kind = .drop_shadow, .numbers = [8]f32{ 0, 20, 1, 0, 1, 0, 0, 1 } ++ @as([12]f32, @splat(0)) }, .{ .kind = .blur, .numbers = @as([2]f32, .{ 1, 1 }) ++ @as([18]f32, @splat(0)) } });
+    const sheets = 6;
+    for (0..sheets) |n| {
+        const top: f32 = 100 * @as(f32, @floatFromInt(n));
+        try b.add(.layer, .{ .bounds = everywhere, .filters = blur });
+        try b.add(.clip_rect, .{ .shape = .{ .rect = .of(-1e6, top, 2e6, 80) } });
+        try b.add(.fill_rect, .{ .rect = .of(10, 5, 30, 100 * sheets), .paint = .of(.black) });
+        for (0..2) |_| try b.pop();
+        // A shadow that falls from the fifth part of one sheet on the next one's top is on both.
+        try b.add(.layer, .{ .bounds = everywhere, .filters = cast });
+        try b.add(.transform, .translation(50, top));
+        try b.add(.layer, .{ .bounds = everywhere, .opacity = 0.5 });
+        try b.add(.fill_rect, .{ .rect = .of(0, 80, 10, 10), .paint = .of(.black) });
+        for (0..3) |_| try b.pop();
+    }
+    var owned = try b.finish(.{ .x = 100, .y = 100 * sheets });
+    defer owned.deinit();
+    var parts: [sheets]root.Part = undefined;
+    var pages: [sheets]root.Page = undefined;
+    for (&parts, &pages, 0..) |*part, *page, n| {
+        part.* = .{ .list = &owned.list, .area = .of(0, 100 * @as(f32, @floatFromInt(n)), 100, 100) };
+        page.* = .{ .width = 100, .height = 100, .parts = part[0..1] };
+    }
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try root.write(allocator, &out.writer, &pages, .{ .draw = drawSeen });
+    var read: Read = try .of(allocator, out.written());
+    defer read.deinit();
+    // Each picture as its colours and as how much of them is seen: the bar of all sheets, the box with its shadow, and that of the sheet before on all but the first.
+    try testing.expect(read.countOf("/Subtype/Image") >= 2 * 3);
+}
+
 /// The document of `b`'s list on one page. OWNED.
 fn onePage(b: *dl.Builder, width: f32, height: f32) ![]u8 {
     var owned = try b.finish(.{ .x = width, .y = height });

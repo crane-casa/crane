@@ -167,6 +167,8 @@ pub const How = struct {
     backdrop: []const dl.Filter = &.{},
     behind: dl.RoundRect = .{},
     root: dl.Layer.BackdropRoot = .is,
+    /// Whether a backdrop filter on it sees what is beside that.
+    is_looked_at: bool = false,
     /// Of which the steps of the filters are, if they have any.
     list: ?*const dl.List = null,
     /// Who draws a pattern of that list for one of them; without one they have none.

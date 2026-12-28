@@ -22,6 +22,37 @@ pub const Reach = struct {
         return .{ .left = rect.x - more, .top = rect.y - more, .right = rect.x + rect.width + more, .bottom = rect.y + rect.height + more };
     }
 
+    fn isNowhere(self: *const Reach) bool {
+        return !(self.left <= self.right and self.top <= self.bottom);
+    }
+
+    fn within(self: Reach, other: Reach) Reach {
+        const out: Reach = .{ .left = @max(self.left, other.left), .top = @max(self.top, other.top), .right = @min(self.right, other.right), .bottom = @min(self.bottom, other.bottom) };
+        return if (out.isNowhere()) .nowhere else out;
+    }
+
+    /// So much farther on each side.
+    fn wider(self: Reach, across: f32, down: f32) Reach {
+        return if (self.isNowhere()) self else .{ .left = self.left - across, .top = self.top - down, .right = self.right + across, .bottom = self.bottom + down };
+    }
+
+    fn moved(self: Reach, right: f32, down: f32) Reach {
+        return .{ .left = self.left + right, .top = self.top + down, .right = self.right + right, .bottom = self.bottom + down };
+    }
+
+    /// Where it is for who sees it through `m`, row by row for x, y and what divides them. Anywhere, where a part of it is behind who looks.
+    fn through(self: Reach, m: *const [9]f32) Reach {
+        if (self.isNowhere()) return self;
+        var out: Reach = .nowhere;
+        for ([_]f32{ self.left, self.right }) |x| for ([_]f32{ self.top, self.bottom }) |y| {
+            const depth = m[6] * x + m[7] * y + m[8];
+            const at = [2]f32{ (m[0] * x + m[1] * y + m[2]) / depth, (m[3] * x + m[4] * y + m[5]) / depth };
+            if (!(depth > 1e-3 and @abs(at[0]) < inf and @abs(at[1]) < inf)) return .anywhere;
+            out.take(.{ .left = at[0], .top = at[1], .right = at[0], .bottom = at[1] });
+        };
+        return out;
+    }
+
     pub fn take(self: *Reach, other: Reach) void {
         self.* = .{ .left = @min(self.left, other.left), .top = @min(self.top, other.top), .right = @max(self.right, other.right), .bottom = @max(self.bottom, other.bottom) };
     }
@@ -35,7 +66,8 @@ pub const Reach = struct {
     }
 };
 
-/// Those of all commands of a list. One that holds others until its `pop` goes as far as any of these is seen.
+/// Those of all commands of a list. One that holds others until its `pop` goes as far as any of these is seen: a box that is broken over the sheets has a group, a clip or a mask for each piece, and the
+/// others' are passed over with all that is in them.
 pub const Reaches = struct {
     each: []const Reach,
     /// Of each `row` of them together: anywhere, where something begins in it or ends that others are in.
@@ -48,11 +80,59 @@ pub const Reaches = struct {
         const each = try allocator.alloc(Reach, commands.len);
         const rows = try allocator.alloc(Reach, (commands.len + row - 1) / row);
         @memset(rows, .nowhere);
+        // Those that hold what comes, and how far that reaches in their own numbers.
+        const Open = struct { at: usize, inner: Reach = .nowhere };
+        var open: std.ArrayList(Open) = .empty;
+        defer open.deinit(allocator);
         for (commands, each, 0..) |command, *to, i| {
             to.* = try one(doc, list, command);
             rows[i / row].take(if (command.op.holds() or command.op == .pop) .anywhere else to.*);
+            if (command.op.holds()) {
+                try open.append(allocator, .{ .at = i });
+            } else if (command.op != .pop) {
+                if (open.items.len != 0) open.items[open.items.len - 1].inner.take(to.*);
+            } else if (open.pop()) |last| {
+                const own, const seen = heldBy(list, commands[last.at], each[last.at], last.inner);
+                each[last.at] = own;
+                if (open.items.len != 0) open.items[open.items.len - 1].inner.take(seen);
+            }
         }
         return .{ .each = each, .rows = rows };
+    }
+
+    /// Of a command that holds others, which reach as far as `inner`: where it changes anything, and where there is something because of it. `own` is what is known of the command itself.
+    fn heldBy(list: *const dl.List, command: dl.Command, own: Reach, inner: Reach) [2]Reach {
+        const out: Reach = switch (list.item(command)) {
+            .transform => |m| inner.through(&.{ m.a, m.c, m.e, m.b, m.d, m.f, 0, 0, 1 }),
+            .projection => |p| inner.through(&p.m),
+            .clip_rect, .clip_path => inner.within(own),
+            .layer => |layer| {
+                var is = inner.within(.around(layer.bounds, 1));
+                for (dl.some(list.tables.filters, layer.filters)) |*filter| {
+                    const n = &filter.numbers;
+                    switch (filter.kind) {
+                        // (Three times its deviation is as far as a blur of three boxes goes, and two pixels more what whole ones make of that.)
+                        .blur => is = is.wider(3 * n[0] + 2, 3 * n[1] + 2),
+                        .drop_shadow => is.take(is.moved(n[0], n[1]).wider(3 * n[2] + 2, 3 * n[2] + 2)),
+                        .color_matrix => if (n[19] > 0) {
+                            is = .anywhere;
+                        },
+                        // Steps make something of nothing, but not outside of what there is of them.
+                        .steps => is = .around(.of(n[0], n[1], n[2], n[3]), 1),
+                        else => is = .anywhere,
+                    }
+                }
+                if (layer.backdrop_filters.len != 0) is.take(.around(layer.behind.rect, 1));
+                return switch (layer.mode) {
+                    // What these leave of what is there is no more than that was.
+                    .clear, .destination_in => .{ .anywhere, .nowhere },
+                    .copy, .source_in, .source_out, .destination_atop => .{ .anywhere, is },
+                    else => .{ is, is },
+                };
+            },
+            else => own,
+        };
+        return .{ out, out };
     }
 
     fn one(doc: *documents.Document, list: *const dl.List, command: dl.Command) Error!Reach {

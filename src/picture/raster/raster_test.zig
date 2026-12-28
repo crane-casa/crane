@@ -159,13 +159,17 @@ test "random lists" {
         if (environ.getPosix("CRANE_SAY") != null) std.debug.print("{d}\n", .{seed});
         var owned = try random_lists.make(testing.allocator, seed);
         defer owned.deinit();
-        var fault = try faultOf(&owned.list, random_lists.size, random_lists.size, 16, .{}) orelse continue;
+        const layers = try testing.allocator.dupe(dl.Layer, owned.list.tables.layer);
+        defer testing.allocator.free(layers);
+        if (seed % 2 == 0) mixRoots(layers, seed);
+        var list = owned.list;
+        list.tables.layer = layers;
+        var fault = try faultOf(&list, random_lists.size, random_lists.size, 16, .{}) orelse continue;
         wrong += 1;
         if (wrong > 12) continue;
         // What is not needed for it goes, one command after the other.
         const commands = try testing.allocator.dupe(dl.Command, owned.list.tables.commands);
         defer testing.allocator.free(commands);
-        var list = owned.list;
         list.tables.commands = commands;
         var i: usize = list.main.start;
         while (i < list.main.start + list.main.len) {
@@ -194,6 +198,21 @@ test "random lists" {
     }
     if (wrong != 0) std.debug.print("{d} of {d} lists\n", .{ wrong, count });
     try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+/// Backdrop filters see through some of `layers`, and not beyond others, some of which are for nothing else.
+fn mixRoots(layers: []dl.Layer, seed: u64) void {
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const random = prng.random();
+    for (layers) |*layer| {
+        const is_plain = layer.backdrop_filters.len == 0 and random.boolean();
+        if (is_plain) layer.* = .{ .bounds = layer.bounds };
+        layer.root = switch (random.uintLessThan(u8, if (is_plain) 3 else 2)) {
+            0 => .is,
+            1 => .passes,
+            else => .alone,
+        };
+    }
 }
 
 /// Takes the command at `i` out of the picture's, and the `pop` that goes with it.
@@ -379,6 +398,46 @@ test "a good list with any numbers in it is drawn, and in good time" {
         testing.allocator.free(try raster.draw(testing.allocator, &owned.list, .{ .width = 24, .height = 24 }));
         if (one != null) break;
     }
+}
+
+test "a backdrop filter sees to its root and no farther, whatever is between the two; and a root that has none in it is no sheet" {
+    const inverts = dl.Filter{ .kind = .color_matrix, .numbers = .{ -1, 0, 0, 0, 1, 0, -1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, 1, 0 } };
+    for ([_]struct { outer: dl.Layer.BackdropRoot, inner: dl.Layer.BackdropRoot, blue: u8 }{
+        .{ .outer = .passes, .inner = .passes, .blue = 255 },
+        .{ .outer = .alone, .inner = .passes, .blue = 0 },
+        .{ .outer = .is, .inner = .passes, .blue = 0 },
+        .{ .outer = .passes, .inner = .alone, .blue = 0 },
+    }) |case| {
+        var b: dl.Builder = .init(testing.allocator);
+        defer b.deinit();
+        try b.add(.fill_rect, .{ .rect = .of(0, 0, 8, 8), .paint = .of(.hex(0xFFFF00)) });
+        for ([_]dl.Layer.BackdropRoot{ case.outer, case.inner }) |root| try b.add(.layer, .{ .bounds = .of(0, 0, 8, 8), .root = root });
+        try b.add(.layer, .{ .bounds = .of(0, 0, 8, 8), .behind = .{ .rect = .of(0, 0, 8, 8) }, .backdrop_filters = try b.filtersOf(&.{inverts}) });
+        for (0..3) |_| try b.pop();
+        var owned = try b.finish(.{ .x = 8, .y = 8 });
+        defer owned.deinit();
+        const picture = try raster.draw(testing.allocator, &owned.list, .{ .width = 8, .height = 8 });
+        defer testing.allocator.free(picture);
+        errdefer std.debug.print("{t} around {t}: {any}\n", .{ case.outer, case.inner, picture[0..4] });
+        try testing.expectEqual(case.blue, picture[2]);
+    }
+    // One that is there for a backdrop filter elsewhere takes no memory of its own.
+    var made: [2]usize = undefined;
+    for (&made, [_]dl.Layer.BackdropRoot{ .passes, .alone }) |*bytes, root| {
+        var b: dl.Builder = .init(testing.allocator);
+        defer b.deinit();
+        try b.add(.layer, .{ .bounds = .of(0, 0, 200, 200), .root = root });
+        try b.add(.fill_rect, .{ .rect = .of(0, 0, 200, 200), .paint = .of(.black) });
+        try b.pop();
+        try b.add(.layer, .{ .bounds = .of(0, 0, 1, 1), .behind = .{ .rect = .of(0, 0, 1, 1) }, .backdrop_filters = try b.filtersOf(&.{inverts}) });
+        try b.pop();
+        var owned = try b.finish(.{ .x = 200, .y = 200 });
+        defer owned.deinit();
+        var counted: std.testing.FailingAllocator = .init(testing.allocator, .{});
+        testing.allocator.free(try raster.draw(counted.allocator(), &owned.list, .{ .width = 200, .height = 200 }));
+        bytes.* = counted.allocated_bytes;
+    }
+    try testing.expectEqual(made[0], made[1]);
 }
 
 test "a piece of a list, on nothing" {

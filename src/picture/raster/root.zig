@@ -29,7 +29,8 @@ pub const Canvas = canvas.Canvas;
 pub const Bitmap = canvas.Bitmap;
 pub const Paint = canvas.Paint;
 pub const Letters = canvas.Letters;
-pub const Matrix = @import("geometry.zig").Matrix;
+const geometry = @import("geometry.zig");
+pub const Matrix = geometry.Matrix;
 pub const Path = @import("shapes.zig").Path;
 pub const Line = @import("shapes.zig").Line;
 pub const Source = @import("pictures.zig").Source;
@@ -86,7 +87,6 @@ pub const Bands = struct {
     area: Area,
     /// What a backdrop filter brings in may be outside of the picture: then a larger one is drawn, and its middle taken. So much larger on each side.
     margin: usize,
-    has_backdrops: bool,
     /// How many rows are made at a time, and how many are made already.
     rows: u32,
     made: u32 = 0,
@@ -102,11 +102,12 @@ pub const Bands = struct {
     /// `rows` at a time, or all at once where a sheet of the list has a filter that looks around itself (a blur): each band would draw as much around it again, and
     /// round its sums another way. But one that is larger than most windows is not worth the memory, and has bands all the same.
     pub fn init(allocator: Allocator, list: *const dl.List, area: Area, rows: u32) Allocator.Error!Bands {
-        const reach = try reachOf(allocator, list, area.scale);
+        const reach = try reachOf(allocator, list, &area);
         const enough: u32 = @intCast(@max(64, most_with_filters / @max(1, area.width)));
         const at_once = @min(area.height, if (reach.behind != 0 or reach.own != 0) enough else if (reach.has_filters) @min(rows, enough) else rows);
-        const bytes = try allocator.alloc(u8, (area.width + 2 * reach.behind) * (at_once + 2 * reach.behind) * 4);
-        return .{ .allocator = allocator, .list = list, .area = area, .margin = reach.behind, .has_backdrops = reach.has_backdrops, .rows = at_once, .bytes = bytes, .masks = .init(allocator, most_of_masks) };
+        const margin = if (at_once == area.height) reach.beyond else reach.behind;
+        const bytes = try allocator.alloc(u8, (area.width + 2 * margin) * (at_once + 2 * margin) * 4);
+        return .{ .allocator = allocator, .list = list, .area = area, .margin = margin, .rows = at_once, .bytes = bytes, .masks = .init(allocator, most_of_masks) };
     }
 
     pub fn deinit(self: *Bands) void {
@@ -130,7 +131,6 @@ pub const Bands = struct {
             var on: Canvas = try .init(self.allocator, .{ .pixels = own, .width = @intCast(width), .height = @intCast(height) });
             defer on.deinit();
             on.margin = @intCast(self.margin);
-            on.has_backdrops = self.has_backdrops;
             const more: f64 = @floatFromInt(self.margin);
             const above: f64 = @floatFromInt(self.made);
             on.setMatrix(&.{ .m = .{ area.scale, 0, more - area.x * area.scale, 0, area.scale, more - area.y * area.scale - above, 0, 0, 1 } });
@@ -154,17 +154,20 @@ fn around(list: *const dl.List, filters: []const dl.Filter, matrix: *const Matri
     return @max(-needed.left, -needed.top, needed.right - 1, needed.bottom - 1);
 }
 
-/// How far around the picture its backdrop filters look, and around itself the filters of a sheet, in pixels: nowhere with most lists.
-fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Error!struct { behind: usize = 0, own: usize = 0, has_backdrops: bool = false, has_filters: bool = false } {
+/// How far around the picture its backdrop filters look, and around itself the filters of a sheet, in pixels: nowhere with most lists. `beyond` is how much of `behind` there is anything to look at in: one
+/// sees as much as it covers, and what covers no more than the picture nothing outside of that.
+fn reachOf(allocator: Allocator, list: *const dl.List, area: *const Area) Allocator.Error!struct { behind: usize = 0, beyond: usize = 0, own: usize = 0, has_filters: bool = false } {
+    const scale = area.scale;
     const t = &list.tables;
     for (t.layer) |*layer| {
         if (layer.backdrop_filters.len != 0 or layer.filters.len != 0) break;
     } else return .{};
+    const left: f64 = area.x * scale;
+    const top: f64 = area.y * scale;
+    const picture: geometry.Box = .around(.{ .x = left, .y = top }, .{ .x = left + @as(f64, @floatFromInt(area.width)), .y = top + @as(f64, @floatFromInt(area.height)) });
     var behind: i32 = 0;
+    var beyond: i32 = 0;
     var its_own: i32 = 0;
-    const has_backdrops = for (t.layer) |*layer| {
-        if (layer.backdrop_filters.len != 0) break true;
-    } else false;
     // (What a filter of a sheet asks for, a backdrop filter on that sheet is asked for too.)
     const Level = struct { matrix: Matrix, more: i32 };
     var outer: std.ArrayList(Level) = .empty;
@@ -178,18 +181,23 @@ fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Err
             .layer => |layer| {
                 const own = around(list, dl.some(t.filters, layer.filters), &now.matrix.near(.{}));
                 now.more +|= own;
-                if (layer.backdrop_filters.len != 0) behind = @max(behind, now.more +| around(list, dl.some(t.filters, layer.backdrop_filters), &now.matrix.near(.{})));
+                if (layer.backdrop_filters.len != 0) {
+                    const far = now.more +| around(list, dl.some(t.filters, layer.backdrop_filters), &now.matrix.near(.{}));
+                    const covered: geometry.Box = .ofRect(&layer.behind.rect, &now.matrix);
+                    behind = @max(behind, far);
+                    if (!covered.isEmpty()) beyond = @max(beyond, @min(far, 1 +| @max(picture.left -| covered.left, picture.top -| covered.top, covered.right -| picture.right, covered.bottom -| picture.bottom)));
+                }
                 its_own = @max(its_own, own);
             },
             .pop => now = outer.pop().?,
             else => {},
         }
     }
-    return .{ .behind = @intCast(@min(behind, 512)), .own = @intCast(its_own), .has_backdrops = has_backdrops, .has_filters = true };
+    return .{ .behind = @intCast(@min(behind, 512)), .beyond = @intCast(@min(beyond, 512)), .own = @intCast(its_own), .has_filters = true };
 }
 
 test {
-    _ = @import("geometry.zig");
+    _ = geometry;
     _ = pixels;
     _ = @import("scan.zig");
     _ = @import("shapes.zig");

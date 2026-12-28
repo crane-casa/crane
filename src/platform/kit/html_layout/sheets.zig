@@ -163,11 +163,17 @@ pub const Copies = struct {
         const steps = @as(f64, @floatFromInt(n)) * sheets.step();
         const down = if (many.down) |all| (if (n == 0) 0 else all[n - 1]) else if (many.tall) |tall| steps - (sheets.heightBefore(tall.first + n) - sheets.heightBefore(tall.first)) else steps;
         const by = self.tree.page.rect(.{ .y = down });
-        const area: ?Rect = if (many.tall) |tall| area: {
+        const area: ?Rect = if (many.down == null) area: {
             // (Beside what is printed on it is seen as anything else is that sticks out.)
-            var own = sheets.areaOf(tall.first + n);
+            var own = sheets.areaOf(if (many.tall) |tall| tall.first + n else n);
             own.x -= platform.max_layout_length;
             own.width += 2 * platform.max_layout_length;
+            // "Boxes with fixed position that are larger than the page area are clipped" (CSS 2 9.6.1), so that nothing of one is on a sheet twice. What of it is in the margins is seen, as with
+            // any other box. Chrome 160 lets it go on over the next sheet, and what is above the area is below that of the sheet before.
+            if (many.tall == null) {
+                own.y -= sheets.gap / 2;
+                own.height += sheets.gap;
+            }
             break :area self.tree.page.rect(own);
         } else null;
         return .{ .box = many.box, .n = n, .by = .{ .x = by.x, .y = by.y }, .area = area };
