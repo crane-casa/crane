@@ -711,7 +711,7 @@ pub const List = struct {
     fn asks(self: *const List, index: Index, which: End) Allocator.Error!LayoutStyle.ColumnBreak {
         const box = self.tree.get(index);
         const own = if (which == .first) box.style.break_before else box.style.break_after;
-        if (own == .always or !box.isFrame()) return own;
+        if (own == .always or !box.isFrame() or box.style.layout_containment) return own;
         const inner = switch (self.insideOf(index)) {
             .nothing, .whole, .columns => return own,
             .lines => lines: {

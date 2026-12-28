@@ -2564,7 +2564,8 @@ pub const Grid = struct {
 
     fn acrossLineOf(self: *const Grid, item: *const Item, width: f64, own: f64, margins: *const [4]f64) AcrossLine {
         const place = block.standOf(self.ctx.tree, self.index, item.box, .across, own, width);
-        const by_first = (item.place[0] == .first_baseline) != place.is_opposite;
+        // (Its first line is at the start of the columns where its blocks begin at the side that those do.)
+        const by_first = (item.place[0] == .first_baseline) != (place.is_opposite != self.sides[0].far);
         const from_left = by_first != self.sides[0].far;
         return .{ .from = if (from_left) margins[left] + place.at else margins[right] + width - place.at, .by_first = by_first, .from_left = from_left };
     }

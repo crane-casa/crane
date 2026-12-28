@@ -8534,11 +8534,10 @@ const ContainerEvaluation = struct {
                     return if (css.cascade.tokensEqual(current.?.computed().text, expected.?.computed().text)) .true else .false;
                 }
                 const value = current orelse return .false;
-                const query = (try self.substitute(a, plain.value)) orelse return .false;
-                // TODO(maj3): a registered property with a syntax compares
-                // its query value computed under the registration (as if()
-                // does, cascade.Builder.queryValueMatchesCallback); here the
-                // substituted tokens are compared.
+                var query = (try self.substitute(a, plain.value)) orelse return .false;
+                if (self.registration(plain.name)) |entry| if (!entry.syntax.universal) {
+                    query = (try self.computeTyped(a, &entry.syntax, query)) orelse return .false;
+                };
                 return if (css.cascade.tokensEqual(value.computed().text, query)) .true else .false;
             },
             // 6.2 "To evaluate a <style-range>": a custom property name is
@@ -8563,6 +8562,22 @@ const ContainerEvaluation = struct {
     fn registration(self: *const ContainerEvaluation, name: []const u8) ?*const css.registered_properties.Snapshot.Entry {
         const snapshot = self.container.style.registered orelse return null;
         return snapshot.find(name);
+    }
+
+    /// What `text`, the value of a query, computes to for a registered property whose syntax is `syntax`; null where it is none of that. (As css.cascade's `queryValueMatchesCallback` has it for if().)
+    fn computeTyped(self: *const ContainerEvaluation, a: Allocator, syntax: anytype, text: []const u8) Error!?[]const u8 {
+        const value = (try syntax.parseValue(.{ .allocator = a }, text)) orelse return null;
+        var around = self.unitsAround();
+        const style_ = self.container.style;
+        const computed = try value.compute(a, .{
+            .math = self.mathContextWith(&around),
+            .color = .{ .scheme = style_.flags.used_color_scheme, .forced_colors = style_.flags.forced_colors_active },
+            .writing_mode = style_.keyword(.writing_mode),
+            .direction = style_.keyword(.direction),
+        });
+        var out: std.ArrayList(u8) = .empty;
+        try computed.serialize(&out, a);
+        return out.items;
     }
 
     /// The container's parent's computed value of `name` (inherit and unset:
