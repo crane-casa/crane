@@ -293,7 +293,7 @@ test "a socket is found however deep its directory lies" {
     try std.testing.expectEqualStrings(here, try std.process.currentPathAlloc(io, arena));
 }
 
-test availableIn {
+test "what the machine has left is read from its own words, and nothing is said where they are others" {
     try std.testing.expectEqual(@as(?u64, 97_000 * 1024), availableIn("MemTotal:       128000 kB\nMemFree:         5000 kB\nMemAvailable:    97000 kB\n"));
     try std.testing.expectEqual(@as(?u64, null), availableIn("MemTotal: 1 kB\n"));
 }
