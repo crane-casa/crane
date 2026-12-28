@@ -23,23 +23,36 @@
 //! so the head index costs no room: the three counts are 32-bit, and a
 //! queue is 24 bytes, where the std.ArrayList it replaced is 24 without
 //! its safety lock and 32 with it (every build Crane ships).
+//!
+//! `FifoWithRoom` has room for one item in itself, and takes memory for two:
+//! a stream that is read as it comes has one chunk, one read and one write
+//! on their way at a time, and each of those queues took a block of eight
+//! for it (GitHub #2051).
 
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 
 pub fn Fifo(comptime T: type) type {
-    return FifoCounting(T, builtin.is_test or builtin.mode == .debug);
+    return FifoCounting(T, builtin.is_test or builtin.mode == .debug, 0);
 }
 
-/// `Fifo`, saying whether it counts the items it moves (`moved`).
-fn FifoCounting(comptime T: type, comptime counts_moves: bool) type {
+pub fn FifoWithRoom(comptime T: type) type {
+    return FifoCounting(T, builtin.is_test or builtin.mode == .debug, 1);
+}
+
+/// `Fifo`, saying whether it counts the items it moves (`moved`), and how many
+/// items it has room for in itself. (It may be copied, and stays the queue
+/// where it is copied to: nothing points into it.)
+fn FifoCounting(comptime T: type, comptime counts_moves: bool, comptime own: u32) type {
     return struct {
         const Self = @This();
 
         /// The storage: `cap` items, of which `buffer[head..end]` are queued
-        /// and `buffer[0..head]` already taken. Undefined while `cap` is 0.
+        /// and `buffer[0..head]` already taken. Undefined while `cap` is 0,
+        /// where `room` is the storage.
         buffer: [*]T = undefined,
+        room: [own]T = undefined,
         cap: u32 = 0,
         head: u32 = 0,
         end: u32 = 0,
@@ -49,10 +62,18 @@ fn FifoCounting(comptime T: type, comptime counts_moves: bool) type {
 
         pub const empty: Self = .{};
 
+        inline fn storage(self: *const Self) [*]T {
+            return if (own != 0 and self.cap == 0) @constCast(&self.room) else self.buffer;
+        }
+
+        inline fn capacity(self: *const Self) u32 {
+            return if (own != 0 and self.cap == 0) own else self.cap;
+        }
+
         /// The queued items, first first. Valid until the next change.
         pub fn items(self: *const Self) []T {
-            if (self.cap == 0) return &.{};
-            return self.buffer[self.head..self.end];
+            if (own == 0 and self.cap == 0) return &.{};
+            return self.storage()[self.head..self.end];
         }
 
         pub fn len(self: *const Self) usize {
@@ -62,26 +83,26 @@ fn FifoCounting(comptime T: type, comptime counts_moves: bool) type {
         /// The first item, in place; null when empty.
         pub fn frontPtr(self: *const Self) ?*T {
             if (self.len() == 0) return null;
-            return &self.buffer[self.head];
+            return &self.storage()[self.head];
         }
 
         /// The last item, in place; null when empty.
         pub fn backPtr(self: *const Self) ?*T {
             if (self.len() == 0) return null;
-            return &self.buffer[self.end - 1];
+            return &self.storage()[self.end - 1];
         }
 
         pub fn append(self: *Self, gpa: std.mem.Allocator, item: T) std.mem.Allocator.Error!void {
             self.compact();
-            if (self.end == self.cap) try self.grow(gpa);
-            self.buffer[self.end] = item;
+            if (self.end == self.capacity()) try self.grow(gpa);
+            self.storage()[self.end] = item;
             self.end += 1;
         }
 
         /// Take the first item. The queue must not be empty.
         pub fn popFront(self: *Self) T {
             invariant.assert(self.len() > 0, @src());
-            const item = self.buffer[self.head];
+            const item = self.storage()[self.head];
             self.head += 1;
             if (self.head == self.end) self.clearRetainingCapacity();
             return item;
@@ -101,27 +122,30 @@ fn FifoCounting(comptime T: type, comptime counts_moves: bool) type {
         }
 
         pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
-            var storage = self.list();
-            storage.deinit(gpa);
+            var made = self.list();
+            made.deinit(gpa);
             self.* = .{};
         }
 
         /// The storage as the std.ArrayList that made it.
         fn list(self: *const Self) std.ArrayList(T) {
             if (self.cap == 0) return .empty;
-            var storage: std.ArrayList(T) = .fromOwnedSlice(self.buffer[0..self.cap]);
-            storage.shrinkRetainingCapacity(self.end);
-            return storage;
+            var made: std.ArrayList(T) = .fromOwnedSlice(self.buffer[0..self.cap]);
+            made.shrinkRetainingCapacity(self.end);
+            return made;
         }
 
         /// Room for one more item, by std.ArrayList's own growth (at most
         /// half as much again). A queue of 2^31 items is out of memory.
         fn grow(self: *Self, gpa: std.mem.Allocator) std.mem.Allocator.Error!void {
             if (self.end >= 1 << 31) return error.OutOfMemory;
-            var storage = self.list();
-            try storage.ensureUnusedCapacity(gpa, 1);
-            self.buffer = storage.items.ptr;
-            self.cap = @intCast(storage.capacity);
+            var made = self.list();
+            if (own != 0 and self.cap == 0) {
+                try made.ensureTotalCapacity(gpa, self.end + 1);
+                made.appendSliceAssumeCapacity(self.room[0..self.end]);
+            } else try made.ensureUnusedCapacity(gpa, 1);
+            self.buffer = made.items.ptr;
+            self.cap = @intCast(made.capacity);
         }
 
         /// Move what is queued down to the start once the head has left at
@@ -129,7 +153,8 @@ fn FifoCounting(comptime T: type, comptime counts_moves: bool) type {
         fn compact(self: *Self) void {
             if (self.head == 0 or self.head < self.len()) return;
             const live = self.end - self.head;
-            std.mem.copyForwards(T, self.buffer[0..live], self.buffer[self.head..self.end]);
+            const at = self.storage();
+            std.mem.copyForwards(T, at[0..live], at[self.head..self.end]);
             self.head = 0;
             self.end = live;
             if (counts_moves) self.moved += live;
@@ -179,8 +204,8 @@ test "n items queued then taken, or taken as they come, move O(n) items in all" 
 test "a release build's queue is no larger than the list it replaced" {
     // Every reader holds two and every controller one, and a page's dead
     // streams wait for the collector with theirs.
-    try testing.expect(@sizeOf(FifoCounting(u64, false)) <= @sizeOf(std.ArrayList(u64)));
-    try testing.expectEqual(@as(usize, 24), @sizeOf(FifoCounting(u64, false)));
+    try testing.expect(@sizeOf(FifoCounting(u64, false, 0)) <= @sizeOf(std.ArrayList(u64)));
+    try testing.expectEqual(@as(usize, 24), @sizeOf(FifoCounting(u64, false, 0)));
 }
 
 test "shrinking keeps the first items, and to none resets the head" {
@@ -193,4 +218,49 @@ test "shrinking keeps the first items, and to none resets the head" {
     q.shrinkRetainingCapacity(0);
     try testing.expectEqual(@as(usize, 0), q.len());
     try testing.expectEqual(@as(usize, 0), q.head);
+}
+
+test "a queue with room for one in itself is any queue, and takes no memory for one" {
+    const Item = struct { at: u64, more: u64 = 7 };
+    var prng = std.Random.DefaultPrng.init(testing.random_seed);
+    const random = prng.random();
+    for (0..200) |_| {
+        var one: FifoWithRoom(Item) = .empty;
+        defer one.deinit(testing.allocator);
+        var other: Fifo(Item) = .empty;
+        defer other.deinit(testing.allocator);
+        for (0..60) |k| {
+            switch (random.uintLessThan(u8, 8)) {
+                0...3 => {
+                    try one.append(testing.allocator, .{ .at = k });
+                    try other.append(testing.allocator, .{ .at = k });
+                },
+                4, 5 => if (other.len() != 0) try testing.expectEqual(other.popFront(), one.popFront()),
+                6 => if (other.len() != 0) {
+                    const n = random.uintAtMost(usize, other.len());
+                    one.shrinkRetainingCapacity(n);
+                    other.shrinkRetainingCapacity(n);
+                },
+                // Moved to another place, as a reader's requests are when all of them settle.
+                else => {
+                    var moved = one;
+                    one = .empty;
+                    try testing.expectEqualSlices(Item, other.items(), moved.items());
+                    one = moved;
+                    moved = .empty;
+                },
+            }
+            try testing.expectEqualSlices(Item, other.items(), one.items());
+            try testing.expectEqual(if (other.frontPtr()) |item| item.* else null, if (one.frontPtr()) |item| item.* else null);
+            try testing.expectEqual(if (other.backPtr()) |item| item.* else null, if (one.backPtr()) |item| item.* else null);
+        }
+    }
+    var one: FifoWithRoom(Item) = .empty;
+    for (0..100) |k| {
+        try one.append(testing.failing_allocator, .{ .at = k });
+        try testing.expectEqual(k, one.popFront().at);
+    }
+    try one.append(testing.failing_allocator, .{ .at = 0 });
+    try testing.expectError(error.OutOfMemory, one.append(testing.failing_allocator, .{ .at = 1 }));
+    try testing.expectEqual(@as(usize, 1), one.len());
 }

@@ -349,9 +349,14 @@ const Settling = struct {
     }
 };
 
+/// A reader's queue of requests. Few readers have one that reads into a buffer.
+fn Requests(comptime Request: type) type {
+    return if (Request == ReadRequest) streams_queue.FifoWithRoom(Request) else streams_queue.Fifo(Request);
+}
+
 /// Take every request out of `queue`, `reader`'s, then run their close steps,
 /// or their error steps given `e`, in its order.
-fn settleAll(comptime Request: type, reader: *Reader, queue: *streams_queue.Fifo(Request), realm: Realm, e: ?Value) void {
+fn settleAll(comptime Request: type, reader: *Reader, queue: *Requests(Request), realm: Realm, e: ?Value) void {
     var requests = queue.*;
     queue.* = .empty;
     const allocator = reader.allocator;
@@ -391,8 +396,8 @@ pub const Reader = struct {
     next_own: ?*runtime.Instance = null,
     closed_promise: js.LazyPromise,
     released: js.LazyPromise.Released = .{ .of = .reader },
-    read_requests: streams_queue.Fifo(ReadRequest) = .empty,
-    read_into_requests: streams_queue.Fifo(ReadIntoRequest) = .empty,
+    read_requests: Requests(ReadRequest) = .empty,
+    read_into_requests: Requests(ReadIntoRequest) = .empty,
     /// Requests out of either queue that have yet to settle, on the frames that
     /// settle them.
     settling: ?*Settling = null,
@@ -537,7 +542,7 @@ pub const DefaultController = struct {
     pull_reaction: ?*js.ReactionHold = null,
     /// [[queue]]: each chunk traced from this controller (`traceHeldNodes`),
     /// as Blink's controller traces its QueueWithSizes (lane leak2).
-    queue: streams_queue.Fifo(QueueItem) = .empty,
+    queue: streams_queue.FifoWithRoom(QueueItem) = .empty,
     queue_total_size: f64 = 0,
     started: bool = false,
     close_requested: bool = false,
@@ -727,7 +732,7 @@ pub const ByteController = struct {
     strategy_hwm: f64,
     /// As DefaultController's.
     pull_reaction: ?*js.ReactionHold = null,
-    queue: streams_queue.Fifo(ByteEntry) = .empty,
+    queue: streams_queue.FifoWithRoom(ByteEntry) = .empty,
     queue_total_size: usize = 0,
     started: bool = false,
     close_requested: bool = false,
@@ -1277,7 +1282,7 @@ fn addReadRequest(stream: *Stream, request: ReadRequest) void {
 /// `request` goes to the end of `queue`, `reader`'s: from there its promise, if
 /// a method's call returns one, is the reader's to trace. Without room for it a
 /// call fails, and an algorithm's own request is dropped.
-fn putInQueue(comptime Request: type, reader: *Reader, queue: *streams_queue.Fifo(Request), request: Request) void {
+fn putInQueue(comptime Request: type, reader: *Reader, queue: *Requests(Request), request: Request) void {
     const waits = request.queued(reader) orelse return;
     queue.append(reader.allocator, waits) catch {
         waits.drop();
