@@ -1198,6 +1198,26 @@ fn checkOneTargetPerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Buil
     }
 }
 
+/// Fail `check` for each library that has many C files compiled one by one, each of
+/// which reads the same headers again (kit_build.zig `inUnits`).
+fn checkCFilesInUnits(b: *std.Build, compile: *std.Build.Step.Compile, check: *std.Build.Step) void {
+    var count: usize = 0;
+    for (compile.root_module.link_objects.items) |object| switch (object) {
+        .c_source_files => |files| if (files.root != .generated) {
+            for (files.files) |file| for ([_][]const u8{ ".c", ".cc", ".cpp" }) |extension| if (std.mem.endsWith(u8, file, extension)) {
+                count += 1;
+            };
+        },
+        else => {},
+    };
+    if (count <= kit_build.most_one_by_one) return;
+    for (kit_build.one_by_one) |name| if (std.mem.eql(u8, name, compile.name)) return;
+    check.dependOn(&b.addFail(b.fmt(
+        "'{s}' compiles {d} C files one by one, and each reads the library's headers again: have them compiled in units (kit_build.zig inUnits; GitHub #1453), or say in kit_build.one_by_one why not",
+        .{ compile.name, count },
+    )).step);
+}
+
 /// Fail `check` for each compile that compiles one C file twice: two of its
 /// modules name it, or one does so twice (GitHub #899). With the same flags
 /// both have the same cache entry, and the compiler keeps a shared lock on the
@@ -1215,6 +1235,7 @@ fn checkCFilesOncePerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Bui
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
         const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        checkCFilesInUnits(b, compile, check);
         // How often each file is named, and by which module first.
         const Named = struct { times: usize, by: *std.Build.Module };
         var files: std.StringArrayHashMapUnmanaged(Named) = .empty;

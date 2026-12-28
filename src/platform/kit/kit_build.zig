@@ -482,6 +482,100 @@ pub fn takeApart(library: *std.Build.Step.Compile) void {
     };
 }
 
+/// How many C or C++ files one library may have compiled one by one. A library
+/// with more has them compiled in units (`inUnits`), or says why not (the root
+/// build's check-c-files).
+pub const most_one_by_one = 64;
+
+/// The libraries with more that stay as they are.
+pub const one_by_one = [_][]const u8{
+    // libjpeg-turbo compiles one text three times, for samples of 8, 12 and 16
+    // bits: each of its files gives the same macros and functions another meaning.
+    "jpeg",
+};
+
+/// Has the C and C++ files of `library` compiled in units. A unit is a file that
+/// includes up to `unit_size` of them, in their order, and is compiled as one.
+///
+/// What the compile of a small file does is mostly to read headers, and they are
+/// the same for each file of a library: the C++ library's for BoringSSL's 318
+/// files, the one of arm64's vector instructions for mbedTLS's 108. A unit reads
+/// them once (GitHub #1453).
+///
+/// `alone` are the files that stand in no unit, because they give a name of their
+/// own (a static function, a macro) to another thing than a file of the library
+/// that comes before them. A new version of the library may bring one more: its
+/// compile says the name and the file, and the file goes in here.
+pub fn inUnits(library: *std.Build.Step.Compile, alone: []const []const u8) void {
+    const module = library.root_module;
+    const b = module.owner;
+    var others: std.ArrayList(std.Build.Module.AddCSourceFilesOptions) = .empty;
+    var number: usize = 0;
+    for (module.link_objects.items) |*object| {
+        const files = switch (object.*) {
+            .c_source_files => |files| files,
+            else => continue,
+        };
+        const parted = unitsOf(b.allocator, files.files, alone, unit_size) catch @panic("OOM");
+        if (parted.units.len == 0) continue;
+        const written = b.addWriteFiles();
+        const names = b.allocator.alloc([]const u8, parted.units.len) catch @panic("OOM");
+        for (names, parted.units) |*name, unit| {
+            name.* = b.fmt("{s}-unit-{d}{s}", .{ library.name, number, unit.extension });
+            _ = written.add(name.*, unit.text);
+            number += 1;
+        }
+        // Another list, never a change of this one: a library that a dependency's
+        // build made has its list in common with every copy (curl_build.zig
+        // copyCLibrary).
+        const own = b.allocator.create(std.Build.Module.CSourceFiles) catch @panic("OOM");
+        own.* = files.*;
+        own.root = written.getDirectory();
+        own.files = names;
+        object.* = .{ .c_source_files = own };
+        module.addIncludePath(files.root);
+        if (parted.rest.len > 0) others.append(b.allocator, .{ .root = files.root, .files = parted.rest, .flags = files.flags, .language = files.language }) catch @panic("OOM");
+    }
+    for (others.items) |files| module.addCSourceFiles(files);
+}
+
+/// At sixteen files the headers are a fifth of what a unit of BoringSSL takes. Larger
+/// units would save little more, are fewer compiles side by side, and have more files
+/// in them whose names collide.
+const unit_size = 16;
+
+const Unit = struct { text: []const u8, extension: []const u8 };
+
+/// `files` in units of up to `most`, in their order, and what stands in none:
+/// `alone`, and what is neither C nor C++ (assembly).
+fn unitsOf(gpa: std.mem.Allocator, files: []const []const u8, alone: []const []const u8, most: usize) std.mem.Allocator.Error!struct { units: []const Unit, rest: []const []const u8 } {
+    var units: std.ArrayList(Unit) = .empty;
+    var rest: std.ArrayList([]const u8) = .empty;
+    var text: std.ArrayList(u8) = .empty;
+    var in_unit: usize = 0;
+    for (files) |file| {
+        const extension = std.fs.path.extension(file);
+        const is_c = std.mem.eql(u8, extension, ".c") or std.mem.eql(u8, extension, ".cc") or std.mem.eql(u8, extension, ".cpp");
+        const stands_alone = for (alone) |one| {
+            if (std.mem.eql(u8, one, file)) break true;
+        } else false;
+        if (!is_c or stands_alone) {
+            try rest.append(gpa, file);
+            continue;
+        }
+        // One unit is in one language.
+        if (in_unit == most or (in_unit > 0 and !std.mem.eql(u8, extension, units.items[units.items.len - 1].extension))) {
+            units.items[units.items.len - 1].text = try text.toOwnedSlice(gpa);
+            in_unit = 0;
+        }
+        if (in_unit == 0) try units.append(gpa, .{ .text = "", .extension = extension });
+        try text.print(gpa, "#include \"{s}\"\n", .{file});
+        in_unit += 1;
+    }
+    if (in_unit > 0) units.items[units.items.len - 1].text = try text.toOwnedSlice(gpa);
+    return .{ .units = try units.toOwnedSlice(gpa), .rest = try rest.toOwnedSlice(gpa) };
+}
+
 /// The kit's own `-D` options.
 pub const Options = struct {
     /// -Dsystem-curl: link the system's libcurl instead of compiling the
@@ -954,6 +1048,25 @@ test "the C libraries whose functions are pieces of their own to a link: an opti
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.pieces, inPieces(target, expected.mode));
     }
+}
+
+test "a library's C files are compiled in units, in their order, and those that cannot stand with others by themselves" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const parted = try unitsOf(arena.allocator(), &.{ "a.c", "b.c", "asm/x.S", "c.c", "d.cc", "e.cc", "f.cc", "g.cc" }, &.{ "b.c", "e.cc" }, 2);
+    try testing.expectEqual(3, parted.units.len);
+    try testing.expectEqualStrings("#include \"a.c\"\n#include \"c.c\"\n", parted.units[0].text);
+    try testing.expectEqualStrings(".c", parted.units[0].extension);
+    // A unit is in one language.
+    try testing.expectEqualStrings("#include \"d.cc\"\n#include \"f.cc\"\n", parted.units[1].text);
+    try testing.expectEqualStrings(".cc", parted.units[1].extension);
+    try testing.expectEqualStrings("#include \"g.cc\"\n", parted.units[2].text);
+    try testing.expectEqual(3, parted.rest.len);
+    for ([_][]const u8{ "b.c", "asm/x.S", "e.cc" }, parted.rest) |expected, file| try testing.expectEqualStrings(expected, file);
+
+    const none = try unitsOf(arena.allocator(), &.{"asm/x.S"}, &.{}, 2);
+    try testing.expectEqual(0, none.units.len);
+    try testing.expectEqual(1, none.rest.len);
 }
 
 test "the linked-versions test is its directory's suite, named as the launcher names every tests/ directory's" {
