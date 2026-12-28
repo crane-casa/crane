@@ -24,6 +24,7 @@ const css = @import("css");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
+const available_images = @import("style/available_images.zig");
 const canvas_path = @import("canvas_path.zig");
 const document_animations = @import("smil/document_animations.zig");
 const motion = @import("smil/motion.zig");
@@ -46,6 +47,7 @@ const svg_resources = @import("style/svg_resources.zig");
 const svg_text = @import("svg_text.zig");
 const svg_conditions = @import("svg_conditions.zig");
 const svg_use_shadow = @import("svg_use_shadow.zig");
+const svg_view = @import("svg_view.zig");
 const svg_values = @import("svg_values.zig");
 const tree_ordered_map = @import("tree_ordered_map.zig");
 
@@ -556,6 +558,8 @@ pub const Drawing = struct {
     place: Rect,
     /// The `viewBox` of a picture that has none (`beginFile`).
     own_box: Rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
+    /// What the URL of its document says of its view.
+    view: ?svg_view.View = null,
     /// From there to the viewport, where transforms of it or of the boxes around it move the drawing (CSS Transforms 1): who begins a read says
     /// so (html.layout_reads `drawingOf`).
     seen: ?Matrix = null,
@@ -631,8 +635,22 @@ pub const Drawing = struct {
     /// The `viewBox` of svg element or symbol `node`; with no size where it has none.
     fn boxOfView(self: *const Drawing, node: *NodeBase) Rect {
         const box = svg_reflection.viewBox(node.instance(), .animated);
-        if (node == self.svg and !(box.width > 0 and box.height > 0)) return self.own_box;
-        return .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
+        const its: Rect = .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
+        if (node != self.svg) return its;
+        const all = if (its.width > 0 and its.height > 0) its else self.own_box;
+        const view = self.view orelse return all;
+        const part = view.box orelse return all;
+        if (!view.in_percent) return .{ .x = part.x, .y = part.y, .width = part.width, .height = part.height };
+        // (Of what the root shows: all of its `viewBox`, or as many pixels as its place has.)
+        const whole: Rect = if (all.width > 0 and all.height > 0) all else .{ .width = self.place.width, .height = self.place.height };
+        return .{ .x = whole.x + whole.width * part.x / 100, .y = whole.y + whole.height * part.y / 100, .width = whole.width * part.width / 100, .height = whole.height * part.height / 100 };
+    }
+
+    /// Whether anything is drawn of what is in `node`, an svg element: "a value of zero disables rendering of the element" (8.6).
+    pub fn showsAnything(self: *const Drawing, node: *NodeBase) bool {
+        if (node == self.svg) if (self.view) |view| if (view.box) |box| return box.width > 0 and box.height > 0;
+        const box = svg_values.parseViewBox(svg_reflection.text(node.instance(), "viewBox", .animated) orelse return true) orelse return true;
+        return box.width > 0 and box.height > 0;
     }
 
     fn beginWith(allocator: Allocator, made: ?Drawing) Error!?*Drawing {
@@ -742,6 +760,7 @@ pub const Drawing = struct {
             .svg = svg,
             .place = place,
             .host = host,
+            .view = .of(svg),
             .moves = if (document) |its| document_animations.hasMotions(its) else false,
         };
     }
@@ -1525,9 +1544,13 @@ pub const Drawing = struct {
     /// 8.2, "computing the equivalent transform of an SVG viewport", for a viewport of `width` and `height` that begins at 0, 0. The
     /// identity with no `viewBox`, or where one of the two has no size.
     pub fn viewBoxOf(self: *const Drawing, node: *NodeBase, width: f64, height: f64) Matrix {
+        const view: svg_view.View = (if (node == self.svg) self.view else null) orelse .{};
         const box = self.boxOfView(node);
-        if (!(box.width > 0 and box.height > 0 and width > 0 and height > 0)) return .identity;
-        return fitted(svg_reflection.preserveAspectRatio(node.instance(), .animated), box, width, height);
+        const matrix: Matrix = if (box.width > 0 and box.height > 0 and width > 0 and height > 0)
+            fitted(view.ratio orelse svg_reflection.preserveAspectRatio(node.instance(), .animated), box, width, height)
+        else
+            .identity;
+        return if (view.transform) |more| matrix.multiply(more) else matrix;
     }
 
     /// What puts `box` into a viewport of `width` and `height` as `ratio` says (8.6): none of the four sizes is 0.
@@ -1760,7 +1783,7 @@ pub const Drawing = struct {
     /// `auto` for the width or the height of the image element `node` (7.8): as large as its picture, or as that says for the side that is
     /// given (12.2: "Computation of automatically-sized values follows the Default Sizing Algorithm"). It stays null while there is no picture.
     fn fitPicture(node: *NodeBase, size: *[2]?f64) void {
-        const picture = image_sources.svgPictureSize(node.instance()) orelse return;
+        const picture = image_sources.svgPictureSize(node.instance()) orelse broughtSize(node.instance()) orelse return;
         const width: f64 = @floatFromInt(picture[0]);
         const height: f64 = @floatFromInt(picture[1]);
         if (!(width > 0 and height > 0)) return;
@@ -1769,6 +1792,16 @@ pub const Drawing = struct {
         } else if (size[1]) |given| {
             size[0] = given * width / height;
         } else size.* = .{ width, height };
+    }
+
+    /// How large the picture is that `image` of a drawing that is a file brings with it: its document loads nothing (box_paint.zig `broughtBy`).
+    fn broughtSize(image: *runtime.Instance) ?[2]u32 {
+        const node = instance_bridge.getNodeBase(image) orelse return null;
+        const document = document_internals.getInternal(node.documentInstance() orelse return null) orelse return null;
+        if (document.default_view != null) return null;
+        const picture = available_images.ofData(image.ctx.allocator, svg_resources.href(image) orelse return null) orelse return null;
+        defer picture.release();
+        return .{ picture.width, picture.height };
     }
 
     /// The outline of `node` (`outline`), BORROWED: the memo's, or what is in `room` now. Null where it is not rendered.

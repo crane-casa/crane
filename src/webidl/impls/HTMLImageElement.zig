@@ -778,11 +778,11 @@ fn imageUsability(instance: *runtime.Instance, space: dom.canvas_colors.Space, w
 }
 
 /// The file of the image that the element shows, where it is a drawing (dom.image_sources `imageDrawing`).
-fn drawingFile(instance: *runtime.Instance) ?*dom.image_sources.Encoded {
+fn drawingFile(instance: *runtime.Instance) ?dom.image_sources.File {
     const internal = getInternal(instance) orelse return null;
     if (internal.current.state != .completely_available) return null;
     const image = internal.current.image orelse return null;
-    return if (image.vector) image.encoded else null;
+    return if (image.vector) .{ .encoded = image.encoded orelse return null, .url = internal.current.url } else null;
 }
 
 /// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next

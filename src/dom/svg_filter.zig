@@ -566,15 +566,13 @@ const Maker = struct {
                 to.op = .image;
                 to.numbers[0..5].* = .{ @floatFromInt(own.image), number(area.x + by.e), number(area.y + by.f), number(width * by.a), number(height * by.d) };
             },
-            // One without a size of its own is as large as the rectangle, or as its ratio has it in that.
             .drawing => |own| {
                 const allocator = switch (of.styles) {
                     .drawing => |drawing| drawing.allocator,
                     .source => |source| source.allocator,
                     .page => return,
                 };
-                var size: [2]f64 = .{ area.width, area.height };
-                if (picture.width != null and picture.height != null) size = .{ picture.width.?, picture.height.? } else if (picture.ratio) |own_ratio| size = .{ own_ratio * area.height, area.height };
+                const size = box_paint.Picturing.sizeFor(&picture, .{ area.width, area.height });
                 if (!(size[0] > 0 and size[1] > 0)) return;
                 const by = Drawing.fitted(ratio, .{ .x = 0, .y = 0, .width = size[0], .height = size[1] }, area.width, area.height);
                 try list.beginPattern();

@@ -60,7 +60,7 @@ pub const Painter = struct {
         const drawing = self.drawing;
         const to = self.to;
         const place = drawing.place;
-        if (place.width <= 0 or place.height <= 0) return;
+        if (place.width <= 0 or place.height <= 0 or !drawing.showsAnything(drawing.svg)) return;
         const clips = try drawing.clipsItself(drawing.svg);
         if (clips) try to.add(.clip_rect, .{ .shape = .{ .rect = listed(place) } });
         try self.move(Matrix.identity.translate(place.x, place.y).multiply(try drawing.own(drawing.svg, .svg)));
@@ -119,13 +119,13 @@ pub const Painter = struct {
                 opened += try self.group(child, kind, held.style, own);
                 is_masked = held.style.get(.mask_image) != .keyword or self.sheetOfClip(child, held.style.get(.clip_path)) != null;
             }
-            if (kind.hasChildren()) {
+            if (kind.hasChildren() and (kind != .svg or drawing.showsAnything(child))) {
                 // (A list has no more than so many in one another, and nobody sees what is deeper.)
                 if (levels.items.len < 512) {
                     try levels.append(self.scratch, .{ .level = .{ .node = child, .kind = kind, .matrix = .identity }, .opened = opened, .is_masked = is_masked });
                     continue;
                 }
-            } else if (held.style.keyword(.visibility) == .visible or kind == .text) try self.shape(child, kind, held.style);
+            } else if (!kind.hasChildren() and (held.style.keyword(.visibility) == .visible or kind == .text)) try self.shape(child, kind, held.style);
             if (is_masked) try self.cutByMask(child);
             for (0..opened) |_| try to.pop();
         }
@@ -482,22 +482,28 @@ pub const Painter = struct {
         const picturing = self.picturing orelse return;
         const element = node.instance();
         const image = image_sources.svgPicture(element) orelse try picturing.broughtBy(element) orelse return;
-        const encoded = image.encoded orelse return;
+        const document = node.documentInstance() orelse return;
+        const own = try picturing.imageOf(element, image, document, self.to) orelse return;
         const around = (try self.drawing.bounds(node, .identity, .{ .fill = true })) orelse return;
         const box: Rect = .{ .x = around.left, .y = around.top, .width = around.right - around.left, .height = around.bottom - around.top };
-        const width: f64 = @floatFromInt(image.width);
-        const height: f64 = @floatFromInt(image.height);
-        if (!(box.width > 0 and box.height > 0 and width > 0 and height > 0)) return;
+        if (!(box.width > 0 and box.height > 0)) return;
+        const width, const height = box_paint.Picturing.sizeFor(&own, .{ box.width, box.height });
+        if (!(width > 0 and height > 0)) return;
         const ratio = svg_reflection.preserveAspectRatio(element, .animated);
         const by = Drawing.fitted(ratio, .{ .x = 0, .y = 0, .width = width, .height = height }, box.width, box.height);
-        const at: dl.Rect = .{ .x = number(box.x + by.e), .y = number(box.y + by.f), .width = number(width * by.a), .height = number(height * by.d) };
         const is_cut = ratio.meet_or_slice == .slice and ratio.@"align" != .none and style.keyword(.overflow_x) != .visible;
         if (is_cut) try self.to.add(.clip_rect, .{ .shape = .{ .rect = listed(box) } });
-        if (image.vector) {
-            const document = node.documentInstance() orelse return;
-            if (try picturing.drawingFile(encoded, document)) |file| try picturing.drawFile(file, self.drawing.allocator, self.scratch, self.writer, self.to, at);
-        } else if (try picturing.decoded(encoded, self.to)) |index| {
-            try self.to.add(.image, .{ .image = index, .source = .of(0, 0, @floatCast(width), @floatCast(height)), .target = at, .sampling = box_picture.images.samplingOf(style) });
+        switch (own.what) {
+            .pixels => |pixels| {
+                const at: dl.Rect = .{ .x = number(box.x + by.e), .y = number(box.y + by.f), .width = number(width * by.a), .height = number(height * by.d) };
+                try self.to.add(.image, .{ .image = pixels.image, .source = .of(0, 0, @floatCast(width), @floatCast(height)), .target = at, .sampling = box_picture.images.samplingOf(style) });
+            },
+            // (With `none` it is as large as its own ratio has it, and stretched: its root's `preserveAspectRatio` has no say in that, 12.3.)
+            .drawing => |file| {
+                try self.move(Matrix.identity.translate(box.x + by.e, box.y + by.f).scale(by.a, by.d));
+                try picturing.drawFile(@ptrCast(@alignCast(file)), self.drawing.allocator, self.scratch, self.writer, self.to, .of(0, 0, number(width), number(height)));
+                try self.to.pop();
+            },
         }
         if (is_cut) try self.to.pop();
     }

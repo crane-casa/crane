@@ -73,6 +73,7 @@ const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
 const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
+const svg_view = @import("svg_view.zig");
 const svg_values = @import("svg_values.zig");
 const float_shapes = @import("float_shapes.zig");
 const generated_text = @import("style/generated_text.zig");
@@ -2594,9 +2595,9 @@ fn naturalSizeOf(resolved: Resolved) platform.NaturalSize {
     // HTML 15.4.1: "An object element that represents an image [...] is expected to be treated as a replaced element", and so is an embed.
     if (data.name.is(.html, "object")) {
         if (embedded_rendering.representsNestedContent(resolved.node)) return .{ .nested_content = true };
-        return image_sources.Picture.of(image_sources.embeddedPicture(resolved.node, .object) orelse return .{}).natural();
+        return image_sources.Picture.of(image_sources.embeddedPicture(resolved.node, .object) orelse return embeddedDrawing(resolved.node)).natural();
     }
-    if (data.name.is(.html, "embed")) return image_sources.Picture.of(image_sources.embeddedPicture(resolved.node, .embed) orelse return .{}).natural();
+    if (data.name.is(.html, "embed")) return image_sources.Picture.of(image_sources.embeddedPicture(resolved.node, .embed) orelse return embeddedDrawing(resolved.node)).natural();
     // HTML 15.5.12: an image button whose image is there "is expected to be
     // treated as a replaced element", with that image's natural dimensions.
     if (std.mem.eql(u8, data.localName(), "input")) {
@@ -2658,6 +2659,21 @@ fn asItsText(element: *Instance, out: *LayoutStyle) void {
     out.aspect_ratio = 0;
 }
 
+/// The size of the document that an object or an embed element shows, which one of HTML has not: that of a drawing is what its root says (SVG 2 8.6). An iframe has none of any (HTML 4.8.5; Chrome 160,
+/// Firefox 162 and Safari 27.3).
+fn embeddedDrawing(container: *Instance) platform.NaturalSize {
+    const navigables = browser_state.navigablesOf(container.ctx) orelse return .{};
+    for (navigables.contexts()) |context| {
+        if (context.orphaned) continue;
+        if (@as(*Instance, @ptrCast(@alignCast(context.container orelse continue))) != container) continue;
+        const document: *Instance = @ptrCast(@alignCast(context.getActiveDocument() orelse return .{}));
+        const root = (bridge.getNodeBase(document) orelse return .{}).firstElementChild() orelse return .{};
+        const data = element_data.ofNode(root) orelse return .{};
+        return if (data.name.is(.svg, "svg")) drawingsSize(root.registeredInstance() orelse return .{}) else .{};
+    }
+    return .{};
+}
+
 /// SVG 2 8.6, "Intrinsic sizing properties of SVG content", of the outermost svg element of a drawing: its `width` and `height` where they are
 /// lengths and no percentages - its computed size is mostly the same, but where a rule says `auto` - and the ratio of the two, or that of its
 /// `viewBox`.
@@ -2672,7 +2688,8 @@ pub fn drawingsSize(svg: *Instance) platform.NaturalSize {
     if (out.has_width and out.has_height and out.width > 0 and out.height > 0) {
         out.ratio = out.width / out.height;
     } else {
-        const box = svg_reflection.viewBox(svg, .animated);
+        const view: svg_view.View = (if (bridge.getNodeBase(svg)) |node| svg_view.View.of(node) else null) orelse .{};
+        const box = (if (view.in_percent) null else view.box) orelse svg_reflection.viewBox(svg, .animated);
         if (box.width > 0 and box.height > 0) out.ratio = box.width / box.height;
     }
     return out;

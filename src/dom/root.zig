@@ -264,6 +264,7 @@ pub const svg_values = @import("svg_values.zig");
 pub const svg_lengths = @import("svg_lengths.zig");
 pub const svg_load_event = @import("svg_load_event.zig");
 pub const svg_fragments = @import("svg_fragments.zig");
+pub const svg_view = @import("svg_view.zig");
 pub const svg_geometry = @import("svg_geometry.zig");
 pub const svg_conditions = @import("svg_conditions.zig");
 pub const svg_text = @import("svg_text.zig");

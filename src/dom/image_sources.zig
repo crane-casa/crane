@@ -406,7 +406,7 @@ pub const Implementation = struct {
     /// HTMLImageElement: its usability as an image source.
     image_usability: ?*const fn (image: *runtime.Instance, canvas_colors.Space, When) Usability = null,
     /// HTMLImageElement: the natural size of its image, where there is one to show.
-    image_file: ?*const fn (*runtime.Instance) ?*available_images.Encoded = null,
+    image_file: ?*const fn (*runtime.Instance) ?File = null,
     image_size: ?*const fn (image: *runtime.Instance) ?Picture = null,
     /// HTMLImageElement: what stands there where there is none.
     image_instead: ?*const fn (image: *runtime.Instance) Instead = null,
@@ -511,7 +511,7 @@ pub fn installImageElement(
     instead: *const fn (*runtime.Instance) Instead,
     update_image_data: *const fn (*runtime.Instance) void,
     dimension_source: *const fn (*runtime.Instance) ?*runtime.Instance,
-    file: *const fn (*runtime.Instance) ?*available_images.Encoded,
+    file: *const fn (*runtime.Instance) ?File,
 ) void {
     implementation.installField("image_usability", usability);
     implementation.installField("image_size", size);
@@ -521,8 +521,11 @@ pub fn installImageElement(
     implementation.installField("image_file", file);
 }
 
-/// The file of an img element's image where that is a drawing, which nobody decodes to pixels: BORROWED. Null for any other.
-pub fn imageDrawing(image: *runtime.Instance) ?*available_images.Encoded {
+/// A picture's file and its URL, whose fragment may say what of it is shown (svg_view.zig). BORROWED.
+pub const File = struct { encoded: *available_images.Encoded, url: []const u8 };
+
+/// The file of an img element's image where that is a drawing, which nobody decodes to pixels. Null for any other.
+pub fn imageDrawing(image: *runtime.Instance) ?File {
     const step = implementation.read().image_file orelse return null;
     return step(image);
 }

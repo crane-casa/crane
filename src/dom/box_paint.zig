@@ -56,7 +56,7 @@ pub const Picturing = struct {
     /// The pictures that are in the list already.
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     /// The files that are drawings, read.
-    drawings: std.AutoArrayHashMapUnmanaged(*const available_images.Encoded, *DrawingFile) = .empty,
+    drawings: std.AutoArrayHashMapUnmanaged(Shown, *DrawingFile) = .empty,
     /// Those that a style names with an element of them, which is no mask: each is a picture as well.
     // tombstones: short-lived - one picture's, in its arena.
     named: std.AutoHashMapUnmanaged(*const svg_resources.Resource, *DrawingFile) = .empty,
@@ -83,13 +83,17 @@ pub const Picturing = struct {
         while (it.next()) |texts| if (texts.*) |own| own.destroy();
     }
 
-    /// `file`, a drawing, read for a page of `owner`'s; null where it is none.
-    pub fn drawingFile(self: *Picturing, file: *const available_images.Encoded, owner: *Instance) error{ OutOfMemory, TooLarge }!?*const DrawingFile {
-        const entry = try self.drawings.getOrPut(self.keep, file);
+    /// A file, and by which fragment of its URL (svg_view.zig).
+    const Shown = struct { file: *const available_images.Encoded, fragment: u64 };
+
+    /// `file`, a drawing, read for a page of `owner`'s, which names it by `url`; null where it is none.
+    pub fn drawingFile(self: *Picturing, file: *const available_images.Encoded, url: []const u8, owner: *Instance) error{ OutOfMemory, TooLarge }!?*const DrawingFile {
+        const fragment = url[std.mem.indexOfScalar(u8, url, '#') orelse url.len ..];
+        const entry = try self.drawings.getOrPut(self.keep, .{ .file = file, .fragment = std.hash.Wyhash.hash(0, fragment) });
         if (!entry.found_existing) {
             errdefer _ = self.drawings.pop();
             const own = try self.keep.create(DrawingFile);
-            own.* = .{ .file = file, .owner = owner };
+            own.* = .{ .file = file, .url = try std.mem.concat(self.keep, u8, &.{ "about:blank", fragment }), .owner = owner };
             entry.value_ptr.* = own;
             // (While styles are read no document can be made: `readDrawings`.)
             self.waits = true;
@@ -143,6 +147,8 @@ pub const Picturing = struct {
     pub const DrawingFile = struct {
         /// Null: somebody else read it.
         file: ?*const available_images.Encoded,
+        /// What its document has for a URL: what of it is shown, and no more, for it loads nothing.
+        url: []const u8 = "about:blank",
         owner: *Instance,
         is_read: bool = false,
         document: node_holds.RefHold = .{},
@@ -157,7 +163,7 @@ pub const Picturing = struct {
 
         fn read(context: ?*anyopaque) void {
             const self: *DrawingFile = @ptrCast(@alignCast(context.?));
-            _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.?.bytes, self.file.?.mime, "about:blank", &self.document) catch {};
+            _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.?.bytes, self.file.?.mime, self.url, &self.document) catch {};
         }
     };
 
@@ -207,22 +213,25 @@ pub const Picturing = struct {
             const file = try self.namedFile(resource_loading.documentOf(document, url) orelse return null, document);
             return drawn(file);
         };
-        return self.pictureFrom(&its, document, to);
+        return self.pictureFrom(&its, url.url, document, to);
+    }
+
+    /// The picture `image` that `element` of a drawing in `document` names.
+    pub fn imageOf(self: *Picturing, element: *Instance, image_: *const available_images.Image, document: *Instance, to: *dl.Builder) Error!?box_picture.Picture {
+        const encoded = image_.encoded orelse return null;
+        return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = image_.width, .height = image_.height }, .vector = image_.vector }, .encoded = @constCast(encoded) }, svg_resources.href(element) orelse "", document, to);
     }
 
     /// The picture that an feImage of `document` brings with it, or that its document has asked for; null for one of an element, and where it is not there.
     pub fn referencedAt(self: *Picturing, element: *Instance, document: *Instance, to: *dl.Builder) Error!?box_picture.Picture {
-        if (try self.broughtBy(element)) |own| {
-            const encoded = own.encoded orelse return null;
-            return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = own.width, .height = own.height }, .vector = own.vector }, .encoded = @constCast(encoded) }, document, to);
-        }
-        return self.pictureFrom(&(try resource_loading.referencedImage(element) orelse return null), document, to);
+        if (try self.broughtBy(element)) |own| return self.imageOf(element, own, document, to);
+        return self.pictureFrom(&(try resource_loading.referencedImage(element) orelse return null), svg_resources.href(element) orelse "", document, to);
     }
 
-    fn pictureFrom(self: *Picturing, its: *const resource_loading.Fetched, document: *Instance, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?box_picture.Picture {
+    fn pictureFrom(self: *Picturing, its: *const resource_loading.Fetched, url: []const u8, document: *Instance, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?box_picture.Picture {
         const size = &its.size.metadata;
         if (its.size.vector and !self.only_pixels) {
-            return drawn(try self.drawingFile(its.encoded, document) orelse return null);
+            return drawn(try self.drawingFile(its.encoded, url, document) orelse return null);
         }
         const number_of_it = try self.decoded(its.encoded, to) orelse return null;
         const width: f64 = @floatFromInt(size.width);
@@ -235,6 +244,12 @@ pub const Picturing = struct {
         const root = file.root() orelse return null;
         const natural = layout_source.drawingsSize(root.registeredInstance() orelse return null);
         return .{ .width = if (natural.has_width) natural.width else null, .height = if (natural.has_height) natural.height else null, .ratio = if (natural.ratio > 0) natural.ratio else null, .what = .{ .drawing = file } };
+    }
+
+    /// How large `picture` is for one who shows it in a place as large as `area`, by a `preserveAspectRatio` (SVG 2 8.6): one without a size of its own is as large as that, or as its ratio has it there.
+    pub fn sizeFor(picture: *const box_picture.Picture, area: [2]f64) [2]f64 {
+        if (picture.width) |width| if (picture.height) |height| return .{ width, height };
+        return if (picture.ratio) |ratio| .{ ratio * area[1], area[1] } else area;
     }
 
     /// The image of a file, decoded.
@@ -595,14 +610,14 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
             return page(asked, style, document);
         }
         const picture = if (is_object) image_sources.embeddedPicture(asked.node, .object) else if (is_embed) image_sources.embeddedPicture(asked.node, .embed) else null;
-        return filePicture(asked, style, picture orelse return);
+        return filePicture(asked, style, picture orelse return, attributeOf(data, if (is_object) "data" else "src"));
     }
-    if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return);
-    if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)));
+    if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return, attributeOf(data, "poster"));
+    if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)), attributeOf(data, "src"));
     const is_image = data.name.is(.html, "img");
-    if (is_image) if (image_sources.imageDrawing(asked.node)) |encoded| {
+    if (is_image) if (image_sources.imageDrawing(asked.node)) |shown| {
         const natural = (image_sources.imageSize(asked.node) orelse return).natural();
-        const file = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return;
+        const file = try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return;
         var it = asked.styled(style);
         return show(asked, &it, .{ .picture = .{
             .width = if (natural.has_width) natural.width else null,
@@ -631,8 +646,12 @@ fn show(asked: *const Asked, it: *const box_picture.Asked, image: box_picture.Im
     return it.object(image, if (part) |own| .{ .x = @floatCast(own.x), .y = @floatCast(own.y), .width = @floatCast(own.width), .height = @floatCast(own.height) } else null, is_free);
 }
 
-/// A picture that is kept as its file alone: the poster of a video, and what an image button shows.
-fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const available_images.Image) Error!void {
+fn attributeOf(data: anytype, name: []const u8) []const u8 {
+    return if (data.findAttribute(null, name)) |attribute| attribute.value else "";
+}
+
+/// A picture that is kept as its file alone: the poster of a video, and what an image button shows. `url` is what the element calls it.
+fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const available_images.Image, url: []const u8) Error!void {
     const encoded = image.encoded orelse return;
     const natural = image_sources.Picture.of(image).natural();
     var it = asked.styled(style);
@@ -641,7 +660,7 @@ fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const a
         .height = if (natural.has_height) natural.height else null,
         .ratio = if (natural.ratio > 0) natural.ratio else null,
         .what = if (image.vector)
-            .{ .drawing = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return }
+            .{ .drawing = try asked.picturing.drawingFile(encoded, url, documentOf(asked.node) orelse return) orelse return }
         else
             .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = image.width, .height = image.height } },
     } });
