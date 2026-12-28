@@ -4501,6 +4501,10 @@ pub const ImageMetadata = extern struct {
     /// It is turned by a quarter for its Exif data, so that its width and its height are those of the file the other way round; and whether it is turned at all, or seen as in a mirror.
     is_sideways: bool = false,
     is_turned: bool = false,
+    /// How large it is meant to be seen, in CSS pixels, where its Exif data says so by a resolution (HTML 4.8.4.3.12, "preferred density-corrected dimensions"): of the picture as it is given here,
+    /// turned or not. 0 and 0 where it does not, which is as large as its pixels.
+    seen_width: u32 = 0,
+    seen_height: u32 = 0,
 
     pub const Lacks = enum(u8) { nothing, width, height };
 };

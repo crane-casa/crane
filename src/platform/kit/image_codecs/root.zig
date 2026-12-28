@@ -6,6 +6,7 @@ const std = @import("std");
 const platform = @import("platform");
 /// The encoders of the first two, for kit/image_encoding.
 pub const encode = @import("encode.zig");
+pub const exif = @import("exif.zig");
 // image_codecs.h, translated by build.zig (addCImport).
 const c = @import("image_codecs_c");
 const jpeg_scan = @import("jpeg_scan.zig");
@@ -44,7 +45,7 @@ pub fn jpegBy(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
     var output = try room(allocator, width, height, limits);
     errdefer platform.DecodedImage.freePixels(allocator, output);
     // jpeg_finish_decompress releases saved APP markers: read metadata first.
-    const orientation = c.crane_jpeg_orientation(codec);
+    const orientation = jpegSaid(codec, width, height).orientation;
     var rows: u32 = 0;
     if (by == .scan_first and try isScanned(allocator, codec, output)) {
         rows = height;
@@ -98,11 +99,25 @@ pub fn turned(allocator: std.mem.Allocator, pixels: []const u8, width: *u32, hei
     return out;
 }
 
-/// A picture of `width` by `height` in its file, which is turned so.
-pub fn metadataTurned(width: u32, height: u32, orientation: u8, limits: platform.ImageLimits) platform.ImageMetadata {
-    const is_sideways = orientation >= 5;
+/// A picture of `width` by `height` in its file, whose Exif data says this.
+pub fn metadataTurned(width: u32, height: u32, said: exif.Said, limits: platform.ImageLimits) platform.ImageMetadata {
+    const is_sideways = said.orientation >= 5;
     const swaps = is_sideways and limits.is_turned;
-    return .{ .width = if (swaps) height else width, .height = if (swaps) width else height, .is_sideways = is_sideways, .is_turned = orientation != 1 };
+    const seen = said.size orelse .{ 0, 0 };
+    return .{
+        .width = if (swaps) height else width,
+        .height = if (swaps) width else height,
+        .seen_width = seen[@intFromBool(swaps)],
+        .seen_height = seen[@intFromBool(!swaps)],
+        .is_sideways = is_sideways,
+        .is_turned = said.orientation != 1,
+    };
+}
+
+fn jpegSaid(codec: *const c.struct_crane_jpeg, width: u32, height: u32) exif.Said {
+    var length: usize = 0;
+    const data = c.crane_jpeg_exif(codec, &length) orelse return .{};
+    return exif.read(data[0..length], width, height);
 }
 
 /// Whether jpeg_scan.zig made all of the picture's pixels. Where it did not the library has nothing less to do.
@@ -124,8 +139,7 @@ pub fn jpegMetadata(bytes: []const u8, limits: platform.ImageLimits) platform.Im
         return if (result == c.CRANE_OOM) error.OutOfMemory else error.Corrupt;
     defer c.crane_jpeg_close(codec);
     try checkLimits(width, height, limits);
-    const orientation = c.crane_jpeg_orientation(codec);
-    return metadataTurned(width, height, orientation, limits);
+    return metadataTurned(width, height, jpegSaid(codec, width, height), limits);
 }
 
 /// SVG, through Expat and NanoSVG.
@@ -139,6 +153,7 @@ pub const avif = @import("avif.zig");
 test {
     _ = @import("jpeg_scan_test.zig");
     _ = @import("codec_memory.zig");
+    _ = exif;
     _ = avif;
     _ = @import("avif_file.zig");
     _ = @import("avif_colors.zig");

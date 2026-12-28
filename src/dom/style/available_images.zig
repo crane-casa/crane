@@ -87,6 +87,7 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
         .ratio = size.ratio,
         .lacks = size.lacks,
         .is_sideways = size.is_sideways,
+        .seen = .{ size.seen_width, size.seen_height },
         .cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect,
         .encoded = encoded,
         // HTML decode() step 2.3: "decoding does not need to be performed
@@ -133,7 +134,7 @@ pub fn ofData(allocator: Allocator, address: []const u8) ?*Image {
     defer allocator.free(mime);
     const encoded = Encoded.create(allocator, read.body, mime) catch return null;
     defer encoded.release();
-    return Image.create(allocator, .{ .width = size.width, .height = size.height, .sizeless = size.sizeless, .ratio = size.ratio, .lacks = size.lacks, .is_sideways = size.is_sideways, .cors_same_origin = true, .encoded = encoded, .vector = isVector(mime) }) catch null;
+    return Image.create(allocator, .{ .width = size.width, .height = size.height, .sizeless = size.sizeless, .ratio = size.ratio, .lacks = size.lacks, .is_sideways = size.is_sideways, .seen = .{ size.seen_width, size.seen_height }, .cors_same_origin = true, .encoded = encoded, .vector = isVector(mime) }) catch null;
 }
 
 /// How large an image is, for who keeps nothing else of it.
@@ -141,6 +142,12 @@ pub const Size = struct {
     metadata: platform.ImageMetadata,
     /// An SVG: no resolution of a raster is its natural one.
     vector: bool,
+
+    /// Its width and height in CSS pixels, at a density of one.
+    pub fn seen(self: *const Size) [2]f64 {
+        const its = &self.metadata;
+        return if (its.seen_width > 0) .{ @floatFromInt(its.seen_width), @floatFromInt(its.seen_height) } else .{ @floatFromInt(its.width), @floatFromInt(its.height) };
+    }
 };
 
 /// How large the image is that `response` brought (`decodeResponse`); null where there is none.
@@ -259,6 +266,8 @@ pub const Image = struct {
     ratio: f64 = 0,
     lacks: platform.ImageMetadata.Lacks = .nothing,
     is_sideways: bool = false,
+    /// platform.ImageMetadata.seen_width and seen_height.
+    seen: [2]u32 = .{ 0, 0 },
     /// The decoded pixels, the decode's own allocation, adopted with no copy;
     /// empty while it has none: not decoded yet, a decode that failed, or gone
     /// for others (`Pixels`).
@@ -293,6 +302,20 @@ pub const Image = struct {
     memory: ?*runtime.gc.ExternalMemory,
     told: usize = 0,
 
+    /// Its size and what else its header says of it.
+    pub fn sizeOf(self: *const Image) Size {
+        return .{ .metadata = .{
+            .width = self.width,
+            .height = self.height,
+            .sizeless = self.sizeless,
+            .ratio = self.ratio,
+            .lacks = self.lacks,
+            .is_sideways = self.is_sideways,
+            .seen_width = self.seen[0],
+            .seen_height = self.seen[1],
+        }, .vector = self.vector };
+    }
+
     const Listed = struct {
         cache: *Cache,
         /// The entry's own, borrowed.
@@ -316,6 +339,7 @@ pub const Image = struct {
         ratio: f64 = 0,
         lacks: platform.ImageMetadata.Lacks = .nothing,
         is_sideways: bool = false,
+        seen: [2]u32 = .{ 0, 0 },
         /// Decoded pixels, adopted on success; or none, with `encoded`.
         pixels: []u8 = &.{},
         cors_same_origin: bool,
@@ -339,6 +363,7 @@ pub const Image = struct {
             .ratio = data.ratio,
             .lacks = data.lacks,
             .is_sideways = data.is_sideways,
+            .seen = data.seen,
             .pixels = data.pixels,
             .cors_same_origin = data.cors_same_origin,
             .status = data.status,

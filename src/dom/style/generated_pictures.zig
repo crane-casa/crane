@@ -84,7 +84,7 @@ fn find(document: *Instance, image: Value, resolution: f64, reader: u64) Allocat
 fn fetched(document: *Instance, occurrence: css.style_values.ResourceUrl, resolution: f64, reader: u64) Allocator.Error!?Found {
     const engine = hooks.engineOf(document) orelse return null;
     const size = (try resource_loading.sizeOfPicture(engine.resourceState() orelse return null, occurrence, reader)) orelse return null;
-    var picture: image_sources.Picture = .{ .width = @floatFromInt(size.metadata.width), .height = @floatFromInt(size.metadata.height), .sizeless = size.metadata.sizeless, .ratio = size.metadata.ratio, .lacks = size.metadata.lacks };
+    var picture: image_sources.Picture = .ofSize(&size);
     if (!size.vector and resolution > 0) {
         picture.width /= resolution;
         picture.height /= resolution;

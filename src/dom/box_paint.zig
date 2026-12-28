@@ -228,7 +228,7 @@ pub const Picturing = struct {
     /// The picture `image` that `element` of a drawing in `document` names.
     pub fn imageOf(self: *Picturing, element: *Instance, image_: *const available_images.Image, document: *Instance, to: *dl.Builder) Error!?box_picture.Picture {
         const encoded = image_.encoded orelse return null;
-        return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = image_.width, .height = image_.height, .is_sideways = image_.is_sideways }, .vector = image_.vector }, .encoded = @constCast(encoded) }, svg_resources.href(element) orelse "", document, to);
+        return self.pictureFrom(&.{ .size = image_.sizeOf(), .encoded = @constCast(encoded) }, svg_resources.href(element) orelse "", document, to);
     }
 
     /// The picture that an feImage of `document` brings with it, or that its document has asked for; null for one of an element, and where it is not there.
@@ -244,8 +244,8 @@ pub const Picturing = struct {
         }
         const number_of_it = try self.decoded(its.encoded, to) orelse return null;
         const across, const down = self.standing(.{ size.width, size.height }, size.is_sideways);
-        const width: f64 = @floatFromInt(across);
-        const height: f64 = @floatFromInt(down);
+        var width, var height = its.size.seen();
+        if (self.as_stored and size.is_sideways) std.mem.swap(f64, &width, &height);
         return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = number_of_it, .width = across, .height = down } } };
     }
 

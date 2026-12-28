@@ -378,7 +378,13 @@ pub const Picture = struct {
     is_sideways: bool = false,
 
     pub fn of(image: *const available_images.Image) Picture {
-        return .{ .width = @floatFromInt(image.width), .height = @floatFromInt(image.height), .sizeless = image.sizeless, .ratio = image.ratio, .lacks = image.lacks, .is_sideways = image.is_sideways };
+        return ofSize(&image.sizeOf());
+    }
+
+    pub fn ofSize(size: *const available_images.Size) Picture {
+        const width, const height = size.seen();
+        const its = &size.metadata;
+        return .{ .width = width, .height = height, .sizeless = its.sizeless, .ratio = its.ratio, .lacks = its.lacks, .is_sideways = its.is_sideways };
     }
 
     /// ... as a layout asks for it. One with neither a size nor a ratio is as wide as the default and as high, but nothing holds the two together.

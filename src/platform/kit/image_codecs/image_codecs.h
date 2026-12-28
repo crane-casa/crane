@@ -9,7 +9,8 @@ struct crane_jpeg *crane_jpeg_open(const unsigned char *, size_t, uint32_t *, ui
 /* The picture's rows as RGBA8, and how many of them there are: memory that a
  * row would fill is left as it was where the data ends before it. */
 int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, uint32_t *);
-unsigned char crane_jpeg_orientation(struct crane_jpeg *);
+/* The Exif data of the file, behind its "Exif" and two zeros, for as long as the codec; NULL where it has none. */
+const unsigned char *crane_jpeg_exif(const struct crane_jpeg *, size_t *);
 /* What a picture's scans need of its header, whose memory is the decoder's
  * (jpeg_scan.zig `Plan`, which says what each is). */
 struct crane_jpeg_huffman { const unsigned char *lengths, *symbols; };

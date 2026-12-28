@@ -40,14 +40,14 @@ const Decoder = struct {
     metadata: *const fn ([]const u8, platform.ImageLimits) platform.ImageError!platform.ImageMetadata,
     /// What the file says of its colours, for one that can.
     said: ?image_colors.Said.Finder = null,
-    /// How it is to be turned (Exif's orientation, 1 for not at all), where the decoder does not do that itself.
-    orientation: ?*const fn ([]const u8) u8 = null,
+    /// Its Exif data, where the decoder does not turn it by that itself.
+    exif: ?*const fn ([]const u8) ?[]const u8 = null,
 };
 
 // One table answers selection, decoding and the header, so they cannot drift.
 const decoders = [_]Decoder{
-    .{ .essence = "image/png", .decode = png.decode, .metadata = png.metadata, .said = png.said, .orientation = png.orientation },
-    .{ .essence = "image/apng", .decode = png.decode, .metadata = png.metadata, .said = png.said, .orientation = png.orientation },
+    .{ .essence = "image/png", .decode = png.decode, .metadata = png.metadata, .said = png.said, .exif = png.exif },
+    .{ .essence = "image/apng", .decode = png.decode, .metadata = png.metadata, .said = png.said, .exif = png.exif },
     .{ .essence = "image/bmp", .decode = bmp.decode, .metadata = bmp.metadata },
     .{ .essence = "image/x-bmp", .decode = bmp.decode, .metadata = bmp.metadata },
     .{ .essence = "image/x-ms-bmp", .decode = bmp.decode, .metadata = bmp.metadata },
@@ -75,7 +75,7 @@ pub fn decodeImage(allocator: std.mem.Allocator, mime: platform.Str, bytes: plat
         var image = try decoder.decode(allocator, bytes.slice(), limits);
         errdefer image.free(allocator);
         if (limits.colors != .as_in_file) if (decoder.said) |said| try convert(allocator, &image, said, bytes.slice(), limits.colors);
-        const orientation = if (limits.is_turned) (if (decoder.orientation) |of| of(bytes.slice()) else 1) else 1;
+        const orientation = if (limits.is_turned) saidOf(&decoder, bytes.slice(), image.width, image.height).orientation else 1;
         if (orientation != 1) {
             const turned = try image_codecs.turned(allocator, image.pixels.slice(), &image.width, &image.height, orientation);
             image.free(allocator);
@@ -112,12 +112,17 @@ pub fn decodeImageMetadata(mime: platform.Str, bytes: platform.Bytes, limits: pl
     for (decoders) |decoder| {
         if (!std.ascii.eqlIgnoreCase(essence, decoder.essence)) continue;
         const said = try decoder.metadata(bytes.slice(), limits);
-        const orientation = if (decoder.orientation) |of| of(bytes.slice()) else return said;
-        var out = image_codecs.metadataTurned(said.width, said.height, orientation, limits);
+        if (decoder.exif == null) return said;
+        var out = image_codecs.metadataTurned(said.width, said.height, saidOf(&decoder, bytes.slice(), said.width, said.height), limits);
         out.moves = said.moves;
         return out;
     }
     return error.UnsupportedFormat;
+}
+
+fn saidOf(decoder: *const Decoder, file: []const u8, width: u32, height: u32) image_codecs.exif.Said {
+    const find = decoder.exif orelse return .{};
+    return image_codecs.exif.read(find(file) orelse return .{}, width, height);
 }
 
 /// The type and subtype of a MIME type string, parameters and surrounding
