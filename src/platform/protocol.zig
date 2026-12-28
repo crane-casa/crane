@@ -2289,6 +2289,10 @@ pub const LayoutStyle = extern struct {
     emphasis: Emphasis = .none,
     /// `ruby-position: under` (CSS Ruby 1 4.1): what the box says of a base stands under it.
     ruby_under: bool = false,
+    /// `ruby-align` (4.3): how the narrower of a base and what is said of it stands beside the other.
+    ruby_align: RubyAlign = .space_around,
+    /// For a layout alone, of the box around such a one: its letters stand apart, so that its line is full. A source leaves it.
+    spreads: bool = false,
     /// `wrap-inside: avoid` of an inline box (CSS Text 4 5.4): a line ends in it where there is no other place for that.
     avoids_wrap: bool = false,
     /// `white-space-trim` of an inline box (4.2): the spaces that collapse before it, behind it, and at both of its ends in it are none.
@@ -2551,6 +2555,8 @@ pub const LayoutStyle = extern struct {
     pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
     /// `of_two`: it is in Dutch, whose "ij" is one letter.
     pub const FirstLetter = enum(u8) { as_it_is, of_one, of_two };
+
+    pub const RubyAlign = enum(u8) { space_around, start, center, space_between };
 
     pub const Emphasis = enum(u8) { none, over, under };
 

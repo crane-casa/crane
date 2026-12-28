@@ -766,6 +766,15 @@ pub const Display = struct {
         };
     }
 
+    /// Display 4 2.7 "inlinify": "sets the box's outer display type to inline": a block with a formatting context of nobody's own becomes an inline block, so that what is in it stays there.
+    pub fn inlinified(self: Display) Display {
+        if (self.box != .normal or self.outer != .block) return self;
+        var out = self;
+        if (out.inner == .flow) out.inner = .flow_root;
+        out.outer = .inline_;
+        return out;
+    }
+
     /// The shortest serialization (Display 4: "the precomposed and shorter
     /// legacy forms are preferred"), as getComputedStyle reads it.
     pub fn serialize(self: Display, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {

@@ -1935,7 +1935,7 @@ pub const Tree = struct {
         }
         if (style.text_box.trims_start or style.text_box.trims_end) self.has_trims = true;
         if (style.display.box == .normal and style.display.outer == .run_in) self.has_run_ins = true;
-        if (style.display.box == .normal and style.display.inner == .ruby) self.has_rubies = true;
+        if (ruby.isOf(&style.display)) self.has_rubies = true;
         if (style.first_letter != .as_it_is) self.has_letters = true;
         if (style.has_first_line) self.has_first_lines = true;
         if (style.column_span or style.break_before != .auto or style.break_after != .auto) self.breaks_columns = true;
@@ -4493,6 +4493,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.text_wrap_style = parent.text_wrap_style;
     style.word_break = parent.word_break;
     style.ruby_under = parent.ruby_under;
+    style.ruby_align = parent.ruby_align;
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;
     style.hyphens = parent.hyphens;

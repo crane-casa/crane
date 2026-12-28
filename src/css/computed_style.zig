@@ -186,12 +186,13 @@ pub const Flags = packed struct(u16) {
     holds_items: bool = false,
     /// The element's box is such an item: one in flow.
     is_item: bool = false,
+    /// Display 4 2.7, Ruby 1 2.2: it is a ruby or a part of one, or an inline box in one, and has inline-level boxes alone in it.
+    holds_inline: bool = false,
     /// CSS UI 4 7.2: the page says something of its background or its borders ("author-level" declarations of "appearance disabling properties"), whatever: a
     /// control whose `appearance` is `auto` is drawn by its style then. (Of an element whose `appearance` is `none` nothing is said here.)
     has_own_look: bool = false,
     /// CSS Viewport 1 4: the element, or one that it is in, says a `zoom` other than 1: its lengths are used so many times as large (dom.zoom).
     zoomed: bool = false,
-    _: u1 = 0,
 };
 
 /// A counted group of values: this header, then `len` Values. One reference

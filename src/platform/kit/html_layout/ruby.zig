@@ -5,8 +5,9 @@
 //!
 //! The leading of the lines is not between the two: "the ruby annotation ... is positioned so that ... there is no gap", so each block of a small text begins so much higher (`columnIn`).
 //!
-//! APPROXIMATION: a small text is never on the text beside its own ("ruby-overhang"), its characters are not spread over a longer base ("ruby-align"). A tree
-//! with such boxes is made as a whole for every change of it.
+//! The narrower of the two has its letters apart, so that it is as wide as the other (4.3, `Breaker.spreadOut`), or stands where `ruby-align` says.
+//!
+//! APPROXIMATION: a small text is never on the text beside its own ("ruby-overhang"). A tree with such boxes is made as a whole for every change of it.
 
 const std = @import("std");
 const box_tree = @import("box_tree.zig");
@@ -18,6 +19,29 @@ const Allocator = std.mem.Allocator;
 const Builder = box_tree.Builder;
 const Index = box_tree.Index;
 const LayoutStyle = platform.LayoutStyle;
+
+/// Whether a box of that `display` is a ruby or a part of one.
+pub fn isOf(display: *const platform.LayoutDisplay) bool {
+    return switch (display.box) {
+        .normal => display.inner == .ruby,
+        .internal => switch (display.internal) {
+            .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => true,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+/// Whether line break `index` is in one: "convert all forced line breaks inside ruby [...] as defined for collapsible segment breaks" (2.2, 7), which there is none of between two letters of `<br>`.
+pub fn hasLineBreak(tree: *const box_tree.Tree, index: Index) bool {
+    var at = tree.get(index).parent;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        const box = tree.get(at);
+        if (isOf(&box.style.display)) return true;
+        if (box.node.id != 0 and box.kind != .inline_box) return false;
+    }
+    return false;
+}
 
 const Kind = enum { base, bases, note, notes, white, other };
 
@@ -36,23 +60,20 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
     const scratch = b.reader.scratch;
     const kids = try b.takeChildren(index);
     var one: Segment = .{};
-    for (kids) |kid| switch (kindOf(b, kid)) {
+    for (kids, 0..) |kid, i| switch (kindOf(b, kid)) {
         .base => {
             if (one.levels.items.len != 0) try one.end(b, index);
-            try one.bases.append(scratch, .empty);
-            try one.bases.items[one.bases.items.len - 1].append(scratch, kid);
+            try one.base(scratch, kid);
             one.is_open = false;
             one.is_noting = false;
         },
         .bases => {
             if (one.levels.items.len != 0) try one.end(b, index);
-            for (try b.takeChildren(kid)) |own| {
-                if (kindOf(b, own) == .white) {
-                    tree.freeSubtree(b.allocator, own);
-                    continue;
-                }
-                try one.bases.append(scratch, .empty);
-                try one.bases.items[one.bases.items.len - 1].append(scratch, own);
+            const own = try b.takeChildren(kid);
+            for (own, 0..) |each, k| {
+                if (kindOf(b, each) != .white) {
+                    try one.base(scratch, each);
+                } else if (k != 0 and k + 1 != own.len) one.space = each else tree.freeSubtree(b.allocator, each);
             }
             tree.freeSubtree(b.allocator, kid);
             one.is_open = false;
@@ -78,12 +99,25 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
             try one.levels.append(scratch, level);
             one.is_noting = false;
         },
-        // White space between two bases, or between a base and what is over it, is nobody's.
-        .white => if (one.is_open and one.levels.items.len == 0) try one.bases.items[one.bases.items.len - 1].append(scratch, kid) else tree.freeSubtree(b.allocator, kid),
+        // 2.2, 4 to 6: what is at the beginning or at the end is none, nor is what is between a base and what is over it. Between two bases, or a text over one and the next base, it is there.
+        .white => {
+            const next: ?Kind = if (i + 1 < kids.len) kindOf(b, kids[i + 1]) else null;
+            const is_between = switch (next orelse .white) {
+                .base, .bases, .other => i != 0,
+                .note, .notes, .white => false,
+            };
+            if (!is_between) {
+                tree.freeSubtree(b.allocator, kid);
+            } else if (one.levels.items.len != 0) {
+                try one.end(b, index);
+                tree.link(index, kid);
+            } else if (one.is_open and next == .other) {
+                try one.bases.items[one.bases.items.len - 1].append(scratch, kid);
+            } else one.space = kid;
+        },
         .other => {
             if (one.levels.items.len != 0) try one.end(b, index);
-            if (!one.is_open) try one.bases.append(scratch, .empty);
-            try one.bases.items[one.bases.items.len - 1].append(scratch, kid);
+            if (one.is_open) try one.bases.items[one.bases.items.len - 1].append(scratch, kid) else try one.base(scratch, kid);
             one.is_open = true;
             one.is_noting = false;
         },
@@ -94,10 +128,20 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
 /// Bases beside one another and the texts over them.
 const Segment = struct {
     bases: std.ArrayList(std.ArrayList(Index)) = .empty,
+    /// The white space before each, and before the next one.
+    spaces: std.ArrayList(Index) = .empty,
+    space: Index = box_tree.none,
     levels: std.ArrayList(Level) = .empty,
     /// The last base is one of nobody, and what comes goes on with it.
     is_open: bool = false,
     is_noting: bool = false,
+
+    fn base(self: *Segment, scratch: Allocator, box: Index) Allocator.Error!void {
+        try self.bases.append(scratch, .empty);
+        try self.bases.items[self.bases.items.len - 1].append(scratch, box);
+        try self.spaces.append(scratch, self.space);
+        self.space = box_tree.none;
+    }
 
     fn end(self: *Segment, b: *Builder, index: Index) Allocator.Error!void {
         defer self.* = .{};
@@ -109,7 +153,7 @@ const Segment = struct {
         while (i != 0) {
             i -= 1;
             const level = &self.levels.items[i];
-            if (level.is_of_all) into = try columnIn(b, index, into, level.notes.items);
+            if (level.is_of_all) into = try columnIn(b, index, into, level.notes.items, null);
         }
         var count = self.bases.items.len;
         for (self.levels.items) |*level| if (!level.is_of_all) {
@@ -117,17 +161,70 @@ const Segment = struct {
         };
         for (0..count) |n| {
             var notes: std.ArrayList(Index) = .empty;
-            for (self.levels.items) |*level| if (!level.is_of_all and n < level.notes.items.len) try notes.append(scratch, level.notes.items[n]);
-            const base = if (notes.items.len == 0) into else try columnIn(b, index, into, notes.items);
-            if (n < self.bases.items.len) for (self.bases.items[n].items) |box| tree.link(base, box);
-            if (notes.items.len != 0) try b.fixupLevel(base);
+            for (self.levels.items) |*level| if (!level.is_of_all and n < level.notes.items.len) {
+                const note = level.notes.items[n];
+                if (isHidden(b, note, if (n < self.bases.items.len) self.bases.items[n].items else &.{})) tree.freeSubtree(b.allocator, note) else try notes.append(scratch, note);
+            };
+            if (n < self.spaces.items.len and self.spaces.items[n] != box_tree.none) tree.link(into, self.spaces.items[n]);
+            const own = if (notes.items.len == 0) into else try columnIn(b, index, into, notes.items, if (n < self.bases.items.len and self.bases.items[n].items.len == 1) tree.nodeStyle(self.bases.items[n].items[0]) else null);
+            if (n < self.bases.items.len) for (self.bases.items[n].items) |box| tree.link(own, box);
+            if (notes.items.len != 0) try b.fixupLevel(own);
         }
         if (into != index) try b.fixupLevel(into);
     }
 };
 
+/// 2.4: "a ruby annotation whose visibility is collapse", and one with "the exact same text content as its base" is hidden: it has no part in the layout, and those behind it are over the bases that they
+/// were over.
+fn isHidden(b: *Builder, note: Index, bases: []const Index) bool {
+    if (b.tree.nodeStyle(note).visibility == .collapse) return true;
+    var said: Letters = .{ .b = b, .boxes = &.{note} };
+    var here: Letters = .{ .b = b, .boxes = bases };
+    var count: usize = 0;
+    while (said.next()) |byte| : (count += 1) if (here.next() != byte) return false;
+    return count != 0 and here.next() == null;
+}
+
+/// The bytes of all texts in some boxes.
+const Letters = struct {
+    b: *Builder,
+    boxes: []const Index,
+    box: Index = box_tree.none,
+    at: usize = 0,
+    within: Index = box_tree.none,
+
+    fn next(self: *Letters) ?u8 {
+        const tree = self.b.tree;
+        while (true) {
+            if (self.box == box_tree.none) {
+                if (self.boxes.len == 0) return null;
+                self.box = self.boxes[0];
+                self.boxes = self.boxes[1..];
+                self.at = 0;
+                self.within = self.box;
+            }
+            if (tree.get(self.box).kind == .text) {
+                const text = box_tree.textOf(tree, self.b.reader, self.box);
+                if (self.at < text.len) {
+                    defer self.at += 1;
+                    return text[self.at];
+                }
+            }
+            self.at = 0;
+            self.box = tree.following(self.box, self.within);
+        }
+    }
+};
+
+/// How what stands in the block of `value` is there beside what is wider, by the style of its element.
+fn alignBy(value: *LayoutStyle, style: *const LayoutStyle) void {
+    value.text_align = if (style.ruby_align == .start) .start else .center;
+    value.ruby_align = style.ruby_align;
+    value.spreads = style.ruby_align == .space_between or style.ruby_align == .space_around;
+}
+
 /// A column in `into`, with `notes` one above the other, the first one the lowest: the block that its base goes in.
-fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index) Allocator.Error!Index {
+fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index, base_style: ?*const LayoutStyle) Allocator.Error!Index {
     const tree = b.tree;
     const own = tree.nodeStyle(ruby);
     var value = box_tree.anonymousStyle(own);
@@ -150,7 +247,7 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index) Allocat
         if (style.ruby_under) continue;
         const leading = leadingOf(style);
         var note_value = box_tree.anonymousStyle(style);
-        note_value.text_align = .center;
+        alignBy(&note_value, style);
         note_value.text_indent = .fixed(0);
         note_value.step_count = 0;
         // (Two margins below zero that meet are the larger one: each block has what is between it and the next.)
@@ -167,6 +264,7 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index) Allocat
     }
     // (One without a base has the line of one.)
     value.line_if_empty = true;
+    alignBy(&value, base_style orelse own);
     const base = try b.append(column, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = try tree.styles.intern(b.allocator, &value) });
     // And those under it, from the nearest one on.
     var above = base_leading[1];
@@ -175,7 +273,7 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index) Allocat
         if (!style.ruby_under) continue;
         const leading = leadingOf(style);
         var note_value = box_tree.anonymousStyle(style);
-        note_value.text_align = .center;
+        alignBy(&note_value, style);
         note_value.text_indent = .fixed(0);
         note_value.step_count = 0;
         note_value.margin[0] = .fixed(-(above + leading[0]));

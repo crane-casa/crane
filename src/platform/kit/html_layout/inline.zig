@@ -38,6 +38,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const line_order = @import("line_order.zig");
 const line_breaks = @import("line_breaks.zig");
+const ruby = @import("ruby.zig");
 const columns = @import("columns.zig");
 const first_line = @import("first_line.zig");
 const style_mod = @import("style.zig");
@@ -83,6 +84,8 @@ pub const Piece = struct {
     /// How wide the hyphen is that is seen behind this word where a line ends at it:
     /// it ends with a soft one (CSS Text 3 5.3). The line has to have room for that.
     hyphen: f32 = 0,
+    /// Behind it, where a line might end as well, is a place for more room (`Breaker.spreadOut`).
+    may_stretch: bool = false,
     /// A letter of a word that is too long for a line, or the last one of an
     /// element that the word goes on from: a line that has no better place
     /// breaks after it (`Collector.splitLongWords`, `Collector.goesOn`).
@@ -138,6 +141,8 @@ pub const Collector = struct {
     container_width: f64,
     /// There is a `block` piece.
     has_block: bool = false,
+    /// The words of a line may stand apart (LayoutStyle.spreads).
+    spreads: bool = false,
     /// Some word may be broken anywhere, where no line has room for it
     /// (`splitLongWords`).
     may_split: bool = false,
@@ -290,6 +295,7 @@ pub const Collector = struct {
         switch (c.kind) {
             .text => try self.text(child),
             .line_break => {
+                if (tree.has_rubies and ruby.hasLineBreak(tree, child)) return .passed;
                 try self.emit(.{ .kind = .forced_break, .box = child });
                 self.after_space = true;
             },
@@ -502,8 +508,9 @@ pub const Collector = struct {
                 } else if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
                 self.joins(&it, cp);
                 it.start = i;
-            } else if (may_end and wrap and !read.isInside(i)) {
-                try self.wordEnds(&it, data, i, true, hyphen);
+            } else if (may_end and (wrap or self.spreads) and !read.isInside(i)) {
+                try self.wordEnds(&it, data, i, wrap, hyphen);
+                self.pieces.items[self.pieces.items.len - 1].may_stretch = self.spreads;
                 self.joins(&it, cp);
                 it.start = i;
             }
@@ -796,6 +803,8 @@ pub const Line = struct {
     behind: f64 = 0,
     /// How much wider each space between two words on it is than in its font, where it is justified.
     spread: f64 = 0,
+    /// Something is between its letters (`Breaker.spreadOut`).
+    apart: bool = false,
     /// The text does not go on behind it: the last line of the block, or one that a line break ends (`text-align-last`).
     ends: bool = false,
     at_edges: AtEdges = .empty,
@@ -827,6 +836,7 @@ pub fn layout(ctx: *block.Context, index: Index, available: *const block.Availab
     if (ctx.tree.has_first_lines) if (ctx.tree.first_lines.getPtr(index)) |first| return layoutWithFirst(ctx, level.allocator(), first, index, available, top_separated, parent_top, lines);
     var collector: Collector = .{ .ctx = ctx, .allocator = level.allocator(), .available = available.*, .container_width = available.width };
     collector.turns = ctx.tree.get(index).style.direction == .rtl;
+    collector.spreads = ctx.tree.get(index).style.spreads;
     // Room for a short paragraph's pieces at once: an arena's list that
     // grows is an allocation and a copy each time it doubles.
     try collector.pieces.ensureTotalCapacity(collector.allocator, 32);
@@ -2139,6 +2149,7 @@ const Breaker = struct {
     ///
     /// APPROXIMATION: a no-break space gets nothing, which in the browsers is a space here too, nor does what is between two ideographs.
     fn justify(self: *const Breaker, line: *Line, on_line: []Piece, from: f64) void {
+        if (self.ctx.tree.get(self.index).style.spreads) return self.spreadOut(line, on_line, from);
         if (alignmentOf(self.ctx.tree.get(self.index).style, line.ends) != .justify) return;
         const room = line.left + line.room - line.width;
         if (room <= grain) return;
@@ -2158,6 +2169,34 @@ const Breaker = struct {
         };
         _ = measure(on_line, from);
         line.width = line.left + line.room;
+    }
+
+    /// CSS Ruby 1 4.3 `ruby-align`: what room is left goes between the letters where the text may be justified, as much to each; under `space-around` half as much goes to its two ends, where it is in the
+    /// middle of the line for that. One that has no such place is in the middle.
+    noinline fn spreadOut(self: *const Breaker, line: *Line, on_line: []Piece, from: f64) void {
+        const room = line.left + line.room - line.width;
+        if (room <= grain) return;
+        var count: f64 = 0;
+        for (on_line, 0..) |*p, i| count += @intFromBool(isBetweenLetters(on_line, p, i));
+        if (count == 0) return;
+        const each = room / (count + @as(f64, if (self.ctx.tree.get(self.index).style.ruby_align == .space_between) 0 else 1));
+        for (on_line, 0..) |*p, i| if (isBetweenLetters(on_line, p, i)) {
+            p.width += each;
+        };
+        line.apart = true;
+        line.width = measure(on_line, from);
+    }
+
+    /// Whether something may be between piece `p`, the one at `i`, and the next one that is seen: it is a space between two words, or two ideographs meet.
+    fn isBetweenLetters(on_line: []const Piece, p: *const Piece, i: usize) bool {
+        if (p.skipped or p.kind != .space and p.kind != .word) return false;
+        for (on_line[i + 1 ..]) |*next| switch (next.kind) {
+            .word => return p.kind == .space or p.may_stretch,
+            .atomic => return p.kind == .space,
+            .space => if (!next.skipped) return false,
+            else => {},
+        };
+        return false;
     }
 
     /// Whether the line that begins with piece `start` runs from right to left.
@@ -2510,7 +2549,7 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
     try open_boxes.ensureTotalCapacity(scratch, 8);
     // (Which letters are on a line of a text can be told from how wide they are, but not where its spaces are wider.)
     const keeps_runs = for (lines) |*line| {
-        if (line.spread != 0) break true;
+        if (line.spread != 0 or line.apart) break true;
     } else for (pieces) |*p| {
         // (And how wide a tab is, or a space of another width that hangs at the end of a line.)
         if (p.tab or p.separator) break true;
@@ -2586,7 +2625,7 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
                             try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen, .run = if (keeps_runs) .{ .first = p.from, .last = last, .spread = @floatCast(line.spread) } else .{} });
                             text_span = spans.items.len - 1;
                         }
-                        if (p.tab) text_span = null;
+                        if (p.tab or line.apart) text_span = null;
                         if (hyphen != 0) try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = x1 - hyphen, .x1 = x1, .run = if (keeps_runs) .{ .first = last, .last = last } else .{} });
                     } else {
                         text_span = null;
@@ -2969,6 +3008,7 @@ noinline fn flattenOne(collector: *Collector, child: Index) Allocator.Error!enum
     switch (c.kind) {
         .text => try collector.text(child),
         .line_break => {
+            if (collector.ctx.tree.has_rubies and ruby.hasLineBreak(collector.ctx.tree, child)) return .passed;
             try collector.emit(.{ .kind = .forced_break, .box = child });
             collector.after_space = true;
         },

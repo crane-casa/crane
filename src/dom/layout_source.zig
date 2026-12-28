@@ -3336,6 +3336,12 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.text_wrap_mode = if (computed.keyword(.text_wrap_mode) == .nowrap) .nowrap else .wrap;
     out.avoids_wrap = computed.keyword(.wrap_inside) == .avoid;
     out.ruby_under = computed.keyword(.ruby_position) == .under;
+    out.ruby_align = switch (computed.keyword(.ruby_align)) {
+        .start => .start,
+        .center => .center,
+        .space_between => .space_between,
+        else => .space_around,
+    };
     const emphasis = computed.get(.text_emphasis_style);
     if (emphasis != .keyword or emphasis.keyword != .none) out.emphasis = if (emphasisIsUnder(computed.style, null)) .under else .over;
     const trim = computed.get(.white_space_trim);
