@@ -822,7 +822,15 @@ pub const Server = struct {
     /// that is not enough, its process is ended.
     pub fn watchClosing(self: *Server, context: *targets.Context, tab: host_bridge.TabId) void {
         if (context.side.remote == null) return;
-        self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = platform.monotonicMillis() + close_wait_ms, .asked = true });
+        self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = platform.monotonicMillis() + self.patience(context, tab, close_wait_ms), .asked = true });
+    }
+
+    /// How long the process of `tab`'s page has once its script was asked to stop: `alone_ms`. Where other tabs would go with
+    /// it - as many processes run as may, or a page opened them - its script has besides what an abort may take: one that hangs
+    /// in a microtask is stopped later than another.
+    fn patience(self: *Server, context: *targets.Context, tab: host_bridge.TabId, alone_ms: i64) i64 {
+        for (self.target_list.items) |t| if (t.type == .page and t.context == context and t.tab != tab) return alone_ms + host_bridge.abort_takes_ms;
+        return alone_ms;
     }
 
     fn addWatch(self: *Server, watch: PageWatch) void {
@@ -954,7 +962,7 @@ pub const Server = struct {
             }
             if (!w.asked) {
                 w.asked = true;
-                w.deadline_ms = now + if (w.kind == .navigation) end_after_ms else close_wait_ms;
+                w.deadline_ms = now + self.patience(w.context, w.tab, if (w.kind == .navigation) end_after_ms else close_wait_ms);
                 self.abortScript(w.context, w.tab);
                 self.watchAbort(w.context, w.tab);
                 // No thread can be ended from outside.

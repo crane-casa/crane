@@ -141,6 +141,8 @@ pub const SharedWorkerManager = struct {
         connect: *const fn (context: *anyopaque, ask: *@import("worker_host.zig").SharedAsk) bool,
         /// The Document of `realm`, which may have asked, is as `state` says.
         owner: *const fn (context: *anyopaque, realm: *const anyopaque, state: OwnerState) void,
+        /// `given` is for the workers of the tab `tab` that are elsewhere.
+        give: *const fn (context: *anyopaque, tab: u64, given: WorkerRegistry.Given) void,
     };
 
     pub const OwnerState = enum {

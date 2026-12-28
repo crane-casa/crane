@@ -40,6 +40,11 @@
 //! has none to spare. The runner keeps the number (`held_loop_ms`), and the
 //! Browser of a test build asks for it (GitHub #1447).
 //!
+//! The page-processes variant (CRANE_TEST_PAGE_PROCESSES=1; build.zig
+//! -Dpage-processes): the remote end's tests have a process for each page
+//! (`pages_have_processes`, which tests/devtools/page_ways.zig asks for; GitHub
+//! #691).
+//!
 //! Not a test file: build.zig copies this directory beside the suite's
 //! generated `suite.zig` and points the executable's `test_runner` here.
 
@@ -59,6 +64,9 @@ const unwind_table = @import("unwind_table.zig");
 /// file reaches it as `@import("root").poisoning` - its `DebugAllocator` is
 /// the one a test makes for itself (a Browser per thread in a race test).
 pub const poisoning = @import("poisoning.zig");
+
+/// How a test looks into a page that has a process of its own (GitHub #691).
+pub const page_look = @import("page_look.zig");
 
 /// What the process logged at warn and above, by scope: a test file reaches
 /// it as `@import("root").logs`. A test that asserts a path logs no warning
@@ -210,7 +218,11 @@ pub fn main(init: std.process.Init.Minimal) void {
     const args = init.args.toSlice(fba.allocator()) catch |err| panic("unable to parse command line args: {t}", .{err});
 
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--type=page")) {
-        for (args[2..]) |arg| if (std.mem.eql(u8, arg, "--ends-on-purpose")) endAsTheSystemSays();
+        for (args[2..]) |arg| {
+            if (std.mem.eql(u8, arg, "--ends-on-purpose")) endAsTheSystemSays();
+            // (The arguments live as long as the process.)
+            if (std.mem.startsWith(u8, arg, page_look.argument)) looked_into_by = arg[page_look.argument.len..];
+        }
         bePageProcess(init.environ);
     }
 
@@ -232,6 +244,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     state.configure(init.environ);
     configureNeighbour(init.environ);
     configureHeldLoop(init.environ);
+    pages_have_processes = init.environ.getPosix("CRANE_TEST_PAGE_PROCESSES") != null;
 
     if (listen) {
         return mainServer(init) catch |err| panic("internal test runner failure: {t}", .{err});
@@ -239,6 +252,12 @@ pub fn main(init: std.process.Init.Minimal) void {
         return mainTerminal(init);
     }
 }
+
+/// The page-processes variant (the file comment says what it is).
+pub var pages_have_processes = false;
+
+/// In a page's process: the name of the socket where the test waits that may look into it (page_look.zig).
+var looked_into_by: ?[]const u8 = null;
 
 /// A test's browser started this very program as a page's process (GitHub #691,
 /// devtools.renderer_process): it runs no test, and ends with the browser.
@@ -248,7 +267,14 @@ fn bePageProcess(environ: std.process.Environ) noreturn {
         // hasdecl: the devtools module of a build without CDP has none of it.
         if (comptime @hasDecl(root[1], "renderer_process")) {
             startEngineOnce(environ);
-            root[1].renderer_process.main(std.heap.c_allocator, .{}) catch |err| panic("a page's process could not start: {t}", .{err});
+            const bridge = root[1].host_bridge;
+            const Look = struct {
+                fn started(host: *bridge.BrowserHost, _: ?root[1].renderer_process.LogSink) void {
+                    page_look.attend(bridge.Browser, host, looked_into_by.?);
+                }
+            };
+            const hooks: root[1].renderer_process.Hooks = if (looked_into_by != null) .{ .started = Look.started } else .{};
+            root[1].renderer_process.main(std.heap.c_allocator, hooks) catch |err| panic("a page's process could not start: {t}", .{err});
         }
     };
     panic("this suite has no page's process", .{});

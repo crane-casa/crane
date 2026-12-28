@@ -238,6 +238,7 @@ test "a page's texts that hold half of a surrogate pair reach its client as they
     const evaluated = try std.fmt.allocPrint(allocator, "{{\"returnByValue\":true,\"expression\":{f}}}", .{std.json.fmt(texts, .{})});
     defer allocator.free(evaluated);
     const commands = [_]struct { []const u8, []const u8 }{
+        .{ "Page.enable", "{}" },
         .{ "Runtime.enable", "{}" },
         .{ "Log.enable", "{}" },
         .{ "Network.enable", "{}" },
@@ -249,10 +250,12 @@ test "a page's texts that hold half of a surrogate pair reach its client as they
         .{ "DOMSnapshot.captureSnapshot", "{\"computedStyles\":[\"content\"]}" },
         .{ "Accessibility.getFullAXTree", "{}" },
         .{ "Page.getNavigationHistory", "{}" },
+        // Behind this one, the page that comes again.
         .{ "Page.reload", "{}" },
         .{ "Runtime.evaluate", "{\"expression\":\"Object.keys(localStorage)[0] + history.state\"}" },
     };
-    for (commands, 5000..) |command, id| {
+    const last = commands.len - 1;
+    for (commands[0..last], 5000..) |command, id| {
         const text = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"method\":\"{s}\",\"params\":{s},\"sessionId\":\"{s}\"}}", .{ id, command[0], command[1], tab.session });
         defer allocator.free(text);
         try client.sendText(text);
@@ -265,6 +268,10 @@ test "a page's texts that hold half of a surrogate pair reach its client as they
         try testing.expect(std.unicode.utf8ValidateSlice(text));
         if (std.ascii.findIgnoreCase(text, "\\ud800") != null) halves += 1;
         if (std.mem.indexOf(u8, text, "targetCrashed") != null) return error.PageEnded;
+        if (std.mem.startsWith(u8, text, "{\"method\":\"Page.loadEventFired\"")) {
+            var again: [200]u8 = undefined;
+            try client.sendText(try tab.commandText(&again, 5000 + last, commands[last][0], commands[last][1]));
+        }
         if (!std.mem.startsWith(u8, text, "{\"id\":50")) continue;
         answers += 1;
         if (std.mem.indexOf(u8, text, "\"error\":") != null or std.mem.indexOf(u8, text, "exceptionDetails") != null) {
@@ -555,6 +562,49 @@ test "a shared worker is one for the pages of a site in all their processes, in 
     var buffer: [80]u8 = undefined;
     (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{other.target}), "")).deinit();
     try expectNoWorkersProcess(fixture.server);
+}
+
+/// What a worker says of the tab that it is of.
+const says = "const says = () => new Date(0).getHours() + ' ' + (1234.5).toLocaleString() + (navigator.onLine ? ' on line' : ' off line'); ";
+
+test "a shared worker has the time zone and the locale that a client gives its page, and is off line with it, though it runs in a process of its own" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{
+        .{ "/page", "a page", "" },
+        // (Its nested worker is of the same tab.)
+        .{ "/shared.js", says ++ "const nested = new Worker('/nested.js'); onconnect = (e) => { const port = e.ports[0]; port.onmessage = () => nested.postMessage(0); nested.onmessage = (m) => port.postMessage(says() + ', ' + m.data); };", "Content-Type: text/javascript\r\n" },
+        .{ "/nested.js", says ++ "onmessage = () => postMessage(says());", "Content-Type: text/javascript\r\n" },
+    });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    // Two tabs of one site, whose workers are in one process: only the first is given something.
+    const one = try Tab.open(client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(client, allocator);
+    defer other.deinit();
+    for ([_]Tab{ one, other }, [_][]const u8{ "one", "other" }) |tab, name| {
+        try tab.navigateIn(client, site, "/page");
+        var buffer: [512]u8 = undefined;
+        const asks = "globalThis.ask = () => new Promise((r) => { worker.port.onmessage = (e) => r(e.data); worker.port.postMessage(0); })";
+        try tab.expect(client, try std.fmt.bufPrint(&buffer, "{s}(globalThis.worker = new SharedWorker('/shared.js', '{s}'), {s}, 'made'))", .{ loaded, name, asks }), "made");
+    }
+    const machine = try other.evaluate(client, "ask()");
+    defer machine.deinit();
+    (try one.evaluate(client, "ask()")).deinit();
+    (try send(client, "Emulation.setTimezoneOverride", "{\"timezoneId\":\"Asia/Tokyo\"}", one.session)).deinit();
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "Emulation.setLocaleOverride", "{\"locale\":\"de-DE\"}", "9 1.234,5 on line, 9 1.234,5 on line" },
+        .{ "Network.emulateNetworkConditions", "{\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}", "9 1.234,5 off line, 9 1.234,5 off line" },
+        .{ "Network.emulateNetworkConditions", "{\"offline\":false,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}", "9 1.234,5 on line, 9 1.234,5 on line" },
+    }) |given| {
+        errdefer std.debug.print("\n{s} {s}\n", .{ given[0], given[1] });
+        (try send(client, given[0], given[1], one.session)).deinit();
+        try one.expect(client, "ask()", given[2]);
+        try other.expect(client, "ask()", cdp.stringAt(machine.value, "result.result.value").?);
+    }
 }
 
 fn expectNoWorkersProcess(server: *devtools.Server) !void {
@@ -1025,6 +1075,35 @@ test "the pages of all browser contexts have as many processes as there may be i
     try testing.expectEqual(processes[2], processes[4]);
 }
 
+test "a tab whose script hangs in a microtask closes, or goes elsewhere, and the tab that shares its process goes on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.startLimited(testing.allocator, .{}, 1);
+    defer fixture.stop();
+    const client = fixture.client;
+    const other = try Tab.open(client, testing.allocator);
+    defer other.deinit();
+    try other.expect(client, "'is there'", "is there");
+    const process = try processOf(fixture.server, other.target);
+    for ([_]bool{ true, false }) |closes| {
+        const tab = try Tab.open(client, testing.allocator);
+        defer tab.deinit();
+        (try send(client, "Runtime.enable", "{}", tab.session)).deinit();
+        try testing.expectEqual(process, try processOf(fixture.server, tab.target));
+        var buffer: [320]u8 = undefined;
+        try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"Promise.resolve().then(() => { console.log('hangs'); for (;;); })\"}"));
+        (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
+        if (closes) {
+            (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{tab.target}), "")).deinit();
+        } else {
+            try tab.navigate(client, "data:text/html,<title>there</title>");
+            try tab.expect(client, loaded ++ "document.title)", "there");
+        }
+        try other.expect(client, "'goes on'", "goes on");
+        try testing.expectEqual(process, try processOf(fixture.server, other.target));
+    }
+    try testing.expectEqual(@as(usize, 0), client.dropQueued("Inspector.targetCrashed"));
+}
+
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });
@@ -1142,6 +1221,36 @@ test "a server that cannot start leaves no page's process behind" {
     defer fixture.stop();
     // Its port is taken; its first page's process has been started by then.
     try testing.expect(std.meta.isError(devtools.Server.start(testing.allocator, .{ .port = fixture.server.port, .page_processes = .{}, .default_profile = fixture.profile })));
+}
+
+test "a page that hangs in its first script is the entry that its tab is at, for the browser that is asked meanwhile, and the one that is loaded again" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, testing.allocator);
+    defer tab.deinit();
+    try tab.navigate(client, "data:text/html,<title>before</title>");
+    try tab.expect(client, loaded ++ "document.title)", "before");
+    (try send(client, "Runtime.enable", "{}", tab.session)).deinit();
+    var buffer: [320]u8 = undefined;
+    try client.sendText(try tab.commandText(&buffer, 9001, "Page.navigate", "{\"url\":\"data:text/html,<title>hangs</title><script>console.log('hangs'); while (performance.navigation.type !== 1);</script>\"}"));
+    (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
+    for ([_][]const u8{ "as it hangs", "as its process has gone", "loaded again" }) |when| {
+        errdefer std.debug.print("\n{s}\n", .{when});
+        const listed = try send(client, "Page.getNavigationHistory", "{}", tab.session);
+        defer listed.deinit();
+        const entries = cdp.at(listed.value, "result.entries").?.array.items;
+        try testing.expectEqual(@as(i64, @intCast(entries.len - 1)), cdp.at(listed.value, "result.currentIndex").?.integer);
+        try testing.expect(std.mem.indexOf(u8, cdp.stringAt(entries[entries.len - 1], "url").?, "hangs") != null);
+        if (std.mem.eql(u8, when, "as it hangs")) {
+            platform.killPageProcess(try processOf(fixture.server, tab.target));
+            (try client.waitEventOn("Inspector.targetCrashed", tab.session)).deinit();
+        } else if (std.mem.eql(u8, when, "as its process has gone")) {
+            (try send(client, "Page.reload", "{}", tab.session)).deinit();
+            try tab.expect(client, loaded ++ "document.title)", "hangs");
+        }
+    }
 }
 
 test "a page's process is killed: its client hears it, and the other page, its client and the browser go on" {

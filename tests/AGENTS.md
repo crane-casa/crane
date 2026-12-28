@@ -327,7 +327,7 @@ there). Both use the per-directory binaries; the per-file executables of
 `-Dtest-isolation=file` (1,592 of them, about four times the CPU) are retired
 (2026-11-01, lane v8order1, once tests-v8 passed both shapes).
 
-**Three variants.** The first two run every night (tmp/remote/nightly-tests.sh; results in
+**The variants.** The first two run every night (tmp/remote/nightly-tests.sh; results in
 tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
 `test-launch` (lane tsan1, 2026-11-02):
 
@@ -368,9 +368,16 @@ tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
   It cannot show a test that waits to see that something does not happen: such a
   test passes when it sees less.
 
+- **`-Dpage-processes`** (GitHub #691): the remote end's tests (tests/devtools) have a process
+  for each page, as `crane --process-per-tab` has: those that make their
+  browser with one of the shared fixtures. One that looks into its own Browser
+  is skipped (`browserHost`), and `Fixture.inside` runs a function on plain data
+  in the page's process. A test that needs one way names it (`own_processes`,
+  `way`): `zig build test-launch -Dspec=devtools -Dpage-processes -j2`.
+
 The variants combine (`-Dsanitize-thread -Dmany-browsers`: races between two
 instances). A variant's results go beside the suite's own:
-tmp/test-launch/<suite>.tsan.jsonl, .many-browsers.jsonl, .held-loop.jsonl.
+tmp/test-launch/<suite>.tsan.jsonl, .many-browsers.jsonl, .held-loop.jsonl, .page-processes.jsonl.
 
 Two kinds this codebase keeps needing:
 

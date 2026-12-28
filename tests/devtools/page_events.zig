@@ -15,6 +15,8 @@ const dom = @import("dom");
 const interfaces = @import("interfaces");
 const cdp = @import("cdp_client.zig");
 const replay = @import("cdpr_replay.zig");
+const page_ways = @import("page_ways.zig");
+const page_look = @import("root").page_look;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 // ============================================================================
@@ -344,8 +346,8 @@ pub const Fixture = struct {
     /// Whether the Browser shares its Profile with every renderer of its context; else it
     /// has its state alone, as an embedder's that gives none.
     shares: bool = true,
-    /// Each page has a process of its own (GitHub #691): the server's pages, and none of `host`.
-    own_processes: bool = false,
+    /// Each page has a process of its own (GitHub #691): the server's pages, and none of `host`. Null: as the run has them (`inProcesses`).
+    own_processes: ?bool = null,
     /// The server's options of the same names.
     unread_limit: ?usize = null,
     pipe: ?ServerOptions.Pipe = null,
@@ -353,8 +355,13 @@ pub const Fixture = struct {
     arena_state: std.heap.ArenaAllocator = undefined,
     site: *Site = undefined,
     profile: *browser_mod.Profile = undefined,
+    /// The Browser that the pages are in, but for `own_processes`: `browserHost`.
     host: *browser_mod.BrowserHost = undefined,
+    /// The number of the first tab in its Browser.
     tab: browser_mod.Browser.TabId = 0,
+    /// With `own_processes`: who looks into the pages.
+    looker: *page_look.Looker = undefined,
+    page_arguments: [2][]const u8 = undefined,
     server: *devtools.Server = undefined,
     client: *cdp.Client = undefined,
     rec: replay.Recorder = undefined,
@@ -380,8 +387,13 @@ pub const Fixture = struct {
         self.host = try browser_mod.BrowserHost.start(allocator, own);
         errdefer self.host.stop();
         self.tab = try self.host.createTab(.{});
-        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.own_processes) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = 2, .context_config = config };
-        if (self.own_processes) options.page_processes = .{};
+        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.inProcesses()) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = 2, .context_config = config };
+        if (self.inProcesses()) {
+            self.looker = try .start(allocator);
+            self.page_arguments = .{ devtools.renderer_process.argument, self.looker.told };
+            options.page_processes = .{ .arguments = &self.page_arguments };
+        }
+        errdefer if (self.inProcesses()) self.looker.stop();
         if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {
             @field(options, "unread_limit") = limit;
         };
@@ -392,12 +404,17 @@ pub const Fixture = struct {
         errdefer self.client.close();
         self.rec = .init(allocator, self.client);
         self.origin = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{self.site.listener.port()});
-        if (self.own_processes) _ = try self.rec.result(try self.rec.send("Target.createTarget", "{\"url\":\"about:blank\"}", ""));
+        if (self.inProcesses()) _ = try self.rec.result(try self.rec.send("Target.createTarget", "{\"url\":\"about:blank\"}", ""));
         const targets = try self.rec.result(try self.rec.send("Target.getTargets", "{}", ""));
         for (targets.object.get("targetInfos").?.array.items) |info| {
             if (std.mem.eql(u8, info.object.get("type").?.string, "page")) self.target = info.object.get("targetId").?.string;
         }
+        if (self.inProcesses()) self.tab = devtools.ids.parseFrameId(self.target).?.navigable_id;
         self.session = try self.attach();
+    }
+
+    pub fn inProcesses(self: *const Fixture) bool {
+        return self.own_processes orelse (page_ways.ofFixtures() == .processes);
     }
 
     pub fn attach(self: *Fixture) ![]const u8 {
@@ -410,6 +427,7 @@ pub const Fixture = struct {
         self.rec.deinit();
         self.client.close();
         self.server.stop();
+        if (self.inProcesses()) self.looker.stop();
         self.host.stop();
         self.profile.release();
         self.site.stop();
@@ -479,8 +497,44 @@ pub const Fixture = struct {
 
     fn atRest(self: *Fixture) !bool {
         var rest: Rest = .{ .tab = self.tab };
-        try self.host.call(&rest, Rest.look);
+        try self.inside(&rest, Rest.look);
         return rest.is;
+    }
+
+    /// `function` runs on `context`, plain data, on the thread of the Browser that the first tab's page is in.
+    pub fn inside(self: *Fixture, context: anytype, function: *const fn (?*anyopaque, *browser_mod.Browser) void) !void {
+        if (!self.inProcesses()) return self.host.call(context, function);
+        return self.looker.look(try self.processOf(self.target), context, function);
+    }
+
+    /// The system's number of the process that the page of `target` is in.
+    fn processOf(self: *Fixture, target: []const u8) !i64 {
+        const Ask = struct {
+            target: []const u8,
+            found: ?i64 = null,
+            is_over: std.Io.Event = .unset,
+
+            const Self = @This();
+            const Task = struct {
+                ask: *Self,
+
+                pub fn run(task: *const Task, server: *devtools.Server) void {
+                    for (server.target_list.items) |t| if (t.type == .page and t.id.eql(task.ask.target)) if (t.context.side.remote) |remote| {
+                        task.ask.found = remote.processId();
+                    };
+                    task.ask.is_over.set(testing.io);
+                }
+            };
+        };
+        var ask: Ask = .{ .target = target };
+        if (!self.server.postTask(Ask.Task, .{ .ask = &ask })) return error.OutOfMemory;
+        ask.is_over.waitUncancelable(testing.io);
+        return ask.found orelse error.NoProcess;
+    }
+
+    /// The Browser that the pages are in, for a test that does more than look: skipped where they are in processes.
+    pub fn browserHost(self: *const Fixture) !*browser_mod.BrowserHost {
+        return page_ways.inside(browser_mod.BrowserHost, if (self.inProcesses()) null else self.host);
     }
 
     // ------------------------------------------------------------------------

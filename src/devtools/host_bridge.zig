@@ -87,6 +87,7 @@ const StubHost = struct {
     pub const navigate_hang_ms: i64 = 0;
     pub const abort_renew_ms: i64 = 0;
     pub const abort_renew_for_ms: i64 = 0;
+    pub const abort_takes_ms: i64 = 0;
 };
 
 /// Post a page session's message to `host`'s Browser: inside the nested
@@ -122,6 +123,7 @@ pub fn postSessionMessageUrgent(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn
 pub const navigate_hang_ms: i64 = BrowserHost.navigate_hang_ms;
 pub const abort_renew_ms: i64 = BrowserHost.abort_renew_ms;
 pub const abort_renew_for_ms: i64 = BrowserHost.abort_renew_for_ms;
+pub const abort_takes_ms: i64 = BrowserHost.abort_takes_ms;
 
 pub const CreateTabOptions = struct {
     url: ?[]const u8 = null,
