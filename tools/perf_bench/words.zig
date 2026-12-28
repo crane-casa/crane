@@ -197,6 +197,7 @@ pub const table = [_]Row{
     .{ "layout.read-1000", "Reading offsetWidth while nothing changes" },
     .{ "layout.thrash-100", "Reading offsetWidth after a width changed, in a page of 100 rows" },
     .{ "layout.thrash-1000", "Reading offsetWidth after a width changed, in a page of 1,000 rows" },
+    .{ "load.after-rows", "Loading a small page after one with 12,000 rows" },
     .{ "load.app", "Loading a page that an app draws" },
     .{ "load.docs", "Loading a documentation page" },
     .{ "load.news", "Loading a news page" },
