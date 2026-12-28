@@ -7490,7 +7490,10 @@ pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *cons
     try collectMatched(&res, element, node, state, pseudo, &reads);
     if (pseudo != null and res.matched.items.len == 0) return null;
     var providers: Providers = .of(&res, element, node, pseudo);
-    const ctx = contextOf(&res, &providers, element, pseudo, parent, false);
+    var ctx = contextOf(&res, &providers, element, pseudo, parent, false);
+    if (pseudo == null) if (highlightParent(node)) |around| {
+        ctx.beyond_first_line = around.state.cached.?.style;
+    };
     const made = try css.cascade.cascade(ctx, res.matched.items);
     defer made.release();
     // What runs on the element runs there too.

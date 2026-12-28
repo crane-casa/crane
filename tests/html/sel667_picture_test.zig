@@ -67,6 +67,10 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<style>@keyframes k { from, to { transform: none } }</style><div style='position: absolute; width: 60px; height: 20px; background: #ff0000'></div><div style='width: 30px; height: 20px; background: #0000ff; animation: k 100s 100s paused'></div>", &.{ .{ 10, 10, 0x0000FF }, .{ 45, 10, 0xFF0000 } } },
     // A header of a table is there again in the next column.
     .{ "<div style='columns: 2; column-gap: 0; column-fill: auto; width: 100px; height: 60px'><table style='border-spacing: 0; width: 50px'><thead style='break-inside: avoid'><tr><td style='padding: 0; height: 10px; background: #ff0000'></thead><tr><td style='padding: 0; height: 50px; background: #0000ff'><tr><td style='padding: 0; height: 40px; background: #00ff00'></table></div>", &.{ .{ 10, 5, 0xFF0000 }, .{ 10, 30, 0x0000FF }, .{ 60, 5, 0xFF0000 }, .{ 60, 30, 0x00FF00 } } },
+    // A drawing on whole pixels, whatever part of one it begins on.
+    .{ "<img style='display: block; margin-top: 10.6px; width: 60px; height: 60px' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 6 6%22><rect width=%226%22 height=%226%22 fill=%22red%22/></svg>'>", &.{ .{ 30, 10, 0xFFFFFF }, .{ 30, 11, 0xFF0000 }, .{ 30, 70, 0xFF0000 }, .{ 30, 71, 0xFFFFFF } } },
+    // What is said to be the parent's on a first line is the element's around it, and not the line's (a letter inherits the line's).
+    .{ "<style>div { font: 40px/40px monospace; background: #00ff00 } div::first-line { background: #ff0000 }</style><div><span style='background: inherit'>&nbsp;&nbsp;</span>&nbsp;&nbsp;</div>", &.{ .{ 20, 20, 0x00FF00 }, .{ 70, 20, 0xFF0000 } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
     .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };

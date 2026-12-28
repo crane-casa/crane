@@ -509,11 +509,7 @@ pub const Collector = struct {
                         // Under break-spaces one takes up room as a letter does,
                         // with a break after it (CSS Text 3 3, `break-spaces`).
                         const width = it.spaceWidth();
-                        // "overflow-wrap ... may be broken ... between the last character of a word and the first space of a sequence of preserved spaces" that takes up room.
-                        if (spaces_as_letters and wrap and style.overflow_wrap != .normal and it.stands and self.pieces.items.len != 0) {
-                            const before = &self.pieces.items[self.pieces.items.len - 1];
-                            if (before.kind == .word and before.box == index) before.splits = true;
-                        }
+                        if (spaces_as_letters) self.lineMayEndInWord(&it, style);
                         try self.append(.{ .kind = if (spaces_as_letters) .word else .space, .box = index, .width = if (tab) 8 * width else width, .tab = tab, .break_after = wrap, .hangs = wrap and !spaces_as_letters, .from = @intCast(i), .len = 1 });
                         self.stood(&it, if (tab) 0 else ' ');
                         self.after_space = false;
@@ -550,7 +546,19 @@ pub const Collector = struct {
             const hyphen = self.hyphenBehind(&it);
             const may_end = self.place.takes(rules, cp, data[next..]);
             // CSS Text 3 4.1.2: "other space separators" at a line's end hang there, and what may stand before one is no line's end (UAX #14 LB21).
-            if (cp >= 0x1680 and !spaces_as_letters and isOtherSeparator(cp)) {
+            if (cp >= 0x1680 and isOtherSeparator(cp)) {
+                if (spaces_as_letters) {
+                    // "Any preserved white space or other space separators always take up space", with "a soft wrap opportunity" behind each (3, `break-spaces`).
+                    if (it.start != null) try self.wordEnds(&it, data, i, wrap and rules.strictness == .anywhere, 0) else if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
+                    self.lineMayEndInWord(&it, style);
+                    self.joins(&it, cp);
+                    try self.append(.{ .kind = .word, .box = index, .width = font.width(data[i..next]), .break_after = wrap, .from = @intCast(i), .len = @intCast(next - i) });
+                    self.stood(&it, cp);
+                    self.after_space = false;
+                    it.behind = .space;
+                    i = next;
+                    continue;
+                }
                 if (it.start != null) try self.wordEnds(&it, data, i, false, 0) else if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
                 self.joins(&it, cp);
                 self.has_tabs = true;
@@ -584,6 +592,13 @@ pub const Collector = struct {
             self.last = it.ended;
             self.around = box.parent;
         }
+    }
+
+    /// "overflow-wrap ... may be broken ... between the last character of a word and the first space of a sequence of preserved spaces" that takes up room.
+    fn lineMayEndInWord(self: *Collector, it: *const Passage, style: *const LayoutStyle) void {
+        if (style.text_wrap_mode != .wrap or style.overflow_wrap == .normal or !it.stands or self.pieces.items.len == 0) return;
+        const before = &self.pieces.items[self.pieces.items.len - 1];
+        if (before.kind == .word and before.box == it.index) before.splits = true;
     }
 
     /// A soft hyphen, at `at` in `data`: a line may end behind it, and shows a hyphen there (UAX #14 5.4, CSS Text 3 5.3), if `hyphens` is not

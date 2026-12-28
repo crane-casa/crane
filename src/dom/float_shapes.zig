@@ -86,7 +86,7 @@ pub fn rowsOf(of: *const Of, allocator: Allocator, style: *const ComputedStyle, 
     @memset(rows, nothing);
     if (is_image) {
         try markImage(of, allocator, style, boxes, &lines, rows);
-        try bound(allocator, style, &lines, width, rows);
+        try cut(allocator, &lines, marginOf(allocator, style, width), rows);
         return count;
     }
     const shape = value.shape;
@@ -106,17 +106,27 @@ pub fn rowsOf(of: *const Of, allocator: Allocator, style: *const ComputedStyle, 
         const radii = try radiiOf(allocator, style, boxes, shape.box orelse .margin_box);
         try build.roundRect(0, 0, at.width, at.height, &radii);
     } else _ = try clip_shapes.outline(allocator, shape, at, &path);
+    var margin = marginOf(allocator, style, width);
+    // (With its margin a circle is a larger one.)
+    if (margin > 0 and shape.data == .round and !shape.data.round.ellipse) for (path.commands.items) |*command| if (command.* == .arc and command.arc.transform.a > 0) {
+        const own = &command.arc.transform;
+        own.* = own.scale(1 + margin / own.a, 1 + margin / own.a);
+        margin = 0;
+    };
     mark(path.commands.items, &lines, rows);
-    try bound(allocator, style, &lines, width, rows);
+    try cut(allocator, &lines, margin, rows);
     return count;
 }
 
-/// The rows with `shape-margin`, inside of the margin box.
-fn bound(allocator: Allocator, style: *const ComputedStyle, lines: *const Lines, width: f64, rows: []Row) Allocator.Error!void {
-    const margin = switch (style.get(.shape_margin)) {
+fn marginOf(allocator: Allocator, style: *const ComputedStyle, width: f64) f64 {
+    return switch (style.get(.shape_margin)) {
         .length => |length| if (length.unit == .percent) length.value / 100 * width else length.value,
         else => |given| layout_source.usedLength(allocator, given, width),
     };
+}
+
+/// The rows with `margin` around them, inside of the margin box.
+fn cut(allocator: Allocator, lines: *const Lines, margin: f64, rows: []Row) Allocator.Error!void {
     if (margin > 0) try grow(allocator, rows, margin);
     // "The shape is clipped to the float's margin box."
     const right: f32 = @floatCast(lines.along());
