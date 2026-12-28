@@ -1091,7 +1091,8 @@ const Flex = struct {
         }
         // 9.2 step 3 B, CSS Sizing 4 4.2: from its other size, but no smaller than its
         // contents need.
-        const other = cross orelse if (across) return out else @max(record.measured.width - item.frame_width, least orelse 0);
+        // (Of one whose lines go down that nothing says a width of, the lines came first, and are in `out`.)
+        const other = cross orelse if (across or (least == null and self.goesDown(item))) return out else @max(record.measured.width - item.frame_width, least orelse 0);
         const size = if (across) block.ratioWidth(style, other, item.extra_width, item.extra_height) else block.ratioHeight(style, other, item.extra_width, item.extra_height).?;
         return .{ .least = size, .most = size, .suggested = @max(size, out.suggested) };
     }

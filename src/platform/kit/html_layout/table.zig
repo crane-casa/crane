@@ -115,7 +115,9 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     // (One that was given no place of its own is as large as nothing.)
     if (!std.math.isNan(before.given.height) and (box.width != before.given.width or box.height != before.given.height)) return false;
     const shift = tree.contentShift(index);
-    const inside: ?Contents = if (box.part() == .cell) .of(tree, index) else null;
+    // (A turned box that was made since has no layout to go by.)
+    const own = if (box.part() == .cell) tree.turnedIn(index) else box_tree.none;
+    const inside: ?Contents = if (own != box_tree.none and tree.itemOf(own) != null) .of(tree, index) else null;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
         ctx.known = .{ .box = index };
@@ -146,7 +148,7 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     const now = tree.get(index);
     if (now.width != box.width or now.height != box.height or !std.meta.eql(now.margin, box.margin)) return false;
     if (tree.itemOf(index).?.contents.height != before.contents.height or !Item.same(now.baseline, box.baseline)) return false;
-    if (inside) |was| if (!was.isLike(&.of(tree, index))) return false;
+    if (own != box_tree.none and (inside == null or !inside.?.isLike(&.of(tree, index)))) return false;
     try tree.setContentShift(ctx.allocator, index, shift);
     return true;
 }

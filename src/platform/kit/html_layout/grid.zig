@@ -809,11 +809,13 @@ const Grid = struct {
     }
 
     /// Whether `item` is as large as its area on side `s`, where the height of that is `known`
-    /// or not yet. A box with an aspect ratio is as wide as its area, and its height is of that;
+    /// or not yet. A box with an aspect ratio is as wide as its area, and its height is of that (one whose lines go down is as high as it, and its width is of that);
     /// but its width is of its height where that is known: of its own, or its area's for one
     /// that says `stretch`. One that is not as wide as its area is as large as what is in it.
     fn fills(self: *const Grid, item: *const Item, s: usize, known: bool) bool {
-        if (item.fill[s] != .normal or self.sides[s].axis != .columns) return item.fill[s] == .always;
+        if (item.fill[s] != .normal) return item.fill[s] == .always;
+        // (Until its row has a height one whose lines go down is as wide as its area, and asks for as much as its ratio makes of that: Chrome 160 and Firefox 162.)
+        if (!self.isAlongItsLines(item, s)) return s == 0 and !known and (item.fill[1] != .never or self.ctx.tree.get(item.box).style.height.has_percent);
         const style = self.ctx.tree.get(item.box).style;
         const other = item.fill[s ^ 1];
         const length = if (s == 0) &style.height else &style.width;
@@ -821,6 +823,11 @@ const Grid = struct {
         const is_known = known or s == 1;
         if (length.kind == .length) return length.has_percent and !is_known;
         return other != .always or !is_known;
+    }
+
+    /// Whether the lines of `item` lie along side `s`: a block-level element is as long as it has room there, and across them of its ratio or as its contents are.
+    fn isAlongItsLines(self: *const Grid, item: *const Item, s: usize) bool {
+        return (self.sides[s].axis == .columns) != block.crossesLines(self.ctx.tree.get(item.box).style);
     }
 
     // ------------------------------------------------------------------
@@ -1694,7 +1701,7 @@ const Grid = struct {
         // of one that says `stretch`, which "can distort the aspect ratio of an item with a
         // preferred aspect ratio" (6.2), nor of a height that is its area's. (Chrome 160 the
         // same; Firefox 162 and Safari 27.3 hold a stretched width by them, Safari a height too.)
-        if (item.fill[s] == .normal and self.sides[s].axis == .columns) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
+        if (item.fill[s] == .normal and self.isAlongItsLines(item, s)) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
         if (s == 0) {
             // (A table is no narrower than its columns need where it is as high as it will be, and sees to that itself.)
             const sizes: ?block.Intrinsic = if (box.replaced != .no or !block.isHeldByContents(style) or (measured and !block.isNamed(style.min_width) and !block.isNamed(style.max_width))) null else item.contents;

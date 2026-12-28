@@ -1349,8 +1349,8 @@ pub const Midway = struct {
             // CSS Sizing 4 aspect-ratio: an auto width from a definite height
             // through the preferred aspect ratio (the box-sizing box's).
             content_width = ratioWidth(style, known_height.?, extra_h, extra_v);
-            // (Not of one that a grid makes as high as its area: Chrome.)
-            if (hasRatioMinimum(style) and (given_height == null or !tree.get(box.parent).isGridContainer())) {
+            // (Not of one that a grid makes as high as its area, Chrome, but where that is how long its lines are.)
+            if (hasRatioMinimum(style) and (given_height == null or !tree.get(box.parent).isGridContainer() or crossesLines(style))) {
                 content_width = @max(content_width, (try widthsAs(ctx, known)).min);
                 box.flags.shrink = true;
             }
@@ -1370,11 +1370,12 @@ pub const Midway = struct {
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
             content_width = if (box.flags.shrink) ofContents(sizes orelse try widthsAs(ctx, known), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
-            if (style.width.kind != .stretch) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
+            // (Where its lines go down they were held by that, and made this width: turned.zig `widths`.)
+            if (style.width.kind != .stretch and tree.turnedIn(index) == box_tree.none) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         // (It is as wide as its columns need, or as its rows do, whatever width it has.)
-        if (holds_table) content_width = @max(content_width, sizes.?.min);
+        if (holds_table) content_width = @max(content_width, leastOfTurned(tree, index, &sizes.?));
         // (The lines of a turned box are as long as the box around it says, which asks what is in it: turned.zig.)
         if (sizes != null or box.html_role == .turned) box.flags.shrink = true;
         level.grid_width = content_width;
@@ -3190,6 +3191,14 @@ pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     return outerOf(ctx, index, if (asks) &sizes else null);
 }
 
+/// How narrow a table may be whose rows go across, where `sizes` was asked of it: what these need, not what an aspect ratio makes of its lines where it says how wide it is.
+fn leastOfTurned(tree: *const Tree, index: Index, sizes: *const Intrinsic) f64 {
+    const style = tree.get(index).style;
+    if (style.aspect_ratio <= 0 or style.width.kind != .length) return sizes.min;
+    const own = &tree.itemOf(tree.turnedIn(index)).?.across;
+    return if (std.math.isNan(own.width)) sizes.min else own.width;
+}
+
 /// `intrinsicOuter` of a box whose contents' widths are `sizes`, if they are asked for.
 noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic) Intrinsic {
     const box = ctx.tree.get(index);
@@ -3216,7 +3225,7 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
                 .max_content => inner.min = inner.max,
                 else => {},
             }
-            inner = bothByRatio(style, inner, basis, extra, extra_v);
+            if (ctx.tree.turnedIn(index) == box_tree.none) inner = bothByRatio(style, inner, basis, extra, extra_v);
         }
         const held: ?Intrinsic = if (isTable(style))
             tableByRatio(style, sizes.?.*, style_mod.contentSize(style, style.width, null, extra) != null, if (by_ratio != null) definiteHeight(ctx, index) else null, basis, extra, extra_v)
@@ -3224,7 +3233,10 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
         inner.min = within(style, inner.min, null, extra, held, 0);
         inner.max = within(style, inner.max, null, extra, held, std.math.inf(f64));
         // (As wide as its rows make it, whatever width it has: `layoutBlockLevel`.)
-        if (holdsTable(ctx.tree, index)) inner = .{ .min = @max(inner.min, sizes.?.min), .max = @max(inner.max, sizes.?.min) };
+        if (holdsTable(ctx.tree, index)) {
+            const least = leastOfTurned(ctx.tree, index, sizes.?);
+            inner = .{ .min = @max(inner.min, least), .max = @max(inner.max, least) };
+        }
     }
     return .{ .min = inner.min + frame + outer_margins, .max = inner.max + frame + outer_margins };
 }
