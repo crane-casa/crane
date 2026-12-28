@@ -7944,18 +7944,18 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     if (effects and base.custom_reads != .all) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
-        const stacks = animations.effect_stack.makesStack(element, pseudo, base);
+        const animated = animations.effect_stack.animated(element, pseudo, base);
         if (try resolveAnimated(res, element, pseudo, ctx, base)) |style| {
             // A keyframe's length: the effects stand as they are.
             if (res.unsized) {
                 style.destroy();
                 return error.Unsized;
             }
-            style.animated_stack = stacks;
+            style.animated = animated;
             return .{ .style = style, .base = base, .rendered = rendered, .transitions_changed = transitions_changed };
         }
         // (One that waits, and gives it nothing yet.)
-        if (stacks) (try ComputedStyle.writable(&base)).animated_stack = true;
+        if (animated.any()) (try ComputedStyle.writable(&base)).animated = animated;
     }
     return .{ .style = base, .base = null, .rendered = rendered, .transitions_changed = transitions_changed };
 }
