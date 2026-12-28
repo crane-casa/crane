@@ -1687,11 +1687,13 @@ const Moving = struct {
                     // (What is in the box begins on the line that this one does, and what is behind it on that where it ends.)
                     var next = from.*;
                     var last = next;
+                    const rows: []const bool = if (c.flags.block_line) tree.block_rows.get(child).? else &.{};
                     for (tree.fragmentsOf(c), 0..) |rect, k| {
-                        last = lineOf(list, rect.y + rect.height / 2, next);
+                        const is_block = k < rows.len and rows[k];
+                        last = lineOf(list, rect.y + rect.height / 2, next, is_block);
                         if (k == 0) from.* = last;
                         // (One with no height is before the block's line, or behind it.)
-                        try self.fragments.append(self.scratch, .{ .by = by[last], .place = self.filling.runner.places[own.units[last]], .line = if (rect.height > 0) list[last].block else box_tree.none });
+                        try self.fragments.append(self.scratch, .{ .by = by[last], .place = self.filling.runner.places[own.units[last]], .line = if (rect.height > 0 and is_block) list[last].block else box_tree.none });
                         // (On a line that a block has to itself the box has one, and so it has on one with nothing on it.)
                         next = if (list[last].block != box_tree.none or isBare(&list[last])) @min(last + 1, list.len - 1) else last;
                     }
@@ -1700,7 +1702,8 @@ const Moving = struct {
                     from.* = @max(from.*, last);
                 },
                 .atomic_inline => if (c.inFlow()) {
-                    const n = lineAt(list, c.y + c.height / 2);
+                    const middle = c.y + c.height / 2;
+                    const n = ofKind(list, lineAt(list, middle), 0, middle, false);
                     try self.keep(child, by[n]);
                     const runner = &self.filling.runner;
                     if (self.filling.list.is_paper) try self.keepTall(child, runner.places[own.units[n]], runner.ends[own.units[n]]);
@@ -1717,11 +1720,27 @@ const Moving = struct {
         if (first != last) try self.tree.sheets.?.keepTall(index, first, last);
     }
 
-    /// The line that is at `y`, of those from `first` on: one with nothing on it may be right there, and others below it.
-    fn lineOf(list: []const LineBox, y: f64, first: usize) usize {
-        var n = @max(first, lineAt(list, y));
+    /// The line that is at `y`, of those from `first` on that a block has to itself, or of the others: one with nothing on it may be right there, and others below it.
+    fn lineOf(list: []const LineBox, y: f64, first: usize, of_block: bool) usize {
+        var n = ofKind(list, @max(first, lineAt(list, y)), first, y, of_block);
         while (n > first and isBare(&list[n - 1]) and @abs(list[n - 1].top - y) <= column_units.tiny) n -= 1;
         return n;
+    }
+
+    /// Line `n`, or the nearest one to `y` that is of this kind: letters are higher than a line of `line-height: 0`, and their middle may be where a block is that comes next.
+    fn ofKind(list: []const LineBox, n: usize, first: usize, y: f64, of_block: bool) usize {
+        if ((list[n].block != box_tree.none) == of_block) return n;
+        var before = n;
+        const above: ?usize = while (before > first) {
+            before -= 1;
+            if ((list[before].block != box_tree.none) == of_block) break before;
+        } else null;
+        const below: ?usize = for (list[n..], n..) |*line, at| {
+            if ((line.block != box_tree.none) == of_block) break at;
+        } else null;
+        const one = above orelse return below orelse n;
+        const other = below orelse return one;
+        return if (y - list[one].bottom <= list[other].top - y) one else other;
     }
 
     fn isBare(line: *const LineBox) bool {

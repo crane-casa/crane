@@ -856,7 +856,8 @@ pub const Painter = struct {
         const on_lines = box.kind == .inline_box;
         var pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
         for (pieces) |*piece| piece.* = seenFrom(space, piece.*);
-        var shown = if (on_lines) self.tree.shownFragments(index).len else pieces.len;
+        // (One with a block in it that is in several columns has a piece for each of these, and no more fragments than before.)
+        var shown = if (on_lines and self.tree.shownFragments(index).len != box.fragment_count) self.tree.shownFragments(index).len else pieces.len;
         var behind: []const u32 = &.{};
         if (box.flags.block_line) {
             const has = try self.withoutBlocks(index, pieces, &shown);

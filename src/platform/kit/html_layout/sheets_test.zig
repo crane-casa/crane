@@ -218,3 +218,8 @@ test "a sheet ends where it does before a box that clips what is below a float" 
     // (That is cut off by a path, which the walk of this file does not know: `b` is not seen.)
     try expect("<div t=p><div t=f style=\"float:left;width:10px;height:250px\"></div><div t=a style=\"height:100px\"></div><div t=o style=\"overflow-y:clip;height:0\"><div t=b style=\"clear:left;height:5px\"></div></div></div>", "p=0:0,0,200,100 a=0:0,0,200,100 b=2:0,50,200,5 f=0:0,0,10,100 f=1:0,0,10,100 f=2:0,0,10,50 3");
 }
+
+test "an inline box that is higher than its line stays on it, beside a block that has the next one" {
+    // The middle of its first piece is where the block is, which goes on on the next sheet, and that does not. (The letters are black, which is `a`'s colour here.)
+    try expect("<div style=\"height:20px\"></div><span t=a style=\"padding-bottom:20px\">X<div t=b style=\"height:150px\"></div>X</span>", "b=0:0,30,200,70 b=1:0,0,200,80 a=0:0,20,10,30 a=0:0,20,10,10 a=1:0,80,10,30 a=1:0,80,10,10 2");
+}
