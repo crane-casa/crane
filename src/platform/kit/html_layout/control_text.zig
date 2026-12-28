@@ -78,7 +78,7 @@ pub const Laid = struct {
 pub const Asked = struct {
     doc: *DocumentLayout,
     allocator: Allocator,
-    src: platform.LayoutSource,
+    src: *const platform.LayoutSource,
     index: Index,
 
     fn boxOf(self: Asked) *const Box {

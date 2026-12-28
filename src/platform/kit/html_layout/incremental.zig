@@ -74,7 +74,7 @@ pub const Error = Allocator.Error || error{Whole};
 /// the styles in one in the middle of its layout: StyleEngine::
 /// UpdateStyleAndLayoutTreeForSizeContainer. Gecko lays all of it out first and then
 /// again: nsPresContext::UpdateContainerQueryStyles.)
-pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!bool {
+pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: *const platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!bool {
     const scratch = doc.scratch.allocator();
     const reader: source_mod.Reader = .{ .source = src, .scratch = scratch };
     // The viewport and the mode are the document part of the revision,
@@ -2453,7 +2453,7 @@ const Pass = struct {
         } else {
             tree.lines_of.node = node;
             tree.lines_of.body = if (first == none) .{} else .of(tree.get(first).style);
-            if (tree.get(tree.root).style.direction != tree.principal().direction) return error.Whole;
+            if (tree.get(tree.root).style.direction != tree.principalBy(first).direction) return error.Whole;
         }
         const before = tree.viewport_body;
         const now = fragments.bodyOfViewport(tree);

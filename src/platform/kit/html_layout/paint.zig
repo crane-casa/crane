@@ -1321,12 +1321,12 @@ pub const Painter = struct {
     /// The text in a field or a text area, and what a control says beside that.
     fn controlText(self: *Painter, index: Index) Error!void {
         const box = self.tree.get(index);
-        const source = &self.reader.source;
+        const source = self.reader.source;
         const place = try self.placeOf(index);
         const border = self.bordersOf(index);
         // It is seen in the padding box alone.
         const inside: Rect = .{ .x = place.x + border[3], .y = place.y + border[0], .width = place.width - border[1] - border[3], .height = place.height - border[0] - border[2] };
-        const asked: control_text.Asked = .{ .doc = self.doc, .allocator = self.doc_allocator, .src = source.*, .index = index };
+        const asked: control_text.Asked = .{ .doc = self.doc, .allocator = self.doc_allocator, .src = source, .index = index };
         if (control_text.isControl(box)) {
             var look: platform.TextLook = .{};
             if (source.textLook) |ask_look| if (!ask_look(source.context, box.node, &look)) return;

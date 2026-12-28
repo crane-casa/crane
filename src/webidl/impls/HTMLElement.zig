@@ -469,9 +469,9 @@ fn offsetParentOf(instance: *runtime.Instance) ?*runtime.Instance {
 fn offsetFrom(instance: *runtime.Instance, comptime axis: enum { x, y }) i32 {
     const hides = if (dom.instance_bridge.getNodeBase(instance)) |node| (if (node.getNodeDocument()) |document| document.documentBitsConst().shadow_trees_seen else false) else false;
     // Nothing is hidden from an element where no shadow tree is.
-    if (hides) return rounded(@field(placeOf(instance), @tagName(axis)) / dom.zoom.used(instance));
+    if (hides) return @import("html").layout_reads.wholePx(@field(placeOf(instance), @tagName(axis)) / dom.zoom.used(instance));
     const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(@field(box.offset, @tagName(axis)) / dom.zoom.used(instance));
+    return @import("html").layout_reads.wholePx(@field(box.offset, @tagName(axis)) / dom.zoom.used(instance));
 }
 
 /// The offsetParent, and where the border edge is from its padding edge.
@@ -512,7 +512,7 @@ fn placeOf(instance: *runtime.Instance) Place {
 /// position or offsetParent (GitHub #585). `node` is the element's.
 fn offsetSize(instance: *runtime.Instance, node: *const dom.NodeBase, comptime size: enum { width, height }) i32 {
     const box = @import("html").layout_reads.boxSizeOf(instance, node) orelse return 0;
-    return rounded(@field(box.offset, @tagName(size)) / dom.zoom.usedOf(instance, node));
+    return @import("html").layout_reads.wholePx(@field(box.offset, @tagName(size)));
 }
 
 // The same as direct members (codegen/direct_members.zig).
@@ -536,14 +536,6 @@ pub fn direct_offsetWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
 
 pub fn direct_offsetHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
     return offsetSize(try measured(element), element, .height);
-}
-
-/// A CSS px value as a long: rounded to the nearest, as Blink's
-/// HTMLElement::offset* round their LayoutUnit (Element::OffsetLeft and
-/// siblings call AdjustForAbsoluteZoom::AdjustLayoutUnit then Round).
-fn rounded(value: f64) i32 {
-    if (!std.math.isFinite(value)) return 0;
-    return @intFromFloat(std.math.clamp(@round(value), @as(f64, std.math.minInt(i32)), @as(f64, std.math.maxInt(i32))));
 }
 
 // =============================================================================

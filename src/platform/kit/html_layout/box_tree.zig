@@ -2520,8 +2520,12 @@ pub const Tree = struct {
     /// `PropagateWritingModeAndDirectionFromBody`) and Firefox (nsIFrame `PropagateWritingModeToSelfAndAncestors`) take both from it.
     pub fn principal(self: *const Tree) Flow {
         if (self.lines_of.node == 0) return self.lines_of.root;
-        const body = self.of(.{ .id = self.lines_of.node }) orelse return self.lines_of.root;
-        return if (self.get(self.root).style.contained or self.get(body).style.contained) self.lines_of.root else self.lines_of.body;
+        return self.principalBy(self.of(.{ .id = self.lines_of.node }) orelse none);
+    }
+
+    /// The same for who has the box of that body.
+    pub fn principalBy(self: *const Tree, body: Index) Flow {
+        return if (body == none or self.get(self.root).style.contained or self.get(body).style.contained) self.lines_of.root else self.lines_of.body;
     }
 
     /// The turned box in box `index`, that holds all that is in it; none where its lines run as those around it.

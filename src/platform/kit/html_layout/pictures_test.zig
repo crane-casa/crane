@@ -21,7 +21,8 @@ fn illustrate(f: *Fixture, pseudo: u64, pictures: []const platform.LayoutPicture
 /// The texts of the boxes in that of `pseudo`, with a `#` for each picture.
 fn written(f: *Fixture, pseudo: u64, out: []u8) ![]const u8 {
     const doc = f.doc();
-    const reader: @import("source.zig").Reader = .{ .source = f.tree.source(), .scratch = testing.allocator };
+    const src = f.tree.source();
+    const reader: @import("source.zig").Reader = .{ .source = &src, .scratch = testing.allocator };
     const own = doc.tree.of(.{ .id = pseudo }).?;
     var writer: std.Io.Writer = .fixed(out);
     var at = doc.tree.get(own).first_child;
