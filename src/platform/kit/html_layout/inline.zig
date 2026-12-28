@@ -336,10 +336,33 @@ pub const Collector = struct {
     /// Atomic inline `child` of box `parent` was laid out.
     noinline fn stand(self: *Collector, child: Index, parent: Index) Allocator.Error!void {
         const a = self.ctx.tree.get(child);
-        if (self.place.takesObject()) self.meets(true);
+        if (self.takesAtomic(child)) self.meets(true);
         try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right] });
         self.stands(parent);
         self.after_space = false;
+    }
+
+    /// Atomic inline `child` comes next: whether a line may end before it.
+    fn takesAtomic(self: *Collector, child: Index) bool {
+        const tree = self.ctx.tree;
+        if (tree.has_turned) if (box_tree.Builder.combinedIn(tree, child)) |own| return self.takesCombined(own);
+        return self.place.takesObject();
+    }
+
+    /// Text box `index`, which is one upright letter, comes next: before it and behind it lines end as if it was not one (CSS Writing Modes 4 9.1.2: "For line
+    /// breaking before and after the composition, it is treated as a regular inline with its actual contents").
+    noinline fn takesCombined(self: *Collector, index: Index) bool {
+        const data = std.mem.trim(u8, box_tree.shownOf(self.ctx.tree, self.ctx.reader, index).shown, " \t\n\r\x0c");
+        const rules = rulesOf(self.ctx.tree.get(index).style);
+        var may: ?bool = null;
+        var i: usize = 0;
+        while (i < data.len) {
+            const cp = text_metrics.decoded(data, &i);
+            const before = self.place.takes(rules, cp, data[i..]);
+            if (may == null) may = before;
+        }
+        // (Spaces alone are seen as a square with nothing in it.)
+        return may orelse self.place.takesObject();
     }
 
     /// One text while it is gone over.
@@ -2807,7 +2830,7 @@ noinline fn flattenEnd(collector: *Collector, child: Index, parent: Index) Alloc
 noinline fn flattenMeasured(collector: *Collector, child: Index, parent: Index, outer: block.Intrinsic) Allocator.Error!void {
     const c = collector.ctx.tree.get(child);
     const kind: PieceKind = if (c.out_of_flow.isFloat()) .out_of_flow else if (c.kind == .atomic_inline) .atomic else .block;
-    if (kind == .atomic and collector.place.takesObject()) collector.meets(true);
+    if (kind == .atomic and collector.takesAtomic(child)) collector.meets(true);
     try collector.emit(.{ .kind = kind, .box = child, .width = outer.max, .x = outer.min });
     switch (kind) {
         .atomic => {
