@@ -1560,14 +1560,14 @@ const Moving = struct {
         const list = &self.filling.list;
         const units = list.units.items;
         for (list.repeats.keys(), list.repeats.values()) |table, *own| {
-            var seen: std.AutoArrayHashMapUnmanaged(Place, void) = .empty;
+            var seen: std.AutoArrayHashMapUnmanaged([2]u32, void) = .empty;
             // A break in one of its rows, or between two of them: the column behind it has the header, and that before it the footer.
             for (list.flows.items) |*own_flow| for (own_flow.breaks.items) |*one| {
                 var child = one.unit;
                 var at = units[child].parent;
                 while (at != column_units.no_unit and at != table) : (at = units[at].parent) child = at;
                 if (at == column_units.no_unit or child < own.first or child > own.last) continue;
-                try seen.put(self.scratch, .{ .row = one.to.row, .column = one.to.column }, {});
+                try seen.put(self.scratch, .{ one.to.row, one.to.column }, {});
             };
             for ([_]?u32{ own.head, own.foot }, 0..) |which, side| {
                 const unit = which orelse continue;
@@ -1575,7 +1575,7 @@ const Moving = struct {
                 const from = runner.places[unit];
                 const by = try general.alloc(Point, seen.count());
                 for (by, seen.keys()) |*to, key| {
-                    var place = key;
+                    var place: Place = .{ .row = key[0], .column = key[1] };
                     if (side == 1) place.column -= 1;
                     const more = runner.repeated(table);
                     const around_ = breaks.Runner.framesIn(runner, table, place.column);
