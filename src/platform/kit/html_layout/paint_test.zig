@@ -329,6 +329,21 @@ test "a box among vertical lines clips what is in it where it is" {
     }
 }
 
+test "a clip goes on beyond the canvas, from where a transform or a filter around it may bring what is there" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var clips = sized(test_tree.block(), 200, 50);
+    clips.overflow_x = .hidden;
+    clips.overflow_y = .hidden;
+    clips.margin[3] = .fixed(-300);
+    _ = try tree.element(try tree.element(body, "div", clips), "div", sized(test_tree.block(), 300, 300));
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    try testing.expect(std.mem.indexOf(u8, said, "clip_rect -300 0 200 50") != null);
+}
+
 test "nothing is seen of a box that is not visible, and what is in it may be" {
     var p: Painted = try .init();
     defer p.deinit();

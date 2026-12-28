@@ -1450,7 +1450,6 @@ pub const Painter = struct {
         const count = @min(places.len, pieces.len);
         // (As the box's space has them.)
         const space = self.tree.spaceOf(index);
-        const canvas = seenFrom(space, self.canvas);
         for (places) |*place| place.* = seenFrom(space, place.*);
         try self.to.beginPath();
         // (How far down the box each begins; or each is one of its own.)
@@ -1461,10 +1460,10 @@ pub const Painter = struct {
             const above = @max(0, if (is_framed) shows.edges.top else shows.edges.top - before);
             const below = @max(0, if (is_framed) size.height - shows.edges.bottom else before + place.height - shows.edges.bottom);
             const clips_down = shows.edges.top != -std.math.inf(f64) or shows.edges.bottom != std.math.inf(f64);
-            const left = @max(place.x + shows.edges.left, canvas.x - 1);
-            const right = @min(place.x + place.width - @min(size.width - shows.edges.right, place.width), canvas.x + canvas.width + 1);
-            const top = if (clips_down) place.y + above else canvas.y - 1;
-            const bottom = if (clips_down) place.y + place.height - below else canvas.y + canvas.height + 1;
+            const left = @max(place.x + shows.edges.left, -far);
+            const right = @min(place.x + place.width - @min(size.width - shows.edges.right, place.width), far);
+            const top = if (clips_down) place.y + above else -far;
+            const bottom = if (clips_down) place.y + place.height - below else far;
             before += place.height;
             if (right <= left or bottom <= top) continue;
             const at = space.rect(.{ .x = left, .y = top, .width = right - left, .height = bottom - top });
@@ -1475,17 +1474,16 @@ pub const Painter = struct {
         try self.to.add(.clip_path, .{ .path = try self.to.endPath() });
     }
 
+    /// Where a clip ends on an axis on which it clips nothing. (Not at the canvas: what is beyond that may be moved into it, by a transform or a filter around the box.)
+    const far = 1e6;
+
     fn addClip(self: *Painter, index: Index) Error!void {
         const size = self.tree.sizeOf(index);
         const shows = scroll_mod.shows(self.tree, index, size).?;
         if (self.tree.piecesOf(index)) |pieces| return self.addClipOfPieces(index, &shows, pieces);
         const space = self.tree.spaceOf(index);
         const at = self.tree.cornerOf(index).scrolled(self.frame.scrolledBy(self.tree, index)).edges(shows.edges);
-        // An axis on which it clips nothing ends where the canvas does.
-        const left = @max(at.left, self.canvas.x - 1);
-        const top = @max(at.top, self.canvas.y - 1);
-        const right = @min(at.right, self.canvas.x + self.canvas.width + 1);
-        const bottom = @min(at.bottom, self.canvas.y + self.canvas.height + 1);
+        const left, const top, const right, const bottom = .{ @max(at.left, -far), @max(at.top, -far), @min(at.right, far), @min(at.bottom, far) };
         var clip: dl.ClipRect = .{ .shape = .{ .rect = rectOf(.{ .x = left, .y = top, .width = @max(0, right - left), .height = @max(0, bottom - top) }) } };
         if (self.corners.inside(index, shows)) |own| {
             const on_page = if (space.isNone()) own else corners_mod.turned(&own, space.back());
