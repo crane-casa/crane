@@ -6,8 +6,8 @@
 //!
 //! - every colour type and bit depth of Table 11.1, Adam7 interlacing (8.2),
 //!   the five filter types (9.2-9.4), tRNS (11.3.1.1);
-//! - the static image only: of an APNG, the default image (the IDAT data);
-//!   acTL, fcTL and fdAT are ancillary and skipped;
+//! - of an animated PNG (12) the default image, the IDAT data, or, asked for a
+//!   time (`ImageLimits.time`), what is seen then (`Played`, animation.zig);
 //! - samples are delivered as stored; `said` finds what the file says of
 //!   their colours, cICP or iCCP (GitHub #2011), for kit/image_colors. gAMA,
 //!   cHRM, mDCV, cLLI and sBIT are skipped;
@@ -45,6 +45,7 @@ const invariant = @import("invariant");
 const platform = @import("platform");
 const inflate = @import("kit_inflate");
 const image_colors = @import("kit_image_colors");
+const animation = @import("animation.zig");
 const hot = invariant.hot;
 
 const ImageError = platform.ImageError;
@@ -123,7 +124,156 @@ pub fn hasSignature(data: []const u8) bool {
 /// Decode `bytes`, a PNG datastream - whole, or as much of one as the fetch
 /// delivered. The pixels are OWNED by `allocator`.
 pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) ImageError!platform.DecodedImage {
+    if (limits.time != 0) if (try decodeAt(allocator, bytes, limits)) |image| return image;
     return decodeDatastream(.pixels, allocator, bytes, limits);
+}
+
+/// The frames of an animated PNG (12, "Animated PNG").
+const Played = struct {
+    allocator: std.mem.Allocator,
+    limits: platform.ImageLimits,
+    /// The header, and the chunks before the image data that every frame has in common.
+    header: []const u8 = &.{},
+    shared: std.ArrayList([]const u8) = .empty,
+    frames: std.ArrayList(animation.Frame) = .empty,
+    /// The data of all of them, and how much of these are of each.
+    data: std.ArrayList([]const u8) = .empty,
+    ends: std.ArrayList(usize) = .empty,
+    plays: u32 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+
+    fn deinit(self: *Played) void {
+        self.shared.deinit(self.allocator);
+        self.frames.deinit(self.allocator);
+        self.data.deinit(self.allocator);
+        self.ends.deinit(self.allocator);
+    }
+
+    /// Whether the file is one, whole and in its order: "it is an error if a frame control chunk is out of sequence", and such a file is the still image.
+    fn read(self: *Played, bytes: []const u8) error{OutOfMemory}!bool {
+        var count: ?u32 = null;
+        var sequence: u32 = 0;
+        var at: usize = signature.len;
+        // Whether the frame that was said last has its data now.
+        var in_frame = false;
+        while (bytes.len - at >= 12) {
+            const length = std.mem.readInt(u32, bytes[at..][0..4], .big);
+            if (bytes.len - at - 12 < length) return false;
+            const whole = bytes[at..][0 .. length + 12];
+            const kind = whole[4..8];
+            const data = whole[8..][0..length];
+            at += whole.len;
+            const is = struct {
+                fn is(name: *const [4]u8, wanted: *const [4]u8) bool {
+                    return std.mem.eql(u8, name, wanted);
+                }
+            }.is;
+            if (is(kind, "IDAT") and self.ends.items.len == 0 and count == null) return false;
+            if ((is(kind, "fcTL") or is(kind, "fdAT") or is(kind, "acTL")) and inflate.crc32(&.{ kind, data }) != std.mem.readInt(u32, whole[whole.len - 4 ..][0..4], .big)) return false;
+            if (is(kind, "IHDR")) {
+                if (length != 13) return false;
+                self.header = data;
+                self.width = std.mem.readInt(u32, data[0..4], .big);
+                self.height = std.mem.readInt(u32, data[4..8], .big);
+            } else if (is(kind, "acTL")) {
+                if (length != 8 or count != null) return false;
+                count = std.mem.readInt(u32, data[0..4], .big);
+                self.plays = std.mem.readInt(u32, data[4..8], .big);
+            } else if (is(kind, "fcTL")) {
+                if (length != 26 or count == null or std.mem.readInt(u32, data[0..4], .big) != sequence) return false;
+                sequence += 1;
+                if (in_frame and self.data.items.len == self.dataBefore()) return false;
+                if (in_frame) try self.ends.append(self.allocator, self.data.items.len);
+                in_frame = true;
+                const n = struct {
+                    fn n(from: []const u8, k: usize) u32 {
+                        return std.mem.readInt(u32, from[k..][0..4], .big);
+                    }
+                }.n;
+                const parts = std.mem.readInt(u16, data[22..24], .big);
+                const frame: animation.Frame = .{
+                    .x = n(data, 12),
+                    .y = n(data, 16),
+                    .width = n(data, 4),
+                    .height = n(data, 8),
+                    // "If the denominator is 0, it is to be treated as if it were 100".
+                    .delay = @as(u32, std.mem.readInt(u16, data[20..22], .big)) * 1000 / if (parts == 0) 100 else parts,
+                    .leaves = switch (data[24]) {
+                        0 => .itself,
+                        1 => .nothing,
+                        2 => .what_was,
+                        else => return false,
+                    },
+                    .blends = switch (data[25]) {
+                        0 => false,
+                        1 => true,
+                        else => return false,
+                    },
+                };
+                if (frame.width == 0 or frame.height == 0 or @as(u64, frame.x) + frame.width > self.width or @as(u64, frame.y) + frame.height > self.height) return false;
+                try self.frames.append(self.allocator, frame);
+            } else if (is(kind, "IDAT")) {
+                // (Without a frame control chunk before it "the static image is not part of the animation".)
+                if (in_frame) try self.data.append(self.allocator, data);
+            } else if (is(kind, "fdAT")) {
+                if (length < 4 or !in_frame or std.mem.readInt(u32, data[0..4], .big) != sequence) return false;
+                sequence += 1;
+                try self.data.append(self.allocator, data[4..]);
+            } else if (is(kind, "IEND")) {
+                break;
+            } else if (self.data.items.len == 0) try self.shared.append(self.allocator, whole);
+        }
+        if (in_frame) try self.ends.append(self.allocator, self.data.items.len);
+        return count != null and self.frames.items.len == count.? and self.ends.items.len == count.? and self.data.items.len != 0;
+    }
+
+    fn dataBefore(self: *const Played) usize {
+        return self.ends.getLastOrNull() orelse 0;
+    }
+
+    /// The frame as a file of its own, as the text has it: "a frame ... is decoded as if it were a PNG datastream" with the header's other fields and the chunks that all share.
+    pub fn draw(self: *const Played, i: usize, canvas: []u8) ImageError!void {
+        const frame = &self.frames.items[i];
+        const from = if (i == 0) 0 else self.ends.items[i - 1];
+        var file: std.ArrayList(u8) = .empty;
+        defer file.deinit(self.allocator);
+        try file.appendSlice(self.allocator, signature);
+        var header: [13]u8 = self.header[0..13].*;
+        std.mem.writeInt(u32, header[0..4], frame.width, .big);
+        std.mem.writeInt(u32, header[4..8], frame.height, .big);
+        try self.chunk(&file, "IHDR", &.{&header});
+        for (self.shared.items) |whole| try file.appendSlice(self.allocator, whole);
+        try self.chunk(&file, "IDAT", self.data.items[from..self.ends.items[i]]);
+        try self.chunk(&file, "IEND", &.{});
+        const image = decodeDatastream(.pixels, self.allocator, file.items, self.limits) catch |err| return if (err == error.OutOfMemory) err else {};
+        defer image.free(self.allocator);
+        animation.put(canvas, self.width, self.height, frame, image.pixels.slice());
+    }
+
+    fn chunk(self: *const Played, file: *std.ArrayList(u8), kind: *const [4]u8, parts: []const []const u8) error{OutOfMemory}!void {
+        var length: usize = 0;
+        for (parts) |part| length += part.len;
+        var word: [4]u8 = undefined;
+        std.mem.writeInt(u32, &word, @intCast(length), .big);
+        try file.appendSlice(self.allocator, &word);
+        const at = file.items.len;
+        try file.appendSlice(self.allocator, kind);
+        for (parts) |part| try file.appendSlice(self.allocator, part);
+        std.mem.writeInt(u32, &word, inflate.crc32(&.{file.items[at..]}), .big);
+        try file.appendSlice(self.allocator, &word);
+    }
+};
+
+/// As it is `limits.time` ms after it began to play; null for a file that is no animation.
+fn decodeAt(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.ImageLimits) ImageError!?platform.DecodedImage {
+    if (!(try metadata(bytes, limits)).moves) return null;
+    var played: Played = .{ .allocator = allocator, .limits = limits };
+    defer played.deinit();
+    if (!try played.read(bytes)) return null;
+    const frames = played.frames.items;
+    const pixels = try animation.composed(allocator, played.width, played.height, frames, animation.frameAt(frames, played.plays, limits.time), &played);
+    return .{ .width = played.width, .height = played.height, .pixels = .from(pixels), .status = .complete, .empty = false };
 }
 
 /// decodeImageMetadata's PNG ([ruling imgdecode1-1]): the same chunk walk as
@@ -210,6 +360,7 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
     // (null), with the data ending inside a chunk, or at an invalid chunk.
     var ended: ?platform.ImageDecodeStatus = null;
     var saw_iend = false;
+    var moves = false;
 
     var pos: usize = signature.len;
     chunks: while (bytes.len - pos >= 8) {
@@ -232,7 +383,7 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
         if (walk == .header and is_idat) {
             const h = header orelse return error.Corrupt;
             if (h.color == .indexed and palette == null) return error.Corrupt;
-            return .{ .width = h.width, .height = h.height };
+            return .{ .width = h.width, .height = h.height, .moves = moves };
         }
         // 5.4: bit 5 of the first byte clear means critical.
         const critical = kind[0] & 0x20 == 0;
@@ -319,6 +470,8 @@ fn decodeDatastream(comptime walk: Walk, allocator: std.mem.Allocator, bytes: []
         } else if (std.mem.eql(u8, kind, "IEND")) {
             saw_iend = true;
             break :chunks;
+        } else if (std.mem.eql(u8, kind, "acTL")) {
+            moves = true;
         } else if (std.mem.eql(u8, kind, "tRNS")) {
             // 11.3.1.1: before the image data, after PLTE, of the length its
             // colour type says; anything else is discarded.

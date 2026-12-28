@@ -14,9 +14,9 @@
 //! |---|---|
 //! | image/png, image/apng | png.zig (W3C PNG Third Edition) |
 //! | image/bmp | bmp.zig (Windows and OS/2 bitmaps, as Blink reads them; decision 19a) |
-//! | image/gif | gif.zig (GIF87a and GIF89a, the first frame; decision 19c) |
+//! | image/gif | gif.zig (GIF87a and GIF89a; decision 19c) |
 //! | image/jpeg | pinned libjpeg-turbo, through kit/image_codecs |
-//! | image/webp | pinned libwebp, through kit/image_codecs |
+//! | image/webp | pinned libwebp, through kit/image_codecs, and webp.zig for one that moves |
 //! | image/avif | avif.zig and pinned dav1d, through kit/image_codecs |
 //! | image/x-icon, image/vnd.microsoft.icon | ico.zig (Windows icons and cursors: the largest of their pictures, a PNG or a bitmap) |
 //! | image/svg+xml | pinned Expat + NanoSVG, through kit/image_codecs |
@@ -29,6 +29,7 @@ const png = @import("png.zig");
 const bmp = @import("bmp.zig");
 const gif = @import("gif.zig");
 const ico = @import("ico.zig");
+const webp = @import("webp.zig");
 const image_codecs = @import("kit_image_codecs");
 const image_colors = @import("kit_image_colors");
 
@@ -50,7 +51,7 @@ const decoders = [_]Decoder{
     .{ .essence = "image/x-ms-bmp", .decode = bmp.decode, .metadata = bmp.metadata },
     .{ .essence = "image/gif", .decode = gif.decode, .metadata = gif.metadata },
     .{ .essence = "image/jpeg", .decode = image_codecs.jpeg, .metadata = image_codecs.jpegMetadata, .said = image_colors.ofJpeg },
-    .{ .essence = "image/webp", .decode = image_codecs.webp.decode, .metadata = image_codecs.webp.metadata, .said = image_colors.ofWebp },
+    .{ .essence = "image/webp", .decode = webp.decode, .metadata = image_codecs.webp.metadata, .said = image_colors.ofWebp },
     .{ .essence = "image/avif", .decode = image_codecs.avif.decode, .metadata = image_codecs.avif.metadata, .said = avifSaid },
     // MIME Sniffing has the first name, IANA the second.
     .{ .essence = "image/x-icon", .decode = ico.decode, .metadata = ico.metadata },

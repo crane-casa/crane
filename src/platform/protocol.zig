@@ -4349,6 +4349,8 @@ pub const ImageLimits = extern struct {
     /// Which colours the caller can take: a picture says which its numbers are
     /// (an ICC profile, a PNG's cICP), and they are converted (GitHub #2011).
     colors: Colors = .srgb,
+    /// How long an animated picture has been played, in ms: it is as it is then. 0, its first frame, is the "default image" that HTML has a canvas and everybody else read.
+    time: u64 = 0,
 
     pub const Colors = enum(u8) {
         /// The nearest that sRGB has.
@@ -4476,6 +4478,8 @@ pub const ImageMetadata = extern struct {
     ratio: f64 = 0,
     /// The one of the two that an SVG says nothing of, where it says the other and has no ratio: that is the default one, and as large as the place of the picture asks for.
     lacks: Lacks = .nothing,
+    /// The file may have several frames, one after the other: `ImageLimits.time` says which. (Its header says so, and no more is read.)
+    moves: bool = false,
 
     pub const Lacks = enum(u8) { nothing, width, height };
 };

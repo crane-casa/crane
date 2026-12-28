@@ -42,8 +42,13 @@ struct crane_webp {
     uint32_t x, y, frame_width, frame_height;
     const unsigned char *frame;
     size_t frame_length;
+    /* How many frames came, how often they are played (0: without an end), and of this one how many milliseconds it is seen, whether it leaves its place empty then, and whether it is over what is
+     * there. */
+    uint32_t count, plays, duration;
+    int is_animation, leaves_nothing, blends;
 };
-int crane_webp_open(const unsigned char *, size_t, struct crane_webp *);
+/* The frame asked for is the first one, 1, or another one. */
+int crane_webp_open(const unsigned char *, size_t, int, struct crane_webp *);
 /* Onto a canvas of width x height x 4 bytes, of which it writes the frame's
  * place alone: whole when the answer is CRANE_COMPLETE, else some of it. */
 int crane_webp_decode(const struct crane_webp *, unsigned char *);

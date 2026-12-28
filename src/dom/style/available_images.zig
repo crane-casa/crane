@@ -176,6 +176,8 @@ pub const Encoded = struct {
     refs: std.atomic.Value(u32) = .init(1),
     bytes: []u8,
     mime: []u8,
+    /// When it came, by the process's clock in ms: an animated picture is played from then on.
+    came_at: u64,
 
     /// With copies of `bytes` and `mime`.
     pub fn create(allocator: Allocator, bytes: []const u8, mime: []const u8) Allocator.Error!*Encoded {
@@ -190,7 +192,7 @@ pub const Encoded = struct {
         const own_mime = try allocator.dupe(u8, mime);
         errdefer allocator.free(own_mime);
         const self = try allocator.create(Encoded);
-        self.* = .{ .allocator = allocator, .bytes = bytes, .mime = own_mime };
+        self.* = .{ .allocator = allocator, .bytes = bytes, .mime = own_mime, .came_at = platform.monotonicNow().ns / std.time.ns_per_ms };
         return self;
     }
 
@@ -212,9 +214,24 @@ pub const Encoded = struct {
     /// Decode the pixels, with `allocator` (OWNED by the caller). Any
     /// thread: the platform's decodeImage is stateless.
     pub fn decode(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors) platform.ImageError!platform.DecodedImage {
+        return self.decodeAt(allocator, colors, 0);
+    }
+
+    /// The same of an animated picture as somebody sees it now, and not of its first frame, which a canvas has of it.
+    pub fn decodeNow(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors) platform.ImageError!platform.DecodedImage {
+        return self.decodeAt(allocator, colors, platform.monotonicNow().ns / std.time.ns_per_ms -| self.came_at);
+    }
+
+    fn decodeAt(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors, time: u64) platform.ImageError!platform.DecodedImage {
         var limits = image_limits;
         limits.colors = colors;
+        limits.time = time;
         return platform.decodeImage(allocator, platform.Str.from(self.mime), platform.Bytes.from(self.bytes), limits);
+    }
+
+    /// Whether it may be an animated picture.
+    pub fn moves(self: *const Encoded) bool {
+        return (platform.decodeImageMetadata(platform.Str.from(self.mime), platform.Bytes.from(self.bytes), image_limits) catch return false).moves;
     }
 };
 

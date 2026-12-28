@@ -257,7 +257,7 @@ pub const Picturing = struct {
         const entry = try self.images.getOrPut(self.keep, file);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
-        const its = file.decode(self.keep, .srgb) catch |err| switch (err) {
+        const its = file.decodeNow(self.keep, .srgb) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
@@ -630,15 +630,17 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return, attributeOf(data, "poster"));
     if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)), attributeOf(data, "src"));
     const is_image = data.name.is(.html, "img");
-    if (is_image) if (image_sources.imageDrawing(asked.node)) |shown| {
+    if (is_image) if (image_sources.imageFile(asked.node)) |shown| if (shown.is_drawing or shown.encoded.moves()) {
         const natural = (image_sources.imageSize(asked.node) orelse return).natural();
-        const file = try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return;
         var it = asked.styled(style);
         return show(asked, &it, .{ .picture = .{
             .width = if (natural.has_width) natural.width else null,
             .height = if (natural.has_height) natural.height else null,
             .ratio = if (natural.ratio > 0) natural.ratio else null,
-            .what = .{ .drawing = file },
+            .what = if (shown.is_drawing)
+                .{ .drawing = try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return }
+            else
+                .{ .pixels = .{ .image = try asked.picturing.decoded(shown.encoded, asked.to) orelse return, .width = shown.size[0], .height = shown.size[1] } },
         } });
     };
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node, .srgb, .now) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
