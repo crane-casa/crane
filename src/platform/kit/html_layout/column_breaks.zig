@@ -868,6 +868,11 @@ const Walk = struct {
         }
     }
 
+    /// How far down a column goes that is `height` high and has something down to `at`. (One without a height ends nowhere, and is as high as what is in it: columns.zig `stitch`.)
+    fn endOf(height: f64, at: Place) f64 {
+        return if (height == inf) at.y else height;
+    }
+
     /// A break is asked for before `unit`.
     fn breakAsked(self: *Walk, unit: *const Unit) Allocator.Error!void {
         const runner = self.runner;
@@ -875,8 +880,7 @@ const Walk = struct {
         const above = self.at.down(@max(0, from - self.y));
         const height = runner.roomAt(self.i, self.at);
         try runner.fill(self.at);
-        // (One without a height ends nowhere, and is as high as what is in it: columns.zig `stitch`.)
-        try runner.endColumn(self.id, self.i, above, if (height == inf) above.y else @max(height, self.at.y), from);
+        try runner.endColumn(self.id, self.i, above, @max(endOf(height, above), self.at.y), from);
         self.out.breaks(self.at, self.start, .perfect, inf);
         self.at = runner.nextFor(self.i, self.at);
         self.y = from;
@@ -900,7 +904,7 @@ const Walk = struct {
     /// The column ends in the distance above `unit`.
     fn leaveColumn(self: *Walk, unit: *const Unit, height: f64) Allocator.Error!void {
         self.y = @min(unit.top, self.y + height - self.at.y);
-        try self.runner.endColumn(self.id, self.i, self.at, height, self.y);
+        try self.runner.endColumn(self.id, self.i, self.at, endOf(height, self.at), self.y);
         self.out.breaks(self.at, self.start, .perfect, inf);
         self.at = self.runner.nextFor(self.i, self.at);
         self.fresh = self.i;
@@ -1194,7 +1198,7 @@ const Walk = struct {
         const before = .{ if (here.column < runner.tallies.items.len) runner.tallies.items[here.column] else Runner.Tally{}, runner.used };
         const floats = runner.floats.items.len;
         const endless = runner.endless;
-        defer runner.endless = endless;
+        errdefer runner.endless = endless;
         // "Fragmentation does not occur" in what a box clips below its end: what is there is seen nowhere. (So in Chrome 160, Firefox 162 and Safari 27.3.)
         if (unit.how == .inside) {
             var around_it = unit.parent;
@@ -1212,6 +1216,8 @@ const Walk = struct {
             }
             if (one.broke) all.breaks(here, here, one.appeal, one.lack);
         }
+        // (The columns that are chosen from now are those around what is clipped, and have an end.)
+        runner.endless = endless;
         if (all.broke and runner.steps < runner.most_steps and (here.y >= height - tiny or runner.isBetter(self.early, .{ .unit = self.i, .appeal = all.appeal }))) {
             if (self.choose(here, height)) |choice| {
                 // (What was in the columns behind this one is not, nor do the floats in it end where they did.)
