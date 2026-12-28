@@ -1548,7 +1548,7 @@ fn isDebugOfLlvm(graph: *ModuleGraph, program: *std.Build.Step.Compile) bool {
 }
 
 /// Fails `check` with the names of the Debug programs and libraries that LLVM still makes in
-/// one piece. `compileInParts` has them from the list of who writes each file; this finds them
+/// one piece, and with those of the releases that are analysed and optimized by one process. `compileInParts` has them from the list of who writes each file; this finds them
 /// by what each step waits for and each module links. The tests' library was whole for a day
 /// and nobody saw it: nothing but its memory says so.
 fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, check: *std.Build.Step) void {
@@ -1556,6 +1556,7 @@ fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_bu
     // steps: it is small.
     const makers = startupDataMakers(b, startup_inputs);
     var whole: std.ArrayList(u8) = .empty;
+    var together: std.ArrayList(u8) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
@@ -1564,10 +1565,19 @@ fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_bu
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
         const program = step.cast(std.Build.Step.Compile) orelse continue;
         appendLinked(b, graph, program.root_module, &stack);
-        if (makers.contains(step) or !isDebugThroughLlvm(graph, engine, program)) continue;
-        whole.print(b.allocator, "\n  {s} ({s})", .{ program.name, moduleRootName(b, program.root_module) }) catch @panic("OOM");
+        if (makers.contains(step)) continue;
+        const list = if (isDebugThroughLlvm(graph, engine, program)) &whole else if (isReleaseBeforeItsLink(graph, program)) &together else continue;
+        list.print(b.allocator, "\n  {s} ({s})", .{ program.name, moduleRootName(b, program.root_module) }) catch @panic("OOM");
     }
     if (whole.items.len > 0) check.dependOn(&b.addFail(b.fmt("LLVM makes the code of these Debug programs and libraries, with the browser in them, in one piece (build.zig, compileInParts):{s}", .{whole.items})).step);
+    if (together.items.len > 0) check.dependOn(&b.addFail(b.fmt("the analysis of these releases and LLVM's first optimization of them are one process, which holds the memory of both and copies every function of `callconv(hot)` itself (build.zig, addProgram):{s}", .{together.items})).step);
+}
+
+/// Whether `program` is a release with the whole browser in it whose code goes on to an optimizer
+/// at its link (`addProgram`), and the compiler has LLVM optimize it before that.
+fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile) bool {
+    return program.generated_llvm_bc != .none and (program.root_module.optimize orelse .debug) != .debug and
+        graph.moduleAt(program.root_module, "src/dom/root.zig") != null;
 }
 
 /// What each program with the whole browser in it may hold in memory while it is made
