@@ -435,6 +435,31 @@ test "two pages of a site in two processes have one localStorage, and hear each 
     try other.expect(fixture.client, "localStorage.mark", "now");
 }
 
+test "two pages work at the same time: a script of each waits, without an end, for what the script of the other does next" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one = try Tab.open(fixture.client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(fixture.client, allocator);
+    defer other.deinit();
+    try one.navigateIn(fixture.client, site, "/one");
+    try one.expect(fixture.client, loaded ++ "(document.cookie = 'turn=one'))", "turn=one");
+    try other.navigateIn(fixture.client, site, "/two");
+    try other.expect(fixture.client, loaded ++ "document.cookie)", "turn=one");
+    // (Two pages of one thread would stand in the first of the two scripts for ever.)
+    const ones = "for (let i = 0; i < 100; i++) { while (document.cookie !== 'turn=one'); document.cookie = 'turn=two' } 'done'";
+    var buffer: [400]u8 = undefined;
+    try fixture.client.sendText(try one.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"" ++ ones ++ "\"}"));
+    try other.expect(fixture.client, "for (let i = 0; i < 100; i++) { while (document.cookie !== 'turn=two'); document.cookie = 'turn=one' } 'done'", "done");
+    const answer = try fixture.client.answerTo(9001);
+    defer answer.deinit();
+    try testing.expectEqualStrings("done", cdp.stringAt(answer.value, "result.result.value") orelse "");
+}
+
 test "a BroadcastChannel reaches a page in another process, after what was stored before it" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
