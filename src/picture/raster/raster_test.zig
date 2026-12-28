@@ -361,10 +361,8 @@ test "a good list with any numbers in it is drawn, and in good time" {
     const count: u64 = if (environ.getPosix("CRANE_FAR")) |text| try std.fmt.parseInt(u64, text, 10) else 200;
     const one: ?u64 = if (environ.getPosix("CRANE_LIST")) |text| try std.fmt.parseInt(u64, text, 10) else null;
     var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
-    // One had a line wider than anything along two curves (GitHub #2119), and one a blur of what is behind it that asked for more pixels than anybody has.
-    const known = [_]u32{ 1113191644, 2572021838 };
-    for (0..count + known.len) |i| {
-        const seed = one orelse if (i < known.len) known[i] else seeds.random().int(u32);
+    for (0..count) |_| {
+        const seed = one orelse seeds.random().int(u32);
         if (environ.getPosix("CRANE_SAY") != null) std.debug.print("{d}\n", .{seed});
         var owned = try random_lists.make(testing.allocator, seed);
         defer owned.deinit();

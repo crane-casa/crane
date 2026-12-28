@@ -97,10 +97,9 @@ pub const Scan = struct {
     const most_exact = 256;
     const most_sorted = 4096;
     /// But counted at so many places across each pixel, and at so many heights: as fine as an amount of 255 may be off by 2 for that, which nobody sees beside a row that is exact. Of those that
-    /// are more than can be sorted there are several to each place, and fewer heights will do: so many that a row costs no more than one of as many as can be, but for the very most.
+    /// are more than can be sorted there are several to each place, and a quarter of the heights will do.
     const across_pixel = 64;
     const most_heights = 64;
-    const least_heights = 4;
     /// Edges that cross in less than so much of a row are left as they are.
     const least_piece = 1.0 / 32.0;
 
@@ -414,7 +413,7 @@ pub const Scan = struct {
         }
         const counts = self.counts[0 .. places + 1];
         const cells = self.cells;
-        const heights = std.math.clamp(most_heights * most_sorted / active.len, least_heights, most_heights);
+        const heights: usize = if (active.len <= most_sorted) most_heights else most_heights / 4;
         const each = 1 / @as(f32, @floatFromInt(across_pixel * heights));
         for (0..heights) |i| {
             const at = @as(f64, @floatFromInt(y)) + (@as(f64, @floatFromInt(i)) + 0.5) / @as(f64, @floatFromInt(heights));
