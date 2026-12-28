@@ -7818,6 +7818,14 @@ fn noteAttributeRead(element: *runtime.Instance) void {
     if (element_style.existingOf(element)) |state| state.structure.reads_attributes = true;
 }
 
+/// Whether `name` is the name that an HTML element has `said` for in an HTML document: in lower case, as in a selector (HTML 4.16.2), so that nothing
+/// reaches an attribute that a script has given a name with capitals (`setAttributeNS`), as in Chrome 160, Firefox 162 and Safari 27.3.
+fn isLowered(name: []const u8, said: []const u8) bool {
+    if (name.len != said.len) return false;
+    for (name, said) |letter, other| if (letter != std.ascii.toLower(other)) return false;
+    return true;
+}
+
 /// attr() on a pseudo-element reads its originating element. The cascade
 /// calls this synchronously; no computed value keeps the context pointer.
 fn contentAttribute(context: *const anyopaque, name: []const u8) ?[]const u8 {
@@ -7830,7 +7838,7 @@ fn contentAttribute(context: *const anyopaque, name: []const u8) ?[]const u8 {
     var it = value.attributeIterator();
     while (it.nextName()) |entry| {
         if (entry.namespace_uri != null) continue;
-        const matches = if (is_html) std.ascii.eqlIgnoreCase(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
+        const matches = if (is_html) isLowered(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
         if (matches) return it.value();
     }
     return null;
@@ -7865,7 +7873,7 @@ fn scopedContentAttribute(context: *const anyopaque, declaration_scope: u64, map
     var iterator = data.attributeIterator();
     while (iterator.nextName()) |entry| {
         if (!std.mem.eql(u8, namespace, entry.namespace_uri orelse "")) continue;
-        const matches = if (is_html) std.ascii.eqlIgnoreCase(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
+        const matches = if (is_html) isLowered(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
         if (!matches) continue;
         return .{
             .origin = @intFromPtr(element),

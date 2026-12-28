@@ -1313,7 +1313,7 @@ fn picturesIn(source: *Source, id: LayoutNode, resolved: Resolved, computed: *co
     };
 }
 
-/// CSS Content 3 1.1: what an element shows whose `content` is one picture, "a replaced element"; null for any other, and where that picture is not there: what is in the element is shown then.
+/// CSS Content 3 1.1: what an element shows whose `content` is one picture, "a replaced element"; null for any other.
 pub fn pictureOf(computed: *const ComputedStyle) ?*const std.meta.Elem(@FieldType(css.style_values.Content, "items")) {
     comptime checkRead(.content);
     const value = (Read{ .style = computed }).get(.content);
@@ -1326,7 +1326,8 @@ fn contentPicture(id: LayoutNode, element: *Instance, computed: *const ComputedS
     const item = pictureOf(computed) orelse return null;
     const base = bridge.getNodeBase(element) orelse return null;
     if (item.image) |image| if (css.image_values.view(image)) |seen| if (seen == .gradient or seen == .solid_color) return .{};
-    return generated_pictures.ofContent(documentOf(base) orelse return null, item, id.id);
+    // One that is not there, or not yet, has no size, and what is in the element is not shown for it either (Chrome 160, Firefox 162 and Safari 27.3).
+    return try generated_pictures.ofContent(documentOf(base) orelse return null, item, id.id) orelse .{ .has_width = true, .has_height = true };
 }
 
 /// The picture that the marker of the list item `element` is, by `computed`, the marker's style or its item's; null for one that is as its `list-style-type` says.
@@ -1689,7 +1690,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         .fieldset => asFieldset(out),
         .list_box => asListBox(out),
     }
-    if (out.display.box == .contents and hasNoContents(resolved.node)) out.display.box = .none;
+    if (out.display.box == .contents and hasNoContents(resolved.node) or representsNothing(resolved.node)) out.display.box = .none;
     if (showsItsText(resolved.node)) asItsText(resolved.node, out);
     if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
     if (source.isAskedForSize(id, held.style)) rememberedSize(id, resolved, held.style, out) catch {
@@ -2082,7 +2083,17 @@ fn isBreak(element: *Instance) bool {
     return data.name.is(.html, "br") or data.name.is(.html, "wbr");
 }
 
-/// Whose `display` the box of `element` has: what its style says, or another one by what the element is.
+/// HTML 4.8.6: an `embed` with neither a `src` nor a `type`, and one in a media element, "represents nothing": it has no box in any of the three browsers.
+fn representsNothing(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    if (!data.name.is(.html, "embed")) return false;
+    if (data.findAttribute(null, "src") == null and data.findAttribute(null, "type") == null) return true;
+    const base = bridge.getNodeBase(element) orelse return false;
+    var parent = base.parent_node;
+    while (parent) |node| : (parent = node.parent_node) if (element_data.ofNode(node)) |its| if (its.name.is(.html, "video") or its.name.is(.html, "audio")) return true;
+    return false;
+}
+
 /// The replaced elements and the controls with `display: contents`, by which they have no box: "br, wbr, meter, progress, canvas, embed, object, audio, iframe, img, video, frame, frameset, input,
 /// textarea, select" act as with `none` (CSS Display 4 B). An object shows none of what is in its place then.
 fn hasNoContents(element: *Instance) bool {
@@ -2100,6 +2111,7 @@ fn isTicked(element: *Instance) bool {
     return std.ascii.eqlIgnoreCase(its, "checkbox") or std.ascii.eqlIgnoreCase(its, "radio");
 }
 
+/// Whose `display` the box of `element` has: what its style says, or another one by what the element is.
 fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset, list_box } {
     const data = element_data.of(element) orelse return .its_styles;
     if (data.name.is(.svg, "foreignObject")) return .foreign;
