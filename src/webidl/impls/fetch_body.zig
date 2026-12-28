@@ -259,6 +259,9 @@ pub const Method = enum { array_buffer, blob, bytes, form_data, json, text };
 /// everything goes through the stream. A method that reads the whole body
 /// before script asked for its stream makes none (`consume`): the stream
 /// `body` answers afterwards is made as that read left it.
+/// What keeps a body's stream for the Request or the Response that has it (`Owner.pin`).
+pub const StreamPin = same_object.TracedAt(.{ .name = "body" });
+
 pub const Owner = struct {
     instance: *runtime.Instance,
     /// This object's body's stream, once made: the [SameObject] `body`
@@ -266,7 +269,7 @@ pub const Owner = struct {
     stream: *?*runtime.Instance,
     /// Keeps that stream's wrapper for as long as this object's - an edge
     /// (same_object.Traced): `stream` is a pointer V8 cannot see.
-    pin: *same_object.Traced,
+    pin: *StreamPin,
     /// This object's body; null for a null body.
     body: ?*fetch.internal.Body,
     kind: *const Kind,
