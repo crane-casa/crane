@@ -14,6 +14,8 @@ const Printed = struct {
     page: test_page.Page,
     asks_links: bool = false,
     begun: usize = 0,
+    /// The gaps between columns are written in the place of boxes, of a named container.
+    asks_gaps: bool = false,
 
     fn init(html: []const u8, around: []const u8) !Printed {
         var out: Printed = .{ .page = try .init(html, around) };
@@ -30,6 +32,13 @@ const Printed = struct {
     fn paint(context: ?*anyopaque, node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) callconv(.c) i32 {
         const its_page: *test_page.Page = @alignCast(@fieldParentPtr("tree", @as(*TestTree, @ptrCast(@alignCast(context)))));
         const self: *Printed = @alignCast(@fieldParentPtr("page", its_page));
+        if (self.asks_gaps) {
+            const gaps = what.gaps orelse return 0;
+            for (self.page.names.items, 0..) |*one, n| if (one.node == node.id) for (gaps.lines[0..gaps.count]) |*line| for (gaps.parts[line.first_part..][0..line.part_count]) |*part| {
+                to.add(.fill_rect, .{ .rect = .of(@floatCast(line.across[0]), @floatCast(part.from), @floatCast(line.across[1] - line.across[0]), @floatCast(part.to - part.from)), .paint = .of(.hex(@intCast(n))) }) catch return -1;
+            };
+            return 0;
+        }
         // (Of a link its boxes are written in the same way, where a test asks for them, and nothing else is.)
         if (if (self.asks_links) what.part != .link else what.part != .box and what.part != .contents) return 0;
         if (self.asks_links and what.begins) self.begun += 1;
@@ -193,4 +202,14 @@ test "a page that is wider than the paper is on larger sheets, if it may be" {
 
 test "a scroll container is parted" {
     try expect("<div t=a style=\"overflow:hidden\"><div t=b style=\"height:150px\"></div></div>", "a=0:0,0,200,100 a=1:0,0,200,50 b=0:0,0,200,100 b=1:0,0,200,50 2");
+}
+
+test "the gaps between columns are on each sheet as high as the columns there" {
+    var printed: Printed = try .init("<div style=\"height:40px\"></div><div t=c style=\"column-count:2;column-gap:20px\"><div style=\"height:50px\"></div><div style=\"height:200px\"></div><div style=\"height:50px\"></div></div>", "");
+    defer printed.deinit();
+    printed.asks_gaps = true;
+    var buffer: [1024]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buffer);
+    try printed.say(&out, sheet);
+    try testing.expectEqualStrings("c=0:90,40,20,60 c=1:90,0,20,90 2", out.buffered());
 }

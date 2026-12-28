@@ -195,6 +195,12 @@ pub const Kept = struct {
         self.moves = null;
     }
 
+    /// The rows as they are on the page: `rows` has those of the container's own layout, which are parted anew in the columns of another one.
+    pub fn rowsNow(self: *const Kept) []const Row {
+        if (self.is_shared) if (self.moves.?.rows) |rows| return rows;
+        return self.rows;
+    }
+
     /// The gap before column `n` of a row, from the left of the content box.
     pub fn gapBefore(self: *const Kept, n: u32) [2]f64 {
         const shape = &self.shape;
@@ -283,6 +289,8 @@ pub const Moves = struct {
     /// The containers in its columns, whose contents were moved with those of this one; and whether it is in none itself.
     inner: []const Index = &.{},
     is_alone: bool = true,
+    /// Of a container in the columns of another: its rows as they are there (`Kept.rowsNow`).
+    rows: ?[]const Row = null,
     /// Where the farthest column ends that something stands in, from the left of the container's content box: its left edge, if they go from right to left.
     farthest: f64 = 0,
 
@@ -2134,6 +2142,15 @@ fn moveIn(tree: *Tree, general: Allocator, scratch: Allocator, filling: *Filling
     const kept = tree.columns.getPtr(filling.index).?;
     var own = try movesOf(tree, general, scratch, filling);
     own.is_alone = is_alone;
+    if (!is_alone) {
+        errdefer own.deinit();
+        const rows = try own.arena.allocator().dupe(Row, filling.rows.items);
+        for (rows) |*row| {
+            row.folds = try own.arena.allocator().dupe(f64, row.folds);
+            row.tops = try own.arena.allocator().dupe(Row.Top, row.tops);
+        }
+        own.rows = rows;
+    }
     kept.dropMoves();
     kept.moves = own;
     try doMoves(tree, general, filling.index);
