@@ -293,7 +293,8 @@ It runs on V8 16.0.141.32.
 
 ### Known limitations
 
-- **No pixels.** A canvas draws nothing and there are no screenshots.
+- **No pixels of a page:** there are no screenshots. A canvas fills rectangles and
+  copies pictures, but draws no shapes, lines or text.
 - **The layout is approximate.** Arabic and Hindi letters are measured one by one,
   CSS anchors and `shape-outside` place nothing, and justified text is not spread.
   Vertical writing is laid out in horizontal lines: what is on the page is found,
