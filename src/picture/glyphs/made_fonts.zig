@@ -354,7 +354,7 @@ pub fn strikes(arena: Allocator, count: u16) !Table {
     const sizes = [_]u16{ 20, 40, 160 };
     try out.int(u32, &.{sizes.len});
     const each: u32 = 4 + 4 * (@as(u32, count) + 1) + 8 + 24 + 10;
-    for (0..sizes.len) |i| try out.int(u32, &.{8 + 4 * sizes.len + each * @as(u32, @intCast(i))});
+    for (0..sizes.len) |i| try out.int(u32, &.{8 + 4 * @as(u32, sizes.len) + each * @as(u32, @intCast(i))});
     for (sizes) |size| {
         try out.int(u16, &.{ size, 72 });
         const first = 4 + 4 * (@as(u32, count) + 1);
