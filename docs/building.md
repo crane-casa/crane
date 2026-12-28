@@ -105,6 +105,22 @@ On arm64 Linux and on macOS a Debug build has no debug information by default. W
 
 What a crash or a failed test says then has no names, and a line of it says which option gives them: `-Dstrip-programs=false` for a program, `-Dstrip-tests=false` for a test file. `-Dllvm-parts=<n>` sets the number of the parts; with 0 the compiler makes the program in one process as it does everywhere else.
 
+### A compiler that stays
+
+`-Dstay` leaves the compiler of each Debug program that is made in parts behind when the build ends, for the next build of the same program:
+
+```bash
+zig build test-launch -j2 -Dspec=dom -Dstay
+```
+
+The first one takes as long as ever. After an edit the compiler takes the change up where it was, in a second or two, LLVM gets the parts that differ, and the program is linked: on Linux arm64 a changed function in `src/dom` is 190 billion instructions to the linked test program, in place of 1,100, and an error is 65.
+
+- **It holds memory:** 2.7 GB for the tests of `dom`. It ends when nobody has asked for 20 minutes, when the machine has less than 4 GB left, or when a third one begins in the same cache.
+- **What it makes is what a build from nothing makes,** part for part: `zig build check-llvm-parts` edits a small program and compares the two. Only the numbers of errors can be others.
+- **A program with the thread checker** is made from nothing all the same. A program that was patched keeps marks of functions that the checker would then leave out.
+- **On Linux x86_64** it is for programs without debug information (`-Dstrip-tests`, `-Dstrip-programs`), which LLVM makes. The compiler's own back end makes the others, from nothing.
+- The check before a merge is made without it.
+
 ## Getting V8
 
 Crane links V8 16.0.141.32 (commit `01ea1430edb0`). [`building-v8.md`](building-v8.md) has the details: Chromium's `libc++`, ICU's data, Temporal's Rust, Chromium's Linux sysroot and the glibc floor, and the ELF `SHT_CREL` relocations Zig's linker needs stripped.
