@@ -181,7 +181,14 @@ ruby { display: ruby; }
 /* CSS Ruby 1 Appendix A, "Sample Style Sheet for Ruby". HTML has `display` alone;
    in Chrome, Firefox and Safari a ruby text is half as large as what it is over
    (docs/deviations.md). */
-rt { display: ruby-text; white-space: nowrap; font-size: 50%; font-variant-east-asian: ruby; text-emphasis: none; }
+rt { display: ruby-text; }
+/* The elements for several texts over one base, and for one over several (W3C HTML Ruby Markup Extensions, and the same style
+   sheet): HTML parses them, and has no style for them. Firefox has these rules too. */
+rb { display: ruby-base; white-space: nowrap; }
+rbc { display: ruby-base-container; }
+rtc { display: ruby-text-container; }
+rt, rtc { white-space: nowrap; font-size: 50%; font-variant-east-asian: ruby; text-emphasis: none; }
+rtc > rt { font-size: inherit; }
 
 /* Crane: the link colors as system colors, so that they follow the element
    color scheme. HTML gives #0000EE, #551A8B and #FF0000 - LinkText's,

@@ -8,6 +8,7 @@ const tokens = @import("tokenizer.zig");
 const math = @import("math_values.zig");
 const values = @import("style_values.zig");
 const Allocator = std.mem.Allocator;
+const interpolation = @import("interpolation.zig");
 const UsedTracks = @import("used_values.zig").UsedTracks;
 const Error = Allocator.Error || error{Invalid};
 const Stream = properties.Stream;
@@ -22,6 +23,18 @@ pub const Scalar = union(enum) {
         return switch (self) {
             .numeric => |n| n.value,
             .calculation => |expression| if (expression.computedNumber()) |computed| computed.value else 1,
+        };
+    }
+
+    /// A computed length or percentage, or a calculation of both; null for a flex factor.
+    fn length(self: Scalar) ?values.Value {
+        return switch (self) {
+            .numeric => |n| .{ .length = .{ .value = n.value, .unit = switch (n.unit) {
+                .px => .px,
+                .percent => .percent,
+                else => return null,
+            } } },
+            .calculation => |expression| if (expression.grammar.kind == .length_percentage) .{ .calculation = expression } else null,
         };
     }
 
@@ -193,6 +206,107 @@ pub const Tracks = struct {
         result.items = try result.copyItems(self.items, context);
         return result;
     }
+
+    // ------------------------------------------------------------------------------------------------------------------------------------
+    // Grid 2 7.2.5: "by computed value type per item in the computed track list"
+    // ------------------------------------------------------------------------------------------------------------------------------------
+
+    /// `a` and `b` combined, a reference that the caller owns; null for two that are no lists of the same length: "discrete otherwise". So are a subgrid, `repeat(auto-fill)`, and a `repeat()` beside
+    /// a track or beside another count ("7.2.3.3": "if the <track-repeat> has the same number of repetitions and the same number of tracks"). A track that is a length on one side and something else
+    /// on the other is one of the two, and the names are those of one of them.
+    pub fn mix(a: *const Tracks, allocator: Allocator, b: *const Tracks, w: interpolation.Weights) Allocator.Error!?*Tracks {
+        if (a.subgrid or b.subgrid or !isSameList(a.items, b.items)) return null;
+        const out = try create(allocator);
+        errdefer out.unref();
+        const takes_first = if (w.p) |p| p < 0.5 else false;
+        out.items = try out.mixItems(a.items, b.items, w, takes_first);
+        return out;
+    }
+
+    /// The items of a list but its names.
+    fn nextTrack(items: []const Item, at: *usize) ?*const Item {
+        while (at.* < items.len) {
+            const item = &items[at.*];
+            at.* += 1;
+            if (item.* != .names) return item;
+        }
+        return null;
+    }
+
+    fn isSameList(a: []const Item, b: []const Item) bool {
+        var i: usize = 0;
+        var j: usize = 0;
+        while (true) {
+            const one = nextTrack(a, &i) orelse return nextTrack(b, &j) == null;
+            const other = nextTrack(b, &j) orelse return false;
+            if (std.meta.activeTag(one.*) != std.meta.activeTag(other.*)) return false;
+            if (one.* != .repeat) continue;
+            if (one.repeat.count != .integer or other.repeat.count != .integer or one.repeat.count.integer.number() != other.repeat.count.integer.number()) return false;
+            if (!isSameList(one.repeat.items, other.repeat.items)) return false;
+        }
+    }
+
+    fn mixItems(self: *Tracks, a: []const Item, b: []const Item, w: interpolation.Weights, takes_first: bool) Allocator.Error![]const Item {
+        const chosen = if (takes_first) a else b;
+        var out: std.ArrayList(Item) = try .initCapacity(self.arena.allocator(), chosen.len);
+        var i: usize = 0;
+        var j: usize = 0;
+        for (chosen) |*item| {
+            if (item.* == .names) {
+                out.appendAssumeCapacity(try self.kept(item));
+                continue;
+            }
+            const one = nextTrack(a, &i).?;
+            const other = nextTrack(b, &j).?;
+            out.appendAssumeCapacity(switch (one.*) {
+                .names => invariant.fail(@src(), "nextTrack answers no names"),
+                .track => |track| .{ .track = try self.mixTrack(track, other.track, w, takes_first) },
+                .repeat => |repeat| .{ .repeat = .{ .count = (try self.kept(item)).repeat.count, .items = try self.mixItems(repeat.items, other.repeat.items, w, takes_first) } },
+            });
+        }
+        return out.items;
+    }
+
+    /// `item` as it is, computed before, in this list.
+    fn kept(self: *Tracks, item: *const Item) Allocator.Error!Item {
+        return (try self.copyItems(item[0..1], .{}))[0];
+    }
+
+    fn mixTrack(self: *Tracks, a: Track, b: Track, w: interpolation.Weights, takes_first: bool) Allocator.Error!Track {
+        if (a == .breadth and b == .breadth) return .{ .breadth = try self.mixBreadth(a.breadth, b.breadth, w, takes_first) };
+        if (a == .minmax and b == .minmax) return .{ .minmax = .{
+            .min = try self.mixBreadth(a.minmax.min, b.minmax.min, w, takes_first),
+            .max = try self.mixBreadth(a.minmax.max, b.minmax.max, w, takes_first),
+        } };
+        if (a == .fit_content and b == .fit_content) if (try self.mixScalar(a.fit_content, b.fit_content, w)) |mixed| return .{ .fit_content = mixed };
+        return (try self.kept(&.{ .track = if (takes_first) a else b })).track;
+    }
+
+    fn mixBreadth(self: *Tracks, a: Breadth, b: Breadth, w: interpolation.Weights, takes_first: bool) Allocator.Error!Breadth {
+        if (a == .numeric and b == .numeric and a.numeric.flex == b.numeric.flex) if (try self.mixScalar(a.numeric.scalar, b.numeric.scalar, w)) |mixed| {
+            return .{ .numeric = .{ .scalar = mixed, .flex = a.numeric.flex } };
+        };
+        return self.copyBreadth(if (takes_first) a else b, .{});
+    }
+
+    /// Null where one is a calculation that is no length: such a one of `fr` is one of the two.
+    fn mixScalar(self: *Tracks, a: Scalar, b: Scalar, w: interpolation.Weights) Allocator.Error!?Scalar {
+        if (a == .numeric and b == .numeric and a.numeric.unit == b.numeric.unit) {
+            return .{ .numeric = .{ .value = @max(0, a.numeric.value * w.ka + b.numeric.value * w.kb), .unit = a.numeric.unit } };
+        }
+        const one = a.length() orelse return null;
+        const other = b.length() orelse return null;
+        const mixed = (try interpolation.mixLengths(self.allocator, one, w.ka, other, w.kb)) orelse return null;
+        return switch (mixed) {
+            .length => |length| .{ .numeric = .{ .value = @max(0, length.value), .unit = if (length.unit == .percent) .percent else .px } },
+            .calculation => |expression| .{ .calculation = try self.own(expression) },
+            else => {
+                mixed.release();
+                return null;
+            },
+        };
+    }
+
     fn copyBreadth(self: *Tracks, b: Breadth, context: math.Context) Allocator.Error!Breadth {
         return switch (b) {
             .intrinsic => b,

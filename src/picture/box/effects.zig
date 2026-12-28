@@ -53,13 +53,14 @@ fn isSplit(asked: *const Asked) bool {
     return asked.style.get(.filter) == .filter and isCut(asked);
 }
 
-/// Whether a backdrop filter in it sees nothing beyond it by a property that needs no sheet itself (Filter Effects 2 2.1): `clip-path`, and `will-change` with a property that would make one.
+/// Whether a backdrop filter in it sees nothing beyond it by a property that needs no sheet itself (Filter Effects 2 2.1): `clip-path`, a name in view transitions (CSS View Transitions 1 3.1), and
+/// `will-change` with a property that would make one.
 fn isRoot(style: *const css.computed_style.ComputedStyle) bool {
-    if (style.get(.clip_path) != .keyword) return true;
+    if (style.get(.clip_path) != .keyword or !style.get(.view_transition_name).isKeyword(.none)) return true;
     const will = style.get(.will_change);
     if (will != .text) return false;
     var names = std.mem.tokenizeAny(u8, will.text.bytes, ", ");
-    while (names.next()) |name| for ([_][]const u8{ "opacity", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "mask-border" }) |one| {
+    while (names.next()) |name| for ([_][]const u8{ "opacity", "filter", "backdrop-filter", "mix-blend-mode", "clip-path", "mask", "mask-image", "mask-border", "view-transition-name" }) |one| {
         if (std.ascii.eqlIgnoreCase(name, one)) return true;
     };
     return false;

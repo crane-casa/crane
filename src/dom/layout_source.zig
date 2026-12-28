@@ -2794,9 +2794,9 @@ const Longhand = css.properties.Longhand;
 /// positioned boxes in it, makes a stacking context. The values themselves are read by who asks where the box is (`transform`), so an animation
 /// of one of them lays nothing out.
 pub const effect_longhands = [_]Longhand{
-    .transform, .translate,       .rotate,      .scale,          .transform_style, .perspective, .offset_path, .backface_visibility,
-    .filter,    .backdrop_filter, .will_change, .mix_blend_mode, .isolation,       .clip_path,   .mask_image,  .opacity,
-    .clip,
+    .transform, .translate,            .rotate,      .scale,          .transform_style, .perspective, .offset_path, .backface_visibility,
+    .filter,    .backdrop_filter,      .will_change, .mix_blend_mode, .isolation,       .clip_path,   .mask_image,  .opacity,
+    .clip,      .view_transition_name,
 };
 
 /// The longhands that `transform` makes its matrices of.
@@ -2827,7 +2827,8 @@ pub const Effects = packed struct(u13) {
             clips or !isKeyword(style_values, .mask_image, .none);
         var out: Effects = .{
             .holds = if (filtered and !is_root) .any else if (moves or seen_through or in_space or !isKeyword(style_values, .offset_path, .none)) .transformable else .nothing,
-            .stacks = is_one_picture,
+            // (One with a name makes one too: CSS View Transitions 1 3.1.)
+            .stacks = is_one_picture or !isKeyword(style_values, .view_transition_name, .none),
             .transformed = moves or seen_through,
             // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
             .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),

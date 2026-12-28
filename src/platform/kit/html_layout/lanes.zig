@@ -96,19 +96,15 @@ pub const Lanes = struct {
         self.holes.clearRetainingCapacity();
     }
 
-    /// 3.3.1: which tracks of `repeat(auto-fit)` count as having something in them: those of the items that say where they are, which are in `used`, and of the others as many as all the free items
-    /// take, from the first one.
+    /// 3.3.1: which tracks of `repeat(auto-fit)` count as having something in them: those of the items that say where they are, which are in `used`, and, of the others, as many from the first one on as
+    /// all the free items take. (The text has "all unoccupied tracks up to the Nth such track", which may also be read as that many of the unoccupied ones; Chrome 160, Firefox 162 and the web platform
+    /// tests have it as here.)
     pub fn occupy(items: []const Item, used: []bool) void {
         var count: usize = 0;
         for (items) |*item| if (item.is_free) {
             count += item.wide;
         };
-        for (used) |*is| {
-            if (count == 0) return;
-            if (is.*) continue;
-            is.* = true;
-            count -= 1;
-        }
+        @memset(used[0..@min(count, used.len)], true);
     }
 
     /// Whether an item may be in so many tracks from `first` on: "a collapsed grid track cannot accept placement of auto-placed items".
