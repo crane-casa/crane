@@ -339,6 +339,7 @@ pub const protocol = struct {
     pub const pauseTransfer = curl.pauseTransfer;
     pub const resumeTransfer = curl.resumeTransfer;
     pub const systemTrustAnchors = curl.systemTrustAnchors;
+    pub const readTrustAnchorsAhead = curl.readTrustAnchorsAhead;
     pub const openWebSocket = curl.openWebSocket;
     pub const pollWebSocketHandshake = curl.pollWebSocketHandshake;
     pub const webSocketHandshakeText = curl.webSocketHandshakeText;

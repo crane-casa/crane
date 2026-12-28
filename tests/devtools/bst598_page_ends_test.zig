@@ -72,7 +72,8 @@ fn endsAlone(way: Way) !void {
     try two.othersGoOn(&.{});
 
     // Nor has the machine: whatever it did, it never had the 4 GB that V8 takes where nobody ends it. (The most that any process had which this one has
-    // waited for: the expression below has more than 2.)
+    // waited for: the expression below has more than 2. The thread checker has several times as much beside it.)
+    if (builtin.sanitize_thread) return;
     const most: u64 = @intCast(std.posix.getrusage(std.posix.rusage.CHILDREN).maxrss);
     try testing.expectEqual(0, (if (builtin.os.tag.isDarwin()) most else most * 1024) >> 32);
 }
@@ -142,9 +143,7 @@ test "a process that went before its page began is no crash: another one takes i
     try third.open("/plain");
     const waiting: give_up.Deadline = .default();
     const ready = while (true) {
-        // (Once the devtools thread has answered it has nothing to do, and changes none.)
-        _ = try third.rec.result(try third.rec.send("Browser.getVersion", "{}", ""));
-        if (two.server.ready) |ready| break ready.process.runs;
+        if (try two.find(.ready)) |process| break process;
         if (!waiting.on("a process that waits ready")) return error.NoneReady;
     };
     @import("platform").killPageProcess(ready);

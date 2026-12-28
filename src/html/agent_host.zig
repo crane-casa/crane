@@ -47,11 +47,6 @@ pub const AgentHost = struct {
     /// scripts that run when parsing finishes). Read and written only on the
     /// agent's thread, inside a drain.
     script_drain: ScriptDrain = .{},
-    /// The [[HostDefined]] records of the classic scripts the agent's
-    /// documents ran (html.script_execution): the set an import()'s
-    /// referrer is looked up in before it is read. Linked and unlinked only
-    /// on the agent's thread.
-    classic_scripts: ClassicScripts = .{},
     /// The agent's module scripts (html.module_script `ModuleScript`, each
     /// owned by its document's or worker's module map): the set a module
     /// record's [[HostDefined]] - import.meta, an import()'s referrer - is
@@ -198,7 +193,6 @@ pub const AgentHost = struct {
     pub fn deinit(self: *AgentHost) void {
         // Released while the agent lived: its promises were its handles.
         invariant.assert(self.rejections.items.len == 0, @src());
-        self.classic_scripts.deinit();
         self.module_scripts.deinit();
         self.form_past_names.deinit();
         // After the agent and its DOM: what is still listed is not touched.
@@ -404,22 +398,17 @@ pub const ScriptDrain = struct {
     depth: usize = 0,
 };
 
-/// The [[HostDefined]] records of one agent's scripts: its classic scripts
-/// (html.script_execution `ClassicScriptRecord`) or its module scripts
-/// (html.module_script `ModuleScript`), each embedding a `Link`. A document's
-/// (or worker's) module map owns each record and frees it; this only links
-/// them, so that a [[HostDefined]] the engine hands back - import.meta, an
-/// import()'s referrer - is read only while its record exists.
+/// The module scripts of one agent (html.module_script `ModuleScript`), each embedding a `Link`. A document's
+/// (or worker's) module map owns each script and frees it; this only links
+/// them, so that a [[HostDefined]] the engine hands back for import.meta is read only while its script exists.
 ///
 /// The agent's, because only the agent's own realms run its scripts'
 /// functions, so only they can hand one of its records back: a script's
 /// functions run on its agent's thread, which is the only thread that links,
-/// unlinks or walks the list. Blink keeps the same information - a copy of
-/// the referencing script's base URL and fetch options, ReferrerScriptInfo
-/// (bindings/core/v8/referrer_script_info.h) - in the script's V8
-/// host-defined options, on the agent's own heap. It was one process-wide
+/// unlinks or walks the list. (What an import() goes by is kept by the engine
+/// with the script itself: html.module_script `ReferencingScript`.) It was one process-wide
 /// list, linked and unlinked from every Browser's thread with no lock, and
-/// two Browsers running classic scripts at once dropped each other's records
+/// two Browsers running scripts at once dropped each other's records
 /// from it (tests/html/instances_classic_scripts_test.zig).
 pub const ScriptRecords = struct {
     records: std.DoublyLinkedList = .{},
@@ -468,28 +457,25 @@ pub const ScriptRecords = struct {
     }
 };
 
-/// The agent's classic script records (`AgentHost.classic_scripts`).
-pub const ClassicScripts = ScriptRecords;
-
-test "a classic script record is in its agent's list from add until remove, and the host's end orphans the rest" {
-    var list: ClassicScripts = .{};
-    var a: ClassicScripts.Link = .{};
-    var b: ClassicScripts.Link = .{};
+test "a module script is in its agent's list from add until remove, and the host's end orphans the rest" {
+    var list: ScriptRecords = .{};
+    var a: ScriptRecords.Link = .{};
+    var b: ScriptRecords.Link = .{};
     list.add(&a);
     list.add(&b);
     try std.testing.expectEqual(&b, list.first().?);
     try std.testing.expectEqual(&a, b.next().?);
     try std.testing.expect(a.next() == null);
 
-    ClassicScripts.remove(&b);
+    ScriptRecords.remove(&b);
     try std.testing.expect(b.list == null);
     try std.testing.expectEqual(&a, list.first().?);
     // Removing a link that is in no list does nothing.
-    ClassicScripts.remove(&b);
+    ScriptRecords.remove(&b);
 
     list.deinit();
     try std.testing.expect(a.list == null);
     try std.testing.expect(list.first() == null);
     // A record freed after its host's end unlinks from nothing.
-    ClassicScripts.remove(&a);
+    ScriptRecords.remove(&a);
 }

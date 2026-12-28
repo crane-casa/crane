@@ -222,6 +222,8 @@ const RendererProcess = struct {
     const copying_threads = 2;
 
     fn serveCopies(self: *RendererProcess) noreturn {
+        // What a page makes when it first asks for a style is made once for all of them.
+        @import("dom").style.ua_sheet.build();
         while (platform.waitForPageCopy(self.copier.?)) |stream| {
             self.copies += 1;
             var asked: Copy = .{ .process = self, .stream = stream };

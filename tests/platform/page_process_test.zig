@@ -296,7 +296,8 @@ test "who waits for room to write hears that his own end is over, though the oth
     platform.pageChannelClose(ends[1]);
     thread.join();
     try testing.expect(in_time);
-    try testing.expectEqual(error.Io, writer.heard);
+    // (Its type is said: Zig 0.17.1 finds an error and an optional one unequal, "expected error.Io, found error.Io".)
+    try testing.expectEqual(@as(?platform.Error, error.Io), writer.heard);
 }
 
 test "there is room for a page's process: memory, and the processes that the system allows" {

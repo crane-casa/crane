@@ -120,6 +120,21 @@ pub const NetworkChannel = struct {
         if (had) ex.release();
     }
 
+    /// `NetworkScheduler.startEarly`: the browser's process makes it, or not, and says nothing of it.
+    pub fn startEarly(self: *NetworkChannel, request: *const NetworkRequest) void {
+        const its: messages.Request = .of(request);
+        _ = self.tell(.{ .early = .{
+            .what = switch (request.early) {
+                .no => return,
+                .connection => .connection,
+                .lookup => .lookup,
+            },
+            .url = its.url,
+            .connection_key = its.connection_key,
+            .reach = its.reach,
+        } });
+    }
+
     /// The agent wants nothing more of `ex` (`Exchange.cancelled`).
     pub fn cancel(self: *NetworkChannel, ex: *Exchange) void {
         if (!self.take(ex.id)) return;

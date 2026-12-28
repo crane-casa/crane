@@ -98,6 +98,11 @@ pub const Observer = struct {
     /// first). A refused request is a network error, NetError.blocked_by_client.
     refuses_request: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
 
+    /// Whether a client may decide what becomes of a request of the page before it goes out (CDP's Fetch.enable): then no connection is made for one that
+    /// the page has not made yet (algorithms/early_connection.zig). Chrome makes it all the same, so that a client which keeps a page away from a site has
+    /// connected to it; Firefox and Safari were not asked.
+    decides_requests: ?*const fn (context: *anyopaque) bool = null,
+
     /// HTTP-network-or-cache fetch answered from the Browser's HTTP cache.
     served_from_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) void = null,
 

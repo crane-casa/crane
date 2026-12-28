@@ -79,6 +79,10 @@ pub const BrowserHost = struct {
     /// the thread's that waits for that (`leaveBehindIfStuck`).
     out_of_loop: Signal = .{},
     end_of: std.atomic.Value(EndOf) = .init(.undecided),
+    /// The `call`ed command that the Browser's thread is in: exactly one of that thread, once it is done with
+    /// the command, and of the one that leaves it behind (`answerCallsUnderWay`) takes it from here and
+    /// answers its caller. Set on the Browser's thread only.
+    called: std.atomic.Value(?*CalledCommand) = .init(null),
     /// When its pages were first asked to end (`endPages`), in the monotonic clock's nanoseconds; 0, never.
     pages_asked_ns: std.atomic.Value(u64) = .init(0),
     /// Set by the stop command, on the Browser's thread: the loop stops
@@ -1509,6 +1513,7 @@ pub const BrowserHost = struct {
                 if (self.config.profile) |profile| profile.writeBesideStuckPage();
                 const b = self.browser_ptr.?;
                 if (b.event_loop) |loop| loop.leave();
+                self.answerCallsUnderWay();
                 {
                     self.lockEnd();
                     defer self.unlockEnd();
@@ -1518,6 +1523,18 @@ pub const BrowserHost = struct {
             }
         }
         return self.end_of.load(.acquire) == .left_behind;
+    }
+
+    /// For the Browser's thread, which stands in a command for good: whoever waits for it is told that the
+    /// Browser is gone.
+    fn answerCallsUnderWay(self: *BrowserHost) void {
+        var under_way = self.called.swap(null, .acq_rel);
+        while (under_way) |command| {
+            under_way = command.outer;
+            command.gone = true;
+            // The caller goes on, and the command with its stack.
+            command.done.set();
+        }
     }
 
     /// The process ends right behind this host's: its thread leaves the
@@ -1608,12 +1625,21 @@ pub const BrowserHost = struct {
         host: *BrowserHost,
         ctx: ?*anyopaque,
         run: *const fn (ctx: ?*anyopaque, b: *Browser) void,
+        /// The command that this one runs in, if any (`called`).
+        outer: ?*CalledCommand = null,
         done: Signal = .{},
         gone: bool = false,
 
         fn runTask(data: ?*anyopaque) void {
             const self: *CalledCommand = @ptrCast(@alignCast(data.?));
-            if (self.host.browser_ptr) |b| self.run(self.ctx, b) else self.gone = true;
+            const host = self.host;
+            const b = host.browser_ptr orelse return dropTask(data);
+            const outer = host.called.load(.monotonic);
+            self.outer = outer;
+            host.called.store(self, .release);
+            self.run(self.ctx, b);
+            // Taken: the program ends without this thread, its caller has its answer, and the command is no more.
+            if (host.called.cmpxchgStrong(self, outer, .acq_rel, .monotonic) != null) return;
             self.done.set();
         }
 

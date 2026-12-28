@@ -626,13 +626,65 @@ pub const FetchDispatch = struct {
         self.allocator.destroy(self);
     }
 
-    /// The event never ran: Handle Fetch returns a network error
-    /// (handleFetchFailed), and the dispatch goes.
+    /// The event never ran, for its worker did not start or is no more: Create
+    /// Fetch Event and Dispatch steps 16 and 17.4, and then 21.4, which returns
+    /// null - the network, as if there were no service worker. In the browser's
+    /// process of pages that have their own, locked.
     pub fn fail(self: *FetchDispatch) void {
+        self.call.answer(.fallback);
+        self.destroy();
+    }
+
+    /// Nobody hears of it any more: the manager ends, or has no memory for it.
+    fn drop(self: *FetchDispatch) void {
         self.call.answer(.network_error);
         self.destroy();
     }
 };
+
+/// What a request is to its page once its service worker has gone without an answer to it (`answerOfNobody`).
+pub const LeftFetch = enum {
+    /// A document's, and it may be sent twice: a server is asked for something, and not to do something
+    /// (RFC 9110, 9.2.1).
+    document,
+    /// Another that may be sent twice.
+    repeatable,
+    /// One that may not.
+    once,
+
+    pub fn of(request: *const InternalRequest) LeftFetch {
+        if (!std.mem.eql(u8, request.method, "GET") and !std.mem.eql(u8, request.method, "HEAD")) return .once;
+        return if (request.isNavigationRequest()) .document else .repeatable;
+    }
+};
+
+/// Whether that service worker had called respondWith(), and may have sent the request itself since: `unknown`
+/// where it has gone with its process.
+pub const RespondWith = enum { not_called, called, unknown };
+
+/// What comes of a fetch whose service worker has gone without an answer to its event (Create Fetch Event
+/// and Dispatch step 17.4, "if task is discarded"): the network's if respondWith() was not called (21.4),
+/// and a network error if it was (22).
+///
+/// Stated departure, of a document's request: the network's for that too. The page that loads as its worker
+/// ends would be an error page, and is at no fault. The three browsers send it to the network, whatever the
+/// worker had done with it: Chrome (content/browser/service_worker/service_worker_main_resource_loader.cc
+/// DidDispatchFetchEvent), Firefox (dom/serviceworkers/FetchEventOpChild.cpp CancelInterception) and WebKit
+/// (NetworkProcess/ServiceWorker/ServiceWorkerFetchTask.cpp contextClosed). So does Crane, but for one that
+/// may not be sent twice.
+///
+/// And nobody knows what a process that has gone had called: the network's then, but for one that may not be
+/// sent twice. Of what is no document's, Chrome asks the worker once more and gives up then (content/renderer/
+/// service_worker/service_worker_subresource_loader.cc OnConnectionClosed), Firefox gives up at once, and
+/// WebKit asks the network. Each on main, read on December 28, 2026, none run. docs/deviations.md.
+pub fn answerOfNobody(left: LeftFetch, respond_with: RespondWith) Call.Answer {
+    const is_the_networks = switch (respond_with) {
+        .not_called => true,
+        .called => left == .document,
+        .unknown => left != .once,
+    };
+    return if (is_the_networks) .fallback else .network_error;
+}
 
 /// A copy of `request` for another thread (HTTP fetch step 3.1's
 /// requestForServiceWorker): what a Request object reads of it, nothing that
@@ -1737,7 +1789,7 @@ pub const Manager = struct {
         pub fn deinit(self: *Report) void {
             switch (self.*) {
                 .post_message => |r| r.message.destroy(),
-                .fetch => |dispatch| dispatch.fail(),
+                .fetch => |dispatch| dispatch.drop(),
                 .add_routes => |r| router.freeRules(r.allocator, r.rules, r.ops),
                 .cookie_change => |*r| r.cookie.deinit(),
                 .cookie_subscriptions => |call| call.destroy(),
@@ -3614,6 +3666,11 @@ pub const Manager = struct {
     pub fn reservedFacts(self: *Manager, arena: Allocator, id: u64) Allocator.Error!?away_messages.ReservedFacts {
         self.lock();
         defer self.unlock();
+        return self.reservedFactsNow(arena, id);
+    }
+
+    /// `reservedFacts`, locked.
+    pub fn reservedFactsNow(self: *Manager, arena: Allocator, id: u64) Allocator.Error!?away_messages.ReservedFacts {
         const environment = self.registry.findEnvironment(id) orelse return null;
         const worker = environment.active_worker;
         return .{

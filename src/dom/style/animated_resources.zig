@@ -59,6 +59,7 @@ fn broughtBy(effect: *model.Effect) Brings {
             if (isOfNumbers(property.value)) out.numbers = true else {
                 out.images = true;
                 out.fonts = true;
+                out.boxes = true;
             }
             continue;
         }
@@ -71,6 +72,7 @@ fn broughtBy(effect: *model.Effect) Brings {
             if (l == .display) {
                 out.images = true;
                 out.fonts = true;
+                out.boxes = true;
             }
             if (choosing_fonts.contains(l)) out.fonts = true;
             if (naming_images.contains(l) and (resource_loading.mayHaveResources(property.value) or takesAnother(property.value))) out.images = true;
@@ -160,6 +162,10 @@ pub const Looked = struct {
 /// it brings is looked at in the next frame: one that runs asks for its frames, and one that is paused, filled or over does not.
 pub fn moved(document: *runtime.Instance, effect: *model.Effect) void {
     const engine = hooks.engineOf(document) orelse return;
+    // Where its element comes to have no box, what runs below that ends (CSS Animations 2 2.1; CSS Transitions 2 3), and what is there
+    // begins where it comes to have one. The update of the styles goes there for changes of the document alone, and this is none.
+    // (It was the look for pictures below such an element that made the styles which found it.)
+    if (broughtBy(effect).boxes) if (effect.targetElement()) |element| @import("invalidation.zig").boxMayGo(element, engine);
     const known = if (engine.resourceState()) |state| state.animated.elements.count() != 0 else false;
     if (!known and !mayBring(effect)) return;
     const state = engine.ensureResourceState(document) catch return;
@@ -240,8 +246,11 @@ fn whereIs(effect: *const model.Effect, before: u64) u64 {
 }
 
 fn touch(state: *State, element: *runtime.Instance, one: *Looked.One) Allocator.Error!void {
-    const held = (try @import("engine.zig").computedStyle(element, null)) orelse return;
+    const engine = @import("engine.zig");
+    const held = (try engine.computedStyle(element, null)) orelse return;
     defer held.release();
+    // What runs below it ends with an effect that showed it.
+    try engine.endBelowHidden(element);
     // Those below it had what it hands down without the effect before there was one.
     const before: ?*const ComputedStyle = one.style orelse baseOf(element);
     state.touch(element, if (before) |was| handsDownOther(was, held.style) else false);

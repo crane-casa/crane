@@ -439,6 +439,7 @@ touched: both its sides run the harness of one tree.
 | `dom.inner-html-set` | `innerHTML =` a 100-item list (the fragment parser) | |
 | `dom.inner-html-get` | reading `innerHTML` of 1,000 items (the serializer), two elements in turn | |
 | `dom.insert-adjacent-html` | `insertAdjacentHTML('beforeend', ...)` | |
+| `dom.inner-html-controls` | `innerHTML =` a 100-item list whose rows have a checkbox, a label, a button and a field (GitHub #1972; workloads/innerhtml-controls.html) | |
 | `events.dispatch` | `dispatchEvent` to a target 10 deep, a capture and a bubble listener per level | |
 | `events.add-remove-listener` | `addEventListener` + `removeEventListener` | |
 | `events.custom-event` | `new CustomEvent` with a detail, dispatched to one listener | |
@@ -2187,7 +2188,11 @@ reading, so **a Linux row is compared only with a Linux row of the same host, an
 figure stays macOS's**:
 
 - memory: the footprint is `RssAnon + VmSwap` of `/proc/<pid>/status` - the process's own
-  anonymous memory, resident or swapped out, the nearest Linux has to `phys_footprint`.
+  anonymous memory, resident or swapped out, the nearest Linux has to `phys_footprint`. Several
+  processes of one browser can have pages in common that are nobody's file - a page's process is a
+  copy of one that waits, as Chrome's is of its zygote - and there the memory pass (`--collected`)
+  reads each one's share, `Pss_Anon + SwapPss` of `/proc/<pid>/smaps_rollup`, so that a page counts
+  once. (The kernel walks the whole process for it: the pass that measures time does without.)
   `resident_end` is `VmRSS`, which also counts the executable's and the libraries' file pages
   (the tables lanes mem2, idle1 and ev2 wrote before this read `VmRSS`: they are higher by those
   pages);
@@ -2214,6 +2219,22 @@ figure stays macOS's**:
   `/proc/<pid>/task/<tid>/children`;
 - `perf_bench gc-bench` runs each row under GNU time (`/usr/bin/time -v`): wall time and the
   largest resident size, which stands for the row's memory; no instructions.
+
+**The memory of a whole program, its file included** (GitHub #1868). Memory of its own (`RssAnon`, the suite's rows) does not
+depend on how the program's file came into the page cache. What it holds of that file does, so a figure that has it - `VmRSS`,
+or the proportional size (PSS) of `/proc/<pid>/smaps_rollup` - compares two programs only when both files came in the same way.
+One crane, arm64 Linux, kernel 7.0, December 27, 2026, PSS in MB:
+
+| its file | at rest | with a small page |
+|---|---|---|
+| read by the program's own page faults, as a user's is | 15.6 | 33.4 |
+| written by a copy just before | 15.8 | 33.8 |
+| read in one go (`cat`) | 24.4 | 54.2 |
+
+Read in one go, the file stands in large pieces in the cache, and the first touch maps a whole one. A file of which only a part
+is in the cache shows less than it holds. Two tables were wrong on that day, one for each reason. So, for every program of a
+comparison: its file out of the cache (`posix_fadvise` with `POSIX_FADV_DONTNEED`, after an `fsync`), then a few runs of what is
+to be measured, then the measurement.
 
 **A Linux pair's memory rows are noisier than macOS's** (linux-1, 2026-11-17, one console as both
 sides, the attributes and streams pages, 7 launches a side, a plain and a `--collected` pass, 210

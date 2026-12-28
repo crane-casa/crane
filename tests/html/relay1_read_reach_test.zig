@@ -248,10 +248,13 @@ test "hydration batch: 25 class changes that recolour borders and titles, then a
     );
     try testing.expectEqual(before.full, after.full);
     try testing.expectEqual(before.layouts, after.layouts);
-    // Each card and its title is reported (50 an op); none is read again in
-    // full, and the answer that nothing changed engaged for each.
+    // Each card is reported (25 an op), and not its title, which the change of the
+    // card reaches: the update of the styles tells of that one, where its box is
+    // another (GitHub #1983). None is read again in full, and the answer that nothing
+    // changed engaged for each.
     try testing.expectEqual(before.rechecks_full, after.rechecks_full);
-    try testing.expect(after.rechecks_skipped >= before.rechecks_skipped + 50 * ops);
+    try testing.expect(after.rechecks_skipped >= before.rechecks_skipped + 25 * ops);
+    try testing.expect(after.rechecks_skipped < before.rechecks_skipped + 50 * ops);
 }
 
 test "toggle: one card's colour-only class change, then a read, reads no style in full" {
@@ -263,6 +266,9 @@ test "toggle: one card's colour-only class change, then a read, reads no style i
     try testing.expectEqual(before.layouts, after.layouts);
     try testing.expectEqual(before.rechecks_full, after.rechecks_full);
     try testing.expect(after.rechecks_skipped > before.rechecks_skipped);
+    // The card's and its title's, not the title's link's.
+    errdefer std.debug.print("{d} style checks for {d} ops\n", .{ after.rechecks_skipped - before.rechecks_skipped, ops });
+    try testing.expect(after.rechecks_skipped <= before.rechecks_skipped + 2 * ops);
 }
 
 // ---------------------------------------------------------------------------

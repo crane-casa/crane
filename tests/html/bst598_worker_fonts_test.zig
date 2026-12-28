@@ -82,13 +82,14 @@ const inline_page =
     \\</script>
 ;
 
-/// Three workers whose font is still on its way: one the page ends, one that closes itself, one that is there when the Browser goes.
+/// Three workers whose font is still on its way: one the page ends, one that closes itself, one that is there when the Browser goes. Each has a font
+/// of its own: for one address the HTTP cache has the others wait for the first one's answer, 20 s at most (http_cache.zig in_flight_wait_ms).
 const ending_page =
     \\<!doctype html><base href="/dir/"><script>
     \\globalThis.said = [];
-    \\const source = (then) => "const face = new FontFace('held', 'url(" + location.origin + "/dir/held.ttf)'); self.fonts.add(face); face.load().then(() => postMessage('loaded'), (e) => postMessage(e.name)); postMessage('asked');" + then;
-    \\const make = (then) => { const worker = new Worker(URL.createObjectURL(new Blob([source(then)]))); worker.onmessage = (e) => said.push(e.data); worker.onerror = (e) => said.push('error ' + e.message); return worker; };
-    \\globalThis.ended = make(''); globalThis.closed = make(' setTimeout(close, 0);'); globalThis.left = make('');
+    \\const source = (which, then) => "const face = new FontFace('held', 'url(" + location.origin + "/dir/held-" + which + ".ttf)'); self.fonts.add(face); face.load().then(() => postMessage('loaded'), (e) => postMessage(e.name)); postMessage('asked');" + then;
+    \\const make = (which, then) => { const worker = new Worker(URL.createObjectURL(new Blob([source(which, then)]))); worker.onmessage = (e) => said.push(e.data); worker.onerror = (e) => said.push('error ' + e.message); return worker; };
+    \\globalThis.ended = make('ended', ''); make('closed', ' setTimeout(close, 0);'); globalThis.left = make('left', '');
     \\</script>
 ;
 
@@ -165,7 +166,9 @@ test "bst598 worker fonts: a worker ends while its font is on its way, by the pa
     defer testing.allocator.free(bytes);
     const routes = [_]hc1.Route{
         .{ .path = "/ending.html", .body = ending_page, .content_type = "text/html" },
-        .{ .path = "/dir/held.ttf", .body = bytes, .content_type = "font/ttf", .hold = true, .cache_control = "no-store" },
+        .{ .path = "/dir/held-ended.ttf", .body = bytes, .content_type = "font/ttf", .hold = true, .cache_control = "no-store" },
+        .{ .path = "/dir/held-closed.ttf", .body = bytes, .content_type = "font/ttf", .hold = true, .cache_control = "no-store" },
+        .{ .path = "/dir/held-left.ttf", .body = bytes, .content_type = "font/ttf", .hold = true, .cache_control = "no-store" },
     };
     const server = try hc1.Server.start(testing.allocator, &routes);
     defer server.stop();
@@ -174,8 +177,9 @@ test "bst598 worker fonts: a worker ends while its font is on its way, by the pa
     try wait(browser, "typeof said === 'undefined' ? '' : said.join()", "asked,asked,asked");
     // The one that closes itself may end before its fetch has begun; the other two ask.
     const waiting = give_up.Deadline.default();
-    while (server.count("/dir/held.ttf") < 2 and !waiting.expired()) _ = try browser.runEventLoopBlocking(10);
-    try testing.expect(server.count("/dir/held.ttf") >= 2);
+    while ((server.count("/dir/held-ended.ttf") == 0 or server.count("/dir/held-left.ttf") == 0) and !waiting.expired()) _ = try browser.runEventLoopBlocking(10);
+    try testing.expectEqual(1, server.count("/dir/held-ended.ttf"));
+    try testing.expectEqual(1, server.count("/dir/held-left.ttf"));
     try browser.current_context.?.runScript("ended.terminate();");
     for (0..10) |_| _ = try browser.runEventLoopBlocking(10);
     // Nobody is told of a font that came to no end.

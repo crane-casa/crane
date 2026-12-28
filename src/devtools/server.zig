@@ -828,11 +828,10 @@ pub const Server = struct {
         if (self.watchScript(target)) |marker| marker.release();
     }
 
-    /// `watchNavigate`, and what goes ahead to the Browser's thread, for one who asks later whether that has
+    /// `watchNavigate`, and what goes ahead to the page's thread, for one who asks later whether that has
     /// got there: the caller's reference. Null where nothing is watched.
     fn watchScript(self: *Server, target: *targets.Target) ?*NavigateMarker {
         const marker = NavigateMarker.create(self.allocator) catch return null;
-        _ = marker.refs.fetchAdd(1, .monotonic);
         const side = target.context.side;
         var watch: PageWatch = .{ .kind = .navigation, .context = target.context, .tab = target.tab, .deadline_ms = platform.monotonicMillis() + navigate_hang_ms, .marker = marker };
         if (side.remote) |remote| {
@@ -840,17 +839,16 @@ pub const Server = struct {
             marker.release();
             watch.number = remote.mark(&marker.started) catch {
                 marker.release();
-                marker.release();
                 return null;
             };
         } else if (!host_bridge.postSessionMessageUrgent(side.host, marker, NavigateMarker.run, NavigateMarker.drop)) {
             // Dropped (its reference gone): the Browser has ended.
             marker.release();
-            marker.release();
             return null;
         }
+        const kept = marker.retain();
         self.addWatch(watch);
-        return marker;
+        return kept;
     }
 
     /// Page.close: answered here, as Chrome's browser process answers it, whatever the page's
@@ -1393,8 +1391,8 @@ pub const Server = struct {
     }
 
     /// A new renderer of `context`: a Browser on its own thread made with
-    /// the context's Profile and configuration, its own first page closed
-    /// (a renderer has the tabs placed on it, no other), the remote end's
+    /// the context's Profile and configuration and no page of its own (a
+    /// renderer has the tabs placed on it, no other), the remote end's
     /// listener posted to it.
     fn startRenderer(self: *Server, context: *targets.Context) !*targets.Context {
         var config = self.options.context_config;
@@ -1414,14 +1412,8 @@ pub const Server = struct {
             self.updatePopupHolds();
             return renderer;
         }
+        config.first_page = false;
         const host = try host_bridge.BrowserHost.start(self.allocator, config);
-        const CloseFirstPage = struct {
-            fn run(_: ?*anyopaque, b: *host_bridge.Browser) void {
-                const first = b.hostTraversableId() orelse return;
-                b.closeTab(first, .{}) catch |err| log.warn("devtools: a new renderer's first page did not close: {t}", .{err});
-            }
-        };
-        host.call(null, CloseFirstPage.run) catch {};
         const renderer = self.addContextWith(host, true, .post, context) catch |err| {
             host.stop();
             return err;
@@ -3047,8 +3039,8 @@ pub const Server = struct {
     fn handleTargetEvent(self: *Server, side: *BrowserSide, event: browser_side.TargetEvent) void {
         // Its context may have gone before it.
         if (event == .process_gone) return self.joinRenderer(event.process_gone);
-        const context = self.contextOfSide(side) orelse return dropEvent(event);
-        if (context.disposed) return dropEvent(event);
+        const context = self.contextOfSide(side) orelse return;
+        if (context.disposed) return;
         switch (event) {
             .process_gone => invariant.fail(@src(), "it was handled above"),
             .log => |l| self.writeLog(context, l.tab, l.text),
@@ -3143,14 +3135,6 @@ pub const Server = struct {
         log_.write(log_.context, if (count > 1 and place != 0) place else null, text);
     }
 
-    /// An event no context takes: what it carries for one goes.
-    fn dropEvent(event: browser_side.TargetEvent) void {
-        switch (event) {
-            .crashed => |keep| if (keep) |k| k.destroy(),
-            else => {},
-        }
-    }
-
     /// The renderer `context` crashed (GH #418: its Browser's window agent
     /// was killed at its memory limit, and its thread ended it): each of its
     /// page targets is marked crashed, and - Chrome's order
@@ -3173,8 +3157,10 @@ pub const Server = struct {
     /// `crash_held` (GH #420): its page half's link ended before the
     /// Browser's thread posted the crash (browser_side.zig), so the ids it
     /// still awaits are final.
+    ///
+    /// `keep` is the event's: what is taken out of it here is the context's
+    /// and its targets' from then on.
     fn rendererCrashed(self: *Server, context: *targets.Context, keep: ?*browser_side.CrashKeep) void {
-        defer if (keep) |k| k.destroy();
         if (context.crashed) return;
         // A process of shared workers has no tab that comes back: its record is the next one's.
         if (context.workers != 0) {
@@ -3258,21 +3244,28 @@ pub const Server = struct {
                     while (page.link.takeNavigation()) |raw| again.append(self.allocator, .{ .connection = s.connection_id, .raw = raw }) catch self.allocator.free(raw);
                     page.link.takeExpected(self.allocator, &s.crash_held) catch {};
                 }
-                s.emit(protocol.Inspector.targetCrashed, .{});
-                s.crash_told = true;
             }
-            for (self.sessions.items) |s| {
-                const filter = s.discover orelse continue;
-                if (filter.matches(t.type)) s.emit(protocol.Target.targetCrashed, .{ .targetId = t.id.slice(), .status = end.status, .errorCode = end.code });
-            }
+            self.tellCrash(t, end);
         }
         while (self.endedTargetOf(context)) |t| {
             const why = t.ended_for.?;
             t.ended_for = null;
             switch (why) {
                 .closing => self.removeTarget(t, true),
-                .navigation => self.goOnElsewhere(t),
+                .navigation => self.goOnElsewhere(t, end),
             }
+        }
+    }
+
+    /// The page of `target` has ended: every session on it hears so, and then who discovers targets.
+    fn tellCrash(self: *Server, target: *targets.Target, end: browser_side.CrashKeep.End) void {
+        for (self.sessions.items) |s| if (s.target == target) {
+            s.emit(protocol.Inspector.targetCrashed, .{});
+            s.crash_told = true;
+        };
+        for (self.sessions.items) |s| {
+            const filter = s.discover orelse continue;
+            if (filter.matches(target.type)) s.emit(protocol.Target.targetCrashed, .{ .targetId = target.id.slice(), .status = end.status, .errorCode = end.code });
         }
     }
 
@@ -3304,7 +3297,7 @@ pub const Server = struct {
     /// Chrome's answer for a page that was left before it gave one (content/browser/devtools/
     /// devtools_session.cc kTargetClosedMessage). No other browser ends a page for a navigation:
     /// Chrome 160 answers the command and stays, Firefox 162 and Safari 27.3 never answer (GitHub #691).
-    fn goOnElsewhere(self: *Server, target: *targets.Target) void {
+    fn goOnElsewhere(self: *Server, target: *targets.Target, end: browser_side.CrashKeep.End) void {
         var navigations: std.ArrayListUnmanaged(Again) = .empty;
         defer navigations.deinit(self.allocator);
         defer for (navigations.items) |n| self.allocator.free(n.raw);
@@ -3320,13 +3313,10 @@ pub const Server = struct {
             for (left.items) |id| dispatch.sendError(s.link, id, @backingInt(json_rpc.Code.server_error), "Inspected target navigated or closed", null);
         }
         if (navigations.items.len != 0) if (self.tabAgain(target, navigations.items)) return;
-        // Who asked has gone, or there is no process for it: the page has ended, and that is what is
-        // said of it now.
+        // Nobody asked for another (`stopHungScripts`), who asked has gone, or there is no process for
+        // it: the page has ended, and that is what is said of it now.
         for (navigations.items) |n| dispatch.sendError(n.session.link, n.command, @backingInt(json_rpc.Code.server_error), "Target crashed", null);
-        for (self.sessions.items) |s| if (s.target == target) {
-            s.emit(protocol.Inspector.targetCrashed, .{});
-            s.crash_told = true;
-        };
+        self.tellCrash(target, end);
     }
 
     /// Whether the message `raw`, of a navigation, is Page.reload.
@@ -3722,15 +3712,9 @@ pub const Server = struct {
             rules = try ProxyRules.parse(self.allocator, proxy, group.proxy_bypass orelse "");
             config.proxy = .{ .rules = &rules.? };
         }
+        config.first_page = false;
         const program = self.options.page_processes;
         const host = if (program != null) try host_bridge.BrowserHost.withNoBrowser(self.allocator) else try host_bridge.BrowserHost.start(self.allocator, config);
-        const CloseFirstPage = struct {
-            fn run(_: ?*anyopaque, b: *host_bridge.Browser) void {
-                const first = b.hostTraversableId() orelse return;
-                b.closeTab(first, .{}) catch |err| log.warn("devtools: a revived renderer's first page did not close: {t}", .{err});
-            }
-        };
-        if (program == null) host.call(null, CloseFirstPage.run) catch {};
         const side = BrowserSide.create(self.allocator, host, context.side.token, context.id.text, .{ .context = self, .post = postTargetEvent }) catch |err| {
             host.stop();
             return err;
@@ -4335,30 +4319,12 @@ const TargetEventTask = struct {
     event: browser_side.TargetEvent,
 
     fn run(self: *TargetEventTask, server: *Server) void {
-        defer self.heard(server.allocator);
+        defer self.drop(server.allocator);
         server.handleTargetEvent(self.side, self.event);
     }
 
-    /// The server has ended before it heard this: what a context takes goes too.
     pub fn drop(self: *TargetEventTask, allocator: Allocator) void {
-        Server.dropEvent(self.event);
-        self.heard(allocator);
-    }
-
-    /// What of the event nobody takes goes, whoever heard it.
-    fn heard(self: *TargetEventTask, allocator: Allocator) void {
-        switch (self.event) {
-            .navigated => |e| {
-                allocator.free(e.url);
-                BrowserSide.letGo(allocator, e.held);
-            },
-            .title_changed => |e| allocator.free(e.title),
-            .log => |l| allocator.free(l.text),
-            .page_hears => |e| allocator.free(e.params),
-            .download => |change| change.destroy(),
-            .process_gone => |remote| remote.release(),
-            else => {},
-        }
+        self.event.deinit(allocator);
     }
 };
 
@@ -5019,8 +4985,8 @@ const PageWatch = struct {
 
 /// What goes ahead of a navigation to the Browser's thread, or behind a close: run there,
 /// neither is held behind a script. Two references - the
-/// watch's and the posted marker's - the last release frees it, on either
-/// thread.
+/// watch's and the posted marker's - and that of who asks later (`watchScript`); the last
+/// release frees it, on either thread.
 const NavigateMarker = struct {
     allocator: Allocator,
     refs: std.atomic.Value(u32) = .init(2),
@@ -5030,6 +4996,11 @@ const NavigateMarker = struct {
     fn create(allocator: Allocator) Allocator.Error!*NavigateMarker {
         const self = try allocator.create(NavigateMarker);
         self.* = .{ .allocator = allocator };
+        return self;
+    }
+
+    fn retain(self: *NavigateMarker) *NavigateMarker {
+        _ = self.refs.fetchAdd(1, .monotonic);
         return self;
     }
 

@@ -372,7 +372,7 @@ pub fn inspectorStackTrace(_: *Agent, _: u32, _: std.mem.Allocator) Error!?[]u8 
 /// source's start line as its startingLineNumber - JSC takes no column, so
 /// the first line's columns are the script's own (docs/engine-protocol.md
 /// 7a).
-pub fn runClassicScript(_: Context, _: engine.ScriptSource, _: []const u8, _: ?*anyopaque, _: engine.Reporter) Error!void {
+pub fn runClassicScript(_: Context, _: engine.ScriptSource, _: []const u8, _: ?engine.ScriptHostDefined, _: engine.Reporter) Error!void {
     return error.NotSupported;
 }
 /// Runs no script yet, as runClassicScript. The route: the engine's own
@@ -381,13 +381,13 @@ pub fn runClassicScriptWithOptions(_: Context, _: engine.ScriptSource, _: []cons
     return error.NotSupported;
 }
 
-pub fn runClassicScriptRethrowingErrors(_: Context, _: engine.ScriptSource, _: []const u8, _: ?*anyopaque, _: bool) Error!void {
+pub fn runClassicScriptRethrowingErrors(_: Context, _: engine.ScriptSource, _: []const u8, _: ?engine.ScriptHostDefined, _: bool) Error!void {
     return error.NotSupported;
 }
-pub fn evaluateClassicScript(_: Context, _: engine.ScriptSource, _: []const u8, _: ?*anyopaque, _: engine.Reporter) Error!Owned {
+pub fn evaluateClassicScript(_: Context, _: engine.ScriptSource, _: []const u8, _: ?engine.ScriptHostDefined, _: engine.Reporter) Error!Owned {
     return error.NotSupported;
 }
-pub fn evaluateClassicScriptToString(_: Context, _: engine.ScriptSource, _: []const u8, _: ?*anyopaque, _: Allocator, _: engine.Reporter) Error![]u8 {
+pub fn evaluateClassicScriptToString(_: Context, _: engine.ScriptSource, _: []const u8, _: ?engine.ScriptHostDefined, _: Allocator, _: engine.Reporter) Error![]u8 {
     return error.NotSupported;
 }
 pub fn evaluateReplScript(_: Context, _: []const u8, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!engine.ReplInput {
@@ -430,7 +430,10 @@ pub fn runningScriptLocation(_: *Agent, _: Allocator) Error!?engine.ScriptLocati
 pub fn functionDefinitionLocation(_: Context, _: JSValue, _: Allocator) Error!?engine.FunctionDefinitionLocation {
     return null;
 }
-pub fn parseModule(_: Context, _: []const u8, _: engine.SourcePosition, _: []const u8, _: ?*anyopaque) Error!engine.ParseResult {
+pub fn parseModule(_: Context, _: []const u8, _: engine.SourcePosition, _: []const u8, _: ?engine.ModuleHostDefined) Error!engine.ParseResult {
+    return error.NotSupported;
+}
+pub fn parseStreamedModule(_: Context, _: []const u8, _: *engine.ScriptStream, _: []const u8, _: ?engine.ModuleHostDefined) Error!engine.ParseResult {
     return error.NotSupported;
 }
 pub fn parseJSONModule(_: Context, _: []const u8, _: []const u8, _: ?*anyopaque) Error!engine.ParseResult {
@@ -703,7 +706,7 @@ pub fn parseTextAsScript(_: *Agent, _: []const u8) error{ NotSupported, OutOfMem
 
 /// engine.scriptStream*: no streaming parse here - Fetch parses the whole
 /// text with parseTextAsScript ([ruling orb1-18]). TODO(GH #569): JavaScriptCore has no public streaming parse; JSCheckScriptSyntax over the whole text is its parse.
-pub fn scriptStreamBegin(_: *Agent, _: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
+pub fn scriptStreamBegin(_: *Agent, _: engine.ScriptStreamKind, _: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
     return error.NotSupported;
 }
 // No stream is ever begun here: the rest answer as a parse that found

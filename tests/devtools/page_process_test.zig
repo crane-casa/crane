@@ -11,6 +11,7 @@ const testing = std.testing;
 const browser = @import("browser");
 const devtools = @import("devtools");
 const platform = @import("platform");
+const NetworkContext = @import("fetch").network.NetworkContext;
 const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
@@ -1273,6 +1274,37 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     defer next.deinit();
     try next.expect(fixture.client, "String(6 * 7)", "42");
     _ = try fixture.waitsReady();
+}
+
+test "what a page has loaded leaves no memory in the browser's process: what its Profile's heap has free goes back" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const much = try allocator.alloc(u8, 3 << 20);
+    defer allocator.free(much);
+    @memset(much, 'x');
+    const site = try events.Site.start(allocator, &.{ .{ "/page", "<!doctype html><title>page</title>", "" }, .{ "/much", much, "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    // (None where general memory is the host's.)
+    const heap = (if (fixture.profile.scope.general) fixture.profile.scope.existingHeapEngine() else null) orelse return error.SkipZigTest;
+    // (The network's thread looks after what is left 5 s after a transfer. It was asked for nothing yet.)
+    fixture.profile.scope.existing(NetworkContext).?.keeping.look_ns = 20 * std.time.ns_per_ms;
+    const tab = try Tab.open(fixture.client, allocator);
+    defer tab.deinit();
+    try tab.navigateIn(fixture.client, site, "/page");
+    try tab.expect(fixture.client, "fetch('/much').then((r) => r.arrayBuffer()).then((b) => String(b.byteLength))", "3145728");
+    const waiting: give_up.Deadline = .default();
+    while (true) {
+        const stats = heap.stats();
+        const free = stats.bytes.spans_empty + stats.objects.spans_empty;
+        if (free == 0) break;
+        waiting.check("the Profile's heap to give back what is free") catch |err| {
+            std.debug.print("{d} spans are free and take memory still\n", .{free});
+            return err;
+        };
+        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
+    }
 }
 
 test "a server that cannot start leaves no page's process behind" {

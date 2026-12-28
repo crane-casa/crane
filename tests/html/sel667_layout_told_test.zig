@@ -45,7 +45,7 @@ fn wholePage() !void {
     defer page.close();
     try check(page,
         \\document.head.innerHTML = `<style>p { margin: 0 } p.part { transition: opacity 0.2s } .on * { outline-offset: 1px } .red { color: rgb(9, 0, 0) } .big { font-size: 20px } .row.wide b, .on .far b { padding-left: 3px }
-        \\  .lead::before { content: "x" } .more .lead::before { content: "xxx" } .through { display: contents } .off .odd { display: none }</style>`;
+        \\  .lead::before { content: "x" } .more .lead::before { content: "xxx" } .through { display: contents } .off .odd { display: none } .tint .part { color: rgb(1, 2, 3) } .tint .wider b { padding-left: 6px }</style>`;
         \\document.body.innerHTML = '<main>' + '<p class="part row"><b>x</b> <i>y</i></p>'.repeat(200) + '</main><section><p><b class=lead>x</b></p><p><b class=lead>y</b></p></section><div class=through><i id=in>text</i> of its own</div><p id=last>z</p>';
         \\globalThis.root = document.documentElement; globalThis.main = document.querySelector('main'); globalThis.at = (e) => e.getBoundingClientRect(); globalThis.first = main.querySelector('b');
         \\at(last); root.className = 'on'; at(last); root.className = ''; globalThis.high = at(last).top; globalThis.wide = at(first).width;
@@ -58,6 +58,10 @@ fn wholePage() !void {
     try asksOf(page, "const row = main.children[7]; row.classList.add('wide'); if (at(row.firstChild).width !== wide + 3) return 'row'; row.classList.remove('wide'); if (at(row.firstChild).width !== wide) return 'back';", 8);
     try asksOf(page, "const row = main.children[9]; row.classList.add('far'); at(last); root.className = 'on'; if (at(row.firstChild).width !== wide + 3 || at(first).width !== wide) return 'far'; root.className = ''; if (at(row.firstChild).width !== wide) return 'near'; row.classList.remove('far'); at(last);", 14);
     try asksOf(page, "const b = document.querySelector('.lead'), was = at(b).width; root.className = 'more'; const now = at(b).width; root.className = ''; if (!(now > was) || at(b).width !== was) return now + ' and ' + was;", 14);
+    // A class above that a rule names, of the elements that it reaches: 200 of them have another color, and no other box. Then three are wider, one of them after a
+    // read of its style.
+    try asksOf(page, "main.className = 'tint'; if (at(last).top !== high || getComputedStyle(main.children[50]).color !== 'rgb(1, 2, 3)') return 'tint'; main.className = ''; if (at(last).top !== high) return 'untinted';", 4);
+    try asksOf(page, "for (const i of [5, 50, 150]) main.children[i].classList.add('wider'); at(last); main.className = 'tint'; getComputedStyle(main.children[50].firstChild).color; for (const i of [5, 50, 150]) if (at(main.children[i].firstChild).width !== wide + 6) return 'wider ' + i; main.className = ''; if (at(main.children[50].firstChild).width !== wide) return 'as before';", 40);
     // A read by a script, which makes a style again before the update does.
     try check(page, "const row = main.children[3], b = row.firstChild; row.className = 'part row wide'; getComputedStyle(b).color; if (at(b).width !== wide + 3) return 'read first'; root.className = 'on'; getComputedStyle(b).color; row.className = 'part row'; getComputedStyle(b).paddingLeft; if (at(b).width !== wide) return 'and back'; root.className = '';");
     // What a text in an element without a box is drawn in is its element's.
@@ -106,13 +110,15 @@ fn whatAnUpdatePasses() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try check(page,
-        \\document.head.innerHTML = `<style>.on * { outline-offset: 1px } .on .far { padding-left: 3px } .big { font-size: 20px } :read-write { outline-color: red }</style>`;
+        \\document.head.innerHTML = `<style>.on * { outline-offset: 1px } .on .far { padding-left: 3px } .big { font-size: 20px } :read-write { outline-color: red } .deep .far { margin-left: 7px } s { transition: opacity 1s }</style>`;
         \\document.body.innerHTML = '<details><summary>s</summary><p><b class=far>x</b></p></details><div id=host><i class=far>slotted</i></div><div id=outer contenteditable><div id=inner contenteditable></div></div>';
         \\const shadow = host.attachShadow({ mode: 'open' }); shadow.innerHTML = '<style>:host(.a) b { font-size: 30px }</style><b><slot></slot></b>';
         \\globalThis.root = document.documentElement; globalThis.at = (e) => e.getBoundingClientRect(); globalThis.wide = (s) => at(document.querySelector(s)).width;
     );
     // The contents of a closed details have boxes once one is asked for.
     try check(page, "const was = wide('details b'); if (!(was > 0)) return 'in it'; root.className = 'on'; if (wide('details b') < was + 3) return 'on'; root.className = ''; if (wide('details b') !== was) return 'off';");
+    // Those that a class above reaches, of which the update of the styles, which comes to no closed details, is the one to tell.
+    try check(page, "const was = wide('details b'), left = at(document.querySelector('details b')).left; root.className = 'deep'; if (at(document.querySelector('details b')).left !== left + 7) return 'deep'; root.className = ''; document.getAnimations(); if (at(document.querySelector('details b')).left !== left) return 'as before';");
     // What is in a slot inherits from it.
     try check(page, "const was = wide('#host > i'); host.className = 'a'; if (!(wide('#host > i') > was)) return 'a'; host.className = ''; if (wide('#host > i') !== was) return 'back'; root.className = 'on'; if (!(wide('#host > i') >= was + 3)) return 'on'; root.className = ''; if (wide('#host > i') !== was) return 'off';");
     // An editing host has a line where it is empty, and is none in another one.
