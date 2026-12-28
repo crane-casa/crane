@@ -6653,6 +6653,9 @@ fn completeLoading(document: *runtime.Instance) void {
     const load_event_had_engine = load_event_realm.hasEngine();
     const load_event_generation = runtime.SlabAllocator.generationOf(document);
     if (getInternal(document)) |loading| loading.in_load_event = true;
+    @import("dom").svg_load_event.fireAll(document);
+    // (Its listeners may have taken the document out of its navigable, as the window's may below.)
+    if (!isShownByItsWindow(document)) return endLoadEvent(document, load_event_realm, load_event_had_engine, load_event_generation);
     fireAtWindow(document, window, "load");
     // Step 9.8: the load event end time.
     @import("dom").performance_timeline.recordLoadTiming(document.ctx, .load_event_end);

@@ -535,8 +535,10 @@ pub const NodeBase = extern struct {
         /// no drawing is searched for one when it is laid out (dom.layout_source `foreignObjects`; GitHub #1117), and no HTML element asks for
         /// one around it (dom.svg_geometry `isDrawable`; GitHub #1420). One that is adopted is inserted too, so not carried on adopt.
         foreign_objects_seen: bool = false,
+        /// ... and whether an outermost svg element did, which gets a `load` with the document's (dom.svg_load_event).
+        svg_seen: bool = false,
 
-        _unused: u11 = 0,
+        _unused: u10 = 0,
 
         /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u8;
