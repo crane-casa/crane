@@ -4,11 +4,26 @@
 #include <stdint.h>
 enum { CRANE_COMPLETE = 0, CRANE_TRUNCATED = 1, CRANE_CORRUPT = 2, CRANE_OOM = 3 };
 struct crane_jpeg;
+struct crane_jpeg_kernels;
 struct crane_jpeg *crane_jpeg_open(const unsigned char *, size_t, uint32_t *, uint32_t *, int *);
 /* The picture's rows as RGBA8, and how many of them there are: memory that a
  * row would fill is left as it was where the data ends before it. */
 int crane_jpeg_decode(struct crane_jpeg *, unsigned char *, uint32_t *);
 unsigned char crane_jpeg_orientation(struct crane_jpeg *);
+/* What a picture's scans need of its header, whose memory is the decoder's
+ * (jpeg_scan.zig `Plan`, which says what each is). */
+struct crane_jpeg_huffman { const unsigned char *lengths, *symbols; };
+struct crane_jpeg_plan {
+    const unsigned char *data;
+    size_t length;
+    uint32_t width, height, restart_interval, components, across, down;
+    uint32_t is_progressive, scan_components, scan_parts[3], scan_first, scan_last, scan_high, scan_low;
+    struct { const uint16_t *table; uint32_t id, dc, ac; } parts[3];
+    struct crane_jpeg_huffman dc[4], ac[4];
+    const struct crane_jpeg_kernels *kernels;
+};
+/* 0 for a picture that jpeg_scan.zig does not read. */
+int crane_jpeg_plan(const struct crane_jpeg *, struct crane_jpeg_plan *);
 void crane_jpeg_close(struct crane_jpeg *);
 /* A drawing, whose memory is that of the decode which runs on this thread (codec_memory.h), and goes with it. */
 struct crane_svg;

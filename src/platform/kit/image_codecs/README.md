@@ -16,8 +16,15 @@ unmodified; this directory contains only Crane's adapters and licence texts.
 
 This software is based in part on the work of the Independent JPEG Group.
 
-JPEG uses libjpeg-turbo's C decoder on every target, and Crane's own vector code
-where the library's interface for it asks (`jpeg_vectors.c`, `jpeg_kernels.zig`):
+A JPEG's header is libjpeg-turbo's on every target. The picture itself, where it
+is of the kind that nearly every one is - 8 bits, Huffman coded, in one scan or
+in many - is read by Crane's own code (`jpeg_scan.zig`), which gives up at the first thing in a
+file that an encoder does not write; then, and for every other kind, the library
+reads it.
+
+For those it is libjpeg-turbo's C decoder, on every target too. Both use Crane's
+own vector code, the library where its interface for it asks (`jpeg_vectors.c`,
+`jpeg_kernels.zig`):
 the inverse transform of a block, the colour samples brought to the picture's
 size, and the conversion to RGBA. They are Zig, so no target needs an assembler,
 and give the samples that the library's own vector code gives. On x86-64 they are
