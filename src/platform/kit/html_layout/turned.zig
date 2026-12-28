@@ -31,7 +31,8 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     const width = level.child_available.width;
     const known = level.child_available.height;
     // (One that is as wide as its contents has no width that a part of it could be of; that of a ratio is one, as a height by a ratio is: CSS Sizing 4 5.1.)
-    const by_contents = level.style.aspect_ratio <= 0 and isByContents(tree.get(index), block.givenTo(tree, index).width, available.width);
+    const shrinks = isByContents(tree.get(index), block.givenTo(tree, index).width, available.width);
+    const by_contents = shrinks and level.style.aspect_ratio <= 0;
     // (The paddings that it has are the element's, and are of what those of this are. The layout cache does not know of it.)
     const sides = ctx.sides;
     defer ctx.sides = sides;
@@ -43,9 +44,9 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     }
     var high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, level.style, available.width, ctx.sides.of) else null) orelse width;
     // (What is in one that is wider than its ratio says, for what is in it, was a part of that width and stays so.)
-    if (level.style.aspect_ratio > 0 and turn.crosses and !block.holdsTable(tree, index) and isByContents(tree.get(index), block.givenTo(tree, index).width, available.width)) if (tree.itemOf(own)) |item| if (!std.math.isNan(item.across.height)) {
-        const box = tree.get(index);
-        high = @min(high, block.ratioWidth(level.style, item.across.height, style_mod.sizingExtra(level.style, box.padding, level.style.border, true), style_mod.sizingExtra(level.style, box.padding, level.style.border, false)));
+    if (shrinks and !by_contents and turn.crosses and !block.holdsTable(tree, index)) if (tree.itemOf(own)) |item| if (!std.math.isNan(item.across.height)) {
+        const pad = tree.get(index).padding;
+        high = @min(high, block.ratioWidth(level.style, item.across.height, style_mod.sizingExtra(level.style, pad, level.style.border, true), style_mod.sizingExtra(level.style, pad, level.style.border, false)));
     };
     // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
     (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = high, .definite = true } else .{ .by_contents = true };
@@ -67,18 +68,15 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
             const says = level.heightWithLegend(ctx, index, available, 0);
             break :least if (says > 0) says else null;
         } else null;
-        {
-            tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(down), .definite = down != null };
-            _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = down, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
-            // (One that is held higher or lower than what is in it says that to its lines, and to what stands in them: a percentage is of no such height.)
-            const own_style = tree.get(own).style;
-            if (down == null and (tree.get(own).isItemContainer() or block.alignsContents(own_style))) {
-                const high_own = tree.get(own).height;
-                const held = level.usedHeight(ctx, index, available, high_own);
-                if (@abs(held - high_own) > 0.001) {
-                    tree.itemOf(own).?.offered = .{ .width = width, .height = held };
-                    _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = null, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
-                }
+        tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(down), .definite = down != null };
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = down, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
+        // (One that is held higher or lower than what is in it says that to its lines, and to what stands in them: a percentage is of no such height.)
+        if (down == null and (tree.get(own).isItemContainer() or block.alignsContents(tree.get(own).style))) {
+            const high_own = tree.get(own).height;
+            const held = level.usedHeight(ctx, index, available, high_own);
+            if (@abs(held - high_own) > 0.001) {
+                tree.itemOf(own).?.offered = .{ .width = width, .height = held };
+                _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = null, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
             }
         }
     }
@@ -120,7 +118,9 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
     defer tree.itemOf(own).?.offered = offered;
     const before = .{ ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished, ctx.sides };
     defer ctx.known, ctx.placing, ctx.beside, ctx.across, ctx.measuring, ctx.unfinished, ctx.sides = before;
-    const known_line = if (tree.get(index).part() == .cell) null else block.definiteHeight(ctx, index);
+    // (A table or a fieldset that knows it in its own layout has it with the paddings in percent that its turned box is without here.)
+    const sides_there: f64 = if (ctx.known.box != index) 0 else if (ctx.sides.box == index) ctx.sides.of else ctx.known.around[0] orelse 0;
+    const known_line = if (tree.get(index).part() == .cell) null else if (block.definiteHeight(ctx, index)) |line| @max(0, line - percentSides(tree, index, sides_there)[1]) else null;
     const parent = tree.get(index).parent;
     // (Its own layout asks in what it was offered, and so is as wide as the line that it has then.
     // A cell is asked before its row has a height.)
@@ -235,9 +235,9 @@ fn byRatio(ctx: *block.Context, index: Index, own: Index, level: *block.Midway, 
         level.ratio_height = across.height;
         return across.height;
     }
-    // (They are asked as those of any box are that is as wide as its contents: the ratio goes from them to the width.)
+    // (Where its container made the width of the ratio, they are asked as those of any box are that is as wide as its contents.)
     const offered = tree.itemOf(own).?.offered;
-    tree.itemOf(own).?.offered = .{ .by_contents = true };
+    if (style_mod.resolve(level.style, level.style.width, available.width) == null) tree.itemOf(own).?.offered = .{ .by_contents = true };
     const wants = try wanted(ctx, own);
     tree.itemOf(own).?.offered = offered;
     return level.usedHeight(ctx, index, available, wants.min);
