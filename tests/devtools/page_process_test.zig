@@ -162,12 +162,13 @@ fn attach(client: *cdp.Client, allocator: std.mem.Allocator, target: []const u8)
 
 /// What the devtools thread finds in the server's lists, which are its own to read: the system's number of a process.
 const Look = struct {
-    /// A tab's page, by its target; the shared workers of the only site that has some; the one that waits for the next tab.
+    /// A tab's page, by its target; the shared workers of the only site that has some; the one that waits for the next tab. Or how many
+    /// messages the browser has said to a tab's page.
     of: Of,
     found: ?i64 = null,
     is_over: std.Io.Event = .unset,
 
-    const Of = union(enum) { page: []const u8, workers, ready };
+    const Of = union(enum) { page: []const u8, workers, ready, said_to: []const u8 };
 
     const Task = struct {
         look: *Look,
@@ -182,6 +183,9 @@ const Look = struct {
                     if (c.workers != 0 and !c.disposed) break c.side.remote.?.processId();
                 } else null,
                 .ready => if (server.ready) |ready| ready.process.runs else null,
+                .said_to => |target| for (server.target_list.items) |t| {
+                    if (t.type == .page and t.id.eql(target)) break @intCast(t.context.side.remote.?.channel.sent.load(.monotonic));
+                } else null,
             };
             look.is_over.set(testing.io);
         }
@@ -1102,6 +1106,37 @@ test "a tab whose script hangs in a microtask closes, or goes elsewhere, and the
         try testing.expectEqual(process, try processOf(fixture.server, other.target));
     }
     try testing.expectEqual(@as(usize, 0), client.dropQueued("Inspector.targetCrashed"));
+}
+
+test "a tab that opens, has its client and closes is told to no other page's process" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    // Clients that wait for each new worker of their pages, as Playwright does, and one page's that does not.
+    const waits = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}";
+    (try send(client, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}", "")).deinit();
+    var there: [3]Tab = undefined;
+    var opened: usize = 0;
+    defer for (there[0..opened]) |tab| tab.deinit();
+    for (&there, 0..) |*tab, i| {
+        tab.* = try Tab.open(client, testing.allocator);
+        opened += 1;
+        if (i > 0) (try send(client, "Target.setAutoAttach", waits, tab.session)).deinit();
+        try tab.expect(client, "'is there'", "is there");
+    }
+    var before: [there.len]i64 = undefined;
+    for (there, &before) |tab, *said| said.* = (try Look.at(fixture.server, .{ .said_to = tab.target })).?;
+    for ([_]bool{ true, false }) |its_client_waits| {
+        const next = try Tab.open(client, testing.allocator);
+        defer next.deinit();
+        if (its_client_waits) (try send(client, "Target.setAutoAttach", waits, next.session)).deinit();
+        try next.navigate(client, "data:text/html,<title>next</title>");
+        try next.expect(client, loaded ++ "document.title)", "next");
+        var buffer: [96]u8 = undefined;
+        (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{next.target}), "")).deinit();
+    }
+    for (there, before) |tab, said| try testing.expectEqual(said, (try Look.at(fixture.server, .{ .said_to = tab.target })).?);
 }
 
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
