@@ -2326,6 +2326,8 @@ pub const LayoutStyle = extern struct {
     ruby_under: bool = false,
     /// `ruby-align` (4.3): how the narrower of a base and what is said of it stands beside the other.
     ruby_align: RubyAlign = .space_around,
+    /// `ruby-overhang` is `spaces`: a small text goes over the spaces beside its own alone, and not over letters (CSS Ruby 1 5.1). Inherited.
+    ruby_over_spaces: bool = false,
     /// Between which letters a justified line has room (CSS Text 4 7.4).
     text_justify: TextJustify = .auto,
     /// For a layout alone, of the box around such a one: its letters stand apart, so that its line is full. A source leaves it.

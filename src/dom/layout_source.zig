@@ -3059,7 +3059,7 @@ pub const layout_longhands = [_]Longhand{
     .text_box_trim,           .text_box_edge,             .tab_size,                  .hyphenate_character,
     .text_autospace,          .white_space_trim,          .wrap_inside,               .zoom,
     .grid_lanes_direction,    .grid_lanes_pack,           .fit_tolerance,             .column_rule_style,
-    .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,
+    .row_rule_style,          .font_synthesis_small_caps, .font_variant_emoji,        .ruby_overhang,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -3556,6 +3556,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.text_wrap_mode = if (computed.keyword(.text_wrap_mode) == .nowrap) .nowrap else .wrap;
     out.avoids_wrap = computed.keyword(.wrap_inside) == .avoid;
     out.ruby_under = computed.keyword(.ruby_position) == .under;
+    out.ruby_over_spaces = computed.keyword(.ruby_overhang) == .spaces;
     out.text_justify = switch (computed.keyword(.text_justify)) {
         .none => .none,
         .inter_word => .inter_word,

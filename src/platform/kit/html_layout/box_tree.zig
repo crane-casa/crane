@@ -4877,6 +4877,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.word_break = parent.word_break;
     style.ruby_under = parent.ruby_under;
     style.ruby_align = parent.ruby_align;
+    style.ruby_over_spaces = parent.ruby_over_spaces;
     style.text_justify = parent.text_justify;
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;
