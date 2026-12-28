@@ -1154,7 +1154,8 @@ pub const List = struct {
                 const unit = &self.units.items[first];
                 if (is_grid) {
                     unit.margin = c.y - y;
-                    unit.keeps = true;
+                    // (In lanes no area goes on in the next column: an item stands at the top there as a block does.)
+                    unit.keeps = if (box.style.grid) |its| its.lanes == .none else true;
                 } else {
                     if (c.margin[top] > 0) unit.above = .item;
                     if (box.isFlexContainer() and !goesDown(box.style)) unit.how = .row;

@@ -409,6 +409,12 @@ pub const Box = struct {
         return @bitCast(std.hash.Wyhash.hash(0, text));
     }
 
+    /// Whether such a box, or one of a row's label, was made of `text`, and its lines are. (The bits of the two hashes, not their values: a hash compared as a float
+    /// could be NaN.)
+    pub fn saysText(self: *const Box, text: []const u8) bool {
+        return @as(u64, @bitCast(self.cache.width)) == @as(u64, @bitCast(textHash(text)));
+    }
+
     /// Whether its element's children have no box: it is replaced, or a button,
     /// an option or a picture whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
@@ -983,6 +989,23 @@ pub const RoomBeside = struct {
     const nan = std.math.nan(f64);
 };
 
+/// How high a box came out in a room between floats, which leave it less so far down.
+pub const TooHigh = struct {
+    height: f64,
+    /// `Tree.pass` when it did, or `heard`.
+    pass: u64,
+
+    /// Another layout says so that this one is held to (root.zig `hearTooHigh`).
+    pub const heard = std.math.maxInt(u64);
+
+    pub const Key = struct {
+        /// Its element: the box may be made again in the same pass.
+        node: u64,
+        /// How wide the room is, as bits.
+        width: u64,
+    };
+};
+
 /// A document's boxes. Its lists are the Browser's general allocator's, not
 /// an arena's: an arena keeps every buffer a growing list outgrows, and the
 /// tree is updated in place for as long as the document lives ([ruling
@@ -1085,6 +1108,14 @@ pub const Tree = struct {
     /// The room between floats of each box that was laid out in one (block.zig
     /// `besideFloats`; `Flags.beside_floats`): it is laid out again when that is another one.
     rooms: std.AutoArrayHashMapUnmanaged(Index, RoomBeside) = .empty,
+    /// The rooms beside floats that a box was too high for (block.zig `offeredLess`), in a document with size containers: what is in one is of its size, and may be low
+    /// again in the room that it has then, so that there would be room for it in the first one once more. No box is offered such a room again as long as the pass goes on, nor
+    /// after it until something in the box is another one (`tooHighFor`; GitHub #2074).
+    /// (Of a style that is another one and comes to the same in the room that the box has now, `1cqw` for `10cqw` where that is 0 wide, the layout hears nothing: the box stays
+    /// where it is then, though it would have room in the first one. So it is in Chrome 160.)
+    too_high: std.AutoArrayHashMapUnmanaged(TooHigh.Key, TooHigh) = .empty,
+    /// The pass that is running: `DocumentLayout.epoch`.
+    pass: u64 = 0,
     /// The boxes whose first line, or whose last one, a box around them has end with its letters (`Flags.beside_floats` of each): laid out again where that asks
     /// for something else, or for nothing.
     trimmed: std.AutoArrayHashMapUnmanaged(Index, Trims) = .empty,
@@ -1250,6 +1281,7 @@ pub const Tree = struct {
         self.content_shifts.deinit(allocator);
         self.legend_rooms.deinit(allocator);
         self.rooms.deinit(allocator);
+        self.too_high.deinit(allocator);
         self.trimmed.deinit(allocator);
         self.line_areas.deinit(allocator);
         for (self.block_rows.values()) |rows| allocator.free(rows);
@@ -1563,6 +1595,13 @@ pub const Tree = struct {
     /// Whether nothing in an element of that style has a box, for the element skips its contents.
     pub fn skips(self: *const Tree, style: *const LayoutStyle) bool {
         return style.content_visibility_hidden and !self.lays_out_skipped;
+    }
+
+    /// Whether nobody sees what is in ::details-content of `index`, a details element that has a style for that. (APPROXIMATION: of an element with a box.)
+    pub fn skipsHolder(self: *const Tree, index: Index) bool {
+        var it = self.children(self.insideOf(index));
+        while (it.next()) |at| if (self.get(at).node_kind == .details_content) return self.get(at).style.content_visibility_hidden;
+        return false;
     }
 
     /// Whether `index` is in contents that a box around it skips.
@@ -2394,6 +2433,34 @@ pub const Tree = struct {
     /// `rooms` of `index`; null for a box that stands beside no float.
     pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?RoomBeside) Allocator.Error!void {
         if (room) |one| try self.rooms.put(allocator, index, one) else _ = self.rooms.swapRemove(index);
+    }
+
+    /// Box `index` came out `height` high in a room between floats that is `width` wide, too high for it.
+    pub fn setTooHigh(self: *Tree, allocator: Allocator, index: Index, width: f64, height: f64) Allocator.Error!void {
+        const box = self.get(index);
+        if (self.containers == 0 or box.node.id == 0) return;
+        try self.too_high.put(allocator, .{ .node = box.node.id, .width = @bitCast(width) }, .{ .height = height, .pass = self.pass });
+    }
+
+    /// How high it was there, where that is still true (`too_high`).
+    pub fn tooHighFor(self: *Tree, index: Index, width: f64) ?f64 {
+        if (self.too_high.count() == 0) return null;
+        const box = self.get(index);
+        const key: TooHigh.Key = .{ .node = box.node.id, .width = @bitCast(width) };
+        const kept = self.too_high.get(key) orelse return null;
+        if (kept.pass == self.pass or kept.pass == TooHigh.heard or (box.flags.laid_out and !box.flags.needs_layout)) return kept.height;
+        _ = self.too_high.swapRemove(key);
+        return null;
+    }
+
+    /// A pass begins, of the `whole` document or of what was reported.
+    pub fn forgetTooHigh(self: *Tree, whole: bool) void {
+        var i = self.too_high.count();
+        while (i > 0) {
+            i -= 1;
+            if (self.too_high.values()[i].pass == TooHigh.heard) continue;
+            if (whole or self.of(.{ .id = self.too_high.keys()[i].node }) == null) self.too_high.swapRemoveAt(i);
+        }
     }
 
     /// `trimmed` of `index`: nothing for any other box.
@@ -3970,7 +4037,7 @@ pub const Builder = struct {
         defer self.tree.styles.release(self.allocator, read);
         var own = read.*;
         turn_mod.turnStyle(&own, self.space);
-        own.writing_mode = .horizontal_tb;
+        self.lieAsAround(&own, run.parent);
         const style = try self.tree.styles.intern(self.allocator, &own);
         const kind, var out_of_flow = kindOf(style, .no, .other, run.parent == none or !self.tree.get(run.parent).isItemContainer());
         if (out_of_flow == .fixed) {
@@ -3998,20 +4065,27 @@ pub const Builder = struct {
         run.children = &.{};
     }
 
+    /// `style`, of a box of nobody in a details element, has its lines as `parent` does that it is in. (That is the element's own box, but where its `display` is `contents`.
+    /// APPROXIMATION: a `writing-mode` of such a one says nothing then, where each of its two slots would be a box with lines of its own.)
+    fn lieAsAround(self: *const Builder, style: *LayoutStyle, parent: Index) void {
+        const around = self.tree.get(parent).style;
+        style.writing_mode = around.writing_mode;
+        style.space = around.space;
+    }
+
     /// The box of a details element's contents, `run`'s, made after what comes before it.
     fn enterContents(self: *Builder, run: *Run) Allocator.Error!void {
         const style = run.style;
         if (run.legend) {
             var legend = anonymousStyle(style);
             legend.line_if_empty = true;
-            legend.writing_mode = .horizontal_tb;
+            self.lieAsAround(&legend, run.parent);
             const legend_style = try self.tree.styles.intern(self.allocator, &legend);
             _ = try self.append(run.parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = legend_style });
         }
         if (run.holder.id != 0) return self.enterHolder(run);
         var contents = anonymousStyle(style);
-        // (Of an element with no box, whose lines may run otherwise than those here: nothing turns in its two boxes, as nothing does in a table's.)
-        contents.writing_mode = .horizontal_tb;
+        self.lieAsAround(&contents, run.parent);
         if (!style.details_open) {
             contents.content_visibility_hidden = true;
             contents.size_containment = .size;
@@ -4724,6 +4798,22 @@ pub fn shownIn(tree: *const Tree, reader: source_mod.Reader, index: Index, style
     return text.part(cut.from, cut.to);
 }
 
+/// The same for the lines that are made of it now. Where the text is written nowhere in the document and is another one than the box was made of, the layout hears of
+/// it later in the pass, and it may be the old one again by then: so the box is of neither (`Box.textHash`), and is laid out once more when it is asked about. (A size
+/// container in another one is as wide as that at first, and then as wide as a rule says that asks for the other's size: what is in it is written for the one width
+/// and for the other in one pass.)
+pub fn shownForLines(tree: *const Tree, reader: source_mod.Reader, index: Index) text_metrics.Text {
+    const box = tree.get(index);
+    if (tree.given_text != null or box.node.id != 0 or box.node_kind != .text) return shownOf(tree, reader, index);
+    const around = boxWithText(tree, index) orelse return .{};
+    // (Beside pictures it has a part of what is written.)
+    const in_parts = tree.get(around).style.picture_count != 0;
+    if (in_parts and !box.saysText(reader.text(tree.get(around).node))) box.cache.width = std.math.nan(f64);
+    const text = shownOf(tree, reader, index);
+    if (!in_parts and !box.saysText(text.own)) box.cache.width = std.math.nan(f64);
+    return text;
+}
+
 /// The box whose node has the text that box `index` has: itself, or the nearest one around it that has a node.
 fn boxWithText(tree: *const Tree, index: Index) ?Index {
     var at = index;
@@ -4773,6 +4863,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.aligns_blocks = parent.aligns_blocks;
     style.text_transform = parent.text_transform;
     style.capitals = parent.capitals;
+    style.emojis = parent.emojis;
     style.without_kerning = parent.without_kerning;
     style.white_space_collapse = parent.white_space_collapse;
     style.text_wrap_mode = parent.text_wrap_mode;

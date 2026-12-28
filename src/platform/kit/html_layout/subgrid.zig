@@ -36,7 +36,7 @@ pub const Handed = struct {
     names: []grid.Names.Named = &.{},
     /// The gap of the grid around, which `normal` is here (9: "a used value equal to the gap of its parent").
     gap: f64 = 0,
-    /// Where each is, from the start of the content box, once they have their sizes.
+    /// Where each is, from the start of the content box, and how large, once they have their sizes.
     places: [][2]f64 = &.{},
     /// How far the baselines of each are from its two edges, those that all in it share: less than nothing where none is there.
     lines: [][2]f64 = &.{},

@@ -3,13 +3,21 @@
 
 const std = @import("std");
 const glyphs = @import("glyphs");
+const platform = @import("platform");
 const line_break_classes = @import("line_break_classes.zig");
+
+const Emojis = platform.LayoutStyle.Emojis;
 
 /// How a text says of the character before it which of its looks that has (Unicode's variation selectors 15 and 16).
 pub const as_text = 0xFE0E;
 pub const as_picture = 0xFE0F;
+
+pub fn isSelector(cp: u21) bool {
+    return cp == as_text or cp == as_picture;
+}
+
 const joiner = 0x200D;
-const key_cap = 0x20E3;
+pub const key_cap = 0x20E3;
 
 /// The characters of an emoji as they come, the first one with them.
 pub const Sequence = struct {
@@ -56,6 +64,31 @@ pub const Sequence = struct {
 pub inline fn mayGoOn(cp: u21) bool {
     // inline: a text's measure asks this of each character that is no letter of Latin
     return cp == joiner or cp == key_cap or (cp >= as_text and (cp <= as_picture or cp >= 0x1F1E6));
+}
+
+/// Whether `cp` is shown as a letter or as a picture, whichever is asked for. (Of those that are letters of Latin 1, the digits, "#", "*", U+00A9 and U+00AE, a selector behind them alone says so: APPROXIMATION. By CSS Fonts 4, and in
+/// Chrome 160, `font-variant-emoji: emoji` makes a picture of each digit of a text. And of the signs that a font for emoji has not got, nothing comes of it.)
+pub fn hasTwoLooks(cp: u21) bool {
+    return isPicture(cp) or (cp >= 0x203C and cp <= 0x2139) or switch (cp) {
+        0x3030, 0x303D, 0x3297, 0x3299 => true,
+        else => false,
+    };
+}
+
+/// The characters `all` of an emoji, or a single one, as if the text had the selector that `emojis` stands for (CSS Fonts 4 6.12: "as if each code point contributing to an emoji presentation sequence was
+/// followed by U+FE0E", or U+FE0F). One that the text says itself stays. In `room`, where they are more than before.
+pub fn said(emojis: Emojis, all: []const u21, room: *[3]u21) []const u21 {
+    if (emojis == .normal or all.len > 2) return all;
+    const is_key = all.len == 2 and all[1] == key_cap;
+    if (!is_key and (all.len != 1 or !hasTwoLooks(all[0]))) return all;
+    const as_it_is: u21 = if (!is_key and isPictureAlone(all[0])) as_picture else as_text;
+    room.* = .{ all[0], switch (emojis) {
+        .normal => unreachable,
+        .text => as_text,
+        .emoji => as_picture,
+        .unicode => as_it_is,
+    }, key_cap };
+    return room[0 .. all.len + 1];
 }
 
 /// Unicode's Extended_Pictographic beside the few signs that are in no emoji of several, and the skin tones.
@@ -159,6 +192,15 @@ test "the characters of an emoji go on with it, and no others" {
         }
         try testing.expectEqualSlices(usize, case[1], counts.items);
     }
+    var room: [3]u21 = undefined;
+    try testing.expectEqualSlices(u21, &.{ 0x2139, as_picture }, said(.emoji, &.{0x2139}, &room));
+    try testing.expectEqualSlices(u21, &.{ 0x2139, as_text }, said(.unicode, &.{0x2139}, &room));
+    try testing.expectEqualSlices(u21, &.{ 0x1FAE8, as_picture }, said(.unicode, &.{0x1FAE8}, &room));
+    try testing.expectEqualSlices(u21, &.{ '3', as_picture, key_cap }, said(.emoji, &.{ '3', key_cap }, &room));
+    try testing.expectEqualSlices(u21, &.{ '3', as_text, key_cap }, said(.unicode, &.{ '3', key_cap }, &room));
+    // What the text says itself, a letter that is no emoji, and one of several characters.
+    for ([_][]const u21{ &.{ '5', as_text, key_cap }, &.{ 0x2764, as_text }, &.{'3'}, &.{'a'}, &.{ 0x1F44D, 0x1F3FD } }) |all| try testing.expectEqualSlices(u21, all, said(.emoji, all, &room));
+    try testing.expectEqualSlices(u21, &.{0x2139}, said(.normal, &.{0x2139}, &room));
     for ([_]u21{ 0x1F600, 0x1F44D, 0x231A, 0x26A1 }) |cp| try testing.expect(isPictureAlone(cp));
     for ([_]u21{ 0x2764, 0x263A, '1', 0xA9, 0x4E00, 0x1F3F5 }) |cp| try testing.expect(!isPictureAlone(cp));
 }

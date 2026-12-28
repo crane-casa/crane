@@ -161,6 +161,8 @@ pub const DocumentLayout = struct {
     /// Those of them that were laid out in the open pass, which the source knows the sizes of. A document that is made as a whole once more in that pass, as one with a ::first-letter is for each
     /// change, reads what is in them at once: else it would wait for the same sizes, be told of, and be made again.
     said: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// The last pass was at the limit of its rounds, and a container is not as large as the source was told (`tooMany`).
+    unsettled: bool = false,
     /// What moves its transformed boxes (`tree.moves`).
     moves: moved.Moves = .{},
     /// A layout pass of this document is running (`ensure`): one never
@@ -760,7 +762,9 @@ pub const Layout = struct {
         defer doc.in_pass = false;
         self.passes += 1;
         doc.epoch = self.nextNumber();
+        doc.tree.pass = doc.epoch;
         doc.moved_in_pass = false;
+        doc.unsettled = false;
         doc.moves.clear();
         sticky.unstick(&doc.tree);
         if (doc.tree.has_columns) columns.gather(&doc.tree);
@@ -784,6 +788,7 @@ pub const Layout = struct {
         var whole = doc.revision == null or doc.revision.?.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0 or doc.tree.root == box_tree.none;
         var made_whole = false;
         var is_another = false;
+        if (doc.tree.too_high.count() != 0) doc.tree.forgetTooHigh(whole);
         // One round, but where there are size containers: what is in one is
         // read, or read again, once the source knows how large it is.
         var rounds: usize = 0;
@@ -858,8 +863,9 @@ pub const Layout = struct {
     /// Whether the pass of `doc` has had more `rounds` than it can need, each
     /// of which settles one more container: the next lays the document out with
     /// what is in the containers, whose sizes stay as they are, and is the last.
-    /// Nothing that a container holds changes the size that is asked for
-    /// (`size_containment`): no page is known that comes here.
+    /// Nothing that a container holds changes the size that is asked for (`size_containment`), but what is around it may be another one for that, and have it be larger:
+    /// where a box beside a float is narrower for being higher, which is asked for once (box_tree.Tree.too_high); and where one is as large as the cell that it is in,
+    /// whose line goes by that of a text in the container that is a part of its size. Each round comes nearer to an end then, which may be far.
     fn tooMany(doc: *const DocumentLayout, rounds: usize) bool {
         return rounds > 16 + 2 * doc.containers.count();
     }
@@ -884,10 +890,19 @@ pub const Layout = struct {
                 if (doc.containers.swapRemove(node.id)) tell(src.context, document, node, false, 0, 0);
                 continue;
             }
-            const size = contentSize(box);
+            const size = contentSize(tree, index, asLaidOut);
             try doc.said.put(self.allocator, node.id, {});
             const known = try doc.containers.getOrPut(self.allocator, node.id);
-            if (known.found_existing and known.value_ptr.width == size.width and known.value_ptr.height == size.height) continue;
+            if (known.found_existing) {
+                const was = known.value_ptr;
+                // (No size is told finer than the browsers have one: Chrome 160 and Safari 27.3 count in 64ths of a px, Firefox 162 in 60ths.)
+                if (@abs(was.width - size.width) < 1.0 / 64.0 and @abs(was.height - size.height) < 1.0 / 64.0) continue;
+                // After the last round nothing is laid out by it any more: what is in there goes by the size that it has.
+                if (!tree.defers) {
+                    doc.unsettled = true;
+                    continue;
+                }
+            }
             known.value_ptr.* = size;
             tell(src.context, document, node, true, size.width, size.height);
         }
@@ -905,15 +920,28 @@ pub const Layout = struct {
         return doc.reports.items.len != 0 or doc.reports_overflowed;
     }
 
-    /// A width or a height that is of what is in the box is nobody's to ask, and
-    /// 0 here.
-    fn contentSize(box: *const box_tree.Box) platform.Size {
-        const border = box.border();
-        // (As wide as it is on the page, whichever way the lines there run.)
-        return @as(box_tree.Turn, @bitCast(box.style.space)).size(.{
-            .width = if (!style.holdsWidth(box.style)) 0 else @max(0, box.width - border[style.left] - border[style.right] - box.padding[style.left] - box.padding[style.right]),
-            .height = if (!style.holdsHeight(box.style)) 0 else @max(0, box.height - border[style.top] - border[style.bottom] - box.padding[style.top] - box.padding[style.bottom]),
+    /// How large the content box of size container `index` is on the page. A width or a height that is of what is in the box is nobody's to ask, and
+    /// 0 here. The room that a fieldset's legend takes of it counts as the box's: a legend may be so many of its container's units high (Chrome 160).
+    /// `whole`: how large a box is, whose pieces in columns are known (`Tree.sizeOf`) or not yet.
+    pub fn contentSize(tree: *const box_tree.Tree, index: box_tree.Index, whole: *const fn (tree: *const box_tree.Tree, index: box_tree.Index) platform.Size) platform.Size {
+        const box = tree.get(index);
+        const framed = tree.framedIn(index);
+        const at = if (framed == box_tree.none) index else framed;
+        const own = tree.get(at);
+        const border = own.border();
+        const all = whole(tree, at);
+        // (As large as it is on the page, whichever way the lines there run.)
+        const size = tree.spaceOf(at).size(.{
+            .width = all.width - border[style.left] - border[style.right] - own.padding[style.left] - own.padding[style.right],
+            .height = all.height - border[style.top] - border[style.bottom] - own.padding[style.top] - own.padding[style.bottom] + tree.legendRoom(at),
         });
+        const holds = tree.spaceOf(index).size(.{ .width = @floatFromInt(@intFromBool(style.holdsWidth(box.style))), .height = @floatFromInt(@intFromBool(style.holdsHeight(box.style))) });
+        return .{ .width = if (holds.width == 0) 0 else @max(0, size.width), .height = if (holds.height == 0) 0 else @max(0, size.height) };
+    }
+
+    fn asLaidOut(tree: *const box_tree.Tree, index: box_tree.Index) platform.Size {
+        const box = tree.get(index);
+        return .{ .width = box.width, .height = box.height };
     }
 
     /// A pass of `doc` succeeded: it is current, and every other document's
@@ -978,6 +1006,7 @@ pub const Layout = struct {
         var whole: DocumentLayout = .init(self.allocator);
         defer whole.deinit(self.allocator);
         whole.tree.lays_out_skipped = doc.tree.lays_out_skipped;
+        hearTooHigh(self.allocator, &whole, doc) catch return;
         layOut(&whole, self.allocator, src, document, true) catch return;
         // The incremental pass read everything it needed (`ensure` asked
         // first); a read of this whole layout ran out of memory, so it is not
@@ -1010,6 +1039,20 @@ pub const Layout = struct {
         }
     }
 
+    /// `whole`, a layout of the same document that `doc` is held to, hears for which rooms a box was too high in that: which of them it stands in is no question of the
+    /// sizes of the containers alone (box_tree.Tree.too_high).
+    pub fn hearTooHigh(allocator: Allocator, whole: *DocumentLayout, doc: *const DocumentLayout) Allocator.Error!void {
+        const heard = try doc.tree.too_high.clone(allocator);
+        whole.tree.too_high.deinit(allocator);
+        whole.tree.too_high = heard;
+        for (whole.tree.too_high.values()) |*one| one.pass = box_tree.TooHigh.heard;
+    }
+
+    /// `hearTooHigh` of the first layout of `document` here, for the layout's own tests.
+    pub fn holdTo(self: *Layout, document: LayoutNode, doc: *const DocumentLayout) Allocator.Error!void {
+        try hearTooHigh(self.allocator, self.layoutOf(document) orelse return error.OutOfMemory, doc);
+    }
+
     fn boxOf(self: *Layout, document: LayoutNode, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
         const doc = self.ensure(document) orelse return null;
         return .{ doc, doc.tree.of(node) orelse return self.skippedBoxOf(document, doc, node) };
@@ -1032,7 +1075,7 @@ pub const Layout = struct {
                     if (doc.tree.contents.get(at.id)) |entry| if (entry.skips) break :skipped true;
                     continue;
                 }).style;
-                break :skipped around.content_visibility_hidden or (around.details and !around.details_open);
+                break :skipped around.content_visibility_hidden or (around.details and !around.details_open) or (around.details_own and doc.tree.skipsHolder(doc.tree.of(at).?));
             }
         };
         if (!skipped) return null;

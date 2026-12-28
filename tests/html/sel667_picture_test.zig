@@ -64,36 +64,82 @@ const pages = [_]struct { []const u8, []const Pixel }{
     // What a closed details shows all the same, as its ::details-content says so.
     .{ "<style>summary { display: block; height: 20px } details::details-content { content-visibility: visible; background: #00ff00 }</style><details><summary></summary><div style='height: 30px'></div></details>", &.{ .{ 10, 10, 0xFFFFFF }, .{ 10, 35, 0x00FF00 }, .{ 10, 55, 0xFFFFFF } } },
     // An animation that waits makes a layer of its element, which is over what is positioned before it.
-    .{ "<style>@keyframes k { from, to { transform: none } }</style><div style='position: absolute; width: 60px; height: 20px; background: #ff0000'></div><div style='width: 30px; height: 20px; background: #0000ff; animation: k 100s 100s'></div>", &.{ .{ 10, 10, 0x0000FF }, .{ 45, 10, 0xFF0000 } } },
+    .{ "<style>@keyframes k { from, to { transform: none } }</style><div style='position: absolute; width: 60px; height: 20px; background: #ff0000'></div><div style='width: 30px; height: 20px; background: #0000ff; animation: k 100s 100s paused'></div>", &.{ .{ 10, 10, 0x0000FF }, .{ 45, 10, 0xFF0000 } } },
     // A header of a table is there again in the next column.
-    .{ "<div style='columns: 2; column-gap: 0; column-fill: auto; width: 100px; height: 60px'><table style='border-spacing: 0; width: 50px'><thead><tr><td style='padding: 0; height: 10px; background: #ff0000'></thead><tr><td style='padding: 0; height: 50px; background: #0000ff'><tr><td style='padding: 0; height: 40px; background: #00ff00'></table></div>", &.{ .{ 10, 5, 0xFF0000 }, .{ 10, 30, 0x0000FF }, .{ 60, 5, 0xFF0000 }, .{ 60, 30, 0x00FF00 } } },
+    .{ "<div style='columns: 2; column-gap: 0; column-fill: auto; width: 100px; height: 60px'><table style='border-spacing: 0; width: 50px'><thead style='break-inside: avoid'><tr><td style='padding: 0; height: 10px; background: #ff0000'></thead><tr><td style='padding: 0; height: 50px; background: #0000ff'><tr><td style='padding: 0; height: 40px; background: #00ff00'></table></div>", &.{ .{ 10, 5, 0xFF0000 }, .{ 10, 30, 0x0000FF }, .{ 60, 5, 0xFF0000 }, .{ 60, 30, 0x00FF00 } } },
 };
+
+/// The same, with a script that runs once the page is there.
+const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
+    // Filters: of a function, of one that draws beside the box, and of the page's own.
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; filter: invert(1)'></div>", "", &.{ .{ 30, 30, 0x00FFFF }, .{ 70, 30, 0xFFFFFF } } },
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; filter: drop-shadow(70px 0 0 #00ff00)'></div>", "", &.{ .{ 30, 30, 0xFF0000 }, .{ 65, 30, 0xFFFFFF }, .{ 100, 30, 0x00FF00 } } },
+    .{ "<svg width=0 height=0 style='position: absolute'><filter id=f x=0 y=0 width=3 height=1><feOffset dx=70 /></filter></svg><div style='width: 60px; height: 60px; background: #ff0000; filter: url(#f)'></div>", "", &.{ .{ 30, 30, 0xFFFFFF }, .{ 100, 30, 0xFF0000 } } },
+    // A picture that its file says is on its side, and as the file has it.
+    .{ "<img style='display: block; width: 40px' src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAGmVYSWZJSSoACAAAAAEAEgEDAAEAAAAGAAAAAAAAALdIESkAAAANSURBVHjaY/jPAAT/AQcAAf89fYxJAAAAAElFTkSuQmCC'>", "", &.{ .{ 20, 5, 0xFF0000 }, .{ 20, 75, 0x0000FF }, .{ 45, 20, 0xFFFFFF } } },
+    .{ "<img style='display: block; width: 40px; image-orientation: none' src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAGmVYSWZJSSoACAAAAAEAEgEDAAEAAAAGAAAAAAAAALdIESkAAAANSURBVHjaY/jPAAT/AQcAAf89fYxJAAAAAElFTkSuQmCC'>", "", &.{ .{ 4, 10, 0xFF0000 }, .{ 36, 10, 0x0000FF }, .{ 20, 60, 0xFFFFFF } } },
+    // A drawing that is a file: a part that it uses twice, and what it is seen through itself.
+    .{ "<img style='display: block' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2260%22><defs><rect id=%22r%22 width=%2230%22 height=%2260%22 fill=%22red%22/></defs><use href=%22%23r%22 x=%2230%22/></svg>'>", "", &.{ .{ 10, 30, 0xFFFFFF }, .{ 45, 30, 0xFF0000 } } },
+    .{ "<img style='display: block' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2260%22 style=%22filter: invert(1)%22><rect width=%2230%22 height=%2260%22 fill=%22red%22/></svg>'>", "", &.{ .{ 10, 30, 0x00FFFF }, .{ 45, 30, 0xFFFFFF } } },
+    // What a page writes into a box to tick.
+    .{ "<style>input { appearance: none; display: block; margin: 0; width: 40px; height: 40px } input::before { content: ''; display: block; width: 20px; height: 20px; background: #ff0000 } input:checked::before { background: #0000ff }</style><input type=checkbox checked><input type=checkbox>", "", &.{ .{ 10, 10, 0x0000FF }, .{ 30, 30, 0xFFFFFF }, .{ 10, 50, 0xFF0000 } } },
+    // Lines between columns, and between the rows and the columns of a grid.
+    .{ "<div style='columns: 3 30px; column-rule: 10px solid #ff0000; column-gap: 10px; column-fill: auto; width: 110px; height: 50px'><div style='height: 90px; background: #0000ff'></div></div>", "", &.{ .{ 15, 20, 0x0000FF }, .{ 35, 45, 0xFF0000 }, .{ 55, 20, 0x0000FF }, .{ 55, 45, 0xFFFFFF }, .{ 75, 45, 0xFFFFFF } } },
+    .{ "<div style='display: grid; grid-template-columns: 30px 30px; grid-template-rows: 20px 20px; gap: 10px; row-rule: 10px solid #00ff00; column-rule: 10px solid #ff0000; width: 70px'><div></div><div></div><div></div><div></div></div>", "", &.{ .{ 35, 10, 0xFF0000 }, .{ 35, 40, 0xFF0000 }, .{ 15, 25, 0x00FF00 }, .{ 55, 25, 0x00FF00 }, .{ 15, 10, 0xFFFFFF } } },
+    // A background within letters alone, and a box that is mixed with what is behind it.
+    .{ "<div style='font: 40px/40px monospace; color: transparent; background: #ff0000; background-clip: text'>\u{2588}</div>", "", &.{ .{ 10, 20, 0xFF0000 }, .{ 80, 20, 0xFFFFFF } } },
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000'><div style='width: 30px; height: 60px; background: #ffff00; mix-blend-mode: difference'></div></div>", "", &.{ .{ 10, 30, 0x00FF00 }, .{ 45, 30, 0xFF0000 } } },
+    .{ "<div style='width: 60px; height: 60px; background: conic-gradient(#ff0000 25%, #0000ff 0 50%, #00ff00 0 75%, #000000 0)'></div>", "", &.{ .{ 45, 15, 0xFF0000 }, .{ 45, 45, 0x0000FF }, .{ 15, 45, 0x00FF00 }, .{ 15, 15, 0x000000 } } },
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; border-radius: 30px'></div>", "", &.{ .{ 2, 2, 0xFFFFFF }, .{ 30, 30, 0xFF0000 }, .{ 57, 57, 0xFFFFFF } } },
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; box-shadow: inset 20px 0 #0000ff, 70px 0 #00ff00'></div>", "", &.{ .{ 10, 30, 0x0000FF }, .{ 40, 30, 0xFF0000 }, .{ 65, 30, 0xFFFFFF }, .{ 100, 30, 0x00FF00 } } },
+    // The back of a box, and which of two is nearer.
+    .{ "<div style='width: 60px; height: 60px; background: #ff0000; transform: rotateY(180deg); backface-visibility: hidden'></div>", "", &.{.{ 30, 30, 0xFFFFFF }} },
+    .{ "<div style='width: 60px; height: 60px; transform-style: preserve-3d'><div style='position: absolute; width: 60px; height: 60px; background: #ff0000; transform: translateZ(10px)'></div><div style='position: absolute; width: 60px; height: 60px; background: #0000ff'></div></div>", "", &.{.{ 30, 30, 0xFF0000 }} },
+    .{ "<img style='display: block; width: 80px; height: 80px; object-fit: contain; object-position: 0 0' src='data:image/bmp;base64,Qk1OAAAAAAAAADYAAAAoAAAABAAAAAIAAAABABgAAAAAABgAAAATCwAAEwsAAAAAAAAAAAAAAIAAAIAAAIAAAIAAAIAAAIAAAIAAAIAA'>", "", &.{ .{ 40, 20, 0x008000 }, .{ 40, 60, 0xFFFFFF } } },
+    .{ "<div style='width: 60px; height: 60px; border: 20px solid; border-image: linear-gradient(90deg, #ff0000 50%, #0000ff 0) 20'></div>", "", &.{ .{ 10, 50, 0xFF0000 }, .{ 90, 50, 0x0000FF }, .{ 50, 50, 0xFFFFFF } } },
+    // What a script highlights, by a range that does not move; what is selected; a dialog over all; a box that is scrolled; a canvas.
+    .{ "<style>p { margin: 0; font: 40px/40px monospace } ::highlight(own) { background: #00ff00 }</style><p>&nbsp;&nbsp;&nbsp;&nbsp;</p>", "const text = document.querySelector('p').firstChild; CSS.highlights.set('own', new Highlight(new StaticRange({ startContainer: text, startOffset: 1, endContainer: text, endOffset: 3 })))", &.{ .{ 10, 20, 0xFFFFFF }, .{ 36, 20, 0x00FF00 }, .{ 60, 20, 0x00FF00 }, .{ 84, 20, 0xFFFFFF } } },
+    .{ "<style>p { margin: 0; font: 40px/40px monospace } ::selection { background: #0000ff }</style><p>&nbsp;&nbsp;&nbsp;&nbsp;</p>", "const text = document.querySelector('p').firstChild; getSelection().setBaseAndExtent(text, 1, text, 3)", &.{ .{ 10, 20, 0xFFFFFF }, .{ 36, 20, 0x0000FF }, .{ 60, 20, 0x0000FF }, .{ 84, 20, 0xFFFFFF } } },
+    .{ "<style>dialog { margin: 45px 70px; border: 0; padding: 0; width: 60px; height: 60px; background: #ff0000 } ::backdrop { background: #00ff00 }</style><div style='position: relative; z-index: 9; width: 200px; height: 150px; background: #0000ff'></div><dialog></dialog>", "document.querySelector('dialog').showModal()", &.{ .{ 5, 5, 0x00FF00 }, .{ 100, 75, 0xFF0000 } } },
+    .{ "<div id=s style='width: 60px; height: 60px; overflow: hidden'><div style='height: 100px; background: #ff0000'></div><div style='height: 100px; background: #0000ff'></div></div>", "document.querySelector('#s').scrollTop = 70", &.{ .{ 30, 10, 0xFF0000 }, .{ 30, 50, 0x0000FF }, .{ 30, 70, 0xFFFFFF } } },
+    .{ "<canvas width=60 height=60 style='display: block'></canvas>", "const to = document.querySelector('canvas').getContext('2d'); to.fillStyle = '#ff0000'; to.fillRect(10, 10, 20, 20); to.globalAlpha = 0.5; to.fillRect(40, 10, 10, 10)", &.{ .{ 5, 5, 0xFFFFFF }, .{ 20, 20, 0xFF0000 }, .{ 45, 15, 0xFF7F7F } } },
+};
+
+/// How many of `pixels` have another colour in the picture of the page that is `markup`, after `script`.
+fn wrongPixels(page: helpers.Page, markup: []const u8, script: []const u8, pixels: []const Pixel) !usize {
+    var wrong: usize = 0;
+    const write = try std.fmt.allocPrint(testing.allocator, "document.documentElement.innerHTML = `<head></head><body style=\"margin: 0\">{s}</body>`", .{markup});
+    defer testing.allocator.free(write);
+    try page.run(write);
+    if (script.len != 0) {
+        const steps = try std.fmt.allocPrint(testing.allocator, "{{ {s} }}", .{script});
+        defer testing.allocator.free(steps);
+        try page.run(steps);
+    }
+    try page.settle();
+    const area: platform.Rect = .{ .width = width, .height = height };
+    var picture = (try html.page_picture.of(try documentOf(page), area, testing.allocator)) orelse return error.NoPicture;
+    defer picture.deinit();
+    const seen = try html.page_picture.pixels(&picture, area, 1, .white, testing.allocator);
+    defer testing.allocator.free(seen);
+    for (pixels) |pixel| {
+        const x, const y, const color = pixel;
+        const at = seen[(y * width + x) * 4 ..][0..4];
+        const found = @as(u24, at[0]) << 16 | @as(u24, at[1]) << 8 | at[2];
+        if (found == color and at[3] == 255) continue;
+        wrong += 1;
+        std.debug.print("{s}\n  {d}, {d}: {x:0>6}, and not {x:0>6}\n", .{ markup, x, y, found, color });
+    }
+    return wrong;
+}
 
 fn everyPage() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const page = try helpers.Page.open();
     defer page.close();
     var wrong: usize = 0;
-    for (pages) |row| {
-        const markup, const pixels = row;
-        const write = try std.fmt.allocPrint(testing.allocator, "document.documentElement.innerHTML = `<head></head><body style=\"margin: 0\">{s}</body>`", .{markup});
-        defer testing.allocator.free(write);
-        try page.run(write);
-        try page.settle();
-        const area: platform.Rect = .{ .width = width, .height = height };
-        var picture = (try html.page_picture.of(try documentOf(page), area, testing.allocator)) orelse return error.NoPicture;
-        defer picture.deinit();
-        const seen = try html.page_picture.pixels(&picture, area, 1, .white, testing.allocator);
-        defer testing.allocator.free(seen);
-        for (pixels) |pixel| {
-            const x, const y, const color = pixel;
-            const at = seen[(y * width + x) * 4 ..][0..4];
-            const found = @as(u24, at[0]) << 16 | @as(u24, at[1]) << 8 | at[2];
-            if (found == color and at[3] == 255) continue;
-            wrong += 1;
-            std.debug.print("{s}\n  {d}, {d}: {x:0>6}, and not {x:0>6}\n", .{ markup, x, y, found, color });
-        }
-    }
+    for (pages) |row| wrong += try wrongPixels(page, row[0], "", row[1]);
+    for (more_pages) |row| wrong += try wrongPixels(page, row[0], row[1], row[2]);
     try testing.expectEqual(0, wrong);
 }
 

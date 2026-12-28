@@ -147,6 +147,20 @@ pub const SizeKeyword = enum(u4) {
     }
 };
 
+/// What the animations of an element make of its box (`ComputedStyle.about`).
+pub const Animated = packed struct(u8) {
+    /// A stacking context.
+    stacks: bool = false,
+    /// The box that what is fixed in it stands in, as one with a `transform` does, and as one with a `filter`.
+    moves: bool = false,
+    filters: bool = false,
+    _: u5 = 0,
+
+    pub fn any(self: Animated) bool {
+        return self != Animated{};
+    }
+};
+
 /// ComputedStyle's bits that are no property.
 pub const Flags = packed struct(u16) {
     /// Grid 2 §9: copied box ancestry (with box_context): a grid that
@@ -493,9 +507,6 @@ pub const ComputedStyle = struct {
     /// these, the number below and the holders) share one: a byte more pads
     /// every style by a word (tests/css/css1_highlight_inheritance_test.zig).
     flags: Flags = .{},
-    /// An animation on a property that makes a stacking context is current or in effect (dom/animations/effect_stack.zig `makesStack`): the element is one whatever value the property has now. Not
-    /// inherited, and no value of a property: getComputedStyle() answers nothing of it.
-    animated_stack: bool = false,
     /// What the computed font-size comes from, and inherits with it: a byte in
     /// the same words.
     font_size_origin: FontSizeOrigin = .{},
@@ -512,10 +523,16 @@ pub const ComputedStyle = struct {
     /// So only who holds it alone writes into one (`writable`). Not atomic: a
     /// style never crosses threads (the module comment).
     refs: u32 = 1,
-    /// Those of the holders that are entries of the matched-properties cache.
-    /// The custom property records of a style that no other holder has are a
-    /// cache's (`noteRecords`).
-    kept: u32 = 0,
+    /// (In one word, so that nothing pads a style.)
+    about: packed struct(u32) {
+        /// Those of the holders that are entries of the matched-properties cache.
+        /// The custom property records of a style that no other holder has are a
+        /// cache's (`noteRecords`).
+        kept: u24 = 0,
+        /// What the animations of the element make of its box by the properties that they are on, whatever values they give these now
+        /// (dom/animations/effect_stack.zig `animated`). Not inherited, and no value of a property: getComputedStyle() answers nothing of it.
+        animated: Animated = .{},
+    } = .{},
     /// CSS Variables 1 §2: the element's custom properties, computed; shared
     /// by reference with the parent's when this cascade changed none (one
     /// reference held). Null: none has a value.
@@ -589,30 +606,30 @@ pub const ComputedStyle = struct {
 
     /// One more holder.
     pub fn retain(self: *ComputedStyle) void {
-        if (self.refs == self.kept) self.noteRecords(.release);
+        if (self.refs == self.about.kept) self.noteRecords(.release);
         self.refs += 1;
     }
 
     /// A holder is done; the last one frees the style.
     pub fn release(self: *ComputedStyle) void {
-        invariant.assert(self.refs > self.kept, @src());
+        invariant.assert(self.refs > self.about.kept, @src());
         self.refs -= 1;
         if (self.refs == 0) return self.free();
-        if (self.refs == self.kept) self.noteRecords(.hold);
+        if (self.refs == self.about.kept) self.noteRecords(.hold);
     }
 
     /// An entry of the matched-properties cache is one more holder.
     pub fn keep(self: *ComputedStyle) void {
-        invariant.assert(self.refs > self.kept, @src());
+        invariant.assert(self.refs > self.about.kept, @src());
         self.refs += 1;
-        self.kept += 1;
+        self.about.kept += 1;
     }
 
     /// `keep`'s end.
     pub fn letGo(self: *ComputedStyle) void {
-        invariant.assert(self.kept > 0, @src());
+        invariant.assert(self.about.kept > 0, @src());
         self.refs -= 1;
-        self.kept -= 1;
+        self.about.kept -= 1;
         if (self.refs != 0) return;
         self.noteRecords(.release);
         self.free();
@@ -635,7 +652,7 @@ pub const ComputedStyle = struct {
     /// addresses. Another element's, or a caller's, stays as it is: one style for all
     /// of them is worth more.
     pub fn takeSameCustom(self: *ComputedStyle, record: ?*custom_properties.CustomProperties) void {
-        if (self.refs != self.kept + 1) return;
+        if (self.refs != self.about.kept + 1) return;
         const was = self.custom;
         if (record) |r| r.retain();
         self.custom = record;
@@ -670,7 +687,7 @@ pub const ComputedStyle = struct {
         copy.* = self.*;
         copy.allocator = allocator;
         copy.refs = 1;
-        copy.kept = 0;
+        copy.about.kept = 0;
         var it = self.held.iterator(.{});
         while (it.next()) |g| Group.of(self.slots[g]).refs += 1;
         if (self.custom) |c| c.retain();

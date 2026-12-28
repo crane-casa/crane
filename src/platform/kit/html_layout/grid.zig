@@ -706,7 +706,7 @@ pub const Grid = struct {
             }
             track.* = it.tracks[i];
             if (!side.fixed) continue;
-            const size = it.places[i][1] - it.places[i][0];
+            const size = it.places[i][1];
             track.* = .{ .min = .fixed, .max = .fixed, .base = size, .limit = size, .at = it.places[i][0] };
         }
     }
@@ -841,9 +841,9 @@ pub const Grid = struct {
         const is_turned = self.isTurned(item.box, s);
         for (own, 0..) |*track, i| {
             const from = if (i == 0) 0 else track.at - own[0].at + half - edges[0];
-            const to = if (i + 1 == count) content else track.at + track.base - own[0].at - half - edges[0];
-            const place = [2]f64{ from, @max(from, to) };
-            places[if (is_turned) count - 1 - i else i] = if (is_turned) .{ content - place[1], content - place[0] } else place;
+            // (By its own size, to the last digit, as `areaOf`: each of three cards has it at another place.)
+            const size = if (count == 1) content else @max(0, track.base - (if (i == 0) edges[0] else half) - (if (i + 1 == count) edges[1] else half));
+            places[if (is_turned) count - 1 - i else i] = .{ if (is_turned) content - from - size else from, size };
         }
         self.ctx.allocator.free(it.places);
         it.places = places;
@@ -1295,11 +1295,13 @@ pub const Grid = struct {
     }
 
     /// Whether `item` is as large as its area on side `s`, where the height of that is `known`
-    /// or not yet. A box with an aspect ratio is as wide as its area, and its height is of that;
+    /// or not yet. A box with an aspect ratio is as wide as its area, and its height is of that (one whose lines go down is as high as it, and its width is of that);
     /// but its width is of its height where that is known: of its own, or its area's for one
     /// that says `stretch`. One that is not as wide as its area is as large as what is in it.
     pub fn fills(self: *const Grid, item: *const Item, s: usize, known: bool) bool {
-        if (item.fill[s] != .normal or self.sides[s].axis != .columns) return item.fill[s] == .always;
+        if (item.fill[s] != .normal) return item.fill[s] == .always;
+        // (Until its row has a height one whose lines go down is as wide as its area, and asks for as much as its ratio makes of that: Chrome 160 and Firefox 162.)
+        if (!self.isAlongItsLines(item, s)) return s == 0 and !known and (item.fill[1] != .never or self.ctx.tree.get(item.box).style.height.has_percent);
         const style = self.ctx.tree.get(item.box).style;
         const other = item.fill[s ^ 1];
         const length = if (s == 0) &style.height else &style.width;
@@ -1307,6 +1309,11 @@ pub const Grid = struct {
         const is_known = known or s == 1;
         if (length.kind == .length) return length.has_percent and !is_known;
         return other != .always or !is_known;
+    }
+
+    /// Whether the lines of `item` lie along side `s`: a block-level element is as long as it has room there, and across them of its ratio or as its contents are.
+    fn isAlongItsLines(self: *const Grid, item: *const Item, s: usize) bool {
+        return (self.sides[s].axis == .columns) != block.crossesLines(self.ctx.tree.get(item.box).style);
     }
 
     // ------------------------------------------------------------------
@@ -1810,8 +1817,8 @@ pub const Grid = struct {
         const around = pad[top] + pad[bottom] + style.border[top] + style.border[bottom] + outer - measured.height;
         const extra = style_mod.sizingExtra(style, pad, style.border, false);
         item.takes[1] = .{ .least = self.leastOf(item, 1, outer, around, extra), .min = outer, .max = outer };
-        if (!block.crossesLines(style) or style.height.kind != .auto) return;
-        // One whose lines go down takes as much as these want there, as any does across.
+        if (!block.crossesLines(style) or (style.height.kind != .auto and !style.height.has_percent)) return;
+        // One whose lines go down takes as much as these want there, as any does across. (A part of a row that is by what is in it is no height yet: CSS Sizing 3 5.2.1.)
         const lines = try turned.linesOf(self.ctx, item.box) orelse return;
         const beside = outer - measured.height + pad[top] + pad[bottom] + style.border[top] + style.border[bottom];
         const least = beside + style_mod.clamp(style, lines.min, style.min_height, style.max_height, null, extra);
@@ -2257,7 +2264,7 @@ pub const Grid = struct {
         // of one that says `stretch`, which "can distort the aspect ratio of an item with a
         // preferred aspect ratio" (6.2), nor of a height that is its area's. (Chrome 160 the
         // same; Firefox 162 and Safari 27.3 hold a stretched width by them, Safari a height too.)
-        if (item.fill[s] == .normal and self.sides[s].axis == .columns) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
+        if (item.fill[s] == .normal and self.isAlongItsLines(item, s)) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
         if (s == 0) {
             // (A table is no narrower than its columns need where it is as high as it will be, and sees to that itself.)
             const sizes: ?block.Intrinsic = if (box.replaced != .no or !block.isHeldByContents(style) or (measured and !block.isNamed(style.min_width) and !block.isNamed(style.max_width))) null else item.contents;
@@ -2633,9 +2640,14 @@ pub const Grid = struct {
         for (self.items) |*item| item.takes[0] = item.own;
         if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
         const tree = self.ctx.tree;
-        // (One that says how wide it is was not asked, and where its first line is then nobody knows yet; of any other its last one is not known.)
-        for (self.items) |*item| if (isByBaselineAcross(item) and block.crossesLines(tree.get(item.box).style) and tree.turnedIn(item.box) != box_tree.none and (item.place[0] == .last_baseline or style_mod.resolve(tree.get(item.box).style, tree.get(item.box).style.width, null) != null)) {
-            _ = try turned.widths(self.ctx, item.box, self.baselineAsked(item));
+        // (Those with lines down the column were asked how wide they are by their contents, if at all: where the line is when they are as wide as they will be nobody knows yet.)
+        for (self.items) |*item| if (isByBaselineAcross(item) and block.crossesLines(tree.get(item.box).style) and tree.turnedIn(item.box) != box_tree.none) {
+            const box = tree.get(item.box);
+            const margin = style_mod.margins(box.style, 0);
+            const pad = style_mod.paddings(box.style, 0);
+            const border = box.border();
+            const around = (margin[left] orelse 0) + (margin[right] orelse 0) + border[left] + border[right] + pad[left] + pad[right];
+            _ = try turned.widths(self.ctx, item.box, .{ .baseline = self.baselineAsked(item), .width = @max(0, item.own.max - around) });
         };
         const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
         for ([_]bool{ false, true }) |is_most| {

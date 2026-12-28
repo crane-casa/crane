@@ -322,8 +322,14 @@ pub const Builder = struct {
         return .{ .start = start, .len = len };
     }
 
+    /// (Half of a surrogate pair, which a page's text may have and no UTF-8 has, is a U+FFFD: as many bytes.)
     pub fn textOf(self: *Builder, text: []const u8) Error!root.Range {
-        return self.putAll("text", text);
+        const range = try self.putAll("text", text);
+        var at: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, text, at, 0xED)) |i| : (at = i + 1) {
+            if (i + 2 < text.len and text[i + 1] >= 0xA0) self.tables.text.items[range.start + i ..][0..3].* = "\u{FFFD}".*;
+        }
+        return range;
     }
 
     pub fn numbersOf(self: *Builder, numbers: []const f32) Error!root.Range {

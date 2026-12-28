@@ -66,7 +66,10 @@ const Find = struct {
             const number = colours[2 * i];
             const colour = colours[2 * i + 1];
             if (number != .integer or colour != .color) continue;
-            all[count] = .{ .number = std.math.cast(u16, number.integer) orelse continue, .color = box_picture.color.of(colour.color.absolute() orelse continue) };
+            // ("override-colors ... only accepts absolute color values", 9.2.3: also one that is made of another.)
+            const computed = try colour.color.resolveComputed(self.arena, .{});
+            defer computed.release();
+            all[count] = .{ .number = std.math.cast(u16, number.integer) orelse continue, .color = box_picture.color.of(computed.absolute() orelse continue) };
             count += 1;
         }
         palette.colours = all.ptr;

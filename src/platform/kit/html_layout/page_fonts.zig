@@ -444,12 +444,12 @@ pub const TestFonts = struct {
 
     fn ignore(_: *LayoutFonts) void {}
 
-    const Of = struct { units: u16, from: u8 = 0, to: u8 = 0xFF, scale: f32 = 1, behind: u8 = 0, ranges: []const platform.LayoutFace.Range = &.{.{ .first = 0, .last = 0x10FFFF }}, pairs: platform.FontPairs = .{}, ligatures: platform.FontLigatures = .{}, takes: bool = true, has_colours: bool = false };
+    const Of = struct { units: u16, from: u8 = 0, to: u8 = 0xFF, scale: f32 = 1, behind: u8 = 0, ranges: []const platform.LayoutFace.Range = &.{.{ .first = 0, .last = 0x10FFFF }}, pairs: platform.FontPairs = .{}, ligatures: platform.FontLigatures = .{}, takes: bool = true, has_colours: bool = false, tops: []const u16 = &.{1} };
 
     pub fn init(self: *TestFonts, of: []const Of) void {
         for (of, 0..) |one, i| {
             for (&self.pages[i][0], 0..) |*units, character| units.* = if (character >= one.from and character <= one.to) one.units else platform.FontAdvances.absent;
-            self.advances[i] = .{ .tops = &.{1}, .pages = &self.pages[i], .average = 900, .widest = 3000, .pairs = one.pairs, .ligatures = one.ligatures };
+            self.advances[i] = .{ .tops = one.tops, .pages = &self.pages[i], .average = 900, .widest = 3000, .pairs = one.pairs, .ligatures = one.ligatures };
             self.faces[i] = .{ .advances = &self.advances[i], .scale = one.scale, .ascent = one.scale, .descent = 0.25 * one.scale, .line_gap = 0, .x_height = 0.5, .cap_height = 0.7, .ranges = one.ranges, .behind = one.behind, .has_colours = one.has_colours, .font = &self.pages[i], .ligatures = one.takes };
         }
         self.fonts = .{ .faces = self.faces[0..of.len], .functions = &functions, .allocator = testing.allocator };
@@ -499,6 +499,37 @@ test "an emoji that says how it is to look is in the first font that has it so (
         try testing.expectEqual(@as(f64, if (is_first) 2500 else 1000), font.width(plain));
         try testing.expectEqual(2500, font.width(picture));
         try testing.expectEqual(1000, font.width(text));
+    }
+}
+
+test "an emoji is a letter or a picture as `font-variant-emoji` says, where the text does not (CSS Fonts 4 6.12)" {
+    // U+2139 is a letter by itself, and U+2728 a picture.
+    const tops = comptime tops: {
+        var out: [0x28]u16 = @splat(0);
+        out[0x21], out[0x27] = .{ 1, 1 };
+        break :tops out;
+    };
+    const colours = 2500;
+    const lines = 1000;
+    for ([_]bool{ false, true }) |is_first| {
+        var fonts: TestFonts = undefined;
+        fonts.init(&.{ .{ .units = if (is_first) colours else lines, .has_colours = is_first, .tops = &tops }, .{ .units = if (is_first) lines else colours, .has_colours = !is_first, .tops = &tops } });
+        defer fonts.deinit();
+        var style = fonts.style("");
+        for ([_]struct { platform.LayoutStyle.Emojis, f64, f64 }{
+            .{ .normal, if (is_first) colours else lines, if (is_first) colours else lines },
+            .{ .text, lines, lines },
+            .{ .emoji, colours, colours },
+            .{ .unicode, lines, colours },
+        }) |row| {
+            style.emojis, const letter, const picture = row;
+            const font: text_metrics.Font = .of(&style);
+            try testing.expectEqual(letter, font.width("\u{2139}"));
+            try testing.expectEqual(picture, font.width("\u{2728}"));
+            // The text's own word goes before the style's.
+            try testing.expectEqual(lines, font.width("\u{2728}\u{FE0E}"));
+            try testing.expectEqual(colours, font.width("\u{2139}\u{FE0F}"));
+        }
     }
 }
 
