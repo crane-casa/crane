@@ -2004,6 +2004,15 @@ test "floats and positioned boxes in columns" {
             .browser = "c=0,0,220,60 | f=0,0,30,50 | a=0,0,100,60 + 120,0,100,40",
         },
         .{
+            // (WPT css/CSS2/floats-clear/floats-clear-multicol-000: so in all three.)
+            .what = "a line that is cleared of a float",
+            .in = "line-height:20px",
+            .page =
+            \\<div t=c style="width:220px;column-gap:20px;columns:2;height:60px;column-fill:auto"><div t=f style="height:90px;float:left;width:30px"></div><div t=a style="border-bottom:1px solid"><br style="clear:both"></div></div>
+            ,
+            .browser = "c=0,0,220,60 | f=0,0,30,60 + 120,0,30,30 | a=0,0,100,60 + 120,0,100,31",
+        },
+        .{
             .what = "a positioned box",
             .in = "line-height:20px",
             .page =
