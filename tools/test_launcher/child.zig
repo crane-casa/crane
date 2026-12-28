@@ -21,6 +21,7 @@ const InMessage = std.zig.Server.Message;
 const sched = @import("scheduler.zig");
 const Slots = @import("slots.zig").Slots;
 const Spawner = @import("spawn.zig").Spawner;
+const instructions = @import("instructions.zig");
 /// tests/test_runner/poisoning.zig: the CRANE_POISON_FREES switch the Crane
 /// test runner reads, so the launcher reads it the same way.
 const poisoning = @import("poisoning");
@@ -85,6 +86,8 @@ const Proc = struct {
     mr: Io.File.MultiReader,
     stdin_writer: Io.File.Writer,
     client: std.zig.Client,
+    /// Null where nothing counts.
+    retired: ?instructions.Counter,
 };
 
 pub const Executor = struct {
@@ -193,6 +196,8 @@ pub const Executor = struct {
         };
         p.mr.init(e.gpa, e.io, p.mr_buf.toStreams(), &.{ p.child.stdout.?, p.child.stderr.? });
         p.stdin_writer = p.child.stdin.?.writerStreaming(e.io, &.{});
+        // It waits for its first test, on the one thread that it has.
+        p.retired = .open(p.child.id.?);
         p.client = .{ .in = p.mr.reader(0), .out = &p.stdin_writer.interface };
         e.procs[w] = p;
     }
@@ -221,6 +226,7 @@ pub const Executor = struct {
         p.client.serveRunTest(t) catch return e.died(w, "could not send run_test (the process is gone)", 0);
 
         var began = Io.Clock.Timestamp.now(io, .awake);
+        var retired_before: ?u64 = null;
         var timeout = e.deadline(began, response_ns);
         while (true) {
             const header = p.client.receiveMessageWithMultiReader(&p.mr, timeout) catch |err| switch (err) {
@@ -240,12 +246,14 @@ pub const Executor = struct {
             switch (header.tag) {
                 .test_started => {
                     began = Io.Clock.Timestamp.now(io, .awake);
+                    retired_before = if (p.retired) |counter| counter.read(.start) else null;
                     timeout = e.deadline(began, test_ns);
                 },
                 .test_results => {
                     const res = try parseResults(body);
                     if (res.index != t) return error.ProtocolMismatch;
                     const ns = elapsed(io, began);
+                    const count: ?u64 = if (retired_before) |before| if (p.retired.?.read(.end)) |now| now -| before else null else null;
                     // Everything the test printed came before its result,
                     // but may still be in the pipe (`readReady`): read it
                     // now, so that it is this test's output - and, when the
@@ -254,7 +262,7 @@ pub const Executor = struct {
                     const stderr = p.mr.reader(1);
                     const out: []u8 = if (res.status.ok()) &.{} else try e.gpa.dupe(u8, stderr.buffered());
                     stderr.tossBuffered();
-                    return .{ .status = res.status, .ns = ns, .output = out };
+                    return .{ .status = res.status, .ns = ns, .instructions = count, .output = out };
                 },
                 else => {}, // zig_version, and anything newer
             }
@@ -298,6 +306,7 @@ pub const Executor = struct {
         const p = e.procs[w] orelse return null;
         e.procs[w] = null;
         defer e.gpa.destroy(p);
+        if (p.retired) |counter| counter.close();
         // After the process is gone (defers run last-in first-out).
         defer e.releaseSlot(w);
 
@@ -720,6 +729,7 @@ const PipedProc = struct {
         pp.stderr = try Io.Threaded.pipe2(.{ .CLOEXEC = true });
         const p = pp.p;
         p.child = undefined;
+        p.retired = null;
         p.mr.init(gpa, io, p.mr_buf.toStreams(), &.{ file(pp.stdout[0]), file(pp.stderr[0]) });
         p.stdin_writer = file(pp.stdin[1]).writerStreaming(io, &.{});
         p.client = .{ .in = p.mr.reader(0), .out = &p.stdin_writer.interface };
@@ -818,9 +828,10 @@ test "real processes: each kind of result, a crash and a timeout blamed and rest
     const md = try queryMetadata(gpa, io, &argv);
     defer md.deinit(gpa);
     const names = [_][]const u8{ "passes", "fails", "crashes", "hangs", "leaks", "poisons", "needs a clean process", "skips" };
-    // The fixture's first eight tests; "sees the fixed environment" and
-    // verify mode's flake follow them and have tests of their own.
-    try testing.expectEqual(names.len + 2, md.names.len);
+    // The fixture's first eight tests; "sees the fixed environment", verify
+    // mode's flake and the one that is counted follow them and have tests of
+    // their own.
+    try testing.expectEqual(names.len + 3, md.names.len);
     var all: [names.len]u32 = undefined;
     for (names, 0..) |want, i| {
         try testing.expect(std.mem.endsWith(u8, md.names[i], want));
@@ -870,6 +881,42 @@ test "real processes: each kind of result, a crash and a timeout blamed and rest
     try testing.expectEqual(@as(u32, 4), run.records[6].process_start);
     try testing.expectEqual(@as(u32, 0), exec.exit_failures.load(.monotonic));
     try testing.expect(exec.cpu_ns.load(.monotonic) > 0);
+}
+
+test "a test's instructions are its own: not the start of its process, and nobody's of another test" {
+    const fixture = @import("launcher_fixture");
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const argv = [_][]const u8{ fixture.path, "--listen=-", "--seed=0x1" };
+    const md = try queryMetadata(gpa, io, &argv);
+    defer md.deinit(gpa);
+    var little: u32 = undefined;
+    var much: u32 = undefined;
+    for (md.names, 0..) |name, i| {
+        if (std.mem.endsWith(u8, name, ".passes")) little = @intCast(i);
+        if (std.mem.endsWith(u8, name, "takes twenty million instructions, on two threads")) much = @intCast(i);
+    }
+    var exec = try Executor.init(gpa, io, &argv, 120 * std.time.ns_per_s, 1);
+    defer exec.deinit();
+    var diag_buf: [512]u8 = undefined;
+    var diag: Io.Writer = .fixed(&diag_buf);
+    const order = [_]u32{ much, little, much };
+    try Executor.start(&exec, 0, &order, &diag);
+    var counts: [order.len]u64 = undefined;
+    for (order, &counts) |t, *count| {
+        const result = try Executor.run(&exec, 0, t);
+        defer gpa.free(result.output);
+        try testing.expectEqual(sched.Status.pass, result.status);
+        count.* = result.instructions orelse {
+            std.debug.print("nothing counts a process's instructions here: skipped\n", .{});
+            return error.SkipZigTest;
+        };
+    }
+    errdefer std.debug.print("{d} instructions, {d}, {d}\n", .{ counts[0], counts[1], counts[2] });
+    try testing.expect(counts[0] >= 20_000_000);
+    try testing.expect(counts[2] >= 20_000_000);
+    try testing.expect(counts[1] < 10_000_000);
+    Executor.stop(&exec, 0);
 }
 
 test "the test environment: the launcher's own, with the time zone and locale fixed and the proxies cleared" {

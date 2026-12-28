@@ -41,6 +41,7 @@ const Slots = @import("slots.zig").Slots;
 const verify_mod = @import("verify.zig");
 const filter_mod = @import("filter.zig");
 const spawn_mod = @import("spawn.zig");
+const instructions = @import("instructions.zig");
 
 test {
     _ = plan_mod;
@@ -53,6 +54,7 @@ test {
     _ = verify_mod;
     _ = filter_mod;
     _ = @import("filter_check.zig");
+    _ = instructions;
     _ = Args;
     // Analyse main, so `zig build test` catches what only the executable uses.
     _ = &main;
@@ -1093,6 +1095,7 @@ pub fn main(init: std.process.Init) !void {
     var slowest: report.Slowest = .{};
     for (run.records, 0..) |*rec, t| slowest.add(@intCast(t), rec.ns);
     try slowest.write(out, md.names);
+    try instructions.writeCostly(out, gpa, md.names, run.records);
 
     // What the launcher could not run fails the run; say what, once.
     try report.writeLauncherErrors(out, gpa, name, md.names, run.records);

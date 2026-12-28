@@ -4247,12 +4247,13 @@ pub fn build(b: *std.Build) void {
             .target = b.graph.host,
             .optimize = .Debug,
         });
+        const launcher_counters = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/counters.zig"), .target = b.graph.host, .optimize = .Debug });
         const launcher_module = b.createModule(.{
             .root_source_file = b.path("tools/test_launcher/main.zig"),
             // Build-time tool: runs on the host, as codegen does.
             .target = b.graph.host,
             .optimize = .Debug,
-            .imports = &.{.{ .name = "poisoning", .module = launcher_poisoning }},
+            .imports = &.{ .{ .name = "poisoning", .module = launcher_poisoning }, .{ .name = "perf_counters", .module = launcher_counters } },
         });
         const launcher = b.addExecutable(.{ .name = "test_launcher", .root_module = launcher_module });
         const launch_step = b.step("test-launch", "Run the selected test executables through tools/test_launcher, without test's lints and checks (-Dspec=<dir> -Dlaunch-batch=B -Dlaunch-seed=S|random)");
@@ -4415,6 +4416,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "launcher_fixture", .module = launcher_fixture_options.createModule() },
                 .{ .name = "poisoning", .module = launcher_poisoning },
+                .{ .name = "perf_counters", .module = launcher_counters },
             },
         });
         const own_tests = b.addTest(.{ .name = "test_launcher", .root_module = launcher_test_module });
