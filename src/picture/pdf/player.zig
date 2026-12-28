@@ -11,6 +11,7 @@ const tiles = @import("tiles.zig");
 const sheets = @import("sheets.zig");
 const contents = @import("content.zig");
 const documents = @import("document.zig");
+const Reaches = @import("reach.zig").Reaches;
 const Content = contents.Content;
 const Document = documents.Document;
 const Allocator = std.mem.Allocator;
@@ -85,10 +86,19 @@ pub const Player = struct {
     pub fn play(self: *Player, range: dl.Range) Error!void {
         const allocator = self.doc.allocator;
         const commands = self.list.commandsOf(range);
+        const reaches = try self.doc.reachesOf(self.list);
+        const more = 2 / self.doc.grid().per;
         self.first = range.start;
         var i: usize = 0;
         while (i < commands.len) : (i += 1) {
             const command = commands[i];
+            const at = range.start + i;
+            const row = Reaches.row;
+            if (at % row == 0 and commands.len - i >= row and reaches.rows[at / row].isBeside(self.now.matrix, self.now.clip, more)) {
+                i += row - 1;
+                continue;
+            }
+            if (reaches.each[at].isBeside(self.now.matrix, self.now.clip, more)) continue;
             if (command.op.holds()) {
                 // What nobody sees is not in the document.
                 if (self.now.clip.isEmpty()) {

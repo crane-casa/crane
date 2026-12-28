@@ -13,6 +13,7 @@ const truetype = @import("truetype.zig");
 const documents = @import("document.zig");
 const Content = @import("content.zig").Content;
 const Player = @import("player.zig").Player;
+const Reach = @import("reach.zig").Reach;
 const Allocator = std.mem.Allocator;
 const Matrix = shapes.Matrix;
 const Box = shapes.Box;
@@ -38,7 +39,7 @@ pub const Fonts = struct {
     }
 
     /// Null for a file that is no font: its letters are not drawn.
-    fn of(self: *Fonts, doc: *documents.Document, list: *const dl.List, run: *const dl.GlyphRun) Error!?*Font {
+    fn of(self: *Fonts, list: *const dl.List, run: *const dl.GlyphRun) Error!?*Font {
         const arena = self.arena.allocator();
         const source = &list.fonts[run.font];
         const axes = dl.some(list.tables.axes, source.axes);
@@ -57,21 +58,24 @@ pub const Fonts = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.BadFont => null,
             } };
-            if (font.source) |*own| {
-                font.units = truetype.unitsFor(own.units_per_em);
-                font.ref = try doc.file.reserve();
-                // The first one is for what is missing, and is wanted by nobody.
-                try font.letters.append(arena, .{ .shape = try font.shapeOf(0), .says = "" });
-            }
+            if (font.source) |*own| font.units = truetype.unitsFor(own.units_per_em);
             entry.value_ptr.* = font;
         }
         const font = entry.value_ptr.*;
         return if (font.source == null) null else font;
     }
 
+    /// How far the letters of `run` go.
+    pub fn reachOf(self: *Fonts, list: *const dl.List, run: *const dl.GlyphRun) Error!Reach {
+        const font = try self.of(list, run) orelse return .nowhere;
+        var out: Reach = .nowhere;
+        for (dl.some(list.tables.glyph_ids, run.glyphs), dl.some(list.tables.glyph_places, run.glyphs)) |id, place| if (try font.seenOf(run, id, place)) |rect| out.take(.around(rect, 0));
+        return out;
+    }
+
     /// All that the document says of them, once every page is written.
     pub fn write(self: *Fonts, doc: *documents.Document) Error!void {
-        for (self.known.values()) |font| if (font.source != null) try font.write(doc);
+        for (self.known.values()) |font| if (font.ref != 0) try font.write(doc);
     }
 };
 
@@ -80,7 +84,12 @@ const Font = struct {
     embolden: f32,
     source: ?glyphs.Font,
     units: u16 = 0,
+    /// 0: no page has a letter of it yet.
     ref: Ref = 0,
+    /// How far the outline of each letter goes, in the document's units.
+    extents: std.AutoHashMapUnmanaged(u16, ?dl.Rect) = .empty,
+    /// For one outline at a time.
+    room: glyphs.Outline = .{},
     /// What the document's numbers are: an outline and a text.
     letters: std.ArrayList(Letter) = .empty,
     numbers: std.HashMapUnmanaged(Letter, u16, Letter.Context, std.hash_map.default_max_load_percentage) = .empty,
@@ -103,6 +112,38 @@ const Font = struct {
             }
         };
     };
+
+    /// A page has letters of it.
+    fn begin(self: *Font, doc: *documents.Document) Error!void {
+        if (self.ref != 0) return;
+        // The first one is for what is missing, and is wanted by nobody.
+        try self.letters.append(self.arena, .{ .shape = try self.shapeOf(0), .says = "" });
+        self.ref = try doc.file.reserve();
+    }
+
+    fn extentOf(self: *Font, id: u16) Allocator.Error!?dl.Rect {
+        const glyph = if (id < self.source.?.glyph_count) id else 0;
+        const entry = try self.extents.getOrPut(self.arena, glyph);
+        if (!entry.found_existing) {
+            errdefer _ = self.extents.remove(glyph);
+            const outline = &self.room;
+            outline.verbs.clearRetainingCapacity();
+            outline.points.clearRetainingCapacity();
+            try self.source.?.outline(self.arena, glyph, @floatFromInt(self.units), .{ .embolden = self.embolden }, outline);
+            entry.value_ptr.* = if (outline.bounds()) |is| .of(is.least.x, is.least.y, is.most.x - is.least.x, is.most.y - is.least.y) else null;
+        }
+        return entry.value_ptr.*;
+    }
+
+    /// Where letter `id` of `run` is seen that stands at `place`: null for one that has no outline.
+    fn seenOf(self: *Font, run: *const dl.GlyphRun, id: u16, place: dl.Point) Allocator.Error!?dl.Rect {
+        const is = try self.extentOf(id) orelse return null;
+        const by = run.size / @as(f32, @floatFromInt(self.units));
+        // A line around them has corners, and what leans goes as far to a side as it is high.
+        const more = 2 * run.outline;
+        const lean = @abs(run.slant) * @max(@abs(is.y), @abs(is.y + is.height)) * by + more;
+        return .of(place.x + is.x * by - lean, place.y + is.y * by - more, is.width * by + 2 * lean, is.height * by + 2 * more);
+    }
 
     fn shapeOf(self: *Font, id: u16) Allocator.Error!u16 {
         // (A letter that the font has not got is the one for those.)
@@ -303,7 +344,8 @@ pub fn draw(self: *Player, run: *const dl.GlyphRun) Error!void {
     const is_shown = !self.is_unseen and run.paint.color.alpha > 0;
     // (What nobody sees and nobody reads.)
     if (!is_shown and run.text.len == 0) return;
-    const font = try doc.fonts.of(doc, list, run) orelse return;
+    const font = try doc.fonts.of(list, run) orelse return;
+    try font.begin(doc);
     var arena_state: std.heap.ArenaAllocator = .init(doc.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -339,13 +381,7 @@ pub fn draw(self: *Player, run: *const dl.GlyphRun) Error!void {
         for (ids[i..end], places[i..end]) |id, place| {
             const number = try font.numberOf(id, if (is_one) own else "");
             try line.put(number, place);
-            if (font.shapes.items[font.letters.items[number].shape].outline.bounds()) |bounds| {
-                const by = run.size / @as(f32, @floatFromInt(font.units));
-                // A line around them has corners, and what leans goes as far to a side as it is high.
-                const more = 2 * run.outline;
-                const lean = @abs(run.slant) * @max(@abs(bounds.least.y), @abs(bounds.most.y)) * by + more;
-                is.takeBox(.around(m, .of(place.x + bounds.least.x * by - lean, place.y + bounds.least.y * by - more, (bounds.most.x - bounds.least.x) * by + 2 * lean, (bounds.most.y - bounds.least.y) * by + 2 * more)));
-            }
+            if (try font.seenOf(run, id, place)) |rect| is.takeBox(.around(m, rect));
         }
         if (!is_one) try line.end();
         i = end;

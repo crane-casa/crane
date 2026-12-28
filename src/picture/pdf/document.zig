@@ -10,6 +10,7 @@ const Content = @import("content.zig").Content;
 const Fonts = @import("letters.zig").Fonts;
 const Pictures = @import("pictures.zig").Pictures;
 const Player = @import("player.zig").Player;
+const Reaches = @import("reach.zig").Reaches;
 const Allocator = std.mem.Allocator;
 const Text = files.Text;
 const Ref = files.Ref;
@@ -67,6 +68,9 @@ pub const Document = struct {
     states: std.AutoHashMapUnmanaged(StateKey, Ref) = .empty,
     /// Objects that are the same each time that they are wanted, by the sum of what they say.
     known: std.AutoHashMapUnmanaged(u128, Ref) = .empty,
+    /// How far the commands go of each list that is in the document.
+    reaches: std.AutoHashMapUnmanaged(*const dl.List, Reaches) = .empty,
+    lists: std.heap.ArenaAllocator,
     /// For one object at a time.
     body: Text,
     /// The page that is being written, in CSS pixels.
@@ -81,6 +85,7 @@ pub const Document = struct {
             .file = try .init(allocator, out),
             .fonts = .init(allocator),
             .pictures = .init(allocator),
+            .lists = .init(allocator),
             .body = .init(allocator),
         };
     }
@@ -91,12 +96,22 @@ pub const Document = struct {
         self.pictures.deinit();
         self.states.deinit(self.allocator);
         self.known.deinit(self.allocator);
+        self.lists.deinit();
         self.body.deinit();
         self.* = undefined;
     }
 
     pub fn grid(self: *const Document) shapes.Grid {
         return .{ .per = if (self.options.grid > 0) self.options.grid else 1 };
+    }
+
+    /// Of `list`, which stays where it is as long as the document is written.
+    pub fn reachesOf(self: *Document, list: *const dl.List) Error!Reaches {
+        if (self.reaches.get(list)) |known| return known;
+        const allocator = self.lists.allocator();
+        const own: Reaches = try .of(allocator, self, list);
+        try self.reaches.put(allocator, list, own);
+        return own;
     }
 
     /// Sets how what comes is put on what is there: how see-through it is, by which mode, and through which mask.

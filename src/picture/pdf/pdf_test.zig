@@ -323,6 +323,43 @@ test "pages cut from one list: what is on two of them is on both, and a link goe
     try testing.expectEqual(2, black);
 }
 
+test "a page has what is on it of a long list, and no letters of the others" {
+    const allocator = testing.allocator;
+    var b: dl.Builder = .init(allocator);
+    defer b.deinit();
+    const font = try b.font(.{ .data = glyphs.sample }, &.{});
+    // 300 rows of a rectangle and a letter, ten to a page, each letter another one to who reads it.
+    for (0..300) |i| {
+        const y: f32 = @floatFromInt(10 * i);
+        try b.add(.fill_rect, .{ .rect = .of(@floatFromInt(i), y + 2, 5, 5), .paint = .of(.black) });
+        var text: [8]u8 = undefined;
+        try run(&b, font, try std.fmt.bufPrint(&text, "{d}", .{i}), 50, y + 8, &.{0});
+    }
+    var owned = try b.finish(.{ .x = 400, .y = 3000 });
+    defer owned.deinit();
+    for ([_]usize{ 0, 17, 29 }) |n| {
+        const part: root.Part = .{ .list = &owned.list, .area = .of(0, 100 * @as(f32, @floatFromInt(n)), 400, 100) };
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try root.write(allocator, &out.writer, &.{.{ .width = 400, .height = 100, .parts = &.{part} }}, .{});
+        var read: Read = try .of(allocator, out.written());
+        defer read.deinit();
+        var line: [32]u8 = undefined;
+        for (read.objects) |*object| if (object.stream) |stream| {
+            if (std.mem.find(u8, stream, " re\n") != null) {
+                try testing.expectEqual(10, std.mem.count(u8, stream, " re\nf\n"));
+                try testing.expect(std.mem.find(u8, stream, try std.fmt.bufPrint(&line, "{d} 2 5 5 re\n", .{10 * n})) != null);
+                try testing.expect(std.mem.find(u8, stream, try std.fmt.bufPrint(&line, "{d} 92 5 5 re\n", .{10 * n + 9})) != null);
+            }
+            // (The letters go 14 up from their line, and some down.)
+            if (std.mem.find(u8, stream, "beginbfchar")) |at| {
+                const from = if (std.mem.findScalarLast(u8, stream[0..at], '\n')) |end| end + 1 else 0;
+                try testing.expect(try std.fmt.parseInt(usize, stream[from .. at - 1], 10) <= 12);
+            }
+        };
+    }
+}
+
 test "colours that all change at one place are on both sides of it" {
     const allocator = testing.allocator;
     var b: dl.Builder = .init(allocator);
