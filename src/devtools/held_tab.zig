@@ -282,6 +282,27 @@ test "the browser holds a tab's history as it is, told of the entries that chang
     try testing.expectEqualStrings("http://a.test/4", list.entries[2].url);
 }
 
+test "a history of a hundred pages crosses, with the frames of each" {
+    var history: JointHistory = .init(testing.allocator);
+    defer history.deinit();
+    var teller: Teller = .{};
+    defer teller.deinit(testing.allocator);
+    var held: Held = .{};
+    defer held.deinit(testing.allocator);
+    try history.addInitialEntry(1, "http://a.test/", null, "http://a.test");
+    var frames: [50]u64 = undefined;
+    for (0..100) |page| {
+        if (page > 0) try history.commitDocument(1, "http://a.test/page", null, "http://a.test", .push);
+        for (&frames, 0..) |*frame, i| {
+            frame.* = 2 + page * frames.len + i;
+            try history.addChildInitialEntry(frame.*, 1, "http://a.test/frame", null, "http://a.test", .{ .place = .{ .frame = @intCast(i) } });
+        }
+        // They stay in the history as their page is left.
+        _ = history.leaveWithDocument(&frames);
+    }
+    try testing.expectEqual(100 + 100 * frames.len, try expectHeld(&teller, &held, &history));
+}
+
 test "what is no change of a history that is held is refused, and what was held stays" {
     var history: JointHistory = .init(testing.allocator);
     defer history.deinit();
