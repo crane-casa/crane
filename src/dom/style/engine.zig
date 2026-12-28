@@ -5569,7 +5569,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     // Of a pseudo-element its element's, which is all that the loop below has to do for one: a layout asks for a text of each `::before` in every pass.
     var is_current = false;
     if (pseudo != null and !contained_asks) if (reader) |r| {
-        is_current = if (r.indexOf(node)) |k| r.reusable(k) else if (readerCachedRead(r, prepared, element, node, &is_below) orelse if (is_below) null else try downTo(r, prepared, node)) |hit| below: {
+        is_current = if (r.indexOf(node)) |k| r.reusable(k) and isStillAnimated(prepared, element, r.lineage.items[k].parent_state.?.cached.?.animations) else if (readerCachedRead(r, prepared, element, node, &is_below) orelse if (is_below) null else try downTo(r, prepared, node)) |hit| below: {
             try hit.commit(r);
             break :below hit.entry.reusable;
         } else false;
@@ -6924,6 +6924,12 @@ noinline fn isAsItWas(prepared: *const Prepared, node: *NodeBase) ?*ElementStyle
 /// `readStyleIn`'s `must_resolve` of one style, but for the number of the one above.
 fn isCurrentIn(prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, cached: *const element_style.Cached) callconv(hot) bool {
     return !cached.@"volatile" and cached.validFor(prepared.key, hasFocus(prepared.engine, prepared.focused_element, &prepared.key, element, node)) and cached.animations == preparedComponent(prepared, element);
+}
+
+/// Whether what animates `element` is as it was when its style was made, `component` then. (The style of its `::before`, made since its own was asked for, may have begun a transition: its own
+/// is an old one then, if it has one too.)
+fn isStillAnimated(prepared: *const Prepared, element: *runtime.Instance, component: @FieldType(element_style.Cached, "animations")) bool {
+    return component == 0 or component == preparedComponent(prepared, element);
 }
 
 /// Goes down to `node` as far as each style is as it was, from the nearest element above it that the reader has, or from the root, and has those in the reader's lineage. The read of `node` itself where

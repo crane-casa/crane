@@ -11,7 +11,7 @@ const Rare = dom.style.engine.StyleEngine.Rare;
 
 fn rareOf(page: helpers.Page) !*Rare {
     const engine = dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse return error.NoStyleEngine;
-    return engine.rare orelse error.NoRareState;
+    return engine.ensureRare();
 }
 
 /// The elements of the page's section.
