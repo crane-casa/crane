@@ -176,10 +176,32 @@ pub const Session = struct {
     ws: *WebSocket,
     gpa: Allocator,
     next_id: u32 = 1,
+    /// The last command that was answered with an error.
+    refusal: Refusal = .{},
+
+    /// Its method and the answer, as much as there is room for.
+    pub const Refusal = struct {
+        buffer: [240]u8 = undefined,
+        len: usize = 0,
+
+        fn of(method: []const u8, answer: []const u8) Refusal {
+            var self: Refusal = .{};
+            for ([_][]const u8{ method, ": ", answer }) |part| {
+                const taken = part[0..@min(part.len, self.buffer.len - self.len)];
+                @memcpy(self.buffer[self.len..][0..taken.len], taken);
+                self.len += taken.len;
+            }
+            return self;
+        }
+
+        pub fn text(self: *const Refusal) []const u8 {
+            return self.buffer[0..self.len];
+        }
+    };
 
     /// Send `method` with `params` (a JSON object's text) - on `session_id`
     /// when given - and return the response's text (owned by `gpa`). A
-    /// response with an error fails.
+    /// response with an error fails (`refusal` has it).
     pub fn call(self: *Session, method: []const u8, params: []const u8, session_id: ?[]const u8) ![]u8 {
         const id = self.next_id;
         self.next_id += 1;
@@ -195,6 +217,7 @@ pub const Session = struct {
             const text = try self.ws.readText(self.gpa);
             if (responseId(text) == id) {
                 if (std.mem.indexOf(u8, text, "\"error\":") != null and std.mem.indexOf(u8, text, "\"result\":") == null) {
+                    self.refusal = .of(method, text);
                     self.gpa.free(text);
                     return error.CdpCommandFailed;
                 }
@@ -311,6 +334,14 @@ pub fn simulatePressure(session: *Session, level: []const u8) !void {
 }
 
 const testing = std.testing;
+
+test "a refused command is remembered by its method and the answer, cut where there is no room for more" {
+    const short: Session.Refusal = .of("Page.navigate", "{\"id\":3,\"error\":{}}");
+    try testing.expectEqualStrings("Page.navigate: {\"id\":3,\"error\":{}}", short.text());
+    const long: Session.Refusal = .of("Page.navigate", &@as([400]u8, @splat('x')));
+    try testing.expectEqualStrings("Page.navigate: xx", long.text()[0..17]);
+    try testing.expectEqual(long.buffer.len, long.text().len);
+}
 
 test "frame headers: the three length forms, masked" {
     var h: [14]u8 = undefined;

@@ -12,29 +12,12 @@ const testing = std.testing;
 const crane = @import("crane");
 const cli = crane.browser_cli;
 const Site = @import("md1_site.zig").Site;
-
-const Run = struct {
-    code: u8,
-    out: std.Io.Writer.Allocating,
-    err: std.Io.Writer.Allocating,
-
-    fn deinit(self: *Run) void {
-        self.out.deinit();
-        self.err.deinit();
-    }
-};
-
-fn runDump(args: []const []const u8) !Run {
-    var bad: []const u8 = "";
-    const options = try cli.parse(args, &bad);
-    var run: Run = .{ .code = 0, .out = .init(testing.allocator), .err = .init(testing.allocator) };
-    errdefer run.deinit();
-    run.code = try cli.runDump(testing.allocator, "crane", options, &run.out.writer, &run.err.writer);
-    return run;
-}
+const dump_run = @import("dump_run.zig");
+const both_ways = dump_run.both_ways;
+const runDump = dump_run.runDump;
 
 /// The run's one JSON line, parsed. OWNED: deinit.
-fn jsonLine(run: *Run) !std.json.Parsed(std.json.Value) {
+fn jsonLine(run: *dump_run.Run) !std.json.Parsed(std.json.Value) {
     return std.json.parseFromSlice(std.json.Value, testing.allocator, std.mem.trimEnd(u8, run.out.written(), "\n"), .{});
 }
 
@@ -76,19 +59,20 @@ test "crane --html-dump=markdown --wait-until=networkidle dumps a page whose con
     const url = try site.url(testing.allocator, "/late");
     defer testing.allocator.free(url);
 
-    {
-        var run = try runDump(&.{ "--html-dump=markdown", "--json", "--wait-until=networkidle", "--timeout=20000", url });
+    for (both_ways) |processes| {
+        const before = site.count("/late.txt");
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--json", "--wait-until=networkidle", "--timeout=20000", url });
         defer run.deinit();
         try testing.expectEqual(@as(u8, 0), run.code);
         const line = try jsonLine(&run);
         defer line.deinit();
         try testing.expect(!field(line.value, "timed_out").bool);
         try testing.expectEqualStrings("# Late\n\narrived by fetch\n", field(line.value, "markdown").string);
-        try testing.expectEqual(@as(u32, 1), site.count("/late.txt"));
+        try testing.expectEqual(before + 1, site.count("/late.txt"));
     }
-    {
+    for (both_ways) |processes| {
         // At its load the fetch has not even started.
-        var run = try runDump(&.{ "--html-dump=markdown", "--json", url });
+        var run = try runDump(processes, &.{ "--html-dump=markdown", "--json", url });
         defer run.deinit();
         const line = try jsonLine(&run);
         defer line.deinit();
@@ -98,11 +82,13 @@ test "crane --html-dump=markdown --wait-until=networkidle dumps a page whose con
 }
 
 test "crane --dump-dom --wait-until=networkidle with no URL: the first window's about:blank goes network-idle and is dumped" {
-    var run = try runDump(&.{ "--dump-dom", "--json", "--wait-until=networkidle", "--timeout=20000" });
-    defer run.deinit();
-    try testing.expectEqual(@as(u8, 0), run.code);
-    const line = try jsonLine(&run);
-    defer line.deinit();
-    try testing.expect(!field(line.value, "timed_out").bool);
-    try testing.expectEqualStrings("<html><head></head><body></body></html>\n", field(line.value, "html").string);
+    for (both_ways) |processes| {
+        var run = try runDump(processes, &.{ "--dump-dom", "--json", "--wait-until=networkidle", "--timeout=20000" });
+        defer run.deinit();
+        try testing.expectEqual(@as(u8, 0), run.code);
+        const line = try jsonLine(&run);
+        defer line.deinit();
+        try testing.expect(!field(line.value, "timed_out").bool);
+        try testing.expectEqualStrings("<html><head></head><body></body></html>\n", field(line.value, "html").string);
+    }
 }

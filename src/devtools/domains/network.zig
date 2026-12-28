@@ -24,6 +24,7 @@ const rules_mod = @import("network_rules.zig");
 const network_resource = @import("network_resource.zig");
 
 const N = protocol.Network;
+const log = std.log.scoped(.devtools);
 const NetworkResources = network_resources.NetworkResources;
 
 /// Per-session state of the domain.
@@ -166,6 +167,7 @@ pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
     state.resources.?.setLimits(total, one);
     state.max_post_data_size = network_resources.mostPostData(params.maxPostDataSize, one);
     state.enabled = true;
+    session.link.hearNetwork(true);
     // Headers and rules set while disabled apply from now on.
     if (state.extra_headers.len > 0) try applyHeaders(session);
     if (state.rules.network_rules.items.len > 0) try applyRules(session);
@@ -176,6 +178,7 @@ pub fn enable(session: *PageSession, params: N.enable.Params) !N.enable.Result {
 /// cleared (`extra_headers_.clear()`).
 pub fn disable(session: *PageSession, _: N.disable.Params) !N.disable.Result {
     clear(session);
+    session.link.hearNetwork(false);
     return .{};
 }
 
@@ -448,7 +451,7 @@ fn jarOf(session: *PageSession) ?*cookiestore.CookieJar {
 /// the URL of the page and of each of its frames, breadth first
 /// (ComputeCookieURLs: each frame's last committed URL). The page's
 /// partition is its top-level document's site.
-pub fn getCookies(session: *PageSession, params: N.getCookies.Params) !N.getCookies.Result {
+pub fn getCookies(session: *PageSession, params: N.getCookies.Params, reply: dispatch_mod.Reply(N.getCookies)) !void {
     const jar = jarOf(session) orelse return session.failWithCode(.internal_error, "Internal error");
     const arena = session.arena.?;
     const top = frames.navigable(session, session.tab);
@@ -468,7 +471,12 @@ pub fn getCookies(session: *PageSession, params: N.getCookies.Params) !N.getCook
         }
         break :blk list.items;
     };
-    return .{ .cookies = try cookies.forUrls(arena, jar, urls, top_url) };
+    // In a process of its own the page knows the URLs, and the browser the cookies.
+    if (session.link.away) |away| {
+        away.cookies_of(away.context, away.line, reply.id, urls, top_url);
+        return reply.drop();
+    }
+    reply.ok(.{ .cookies = try cookies.forUrls(arena, jar, urls, top_url) });
 }
 
 /// NetworkHandler::GetAllCookies: every cookie of the browser context.
@@ -500,6 +508,18 @@ pub fn clearBrowserCache(session: *PageSession, _: N.clearBrowserCache.Params) !
     network.clearCaches();
     return .{};
 }
+
+/// Network.clearBrowserCache on the session of a page that has a process of its own, on the
+/// devtools thread: its browser context's caches are this process's (GitHub #691).
+pub const DevtoolsThread = struct {
+    const targets = @import("../targets.zig");
+
+    pub fn clearBrowserCache(session: *targets.Session, _: N.clearBrowserCache.Params) !N.clearBrowserCache.Result {
+        const remote = session.target.?.context.side.remote orelse return session.fail("Target closed");
+        if (remote.profile.scope.existing(fetch.network.NetworkContext)) |network| network.clearCaches();
+        return .{};
+    }
+};
 
 /// Network.setCookie and Network.setCookies, whose params are read here
 /// rather than as the generated types: Chrome takes a sameSite or priority
@@ -575,13 +595,23 @@ fn internalError(link: *SessionLink, id: i64, err: anyerror) void {
     dispatch_mod.sendError(link, id, @backingInt(json_rpc.Code.internal_error), message, null);
 }
 
+/// Whether `command` is one that `answerWithJar` answers whole: Network.getCookies with no
+/// URLs is for those of the page's frames, which its Browser knows.
+pub fn isOfCookies(command: *const json_rpc.Command) bool {
+    for ([_][]const u8{ N.getAllCookies.method, N.deleteCookies.method, N.clearBrowserCookies.method, N.setCookie.method, N.setCookies.method }) |method| {
+        if (std.mem.eql(u8, command.method, method)) return true;
+    }
+    if (!std.mem.eql(u8, command.method, N.getCookies.method)) return false;
+    return command.params == .object and command.params.object.get("urls") != null;
+}
+
 /// A crashed tab's cookie commands (GH #420), answered on the devtools
 /// thread from the cookies its crash kept (browser_side.CrashKeep.jar), as
 /// Chrome's NetworkHandler answers them from the browser context while the
 /// renderer is gone (wpt-results/lanes/crash420/evidence/probe/
 /// result2-chrome-state.txt): getCookies with no URLs has no frame to read
-/// them from - none. False for any other method.
-pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, arena: Allocator, command: *const json_rpc.Command) bool {
+/// them from - none. False for any other method. `page_url`: the page's, whose partition is seen.
+pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, arena: Allocator, command: *const json_rpc.Command, page_url: ?[]const u8) bool {
     const method = command.method;
     const Which = enum { get_all, get, delete, clear, set_cookie, set_cookies };
     const which: Which = if (std.mem.eql(u8, method, N.getAllCookies.method)) .get_all else if (std.mem.eql(u8, method, N.getCookies.method)) .get else if (std.mem.eql(u8, method, N.deleteCookies.method)) .delete else if (std.mem.eql(u8, method, N.clearBrowserCookies.method)) .clear else if (std.mem.eql(u8, method, N.setCookie.method)) .set_cookie else if (std.mem.eql(u8, method, N.setCookies.method)) .set_cookies else return false;
@@ -601,7 +631,7 @@ pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, arena: All
                 dispatch_mod.sendError(link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", @errorName(err));
                 return true;
             };
-            const listed = cookies.forUrls(arena, jar, params.urls orelse &.{}, null) catch |err| return blk: {
+            const listed = cookies.forUrls(arena, jar, params.urls orelse &.{}, page_url) catch |err| return blk: {
                 internalError(link, command.id, err);
                 break :blk true;
             };
@@ -643,86 +673,105 @@ const dispatch_mod = @import("../dispatch.zig");
 const SessionLink = @import("../outbound.zig").SessionLink;
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
-/// NetworkHandler's and InspectorNetworkAgent's state a crashed tab's reload
-/// restores: enabled with its limits, the cache bypass, the blocked URLs, the
-/// extra headers and conditions rules (the browser's), and the tab's offline
-/// state when this session set it. Kept bodies are the crashed renderer's: gone.
-pub const Carry = struct {
+/// NetworkHandler's and InspectorNetworkAgent's state: enabled with its limits,
+/// the cache bypass, the blocked URLs, the extra headers and conditions rules
+/// (the browser's), and the tab's offline state when this session set it. Kept
+/// bodies are those of a page that is gone: gone with it.
+pub const Kept = struct {
     enabled: bool = false,
     cache_disabled: bool = false,
     bypass_service_worker: bool = false,
     max_post_data_size: u64 = 0,
     max_total: u64 = network_resources.default_total_buffer_size,
     max_resource: u64 = network_resources.default_resource_buffer_size,
-    /// OWNED: moved from the state.
-    extra_headers: []host_overrides.ExtraHeader = &.{},
-    rules: host_overrides.HostOverrides = .{},
+    extra_headers: []const Header = &.{},
+    rules: []const Rule = &.{},
     by_rule: bool = false,
-    blocked: rules_mod.BlockedUrls = .{},
+    blocked: N.setBlockedURLs.Params = .{},
     offline: bool = false,
+
+    pub const Header = struct { name: []const u8, value: []const u8 };
+    pub const Rule = struct { url_pattern: []const u8, conditions: rules_mod.NetworkConditions };
 };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
+pub fn keep(session: *PageSession, arena: Allocator) Allocator.Error!Kept {
     const s = &session.states.Network;
-    carry.* = .{
+    const extra_headers = try arena.alloc(Kept.Header, s.extra_headers.len);
+    for (s.extra_headers, extra_headers) |header, *out| out.* = .{ .name = header.name, .value = header.value };
+    const rules = try arena.alloc(Kept.Rule, s.rules.network_rules.items.len);
+    for (s.rules.network_rules.items, rules) |rule, *out| out.* = .{ .url_pattern = rule.url_pattern, .conditions = rule.conditions };
+    var kept: Kept = .{
         .enabled = s.enabled,
         .cache_disabled = s.cache_disabled,
         .bypass_service_worker = s.bypass_service_worker,
         .max_post_data_size = s.max_post_data_size,
-        .extra_headers = s.extra_headers,
-        .rules = s.rules,
+        .extra_headers = extra_headers,
+        .rules = rules,
         .by_rule = s.by_rule,
-        .blocked = s.blocked,
+        .blocked = try s.blocked.asGiven(arena),
     };
     if (s.resources) |r| {
-        carry.max_total = r.max_total;
-        carry.max_resource = r.max_resource;
+        kept.max_total = r.max_total;
+        kept.max_resource = r.max_resource;
     }
-    s.extra_headers = &.{};
-    s.rules = .{};
-    s.blocked = .{};
     if (frames.navigable(session, session.tab)) |bc| {
-        carry.offline = bc.host_overrides.network_state_owner == @intFromPtr(session) and bc.host_overrides.network_state_offline;
+        kept.offline = bc.host_overrides.network_state_owner == @intFromPtr(session) and bc.host_overrides.network_state_offline;
     }
+    return kept;
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    restoreRules(session, kept) catch |err| log.warn("devtools: a session's network rules are not in its tab's next page: {t}", .{err});
     const s = &session.states.Network;
-    s.cache_disabled = carry.cache_disabled;
-    s.bypass_service_worker = carry.bypass_service_worker;
-    s.max_post_data_size = carry.max_post_data_size;
-    freeHeaders(session);
-    s.extra_headers = carry.extra_headers;
-    carry.extra_headers = &.{};
-    s.rules.freeNetworkConditions(session.allocator);
-    s.rules = carry.rules;
-    s.by_rule = carry.by_rule;
-    carry.rules = .{};
-    s.blocked.deinit(session.allocator);
-    s.blocked = carry.blocked;
-    carry.blocked = .{};
-    if (carry.enabled) {
+    s.cache_disabled = kept.cache_disabled;
+    s.bypass_service_worker = kept.bypass_service_worker;
+    s.max_post_data_size = kept.max_post_data_size;
+    if (kept.enabled) {
         if (s.resources == null) s.resources = NetworkResources.init(session.allocator);
-        s.resources.?.setLimits(carry.max_total, carry.max_resource);
+        s.resources.?.setLimits(kept.max_total, kept.max_resource);
         s.enabled = true;
+        session.link.hearNetwork(true);
         if (s.extra_headers.len > 0) applyHeaders(session) catch {};
     }
-    if (s.rules.network_rules.items.len > 0 and (carry.enabled or s.by_rule)) applyRules(session) catch {};
-    if (carry.offline) if (frames.navigable(session, session.tab)) |bc| {
+    if (s.rules.network_rules.items.len > 0 and (kept.enabled or s.by_rule)) applyRules(session) catch {};
+    if (kept.offline) if (frames.navigable(session, session.tab)) |bc| {
         _ = setOffLine(session, bc, @intFromPtr(session), true);
     };
 }
 
-pub fn freeCarry(allocator: Allocator, carry: *Carry) void {
-    for (carry.extra_headers) |h| {
-        allocator.free(h.name);
-        allocator.free(h.value);
+/// The headers, the conditions and the blocked addresses, each compiled anew from
+/// what the client gave.
+fn restoreRules(session: *PageSession, kept: *const Kept) !void {
+    const allocator = session.allocator;
+    const s = &session.states.Network;
+    const extra_headers = try allocator.alloc(host_overrides.ExtraHeader, kept.extra_headers.len);
+    @memset(extra_headers, .{ .name = "", .value = "" });
+    freeHeaders(session);
+    s.extra_headers = extra_headers;
+    for (kept.extra_headers, extra_headers) |header, *out| {
+        out.name = try allocator.dupe(u8, header.name);
+        out.value = try allocator.dupe(u8, header.value);
     }
-    if (carry.extra_headers.len > 0) allocator.free(carry.extra_headers);
-    carry.rules.freeNetworkConditions(allocator);
-    carry.blocked.deinit(allocator);
-    carry.* = .{};
+
+    const rules = try allocator.alloc(rules_mod.NetworkRule, kept.rules.len);
+    @memset(rules, .{});
+    defer rules_mod.freeRules(allocator, rules);
+    for (kept.rules, rules) |rule, *out| {
+        out.url_pattern = rule.url_pattern;
+        out.conditions = rule.conditions;
+        if (rule.url_pattern.len > 0) out.matcher = try rules_mod.PatternMatcher.create(allocator, rule.url_pattern);
+    }
+    try s.rules.setNetworkConditions(allocator, 0, rules);
+    s.by_rule = kept.by_rule;
+
+    switch (try rules_mod.BlockedUrls.read(allocator, kept.blocked)) {
+        .list => |list| {
+            s.blocked.deinit(allocator);
+            s.blocked = list;
+        },
+        .bad_pattern => return error.ParseFailed,
+    }
 }

@@ -202,6 +202,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
         .hears_certificate = hearsCertificate,
+        .watches = watches,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -393,16 +394,16 @@ fn pageEncodingOf(request: *const InternalRequest) ?@import("body_text.zig").Enc
 /// (frames.loaderToken - Chrome's loaderId IS the navigation request's
 /// requestId), any other a counter in Chrome's "<n>.<counter>" form.
 pub fn requestIdText(session: *const PageSession, id: u64, buffer: *[48]u8) []const u8 {
-    return requestIdTextFor(session.side.?.token, id, buffer);
+    return requestIdTextFor(session.side.?.own_token, id, buffer);
 }
 
-/// requestIdText from the Browser's devtools token alone (the Log entries'
+/// requestIdText from the Browser's own token alone (the Log entries'
 /// call sites hold the BrowserSide, not a session).
-pub fn requestIdTextFor(browser_token: u64, id: u64, buffer: *[48]u8) []const u8 {
+pub fn requestIdTextFor(own_token: u64, id: u64, buffer: *[48]u8) []const u8 {
     if (id & counter_bit != 0) {
-        return std.fmt.bufPrint(buffer, "{d}.{d}", .{ browser_token % 100000, id & ~counter_bit }) catch "";
+        return std.fmt.bufPrint(buffer, "{d}.{d}", .{ own_token % 100000, id & ~counter_bit }) catch "";
     }
-    const token = frames.loaderTokenOf(browser_token, id);
+    const token = frames.loaderTokenOf(own_token, id);
     @memcpy(buffer[0..32], token.slice());
     return buffer[0..32];
 }
@@ -413,13 +414,13 @@ pub fn parseRequestId(session: *const PageSession, text: []const u8) ?u64 {
     const side = session.side orelse return null;
     if (std.mem.indexOfScalar(u8, text, '.')) |dot| {
         const prefix = std.fmt.parseInt(u64, text[0..dot], 10) catch return null;
-        if (prefix != side.token % 100000) return null;
+        if (prefix != side.own_token % 100000) return null;
         const counter = std.fmt.parseInt(u64, text[dot + 1 ..], 10) catch return null;
         if (counter & counter_bit != 0) return null;
         return counter | counter_bit;
     }
     const ref = ids.parseFrameId(text) orelse return null;
-    if (ref.browser_token != side.token) return null;
+    if (ref.browser_token != side.own_token) return null;
     // A loader token is frames.loaderToken's, its flag bit set: the id is
     // the one whose token this is.
     const candidate = ref.navigable_id & ~counter_bit;
@@ -570,6 +571,22 @@ fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
     return sessionsWith(side, who.tab, "Network", &buffer).len != 0;
 }
 
+/// In a page's process the browser's says the two ExtraInfo events, which has the cookies
+/// (remote_renderer.zig `NetworkTold`): for whom, and of which request.
+fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.NetworkRequest.Watched {
+    const side = sideOf(context) orelse return null;
+    const who = attributed(side, request) orelse return null;
+    var buffer: [16]*PageSession = undefined;
+    if (sessionsWith(side, who.tab, "Network", &buffer).len == 0) return null;
+    return .{ .request = request.request_id, .tab = who.tab, .worker = 0 };
+}
+
+/// Whether the browser's process says what goes over the network (`watches`).
+pub fn isToldElsewhere(request: *const InternalRequest) bool {
+    const network = request.network orelse return false;
+    return network.channel != null;
+}
+
 /// Network.requestWillBeSentExtraInfo: the headers as they go over the
 /// network - what HTTP-network-or-cache fetch added (User-Agent,
 /// Accept-Encoding, Accept-Language, Referer, Origin, Sec-Fetch-*, Cookie)
@@ -579,6 +596,7 @@ fn hearsCertificate(context: *anyopaque, request: *const InternalRequest) bool {
 fn requestSent(context: *anyopaque, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest) void {
     const side = sideOf(context) orelse return;
     if (requestInfo(side, request.request_id)) |info| info.answered.goes(side.allocator);
+    if (isToldElsewhere(request)) return;
     const who = attributed(side, request) orelse return;
     var buffer: [16]*PageSession = undefined;
     const sessions = sessionsWith(side, who.tab, "Network", &buffer);
@@ -610,6 +628,7 @@ fn responseHeadReceived(context: *anyopaque, request: *const InternalRequest, ne
         info.extra_info = true;
         info.answered.comes(side.allocator, network_response);
     }
+    if (isToldElsewhere(request)) return;
     var buffer: [16]*PageSession = undefined;
     const sessions = sessionsWith(side, who.tab, "Network", &buffer);
     if (sessions.len == 0) return;
@@ -657,7 +676,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     const preflight = request.preflight_of != null;
     if (response.status >= 400 and !preflight and !iconToldOf(side, request, response.status)) {
         var log_id_buffer: [48]u8 = undefined;
-        log_domain.errorResponse(side, who.tab, request.currentUrl(), requestIdTextFor(side.token, request.request_id, &log_id_buffer), response.status, response.status_message);
+        log_domain.errorResponse(side, who.tab, request.currentUrl(), requestIdTextFor(side.own_token, request.request_id, &log_id_buffer), response.status, response.status_message);
     }
     const info = requestInfo(side, request.request_id);
     var buffer: [16]*PageSession = undefined;
@@ -762,7 +781,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
     if (refusal) |told| if (told.said) |said| log_domain.refused(side, who.tab, said, page);
     var buffer: [16]*PageSession = undefined;
     var id_buffer: [48]u8 = undefined;
-    if (failure.blocked) |why| issues.blockedByResponse(side, who.tab, who.frame, requestIdTextFor(side.token, request.request_id, &id_buffer), request.currentUrl(), why);
+    if (failure.blocked) |why| issues.blockedByResponse(side, who.tab, who.frame, requestIdTextFor(side.own_token, request.request_id, &id_buffer), request.currentUrl(), why);
     for (sessionsWith(side, who.tab, "Network", &buffer)) |s| {
         s.emit(N.loadingFailed, .{
             .requestId = requestIdText(s, request.request_id, &id_buffer),
@@ -774,7 +793,7 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
             .corsErrorStatus = if (refusal) |told| told.cors else null,
         });
     }
-    if (failure.logged) log_domain.loadingFailed(side, who.tab, request.currentUrl(), requestIdTextFor(side.token, request.request_id, &id_buffer), failure.error_text, if (refusal) |told| told.cors != null else false);
+    if (failure.logged) log_domain.loadingFailed(side, who.tab, request.currentUrl(), requestIdTextFor(side.own_token, request.request_id, &id_buffer), failure.error_text, if (refusal) |told| told.cors != null else false);
 }
 
 /// The URL of the document that navigable `frame` shows, in `arena`; "" for
@@ -868,6 +887,6 @@ fn webSocket(context: *anyopaque, id: u64, global: *anyopaque, event: observer.W
     if (event == .closed) _ = state.web_sockets.swapRemove(named);
     var buffer: [16]*PageSession = undefined;
     var id_buffer: [48]u8 = undefined;
-    @import("websocket_events.zig").tell(side.allocator, sessionsWith(side, tab, "Network", &buffer), requestIdTextFor(side.token, named, &id_buffer), event);
+    @import("websocket_events.zig").tell(side.allocator, sessionsWith(side, tab, "Network", &buffer), requestIdTextFor(side.own_token, named, &id_buffer), event);
     return named;
 }

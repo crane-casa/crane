@@ -67,6 +67,29 @@ pub const BlobURLEntry = struct {
     valid: bool,
 };
 
+/// The blob URLs of the user agent that this store has not: other processes', where each page
+/// has one of its own (dom/blob_urls_away.zig; GitHub #691).
+pub const OtherBlobURLs = struct {
+    context: *anyopaque,
+    /// This store has a new entry, or has lost one. Under its lock.
+    made: *const fn (context: *anyopaque, uuid: []const u8, storage_key: []const u8, origin_nonce: ?u128) void,
+    gone: *const fn (context: *anyopaque, uuid: []const u8) void,
+    /// `BlobURLStore.revokeObjectURL` for a URL that is none of this store's.
+    revoke: *const fn (context: *anyopaque, url: []const u8, storage_key: []const u8) void,
+    /// Whether another one has `url`. The thread waits, as for the next.
+    has: *const fn (context: *anyopaque, url: []const u8) bool,
+    /// The entry of `url`, its data `allocator`'s.
+    find: *const fn (context: *anyopaque, url: []const u8, allocator: std.mem.Allocator) std.mem.Allocator.Error!?Found,
+
+    pub const Found = struct {
+        /// One reference, the caller's.
+        blob: *BlobData,
+        /// OWNED.
+        storage_key: []u8,
+        origin_nonce: ?u128,
+    };
+};
+
 /// The user agent's blob URL store (File API 8.1: "The user agent must
 /// maintain a blob URL store").
 ///
@@ -110,6 +133,10 @@ pub const BlobURLStore = struct {
     /// Browser's fetch still reads the entry it resolved
     /// (`BlobData.copyForRegistry`; [ruling conc1-31]).
     shared: bool = false,
+
+    /// Who has the user agent's others. Set before the first entry. BORROWED: there as long
+    /// as the store is used.
+    others: ?*const OtherBlobURLs = null,
 
     /// Map from UUID string to blob entry
     entries: std.StringHashMap(BlobURLEntry),
@@ -231,11 +258,7 @@ pub const BlobURLStore = struct {
         const url = try std.fmt.allocPrint(allocator, "blob:{s}/{s}", .{ origin, uuid });
         errdefer allocator.free(url);
 
-        const captured = try CapturedEntry.create(self.allocator, storage_key, origin_nonce, held, .{
-            .retain = &retainPayload,
-            .release = &releasePayload,
-            .read = &readPayload,
-        });
+        const captured = try CapturedEntry.create(self.allocator, storage_key, origin_nonce, held, payload_operations);
         errdefer captured.release();
 
         // Store the entry. It holds the blob for as long as it is in the
@@ -252,6 +275,7 @@ pub const BlobURLStore = struct {
             .environment = environment,
             .valid = true,
         });
+        if (self.others) |others| others.made(others.context, uuid, captured.storage_key, origin_nonce);
 
         return url;
     }
@@ -259,14 +283,38 @@ pub const BlobURLStore = struct {
     /// File API "resolve a blob URL": capture the complete URL, excluding
     /// its fragment. Access is checked later by the retained entry's read.
     pub fn capture(self: *BlobURLStore, url: []const u8) ?*CapturedEntry {
+        const uuid = uuidOf(url) orelse return null;
+        if (self.entryOf(uuid)) |own| {
+            if (isURLOf(url, uuid, own.storage_key)) return own;
+            own.release();
+            return null;
+        }
+        return self.captureOther(url, uuid);
+    }
+
+    /// The entry that is this store's own under `uuid`: a reference of the caller's.
+    pub fn entryOf(self: *BlobURLStore, uuid: []const u8) ?*CapturedEntry {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        const key = url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
-        const uuid = self.extractUUID(key) orelse return null;
         const entry = self.entries.get(uuid) orelse return null;
-        if (!entry.valid or !matchesEntryURL(key, uuid, entry.origin)) return null;
-        return entry.captured.retain();
+        return if (entry.valid) entry.captured.retain() else null;
     }
+
+    /// `capture` of a URL that another process's store has: a copy, which is none of this one.
+    fn captureOther(self: *BlobURLStore, url: []const u8, uuid: []const u8) ?*CapturedEntry {
+        const others = self.others orelse return null;
+        const found = (others.find(others.context, url, self.allocator) catch return null) orelse return null;
+        defer self.allocator.free(found.storage_key);
+        defer found.blob.deinit();
+        if (!isURLOf(url, uuid, found.storage_key)) return null;
+        return CapturedEntry.create(self.allocator, found.storage_key, found.origin_nonce, found.blob, payload_operations) catch null;
+    }
+
+    const payload_operations: CapturedEntry.Operations = .{
+        .retain = &retainPayload,
+        .release = &releasePayload,
+        .read = &readPayload,
+    };
 
     fn retainPayload(ptr: *anyopaque) void {
         const blob: *BlobData = @ptrCast(@alignCast(ptr));
@@ -306,8 +354,11 @@ pub const BlobURLStore = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         // Extract UUID from URL (after last '/')
-        const uuid = self.extractUUID(url) orelse return;
-        const entry = self.entries.get(uuid) orelse return;
+        const uuid = extractUUID(url) orelse return;
+        const entry = self.entries.get(uuid) orelse {
+            if (self.others) |others| others.revoke(others.context, url, storage_key);
+            return;
+        };
         if (!matchesEntryURL(url, uuid, entry.origin)) return;
         if (!std.mem.eql(u8, entry.storage_key, storage_key)) return;
 
@@ -319,12 +370,13 @@ pub const BlobURLStore = struct {
     /// ask before comparing the entry's environment's origin - the URL's
     /// own - with the source's top-level origin.
     pub fn hasEntry(self: *BlobURLStore, url: []const u8) bool {
-        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        const key = url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
-        const uuid = self.extractUUID(key) orelse return false;
-        const entry = self.entries.get(uuid) orelse return false;
-        return entry.valid and matchesEntryURL(key, uuid, entry.origin);
+        const uuid = uuidOf(url) orelse return false;
+        if (self.entryOf(uuid)) |own| {
+            defer own.release();
+            return isURLOf(url, uuid, own.storage_key);
+        }
+        const others = self.others orelse return false;
+        return others.has(others.context, url);
     }
 
     /// Remove every entry whose environment is `environment`, releasing each
@@ -366,6 +418,7 @@ pub const BlobURLStore = struct {
     fn removeEntry(self: *BlobURLStore, uuid: []const u8) void {
         const kv = self.entries.fetchRemove(uuid) orelse return;
         self.guard.noteRemoval(&self.entries);
+        if (self.others) |others| others.gone(others.context, kv.key);
         self.allocator.free(kv.key);
         kv.value.captured.release();
     }
@@ -383,17 +436,10 @@ pub const BlobURLStore = struct {
     /// (`deinit`) when done with the bytes. A borrowed pointer could be freed
     /// by a revoke on another thread before the caller had copied them.
     pub fn resolve(self: *BlobURLStore, url: []const u8, access: Access) ?*BlobData {
-        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        // Step 3. Input is a serialized URL; the first '#' begins its
-        // fragment, including any slashes or query characters after it.
-        const key = url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
-        const uuid = self.extractUUID(key) orelse return null;
-
-        const entry = self.entries.get(uuid) orelse return null;
-        // Step 4. Keep the UUID index, but match the full key, as Chromium's
+        // Steps 3 and 4. Keep the UUID index, but match the full key, as Chromium's
         // BlobUrlRegistry::GetBlobFromUrl does after ClearUrlFragment.
-        if (!matchesEntryURL(key, uuid, entry.origin)) return null;
+        const entry = self.capture(url) orelse return null;
+        defer entry.release();
 
         // "Obtain a blob object" steps 1-3.
         switch (access) {
@@ -401,11 +447,8 @@ pub const BlobURLStore = struct {
             .top_level_navigation, .top_level_self_fetch => {},
         }
 
-        if (!entry.valid) {
-            return null;
-        }
-
-        return entry.blob.retain();
+        const blob: *BlobData = @ptrCast(@alignCast(entry.payload));
+        return blob.retain();
     }
 
     /// Navigation still supplies its pre-identity key until streamnav
@@ -460,10 +503,25 @@ pub const BlobURLStore = struct {
         );
     }
 
-    /// Extract the UUID from a blob URL.
-    fn extractUUID(self: *BlobURLStore, url: []const u8) ?[]const u8 {
-        _ = self;
+    /// The UUID of the entry that `url` may name (File API 8.3, resolve a blob URL, step 3:
+    /// serialized with the exclude fragment flag). The first '#' of a serialized URL begins its
+    /// fragment, including any slashes or query characters after it.
+    pub fn uuidOf(url: []const u8) ?[]const u8 {
+        return extractUUID(withoutFragment(url));
+    }
 
+    /// Whether `url`, whose UUID is `uuid` (`uuidOf`), is the URL of the entry with
+    /// `storage_key`: the whole of it, and not its end alone.
+    pub fn isURLOf(url: []const u8, uuid: []const u8, storage_key: []const u8) bool {
+        return matchesEntryURL(withoutFragment(url), uuid, originOfKey(storage_key));
+    }
+
+    fn withoutFragment(url: []const u8) []const u8 {
+        return url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
+    }
+
+    /// Extract the UUID from a blob URL.
+    fn extractUUID(url: []const u8) ?[]const u8 {
         // URL format: blob:<origin>/<uuid>
         if (!std.mem.startsWith(u8, url, "blob:")) {
             return null;

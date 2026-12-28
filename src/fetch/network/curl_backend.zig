@@ -22,6 +22,7 @@ const backend = @import("backend.zig");
 const address_space = @import("address_space.zig");
 const NetworkBackend = backend.NetworkBackend;
 const NetworkRequest = backend.NetworkRequest;
+const Route = backend.Route;
 const NetworkResponse = backend.NetworkResponse;
 const NetworkError = backend.NetworkError;
 const HttpVersion = backend.HttpVersion;
@@ -176,7 +177,7 @@ pub fn globalReferences() usize {
 ///     .body = null,
 /// };
 ///
-/// var response = try backend.backend().send(allocator, &request);
+/// var response = try backend.getBackend().send(allocator, &request, &.{});
 /// defer response.deinit();
 /// ```
 pub const LibcurlBackend = struct {
@@ -544,7 +545,7 @@ pub const LibcurlBackend = struct {
         }
     };
 
-    fn sendImpl(ptr: *anyopaque, allocator: Allocator, request: *const NetworkRequest) NetworkError!NetworkResponse {
+    fn sendImpl(ptr: *anyopaque, allocator: Allocator, request: *const NetworkRequest, route: *const Route) NetworkError!NetworkResponse {
         const self: *Self = @ptrCast(@alignCast(ptr));
 
         // Reset abort flag
@@ -565,7 +566,7 @@ pub const LibcurlBackend = struct {
         }
 
         self.requests_sent = 0;
-        const transfer = try Transfer.create(allocator, request, .{
+        const transfer = try Transfer.create(allocator, request, route, .{
             .aborted = &self.aborted,
         });
         defer transfer.destroy();
@@ -609,7 +610,7 @@ pub const LibcurlBackend = struct {
         multi.wakeup();
     }
 
-    fn configureRequest(handle: *curl.CURL, request: *const NetworkRequest, ctx: *CallbackContext) !void {
+    fn configureRequest(handle: *curl.CURL, request: *const NetworkRequest, route: *const Route, ctx: *CallbackContext) !void {
         // URL (must be null-terminated, stored in ctx to persist until request completes)
         ctx.url_z = try ctx.allocator.dupeSentinel(u8, request.url, 0);
         _ = curl.easy_setopt(handle, curl.CURLOPT_URL, ctx.url_z.?.ptr);
@@ -747,7 +748,7 @@ pub const LibcurlBackend = struct {
         ctx.require_http2 = request.require_http2;
         ctx.tells_certificate = request.tells_certificate;
         ctx.reach = request.reach;
-        if (request.network) |context| ctx.overrides = context.address_overrides;
+        if (route.network) |context| ctx.overrides = context.address_overrides;
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQFUNCTION, beforeEachRequest);
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQDATA, @as(?*anyopaque, @ptrCast(ctx)));
         ctx.safe = request.isSafe();
@@ -799,16 +800,16 @@ pub const LibcurlBackend = struct {
         // the same way for a WebSocket handshake. The `User-Agent` is in the
         // request's own header list (HTTP-network-or-cache fetch 8.15).
         try kit_curl.options.apply(handle, ctx.allocator, .{
-            .proxy = if (request.proxy) |proxy| .{
+            .proxy = if (route.proxy) |proxy| .{
                 .url = proxy.url,
                 .username = proxy.username,
                 .password = proxy.password,
                 .no_proxy = proxy.no_proxy,
             } else null,
-            .verify_peer = request.cert_options.verify_peer,
-            .verify_host = request.cert_options.verify_host,
-            .ca_bundle_path = request.cert_options.ca_bundle_path,
-            .trust = request.cert_options.trust,
+            .verify_peer = route.cert_options.verify_peer,
+            .verify_host = route.cert_options.verify_host,
+            .ca_bundle_path = route.cert_options.ca_bundle_path,
+            .trust = route.cert_options.trust,
             // CURL_HTTP_VERSION_2TLS above: ALPN offers h2 (and so ALPS).
             .offers_http2 = request.http_version == .http_2,
         });
@@ -981,10 +982,10 @@ pub const Transfer = struct {
         aborted: ?*std.atomic.Value(bool) = null,
     };
 
-    /// Configure a transfer for `request`. Nothing is sent until the handle
-    /// is performed. `request` is not needed afterwards: everything curl reads
+    /// Configure a transfer for `request` by `route`. Nothing is sent until the handle
+    /// is performed. Neither is needed afterwards: everything curl reads
     /// during the transfer is copied into it.
-    pub fn create(allocator: Allocator, request: *const NetworkRequest, options: Options) NetworkError!*Transfer {
+    pub fn create(allocator: Allocator, request: *const NetworkRequest, route: *const Route, options: Options) NetworkError!*Transfer {
         // curl's global state: the process's, or - with no process started
         // (a unit test) - taken once, before any handle is made.
         ensureGlobalInit() catch return NetworkError.Unknown;
@@ -1028,7 +1029,7 @@ pub const Transfer = struct {
         self.error_buf[0] = 0;
         _ = curl.easy_setopt(handle, curl.CURLOPT_ERRORBUFFER, &self.error_buf);
 
-        LibcurlBackend.configureRequest(handle, request, &self.ctx) catch {
+        LibcurlBackend.configureRequest(handle, request, route, &self.ctx) catch {
             log.warn("{s} {s}: failed to configure the request (out of memory)", .{ request.method, request.url });
             return NetworkError.OutOfMemory;
         };
@@ -1042,7 +1043,7 @@ pub const Transfer = struct {
         // no network context (a unit test's) opens its own. Joined last,
         // when nothing can fail any more: from here `destroy` lets it go,
         // after curl has let go of the handle.
-        if (request.network) |network| {
+        if (route.network) |network| {
             if (network.connectionPool(request.connection_key)) |pool| {
                 self.pool = pool;
                 self.network = network;
@@ -2361,7 +2362,7 @@ test "LibcurlBackend - a refused connection is mapped, not swallowed" {
 
     try std.testing.expectError(
         NetworkError.ConnectionRefused,
-        back.getBackend().send(allocator, &request),
+        back.getBackend().send(allocator, &request, &.{}),
     );
 }
 

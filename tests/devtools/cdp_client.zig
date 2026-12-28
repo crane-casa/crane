@@ -296,6 +296,21 @@ pub const Client = struct {
         }
     }
 
+    /// The answer to the command `id`, sent without `call` (`sendText`): among what is queued,
+    /// then on the wire. OWNED by the caller; other messages stay queued.
+    pub fn answerTo(self: *Client, id: i64) !std.json.Parsed(std.json.Value) {
+        var i: usize = 0;
+        while (true) : (i += 1) {
+            if (i == self.queued.items.len) try self.queued.append(self.allocator, (try self.receiveFromWire()) orelse return error.ConnectionClosed);
+            const parsed = std.json.parseFromSlice(std.json.Value, self.allocator, self.queued.items[i], .{ .allocate = .alloc_always }) catch return error.InvalidMessage;
+            if (at(parsed.value, "id")) |its| if (its == .integer and its.integer == id) {
+                self.allocator.free(self.queued.orderedRemove(i));
+                return parsed;
+            };
+            parsed.deinit();
+        }
+    }
+
     /// The next event named `method` (among those queued, then on the
     /// wire), OWNED by the caller; earlier messages stay queued.
     pub fn waitEvent(self: *Client, method: []const u8) !std.json.Parsed(std.json.Value) {

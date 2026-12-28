@@ -361,6 +361,16 @@ pub const Client = struct {
         return any;
     }
 
+    /// Dispatch the first message that comes before `wait_ns` of wall time has passed, with
+    /// all that is there by then: for a caller whose condition only a message can change.
+    /// Whether any came.
+    pub fn pumpNext(self: *Client, wait_ns: u64) Error!bool {
+        const text = self.link.receive(wait_ns) orelse return false;
+        try self.dispatchStray(text);
+        _ = try self.pumpQueued();
+        return true;
+    }
+
     /// pump(0): what is there now, and no more - what an earlier, time-bound
     /// pump left taken (LocalLink.pending), then the server's whole queue as
     /// one receive takes it into `pending` once those are dispatched. Not

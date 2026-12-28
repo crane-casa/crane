@@ -184,6 +184,50 @@ pub const Environment = struct {
         }
         return false;
     }
+
+    /// What it is, in plain data: BORROWED from it, its lists in `arena`.
+    pub fn describe(self: *const Environment, arena: Allocator) Allocator.Error!Description {
+        const authenticators = try arena.alloc(Description.Described, self.authenticators.items.len);
+        for (self.authenticators.items, authenticators) |va, *out| out.* = .{
+            .id = va.id,
+            .options = va.model.options,
+            .aaguid = va.model.aaguid,
+            .next_created = va.model.next_created,
+            .overrides = va.model.overrides,
+            .credentials = va.model.credentials.items,
+            .attestation = if (va.model.u2f_attestation) |a| .{ .key = a.key, .certificate = a.certificate } else null,
+        };
+        return .{ .enable_ui = self.enable_ui, .authenticators = authenticators };
+    }
+};
+
+/// An environment as another process may be told of it: plain data.
+pub const Description = struct {
+    enable_ui: bool,
+    authenticators: []const Described,
+
+    pub const Described = struct {
+        id: [36]u8,
+        options: Options,
+        aaguid: [16]u8,
+        next_created: u64,
+        overrides: authenticator.Overrides,
+        credentials: []const *const authenticator.Credential,
+        attestation: ?struct { key: authenticator.PrivateKey, certificate: []const u8 },
+
+        /// The authenticator that this describes, `allocator`'s.
+        fn model(self: *const Described, allocator: Allocator) Allocator.Error!Authenticator {
+            var made: Authenticator = .init(allocator, self.options);
+            errdefer made.deinit();
+            made.aaguid = self.aaguid;
+            made.next_created = self.next_created;
+            made.overrides = self.overrides;
+            try made.credentials.ensureTotalCapacity(allocator, self.credentials.len);
+            for (self.credentials) |credential| made.credentials.appendAssumeCapacity(try credential.clone(allocator));
+            if (self.attestation) |a| made.u2f_attestation = .{ .key = a.key, .certificate = try allocator.dupe(u8, a.certificate) };
+            return made;
+        }
+    };
 };
 
 /// A tab's WebAuthn state: its environment, when one is enabled, and the
@@ -209,50 +253,20 @@ pub const TabState = struct {
         self.environment = null;
     }
 
-    /// What a tab's virtual environment holds, copied into `allocator`: what a
-    /// crashed tab's reload restores (`restore`; GH #420 - Chrome keeps
-    /// virtual authenticators and their credentials in the browser across a
-    /// renderer's crash). Null: no environment.
-    pub fn snapshot(self: *const TabState, allocator: Allocator) Allocator.Error!?Snapshot {
-        const env = self.environment orelse return null;
-        var kept: Snapshot = .{ .enable_ui = env.enable_ui };
-        errdefer kept.deinit(allocator);
-        for (env.authenticators.items) |va| {
-            var model = try va.model.clone(allocator);
-            errdefer model.deinit();
-            try kept.authenticators.append(allocator, .{ .id = va.id, .model = model });
-        }
-        return kept;
-    }
-
-    /// The environment `kept` describes, enabled again with its
-    /// authenticators (their ids and credentials), each taken from it.
-    pub fn restore(self: *TabState, random: Random, kept: *Snapshot, allocator: Allocator) Allocator.Error!void {
-        const env = try self.enable(random, kept.enable_ui);
-        while (kept.authenticators.items.len > 0) {
-            const item = kept.authenticators.items[0];
+    /// The environment that `described` describes, enabled again with its
+    /// authenticators (their ids and credentials): what a tab's next page has of the page
+    /// before it (GH #420 - Chrome keeps virtual authenticators and their credentials in
+    /// the browser across a renderer's crash).
+    pub fn restore(self: *TabState, random: Random, described: *const Description) Allocator.Error!void {
+        const env = try self.enable(random, described.enable_ui);
+        for (described.authenticators) |*given| {
             const va = try self.allocator.create(VirtualAuthenticator);
             errdefer self.allocator.destroy(va);
-            var model = item.model.clone(self.allocator) catch |err| return err;
-            errdefer model.deinit();
-            va.* = .{ .id = item.id, .model = model };
+            va.* = .{ .id = given.id, .model = try given.model(self.allocator) };
+            errdefer va.model.deinit();
             try env.authenticators.append(self.allocator, va);
-            var gone = kept.authenticators.orderedRemove(0);
-            gone.model.deinit();
         }
-        _ = allocator;
     }
-
-    pub const Snapshot = struct {
-        enable_ui: bool = false,
-        authenticators: std.ArrayListUnmanaged(struct { id: [36]u8, model: Authenticator }) = .empty,
-
-        pub fn deinit(self: *Snapshot, allocator: Allocator) void {
-            for (self.authenticators.items) |*a| a.model.deinit();
-            self.authenticators.deinit(allocator);
-            self.* = .{};
-        }
-    };
 
     /// CDP WebAuthn.enable / the WebDriver extension's implicit enable:
     /// the environment, made when there is none (Chromium's
@@ -454,7 +468,7 @@ test "waiters hear of new authenticators and of the tab's end" {
     try std.testing.expectEqual(@as(usize, 0), removed.available);
 }
 
-test "a tab's virtual environment survives a snapshot and its restore: the same authenticator ids and credentials (GH #420)" {
+test "a tab's virtual environment is made again from its description: the same authenticator ids and credentials (GH #420)" {
     const allocator = std.testing.allocator;
     var stream: keys.TestRandom = .{ .seed = 42 };
     var tab = TabState.init(allocator);
@@ -465,11 +479,12 @@ test "a tab's virtual environment survives a snapshot and its restore: the same 
     credential.* = .{ .id = try allocator.dupe(u8, "cred-1"), .key = undefined, .rp_id = try allocator.dupe(u8, "example.test"), .user_handle = null, .user_name = try allocator.dupe(u8, "u"), .user_display_name = try allocator.dupe(u8, "U"), .resident = true, .sign_count = 3, .backup_eligible = false, .backup_state = false };
     @memset(std.mem.asBytes(&credential.key), 7);
     try va.model.credentials.append(allocator, credential);
-    var kept = (try tab.snapshot(allocator)).?;
-    defer kept.deinit(allocator);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const described = try env.describe(arena.allocator());
     var other = TabState.init(allocator);
     defer other.deinit();
-    try other.restore(stream.random(), &kept, allocator);
+    try other.restore(stream.random(), &described);
     const restored = other.environment.?.authenticators.items;
     try std.testing.expectEqual(@as(usize, 1), restored.len);
     try std.testing.expectEqualStrings(&va.id, &restored[0].id);

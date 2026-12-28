@@ -105,6 +105,10 @@ pub const Options = struct {
     /// `--load=K`: K threads of the supervisor spin for the whole repeat
     /// series - background CPU load, added on purpose.
     load_threads: u32 = 0,
+    /// `--process-per-tab`: what the pages of a browser context share is asked for over
+    /// a channel, as in crane where each page has a process of its own
+    /// (browser_side_end.zig; GitHub #691).
+    process_per_tab: bool = false,
     /// `--verify` (with `--repeat=N`): the changed-test gate. The series
     /// fails - exit status 1 - when any file, harness status or subtest had
     /// a status that differed between its runs (repeat.zig, Tally.unstable);
@@ -343,6 +347,7 @@ pub fn childArgv(arena: std.mem.Allocator, options: Options, run: ChildRun) ![]c
         try std.fmt.allocPrint(arena, "--heartbeat={s}", .{run.heartbeat}),
     });
     if (!options.verbose) try argv.append(arena, "--quiet");
+    if (options.process_per_tab) try argv.append(arena, "--process-per-tab");
     if (run.queue) |q| {
         try argv.appendSlice(arena, &.{
             try std.fmt.allocPrint(arena, "--queue={s}", .{q.path}),
@@ -441,6 +446,8 @@ pub fn parseArgsDiagnosed(allocator: std.mem.Allocator, args: []const []const u8
                 stall_watchdog.default_stall_limit_ms;
         } else if (std.mem.startsWith(u8, arg, "--heartbeat=")) {
             options.heartbeat_path = arg["--heartbeat=".len..];
+        } else if (std.mem.eql(u8, arg, "--process-per-tab")) {
+            options.process_per_tab = true;
         } else if (std.mem.eql(u8, arg, "--allocator-self-check")) {
             options.allocator_self_check = true;
         } else if (std.mem.startsWith(u8, arg, "--repeat=")) {
@@ -554,6 +561,23 @@ test "parseArgs: --heartbeat, which the supervisor gives its children" {
     var plain = try parseArgs(testing.allocator, &.{"--from-file=w.txt"});
     defer plain.deinit();
     try testing.expect(plain.heartbeat_path == null);
+}
+
+test "--process-per-tab is the children's too: each has the Browser of its files" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_]bool{ false, true }) |given| {
+        var options = try parseArgs(testing.allocator, if (given) &.{ "--parallel=2", "--process-per-tab", "dom/" } else &.{ "--parallel=2", "dom/" });
+        defer options.deinit();
+        try testing.expectEqual(given, options.process_per_tab);
+        const argv = try childArgv(arena.allocator(), options, .{ .exe = "r", .worklist = "w", .start_index = 0, .journal = "j", .output_dir = "o", .heartbeat = "h" });
+        var passed_on = false;
+        for (argv) |arg| if (std.mem.eql(u8, arg, "--process-per-tab")) {
+            passed_on = true;
+        };
+        try testing.expectEqual(given, passed_on);
+    }
 }
 
 test "parseArgs: --allocator-self-check" {

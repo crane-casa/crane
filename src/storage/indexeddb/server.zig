@@ -48,6 +48,10 @@
 //! until its upgrade transaction finishes, and only then does the queue
 //! advance.
 //!
+//! A PROCESS FOR EACH PAGE (GitHub #691). In a page's process nothing of the
+//! above is decided: `away` asks the browser's server, whose records of this
+//! process relay.zig makes. The records here say whom to tell.
+//!
 //! Spec: https://w3c.github.io/IndexedDB/ (2.7.2 transaction scheduling,
 //! 2.8.2 connection queues, 5.1 opening, 5.2 closing, 5.3 deleting).
 
@@ -73,6 +77,7 @@ const IDBDatabase = database_mod.IDBDatabase;
 const IDBTransactionMode = @import("transaction.zig").IDBTransactionMode;
 const IDBError = @import("errors.zig").IDBError;
 const backing_store = @import("backing_store.zig");
+const away_mod = @import("away.zig");
 const stored_schema = @import("stored_schema.zig");
 const platform = @import("platform");
 const log = std.log.scoped(.indexeddb);
@@ -165,7 +170,8 @@ pub const Note = union(enum) {
     /// true when this runs as a task of its own (from another thread), so
     /// the callee enters its realm; false when the opener's own database
     /// task tells it on this thread.
-    versionchange: struct { old_version: u64, new_version: ?u64, posted: bool },
+    /// `entry`: the request whose it is (`Client.acknowledges`).
+    versionchange: struct { old_version: u64, new_version: ?u64, posted: bool, entry: Id = 0 },
     /// A connection: it was closed by force (`IDBServer.clear`; ED 5.2 "close
     /// a database connection" with the forced flag). Its transactions abort,
     /// and it fires close. Told once, on its thread and wherever that was.
@@ -186,6 +192,10 @@ pub const Note = union(enum) {
 pub const Client = struct {
     context: *anyopaque,
     call: *const fn (context: *anyopaque, note: Note) void,
+    /// It says itself when a versionchange was fired (`IDBServer.acknowledge`):
+    /// a page's process, which `call` only tells of it. Never told by the
+    /// requester (`Start.proceed.local`).
+    acknowledges: bool = false,
 };
 
 /// IDBDatabaseInfo, OWNED: free with `freeInfos`.
@@ -206,6 +216,12 @@ const QueueEntry = struct {
     pending_acks: u32 = 0,
     /// The entry waits for those acknowledgements: the last one advances it.
     awaiting_acks: bool = false,
+    /// Some connections it tells itself, on its own thread (`Start.local`).
+    has_local: bool = false,
+    /// Connections were open once the last of the events had been fired, on
+    /// another thread or in another process (5.1 step 10.4): it is blocked,
+    /// though they may have closed by the time that it asks.
+    was_blocked: bool = false,
     /// The entry waits for every connection to close (5.1 step 10.5, 5.3
     /// step 6): the last close advances it.
     awaiting_closes: bool = false,
@@ -219,7 +235,7 @@ const QueueEntry = struct {
     cleared: bool = false,
 };
 
-const ConnectionRecord = struct {
+pub const ConnectionRecord = struct {
     id: Id,
     endpoint: Endpoint,
     client: Client,
@@ -227,6 +243,8 @@ const ConnectionRecord = struct {
     /// it, and it is closed once its last transaction finishes.
     close_pending: bool = false,
     open_transactions: u32 = 0,
+    /// In a page's process: the browser has it too, and hears when it closes.
+    is_the_browsers: bool = false,
 };
 
 const TransactionRecord = struct {
@@ -295,6 +313,8 @@ pub const UniqueIDBDatabase = struct {
     /// Its directory entry and records are in the backing store (an
     /// upgrade committed it); false for one made and never committed.
     persisted: bool = false,
+    /// In a page's process: what the browser calls it by (`DatabaseChannel.hold`).
+    number: Id = 0,
 
     /// The name of its storage key in the backing store's directory. OWNED.
     pub fn directoryName(self: *const UniqueIDBDatabase, allocator: Allocator) Allocator.Error![]u8 {
@@ -310,7 +330,7 @@ pub const UniqueIDBDatabase = struct {
         for (self.queue.items) |entry| if (entry.id == id) return entry;
         return null;
     }
-    fn findConnection(self: *UniqueIDBDatabase, id: Id) ?*ConnectionRecord {
+    pub fn findConnection(self: *UniqueIDBDatabase, id: Id) ?*ConnectionRecord {
         for (self.connections.items) |connection| if (connection.id == id) return connection;
         return null;
     }
@@ -355,7 +375,7 @@ const Delivery = struct {
     ack_entry: Id = 0,
 };
 
-const Deliveries = struct {
+pub const Deliveries = struct {
     local: std.ArrayListUnmanaged(Delivery) = .empty,
     /// Posted tasks, made under the lock and posted after it, each with a
     /// reference to its sink: the record they go to may be gone by then, and
@@ -409,6 +429,9 @@ pub const IDBServer = struct {
     private_platform: ?*platform.BrowserPlatform = null,
     /// Guards `backing` and `private_platform` while they are made.
     backing_mutex: std.Io.Mutex = .init,
+    /// In a page's process: the browser's server. BORROWED
+    /// (`DatabaseChannel.serve`, before any realm).
+    away: ?*away_mod.DatabaseChannel = null,
 
     const Key = struct { storage_key: StorageKey, name: []const u8 };
     const KeyContext = struct {
@@ -428,6 +451,7 @@ pub const IDBServer = struct {
     /// With the Browser's scope, after every realm and loop of the Browser
     /// has ended: whatever is left has no agent remaining.
     pub fn deinit(self: *IDBServer) void {
+        if (self.away) |away| away.leave();
         var it = self.databases.valueIterator();
         while (it.next()) |entry| self.destroyDatabase(entry.*);
         self.databases.deinit(self.allocator);
@@ -465,7 +489,7 @@ pub const IDBServer = struct {
     /// the caller then gives its agent's endpoint, to be told when.
     pub fn writesOnSequence(self: *IDBServer) bool {
         const backing = self.backingStore() orelse return false;
-        return backing.sequence != null;
+        return backing.writesLater();
     }
 
     fn ignoreEvent(context: ?*anyopaque, event: *const platform.PlatformEvent) callconv(.c) void {
@@ -495,7 +519,8 @@ pub const IDBServer = struct {
         std.Io.Threaded.mutexUnlock(&self.mutex);
     }
 
-    fn nextId(self: *IDBServer) Id {
+    /// With the lock.
+    pub fn nextId(self: *IDBServer) Id {
         const id = self.next_id;
         self.next_id += 1;
         return id;
@@ -532,6 +557,7 @@ pub const IDBServer = struct {
     /// With the lock: forget `database` if nothing refers to it any more.
     fn maybeForget(self: *IDBServer, database: *UniqueIDBDatabase) void {
         if (!database.idle()) return;
+        if (self.away) |away| away.letGo(database);
         if (self.databases.remove(.{ .storage_key = database.storage_key, .name = database.name })) self.guard.noteRemoval(&self.databases);
         self.destroyDatabase(database);
     }
@@ -587,6 +613,7 @@ pub const IDBServer = struct {
     /// With the lock: `database`'s directory entry and schema, if the
     /// backing store has them, read into a durable database.
     fn loadLocked(self: *IDBServer, database: *UniqueIDBDatabase) backing_store.Error!void {
+        if (self.away) |away| return away.hold(database);
         const backing = self.backingStore() orelse return;
         const allocator = self.allocator;
         const txn = try backing.begin();
@@ -681,6 +708,7 @@ pub const IDBServer = struct {
     /// of `storage_key`, omitting a version-zero one whose first upgrade has
     /// not committed (4.3.1). Copied out with `allocator`.
     pub fn databaseInfos(self: *IDBServer, storage_key: StorageKey, allocator: Allocator) Allocator.Error![]DatabaseInfo {
+        if (self.away) |away| return away.infos(storage_key, allocator);
         var list: std.ArrayListUnmanaged(DatabaseInfo) = .empty;
         errdefer {
             for (list.items) |info| allocator.free(info.name);
@@ -764,6 +792,7 @@ pub const IDBServer = struct {
 
     /// The durable database's version (0: none).
     pub fn currentVersion(self: *IDBServer, database: *UniqueIDBDatabase) u64 {
+        if (self.away) |away| return away.version(database);
         self.lock();
         defer self.unlock();
         return database.version();
@@ -784,6 +813,11 @@ pub const IDBServer = struct {
         errdefer self.allocator.destroy(entry);
         try database.queue.append(self.allocator, entry);
         entry.* = .{ .id = self.nextId(), .endpoint = owned, .client = client };
+        if (self.away) |away| {
+            // The browser says when it is the head.
+            away.say(.{ .enqueue = .{ .database = database.number, .entry = entry.id, .environment = @intFromPtr(owned.environment) } });
+            return .{ .id = entry.id, .head = false };
+        }
         const head = database.queue.items[0];
         if (head.endpoint.environment != owned.environment) head.endpoint.contend();
         return .{ .id = entry.id, .head = head == entry };
@@ -830,7 +864,7 @@ pub const IDBServer = struct {
             _ = database.queue.orderedRemove(index);
             self.releaseLocked(deliveries, &entry.endpoint);
             self.allocator.destroy(entry);
-            if (index == 0) self.advanceHeadLocked(database, deliveries);
+            if (self.away) |away| away.say(.{ .leave = id }) else if (index == 0) self.advanceHeadLocked(database, deliveries);
             return;
         }
     }
@@ -865,13 +899,18 @@ pub const IDBServer = struct {
     /// told now, by a posted task each that the request waits on
     /// (`awaitAcknowledgements`); those of this thread are returned.
     pub fn start(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, requested: ?u64, deletion: bool, allocator: Allocator) Allocator.Error!Start {
+        if (self.away) |away| return away.start(id, requested, deletion);
         var deliveries: Deliveries = .{};
         defer self.deliver(&deliveries);
         var local: std.ArrayListUnmanaged(Id) = .empty;
         errdefer local.deinit(allocator);
         self.lock();
         defer self.unlock();
-        if (database.findEntry(id)) |entry| entry.cleared = false;
+        if (database.findEntry(id)) |entry| {
+            entry.cleared = false;
+            entry.has_local = false;
+            entry.was_blocked = false;
+        }
         const old_version = database.version();
         const new_version: ?u64 = if (deletion) null else requested orelse if (old_version == 0) 1 else old_version;
         if (new_version) |target| if (target < old_version) return .{ .version_error = old_version };
@@ -880,11 +919,12 @@ pub const IDBServer = struct {
             const entry = database.findEntry(id);
             for (database.connections.items) |connection| {
                 if (connection.close_pending) continue;
-                if (connection.endpoint.isHere()) {
+                if (connection.endpoint.isHere() and !connection.client.acknowledges) {
                     try local.append(allocator, connection.id);
+                    if (entry) |owner| owner.has_local = true;
                     continue;
                 }
-                const note: Note = .{ .versionchange = .{ .old_version = old_version, .new_version = new_version, .posted = true } };
+                const note: Note = .{ .versionchange = .{ .old_version = old_version, .new_version = new_version, .posted = true, .entry = id } };
                 if (entry) |owner| owner.pending_acks += 1;
                 self.noteLocked(&deliveries, database, .connection, connection.id, connection.endpoint, note, id);
             }
@@ -907,6 +947,7 @@ pub const IDBServer = struct {
     /// acknowledged; otherwise the last acknowledgement tells request `id`
     /// `advance`.
     pub fn awaitAcknowledgements(self: *IDBServer, database: *UniqueIDBDatabase, id: Id) bool {
+        if (self.away) |away| return away.areAcknowledged(id);
         self.lock();
         defer self.unlock();
         const entry = database.findEntry(id) orelse return true;
@@ -916,7 +957,8 @@ pub const IDBServer = struct {
     }
 
     /// One posted versionchange was fired, skipped, or dropped.
-    fn acknowledge(self: *IDBServer, database: *UniqueIDBDatabase, id: Id) void {
+    pub fn acknowledge(self: *IDBServer, database: *UniqueIDBDatabase, id: Id) void {
+        if (self.away) |away| return away.say(.{ .acknowledge = id });
         var deliveries: Deliveries = .{};
         {
             self.lock();
@@ -924,6 +966,9 @@ pub const IDBServer = struct {
             const entry = database.findEntry(id) orelse return;
             invariant.assert(entry.pending_acks > 0, @src());
             entry.pending_acks -= 1;
+            // (Where it has some of its own to tell, the last event is one of
+            // those until it waits for this.)
+            if (entry.pending_acks == 0 and (entry.awaiting_acks or !entry.has_local)) entry.was_blocked = database.connections.items.len != 0;
             if (entry.pending_acks == 0 and entry.awaiting_acks and !entry.abandoned) {
                 entry.awaiting_acks = false;
                 self.noteLocked(&deliveries, database, .entry, entry.id, entry.endpoint, .advance, 0);
@@ -932,17 +977,21 @@ pub const IDBServer = struct {
         self.deliver(&deliveries);
     }
 
-    /// ED 5.1 step 10.4 / 5.3 step 6: whether any connection is not yet
-    /// closed (a close-pending one counts until its transactions finish).
-    pub fn hasConnections(self: *IDBServer, database: *UniqueIDBDatabase) bool {
+    /// ED 5.1 step 10.4 / 5.3 step 6: whether any connection was not yet
+    /// closed once every event had been fired (a close-pending one counts
+    /// until its transactions finish), so that request `id` is blocked.
+    pub fn isBlocked(self: *IDBServer, database: *UniqueIDBDatabase, id: Id) bool {
+        if (self.away) |away| return away.isBlocked(id);
         self.lock();
         defer self.unlock();
+        if (database.findEntry(id)) |entry| if (entry.was_blocked) return true;
         return database.connections.items.len != 0;
     }
 
     /// ED 5.1 step 10.5 / 5.3 step 7: true when every connection is closed;
     /// otherwise the last close tells request `id` `advance`.
     pub fn awaitCloses(self: *IDBServer, database: *UniqueIDBDatabase, id: Id) bool {
+        if (self.away) |away| return away.areClosed(id);
         self.lock();
         defer self.unlock();
         if (database.connections.items.len == 0) return true;
@@ -991,6 +1040,19 @@ pub const IDBServer = struct {
             endpoint.release();
             pending_notify = null;
         };
+        if (self.away) |away| {
+            const entry = entry: {
+                self.lock();
+                defer self.unlock();
+                if (database.durable) |copy| copy.releaseHeapOwnership();
+                database.durable = null;
+                const head = database.head() orelse return .{ .old_version = 0 };
+                break :entry head.id;
+            };
+            const taken = pending_notify;
+            pending_notify = null;
+            return away.deleteDatabase(self, entry, taken);
+        }
         var job: ?*backing_store.CommitJob = null;
         const old_version = blk: {
             self.lock();
@@ -1073,6 +1135,7 @@ pub const IDBServer = struct {
     /// parent actors (Database::Invalidate), and all three tell the page with
     /// close. Any thread; nothing of a page runs before it returns.
     pub fn clear(self: *IDBServer, key: StorageKey) void {
+        if (self.away) |away| return away.clear(key);
         const allocator = self.allocator;
         var held: std.ArrayListUnmanaged(*UniqueIDBDatabase) = .empty;
         defer {
@@ -1171,6 +1234,10 @@ pub const IDBServer = struct {
     /// connection's record. AbortError: the database was cleared since the
     /// request at the head read its version (`start`), which it does again.
     pub fn openConnection(self: *IDBServer, database: *UniqueIDBDatabase, version: u64, pending_upgrade: bool, allocator: Allocator, endpoint: Endpoint) (Allocator.Error || IDBError)!Opened {
+        if (self.away) |away| {
+            invariant.assert(pending_upgrade, @src());
+            return away.openConnection(self, database, version, allocator, endpoint);
+        }
         var owned = endpoint;
         errdefer owned.release();
         const record = try self.allocator.create(ConnectionRecord);
@@ -1186,19 +1253,7 @@ pub const IDBServer = struct {
         if (database.head()) |entry| if (entry.cleared) return IDBError.AbortError;
         // A database made here had no version before (ED 5.1 step 4).
         const made_now = database.durable == null;
-        if (made_now) {
-            const durable = try self.allocator.create(IDBDatabase);
-            errdefer self.allocator.destroy(durable);
-            const name = try self.allocator.dupe(u8, database.name);
-            durable.* = IDBDatabase.init(self.allocator, name, if (pending_upgrade) 0 else version);
-            durable.owned_name = name;
-            durable.schema_mutex = &self.mutex;
-            database.durable = durable;
-            // Its id in the backing store, written by its first upgrade's
-            // commit with its directory entry.
-            if (self.backingStore()) |backing| durable.store_id = backing.allocateDatabaseId();
-            database.persisted = false;
-        }
+        if (made_now) try self.makeDurableLocked(database, if (pending_upgrade) 0 else version);
         const durable = database.durable.?;
         const old_version = if (made_now) 0 else durable.version;
         if (version < old_version) return IDBError.VersionError;
@@ -1235,10 +1290,15 @@ pub const IDBServer = struct {
                 }
                 break :closing;
             };
-            connection.close_pending = true;
+            self.setClosePendingLocked(connection);
             if (connection.open_transactions == 0) self.removeConnectionLocked(database, connection, &deliveries);
         }
         self.deliver(&deliveries);
+    }
+
+    fn setClosePendingLocked(self: *IDBServer, connection: *ConnectionRecord) void {
+        if (self.away) |away| if (connection.is_the_browsers and !connection.close_pending) away.say(.{ .close = connection.id });
+        connection.close_pending = true;
     }
 
     /// IndexedDB 2.? connection: "If the execution context where the
@@ -1263,7 +1323,7 @@ pub const IDBServer = struct {
                         index += 1;
                         continue;
                     }
-                    connection.close_pending = true;
+                    self.setClosePendingLocked(connection);
                     if (connection.open_transactions == 0) {
                         self.removeConnectionLocked(database, connection, &deliveries);
                     } else index += 1;
@@ -1313,6 +1373,7 @@ pub const IDBServer = struct {
     /// of it, or of a worker that it keeps suspended, asked before there was
     /// a page to give up (`Endpoint.contend`), and asks again.
     pub fn contendWaiting(self: *IDBServer) void {
+        if (self.away) |away| return away.say(.contend_waiting);
         self.lock();
         defer self.unlock();
         var it = self.databases.valueIterator();
@@ -1370,6 +1431,12 @@ pub const IDBServer = struct {
         self.releaseLocked(deliveries, &connection.endpoint);
         self.allocator.destroy(connection);
         if (database.connections.items.len != 0) return;
+        if (self.away != null) {
+            // The copy of its definitions is good while a connection is open.
+            if (database.durable) |copy| copy.releaseHeapOwnership();
+            database.durable = null;
+            return;
+        }
         const entry = database.head() orelse return;
         if (!entry.awaiting_closes or entry.abandoned) return;
         entry.awaiting_closes = false;
@@ -1402,7 +1469,9 @@ pub const IDBServer = struct {
         try database.transactions.append(self.allocator, record);
         record.* = .{ .id = self.nextId(), .connection = connection, .mode = mode, .scope = names, .client = client };
         connection.open_transactions += 1;
-        if (mode == .versionchange) if (database.head()) |entry| {
+        if (self.away) |away| {
+            away.say(.{ .begin = .{ .transaction = record.id, .connection = connection.id, .mode = mode, .scope = scope } });
+        } else if (mode == .versionchange) if (database.head()) |entry| {
             entry.upgrade = record.id;
         };
         return record.id;
@@ -1415,6 +1484,8 @@ pub const IDBServer = struct {
         defer self.unlock();
         const record = database.findTransaction(id) orelse return true;
         if (record.started) return true;
+        // In a page's process the browser says so (`News.started`).
+        if (self.away != null) return false;
         if (!database.canStart(record)) {
             contendLocked(database, record);
             return false;
@@ -1432,6 +1503,7 @@ pub const IDBServer = struct {
             const record = database.findTransaction(id) orelse return;
             if (record.ends_by_itself == ends) return;
             record.ends_by_itself = ends;
+            if (self.away) |away| return away.say(.{ .ends_by_itself = .{ .transaction = id, .ends = ends } });
         }
         if (!ends) self.contendWaiting();
     }
@@ -1455,6 +1527,13 @@ pub const IDBServer = struct {
     /// close-pending connection left with no transaction is closed; an
     /// upgrade's abandoned request leaves the queue's head.
     pub fn finishTransaction(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, publish: ?u64) void {
+        var deliveries = self.unschedule(database, id, publish);
+        self.deliver(&deliveries);
+    }
+
+    /// `finishTransaction`, for who has something to say before those that
+    /// may start now hear so: `deliver` tells them.
+    pub fn unschedule(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, publish: ?u64) Deliveries {
         var deliveries: Deliveries = .{};
         var finished: ?*TransactionRecord = null;
         {
@@ -1465,7 +1544,7 @@ pub const IDBServer = struct {
                 finished = database.transactions.orderedRemove(index);
                 break;
             }
-            const record = finished orelse return;
+            const record = finished orelse return deliveries;
             if (publish) |committed| if (database.durable) |durable| {
                 durable.version = committed;
             };
@@ -1477,14 +1556,150 @@ pub const IDBServer = struct {
             };
             const connection = record.connection;
             connection.open_transactions -= 1;
+            if (self.away) |away| away.say(.{ .finish = id });
             if (connection.close_pending and connection.open_transactions == 0) self.removeConnectionLocked(database, connection, &deliveries);
-            for (database.transactions.items) |waiting| {
+            if (self.away == null) for (database.transactions.items) |waiting| {
                 if (waiting.started or !database.canStart(waiting)) continue;
                 self.noteLocked(&deliveries, database, .transaction, waiting.id, waiting.connection.endpoint, .wake, 0);
-            }
+            };
         }
         self.destroyTransaction(finished.?);
-        self.deliver(&deliveries);
+        return deliveries;
+    }
+
+    // ------------------------------------------------- a process for each page
+
+    /// In a page's process: the browser decided `news` (BORROWED). On the
+    /// channel's reading thread, whose no record is.
+    pub fn hearNews(self: *IDBServer, away: *away_mod.DatabaseChannel, news: away_mod.News) void {
+        var deliveries: Deliveries = .{};
+        defer self.deliver(&deliveries);
+        self.lock();
+        defer self.unlock();
+        switch (news) {
+            .advance => |its| {
+                const database = away.databases.get(its.database) orelse return;
+                const entry = database.findEntry(its.entry) orelse return;
+                self.noteLocked(&deliveries, database, .entry, entry.id, entry.endpoint, .advance, 0);
+            },
+            .versionchange => |its| {
+                const connection = if (away.databases.get(its.database)) |database| database.findConnection(its.connection) else null;
+                // Closed meanwhile.
+                const found = connection orelse return away.say(.{ .acknowledge = its.change });
+                self.noteLocked(&deliveries, away.databases.get(its.database).?, .connection, found.id, found.endpoint, .{ .versionchange = .{ .old_version = its.old_version, .new_version = its.new_version, .posted = true } }, its.change);
+            },
+            .forced_close => |its| {
+                const database = away.databases.get(its.database) orelse return;
+                self.severLocked(database, its.connection, &deliveries) catch return;
+            },
+            .started => |its| {
+                const database = away.databases.get(its.database) orelse return;
+                const record = database.findTransaction(its.transaction) orelse return;
+                // Whoever had these stores before it is over, here and in every other process.
+                if (its.generators.len != 0) if (database.durable) |copy| {
+                    var stores = copy.object_stores.valueIterator();
+                    while (stores.next()) |store| for (its.generators) |generator| {
+                        if (generator.store == store.record_data.definition_id) store.record_data.key_generator = generator.current;
+                    };
+                };
+                record.started = true;
+                self.noteLocked(&deliveries, database, .transaction, record.id, record.connection.endpoint, .wake, 0);
+            },
+            .contend => |environment| {
+                var it = self.databases.valueIterator();
+                while (it.next()) |database| {
+                    for (database.*.connections.items) |connection| if (@intFromPtr(connection.endpoint.environment) == environment) return connection.endpoint.contend();
+                    for (database.*.queue.items) |entry| if (@intFromPtr(entry.endpoint.environment) == environment) return entry.endpoint.contend();
+                }
+            },
+        }
+    }
+
+    /// With the lock: `clearLocked` in a page's process, for its connection `id`.
+    fn severLocked(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, deliveries: *Deliveries) Allocator.Error!void {
+        const connection = database.findConnection(id) orelse return;
+        try database.severed.ensureUnusedCapacity(self.allocator, 1);
+        var index: usize = 0;
+        while (index < database.transactions.items.len) {
+            const transaction = database.transactions.items[index];
+            if (transaction.connection != connection) {
+                index += 1;
+                continue;
+            }
+            // (Its own end finds no record, and the browser hears of it here.)
+            if (self.away) |away| away.say(.{ .finish = transaction.id });
+            _ = database.transactions.orderedRemove(index);
+            self.destroyTransaction(transaction);
+        }
+        connection.open_transactions = 0;
+        if (self.away) |away| away.say(.{ .close = id });
+        for (database.connections.items, 0..) |its, place| if (its == connection) {
+            _ = database.connections.orderedRemove(place);
+            break;
+        };
+        database.severed.appendAssumeCapacity(connection);
+        // What it opened is gone; a database that was made since is another.
+        const native: *IDBDatabase = @ptrCast(@alignCast(connection.client.context));
+        if (native.backing) |copy| {
+            copy.revoked.store(true, .release);
+            if (database.durable == copy) {
+                database.durable = null;
+                copy.releaseHeapOwnership();
+            }
+        }
+        self.noteLocked(deliveries, database, .connection, connection.id, connection.endpoint, .forced_close, 0);
+    }
+
+    /// In the browser's process, for relay.zig: whether `entry` is the request
+    /// at the head of the queue.
+    pub fn isHead(self: *IDBServer, database: *UniqueIDBDatabase, entry: Id) bool {
+        self.lock();
+        defer self.unlock();
+        const head = database.head() orelse return false;
+        return head.id == entry;
+    }
+
+    /// Whether nobody has `database` open: an upgrade or a deletion may be.
+    pub fn isAlone(self: *IDBServer, database: *UniqueIDBDatabase) bool {
+        self.lock();
+        defer self.unlock();
+        return database.connections.items.len == 0 and database.transactions.items.len == 0;
+    }
+
+    /// `openConnection` for a page's process, which has the connection's object
+    /// itself: the connection's record, whose agent `endpoint` (taken) and
+    /// `client` are, and the database that it opened, RETAINED.
+    pub fn openRecord(self: *IDBServer, database: *UniqueIDBDatabase, version: u64, endpoint: Endpoint, client: Client) (Allocator.Error || IDBError)!struct { id: Id, old_version: u64, durable: *IDBDatabase } {
+        var owned = endpoint;
+        errdefer owned.release();
+        const record = try self.allocator.create(ConnectionRecord);
+        errdefer self.allocator.destroy(record);
+        self.lock();
+        defer self.unlock();
+        if (database.head()) |entry| if (entry.cleared) return IDBError.AbortError;
+        const made_now = database.durable == null;
+        if (made_now) try self.makeDurableLocked(database, 0);
+        const durable = database.durable.?;
+        if (version < durable.version) return IDBError.VersionError;
+        try database.connections.append(self.allocator, record);
+        record.* = .{ .id = self.nextId(), .endpoint = owned, .client = client };
+        durable.retain();
+        return .{ .id = record.id, .old_version = durable.version, .durable = durable };
+    }
+
+    /// With the lock: a database of `version` where there is none.
+    fn makeDurableLocked(self: *IDBServer, database: *UniqueIDBDatabase, version: u64) Allocator.Error!void {
+        const durable = try self.allocator.create(IDBDatabase);
+        errdefer self.allocator.destroy(durable);
+        const name = try self.allocator.dupe(u8, database.name);
+        durable.* = IDBDatabase.init(self.allocator, name, version);
+        durable.owned_name = name;
+        durable.schema_mutex = &self.mutex;
+        database.durable = durable;
+        // Its id in the backing store, written by its first upgrade's
+        // commit with its directory entry.
+        if (self.backingStore()) |backing| durable.store_id = backing.allocateDatabaseId();
+        database.persisted = false;
     }
 
     // ----------------------------------------------------------------- delivery
@@ -1539,7 +1754,7 @@ pub const IDBServer = struct {
 
     /// After the lock: post what goes to other threads, then tell this
     /// thread's records, each looked up again by id.
-    fn deliver(self: *IDBServer, deliveries: *Deliveries) void {
+    pub fn deliver(self: *IDBServer, deliveries: *Deliveries) void {
         for (deliveries.releases.items) |*endpoint| endpoint.release();
         deliveries.releases.deinit(self.allocator);
         for (deliveries.remote.items) |*remote| {
@@ -1560,7 +1775,7 @@ pub const IDBServer = struct {
             break :blk self.clientLocked(delivery);
         };
         if (client) |found| found.call(found.context, delivery.note);
-        if (delivery.note == .versionchange) self.acknowledge(delivery.database, delivery.ack_entry);
+        if (delivery.note == .versionchange and !(client != null and client.?.acknowledges)) self.acknowledge(delivery.database, delivery.ack_entry);
     }
 
     /// A connection that was closed by force, on its thread: its record goes,

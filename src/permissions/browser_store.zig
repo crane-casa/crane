@@ -8,6 +8,7 @@ const types = @import("types.zig");
 const query = @import("query.zig");
 const OverrideStore = @import("override_store.zig").OverrideStore;
 const ChangeBatch = @import("change_batch.zig").ChangeBatch;
+const PermissionChannel = @import("away.zig").PermissionChannel;
 
 pub const BrowserStore = struct {
     /// A Browser's permission values are its Profile's when the Browser
@@ -27,6 +28,19 @@ pub const BrowserStore = struct {
     /// stands.
     answered: OverrideStore,
     entries: std.ArrayListUnmanaged(Entry) = .empty,
+    /// Under `mutex`: who says to the pages of other processes what changes (away.zig).
+    hearers: ?*Hearer = null,
+    /// In a page's process: this is a copy of what the browser's has for the keys that were
+    /// asked for (away.zig; GitHub #691). Set before anything reads it. BORROWED.
+    away: ?*PermissionChannel = null,
+
+    /// Told, with the store standing still (`stand`), of the permission key for which something
+    /// has been said; an empty one (OverrideStore.everywhere): for all.
+    pub const Hearer = struct {
+        context: *anyopaque,
+        changed: *const fn (context: *anyopaque, key: []const u8) void,
+        next: ?*Hearer = null,
+    };
 
     pub const Deliver = *const fn (*runtime.Instance, types.PermissionState) void;
     const Entry = struct {
@@ -64,6 +78,70 @@ pub const BrowserStore = struct {
         if (entry.sink) |sink| sink.release();
     }
 
+    /// Nothing is said for anybody until `goOn`.
+    pub fn stand(self: *BrowserStore) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+    }
+
+    pub fn goOn(self: *BrowserStore) void {
+        std.Io.Threaded.mutexUnlock(&self.mutex);
+    }
+
+    pub fn hear(self: *BrowserStore, hearer: *Hearer) void {
+        self.stand();
+        defer self.goOn();
+        hearer.next = self.hearers;
+        self.hearers = hearer;
+    }
+
+    /// Once this returns `hearer` is told of nothing more.
+    pub fn stopHearing(self: *BrowserStore, hearer: *Hearer) void {
+        self.stand();
+        defer self.goOn();
+        var link = &self.hearers;
+        while (link.*) |one| : (link = &one.next) if (one == hearer) {
+            link.* = one.next;
+            return;
+        };
+    }
+
+    /// Under the lock.
+    fn sayChanged(self: *BrowserStore, keys: OverrideStore.Keys) void {
+        var next = self.hearers;
+        while (next) |hearer| : (next = hearer.next) {
+            hearer.changed(hearer.context, keys.origin);
+            if (!std.mem.eql(u8, keys.origin, keys.sites)) hearer.changed(hearer.context, keys.sites);
+        }
+    }
+
+    /// In a page's process: what the browser's has for `key`, and for all, is this now. The
+    /// listeners whose state that changes hear of it.
+    pub fn replace(self: *BrowserStore, key: []const u8, overrides: []const OverrideStore.Entry, answered: []const OverrideStore.Entry) void {
+        const batch = ChangeBatch.create(self.allocator) catch return;
+        defer batch.release();
+        var local: std.ArrayListUnmanaged(*Delivery) = .empty;
+        defer local.deinit(self.allocator);
+        {
+            self.stand();
+            defer self.goOn();
+            const before = self.allocator.alloc(types.PermissionState, self.entries.items.len) catch return;
+            defer self.allocator.free(before);
+            for (self.entries.items, before) |entry, *state| state.* = self.stateFor(entry);
+            self.overrides.replace(key, overrides);
+            self.answered.replace(key, answered);
+            for (self.entries.items, before) |entry, state| {
+                const now = self.stateFor(entry);
+                if (now != state) self.post(entry, now, batch, &local);
+            }
+        }
+        for (local.items) |delivery| Delivery.run(delivery);
+    }
+
+    /// Under the lock.
+    fn stateFor(self: *BrowserStore, entry: Entry) types.PermissionState {
+        return query.resultState(entry.descriptor, self.said(entry.key, entry.descriptor) orelse entry.fallback);
+    }
+
     /// Register and read the initial state under one lock: a worker cannot
     /// change the override between the query's state read and subscription.
     pub fn listen(self: *BrowserStore, listener: *runtime.Instance, key: []const u8, descriptor: types.PermissionDescriptor, fallback: types.PermissionState, deliver: Deliver) std.mem.Allocator.Error!types.PermissionState {
@@ -83,9 +161,10 @@ pub const BrowserStore = struct {
         errdefer if (!same_allocator) self.allocator.free(owned_key);
         const sink = if (listener.ctx.task_sink) |s| s.retain() else null;
         errdefer if (sink) |s| s.release();
+        if (self.away) |away| away.need(self, key);
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        const state = query.resultState(descriptor, self.get(key, descriptor) orelse fallback);
+        const state = query.resultState(descriptor, self.said(key, descriptor) orelse fallback);
         try self.entries.append(self.allocator, .{
             .listener = listener,
             .generation = runtime.SlabAllocator.generationOf(listener),
@@ -156,8 +235,16 @@ pub const BrowserStore = struct {
     }
 
     /// What has been said of the permission: by a client, else by the browser
-    /// itself; null where nobody has said anything.
+    /// itself; null where nobody has said anything. Any thread, `mutex` not held: in a page's
+    /// process the first question for `key` waits for the browser's answer, which is kept under it.
     pub fn get(self: *BrowserStore, key: []const u8, descriptor: types.PermissionDescriptor) ?types.PermissionState {
+        if (self.away) |away| away.need(self, key);
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        return self.said(key, descriptor);
+    }
+
+    fn said(self: *BrowserStore, key: []const u8, descriptor: types.PermissionDescriptor) ?types.PermissionState {
         return self.overrides.get(key, descriptor) orelse self.answered.get(key, descriptor);
     }
 
@@ -198,6 +285,8 @@ pub const BrowserStore = struct {
     /// 5.2 step 7, "set a permission store entry"): the statuses hear of it as
     /// `set`'s do. The caller owns the returned batch share.
     pub fn answer(self: *BrowserStore, key: []const u8, descriptor: types.PermissionDescriptor, state: types.PermissionState) std.mem.Allocator.Error!*ChangeBatch {
+        // (A page's process has its own word at once, and the browser's has it for all.)
+        if (self.away) |away| away.answer(key, descriptor, state);
         return self.setIn(&self.answered, key, descriptor, state);
     }
 
@@ -213,6 +302,7 @@ pub const BrowserStore = struct {
                 _ = try store.set(key, .{ .name = name, .extra = descriptor.extra }, state);
             }
             self.tell(.{ .origin = key, .sites = key }, descriptor.name, batch, &local);
+            self.sayChanged(.{ .origin = key, .sites = key });
         }
         for (local.items) |delivery| Delivery.run(delivery);
         return batch;
@@ -230,6 +320,7 @@ pub const BrowserStore = struct {
             defer std.Io.Threaded.mutexUnlock(&self.mutex);
             try self.overrides.grantAlone(keys, granted);
             self.tell(keys, null, batch, &local);
+            self.sayChanged(keys);
         }
         for (local.items) |delivery| Delivery.run(delivery);
         return batch;
@@ -242,8 +333,8 @@ pub const BrowserStore = struct {
             if (name) |one| if (!share(entry.descriptor.name, one)) continue;
             const key = keys.of(entry.descriptor.name);
             if (key.len != 0 and !std.mem.eql(u8, entry.key, key)) continue;
-            const said = self.get(entry.key, entry.descriptor) orelse continue;
-            const next = query.resultState(entry.descriptor, said);
+            const now = self.said(entry.key, entry.descriptor) orelse continue;
+            const next = query.resultState(entry.descriptor, now);
             // A queued update can be skipped by an inactive document.
             // Only the target knows its actual state; it compares that
             // state when this task runs, including repeated overrides.
@@ -283,6 +374,7 @@ pub const BrowserStore = struct {
                 self.post(entry, after, batch, &local);
             }
             self.overrides.clear();
+            self.sayChanged(.{});
         }
         for (local.items) |delivery| Delivery.run(delivery);
         return batch;

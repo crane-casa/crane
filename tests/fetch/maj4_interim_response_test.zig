@@ -76,7 +76,7 @@ fn send(server: *Paced) !network.NetworkResponse {
     const request: NetworkRequest = .{ .url = try server.url(&url_buf), .method = "GET", .headers = &.{}, .body = null };
     const backend = try network.LibcurlBackend.init(testing.allocator);
     defer backend.deinit();
-    return backend.getBackend().send(testing.allocator, &request);
+    return backend.getBackend().send(testing.allocator, &request, &.{});
 }
 
 test "a 100 and a 103 before the final response: the first interim and the final start are both timed" {
