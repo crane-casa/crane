@@ -75,7 +75,7 @@ pub const Page = struct {
     /// The grids that its styles say, and the places in them.
     grids: std.heap.ArenaAllocator = .init(testing.allocator),
 
-    const Named = struct { name: []const u8, node: u64 };
+    pub const Named = struct { name: []const u8, node: u64 };
 
     pub fn init(html: []const u8, around: []const u8) !Page {
         var page: Page = .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator), .host = 0 };
@@ -545,7 +545,9 @@ pub const Style = struct {
         } else if (eql(u8, name, "break-after")) {
             out.break_after = try columnBreak(value);
         } else if (eql(u8, name, "break-inside")) {
-            out.avoids_break = try columnBreak(value) == .avoid;
+            const own = try columnBreak(value);
+            out.avoids_break = own == .avoid or own == .avoid_column;
+            out.avoids_page_break = own == .avoid or own == .avoid_page;
         } else if (eql(u8, name, "orphans")) {
             out.orphans = try std.fmt.parseInt(u16, value, 10);
         } else if (eql(u8, name, "widows")) {
@@ -572,9 +574,12 @@ pub const Style = struct {
     }
 
     fn columnBreak(value: []const u8) !LayoutStyle.ColumnBreak {
-        if (std.mem.eql(u8, value, "column")) return .always;
-        if (std.mem.eql(u8, value, "avoid") or std.mem.eql(u8, value, "avoid-column")) return .avoid;
-        if (std.mem.eql(u8, value, "auto") or std.mem.eql(u8, value, "avoid-page") or std.mem.eql(u8, value, "page")) return .auto;
+        inline for (@typeInfo(LayoutStyle.ColumnBreak).@"enum".field_names) |name| if (std.mem.eql(u8, value, comptime spelled: {
+            var out = name[0..name.len].*;
+            std.mem.replaceScalar(u8, &out, '_', '-');
+            const own = out;
+            break :spelled &own;
+        })) return @field(LayoutStyle.ColumnBreak, name);
         return error.UnknownValue;
     }
 

@@ -901,11 +901,15 @@ pub fn layoutRoot(ctx: *Context) Allocator.Error!void {
     const root = tree.root;
     // One that is absolutely positioned is placed as any such box is (`layoutPositioned`), in the
     // same containing block (CSS 2 10.1): by its insets, else as wide as what it holds.
-    if (tree.get(root).out_of_flow.isPositioned()) return recordStatic(ctx, root, .{ .origin_box = box_tree.none, .x = 0, .y = 0 });
+    if (tree.get(root).out_of_flow.isPositioned() and tree.sheets == null) return recordStatic(ctx, root, .{ .origin_box = box_tree.none, .x = 0, .y = 0 });
     // (What the page begins in, as its lines see it.)
     ctx.tree.window = ctx.viewport;
     const window = ctx.tree.page.size(ctx.viewport);
     const available: Available = .{ .width = window.width, .height = window.height, .quirk_height = window.height };
+    if (tree.sheets) |sheets| {
+        _ = try layoutBlockLevel(ctx, sheets.container, available, .normal);
+        return rootLaidOut(tree);
+    }
     _ = try layoutBlockLevel(ctx, root, available, .normal);
     const box = tree.get(root);
     // The root's margins do not collapse (8.3.1).

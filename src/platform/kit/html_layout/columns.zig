@@ -787,11 +787,16 @@ pub const Filling = struct {
         // (The lines of a grid go where what is between them does.)
         if (self.isInArea(index, holder)) return self.placeIn(around, y);
         if (around != column_units.no_unit and units[around].box == holder) {
-            if (inset[top].kind != .auto) return self.runner.places[around].down(y - units[around].top);
+            if (inset[top].kind != .auto or self.isOfPage(holder)) return self.runner.places[around].down(y - units[around].top);
             return self.runner.ends[units[around].link].down(y - units[around].top - self.tree.get(holder).height);
         }
         const from = self.cornerOfPlaced(holder, holder).y;
         return self.placeIn(around, from).down(y - from);
+    }
+
+    /// Whether `holder` stands for the initial containing block, which is one sheet of paper high whatever is in it.
+    fn isOfPage(self: *const Filling, holder: Index) bool {
+        return self.list.is_paper and holder == self.tree.sheets.?.page;
     }
 
     /// Whether `holder` is a grid that says in which area of it positioned box `index` is placed.
@@ -918,6 +923,7 @@ pub const Filling = struct {
     /// begins.
     fn foldAt(self: *const Filling, place: Place) struct { u32, u32, f64 } {
         if (place.row == column_units.across) return .{ place.column, 0, 0 };
+        if (self.list.is_paper) return .{ 0, 0, @as(f64, @floatFromInt(place.column)) * self.tree.sheets.?.step() };
         if (place.row >= self.rows.items.len) return .{ self.at_fold, place.column, self.height };
         const row = &self.rows.items[place.row];
         if (row.folds.len == 0) return .{ row.fold, place.column, row.y };
@@ -1378,7 +1384,7 @@ pub fn spannedBy(tree: *const Tree, box: *const Box) Index {
     var at = box.parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
-        if (isContainer(around)) return at;
+        if (isContainer(around)) return if (tree.sheets != null and tree.sheets.?.container == at) box_tree.none else at;
         if (around.kind != .block and around.kind != .anonymous_block) return box_tree.none;
         // (One that stands across has a formatting context of its own; and where such a one does
         // not, there is no container around it, nor around this one.)
@@ -1438,6 +1444,7 @@ const Moving = struct {
     fn leftOf(self: *Moving, place: Place) f64 {
         const shape = &self.filling.shape;
         const out = self.filling.leftOf(place);
+        if (self.filling.list.is_paper) self.tree.sheets.?.uses(self.filling.inRow(place).column);
         if (place.row != column_units.across) self.farthest = if (shape.from_right) @min(self.farthest, out) else @max(self.farthest, out + shape.width);
         return out;
     }
@@ -1473,7 +1480,10 @@ const Moving = struct {
                     if (self.tree.get(unit.box).part() == .table) try self.tracks(own.breaks.items, i);
                     if (unit.count != 0) try self.lines(&list.blocks.items[unit.count - 1]);
                 },
-                .solid => try self.keep(unit.box, self.shiftOf(place, unit.top)),
+                .solid => {
+                    try self.keep(unit.box, self.shiftOf(place, unit.top));
+                    if (list.is_paper and !place.isIn(runner.ends[i])) try self.tree.sheets.?.keepTall(unit.box, self.filling.inRow(place).column, self.filling.inRow(runner.ends[i]).column);
+                },
                 // (From the left of the container's content box, whatever it is in there.)
                 .across => {
                     const x = self.tree.get(unit.box).margin[left] - unit.x;
@@ -1783,7 +1793,7 @@ const Moving = struct {
         const id = filling.flowOfPlaced(index) orelse try filling.list.putPositioned(index, corner);
         try filling.takeIn(null);
         // (Its insets are of its holder as high as all of that comes to. But an area of a grid is none higher for a break in another.)
-        const more = if (inset[bottom].kind == .auto or filling.isInArea(index, holder)) 0 else self.grownBy(holder);
+        const more = if (inset[bottom].kind == .auto or filling.isInArea(index, holder) or filling.isOfPage(holder)) 0 else self.grownBy(holder);
         if (self.tree.get(index).style.height.kind == .auto and inset[top].kind != .auto) filling.list.grow(id, more);
         const runner = &filling.runner;
         const endless = runner.endless;

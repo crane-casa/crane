@@ -2428,6 +2428,8 @@ pub const LayoutStyle = extern struct {
     break_before: ColumnBreak = .auto,
     break_after: ColumnBreak = .auto,
     avoids_break: bool = false,
+    /// The same of a break between two sheets of paper.
+    avoids_page_break: bool = false,
     orphans: u16 = 2,
     widows: u16 = 2,
     /// `border-spacing` of a table, in px: between two columns, and between two rows.
@@ -2552,7 +2554,8 @@ pub const LayoutStyle = extern struct {
 
     pub const Emphasis = enum(u8) { none, over, under };
 
-    pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2 };
+    /// `avoid` and `always` are of columns and of sheets of paper, `left` and `right` of the side that a sheet of a bound book is on.
+    pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2, avoid_column = 3, column = 4, avoid_page = 5, page = 6, left = 7, right = 8 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
     pub const Holds = enum(u8) {
@@ -3134,6 +3137,9 @@ pub const LayoutSource = extern struct {
     fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
 };
 
+/// What is printed on of a sheet of paper, in px, and how far apart that of two is in a list (`printList`).
+pub const PrintSheet = extern struct { width: f64, height: f64, gap: f64 };
+
 /// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
 pub const BoxToPaint = extern struct {
     part: Part,
@@ -3681,6 +3687,15 @@ pub inline fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: L
 pub inline fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: Rect, to: *display_list.Builder) Error!bool {
     comptime gate(.layout, "displayList");
     return impl.displayList(browser, document, canvas, to);
+}
+
+/// What there is to be seen of `document` on sheets of paper, written into `to`: how many of them, and 0 where nothing is written (`displayList`). What is printed on of sheet `n` is
+/// `sheet.width` wide and `sheet.height` high, and begins at 0 across and at `n * (sheet.height + sheet.gap)` down; a box that sticks out of that is in the gap, and what is seen on every sheet is in
+/// the list as often. The document is laid out for that alone, in a window as large as what is printed on, with the styles and the pictures that its source has now: who asks says before
+/// that its media are those of paper.
+pub inline fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: PrintSheet, to: *display_list.Builder) Error!u32 {
+    comptime gate(.layout, "printList");
+    return impl.printList(browser, document, sheet, to);
 }
 
 /// The metrics of the font that the renderer measures the text of a family

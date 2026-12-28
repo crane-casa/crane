@@ -259,6 +259,8 @@ pub const List = struct {
     /// It is filled with the columns of another one, that it is in: what stands across its own may be parted there. (One that is in a box that is whole
     /// there, or that no column of the other one parts, is filled by itself.)
     is_inner: bool,
+    /// Its columns are sheets of paper.
+    is_paper: bool,
     /// How far down the floats reach of the box around that holds them, and the unit of the last one.
     floats_end: f64 = 0,
     last_float: u32 = no_unit,
@@ -274,7 +276,7 @@ pub const List = struct {
 
     /// What is in `container`. The first flow is that of its contents.
     pub fn of(tree: *Tree, scratch: Allocator, container: Index, is_inner: bool) Allocator.Error!List {
-        var self: List = .{ .tree = tree, .scratch = scratch, .container = container, .is_inner = is_inner };
+        var self: List = .{ .tree = tree, .scratch = scratch, .container = container, .is_inner = is_inner, .is_paper = if (tree.sheets) |sheets| sheets.container == container else false };
         try self.flows.append(scratch, .{ .what = .contents, .box = container, .corner = .{}, .top = 0 });
         try self.fill(0);
         return self;
@@ -375,7 +377,7 @@ pub const List = struct {
         const most = if (is_high or holds_across or what == .nothing or what == .columns) null else self.mostHeight(index, above + below);
         const is_own = is_high and !is_parted and what != .columns or most != null;
         var beside: u32 = no_unit;
-        const in_it = if (box.style.avoids_break) begin else avoid;
+        const in_it = if (self.avoidsBreak(box)) begin else avoid;
         const holds_floats = box.flags.bfc_floats;
         self.units.items[begin].fills = holds_floats;
         self.units.items[begin].holds = block_mod.establishesBfc(tree, box);
@@ -512,7 +514,8 @@ pub const List = struct {
             // "Scrollable elements", which "the UA may treat as monolithic" (CSS Fragmentation 3
             // 4.1), as Chrome 160 and Firefox 162 do; Safari 27.3 parts one. (No row of a table is
             // one, nor a group of them.)
-            if ((style_mod.isScrollContainer(style) and !box.part().isBare()) or style.line_clamp != 0 or style.size_containment == .size or style.writing_mode != .horizontal_tb) return .whole;
+            // On paper nobody can scroll, and Chrome 160 and Firefox 162 part one there (Safari 27.3 too).
+            if ((style_mod.isScrollContainer(style) and !box.part().isBare() and tree.sheets == null) or style.line_clamp != 0 or style.size_containment == .size or style.writing_mode != .horizontal_tb) return .whole;
         }
         // (A list item and an editing host with nothing in them have a line.)
         if (box.first_child == box_tree.none) return if (tree.line_boxes.contains(index)) .lines else .nothing;
@@ -645,9 +648,25 @@ pub const List = struct {
         for (boxes) |index| switch (try self.asks(index, which)) {
             .always => return .always,
             .avoid => out = .avoid,
-            .auto => {},
+            else => {},
         };
         return out;
+    }
+
+    /// Whether no break of these columns is to be in `box`.
+    pub fn avoidsBreak(self: *const List, box: *const box_tree.Box) bool {
+        return if (self.is_paper) box.style.avoids_page_break else box.style.avoids_break;
+    }
+
+    /// What is said of the break of these columns: `break-before: page` is of paper alone, and `column` of any other.
+    fn askedHere(self: *const List, own: LayoutStyle.ColumnBreak) LayoutStyle.ColumnBreak {
+        return switch (own) {
+            .auto, .avoid, .always => own,
+            .column => if (self.is_paper) .auto else .always,
+            .avoid_column => if (self.is_paper) .auto else .avoid,
+            .page, .left, .right => if (self.is_paper) .always else .auto,
+            .avoid_page => if (self.is_paper) .avoid else .auto,
+        };
     }
 
     /// What is asked for before or after a box: by itself, or by the first or the last box in it,
@@ -655,7 +674,7 @@ pub const List = struct {
     /// 3.1).
     fn asks(self: *const List, index: Index, which: End) Allocator.Error!LayoutStyle.ColumnBreak {
         const box = self.tree.get(index);
-        const own = if (which == .first) box.style.break_before else box.style.break_after;
+        const own = self.askedHere(if (which == .first) box.style.break_before else box.style.break_after);
         if (own == .always or !box.isFrame()) return own;
         const inner = switch (self.insideOf(index)) {
             .nothing, .whole, .columns => return own,

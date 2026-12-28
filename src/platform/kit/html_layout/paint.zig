@@ -637,7 +637,7 @@ pub const Painter = struct {
         at = tree.scrolledIn(index);
         while (at != box_tree.none) : (at = tree.scrolledIn(at)) {
             const box = tree.get(at);
-            if (box.parent == box_tree.none and !box.style.paint_containment) break;
+            if (at == tree.root and !box.style.paint_containment) break;
             if (scroll_mod.shows(tree, at, tree.sizeOf(at)) != null) try clips.append(allocator, at);
         }
         var out: std.ArrayList(Held) = .empty;

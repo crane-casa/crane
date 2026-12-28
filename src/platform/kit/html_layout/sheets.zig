@@ -1,0 +1,98 @@
+//! A page on sheets of paper (protocol 6.9 `printList`; CSS Paged Media 3; GitHub #717).
+//!
+//! A SHEET IS A COLUMN. What is on paper is a layout of its own, made for that and thrown away: the page as wide as what is printed on one sheet, in one container of columns as
+//! high as that, one below the other. So breaks, `orphans`, `widows`, boxes in pieces and all that goes on beside them are those of columns.zig, and here is only what paper has
+//! of its own:
+//!
+//! - Two boxes of nobody's around the root element (`put`). The outer one is the container of columns. The inner one holds what the initial containing block does, so that a box 2,000 px
+//!   down is on the third sheet; what is placed by its bottom is placed on the first one.
+//! - What a browser parts on paper alone: a scroll container, for nobody can scroll there.
+//! - What is seen more than once (`Copies`): a fixed box, on every sheet, and what is higher than a sheet and has no place for a break, a picture mostly, which goes on in the next one.
+//!
+//! Blink's fragmentainers are the page areas of a PaginatedRootLayoutAlgorithm (pagination_utils.cc), Gecko's an nsPageSequenceFrame with an nsPageFrame for each; both repeat fixed boxes, and move a
+//! picture that is too high for a sheet to one of its own and go on below its last piece. WebKit cuts the page where it has laid it out as on a screen (RenderView::computePageRects
+//! is asked how high a sheet is while that is done). Read for this, and nothing taken.
+
+const std = @import("std");
+const platform = @import("platform");
+const box_tree = @import("box_tree.zig");
+const style_mod = @import("style.zig");
+
+const Allocator = std.mem.Allocator;
+const Index = box_tree.Index;
+const LayoutStyle = platform.LayoutStyle;
+const Rect = platform.Rect;
+const Tree = box_tree.Tree;
+
+/// What a tree has that is laid out for paper.
+pub const Sheets = struct {
+    /// What is printed on of each, and how far below it that of the next one begins.
+    width: f64,
+    height: f64,
+    gap: f64,
+    /// Who has the memory of the lists.
+    allocator: Allocator,
+    /// The two boxes around the root element's.
+    container: Index = box_tree.none,
+    page: Index = box_tree.none,
+    /// How many there are.
+    count: u32 = 1,
+    tall: std.AutoArrayHashMapUnmanaged(Index, Tall) = .empty,
+
+    /// What is higher than a sheet has room for and is not parted: which one it begins on, and how many it goes on in.
+    pub const Tall = struct { first: u32, more: u32 };
+
+    pub fn deinit(self: *Sheets) void {
+        self.tall.deinit(self.allocator);
+    }
+
+    /// The layout begins again.
+    pub fn begin(self: *Sheets) void {
+        self.container, self.page = .{ box_tree.none, box_tree.none };
+        self.count = 1;
+        self.tall.clearRetainingCapacity();
+    }
+
+    pub fn step(self: *const Sheets) f64 {
+        return self.height + self.gap;
+    }
+
+    /// Something stands on sheet `n`.
+    pub fn uses(self: *Sheets, n: u32) void {
+        self.count = @max(self.count, n + 1);
+    }
+
+    pub fn keepTall(self: *Sheets, index: Index, first: u32, last: u32) Allocator.Error!void {
+        try self.tall.put(self.allocator, index, .{ .first = first, .more = last - first });
+        self.uses(last);
+    }
+
+    /// What is printed on of sheet `n`, as the lines of the page have it.
+    pub fn areaOf(self: *const Sheets, n: u32) Rect {
+        return .{ .y = @as(f64, @floatFromInt(n)) * self.step(), .width = self.width, .height = self.height };
+    }
+};
+
+/// The boxes around the root element's box, which is made.
+pub fn put(builder: *box_tree.Builder) Allocator.Error!void {
+    const tree = builder.tree;
+    const sheets = tree.sheets.?;
+    const root = tree.get(tree.root);
+    var outer: LayoutStyle = box_tree.anonymousStyle(root.style);
+    outer.display.inner = .flow_root;
+    outer.writing_mode = root.style.writing_mode;
+    outer.width = .fixed(sheets.width);
+    outer.height = .fixed(sheets.height);
+    outer.column_width = sheets.width;
+    outer.column_height = sheets.height;
+    outer.column_fill_auto = true;
+    var inner = box_tree.anonymousStyle(root.style);
+    inner.writing_mode = root.style.writing_mode;
+    const outer_style = try tree.styles.intern(builder.allocator, &outer);
+    const inner_style = try tree.styles.intern(builder.allocator, &inner);
+    sheets.container = try builder.append(box_tree.none, .{ .node = .none, .node_kind = .none, .kind = .block, .style = outer_style });
+    // (An anonymous block: what is in it is as high as a part of what it is in itself.)
+    sheets.page = try builder.append(sheets.container, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = inner_style });
+    tree.link(sheets.page, tree.root);
+    try tree.hearColumns(builder.allocator, sheets.container, outer_style);
+}

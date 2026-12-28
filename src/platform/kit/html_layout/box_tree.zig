@@ -70,6 +70,8 @@ const first_letter = @import("first_letter.zig");
 const grid_mod = @import("grid.zig");
 const subgrid_mod = @import("subgrid.zig");
 const columns_mod = @import("columns.zig");
+const sheets_mod = @import("sheets.zig");
+const Sheets = sheets_mod.Sheets;
 const text_trim = @import("text_trim.zig");
 const Few = @import("few.zig").Few;
 const date_fields = replaced_mod.date_fields;
@@ -1111,6 +1113,8 @@ pub const Tree = struct {
     sized: std.ArrayList(LayoutNode) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
+    /// Of a layout for paper (sheets.zig): then the root's box is in two of nobody's.
+    sheets: ?*Sheets = null,
     /// The body whose overflow is the viewport's, if one's was when the document was laid
     /// out last (fragments.bodyOfViewport).
     viewport_body: Index = none,
@@ -2118,11 +2122,13 @@ pub const Tree = struct {
         const box = self.get(index);
         switch (box.out_of_flow) {
             .no, .float_left, .float_right, .legend => return box.parent,
-            .fixed, .page => return none,
+            .fixed => return none,
+            // (On paper what the initial containing block holds is on the sheet that it comes to.)
+            .page => return if (self.sheets) |sheets| sheets.page else none,
             .absolute => {
                 var at = box.parent;
                 while (at != none and !self.get(at).holdsPositioned()) at = self.get(at).parent;
-                return at;
+                return if (at != none) at else if (self.sheets) |sheets| sheets.page else none;
             },
             .fixed_held => return self.holderOfFixed(box.parent),
         }
@@ -3128,7 +3134,9 @@ pub const Builder = struct {
             self.tree.root = try self.element(none, child, .element, style);
             break;
         }
-        if (self.tree.root != none) try self.fixup(self.tree.root);
+        if (self.tree.root == none) return;
+        try self.fixup(self.tree.root);
+        if (self.tree.sheets != null) try sheets_mod.put(self);
     }
 
     /// `Tree.principal` before there is a box, and what that is by.

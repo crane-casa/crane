@@ -3483,15 +3483,26 @@ fn inColumns(computed: Read, calculations: Calculations, out: *LayoutStyle) std.
     if (computed.hasOwn(.column_span)) out.column_span = computed.keyword(.column_span) == .all;
     if (computed.hasOwn(.break_before)) out.break_before = columnBreak(computed.keyword(.break_before));
     if (computed.hasOwn(.break_after)) out.break_after = columnBreak(computed.keyword(.break_after));
-    if (computed.hasOwn(.break_inside)) out.avoids_break = columnBreak(computed.keyword(.break_inside)) == .avoid;
+    if (computed.hasOwn(.break_inside)) {
+        const own = columnBreak(computed.keyword(.break_inside));
+        out.avoids_break = own == .avoid or own == .avoid_column;
+        out.avoids_page_break = own == .avoid or own == .avoid_page;
+    }
     if (computed.hasOwn(.orphans)) out.orphans = lineCount(computed.get(.orphans));
     if (computed.hasOwn(.widows)) out.widows = lineCount(computed.get(.widows));
 }
 
 fn columnBreak(keyword: css.style_values.Keyword) LayoutStyle.ColumnBreak {
     return switch (keyword) {
-        .column, .always, .all => .always,
-        .avoid, .avoid_column => .avoid,
+        .always, .all => .always,
+        .avoid => .avoid,
+        .column => .column,
+        .avoid_column => .avoid_column,
+        .page => .page,
+        .avoid_page => .avoid_page,
+        // (The first sheet of a page whose text runs from left to right is a right one.)
+        .left, .verso => .left,
+        .right, .recto => .right,
         else => .auto,
     };
 }

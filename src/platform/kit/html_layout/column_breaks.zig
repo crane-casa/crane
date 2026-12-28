@@ -480,7 +480,7 @@ pub const Runner = struct {
     /// What is in the box that unit `begin` begins goes on to `end`: a box that is not to be parted is as high as that.
     fn holdsWhole(self: *Runner, begin: u32, end: Place) void {
         const units = self.list.units.items;
-        var at = if (self.list.tree.get(units[begin].box).style.avoids_break) begin else units[begin].avoid;
+        var at = if (self.list.avoidsBreak(self.list.tree.get(units[begin].box))) begin else units[begin].avoid;
         while (at != no_unit) : (at = units[at].avoid) if (self.places[at].isIn(end)) {
             self.tallest = @max(self.tallest, end.y - self.places[at].y);
         };
@@ -586,7 +586,7 @@ pub const Runner = struct {
     fn isBelowRows(self: *const Runner, unit: *const Unit) bool {
         const box = self.list.tree.get(unit.box);
         // (One that is not to be parted is as high as it is.)
-        if (box.part() != .table or box.style.avoids_break) return false;
+        if (box.part() != .table or self.list.avoidsBreak(box)) return false;
         return unit.kind == .end or (unit.kind == .frame and unit.appeal == .last_resort);
     }
 
@@ -595,7 +595,7 @@ pub const Runner = struct {
     /// fragmentainer extent"). The text of a float is csswg-drafts issue 9191. (Firefox 162 the same, Safari 27.3 but for a picture; Chrome 160 moves each.)
     fn pastEnd(self: *const Runner, unit: *const Unit, here: Place, height: f64) bool {
         const box = self.list.tree.get(unit.box);
-        if (!box.style.avoids_break and box.replaced == .no) return false;
+        if (!self.list.avoidsBreak(box) and box.replaced == .no) return false;
         const ends = here.y + box.margin[top] + box.height;
         return here.y > tiny and box.margin[bottom] > 0 and ends <= height + tiny and ends + box.margin[bottom] > height + tiny;
     }
@@ -1026,7 +1026,7 @@ const Walk = struct {
         if (runner.measuring) {
             runner.tallest = @max(runner.tallest, runner.unparted(self.id, unit));
             // (One that a box across has parted is parted. And what is in it may go on below its own height.)
-            if (unit.kind == .end and box.style.avoids_break and runner.places[unit.link].row == here.row) {
+            if (unit.kind == .end and runner.list.avoidsBreak(box) and runner.places[unit.link].row == here.row) {
                 const begins = runner.places[unit.link];
                 runner.tallest = @max(runner.tallest, runner.highestPiece(begins, end));
                 if (runner.isHigh(unit.link) and runner.ends[unit.link + 1].isIn(begins)) runner.tallest = @max(runner.tallest, runner.ends[unit.link + 1].y - begins.y);
@@ -1049,6 +1049,8 @@ const Walk = struct {
                 const goes_on = unit.kind == .end and runner.goesOn(unit.link, here);
                 const choice: ?Choice = if (goes_on) .{ .unit = self.i, .appeal = .perfect } else self.choose(here, height);
                 if (choice) |own| return self.endColumn(.{ .here = here, .choice = own, .lack = runner.lackOf(self.i, here, height) });
+                // What is higher than a sheet of paper goes on in the next one all the same, as Chrome 160, Firefox 162 and Safari 27.3 print it.
+                if (runner.list.is_paper and (unit.kind == .solid or unit.kind == .line)) end = try runner.part(self.id, self.i, here, size, false);
             }
         }
         return self.keep(unit, here, end);
