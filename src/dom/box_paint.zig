@@ -442,6 +442,27 @@ fn isChosenRow(asked: *const Asked) bool {
 
 /// The marker of a list item that is no text and stands beside it.
 fn besideItem(asked: *const Asked, it: *const box_picture.Asked) Error!void {
+    // Pictures that its own `content` has: beside the item without a gap, as a text there is.
+    //
+    // APPROXIMATION: a marker of pictures and of text shows its text alone.
+    const written = it.style.get(.content);
+    if (written == .content) {
+        const content = written.content;
+        const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
+        const em = try box_picture.lengths.of(asked.scratch, it.style.get(.font_size), 0) orelse 16;
+        const goes_left = it.style.keyword(.direction) == .rtl;
+        var x = it.box.border.x;
+        for (0..items.len) |i| {
+            const image = try pictureIn(asked, it, &items[items.len - 1 - i]) orelse continue;
+            const natural = image.natural();
+            const wide: f32 = @floatCast(natural.width orelse em);
+            const high: f32 = @floatCast(natural.height orelse em);
+            if (!goes_left) x -= wide;
+            try image.draw(it, .of(x, it.box.whole.y - high, wide, high));
+            if (goes_left) x += wide;
+        }
+        return;
+    }
     // CSS Lists 3 3.3: "list-style-image", where that is there.
     const value = it.style.get(.list_style_image);
     if (value != .keyword) if (try box_picture.Image.of(it, value)) |image| {
@@ -632,16 +653,17 @@ fn generated(asked: *const Asked, style: *const ComputedStyle) Error!void {
         if (try generated_pictures.ofContent(document, item, layout_source.idOf(asked.node, if (std.mem.eql(u8, asked.pseudo.?, "before")) .before else if (std.mem.eql(u8, asked.pseudo.?, "after")) .after else .marker).id) == null) continue;
         defer which += 1;
         if (which != asked.what.picture) continue;
-        if (item.image) |own| {
-            const image = try box_picture.Image.of(&it, own) orelse return;
-            return image.draw(&it, it.box.border);
-        }
-        for (item.resource_urls) |*url| if (try asked.picturing.pictureAt(asked.node, url, asked.to)) |picture| {
-            const image: box_picture.Image = .{ .picture = picture };
-            return image.draw(&it, it.box.border);
-        };
-        return;
+        const image = try pictureIn(asked, &it, item) orelse return;
+        return image.draw(&it, it.box.border);
     }
+}
+
+/// The picture that one part of a `content` is; null for a text, and for one that is not there.
+fn pictureIn(asked: *const Asked, it: *const box_picture.Asked, item: *const std.meta.Elem(@FieldType(css.style_values.Content, "items"))) Error!?box_picture.Image {
+    if (item.kind != .image) return null;
+    if (item.image) |own| return box_picture.Image.of(it, own);
+    for (item.resource_urls) |*url| if (try asked.picturing.pictureAt(asked.node, url, asked.to)) |picture| return .{ .picture = picture };
+    return null;
 }
 
 fn documentOf(element: *Instance) ?*Instance {

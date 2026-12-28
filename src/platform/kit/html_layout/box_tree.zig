@@ -1949,9 +1949,15 @@ pub const Tree = struct {
         var at = index;
         while (at != none) : (at = self.get(at).parent) if (arranges(self.get(at).style)) return true;
         // (A ruby of nobody around bases that stand here by themselves: ruby.zig `wrap`.)
-        if (index != none and self.has_rubies) {
-            var it = self.children(index);
-            while (it.next()) |child| if (self.get(child).node.id == 0 and arranges(self.get(child).style)) return true;
+        return index != none and self.has_rubies and self.holdsLooseParts(index);
+    }
+
+    /// (A block of nobody may be around that ruby.)
+    fn holdsLooseParts(self: *const Tree, index: Index) bool {
+        var it = self.children(index);
+        while (it.next()) |child| {
+            const box = self.get(child);
+            if (box.node.id == 0 and box.kind != .text and (arranges(box.style) or self.holdsLooseParts(child))) return true;
         }
         return false;
     }

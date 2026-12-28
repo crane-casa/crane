@@ -106,6 +106,15 @@ pub fn arrange(b: *Builder) Allocator.Error!void {
         try kept.value_ptr.blocks.append(b.allocator, box.node);
     }
     for (tree.first_lines.keys(), tree.first_lines.values()) |line, *kept| try style(b, line, kept);
+    // (One whose element has no style now looks as its block does.)
+    var i = tree.first_lines.count();
+    while (i != 0) {
+        i -= 1;
+        const kept = &tree.first_lines.values()[i];
+        if (kept.boxes.items.len != 0) continue;
+        kept.deinit(tree, b.allocator);
+        tree.first_lines.swapRemoveAt(i);
+    }
 }
 
 /// The box whose first line is the first formatted one of `index`; null where that has none. "The first line of a table-cell or inline-block cannot be the first formatted line of an ancestor element."

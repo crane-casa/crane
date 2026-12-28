@@ -59,7 +59,10 @@ pub fn baseOf(tree: *const box_tree.Tree, index: Index) ?Index {
 const Kind = enum { base, bases, note, notes, white, other };
 
 /// Texts of one level: each is of the base in its place, or the one is of all bases.
-const Level = struct { notes: std.ArrayList(Index) = .empty, is_of_all: bool = false };
+const Level = struct { notes: std.ArrayList(Index) = .empty, is_of_all: bool = false, is_under: bool = false };
+
+/// A text of a column. `is_under`: `ruby-position`, which is of annotation containers (4.1): one that has none around it is in one of nobody's, as the ruby has it.
+const Note = struct { box: Index, is_under: bool };
 
 /// 2.2, "box fixup" and "annotation pairing", for the ruby box `index`.
 pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
@@ -93,12 +96,12 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
             one.is_noting = false;
         },
         .note => {
-            if (!one.is_noting) try one.levels.append(scratch, .{});
+            if (!one.is_noting) try one.levels.append(scratch, .{ .is_under = tree.nodeStyle(index).ruby_under });
             try one.levels.items[one.levels.items.len - 1].notes.append(scratch, kid);
             one.is_noting = true;
         },
         .notes => {
-            var level: Level = .{ .is_of_all = true };
+            var level: Level = .{ .is_of_all = true, .is_under = tree.nodeStyle(kid).ruby_under };
             var each = tree.children(kid);
             while (each.next()) |own| if (kindOf(b, own) == .note) {
                 level.is_of_all = false;
@@ -207,17 +210,17 @@ const Segment = struct {
         while (i != 0) {
             i -= 1;
             const level = &self.levels.items[i];
-            if (level.is_of_all) into = try columnIn(b, index, into, level.notes.items, null);
+            if (level.is_of_all) into = try columnIn(b, index, into, &.{.{ .box = level.notes.items[0], .is_under = level.is_under }}, null);
         }
         var count = self.bases.items.len;
         for (self.levels.items) |*level| if (!level.is_of_all) {
             count = @max(count, level.notes.items.len);
         };
         for (0..count) |n| {
-            var notes: std.ArrayList(Index) = .empty;
+            var notes: std.ArrayList(Note) = .empty;
             for (self.levels.items) |*level| if (!level.is_of_all and n < level.notes.items.len) {
                 const note = level.notes.items[n];
-                if (isHidden(b, note, if (n < self.bases.items.len) self.bases.items[n].items else &.{})) tree.freeSubtree(b.allocator, note) else try notes.append(scratch, note);
+                if (isHidden(b, note, if (n < self.bases.items.len) self.bases.items[n].items else &.{})) tree.freeSubtree(b.allocator, note) else try notes.append(scratch, .{ .box = note, .is_under = level.is_under });
             };
             if (n < self.spaces.items.len and self.spaces.items[n] != box_tree.none) tree.link(into, self.spaces.items[n]);
             const own = if (notes.items.len == 0) into else try columnIn(b, index, into, notes.items, if (n < self.bases.items.len and self.bases.items[n].items.len == 1) tree.nodeStyle(self.bases.items[n].items[0]) else null);
@@ -281,7 +284,7 @@ fn alignBy(value: *LayoutStyle, style: *const LayoutStyle) void {
 }
 
 /// A column in `into`, with `notes` one above the other, the first one the lowest: the block that its base goes in.
-fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index, base_style: ?*const LayoutStyle) Allocator.Error!Index {
+fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Note, base_style: ?*const LayoutStyle) Allocator.Error!Index {
     const tree = b.tree;
     const own = tree.nodeStyle(ruby);
     var value = box_tree.anonymousStyle(own);
@@ -293,15 +296,15 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index, base_st
     column_value.display = .{ .outer = .inline_, .inner = .flow_root };
     // (Where what it says of the base is all under that, its line is the first one.)
     for (notes) |note| {
-        if (!tree.nodeStyle(note).ruby_under) break;
+        if (!note.is_under) break;
     } else column_value.baseline_source = .first;
     const column = try b.append(into, .{ .node = .none, .node_kind = .none, .kind = .atomic_inline, .style = try tree.styles.intern(b.allocator, &column_value) });
     var is_first = true;
     var i = notes.len;
     while (i != 0) {
         i -= 1;
-        const style = tree.nodeStyle(notes[i]);
-        if (style.ruby_under) continue;
+        const style = tree.nodeStyle(notes[i].box);
+        if (notes[i].is_under) continue;
         const leading = leadingOf(style);
         var note_value = box_tree.anonymousStyle(style);
         alignBy(&note_value, style);
@@ -312,11 +315,11 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index, base_st
         is_first = false;
         // (The next one that is over the base, or that itself.)
         var next = i;
-        while (next != 0 and tree.nodeStyle(notes[next - 1]).ruby_under) next -= 1;
-        const below = if (next == 0) base_leading[0] else leadingOf(tree.nodeStyle(notes[next - 1]))[0];
+        while (next != 0 and notes[next - 1].is_under) next -= 1;
+        const below = if (next == 0) base_leading[0] else leadingOf(tree.nodeStyle(notes[next - 1].box))[0];
         note_value.margin[2] = .fixed(-(leading[1] + below));
         const block = try b.append(column, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = try tree.styles.intern(b.allocator, &note_value) });
-        tree.link(block, notes[i]);
+        tree.link(block, notes[i].box);
         try b.fixupLevel(block);
     }
     // (One without a base has the line of one.)
@@ -326,8 +329,8 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index, base_st
     // And those under it, from the nearest one on.
     var above = base_leading[1];
     for (notes, 0..) |note, n| {
-        const style = tree.nodeStyle(note);
-        if (!style.ruby_under) continue;
+        const style = tree.nodeStyle(note.box);
+        if (!note.is_under) continue;
         const leading = leadingOf(style);
         var note_value = box_tree.anonymousStyle(style);
         alignBy(&note_value, style);
@@ -335,12 +338,12 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index, base_st
         note_value.step_count = 0;
         note_value.margin[0] = .fixed(-(above + leading[0]));
         const is_last = for (notes[n + 1 ..]) |next| {
-            if (tree.nodeStyle(next).ruby_under) break false;
+            if (next.is_under) break false;
         } else true;
         if (is_last) note_value.margin[2] = .fixed(-leading[1]);
         above = leading[1];
         const block = try b.append(column, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = try tree.styles.intern(b.allocator, &note_value) });
-        tree.link(block, note);
+        tree.link(block, note.box);
         try b.fixupLevel(block);
     }
     try b.fixupLevel(column);

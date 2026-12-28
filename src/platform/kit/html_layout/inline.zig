@@ -450,7 +450,8 @@ pub const Collector = struct {
         const font = Font.of(style);
         const face = font.face;
         const collapse = style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks;
-        const keep_newlines = style.white_space_collapse != .collapse;
+        // (A line break in a ruby is as white space: CSS Ruby 1 2.2.)
+        const keep_newlines = style.white_space_collapse != .collapse and !(self.ctx.tree.has_rubies and ruby.hasLineBreak(self.ctx.tree, index));
         const spaces_as_letters = style.white_space_collapse == .break_spaces;
         const wrap = style.text_wrap_mode == .wrap;
         const rules = rulesOf(style);
