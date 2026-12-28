@@ -752,6 +752,36 @@ test "crash log (268a): an entry lists the fixture's own module with the build I
     try testing.expect(std.mem.indexOf(u8, log, "Frames:").? < std.mem.indexOf(u8, log, "crash_fixture.zig").?);
 }
 
+test "a crash in the system's memcpy: the log and the trace name the function that asked for the copy, right behind it (GitHub #1220)" {
+    for ([_][]const u8{ "copy-few", "copy-many" }) |mode| {
+        errdefer std.debug.print("{s}\n", .{mode});
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const dir = try scratchPath(&tmp);
+        defer testing.allocator.free(dir);
+        const log_path = try std.fs.path.join(testing.allocator, &.{ dir, "crashes.log" });
+        defer testing.allocator.free(log_path);
+        const res = try runFixture(mode, log_path);
+        defer testing.allocator.free(res.stdout);
+        defer testing.allocator.free(res.stderr);
+        const log = try readLog(log_path);
+        defer testing.allocator.free(log);
+        errdefer std.debug.print("\nlog:\n{s}\nstderr:\n{s}\n", .{ log, res.stderr });
+        const images = try sectionLines(testing.allocator, log, "Images:");
+        defer testing.allocator.free(images);
+        const frames = try sectionLines(testing.allocator, log, "Frames:");
+        defer testing.allocator.free(frames);
+        const own = for (images) |line| {
+            if (std.mem.endsWith(u8, line, " crane")) break line[0..std.mem.indexOfScalar(u8, line, ' ').?];
+        } else return error.NoCraneImage;
+        // The fault is not in the program: it has no memcpy.
+        try testing.expect(frames.len >= 2);
+        try testing.expect(!std.mem.eql(u8, own, std.mem.sliceTo(frames[0], ' ')));
+        try testing.expectEqualStrings(own, std.mem.sliceTo(frames[1], ' '));
+        for ([_][]const u8{ log, res.stderr }) |text| try testing.expect(std.mem.indexOf(u8, text, "copyToNowhere") != null);
+    }
+}
+
 test "a program without debug information (1453): its trace says which program it is of and where that was loaded" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
