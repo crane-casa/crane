@@ -60,6 +60,13 @@ pub const Session = struct {
     server: *devtools.Server,
     link: *devtools.LocalLink,
 
+    /// One command at a time has it from its beginning to its answer (`beginTurn`).
+    turn: std.Io.Mutex = .init,
+    /// Who has the turn has ended the session: whoever comes after that finds none.
+    is_over: bool = false,
+    /// Those that have it: the manager until its end, and each command.
+    holds: std.atomic.Value(usize) = .init(1),
+
     /// Whoever uses what is below holds it: a command, and between two commands the listener.
     lock: std.Io.Mutex = .init,
     client: Client,
@@ -227,6 +234,15 @@ pub const Session = struct {
         for (self.windows.items) |window| window.destroy(self.allocator);
         self.windows.deinit(self.allocator);
         self.dropPrompt();
+    }
+
+    /// The commands of a session come one after the other, whatever threads its clients' requests are on.
+    pub fn beginTurn(self: *Session) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.turn);
+    }
+
+    pub fn endTurn(self: *Session) void {
+        std.Io.Threaded.mutexUnlock(&self.turn);
     }
 
     fn acquire(self: *Session) void {
@@ -876,10 +892,12 @@ fn loaderOf(value: Value) [32]u8 {
     return if (text.len == 32) text[0..32].* else @splat(0);
 }
 
-/// Session manager - maintains active sessions
+/// The sessions of a server, whose clients' commands may come on any thread.
 pub const SessionManager = struct {
     allocator: Allocator,
-    sessions: std.StringHashMap(*Session),
+    /// Who looks for a session holds it, or has one more or less.
+    lock: std.Io.Mutex = .init,
+    sessions: std.StringHashMapUnmanaged(*Session) = .empty,
     /// Whether each session's Browser exposes the testing APIs
     /// (BrowserConfig.enable_test_utils, GitHub #601): the server's
     /// --enable-test-utils.
@@ -888,18 +906,14 @@ pub const SessionManager = struct {
     page_processes: ?devtools.remote_renderer.Program = null,
 
     pub fn init(allocator: Allocator) SessionManager {
-        return .{
-            .allocator = allocator,
-            .sessions = std.StringHashMap(*Session).init(allocator),
-        };
+        return .{ .allocator = allocator };
     }
 
+    /// No command runs any more.
     pub fn deinit(self: *SessionManager) void {
         var it = self.sessions.valueIterator();
-        while (it.next()) |session| {
-            session.*.deinit();
-        }
-        self.sessions.deinit();
+        while (it.next()) |session| session.*.deinit();
+        self.sessions.deinit(self.allocator);
     }
 
     pub fn createSession(self: *SessionManager) !*Session {
@@ -914,20 +928,42 @@ pub const SessionManager = struct {
             .page_processes = self.page_processes,
         });
         errdefer session.deinit();
-
-        try self.sessions.put(session.id, session);
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        try self.sessions.putNoClobber(self.allocator, session.id, session);
         return session;
     }
 
+    /// The session `id`, which stays until `letGo`.
+    pub fn hold(self: *SessionManager, id: []const u8) ?*Session {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        const session = self.sessions.get(id) orelse return null;
+        _ = session.holds.fetchAdd(1, .monotonic);
+        return session;
+    }
+
+    /// The last one ends it (`endSession`).
+    pub fn letGo(_: *SessionManager, session: *Session) void {
+        if (session.holds.fetchSub(1, .acq_rel) == 1) session.deinit();
+    }
+
+    /// The session `id`, for who knows that nothing ends it meanwhile.
     pub fn getSession(self: *SessionManager, id: []const u8) ?*Session {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
         return self.sessions.get(id);
     }
 
-    pub fn deleteSession(self: *SessionManager, id: []const u8) bool {
-        if (self.sessions.fetchRemove(id)) |entry| {
-            entry.value.deinit();
-            return true;
+    /// `session` is over, by a command that holds it and has the turn: no other finds it, and its
+    /// browser goes as the last one lets it go.
+    pub fn endSession(self: *SessionManager, session: *Session) void {
+        session.is_over = true;
+        {
+            std.Io.Threaded.mutexLockUncancelable(&self.lock);
+            defer std.Io.Threaded.mutexUnlock(&self.lock);
+            _ = self.sessions.remove(session.id);
         }
-        return false;
+        self.letGo(session);
     }
 };

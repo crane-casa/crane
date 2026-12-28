@@ -126,6 +126,13 @@ pub const Client = struct {
         try testing.expectEqualStrings(expected, try self.run(script));
     }
 
+    /// The reference of the first element that `selector` matches.
+    pub fn find(self: *Client, selector: []const u8) ![]const u8 {
+        const found = try self.say(.POST, "/element", try self.format("{{\"using\":\"css selector\",\"value\":{f}}}", .{std.json.fmt(selector, .{})}));
+        const value = try std.json.parseFromSliceLeaky(std.json.Value, self.arena.allocator(), found, .{});
+        return if (value == .object) value.object.values()[0].string else error.NoSuchElement;
+    }
+
     /// The handles of the windows, in order.
     pub fn handles(self: *Client) ![]const []const u8 {
         return std.json.parseFromSliceLeaky([]const []const u8, self.arena.allocator(), try self.say(.GET, "/window/handles", ""), .{});

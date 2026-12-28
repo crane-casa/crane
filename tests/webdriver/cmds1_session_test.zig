@@ -150,6 +150,20 @@ test "a prompt that a script opens waits for the client, and one that nobody han
         try client.expect("\"later\"", .GET, "/alert/text", "");
         try client.expect("null", .POST, "/alert/accept", "");
         try client.expectRun("\"true\"", "return window.name");
+        // One that a click opens, or a key, or an action (GitHub #1855): what the client waits for is
+        // done, and the prompt is there for its next command.
+        _ = try client.run("document.body.innerHTML = '<button id=b onclick=\"window.name = String(confirm(1))\">b</button><input id=i onkeydown=\"alert(2)\">'");
+        const button = try client.find("#b");
+        for ([_][3][]const u8{
+            .{ try client.format("/element/{s}/click", .{button}), "", "\"1\"" },
+            .{ try client.format("/element/{s}/value", .{try client.find("#i")}), "{\"text\":\"k\"}", "\"2\"" },
+            .{ "/actions", try client.format("{{\"actions\":[{{\"type\":\"pointer\",\"id\":\"mouse\",\"actions\":[{{\"type\":\"pointerMove\",\"x\":0,\"y\":0,\"origin\":{{\"element-6066-11e4-a52e-4f735466cecf\":\"{s}\"}}}},{{\"type\":\"pointerDown\",\"button\":0}},{{\"type\":\"pointerUp\",\"button\":0}}]}}]}}", .{button}), "\"1\"" },
+        }) |its| {
+            try client.expect("null", .POST, its[0], its[1]);
+            try client.expect(its[2], .GET, "/alert/text", "");
+            try client.expect("null", .POST, "/alert/accept", "");
+        }
+        try client.expectRun("[\"true\",\"\"]", "return [window.name, document.querySelector('#i').value]");
         // One of a page that loads: the navigation is done.
         try client.go("/alerts");
         try client.expect("\"is it you?\"", .GET, "/alert/text", "");

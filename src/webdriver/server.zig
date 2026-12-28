@@ -115,6 +115,11 @@ pub const Server = struct {
     sessions: SessionManager,
     server: ?net.Server = null,
     is_stopping: std.atomic.Value(bool) = .init(false),
+    /// The threads that answer clients beside the one that called `take`, and how many of them all
+    /// wait for a client now.
+    lock: std.Io.Mutex = .init,
+    others: std.ArrayList(platform.Thread) = .empty,
+    waiting: usize = 0,
 
     /// Initialize the WebDriver server
     pub fn init(allocator: Allocator, config: Config) Server {
@@ -128,6 +133,7 @@ pub const Server = struct {
     /// The end of a server that has stopped (`stop`), or never ran.
     pub fn deinit(self: *Server) void {
         self.sessions.deinit();
+        self.others.deinit(self.allocator);
         if (self.server) |*server| server.deinit(host.io());
     }
 
@@ -148,8 +154,26 @@ pub const Server = struct {
         return self.server.?.socket.address.getPort();
     }
 
-    /// Answer clients, one after the other, until `stop`.
+    /// Answer clients until `stop`. A command takes as long as a script or a page's load may: while
+    /// this thread has one, another waits for the next client, so that no command waits for another
+    /// session's (GitHub #1858). Those of one session have their turns (commands.zig).
     pub fn take(self: *Server) !void {
+        defer while (self.oneOfTheOthers()) |thread| platform.joinThread(thread);
+        try self.answerClients();
+    }
+
+    fn oneOfTheOthers(self: *Server) ?platform.Thread {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        return self.others.pop();
+    }
+
+    fn answerClientsBeside(context: ?*anyopaque) callconv(.c) void {
+        const self: *Server = @ptrCast(@alignCast(context.?));
+        self.answerClients() catch |err| std.log.err("A thread for clients: {}", .{err});
+    }
+
+    fn answerClients(self: *Server) !void {
         const io = host.io();
         // One buffer for the whole request: the head, then its body.
         const buffer = try self.allocator.alloc(u8, max_head_bytes + max_body_bytes);
@@ -162,6 +186,8 @@ pub const Server = struct {
 
     /// The next client; null once the server stops.
     fn next(self: *Server, io: std.Io) ?net.Stream {
+        self.count(.waits);
+        defer self.count(.goes);
         while (!self.is_stopping.load(.acquire)) {
             const stream = self.server.?.accept(io) catch |err| {
                 std.log.err("Accept error: {}", .{err});
@@ -169,8 +195,28 @@ pub const Server = struct {
             };
             if (!self.is_stopping.load(.acquire)) return stream;
             stream.close(io);
+            // Who else waits is woken as this one was (`stop`).
+            self.wake();
         }
         return null;
+    }
+
+    /// This thread waits for a client, or goes to answer one, and where it was the last that
+    /// waited there is one more. (Without the memory for that the next client waits for this one.)
+    fn count(self: *Server, what: enum { waits, goes }) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        if (what == .waits) {
+            self.waiting += 1;
+            return;
+        }
+        self.waiting -= 1;
+        if (self.waiting != 0 or self.is_stopping.load(.acquire)) return;
+        self.others.ensureUnusedCapacity(self.allocator, 1) catch return;
+        self.others.appendAssumeCapacity(platform.spawnThread(.{ .name = .from("webdriver-client") }, answerClientsBeside, self) catch |err| {
+            std.log.warn("no thread for the next client: {}", .{err});
+            return;
+        });
     }
 
     /// No client is answered from now on: `take` returns.
@@ -179,7 +225,7 @@ pub const Server = struct {
         self.wake();
     }
 
-    /// Who waits for a client has one: a connection of the server's own.
+    /// One who waits for a client has one: a connection of the server's own.
     fn wake(self: *Server) void {
         const io = host.io();
         const stream = self.server.?.socket.address.connect(io, .{ .mode = .stream }) catch return;

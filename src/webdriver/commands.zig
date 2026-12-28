@@ -65,13 +65,20 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
     // /session/{sessionId}/...
     if (parts.len >= 2 and std.mem.eql(u8, parts[0], "session")) {
         const session_id = parts[1];
-        const session = ctx.sessions.getSession(session_id) orelse {
+        // The session is there until this command is done, and the command has its turn after those
+        // that came before it.
+        const session = ctx.sessions.hold(session_id) orelse {
             return errorResponse(ctx.allocator, .invalid_session_id, "Session not found");
         };
+        defer ctx.sessions.letGo(session);
+        session.beginTurn();
+        defer session.endTurn();
+        if (session.is_over) return errorResponse(ctx.allocator, .invalid_session_id, "Session not found");
 
         // DELETE /session/{sessionId} - Delete session
         if (parts.len == 2 and ctx.method == .DELETE) {
-            return handleDeleteSession(ctx, session_id);
+            ctx.sessions.endSession(session);
+            return .{ .status = .ok, .body = try protocol.Response.successNull(ctx.allocator) };
         }
 
         // /session/{sessionId}/alert/... - the user prompt commands (W3C
@@ -117,7 +124,7 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
             if (parts.len == 3) switch (ctx.method) {
                 .GET => return handleGetWindowHandle(ctx.allocator, session),
                 .POST => return handleSwitchToWindow(ctx, session),
-                .DELETE => return handleCloseWindow(ctx, session, session_id),
+                .DELETE => return handleCloseWindow(ctx, session),
                 else => return errorResponse(ctx.allocator, .unknown_method, "Method not allowed"),
             };
             if (parts.len == 4 and std.mem.eql(u8, parts[3], "handles") and ctx.method == .GET) return handleGetWindowHandles(ctx.allocator, session);
@@ -307,17 +314,6 @@ fn handleNewSession(ctx: CommandContext) !CommandResult {
     };
 }
 
-/// DELETE /session/{sessionId}
-fn handleDeleteSession(ctx: CommandContext, session_id: []const u8) !CommandResult {
-    if (ctx.sessions.deleteSession(session_id)) {
-        return .{
-            .status = .ok,
-            .body = try protocol.Response.successNull(ctx.allocator),
-        };
-    }
-    return errorResponse(ctx.allocator, .invalid_session_id, "Session not found");
-}
-
 /// POST /session/{sessionId}/url
 fn handleNavigate(ctx: CommandContext, session: *Session) !CommandResult {
     const parsed = protocol.NavigateRequest.parse(ctx.allocator, ctx.body) catch {
@@ -398,14 +394,14 @@ fn handleSwitchToWindow(ctx: CommandContext, session: *Session) !CommandResult {
 
 /// DELETE /session/{sessionId}/window: the remaining handles; with none
 /// left the session ends (W3C WebDriver 11.2 step 5).
-fn handleCloseWindow(ctx: CommandContext, session: *Session, session_id: []const u8) !CommandResult {
+fn handleCloseWindow(ctx: CommandContext, session: *Session) !CommandResult {
     const left = session.closeWindow(ctx.allocator) catch |err| return refusal(ctx.allocator, err);
     defer {
         for (left) |handle| ctx.allocator.free(handle);
         ctx.allocator.free(left);
     }
     const body = try protocol.Response.success(ctx.allocator, left);
-    if (left.len == 0) _ = ctx.sessions.deleteSession(session_id);
+    if (left.len == 0) ctx.sessions.endSession(session);
     return .{ .status = .ok, .body = body };
 }
 
