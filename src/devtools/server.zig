@@ -1222,16 +1222,16 @@ pub const Server = struct {
         defer renderers.deinit(self.allocator);
         var tabs: std.ArrayList(u32) = .empty;
         defer tabs.deinit(self.allocator);
+        for (self.contexts.items) |c| c.counted = 0;
+        for (self.target_list.items) |t| {
+            if (t.type == .page) t.context.counted += 1;
+        }
         for (self.contexts.items) |c| {
             // A crashed renderer takes no tab (GH #418), as Chrome places a
             // new tab in a live process; nor one that ended (GH #196).
             if (c.disposed or c.crashed or c.retired or c.workers != 0 or c.group() != context) continue;
-            var count: u32 = 0;
-            for (self.target_list.items) |t| {
-                if (t.context == c and t.type == .page) count += 1;
-            }
             try renderers.append(self.allocator, c);
-            try tabs.append(self.allocator, count);
+            try tabs.append(self.allocator, c.counted);
         }
         // The processes of all contexts are one machine's, and have the one limit together, as in Chrome.
         const others = if (self.options.page_processes != null) self.renderers.items.len -| renderers.items.len else 0;
