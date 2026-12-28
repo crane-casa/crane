@@ -1148,8 +1148,10 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
     out.part_count = @intCast(parts.items.len);
 }
 
-/// Whether a selection shows the text of `element` selected: `user-select` is not inherited, but `auto` "computes to none if the computed value on the parent is none".
+/// Whether a selection shows the text of `element` selected: `user-select` is not inherited, but `auto` "computes to none if the computed value on the parent is none". What is inert is as with
+/// `none` ("the user agent must act as if the node were absent for the purposes of targeting user interaction events, may ignore the node for the purposes of [...] text selection", HTML 6.3).
 fn selects(source: *Source, element: *Instance) bool {
+    if (@import("html").focus.isHostInert(element)) return false;
     var at: ?*NodeBase = bridge.getNodeBase(element);
     while (at) |node| : (at = node.parent_node) {
         if (node.node_type != NodeBase.ELEMENT_NODE) return true;

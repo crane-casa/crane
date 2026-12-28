@@ -2389,6 +2389,8 @@ pub const LayoutStyle = extern struct {
     /// controls do not have: one with it looks as its other properties say, and
     /// stands on a line as any replaced box does.
     appearance_none: bool = true,
+    /// A box to tick with a ::before or an ::after, which the page draws itself then (`appearance: none`): it is no replaced box, and these are what is in it.
+    holds_generated: bool = false,
     /// Which of an inline-level box's baselines it is aligned by (CSS Inline 3
     /// 4.2.1): `auto` is the last one's of an inline-block, and the first one's of
     /// a flex or grid container and of a table.

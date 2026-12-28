@@ -1863,7 +1863,7 @@ const Pass = struct {
         // What the fixed boxes in it are placed in (box_tree.OutOfFlow).
         if (old.layout_containment != new.layout_containment or old.paint_containment != new.paint_containment) return true;
         if (old.is_picture != new.is_picture or (new.is_picture and !std.meta.eql(old.pictures.?[0].size, new.pictures.?[0].size))) return true;
-        if (old.base_select != new.base_select or old.picker_open != new.picker_open) return true;
+        if (old.holds_generated != new.holds_generated or old.base_select != new.base_select or old.picker_open != new.picker_open) return true;
         // When its contents are read.
         if (old.size_container != new.size_container) return true;
         // Open or closed; and the block its contents are in is made from its style.

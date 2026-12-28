@@ -12,6 +12,7 @@ const boundary_points = @import("boundary_points.zig");
 const bridge = @import("instance_bridge.zig");
 const character_data = @import("character_data.zig");
 const range_boundaries = @import("range_boundaries.zig");
+const tree_helpers = @import("tree_helpers.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 
 const Allocator = std.mem.Allocator;
@@ -95,6 +96,8 @@ pub const Highlights = struct {
         var at: ?*NodeBase = if (isText(first)) first else childAt(first, bounds.start_offset) orelse behind(first);
         while (at) |node| {
             if (end != null and node == end) return;
+            // A host that is in a selection with all of it is so with what it shows, its shadow tree (Chrome 162, Firefox 164 and Safari 27.3).
+            if (node.is_shadow_host and self.layers.items[layer].is_selection and !node.contains(last)) try self.addShadow(layer, node);
             if (isText(node)) {
                 const data: character_data.Data = .ofLeaf(node);
                 const from = if (node == first) data.position(bounds.start_offset).byte else 0;
@@ -107,6 +110,20 @@ pub const Highlights = struct {
                 if (node == last) return;
             }
             at = node.firstChild() orelse behind(node);
+        }
+    }
+
+    /// All texts of the shadow tree of `host`, with those of the hosts in it.
+    fn addShadow(self: *Highlights, layer: u32, host: *NodeBase) Allocator.Error!void {
+        const root = tree_helpers.shadowRootForHost(host) orelse return;
+        var walk: tree_helpers.ShadowIncludingWalk = .init(root);
+        while (walk.next()) |node| {
+            if (!isText(node)) continue;
+            const data: character_data.Data = .ofLeaf(node);
+            if (data.byteLength() == 0) continue;
+            const found = try self.texts.getOrPut(self.allocator, node);
+            if (!found.found_existing) found.value_ptr.* = .empty;
+            try found.value_ptr.append(self.allocator, .{ .layer = layer, .from = 0, .to = @intCast(data.byteLength()) });
         }
     }
 };

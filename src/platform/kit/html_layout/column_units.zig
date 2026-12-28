@@ -561,7 +561,7 @@ pub const List = struct {
         if (index != self.container) {
             if (box.replaced != .no or box.kind == .atomic_inline) return .whole;
             switch (box.html_role) {
-                .input_button, .button, .drawing, .frameset, .foreign_object, .list_box => return .whole,
+                .input_button, .button, .ticked, .drawing, .frameset, .foreign_object, .list_box => return .whole,
                 .other, .root, .body, .table, .cell, .column, .word_break, .alternative, .fieldset, .legend, .option, .drawn_option, .option_group, .group_label, .turned => {},
             }
             // "Scrollable elements", which "the UA may treat as monolithic" (CSS Fragmentation 3

@@ -462,7 +462,7 @@ pub const Box = struct {
         // (A text has its parent's style; a replaced element and a button with a display of this kind are inline, or blocks: `Builder.kindOf`.)
         if (!self.isFrame() or self.kind == .anonymous_block or self.replaced != .no) return .none;
         switch (self.html_role) {
-            .button, .input_button, .alternative, .drawing, .frameset, .foreign_object, .list_box => return .none,
+            .button, .input_button, .alternative, .ticked, .drawing, .frameset, .foreign_object, .list_box => return .none,
             // ("The 'display' value is expected to behave as if its computed value was blockified", HTML 15.3.12.)
             .legend => if (self.out_of_flow == .legend and self.style.display.box == .internal) return .none,
             .other, .root, .body, .table, .cell, .column, .word_break, .fieldset, .option, .drawn_option, .option_group, .group_label, .turned => {},
@@ -677,6 +677,8 @@ pub const HtmlRole = enum(u8) {
     /// An img or an image button that shows its text in the place of a picture
     /// that is not there (HTML 15.4.2): `Builder.alternativeIn`.
     alternative,
+    /// A box to tick that the page draws with what it generates in it (`LayoutStyle.holds_generated`).
+    ticked,
     /// A `<select>` that shows its options in rows, one below the other, and scrolls
     /// them (HTML 15.5.16, "as a list box"): `Tree.naturals` has how many it shows.
     list_box,
@@ -2199,10 +2201,16 @@ pub const Tree = struct {
     }
 
     /// The box that holds a fixed box whose parent is `parent` (`Box.
-    /// holdsFixed`), `none` for the viewport's.
+    /// holdsFixed`), `none` for the viewport's. What is around a box of the top
+    /// layer holds nothing in it: that is laid out as if it were a sibling of the
+    /// root (CSS Position 4 3.1).
     pub fn holderOfFixed(self: *const Tree, parent: Index) Index {
         var at = parent;
-        while (at != none and !self.get(at).holdsFixed()) at = self.get(at).parent;
+        while (at != none and !self.get(at).holdsFixed()) {
+            const box = self.get(at);
+            if (box.style.top_layer and box.kind != .text) return none;
+            at = box.parent;
+        }
         return at;
     }
 
@@ -3019,7 +3027,7 @@ pub const Builder = struct {
     pub fn turnsInside(style: *const LayoutStyle, role: HtmlRole, replaced: Replaced) bool {
         if (style.writing_mode == .horizontal_tb or replaced != .no) return false;
         switch (role) {
-            .other, .root, .body, .table, .cell, .button, .input_button, .alternative, .fieldset, .legend => {},
+            .other, .root, .body, .table, .cell, .button, .input_button, .alternative, .ticked, .fieldset, .legend => {},
             .list_box => return true,
             .column, .drawing, .word_break, .frameset, .foreign_object, .option, .drawn_option, .option_group, .group_label, .turned => return false,
         }
@@ -3402,6 +3410,11 @@ pub const Builder = struct {
         // (In quirks mode a picture that is not there and has both of its sizes is a box of them, HTML 15.4.2.)
         if (is_image and replaced == .no and self.quirks == .quirks and style.width.kind != .auto and style.height.kind != .auto) replaced = .image;
         if (style.is_picture and parent != none and !is_foreign and (html or !svg)) replaced = .image;
+        // (In Chrome, Firefox and Safari it is as any other box then, and what is in it stands at its top: no button's layout.)
+        if (style.holds_generated and is_input) {
+            replaced = .no;
+            role = .ticked;
+        }
         if (replaced == .no and role == .other) {
             if (is_image) role = .alternative;
             if (is_input) role = if (self.reader.naturalSize(node).nested_content) .alternative else .input_button;
@@ -3415,7 +3428,7 @@ pub const Builder = struct {
         const is_seated = own_style.writing_mode != .horizontal_tb or !self.space.isNone();
         if (is_seated) style = try self.seat(own_style, self.space, role, replaced);
         defer if (is_seated) self.tree.styles.release(self.allocator, own_style);
-        const kind, var out_of_flow = kindOf(style, replaced, if (named == .br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
+        const kind, var out_of_flow = kindOf(style, replaced, if (named == .br) .line_break else if (role == .word_break) .word_break else if (role.isButton() or role == .alternative or role == .ticked) .button else if (role == .legend and self.isRendered(parent, style)) .legend else .other, floats);
         if (style.top_layer) self.tree.has_top_layer = true;
         if (style.clip_path) self.tree.has_clip_paths = true;
         if (style.transformed) self.tree.any_moved = true;

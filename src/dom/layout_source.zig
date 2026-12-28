@@ -1650,6 +1650,14 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.details_open = now.details_open;
         out.line_break_ideographic = now.line_break_ideographic;
         out.size_container = source.isContainer(resolved.node, held.style);
+        if (out.appearance_none and isTicked(resolved.node)) {
+            // (A rule makes them for few of the boxes that a page draws in another way.)
+            const pseudos = source.generatedPseudos(id, resolved.node) catch blk: {
+                noteOutOfMemory(source);
+                break :blk style_engine.GeneratedPseudos{};
+            };
+            out.holds_generated = pseudos.before or pseudos.after;
+        }
         if (state) |s| if (s.cached) |*cached| {
             if (cached.generated.first_letter and holdsLines(&out.display)) out.first_letter = if (isDutch(resolved.nodeBase())) .of_two else .of_one;
             out.has_first_line = cached.generated.first_line and holdsLines(&out.display);
@@ -2083,6 +2091,13 @@ fn hasNoContents(element: *Instance) bool {
         if (data.name.is(.html, local)) return true;
     }
     return false;
+}
+
+/// An `<input>` that is a box to tick, or one of several.
+fn isTicked(element: *Instance) bool {
+    if (element.stateAs(interfaces.HTMLInputElement.State) == null) return false;
+    const its = a11y.attribute(element, "type") orelse return false;
+    return std.ascii.eqlIgnoreCase(its, "checkbox") or std.ascii.eqlIgnoreCase(its, "radio");
 }
 
 fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset, list_box } {

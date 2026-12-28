@@ -76,7 +76,7 @@ pub fn isContainer(box: *const Box) bool {
     if (box.kind != .block and box.kind != .atomic_inline) return false;
     if (box.replaced != .no) return false;
     switch (box.html_role) {
-        .input_button, .drawing, .frameset, .alternative, .list_box => return false,
+        .input_button, .ticked, .drawing, .frameset, .alternative, .list_box => return false,
         .other, .root, .body, .table, .cell, .column, .button, .word_break, .foreign_object, .fieldset, .legend, .option, .drawn_option, .option_group, .group_label, .turned => {},
     }
     if (style.display.box == .internal) return style.display.internal == .table_cell or style.display.internal == .table_caption;
