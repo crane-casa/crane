@@ -11,6 +11,7 @@
 //! by them as well. Firefox gives the arrays, and a RangeError for the others.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const cdp = @import("cdp_client.zig");
 const ends = @import("bst598_page_ends.zig");
@@ -25,6 +26,9 @@ const Way = struct {
     /// Null: that of the signal by which V8 ends a process, which is not the same on each system.
     code: ?i64 = null,
 };
+
+/// A loop that hears of no end.
+const small_arrays = "const keep = []; for (;;) keep.push(new Array(100).fill(0))";
 
 fn endsAlone(way: Way) !void {
     if (!ends.supported) return error.SkipZigTest;
@@ -65,6 +69,10 @@ fn endsAlone(way: Way) !void {
     for ([_]i64{ asked, later }) |id| try testing.expectEqualStrings("Target crashed", cdp.stringAt(page.rec.at(try page.rec.awaitResponse(id)), "error.message").?);
     try testing.expect(process != try two.processOf(page.target));
     try two.othersGoOn(&.{});
+
+    // Nor has the machine: whatever it did, it had less than 2 GB at any time. (The most that any process had which this one has waited for.)
+    const most: u64 = @intCast(std.posix.getrusage(std.posix.rusage.CHILDREN).maxrss);
+    try testing.expectEqual(0, (if (builtin.os.tag.isDarwin()) most else most * 1024) >> 31);
 }
 
 test "a page that the system ends, ends alone" {
@@ -85,8 +93,8 @@ test "a page whose heap is full, ends alone" {
 }
 
 test "a page whose heap is full before its script hears of it, ends alone" {
-    // V8 takes the check for interrupts out of this loop, and ends the process itself (GitHub #1612).
-    try endsAlone(.{ .how = .{ .script = "const keep = []; for (;;) keep.push(new Array(100).fill(0))" } });
+    // V8 takes the check for interrupts out of this loop: its script would go on until V8 has 4 GB, and ends the process itself (GitHub #1612).
+    try endsAlone(.{ .how = .{ .script = small_arrays }, .code = 5 });
 }
 
 test "a page with an array that V8 has no room for, ends alone" {
@@ -165,7 +173,11 @@ fn workerThat(comptime script: []const u8) []const u8 {
 }
 
 test "a page whose worker ends its process, ends alone" {
-    // A dedicated worker is in its page's process in all three browsers. (Small arrays without end are the other way that a worker has, and the
-    // same end: its script does not hear that it is over (GitHub #1612), and V8 ends the process when the heap has 4 GB: too much for a test.)
+    // A dedicated worker is in its page's process in all three browsers.
     try endsAlone(.{ .how = .{ .script = comptime workerThat("const list = new Array(3e7).fill(1); list[list.length + 5000] = 1") } });
+}
+
+test "a page whose worker does not hear that it is over, ends alone" {
+    // A worker whose heap is full is ended by itself. One that goes on has the room for one more piece, 1 GB, and no more.
+    try endsAlone(.{ .how = .{ .script = comptime workerThat(small_arrays) } });
 }
