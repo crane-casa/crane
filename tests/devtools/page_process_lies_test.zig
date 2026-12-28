@@ -146,9 +146,9 @@ const Liar = struct {
             // A field of a union, and behind it what fields are made of (src/ipc/wire.zig): numbers that somebody may have, texts,
             // marks. Many are a message of the service's.
             .made_up => {
-                if (random.boolean()) header.service = random.uintAtMost(u16, 13);
+                if (random.boolean()) header.service = random.uintLessThan(u16, ipc.Service.count);
                 payload.clearRetainingCapacity();
-                try payload.appendSlice(arena, &.{ random.uintAtMost(u8, 30), 0 });
+                try payload.appendSlice(arena, &.{ random.uintAtMost(u8, 40), 0 });
                 for (0..random.uintAtMost(u32, 5)) |_| switch (random.uintLessThan(u32, 4)) {
                     0 => try payload.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u64, random.uintAtMost(u64, 6)))),
                     1 => try payload.appendSlice(arena, &std.mem.toBytes(std.mem.nativeToLittle(u32, random.uintAtMost(u32, 6)))),
@@ -349,6 +349,10 @@ const Claim = enum {
     an_answer_to_another_command,
     an_event_for_an_answer,
     an_event_for_a_request,
+    /// There, that a request went with its worker, which is none that this process held.
+    a_request_of_nobodys,
+    /// That the other page asked for a script: only a shared worker's process says such a thing, of the page that made one.
+    the_other_page_asks,
     /// In its own: what the browser's process alone tells of.
     an_event_of_the_browsers,
     /// In its own, an answer once more, and one that nobody asked for. (Both may be on their way when somebody else has
@@ -390,6 +394,15 @@ const Claimed = struct {
             .an_event_for_a_request => if (its == .paused) {
                 one = .{ .said = .{ .line = its.paused.line, .message = forged ++ "}" } };
             },
+            .a_request_of_nobodys => if (its == .paused) {
+                try said.append(arena, .{ .aborted = .{ .line = its.paused.line, .job = 1 } });
+            },
+            .the_other_page_asks => if (its == .worker_created) {
+                const page = devtools.ids.parseFrameId(&self.other).?;
+                const own = devtools.ids.fresh(devtools.ids.Token.parse(&its.worker_created.target_id).?.high(), 1);
+                const params = try std.fmt.allocPrint(arena, "{{\"requestId\":\"{s}\",\"frameId\":\"{s}\",\"documentURL\":\"{s}\"}}", .{ own.slice(), &self.other, &nobody });
+                try said.append(arena, .{ .page_hears = .{ .page = .{ .tab = page.navigable_id, .frame_token = page.browser_token }, .event = .request_will_be_sent, .params = params } });
+            },
             .an_event_of_the_browsers => if (is_answer and std.mem.endsWith(u8, its.said.message, "\"}")) {
                 // (Its last member is the session.)
                 const tail = its.said.message[std.mem.lastIndexOf(u8, its.said.message, ",\"sessionId\"").?..];
@@ -406,8 +419,8 @@ const Claimed = struct {
     }
 };
 
-/// Its page does the one thing that he lies about: the browser ends its process, and neither the client nor the other page sees
-/// anything of it.
+/// Its page does the one thing that he lies about: the browser ends its process, or does not hear it, and neither the client nor
+/// the other page sees anything of it.
 fn withClaim(claim: Claim) !void {
     var fixture: Fixture = undefined;
     try fixture.start(0);
@@ -424,12 +437,19 @@ fn withClaim(claim: Claim) !void {
     var id: i64 = 8000;
     const go = switch (claim) {
         .a_tab_of_nobodys, .the_other_page_opened_it => "\"Runtime.evaluate\",\"params\":{\"expression\":\"window.open('about:blank'), 1\"}",
-        .a_worker_by_the_others_name => "\"Runtime.evaluate\",\"params\":{\"expression\":\"new Worker(URL.createObjectURL(new Blob(['']))), 1\"}",
-        .an_event_for_a_request => try std.fmt.bufPrint(&params, "\"Page.navigate\",\"params\":{{\"url\":\"http://127.0.0.1:{d}/frame\"}}", .{fixture.site.listener.port()}),
+        .a_worker_by_the_others_name, .the_other_page_asks => "\"Runtime.evaluate\",\"params\":{\"expression\":\"new Worker(URL.createObjectURL(new Blob(['']))), 1\"}",
+        .an_event_for_a_request, .a_request_of_nobodys => try std.fmt.bufPrint(&params, "\"Page.navigate\",\"params\":{{\"url\":\"http://127.0.0.1:{d}/frame\"}}", .{fixture.site.listener.port()}),
         .an_event_of_the_browsers, .answers_to_nothing => "\"Runtime.evaluate\",\"params\":{\"expression\":\"1\"}",
         .an_answer_to_another_command, .an_event_for_an_answer => "",
     };
-    if (claim == .an_event_for_a_request) (try client.call("Fetch.enable", "{}", "")).deinit();
+    const holds = claim == .an_event_for_a_request or claim == .a_request_of_nobodys;
+    if (holds) (try client.call("Fetch.enable", "{}", "")).deinit();
+    var others: [32]u8 = undefined;
+    if (claim == .the_other_page_asks) {
+        others = try fixture.attach(&claimed.other);
+        (try client.call("Network.enable", "{}", &others)).deinit();
+        (try client.call("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}", &fixture.session)).deinit();
+    }
     if (claim == .the_other_page_opened_it) (try client.call("Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
     if (go.len != 0) {
         try post(client, &id, go, &fixture.session);
@@ -448,6 +468,11 @@ fn withClaim(claim: Claim) !void {
             try testing.expect(cdp.at(info, "openerId") == null and cdp.at(info, "openerFrameId") == null);
             break;
         },
+        // It is there, and the other page has asked for nothing.
+        .the_other_page_asks => {
+            (try client.waitEventOn("Target.attachedToTarget", &fixture.session)).deinit();
+            (try client.call("Runtime.evaluate", "{\"expression\":\"1\"}", &others)).deinit();
+        },
         .answers_to_nothing => {
             (try client.answerTo(id)).deinit();
             for (0..3) |_| (try client.call("Runtime.evaluate", "{\"expression\":\"1\"}", &fixture.session)).deinit();
@@ -463,7 +488,7 @@ fn withClaim(claim: Claim) !void {
         for (client.queued.items) |text| if (std.mem.startsWith(u8, text, "{\"id\":")) return error.AnswerToNothing;
     }
     for (client.queued.items) |text| if (std.mem.indexOf(u8, text, &Claimed.nobody) != null) return error.HeardIt;
-    if (claim == .an_event_for_a_request) (try client.call("Fetch.disable", "{}", "")).deinit();
+    if (holds) (try client.call("Fetch.disable", "{}", "")).deinit();
 
     // The other page is still what its name stands for.
     const own = try fixture.attach(&claimed.other);
