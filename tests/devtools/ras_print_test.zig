@@ -51,7 +51,7 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
         defer testing.allocator.free(pdf);
         try testing.expect(std.mem.startsWith(u8, pdf, "%PDF-"));
         try testing.expectEqual(3, count(pdf, "/Type/Page/"));
-        try testing.expectEqual(3, count(pdf, "/MediaBox[0 0 612 792]"));
+        try testing.expectEqual(3, count(pdf, "/MediaBox[0 0 612 792 ]"));
         try testing.expectEqual(1, count(pdf, "/URI(https://example.com/)"));
         // (No client has asked for the table of contents.)
         try testing.expectEqual(0, count(pdf, "/Outlines"));
@@ -61,7 +61,7 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
     {
         const pdf = try file(page, .{ .landscape = true, .paperWidth = 5, .paperHeight = 7, .pageRanges = "2-", .generateDocumentOutline = true });
         defer testing.allocator.free(pdf);
-        try testing.expectEqual(2, count(pdf, "/MediaBox[0 0 504 360]"));
+        try testing.expectEqual(2, count(pdf, "/MediaBox[0 0 504 360 ]"));
         try testing.expectEqual(1, count(pdf, "/Outlines"));
     }
 }
