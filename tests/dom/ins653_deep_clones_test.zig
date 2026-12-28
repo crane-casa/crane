@@ -11,12 +11,13 @@ const interfaces = @import("interfaces");
 const runtime = @import("runtime");
 const dom = @import("dom");
 const real_nodes = @import("real_nodes.zig");
+const small_stack = @import("small_stack.zig");
 
 const Node = *runtime.Instance;
 const base = real_nodes.baseOf;
 
-/// At this depth a call of 64 bytes for each level is more than a thread's stack.
-const deep = 262_144;
+/// The copies double, so the nest is this deep to the level.
+const deep = small_stack.deep;
 
 /// What a nest is made of.
 const Kind = enum {
@@ -115,19 +116,31 @@ fn clonesNest(kinds: []const Kind, levels: usize) !void {
     try nest.endWith(try cloned(nest.top));
 }
 
-test "templates in one another's contents, 262,144 deep, are cloned" {
+fn templates() !void {
     try clonesNest(&.{.template}, deep);
 }
 
-test "shadow trees in one another, 262,144 deep, are cloned" {
+test "templates in one another's contents, deeper than the stack is long, are cloned" {
+    try small_stack.on(templates);
+}
+
+fn shadowTrees() !void {
     try clonesNest(&.{.shadow_host}, deep);
 }
 
-test "templates and shadow trees in one another, 262,144 deep, are cloned" {
+test "shadow trees in one another, deeper than the stack is long, are cloned" {
+    try small_stack.on(shadowTrees);
+}
+
+fn templatesAndShadowTrees() !void {
     try clonesNest(&.{ .template, .shadow_host, .shadow_host, .template }, deep);
 }
 
-test "templates in one another's contents, 262,144 deep, go to another document" {
+test "templates and shadow trees in one another, deeper than the stack is long, are cloned" {
+    try small_stack.on(templatesAndShadowTrees);
+}
+
+fn templatesThatGo() !void {
     var nest: Nest = undefined;
     try nest.open(&.{.template}, deep);
     defer nest.close();
@@ -138,18 +151,6 @@ test "templates in one another's contents, 262,144 deep, go to another document"
     try nest.endIn(owner);
 }
 
-test "a template's contents are cloned on a thread of the default stack" {
-    const Run = struct {
-        failure: ?anyerror = null,
-
-        fn run(self: *@This()) void {
-            clonesNest(&.{.template}, deep) catch |err| {
-                self.failure = err;
-            };
-        }
-    };
-    var run: Run = .{};
-    const thread = try std.Thread.spawn(.{}, Run.run, .{&run});
-    thread.join();
-    if (run.failure) |err| return err;
+test "templates in one another's contents, deeper than the stack is long, go to another document" {
+    try small_stack.on(templatesThatGo);
 }

@@ -7,6 +7,7 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
+const small_stack = @import("small_stack.zig");
 
 const Node = *runtime.Instance;
 const NodeBase = dom.NodeBase;
@@ -55,7 +56,7 @@ const Page = struct {
     }
 };
 
-test "an element is found, and one that is not there is not, in a fragment 260,000 deep" {
+fn foundInADeepFragment() !void {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
@@ -63,7 +64,7 @@ test "an element is found, and one that is not there is not, in a fragment 260,0
     const top = try page.add(page.fragment, "");
     var bottom = base(top);
     var depth: usize = 1;
-    while (depth < 260_000) : (depth *= 2) {
+    while (depth < small_stack.deep) : (depth *= 2) {
         const copy = try interfaces.Node.call_cloneNode(top, .passed(true));
         _ = try interfaces.Node.call_appendChild(bottom.instance(), copy);
         while (bottom.firstChild()) |child| bottom = child;
@@ -72,6 +73,10 @@ test "an element is found, and one that is not there is not, in a fragment 260,0
     const deep = try page.add(bottom.instance(), "deep");
     try page.expectFound("deep", deep);
     try page.expectFound("none", null);
+}
+
+test "an element is found, and one that is not there is not, in a fragment deeper than the stack is long" {
+    try small_stack.on(foundInADeepFragment);
 }
 
 test "the first in tree order is found, among nodes of every kind and only under the fragment" {
