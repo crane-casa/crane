@@ -42,6 +42,7 @@ const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const turn_mod = @import("turn.zig");
 const turned = @import("turned.zig");
 const replaced = @import("replaced.zig");
 const style_mod = @import("style.zig");
@@ -1586,7 +1587,9 @@ const Flex = struct {
         const size = if (axes.across) record.measured.height else item.cross;
         const own = if (axes.across or item.across != .known) record.measured.baseline else record.across.baseline;
         const stand = block.standOf(tree, self.index, item.box, if (axes.across) .down else .across, own, size);
-        return .{ .at = start + if (axes.cross_far) size - stand.at else stand.at, .is_opposite = stand.is_opposite };
+        // (Which side is the first one the container's direction says in a column, and the item's own lines for those that go down: grid.zig `beginsAtTheEnd`.)
+        const is_rtl = !axes.across and tree.get(self.index).style.direction == .rtl;
+        return .{ .at = start + if (axes.cross_far) size - stand.at else stand.at, .is_opposite = stand.is_opposite != is_rtl };
     }
 
     // ------------------------------------------------------------------
@@ -1836,7 +1839,7 @@ pub const Shared = struct {
 /// at `own`, if it has one (`Box.baseline`). One that is written down has none that goes
 /// that way, but the edge that `none` is (CSS Align 3 9.1).
 pub fn alongLine(style: *const LayoutStyle, own: f64, none: f64) f64 {
-    return if (style.writing_mode != .horizontal_tb or std.math.isNan(own)) none else own;
+    return if (!turn_mod.liesAlike(style) or std.math.isNan(own)) none else own;
 }
 
 /// The edge of a box that a static position is of, for one that stands there.

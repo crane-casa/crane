@@ -221,7 +221,7 @@ fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct 
 /// (block.zig `endsOnEdge`).
 /// One whose lines do not run as those around it has none here.
 pub fn baseline(box: *const Box, content_height: f64) ?f64 {
-    if (box.style.writing_mode != .horizontal_tb) return null;
+    if (!turn.liesAlike(box.style)) return null;
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
     const font = text_metrics.Font.of(box.style);

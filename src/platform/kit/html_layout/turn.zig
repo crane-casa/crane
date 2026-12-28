@@ -145,6 +145,11 @@ pub const Turn = packed struct(u8) {
     }
 };
 
+/// Whether the lines of a box of `style` lie as those around it.
+pub fn liesAlike(style: *const LayoutStyle) callconv(hot) bool {
+    return style.writing_mode == .horizontal_tb or style.writing_mode == .other_tb;
+}
+
 /// The style of a box, which its element says by the page's sides, as the space sees it that the box is in and that lies `space` on the page: sizes and
 /// sides are those that are there, and its own lines run as they do from there.
 pub fn turnStyle(style: *LayoutStyle, space: Turn) void {

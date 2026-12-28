@@ -1763,6 +1763,14 @@ const Grid = struct {
         return (item.place[1] == .first_baseline) != self.comesOtherWay(item);
     }
 
+    /// The same of `item` in its column, whose first side is that of the container's direction. Its own is the one where its first line is. (And on a page's vertical side it is
+    /// the upper one, whatever the direction is, for one whose lines run along the column's: Chrome 160 and Firefox 162.)
+    fn beginsAtTheEnd(self: *const Grid, item: *const Item) bool {
+        const turn: Turn = .of(self.ctx.tree.get(item.box).style.writing_mode);
+        const far = self.sides[0].far;
+        return if (turn.crosses) turn.from_right != far else far and self.ctx.tree.spaceOf(self.index).crosses;
+    }
+
     fn comesOtherWay(self: *const Grid, item: *const Item) bool {
         const turn: Turn = .of(self.ctx.tree.get(item.box).style.writing_mode);
         return !turn.crosses and turn.from_below;
@@ -1796,9 +1804,9 @@ const Grid = struct {
             // fallback alignment": so it is where its edge is what it would stand by, in Chrome and
             // Firefox. One with a line in it does.
             if (!is_lender and (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) and
-                (style.writing_mode != .horizontal_tb or std.math.isNan(baseline)) and self.heightAlone(item) == null)
+                (block.crossesLines(style) or std.math.isNan(baseline)) and self.heightAlone(item) == null)
             {
-                item.place[1] = if (item.place[1] == .first_baseline) .start else .end;
+                item.place[1] = if (group == 0) .start else .end;
                 continue;
             }
             const margins = style_mod.margins(style, self.areaOf(item, 0));
@@ -1971,7 +1979,7 @@ const Grid = struct {
 
     fn acrossLineOf(self: *const Grid, item: *const Item, width: f64, own: f64, margins: *const [4]f64) AcrossLine {
         const place = block.standOf(self.ctx.tree, self.index, item.box, .across, own, width);
-        const by_first = (item.place[0] == .first_baseline) != place.is_opposite;
+        const by_first = (item.place[0] == .first_baseline) != self.beginsAtTheEnd(item);
         const from_left = by_first != self.sides[0].far;
         return .{ .from = if (from_left) margins[left] + place.at else margins[right] + width - place.at, .by_first = by_first, .from_left = from_left };
     }
@@ -1999,7 +2007,7 @@ const Grid = struct {
                 const own = tree.askedBaselineOf(item.box);
                 // (As for rows: `shareBaselines`.)
                 if (std.math.isNan(own) and (style.width.has_percent or style.min_width.has_percent or style.max_width.has_percent) and !self.isAlone(item, 0)) {
-                    item.place[0] = if (item.place[0] == .first_baseline) .start else .end;
+                    item.place[0] = if ((item.place[0] == .first_baseline) != self.beginsAtTheEnd(item)) .start else .end;
                     continue;
                 }
                 const found = style_mod.margins(style, 0);
