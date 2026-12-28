@@ -5835,15 +5835,16 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         // Blink and WebKit, whose select popover is a real UA shadow element
         // (Safari's select-picker-exit-animation result, the picker's
         // colour on the option, shows the same).
-        if (i > 0 and selectKind(e) == .drop_down and !isSelectButton(e, lineage.items[i - 1].node)) {
-            const picker = try pseudoStyle(&res, e, entry.node, state, "picker", &animation_reader, &generation);
-            parent_style = picker.style;
-            parent_after_change = picker.base orelse picker.style;
-            parent_volatile = picker.@"volatile";
-            parent_serial = picker.serial;
-            parent_base_serial = picker.base_serial;
-            parent_rendered = picker.rendered;
-        }
+        // So do those of a details in ::details-content (HTML 15.5.5), where a rule is for that.
+        if (i > 0) if (holderOf(e, lineage.items[i - 1].node)) |name| {
+            const holder = try pseudoStyle(&res, e, entry.node, state, name, &animation_reader, &generation);
+            parent_style = holder.style;
+            parent_after_change = holder.base orelse holder.style;
+            parent_volatile = holder.@"volatile";
+            parent_serial = holder.serial;
+            parent_base_serial = holder.base_serial;
+            parent_rendered = holder.rendered;
+        };
         // The reader keeps the state after the entry, for the reads below it.
         if (reader) |r| {
             if (has_root and i == lineage.items.len - 1) r.root = .{ .font_size = res.root_font_size, .line_height = res.root_line_height, .vertical = res.root_vertical, .upright = res.root_upright };
@@ -5854,7 +5855,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 // A drop-down select's children inherit from its picker or,
                 // for its button, from it: the state after it depends on the
                 // child the read came down to.
-                .reusable = !parent_volatile and selectKind(e) != .drop_down,
+                .reusable = !parent_volatile and holderName(e) == null,
                 .parent_style = parent_style,
                 .parent_after_change = parent_after_change,
                 .parent_volatile = parent_volatile,
@@ -6170,13 +6171,13 @@ fn explainInvalid(p: *const Prepared, element: *runtime.Instance, node: *NodeBas
             // ::picker(select), so their caches hold the picker's serial -
             // and the read takes the picker's cache only while pseudoStyle's
             // checks of it hold.
-            if (selectKind(parent_element) == .drop_down and !isSelectButton(parent_element, node)) {
-                const picker = parent_state.pseudoCached("picker") orelse return .lineage_entry;
-                if (picker.cached.@"volatile") return .parent_volatile;
-                if (!picker.cached.validFor(p.key, false)) return .key_and_focus;
-                if (picker.cached.animations != animations.effect_stack.reader(parent_element).component(parent_element, "picker")) return .animations;
-                if (picker.cached.parent_serial != parent_cached.serial) return .parent_serial;
-                if (cached.parent_serial != picker.cached.serial) return .parent_serial;
+            if (holderOf(parent_element, node)) |name| {
+                const holder = parent_state.pseudoCached(name) orelse return .lineage_entry;
+                if (holder.cached.@"volatile") return .parent_volatile;
+                if (!holder.cached.validFor(p.key, false)) return .key_and_focus;
+                if (holder.cached.animations != animations.effect_stack.reader(parent_element).component(parent_element, name)) return .animations;
+                if (holder.cached.parent_serial != parent_cached.serial) return .parent_serial;
+                if (cached.parent_serial != holder.cached.serial) return .parent_serial;
                 return null;
             }
             if (cached.parent_serial != parent_cached.serial) return .parent_serial;
@@ -6225,7 +6226,7 @@ inline fn readerCachedReadCheck(r: *const TreeStyleReader, prepared: *const Prep
         .node = node,
         .style = cached.style,
         .serial = cached.serial,
-        .reusable = !cached.@"volatile" and selectKind(element) != .drop_down,
+        .reusable = !cached.@"volatile" and holderName(element) == null,
         .parent_style = cached.style,
         .parent_after_change = cached.base orelse cached.style,
         .parent_volatile = cached.@"volatile",
@@ -6298,7 +6299,7 @@ fn sameCustoms(old: *const ComputedStyle, new: *ComputedStyle) bool {
 noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *NodeBase, old: *const element_style.Cached, style: *ComputedStyle, is_root: bool) bool {
     // Nobody has a value from it.
     if (custom_carry.isLeaf(node)) return true;
-    if (selectKind(element) == .drop_down) return false;
+    if (holderName(element) != null) return false;
     if (res.engine.rare) |rare| if (rare.highlights_read) return false;
     const sets = if (res.engine.matched_properties) |cache| &cache.custom_reads else return false;
     var room: [64 * @sizeOf(u32)]u8 align(@alignOf(u32)) = undefined;
@@ -6662,9 +6663,25 @@ fn selectKind(element: *runtime.Instance) selector_matching.SelectKind {
 }
 
 /// Whether the children of `node`, an element, inherit from another style than its
-/// own: a drop-down select's, from its ::picker(select)'s (`readStyleIn`).
-pub fn childrenInheritFromPicker(node: *NodeBase) bool {
-    return selectKind(instanceOf(node) orelse return false) == .drop_down;
+/// own (`holderName`).
+pub fn childrenInheritFromPseudo(node: *NodeBase) bool {
+    return holderName(instanceOf(node) orelse return false) != null;
+}
+
+/// The pseudo-element of `element` that is between it and children of it in the flat tree of a browser, and whose style those inherit: a drop-down select's ::picker(select), and a details
+/// element's ::details-content where a rule of the page is for that. (It has the style of the element otherwise, as far as they inherit any of it.)
+fn holderName(element: *runtime.Instance) ?[]const u8 {
+    if (selectKind(element) == .drop_down) return "picker";
+    if (element.stateAs(interfaces.HTMLDetailsElement.State) == null) return null;
+    const state = element_style.existingOf(element) orelse return null;
+    return if ((state.cached orelse return null).generated.details_content) "details-content" else null;
+}
+
+/// `holderName` for `child` of `parent`; null for what is in none, a select's own button and a details element's summary.
+fn holderOf(parent: *runtime.Instance, child: *NodeBase) ?[]const u8 {
+    const name = holderName(parent) orelse return null;
+    if (std.mem.eql(u8, name, "picker")) return if (isSelectButton(parent, child)) null else name;
+    return if (isFirstSummary(instance_bridge.getNodeBase(parent) orelse return null, child)) null else name;
 }
 
 /// HTML 15.5.16's select button slot: it takes the select's first child
@@ -6712,7 +6729,8 @@ fn inHiddenPicker(parent: *runtime.Instance, child: *NodeBase) bool {
 fn userAgentSlot(node: *NodeBase) callconv(hot) css.cascade.Slot {
     const parent = node.parent_node orelse return .none;
     const vtable = (instanceOf(parent) orelse return .none).vtable;
-    if (vtable == &interfaces.HTMLDetailsElement.vtable) return if (isFirstSummary(parent, node)) .contents else .block;
+    // (Where a rule is for ::details-content its style is the one around the node: `holderOf`.)
+    if (vtable == &interfaces.HTMLDetailsElement.vtable) return if (isFirstSummary(parent, node)) .contents else if (holderName(instanceOf(parent).?) != null) .none else .block;
     if (vtable == &interfaces.HTMLSelectElement.vtable or vtable == &interfaces.HTMLOptGroupElement.vtable or vtable == &interfaces.HTMLOptionElement.vtable) return .contents;
     return .none;
 }
@@ -10798,7 +10816,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
             const cached = state.cached orelse break :blk false;
             break :blk !state.walk.resolved and (!cached.invalidated or cached.keep_serial);
         } else false;
-        const serial = cachedSerialOf(node);
+        const serial = serialsOf(node);
         if (reader == null) {
             reader = .init(allocator);
             reader.?.in_update = true;
@@ -10809,7 +10827,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         if (done.below == .still_hidden) continue;
         const below = ahead.items.len;
         defer std.mem.reverse(*NodeBase, ahead.items[below..]);
-        if (keep_candidate and cachedSerialOf(node) == serial) {
+        if (keep_candidate and std.meta.eql(serialsOf(node), serial)) {
             try collectMarked(lists, node, false, &ahead);
             continue;
         }
@@ -10822,6 +10840,15 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         try appendSlotted(lists, &ahead, node);
     }
     return any_volatile;
+}
+
+/// The serials that the children of element `node` may hold: its style's, and that of what is between it and them (`holderName`).
+fn serialsOf(node: *NodeBase) [2]u32 {
+    const own = cachedSerialOf(node);
+    const element = instanceOf(node) orelse return .{ own, 0 };
+    const name = holderName(element) orelse return .{ own, 0 };
+    const holder = element_style.existingOf(element).?.pseudoCached(name) orelse return .{ own, 0 };
+    return .{ own, holder.cached.serial };
 }
 
 /// The elements under `from` (and `from` itself with `inclusive`) whose
@@ -10883,7 +10910,7 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
 /// summary alone, all that it shows (dom.details_contents), asked once of
 /// the parent and not of each child.
 fn pushMarked(allocator: Allocator, stack: *std.ArrayList(*NodeBase), node: *NodeBase) Allocator.Error!void {
-    if (details_contents.isDetails(node) and !details_contents.isOpen(node)) {
+    if (details_contents.isDetails(node) and !details_contents.isShown(node)) {
         if (details_contents.firstSummary(node)) |summary| try stack.append(allocator, summary);
     } else {
         var child = node.lastChild();
@@ -11120,7 +11147,8 @@ const UpdateWalk = struct {
         // transitions they start, @starting-style's among them - come at
         // this update (HTML 15.5.16; customizable-select/select-picker-
         // starting-style.html, Chrome 157 1/1).
-        if (selectKind(element) == .drop_down) try addPseudo(allocator, &self.names, "picker");
+        // And ::details-content, whose style its children have theirs from.
+        if (holderName(element)) |name| try addPseudo(allocator, &self.names, name);
         try addViewTransitionPseudos(allocator, &self.names, node);
         for (self.names.items) |n| _ = resolvedStyleWith(element, n, self.filter, self.reader) catch |err| {
             if (err == error.Unsized) return err;

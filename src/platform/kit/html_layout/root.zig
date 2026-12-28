@@ -530,7 +530,7 @@ pub const Layout = struct {
     fn pseudoMoved(self: *Layout, doc: *DocumentLayout, index: box_tree.Index) bool {
         const box = doc.tree.get(index);
         switch (box.node_kind) {
-            .before, .after, .marker, .backdrop, .first_letter => {
+            .before, .after, .marker, .backdrop, .first_letter, .details_content => {
                 doc.moves.forget(index);
                 doc.tree.invalidateOverflow(index);
                 return true;

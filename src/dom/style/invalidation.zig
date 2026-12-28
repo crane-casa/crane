@@ -3735,7 +3735,7 @@ fn markInserted(node: *NodeBase) bool {
 /// summary, is not among its children.
 fn summaryNowShown(parent: *NodeBase, removed: *NodeBase) ?*NodeBase {
     if (removed.node_type != NodeBase.ELEMENT_NODE or !element_data.ofElement(removed).name.is(.html, "summary")) return null;
-    if (!details_contents.isDetails(parent) or details_contents.isOpen(parent)) return null;
+    if (!details_contents.isDetails(parent) or details_contents.isShown(parent)) return null;
     var child = parent.firstChild();
     while (child) |node| : (child = node.next_sibling) {
         if (node != removed and node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.is(.html, "summary")) return node;

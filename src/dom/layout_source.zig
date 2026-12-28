@@ -91,7 +91,7 @@ const ComputedStyle = css.computed_style.ComputedStyle;
 const Value = css.style_values.Value;
 
 /// Which box of a node an id names.
-pub const Pseudo = enum(u3) { none = 0, before = 1, after = 2, marker = 3, backdrop = 4, first_letter = 5 };
+pub const Pseudo = enum(u3) { none = 0, before = 1, after = 2, marker = 3, backdrop = 4, first_letter = 5, details_content = 6 };
 
 const Heap = runtime.BrowserScope.Heap;
 const slot_shift = std.math.log2_int(usize, runtime.heap.classes.natural_alignment);
@@ -903,7 +903,7 @@ pub fn inheritedChanged(element: *Instance, node: *NodeBase, generated: element_
 /// element's state (`elementState`) is nothing that a style says.
 pub fn restyled(element: *Instance, node: *NodeBase, moved: bool, below: bool, generated: element_style.Generated) void {
     if (moved or mayHaveState(node) or generated.ofText()) changed(element, .style);
-    if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isOpen(node))) inheritedChanged(element, node, generated);
+    if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isShown(node))) inheritedChanged(element, node, generated);
 }
 
 fn mayHaveState(node: *const NodeBase) bool {
@@ -1012,6 +1012,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         if (pseudos.backdrop) list.add(idOf(node, .backdrop));
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.before) list.add(idOf(node, .before));
+        if (hasContentStyle(node, base)) list.add(idOf(node, .details_content));
         switch (listOf(node, base)) {
             .children_of => |parent| list.childNodes(parent),
             .assigned_to => |slot| for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (a11y.instance(assigned)) |n| list.add(idOf(n, .none)),
@@ -1087,6 +1088,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .marker => return .marker,
         .backdrop => return .backdrop,
         .first_letter => return .first_letter,
+        .details_content => return .details_content,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -1134,7 +1136,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
             noteAttributesRead(resolved);
             return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
-        .backdrop, .first_letter => return .empty,
+        .backdrop, .first_letter, .details_content => return .empty,
         .before, .after, .marker => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
@@ -1499,6 +1501,7 @@ fn pseudoName(pseudo: Pseudo) []const u8 {
         .marker => "marker",
         .backdrop => "backdrop",
         .first_letter => "first-letter",
+        .details_content => "details-content",
         .none => "",
     };
 }
@@ -1613,7 +1616,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             };
             out.list_style_none = picture == null;
         },
-        .backdrop, .first_letter => {},
+        .backdrop, .first_letter, .details_content => {},
     }
     if (zoom_of_it != 1) for (source.pictures.items) |*picture| {
         picture.size.width *= @floatCast(zoom_of_it);
@@ -2356,10 +2359,12 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
+            // (Its layout asks of ::details-content where it asks of the element.)
+            if (resolved.nodeBase()) |base| if (hasContentStyle(element, base)) return true;
             return mayDiffer(state, held.style) or source.stateOf(id, element, held.style).bits() != state.layout.state;
         },
         else => |pseudo| {
-            const pseudo_name = @tagName(pseudo);
+            const pseudo_name = pseudoName(pseudo);
             if (state.pseudoCached(pseudo_name) == null) return true;
             const pseudo_held = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
             defer pseudo_held.release();
@@ -2413,10 +2418,18 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
         out.picker_open = html_pseudo_classes.matches(element, .open) or style_engine.pickerLeaves(element);
     } else if (details_contents.isDetails(node)) {
         out.details = true;
-        out.details_open = details_contents.isOpen(node);
+        out.details_own = hasContentStyle(element, node);
+        out.details_open = details_contents.isShown(node);
     }
     out.line_break_ideographic = breaksByLanguage(computed) and isIdeographic(node);
     return out;
+}
+
+/// Whether `node` is a details element whose ::details-content a rule of the page is for: the box of its contents has that style (`LayoutStyle.details_own`).
+fn hasContentStyle(element: *Instance, node: *const NodeBase) bool {
+    if (!details_contents.isDetails(node)) return false;
+    const state = element_style.existingOf(element) orelse return false;
+    return (state.cached orelse return false).generated.details_content;
 }
 
 /// Whether which letters a text of this style shows goes by its language (CSS Text 4 2.1.1).

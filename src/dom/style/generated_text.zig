@@ -641,7 +641,7 @@ const Walk = struct {
                 return in.slot.assigned_nodes.items[in.at].get() orelse continue;
             },
             .summary => |summary| {
-                open.children = .{ .contents = .{ .next = open.node.firstChild(), .summary = summary, .shown = details_contents.isOpen(open.node) } };
+                open.children = .{ .contents = .{ .next = open.node.firstChild(), .summary = summary, .shown = details_contents.isShown(open.node) } };
                 return summary;
             },
             .contents => |*in| {
@@ -711,7 +711,7 @@ const Walk = struct {
                 if (self.marks != .none) layout_source.readNow(parent);
                 if (parent != node or !details_contents.isDetails(node)) break :list .{ .listed = parent.firstChild() };
                 if (details_contents.firstSummary(node)) |first| break :list .{ .summary = first };
-                break :list .{ .contents = .{ .next = node.firstChild(), .shown = details_contents.isOpen(node) } };
+                break :list .{ .contents = .{ .next = node.firstChild(), .shown = details_contents.isShown(node) } };
             },
             .assigned_to => |slot| .{ .assigned = .{ .slot = slot, .at = 0 } },
             .nothing => .none,

@@ -449,7 +449,7 @@ pub const Box = struct {
 
     /// Whether it is a box of nobody around some of an element's children, which are of the element's level all the same.
     pub fn isWrapper(self: *const Box) bool {
-        return self.node.id == 0 and self.node_kind == .none;
+        return self.node.id == 0 and self.node_kind == .none or self.node_kind == .details_content;
     }
 
     /// What it is of a table (CSS Tables 3 2.1).
@@ -1546,7 +1546,7 @@ pub const Tree = struct {
         var at = index;
         while (at != none) : (at = self.get(at).parent) {
             const node = self.get(at).node;
-            if (node.id != 0) return node.id;
+            if (node.id != 0 and !self.get(at).isWrapper()) return node.id;
         }
         return 0;
     }
@@ -3732,6 +3732,8 @@ pub const Builder = struct {
         contents: enum { no, to_enter, entered } = .no,
         /// ... after the line for a legend, of an element that has no summary.
         legend: bool = false,
+        /// The node of ::details-content, if it has a style (LayoutStyle.details_own).
+        holder: LayoutNode = .none,
 
         fn end(self: Run, builder: *Builder) void {
             if (self.contents == .entered) builder.depth -= 1;
@@ -3815,8 +3817,9 @@ pub const Builder = struct {
     /// The two are the items of a details that is a flex or a grid container, and its parent's children where its `display` is
     /// `contents`, as in Chrome, Firefox and Safari.
     fn detailsRuns(self: *Builder, outer: *std.ArrayList(Run), run: *Run) Allocator.Error!void {
-        const children = run.children;
         const style = run.style;
+        var holder: LayoutNode = .none;
+        const children = if (style.details_own) try self.withoutHolder(run.children, &holder) else run.children;
         const parts = try self.reader.scratch.alloc(LayoutNode, children.len);
         // ::marker and ::before stand first, ::after last (LayoutSource.children).
         var first: usize = 0;
@@ -3842,9 +3845,68 @@ pub const Builder = struct {
         try outer.ensureUnusedCapacity(self.reader.scratch, 2);
         // The last to end holds the style.
         outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = children[last..], .holds = run.holds });
-        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = if (skipped) &.{} else contents, .contents = .to_enter, .legend = summary == null });
+        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = if (skipped) &.{} else contents, .contents = .to_enter, .legend = summary == null, .holder = holder });
         run.holds = false;
         run.children = parts[0..first];
+    }
+
+    /// `children` but for the ::details-content among them, which goes to `holder`.
+    noinline fn withoutHolder(self: *Builder, children: []const LayoutNode, holder: *LayoutNode) Allocator.Error![]const LayoutNode {
+        for (children, 0..) |child, i| {
+            if (self.reader.kind(child) != .details_content) continue;
+            holder.* = child;
+            return std.mem.concat(self.reader.scratch, LayoutNode, &.{ children[0..i], children[i + 1 ..] });
+        }
+        return children;
+    }
+
+    /// `enterContents`, of contents whose box has a style of its own, `run.holder`'s: none is made where that has `display: none` or `contents`.
+    noinline fn enterHolder(self: *Builder, run: *Run) Allocator.Error!void {
+        run.contents = .entered;
+        self.depth += 1;
+        const read = (try self.styleOf(run.holder)) orelse return self.skipRest(run);
+        switch (read.display.box) {
+            .none => {
+                self.tree.styles.release(self.allocator, read);
+                return self.skipRest(run);
+            },
+            .contents => {
+                run.style = try self.placed(read);
+                run.holds = true;
+                return;
+            },
+            else => {},
+        }
+        // (Its lines run as those of the element do. TODO: a `writing-mode` that a page says for it alone.)
+        defer self.tree.styles.release(self.allocator, read);
+        var own = read.*;
+        turn_mod.turnStyle(&own, self.space);
+        own.writing_mode = .horizontal_tb;
+        const style = try self.tree.styles.intern(self.allocator, &own);
+        const kind, var out_of_flow = kindOf(style, .no, .other, run.parent == none or !self.tree.get(run.parent).isItemContainer());
+        if (out_of_flow == .fixed) {
+            self.tree.has_fixed = true;
+            if (self.tree.holderOfFixed(run.parent) != none) {
+                out_of_flow = .fixed_held;
+                self.tree.has_fixed_held = true;
+            }
+        }
+        if (style.clip_path) self.tree.has_clip_paths = true;
+        if (style.transformed) self.tree.any_moved = true;
+        if (style.blends) self.tree.any_blends = true;
+        const box = try self.append(run.parent, .{ .node = run.holder, .node_kind = .details_content, .kind = kind, .style = style, .out_of_flow = out_of_flow });
+        try self.tree.hearColumns(self.allocator, box, style);
+        if (style.position == .sticky) try self.tree.sticky.put(self.allocator, box, {});
+        if (self.offered) |offered| if (offered.holds(run.parent)) try offered.inner.append(self.reader.scratch, box);
+        run.parent = box;
+        run.style = style;
+        if (self.tree.skips(style)) return self.skipRest(run);
+    }
+
+    /// Nothing in `run` has a box.
+    fn skipRest(self: *Builder, run: *Run) void {
+        for (run.children) |child| self.noBox(child);
+        run.children = &.{};
     }
 
     /// The box of a details element's contents, `run`'s, made after what comes before it.
@@ -3857,6 +3919,7 @@ pub const Builder = struct {
             const legend_style = try self.tree.styles.intern(self.allocator, &legend);
             _ = try self.append(run.parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = legend_style });
         }
+        if (run.holder.id != 0) return self.enterHolder(run);
         var contents = anonymousStyle(style);
         // (Of an element with no box, whose lines may run otherwise than those here: nothing turns in its two boxes, as nothing does in a table's.)
         contents.writing_mode = .horizontal_tb;
@@ -4036,7 +4099,7 @@ pub const Builder = struct {
                 met.* = .{ .style = style, .kind = kind };
                 return .box;
             },
-            .document, .none, .first_letter => {},
+            .document, .none, .first_letter, .details_content => {},
         }
         return .passed;
     }

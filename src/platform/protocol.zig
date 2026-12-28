@@ -2033,7 +2033,7 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8 };
+pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8, details_content = 9 };
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
@@ -2473,6 +2473,8 @@ pub const LayoutStyle = extern struct {
     /// as `content-visibility: hidden` does.
     details: bool = false,
     details_open: bool = false,
+    /// That block has a style of its own, of ::details-content (CSS Pseudo 4 4.4.1): `LayoutSource.children` has a node for it, behind ::before, which no other children are read of.
+    details_own: bool = false,
     /// Any containment is active on the box (CSS Contain 2 2: layout, paint,
     /// style, size or inline-size - from `contain`, `content-visibility` or
     /// `container-type`). An `html` or `body` box with one keeps the body's

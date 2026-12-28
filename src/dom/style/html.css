@@ -637,6 +637,13 @@ details > summary:first-of-type {
 details[open] > summary:first-of-type {
  list-style-type: disclosure-open;
 }
+details::details-content {
+ display: block;
+ content-visibility: hidden;
+}
+details[open]::details-content {
+ content-visibility: visible;
+}
 
 /* 15.5.13 The marquee element */
 @namespace "http://www.w3.org/1999/xhtml";
