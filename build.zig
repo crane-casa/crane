@@ -1771,15 +1771,19 @@ fn checkStartupPrograms(b: *std.Build, inputs: []const std.Build.LazyPath, check
 /// link line, but it is one object: a program that needs any function of it has them all, and they go before a shared library's (GitHub #1220).
 fn systemRuntime(b: *std.Build, exe: *std.Build.Step.Compile) void {
     exe.bundle_compiler_rt = false;
-    exe.root_module.addObject(hostRuntime(b, exe.root_module.resolved_target.?));
+    exe.root_module.addObjectFile(hostRuntime(b, exe.root_module.resolved_target.?));
 }
 
 /// Zig's compiler_rt without what a C library has: `memcpy`, `memset`, `memcmp`, the math library's
-/// (tools/release/host_runtime.zig). With the settings that Zig compiles its own with.
-fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
+/// (tools/release/host_runtime.zig). With the settings that Zig compiles its own with. An object; one for each target, whoever asks.
+fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyPath {
+    const arena = b.graph.arena;
+    const kept = b.fmt("host_runtime {s} {s}", .{ target.query.zigTriple(arena) catch @panic("OOM"), target.query.serializeCpuAlloc(arena) catch @panic("OOM") });
+    if (b.named_lazy_paths.get(kept)) |object| return object;
     const write = b.addRunArtifact(b.addExecutable(.{ .name = "host_runtime", .root_module = b.createModule(.{ .root_source_file = b.path("tools/release/host_runtime.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }));
     write.addFileArg(std.Build.LazyPath.zig_lib.path(b, "compiler_rt.zig"));
     const root = write.addOutputFileArg("compiler_rt.zig");
+    write.addArg(@tagName(target.result.os.tag));
     const files = b.addWriteFiles();
     _ = files.addCopyDirectory(std.Build.LazyPath.zig_lib.path(b, "compiler_rt"), "compiler_rt", .{ .include_extensions = &.{".zig"} });
     const object = b.addObject(.{ .name = "compiler_rt", .root_module = b.createModule(.{
@@ -1797,7 +1801,8 @@ fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.
     object.link_function_sections = true;
     object.link_data_sections = true;
     object.bundle_compiler_rt = false;
-    return object;
+    b.addNamedLazyPath(kept, object.getEmittedBin());
+    return object.getEmittedBin();
 }
 
 /// Fail `check` naming every Compile step reachable from the steps `roots`
@@ -4712,7 +4717,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
-                    options.addOptionPath("host_runtime", hostRuntime(b, target).getEmittedBin());
+                    options.addOptionPath("host_runtime", hostRuntime(b, target));
                     // A small program through the whole way of a counted profile.
                     const counted = countedFixture(b, counted_profile_tool, target);
                     inline for (@typeInfo(CountedFixture).@"struct".field_names) |name| {
@@ -6064,7 +6069,7 @@ pub fn build(b: *std.Build) void {
     // linker would add (compiler-rt, but for what the program's C library has;
     // the UBSan runtime when the C code is checked fully, as the release CLI
     // bundles it).
-    crane_lib_release.root_module.addObject(hostRuntime(b, target));
+    crane_lib_release.root_module.addObjectFile(hostRuntime(b, target));
     if (production_c.compilesFull()) crane_lib_release.bundle_ubsan_rt = true;
 
     // GitHub #116: the release library ships as ONE archive - Crane's
