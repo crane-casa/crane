@@ -26,6 +26,7 @@
 //! selector or node scope and a byte cap.
 
 const std = @import("std");
+const json_reader = @import("../../json_reader.zig");
 const registry = @import("../tools.zig");
 const Context = registry.Context;
 const Tool = registry.Tool;
@@ -144,7 +145,7 @@ fn listPageLinks(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] != '{') continue;
-        var record = std.json.parseFromSliceLeaky(std.json.Value, a, line, .{}) catch continue;
+        var record = json_reader.parse(a, line) catch continue;
         if (record != .object) continue;
         const kind = record.object.get("kind") orelse continue;
         if (kind != .string) continue;
