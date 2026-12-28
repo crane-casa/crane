@@ -7611,7 +7611,7 @@ fn userAgentSlot(node: *NodeBase) callconv(hot) css.cascade.Slot {
     const parent = node.parent_node orelse return .none;
     const vtable = (instanceOf(parent) orelse return .none).vtable;
     // (Where a rule is for ::details-content its style is the one around the node: `holderOf`.)
-    if (vtable == &interfaces.HTMLDetailsElement.vtable) return if (isFirstSummary(parent, node)) .contents else if (holderName(instanceOf(parent).?) != null) .none else .block;
+    if (vtable == &interfaces.HTMLDetailsElement.vtable) return if (isFirstSummary(parent, node)) .contents else if (holderName(instanceOf(parent) orelse return .block) != null) .none else .block;
     if (vtable == &interfaces.HTMLSelectElement.vtable or vtable == &interfaces.HTMLOptGroupElement.vtable or vtable == &interfaces.HTMLOptionElement.vtable) return .contents;
     return .none;
 }
@@ -10470,7 +10470,7 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         if (rule.scope == null and above.lacks(res, matcher, element, rule, name)) continue;
         if (rule.starting and !res.starting) continue;
         // (What the browser's own sheet says of ::details-content every details element has, and the layout and who inherits have it of the element: `holderName`.)
-        if (element_style.Generated.of(name).details_content and contents == ua_sheet.get().?.rules) continue;
+        if (element_style.Generated.of(name).details_content) if (ua_sheet.get()) |ua| if (contents == ua.rules) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
             if (recording and (element_style.Generated.of(name).needsNoContent() or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
@@ -11786,7 +11786,8 @@ fn serialsOf(node: *NodeBase) [2]u32 {
     const own = cachedSerialOf(node);
     const element = instanceOf(node) orelse return .{ own, 0 };
     const name = holderName(element) orelse return .{ own, 0 };
-    const holder = element_style.existingOf(element).?.pseudoCached(name) orelse return .{ own, 0 };
+    // (A select that nobody has styled yet has no state.)
+    const holder = (element_style.existingOf(element) orelse return .{ own, 0 }).pseudoCached(name) orelse return .{ own, 0 };
     return .{ own, holder.cached.serial };
 }
 

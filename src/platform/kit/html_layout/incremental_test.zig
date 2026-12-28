@@ -311,6 +311,10 @@ pub const Fixture = struct {
         is_kept = true;
     }
 
+    fn sizeOf(tree: *const root.box_tree.Tree, index: root.box_tree.Index) platform.Size {
+        return tree.sizeOf(index);
+    }
+
     /// The source knows how large each size container in `tree` is, and of no
     /// other one.
     fn expectContainersTold(self: *Fixture, tree: *root.box_tree.Tree) !void {
@@ -319,17 +323,14 @@ pub const Fixture = struct {
             const box = tree.get(index);
             if (!box.isSizeContainer()) continue;
             count += 1;
-            const border = box.border();
             // (One in several columns is as wide as each of its pieces.)
-            const size = tree.sizeOf(index);
-            const width = if (!root.style.holdsWidth(box.style)) 0 else @max(0, size.width - border[1] - border[3] - box.padding[1] - box.padding[3]);
-            const height = if (!root.style.holdsHeight(box.style)) 0 else @max(0, size.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
-            const told = tree.spaceOf(index).back().size(self.tree.told.get(node) orelse .{ .width = -1, .height = -1 });
-            if (@abs(told.width - width) < 1e-6 and @abs(told.height - height) < 1e-6) continue;
+            const size = root.Layout.contentSize(tree, index, sizeOf);
+            const told = self.tree.told.get(node) orelse platform.Size{ .width = -1, .height = -1 };
+            if (@abs(told.width - size.width) < 1e-6 and @abs(told.height - size.height) < 1e-6) continue;
             self.dump(TestTree.document.id, 0);
             std.debug.print("BOXES\n", .{});
             dumpBoxes(tree, tree.root, 0);
-            std.debug.print("after: {s}\ncontainer {d} is {d}x{d}, and was said to be {d}x{d}\n", .{ self.log.items, node, width, height, told.width, told.height });
+            std.debug.print("after: {s}\ncontainer {d} is {d}x{d}, and was said to be {d}x{d}\n", .{ self.log.items, node, size.width, size.height, told.width, told.height });
             return error.TestUnexpectedResult;
         }
         if (count == self.tree.told.count()) return;

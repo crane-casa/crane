@@ -61,6 +61,7 @@ test "a declaration of a prefixed name is one of the property, and is written as
         .{ "-WEBKIT-Mask-Image: none", "mask-image: none;" },
         .{ "-webkit-mask-box-image-slice: 1", "mask-border-slice: 1;" },
         .{ "-webkit-text-size-adjust: 100%", "text-size-adjust: 100%;" },
+        .{ "-webkit-print-color-adjust: exact", "print-color-adjust: exact;" },
     }) |row| {
         errdefer std.debug.print("{s}\n", .{row[0]});
         var block = try DeclarationBlock.parse(.{ .allocator = testing.allocator }, row[0]);
