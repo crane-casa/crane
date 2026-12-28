@@ -30,6 +30,16 @@ pub const max_bytes = 256 * 1024 * 1024;
 /// About what the lists of `Held` take for one entry.
 const entry_cost = 128;
 
+/// How many bytes of what pages keep in the entries of a tab - their states, what their form controls had - its page's process has the browser hold.
+/// That of the entries nearest to the one shown is told, and the others stay with the page: it goes on with all of it, and its tab's next page, if it
+/// ends, has the nearest.
+///
+/// The specification has no limit for a state. In all three browsers the browser's process holds them too: WebKit gives a page 64 MB for all that it ever
+/// adds, and a QuotaExceededError behind them (WebCore/page/History.cpp, `defaultTotalStateObjectPayloadLimit`), Firefox 16 MB for one, and an error for a
+/// longer one (nsDocShell.cpp, browser.history.maxStateObjectSize), and Chrome's pushState() (blink's history.cc) none. A page that works in the one is
+/// not refused here, and none makes the browser hold more than this (all three read December 28, 2026).
+pub const most_kept = 64 * 1024 * 1024;
+
 /// What has changed of a tab's session history since the last word of it.
 pub const HistoryChange = struct {
     top: u64,
@@ -57,6 +67,8 @@ pub const Teller = struct {
     /// What was said of each entry, by its id: a hash of its bytes.
     said: std.AutoArrayHashMapUnmanaged(u64, u64) = .empty,
     window: ?viewport.WindowBounds = null,
+    /// `most_kept`, but in a test.
+    most_kept: usize = most_kept,
 
     pub fn deinit(self: *Teller, allocator: Allocator) void {
         self.said.deinit(allocator);
@@ -227,6 +239,11 @@ const testing = std.testing;
 
 /// `history` is told of, and `held` is what the browser has then.
 fn expectHeld(teller: *Teller, held: *Held, history: *JointHistory) !usize {
+    return expectHeldBut(teller, held, history, null);
+}
+
+/// `expectHeld`, where the entries of the steps `kept` have what pages keep in them, and the others have not (null: all have).
+fn expectHeldBut(teller: *Teller, held: *Held, history: *JointHistory, kept: ?[]const u32) !usize {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -239,11 +256,27 @@ fn expectHeld(teller: *Teller, held: *Held, history: *JointHistory) !usize {
     }
     var has = held.history(testing.allocator).?;
     defer has.deinit(testing.allocator);
-    const now = try history.describe(arena);
+    var now = try history.describe(arena);
+    if (kept) |steps| {
+        const entries = try arena.dupe(joint_history.Described, now.entries);
+        for (entries) |*entry| if (std.mem.indexOfScalar(u32, steps, entry.step) == null) {
+            entry.state = .null;
+            entry.api_state = .undefined;
+            entry.persisted_user_state = null;
+        };
+        now.entries = entries;
+    }
     var saved: joint_history.Saved = try .of(testing.allocator, &now);
     defer saved.deinit(testing.allocator);
     try testing.expectEqualDeep(try saved.describe(arena), try has.describe(arena));
     return said;
+}
+
+/// A state of `length` bytes.
+fn stateOf(length: usize) !joint_history.SerializedState {
+    const text = try testing.allocator.alloc(u8, length);
+    @memset(text, 's');
+    return .{ .string = text };
 }
 
 test "the browser holds a tab's history as it is, told of the entries that changed and no others" {
@@ -302,6 +335,47 @@ test "a history of a hundred pages crosses, with the frames of each" {
         _ = history.leaveWithDocument(&frames);
     }
     try testing.expectEqual(100 + 100 * frames.len, try expectHeld(&teller, &held, &history));
+}
+
+test "what pages keep in their entries is told of those nearest to the one shown, and no more than there is room for" {
+    var history: JointHistory = .init(testing.allocator);
+    defer history.deinit();
+    var teller: Teller = .{ .most_kept = 700 };
+    defer teller.deinit(testing.allocator);
+    var held: Held = .{};
+    defer held.deinit(testing.allocator);
+    try history.addInitialEntry(1, "http://a.test/", null, "http://a.test");
+    for (0..9) |_| try history.commitSameDocument(1, "http://a.test/", try stateOf(200), .push, try stateOf(100));
+    // Two of them have room.
+    try testing.expectEqual(10, try expectHeldBut(&teller, &held, &history, &.{ 8, 9 }));
+    // At another step they are others: two are told anew, and two without theirs. Of two as near the one behind comes first.
+    history.setCurrentStep(4);
+    try testing.expectEqual(4, try expectHeldBut(&teller, &held, &history, &.{ 3, 4 }));
+    history.setCurrentStep(0);
+    try testing.expectEqual(4, try expectHeldBut(&teller, &held, &history, &.{ 1, 2 }));
+
+    // What the form controls had is the same.
+    history.setCurrentStep(3);
+    const bytes = try testing.allocator.alloc(u8, 450);
+    @memset(bytes, 'f');
+    try testing.expect(history.setPersistedUserState(history.currentEntry(1).?.id, bytes));
+    history.setCurrentStep(9);
+    _ = try expectHeldBut(&teller, &held, &history, &.{ 8, 9 });
+    history.setCurrentStep(4);
+    _ = try expectHeldBut(&teller, &held, &history, &.{ 4, 5 });
+
+    // A page is shown as long as its frames go on: its entry is as near as theirs.
+    try history.addChildInitialEntry(2, 1, "http://a.test/frame", null, "http://a.test", .{ .place = .{ .frame = 0 } });
+    for (0..5) |_| try history.commitSameDocument(2, "http://a.test/frame", try stateOf(300), .push, null);
+    _ = try expectHeldBut(&teller, &held, &history, &.{ 4, 9 });
+
+    // One that there is no room for keeps nobody else out.
+    try history.commitSameDocument(1, "http://a.test/", try stateOf(5000), .push, null);
+    _ = try expectHeldBut(&teller, &held, &history, &.{ 4, 9 });
+    // With room for all of them all are told.
+    teller.most_kept = 20_000;
+    try history.commitSameDocument(1, "http://a.test/", try stateOf(1), .push, null);
+    _ = try expectHeld(&teller, &held, &history);
 }
 
 test "what is no change of a history that is held is refused, and what was held stays" {
