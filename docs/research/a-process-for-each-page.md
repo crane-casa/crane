@@ -87,18 +87,18 @@ Medians of five starts, small pages, each of a site of its own, all processes of
 
 | | Crane, one process | Crane, a process each | Chrome 160 | Firefox 162 | Safari 27.3 |
 |---|---|---|---|---|---|
-| one page, MB | 43 | 43 | 437 | 522 | 54 |
-| ten pages, MB | 74 | 68 | 535 | 604 | 313 |
-| a page more, MB | 1.7 | 2.8 | 10.5 | 10.9 | 25.7 |
-| 100 pages, MB | 213 | 317 | 1,480 | 1,595 | not asked |
-| a new tab until its page asks for something, ms | 8.6 | 11.5 | 16 | 43 | 66 |
+| one page, MB | 32 | 39 | 437 | 522 | 54 |
+| ten pages, MB | 62 | 63 | 535 | 604 | 313 |
+| a page more, MB | 1.7 | 2.6 | 10.5 | 10.9 | 25.7 |
+| 100 pages, MB | 196 | 300 | 1,480 | 1,595 | not asked |
+| a new tab until its page asks for something, ms | 8.1 | 10.5 | 16 | 43 | 66 |
 | reading `document.cookie`, microseconds | 0.57 | 0.14 | 1.03 | 2.15 | not asked |
-| `fetch()` of 200 bytes from the same machine, microseconds | 63 | 74 | 247 | 327 | not asked |
-| a page of 181 files, millions of instructions, the system's among them | 451 | 496 | 3,878 | 13,964 | 3,222 (Crane there 505) |
+| `fetch()` of 200 bytes from the same machine, microseconds | 61 | 73 | 247 | 327 | not asked |
+| a page of 181 files, millions of instructions, the system's among them | 257 | 284 | 3,878 | 13,964 | 3,222 (Crane there 505) |
 | a service worker that runs, MB more | 6.2; its own 1.7 | 7.9; its own 2.4 | 3.2; its own 2.3 | 19.0; its own 17.4 | not asked |
 | a `fetch()` that a service worker answers, thousands of instructions, without the system's | 349 | 405 | 2,257 | not asked | not asked |
 
-A process each, started one by one and not copied, held 510 MB with 100 pages.
+A process each, started one by one and not copied, holds 481 MB with 100 pages.
 
 A service worker: a second page, of a site of its own, whose worker has answered a fetch of it, against the same page without one. "Its own" is what comes from no file; the rest is the program's code that it is the first to touch. In Chrome it runs in the page's process, in Firefox and in Crane with processes in another one. Without work it ends after half a minute, and its process with it.
 
