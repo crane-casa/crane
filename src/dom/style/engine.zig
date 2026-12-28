@@ -12012,7 +12012,7 @@ pub fn visitFeatureValues(document: *runtime.Instance, context: *anyopaque, visi
     };
 }
 
-/// `visit(context, rule)` for each @page rule of the document's sheets that holds, in their order. (One of a shadow tree says nothing of the paper: CSS Scoping 1 3.5.)
+/// `visit(context, rule)` for each @page rule of the document's sheets that holds, in their order. (APPROXIMATION: none of a shadow tree.)
 pub fn visitPageRules(document: *runtime.Instance, context: anytype, comptime visit: fn (context: @TypeOf(context), rule: *style_rules.Rule) Error!void) Error!void {
     const engine = hooks.engineOf(document) orelse return;
     const active = try engine.ensureActive(document);
