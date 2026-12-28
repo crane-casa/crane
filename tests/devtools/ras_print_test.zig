@@ -171,7 +171,8 @@ test "a header and a footer are on each sheet, with what a client writes there" 
             .pageRanges = "1",
         });
         defer testing.allocator.free(pdf);
-        try testing.expectEqual(2, count(pdf, "/Subtype/Image"));
+        // (Two, each with how much is seen of it, which is a picture of its own.)
+        try testing.expectEqual(4, count(pdf, "/Subtype/Image"));
     }
     {
         // Who writes none has the date and the title, the address and the number, as in Chrome.
