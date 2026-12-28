@@ -46,6 +46,7 @@ const std = @import("std");
 const Logger = @import("logger.zig").Logger;
 const LoggerConfig = @import("logger.zig").LoggerConfig;
 const infra = @import("infra");
+const hot = @import("invariant").hot;
 const timer_mod = @import("timer.zig");
 const native_timer = @import("native_timer.zig");
 const BrowserScope = @import("browser_scope.zig").BrowserScope;
@@ -799,7 +800,7 @@ pub const ContextData = struct {
     /// could not be made. The way to it for all that need it, so that nobody has
     /// to know that a realm can wait. Not while the collector runs, and not in a
     /// realm's end: `engine_ctx` says there what is left.
-    pub inline fn engineContext(self: *Self) ?*anyopaque {
+    pub fn engineContext(self: *Self) callconv(hot) ?*anyopaque {
         return self.engine_ctx orelse self.makeEngine();
     }
 
