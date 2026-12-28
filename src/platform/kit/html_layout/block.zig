@@ -1354,7 +1354,9 @@ pub const Midway = struct {
         } else if (style.aspect_ratio > 0 and known_height != null and stretched == null and style.width.kind != .stretch) {
             // CSS Sizing 4 aspect-ratio: an auto width from a definite height
             // through the preferred aspect ratio (the box-sizing box's).
-            content_width = ratioWidth(style, known_height.?, extra_h, extra_v);
+            // (A table in it whose lines go down has them as long as they need to be, however low it is to be.)
+            const line = if (holds_table and crossesLines(style)) try turned.tableLine(ctx, index, known_height.?) else known_height.?;
+            content_width = ratioWidth(style, line, extra_h, extra_v);
             // (Not of one that a grid makes as high as its area, Chrome, but where that is how long its lines are.)
             if (hasRatioMinimum(style) and (given_height == null or !tree.get(box.parent).isGridContainer() or crossesLines(style))) {
                 content_width = @max(content_width, (try widthsAs(ctx, known)).min);
@@ -1435,7 +1437,9 @@ pub const Midway = struct {
         // Sizing 4), as a minimum the content may exceed (its automatic minimum).
         // One that is called after its contents (`max-content`) is an automatic one.
         // (`auto` with a ratio is of the content box, whatever `box-sizing` says, and that has the room of a legend in it.)
-        const by_ratio = if (replaced_height == null and own_height == null and !is_cell) ratioHeight(style, content_width, extra_h, extra_v) else null;
+        // (Of a table whose lines go down it goes from what is said of its width, however much more its rows need.)
+        const of_width = if (holds_table and style.aspect_ratio > 0 and crossesLines(style)) @min(content_width, turned.saidOfTable(tree, index, style, cb_width, sides_of) orelse content_width) else content_width;
+        const by_ratio = if (replaced_height == null and own_height == null and !is_cell) ratioHeight(style, of_width, extra_h, extra_v) else null;
         const ratio_height = if (by_ratio) |h| (if (style.aspect_ratio_auto) @max(0, h - legend_room) else h) else null;
         const specified_height = replaced_height orelse own_height;
         const bfc = establishesBfc(tree, box);

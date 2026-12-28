@@ -238,7 +238,7 @@ fn neededBy(tree: *const box_tree.Tree, own: Index) f64 {
 
 /// How wide `index` around a table says to be, if it does, by `style` in what is `around` wide. The rows go across there, and are laid out by that as those of any table are by its height,
 /// however much more they need, its paddings in percent being of `sides_of`: it is as wide as they are then ("return the greater of either that value or the table-root specified height", CSS Tables 3 3.10.1).
-fn saidOfTable(tree: *const box_tree.Tree, index: Index, style: *const platform.LayoutStyle, around: ?f64, sides_of: f64) ?f64 {
+pub fn saidOfTable(tree: *const box_tree.Tree, index: Index, style: *const platform.LayoutStyle, around: ?f64, sides_of: f64) ?f64 {
     if (!block.holdsTable(tree, index)) return null;
     const extra = style_mod.sizingExtra(style, style_mod.paddings(style, around orelse 0), style.border, true) - if (style.box_sizing == .content_box) percentSides(tree, index, sides_of)[0] else 0;
     return style_mod.clamp(style, style_mod.contentSize(style, style.width, around, extra) orelse return null, style.min_width, style.max_width, around, extra);
@@ -303,6 +303,12 @@ fn byRatio(ctx: *block.Context, index: Index, own: Index, level: *block.Midway, 
 /// `said`, which box `own` is to have for its lines: a table takes no less than its columns need ("the greater of [...] and the used min-width of the table", CSS Tables 3 3.8.1).
 fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
     return if (block.isTable(ctx.tree.get(own).style)) @max(said, (try wanted(ctx, own)).min) else said;
+}
+
+/// `longEnough` of the table in box `index`, whose lines go down where those of `index` go across.
+pub noinline fn tableLine(ctx: *block.Context, index: Index, said: f64) Allocator.Error!f64 {
+    const own = ctx.tree.turnedIn(index);
+    return if (own == box_tree.none) said else longEnough(ctx, own, said);
 }
 
 /// `line`, how long those of turned box `own` are to be, held by what the least and the largest height of `index` around it say by its contents: along the lines each of `min-content`,
