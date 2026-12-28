@@ -251,7 +251,8 @@ pub fn freeGrid(allocator: std.mem.Allocator, grid: *const LayoutGrid) void {
 pub fn sameText(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     return a.font_size == b.font_size and a.font_weight == b.font_weight and a.font_generic == b.font_generic and
         std.mem.eql(u8, a.family(), b.family()) and a.letter_spacing == b.letter_spacing and a.word_spacing == b.word_spacing and
-        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by and a.fonts == b.fonts and a.letters == b.letters;
+        a.text_transform == b.text_transform and a.font_size_adjust == b.font_size_adjust and a.font_size_adjust_by == b.font_size_adjust_by and a.fonts == b.fonts and a.letters == b.letters and a.capitals == b.capitals and
+        a.without_kerning == b.without_kerning;
 }
 
 /// Bit by bit, as the rest: a NaN is itself.

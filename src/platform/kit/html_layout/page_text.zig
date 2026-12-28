@@ -1119,6 +1119,8 @@ pub const Drawn = struct {
     begins_line: bool = false,
     /// The hyphen that the line ends with is written.
     has_hyphen: bool = false,
+    /// Its font has something to see for U+0020 (text_writer.zig).
+    shows_spaces: bool = false,
 
     pub const Letter = struct {
         character: u21,
@@ -1164,7 +1166,7 @@ pub const Drawn = struct {
                 const width = font.width(own);
                 const x = self.x;
                 self.x += width;
-                if (isSpace(own[0]) or text_metrics.isZeroWidth(character) and !isMark(character)) continue;
+                if (isSpace(own[0]) and !(self.shows_spaces and own[0] == ' ') or text_metrics.isZeroWidth(character) and !isMark(character)) continue;
                 defer self.begins_line = false;
                 // (Where a line runs to the left, a letter begins at what is its end.)
                 return .{ .character = if (isTurned(line)) mirrored(character) else character, .x = if (isTurned(line)) turned(line, x + width) else x, .y = line.top + line.baseline, .shown = own, .begins_line = self.begins_line };

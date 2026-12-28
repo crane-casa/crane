@@ -770,7 +770,9 @@ fn containerOf(tree: *const Tree, box: *const Box) ?*const Box {
 
 /// The direction of that; the root's is ltr.
 fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction {
-    return if (containerOf(tree, box)) |around| around.style.direction else .ltr;
+    if (containerOf(tree, box)) |around| return around.style.direction;
+    // The initial containing block has the root element's (CSS Writing Modes 4 8.1), which is its body's (`Tree.principal`).
+    return if (tree.root == box_tree.none) .ltr else tree.get(tree.root).style.direction;
 }
 
 /// CSS Sizing 4 aspect-ratio for a non-replaced box: the content width that an
@@ -1387,7 +1389,10 @@ pub const Midway = struct {
         const ignored = box.kind == .anonymous_block;
         const around: [2]?f64 = .{ available.width, available.height };
         const known: Known = if (ignored) .{ .box = index, .around = around, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = around, .height = known_height, .quirk_height = known_height orelse if (ctx.quirks == .quirks and passesQuirkHeight(box)) passedHeight(tree, index, available.quirk_height, margins, frame_v) else null };
-        const sizes: ?Intrinsic = if (part == .table)
+        const holds_table = holdsTable(tree, index);
+        const sizes: ?Intrinsic = if (holds_table)
+            try widthsAs(ctx, known)
+        else if (part == .table)
             tableByRatio(style, try widthsAs(ctx, known), given_width != null or style_mod.contentSize(style, style.width, cb_width, extra_h) != null, known_height, height_basis, extra_h, extra_v)
         else if (box.replaced == .no and !is_cell and isHeldByContents(style) and given_width == null)
             // (What its contents take where its height is known is what the ratio says.)
@@ -1434,7 +1439,7 @@ pub const Midway = struct {
             // or the rows, make it, its "block size" (CSS Writing Modes 4 7.3); and of what is aligned
             // in the room beside it.
             const of_contents = isOfContents(across) or box.html_role.isButton() or box.html_role == .list_box or (crossesLines(style) and (box.isItemContainer() or tree.turnedIn(index) != box_tree.none));
-            const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents) .shrink else mode;
+            const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents or holds_table) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
@@ -1442,6 +1447,8 @@ pub const Midway = struct {
             if (style.width.kind != .stretch) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
+        // (It is as wide as its columns need, or as its rows do, whatever width it has.)
+        if (holds_table) content_width = @max(content_width, sizes.?.min);
         // (The lines of a turned box are as long as the box around it says, which asks what is in it: turned.zig.)
         if (sizes != null or box.html_role == .turned) box.flags.shrink = true;
         level.grid_width = content_width;
@@ -1685,7 +1692,7 @@ pub const Midway = struct {
         } else if (bfc and (level.specified_height == null or isHeldHigh(style) or alignsContents(style) or box.part() == .cell) and style.line_clamp == 0) if (own_floats.lowest()) |bottom_edge| {
             content_height = @max(content_height, bottom_edge);
         };
-        const contents_height = if (box.html_role == .list_box) list_box.heightOf(tree, index) else content_height;
+        const contents_height = if (box.html_role == .list_box and !crossesLines(style)) list_box.heightOf(tree, index) else content_height;
         const contained_height = contained(tree, index, contents_height);
         // 3.3: a box with layout containment has no baseline for anything outside
         // it; size containment alone leaves it one (WPT css/css-contain/
@@ -1802,8 +1809,10 @@ pub const Midway = struct {
     fn heightWithLegend(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
         // A table's height is that of its rows, whatever is said of it.
         if (level.contents == .table) return contents;
+        // (Nor is a table whose lines run another way lower than its columns or its rows need: turned.zig `longEnough`.)
+        const least = if (level.contents == .turned and holdsTable(ctx.tree, index)) contents else 0;
         // Its container has said it.
-        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return level.specified_height.?;
+        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return @max(level.specified_height.?, least);
         const box = ctx.tree.get(index);
         if (box.part() == .cell) return contents;
         const style = level.style;
@@ -1816,7 +1825,7 @@ pub const Midway = struct {
         if (ctx.quirks == .quirks) if (quirkFill(ctx, index, available.*, level)) |high| {
             height = @max(height, high - level.frame_v);
         };
-        return height;
+        return @max(height, least);
     }
 
     /// Whether the content box is `height` high because it is the body's, or the html element's, that
@@ -1846,7 +1855,7 @@ pub const Midway = struct {
         const box = tree.get(index);
         if (!style_mod.holdsHeight(box.style) or box.replaced != .no) return contents;
         const said = box.style.contain_intrinsic_height;
-        return if (said < 0 and box.html_role == .list_box) list_box.heightOfNone(tree, index) else @max(0, said);
+        return if (said < 0 and box.html_role == .list_box) (if (crossesLines(box.style)) list_box.besideLines(box) else list_box.heightOfNone(tree, index)) else @max(0, said);
     }
 };
 
@@ -2236,7 +2245,8 @@ pub fn baselineGiven(tree: *const Tree, child: Index, asked: box_tree.AskedBasel
     const box = tree.get(child);
     if (asked == .last_line) {
         if (isOfTable(box.style)) return null;
-        if (endsOnEdge(tree, child)) return box.height + box.margin[bottom];
+        // (One whose lines go down here has none that lines across could stand on.)
+        if (endsOnEdge(tree, child) and !crossesLines(box.style)) return box.height + box.margin[bottom];
     }
     return box.baselineOrNull();
 }
@@ -2895,6 +2905,12 @@ pub fn isTable(style: *const LayoutStyle) bool {
     return style.display.box == .normal and style.display.inner == .table;
 }
 
+/// Whether box `index` is a table whose lines do not run as those around it: the box of nobody in it is that then (turn.zig).
+pub fn holdsTable(tree: *const Tree, index: Index) bool {
+    const own = tree.turnedIn(index);
+    return own != box_tree.none and isTable(tree.get(own).style);
+}
+
 /// Whether a box of `style` is a table, or a part of one that has no box here.
 pub fn isOfTable(style: *const LayoutStyle) bool {
     return isTable(style) or style.display.box == .internal;
@@ -3214,7 +3230,7 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
     // inline size is the empty box's - contain-intrinsic-width (CSS Sizing
     // 4 5.1), else 0.
     if (!style_mod.holdsWidth(style)) return false;
-    const width = if (style.contain_intrinsic_width < 0) list_box.beside(box) else style.contain_intrinsic_width;
+    const width = if (style.contain_intrinsic_width < 0) (if (box.html_role == .list_box and crossesLines(style)) list_box.heightOfNone(ctx.tree, index) else list_box.beside(box)) else style.contain_intrinsic_width;
     out.* = .{ .min = width, .max = width };
     // (The columns of an empty one are as many and as wide all the same.)
     if (style.contain_intrinsic_width < 0 and columns.asksFor(style)) columns.widen(ctx.tree, index, out);
@@ -3539,12 +3555,13 @@ const Alignment = struct {
     /// Whether the size of `box` is what its insets leave where it is automatic: not one with a natural size, nor a table, unless it says `stretch`. The
     /// form controls that have a size of HTML's own are stretched (Chrome, Firefox, Safari), but the bars of a progress and a meter are not (Chrome and
     /// Safari).
-    fn isFilledBy(self: Alignment, box: *const Box) bool {
+    fn isFilledBy(self: Alignment, tree: *const Tree, index: Index) bool {
+        const box = tree.get(index);
         return switch (self.fills) {
             .nothing => false,
             .all => true,
             .what_has_no_size => switch (box.replaced) {
-                .no => box.style.display.inner != .table,
+                .no => box.style.display.inner != .table and !holdsTable(tree, index),
                 .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
                 .image, .video, .canvas, .iframe, .frame, .embed, .object, .svg, .audio, .image_input, .meter, .progress => false,
             },
@@ -3609,7 +3626,8 @@ pub fn standOf(tree: *const Tree, container: Index, item: Index, axis: Axis, own
         const is_opposite = if (axis == .across) turn.from_right else turn.from_below;
         if (!std.math.isNan(own)) return .{ .at = if (style_mod.isScrollContainer(style)) @min(@max(0, own), size) else own, .is_opposite = is_opposite };
         if (style.letters != .along_lines) return .{ .at = size / 2, .is_opposite = is_opposite };
-        const over_is_last = tree.has_turned and turn.within(tree.spaceOf(item)).overIsLast();
+        // (Of a control too, which has no turned box in it.)
+        const over_is_last = turn.within(tree.spaceOf(item)).overIsLast();
         return .{ .at = if (is_opposite == over_is_last) size else 0, .is_opposite = is_opposite };
     }
     if (axis == .down) return .{ .at = edgeBaseline(tree, container, size) };
@@ -3627,7 +3645,7 @@ pub fn beginsLast(mode: LayoutStyle.WritingMode, direction: LayoutStyle.Directio
 /// Whether the insets of absolutely positioned box `index`, both of them given, make its height where that is automatic.
 pub fn fillsDown(tree: *const Tree, viewport: platform.Size, index: Index) bool {
     const box = tree.get(index);
-    return Alignment.between(box.style, roomOf(tree, viewport, index), .down).isFilledBy(box);
+    return Alignment.between(box.style, roomOf(tree, viewport, index), .down).isFilledBy(tree, index);
 }
 
 /// Where positioned box `index` stands that has no inset on an axis, `static` being where it was met: the edges of the static-position rectangle that its
@@ -3764,7 +3782,7 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const leaves_width = cb.width - (inset_left orelse 0) - (inset_right orelse 0);
     const leaves_height = cb.height - (inset_top orelse 0) - (inset_bottom orelse 0);
     // (`stretch` does so whatever the ratio says, on each axis: Chrome, and WPT css-align/abspos/stretch-intrinsic-size-htb-htb.html.)
-    const fills_width = across and on_x.isFilledBy(box) and style.width.kind == .auto and
+    const fills_width = across and on_x.isFilledBy(tree, index) and style.width.kind == .auto and
         (style.aspect_ratio <= 0 or on_x.fills == .all or style_mod.isAuto(style, style.height, cb.height));
     const by_ratio = style.aspect_ratio > 0 and on_y.fills != .all and (fills_width or !style_mod.isAuto(style, style.width, cb.width));
     const from_static = inset_left == null and inset_right == null;
@@ -3788,7 +3806,7 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     }
     // (Nor of what a height is stretched to, or lines go down in.)
     if (style_mod.stretchesDown(style) or crossesLines(style)) box.flags.needs_layout = true;
-    const fills_height = down and on_y.isFilledBy(box) and !by_ratio and style.height.kind == .auto;
+    const fills_height = down and on_y.isFilledBy(tree, index) and !by_ratio and style.height.kind == .auto;
     // (Nor whether its insets make a size at all.)
     const filled: box_tree.Static.Filled = .{ .across = fills_width, .down = fills_height };
     if (filled != static.filled) {

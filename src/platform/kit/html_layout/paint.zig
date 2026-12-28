@@ -416,6 +416,11 @@ pub const Painter = struct {
         return self.tree.spaceOf(self.tree.insideOf(index));
     }
 
+    /// The same of the text in control `index`, which has no box of its own for it.
+    fn linesOfControl(self: *const Painter, index: Index) Turn {
+        return Turn.of(self.tree.get(index).style.writing_mode).within(self.tree.spaceOf(index));
+    }
+
     /// The borders of box `index` and its paddings, by the page's sides.
     fn bordersOf(self: *const Painter, index: Index) [4]f64 {
         return self.tree.spaceOf(index).sidesOut(f64, self.tree.borderOf(index));
@@ -885,7 +890,7 @@ pub const Painter = struct {
                 const font: text_metrics.Font = .of(shown.style);
                 var lines: page_text.Drawn = .{ .text = shown.text, .style = shown.style, .lines = shown.lines };
                 try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
-                try self.writeAlong(self.linesIn(index), &lines, &font, shown.style, &look);
+                try self.writeAlong(self.linesOfControl(index), &lines, &font, shown.style, &look);
                 return self.to.pop();
             }
         }
@@ -894,7 +899,7 @@ pub const Painter = struct {
         if (!ask_label(source.context, box.node, &label)) return;
         const text = try self.scratch().dupe(u8, label.text.slice());
         const font: text_metrics.Font = .of(box.style);
-        const space = self.linesIn(index);
+        const space = self.linesOfControl(index);
         const seen = seenFrom(space, inside);
         const padding = space.sidesIn(f64, self.paddingsOf(index));
         const baseline = replaced.baseline(box, seen.height - padding[0] - padding[2]) orelse return;
@@ -935,7 +940,7 @@ pub const Painter = struct {
         }
         if (look.part_count != 0) try self.highlighted(&text, &font, self.tree.spaceOf(index), look.parts.?[0..look.part_count]);
         if (box_tree.Builder.isCombined(self.tree, index) and text.lines.len != 0) {
-            // Writing Modes 4 9.1.3: "the UA must fit the contents within 1em": by making it as narrow. (APPROXIMATION: a font's own narrow letters, `hwid`, `twid` and `qwid`, come first there.)
+            // Writing Modes 4 9.1.3: "Otherwise, the UA may use any means to compress the text": it is made as narrow, where its font has no letters that are (box_tree.zig `fontsOfCombined`).
             const line = &text.lines[0];
             const wide = line.right - line.left;
             const square = box.style.font_size;

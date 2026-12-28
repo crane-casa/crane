@@ -688,11 +688,17 @@ const Painter = struct {
         };
         const m = &now.matrix;
         const is_level = m[1] == 0 and m[3] == 0 and m[6] == 0 and m[7] == 0 and m[4] != 0;
+        const is_upright = m[0] == 0 and m[4] == 0 and m[6] == 0 and m[7] == 0 and m[1] != 0;
         for (dl.some(t.glyph_ids, run.glyphs), dl.some(t.glyph_places, run.glyphs)) |id, given| {
-            // A line of text that is level stands on a whole pixel (`GlyphRun`).
-            const place: P = .{ .x = given.x, .y = if (is_level) (@floor(m[4] * given.y + m[5] + 0.5) - m[5]) / m[4] else given.y };
+            // A line of text that is level stands on a whole pixel, and one that goes straight down or up (`GlyphRun`).
+            const place: P = .{ .x = given.x, .y = if (is_level) (@floor(m[4] * given.y + m[5] + 0.5) - m[5]) / m[4] else if (is_upright) (@floor(m[1] * given.y + m[2] + 0.5) - m[2]) / m[1] else given.y };
             var letter: glyphs.Outline = .{};
             try face.outline(self.arena, id, run.size, .{ .slant = run.slant, .embolden = if (run.outline > 0) 0 else run.embolden }, &letter);
+            // One that is a block has its sides on whole pixels as any box has.
+            if ((is_level or is_upright) and run.outline == 0) if (face.blockOf(id, run.size, &letter)) |own| {
+                try self.fillShape(now, try self.box(&.{ .rect = .of(@floatCast(place.x + own.x), @floatCast(place.y + own.y), own.width, own.height) }, .snapped, now.matrix), .nonzero, &run.paint);
+                continue;
+            };
             var outline: Outline = .{ .arena = self.arena };
             var points = letter.points.items;
             for (letter.verbs.items) |verb| {

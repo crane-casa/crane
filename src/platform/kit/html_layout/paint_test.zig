@@ -195,3 +195,29 @@ test "the list of a page is a good one wherever the memory ends" {
         }
     }.ask, .{&p.layout});
 }
+
+test "the text of a control goes along its own lines, from where the first of these begins (GitHub #1431)" {
+    // The two letters, 10 wide and high, of a text area and of a field, whose one line is in its middle.
+    const Case = struct { LayoutStyle.WritingMode, []const u8, []const u8 };
+    for ([_]Case{
+        .{ .horizontal_tb, "  fill_rect 0 0 10 10 #000000\n  fill_rect 10 0 10 10 ", "  fill_rect 0 35 10 10 #000000\n  fill_rect 10 35 10 10 " },
+        // Down from the corner on the right, and in the middle of 60.
+        .{ .vertical_rl, "  transform -0 1 -1 0 0 0\n    fill_rect 0 -60 10 10 #000000\n    fill_rect 10 -60 10 10 ", "  transform -0 1 -1 0 0 0\n    fill_rect 0 -35 10 10 #000000\n    fill_rect 10 -35 10 10 " },
+        .{ .vertical_lr, "  transform -0 1 -1 0 0 0\n    fill_rect 0 -10 10 10 #000000\n    fill_rect 10 -10 10 10 ", "  transform -0 1 -1 0 0 0\n    fill_rect 0 -35 10 10 #000000\n    fill_rect 10 -35 10 10 " },
+        // Up from the corner at the bottom.
+        .{ .sideways_lr, "  transform 0 -1 1 -0 0 0\n    fill_rect -80 0 10 10 #000000\n    fill_rect -70 0 10 10 ", "  transform 0 -1 1 -0 0 0\n    fill_rect -80 25 10 10 #000000\n    fill_rect -70 25 10 10 " },
+    }) |case| for ([_][]const u8{ "textarea", "input" }, [_][]const u8{ case[1], case[2] }) |name, wanted| {
+        var p: Painted = try .init();
+        defer p.deinit();
+        _, const body = try test_tree.page(&p.tree);
+        var style = sized(test_tree.block(), 60, 80);
+        style.writing_mode = case[0];
+        const control = try p.tree.element(body, name, style);
+        p.tree.at(control).text = "XX";
+        const said = try p.lines();
+        defer testing.allocator.free(said);
+        if (std.mem.indexOf(u8, said, wanted) != null) continue;
+        std.debug.print("{t} {s}\n{s}\n", .{ case[0], name, said });
+        return error.TestUnexpectedResult;
+    };
+}

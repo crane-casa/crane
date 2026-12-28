@@ -51,7 +51,7 @@ pub const Masks = struct {
         const quarter: u16 = @intCast(quarters - 4 * x);
         const own = try self.ofLetter(font, .{ .font = key, .size = @bitCast(size), .slant = @bitCast(look.slant), .embolden = @bitCast(look.embolden), .glyph = glyph, .quarter = quarter });
         if (own.width == 0) return null;
-        return .{ .left = own.left + x, .top = own.top + y, .width = own.width, .height = own.height, .coverage = own.coverage };
+        return .{ .left = own.left + x, .top = own.top + y, .width = own.width, .height = own.height, .coverage = own.coverage, .block = own.block };
     }
 
     fn ofLetter(self: *Masks, font: *const Font, key: Key) Allocator.Error!Mask {
@@ -78,13 +78,16 @@ pub const Masks = struct {
         var outline: outlines.Outline = .{};
         defer outline.deinit(self.allocator);
         try font.outline(self.allocator, key.glyph, @bitCast(key.size), .{ .slant = @bitCast(key.slant), .embolden = @bitCast(key.embolden) }, &outline);
+        const block = font.blockOf(key.glyph, @bitCast(key.size), &outline);
         const zones = try self.zonesOf(font, key.font);
         fitting.fit(&outline, &zones, @bitCast(key.size));
         const shift = @as(f32, @floatFromInt(key.quarter)) / 4;
         if (shift != 0) for (outline.points.items) |*p| {
             p.x += shift;
         };
-        return coverage.cover(self.allocator, &outline, .nonzero);
+        var mask = try coverage.cover(self.allocator, &outline, .nonzero);
+        mask.block = block;
+        return mask;
     }
 
     fn zonesOf(self: *Masks, font: *const Font, key: u64) Allocator.Error!fitting.Zones {

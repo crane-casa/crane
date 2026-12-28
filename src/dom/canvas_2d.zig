@@ -1019,8 +1019,8 @@ pub const Fonts = struct {
 /// (platform.textInk): the current font with the letter spacing, the word spacing, the kerning, the width and the capitals of the context, "and with all other properties set to their initial values". BORROWED,
 /// until one of them is another.
 ///
-/// It is made once for a font: a page measures many texts in one. Of the other six text styles the layout has nothing yet, so `fontKerning`, `fontStretch`,
-/// `fontVariantCaps` and `textRendering` change no width.
+/// It is made once for a font: a page measures many texts in one. Of the other text styles `fontKerning` and `fontVariantCaps` are said to the layout; `fontStretch` and `textRendering` change no
+/// width yet, nor does `fontVariantCaps` choose the small capitals that a font of the page's own has.
 ///
 /// `fonts`: those that count beside the installed ones, as they are now (HTML 4.12.5.1.4: a font that is not loaded yet is "treated as if it was an unknown font" when it
 /// is used). Those of them that `text` needs and that nobody has asked for yet are asked for.

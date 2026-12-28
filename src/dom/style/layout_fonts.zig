@@ -115,6 +115,8 @@ const Record = struct {
     arena: std.heap.ArenaAllocator,
     /// Whose advances the faces are.
     loaded: []const *LoadedFont = &.{},
+    /// `LayoutFonts.narrow`.
+    narrow: [3]?*Record = @splat(null),
 
     const functions: LayoutFonts.Functions = .{ .retain = retainFonts, .release = releaseFonts };
 
@@ -129,6 +131,7 @@ const Record = struct {
         if (self.refs != 0) return;
         if (self.fonts.free_made) |free| free(self.fonts.made.?);
         for (self.loaded) |font| font.release();
+        for (self.narrow) |one| if (one) |its| its.release();
         self.arena.deinit();
         self.allocator.destroy(self);
     }
@@ -184,7 +187,7 @@ pub fn fillFrom(set: *Set, style: *const ComputedStyle, out: *LayoutStyle) void 
     defer set.allocator.free(axes.settings);
     const features = font_features.of(set.allocator, style) catch return;
     defer set.allocator.free(features);
-    take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .style = style }) catch return, out);
+    take(entryOf(set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = out.combines, .style = style }) catch return, out);
 }
 
 /// What a style asks of its fonts.
@@ -193,6 +196,8 @@ const Asked = struct {
     axes: platform.FontAxes,
     ligatures: bool,
     features: []const platform.FontFeature,
+    /// A text in it may be one upright letter, for which fonts have narrow ones.
+    combines: bool,
     style: *const ComputedStyle,
 };
 
@@ -321,6 +326,7 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
             try faces.append(arena, try layoutFace(arena, face, font, advances, described.faces[place].ranges, behind));
             const own = &faces.items[faces.items.len - 1];
             own.ligatures = asked.ligatures;
+            own.has_small_capitals = letters.has_small_capitals;
             own.features = if (features.ptr == asked.features.ptr) try arena.dupe(platform.FontFeature, features) else features;
             axes.settings = try arena.dupe(platform.FontAxes.Setting, axes.settings);
             own.axes = axes;
@@ -338,7 +344,17 @@ fn make(set: *Set, asked: Asked, entry: *Known.Entry) Allocator.Error!?*Record {
     }
     record.loaded = loaded.items;
     record.fonts.faces = faces.items;
-    if (faces.items.len != 0) return record;
+    if (faces.items.len != 0) {
+        if (asked.combines) for (&record.narrow, &record.fonts.narrow, [_]*const [4]u8{ "hwid", "twid", "qwid" }) |*own, *fonts, tag| {
+            var narrower = asked;
+            narrower.combines = false;
+            narrower.features = try std.mem.concat(arena, platform.FontFeature, &.{ asked.features, &.{.{ .tag = std.mem.readInt(u32, tag, .big), .value = 1 }} });
+            var other: Known.Entry = .{ .version = entry.version, .changed = entry.version, .fonts = null, .names = undefined, .names_len = 0 };
+            own.* = try make(set, narrower, &other);
+            fonts.* = if (own.*) |its| &its.fonts else null;
+        };
+        return record;
+    }
     record.release();
     return null;
 }
@@ -475,7 +491,7 @@ fn keyOf(asked: Asked) u64 {
         },
     };
     for ([_]f32{ axes.weight, axes.width, axes.slant }) |number| hasher.update(std.mem.asBytes(&number));
-    hasher.update(&.{ @intFromBool(axes.italic), @backingInt(std.meta.activeTag(asked.view.style)), @intFromBool(axes.size == null), @intFromBool(asked.ligatures) });
+    hasher.update(&.{ @intFromBool(axes.italic), @backingInt(std.meta.activeTag(asked.view.style)), @intFromBool(axes.size == null), @intFromBool(asked.ligatures), @intFromBool(asked.combines) });
     for (axes.settings) |setting| {
         hasher.update(std.mem.asBytes(&setting.tag));
         hasher.update(std.mem.asBytes(&setting.value));
@@ -574,7 +590,8 @@ const Moved = struct {
         defer self.set.allocator.free(axes.settings);
         const features = font_features.of(self.set.allocator, style) catch return true;
         defer self.set.allocator.free(features);
-        const entry = entryOf(self.set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .style = style }) catch return true;
+        // (The narrow letters of a combined text are others when the fonts are.)
+        const entry = entryOf(self.set, .{ .view = view, .axes = axes, .ligatures = takesLigatures(style), .features = features, .combines = false, .style = style }) catch return true;
         return entry.changed == self.set.fonts_version;
     }
 };

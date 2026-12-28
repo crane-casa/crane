@@ -134,6 +134,28 @@ pub const Outline = struct {
         return 2;
     }
 
+    /// The rectangle that it is and nothing else, with sides across and down. Null for any other.
+    pub fn box(self: *const Outline) ?list.Rect {
+        const points = self.points.items;
+        if (points.len < 4 or points.len > 5) return null;
+        for (self.verbs.items, 0..) |verb, i| switch (verb) {
+            .move => if (i != 0) return null,
+            .line => {},
+            .close => if (i + 1 != self.verbs.items.len) return null,
+            else => return null,
+        };
+        if (points.len == 5 and !std.meta.eql(points[0], points[4])) return null;
+        const own = self.bounds() orelse return null;
+        if (own.least.x == own.most.x or own.least.y == own.most.y) return null;
+        for (points[0..4], 0..) |p, i| {
+            if ((p.x != own.least.x and p.x != own.most.x) or (p.y != own.least.y and p.y != own.most.y)) return null;
+            // (From each corner to the next one along a side, and not across.)
+            const next = points[(i + 1) % 4];
+            if ((p.x == next.x) == (p.y == next.y)) return null;
+        }
+        return .of(own.least.x, own.least.y, own.most.x - own.least.x, own.most.y - own.least.y);
+    }
+
     /// From where to where it reaches across between `top` and `bottom`, curves taken as eight lines each; null where it is not there at all.
     pub fn between(self: *const Outline, top: f32, bottom: f32) ?[2]f32 {
         var found: [2]f32 = .{ std.math.inf(f32), -std.math.inf(f32) };
@@ -269,6 +291,30 @@ test "an outline is as much wider on each side, and a hole in it smaller" {
     }
     outline.embolden(1);
     try testing.expectEqualSlices(Point, &.{ .{ .x = -1, .y = -1 }, .{ .x = 11, .y = -1 }, .{ .x = 11, .y = 11 }, .{ .x = -1, .y = 11 }, .{ .x = 4, .y = 4 }, .{ .x = 4, .y = 6 }, .{ .x = 6, .y = 6 }, .{ .x = 6, .y = 4 } }, outline.points.items);
+}
+
+test "an outline that is a box says which" {
+    const testing = std.testing;
+    var outline: Outline = .{};
+    defer outline.deinit(testing.allocator);
+    const Case = struct { []const Point, ?list.Rect };
+    const cases = [_]Case{
+        .{ &.{ .{ .x = 0, .y = -8 }, .{ .x = 10, .y = -8 }, .{ .x = 10, .y = 2 }, .{ .x = 0, .y = 2 } }, .of(0, -8, 10, 10) },
+        // The other way round, and back to where it began.
+        .{ &.{ .{ .x = 1, .y = 2 }, .{ .x = 10, .y = 2 }, .{ .x = 10, .y = -8 }, .{ .x = 1, .y = -8 }, .{ .x = 1, .y = 2 } }, .of(1, -8, 9, 10) },
+        // One that leans, one whose sides cross, one of five corners, and a line.
+        .{ &.{ .{ .x = 2, .y = -8 }, .{ .x = 12, .y = -8 }, .{ .x = 10, .y = 2 }, .{ .x = 0, .y = 2 } }, null },
+        .{ &.{ .{ .x = 0, .y = -8 }, .{ .x = 10, .y = 2 }, .{ .x = 10, .y = -8 }, .{ .x = 0, .y = 2 } }, null },
+        .{ &.{ .{ .x = 0, .y = -8 }, .{ .x = 10, .y = -8 }, .{ .x = 10, .y = 2 }, .{ .x = 5, .y = 2 }, .{ .x = 0, .y = 2 } }, null },
+        .{ &.{ .{ .x = 0, .y = 2 }, .{ .x = 10, .y = 2 }, .{ .x = 10, .y = 2 }, .{ .x = 0, .y = 2 } }, null },
+    };
+    for (&cases) |*case| {
+        outline.clear();
+        try outline.add(testing.allocator, .move, case[0][0..1]);
+        for (case[0][1..]) |p| try outline.add(testing.allocator, .line, &.{p});
+        try outline.add(testing.allocator, .close, &.{});
+        try testing.expectEqualDeep(case[1], outline.box());
+    }
 }
 
 test "where an outline is between two heights" {

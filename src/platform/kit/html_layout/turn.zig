@@ -188,6 +188,8 @@ pub fn outside(style: *LayoutStyle, role: box_tree.HtmlRole) void {
         style.padding = initial.padding;
     }
     if (style.display.box == .normal) style.display.inner = .flow_root;
+    // (The box of nobody has its contents where these say, down its own lines: `Builder.insideStyle`. A button is no cell, whatever its display is, and stands on a line.)
+    if (style.display.box == .internal and !role.isButton() and Turn.of(style.writing_mode).crosses) style.vertical_align = .{ .kind = .top };
     inline for (.{ "flex_direction", "flex_wrap", "justify_content", "align_content", "align_items", "justify_items", "column_gap", "row_gap", "column_count", "column_width", "column_height", "columns_wrap", "column_fill_auto", "line_clamp", "grid", "margin_trim_block_start", "margin_trim_block_end", "line_if_empty" }) |name| @field(style, name) = @field(initial, name);
 }
 

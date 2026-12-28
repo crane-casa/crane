@@ -43,15 +43,21 @@ pub const PageFonts = struct {
     planes: [17]?*[256]?*Page = @splat(null),
     /// Whether a font of the list has a glyph for a whole word (`unitsOfWord`).
     has_words: bool = false,
-    /// The face with its letters upright on a line that goes down, once it was asked for.
-    upright_face: ?*const Face = null,
+    /// The face with its letters shown in another way, once that was asked for.
+    shown_faces: std.EnumArray(Face.How, ?*const Face) = .initFill(null),
 
-    pub fn upright(self: *PageFonts) Allocator.Error!*const Face {
-        if (self.upright_face) |known| return known;
+    pub fn shown(self: *PageFonts, how: Face.How) Allocator.Error!*const Face {
+        if (self.shown_faces.get(how)) |known| return known;
         const made = try self.arena.allocator().create(Face);
-        made.* = .standing(&self.face);
-        self.upright_face = made;
+        made.* = .shown(&self.face, how);
+        self.shown_faces.set(how, made);
         return made;
+    }
+
+    /// Whether the font that `character` is shown in has small capitals of its own, which its advances are of then.
+    pub fn hasSmallCapitals(self: *PageFonts, character: u21) bool {
+        const font = self.fontOf(character);
+        return font == .page and font.page.has_small_capitals;
     }
 
     /// The face of the fonts of `style`, which has some of the page's own; null without memory for it.
@@ -304,7 +310,7 @@ fn scaled(face: *const platform.LayoutFace, units: u16) u16 {
 const testing = std.testing;
 
 /// Fonts whose advances are one number each, of the characters `from` to `to`.
-const TestFonts = struct {
+pub const TestFonts = struct {
     fonts: LayoutFonts,
     faces: [3]platform.LayoutFace = undefined,
     advances: [3]platform.FontAdvances = undefined,
@@ -316,7 +322,7 @@ const TestFonts = struct {
 
     const Of = struct { units: u16, from: u8 = 0, to: u8 = 0xFF, scale: f32 = 1, behind: u8 = 0, ranges: []const platform.LayoutFace.Range = &.{.{ .first = 0, .last = 0x10FFFF }}, pairs: platform.FontPairs = .{}, ligatures: platform.FontLigatures = .{}, takes: bool = true };
 
-    fn init(self: *TestFonts, of: []const Of) void {
+    pub fn init(self: *TestFonts, of: []const Of) void {
         for (of, 0..) |one, i| {
             for (&self.pages[i][0], 0..) |*units, character| units.* = if (character >= one.from and character <= one.to) one.units else platform.FontAdvances.absent;
             self.advances[i] = .{ .tops = &.{1}, .pages = &self.pages[i], .average = 900, .widest = 3000, .pairs = one.pairs, .ligatures = one.ligatures };
@@ -325,7 +331,7 @@ const TestFonts = struct {
         self.fonts = .{ .faces = self.faces[0..of.len], .functions = &functions, .allocator = testing.allocator };
     }
 
-    fn deinit(self: *TestFonts) void {
+    pub fn deinit(self: *TestFonts) void {
         if (self.fonts.free_made) |its| its(self.fonts.made.?);
     }
 

@@ -1073,8 +1073,8 @@ pub const Tree = struct {
     /// how large the window is that it begins in, which is said where they are not horizontal.
     page: Turn = .{},
     window: platform.Size = .{},
-    /// What that is by: how the lines run of the root element, and of its first body, whose node this is.
-    lines_of: struct { root: LayoutStyle.WritingMode = .horizontal_tb, body: LayoutStyle.WritingMode = .horizontal_tb, node: u64 = 0 } = .{},
+    /// What that is by, and which side the lines of the root element begin on: how those of the root element run, and of its first body, whose node this is.
+    lines_of: struct { root: Flow = .{}, body: Flow = .{}, node: u64 = 0 } = .{},
     /// Some box was made whose space is not the page's, `page`'s or a turned box's: until then nobody asks how a space lies.
     has_turned: bool = false,
     /// A fixed box was made in this tree: only then is a level that is
@@ -2405,9 +2405,24 @@ pub const Tree = struct {
         return .of(self.get(self.get(index).parent).style.writing_mode);
     }
 
-    /// How the lines of the page run: as those of the root element, but where that is an HTML html element with a body, and neither has any containment, as
-    /// the body's (CSS Writing Modes 4 8).
-    pub fn principalMode(self: *const Tree) LayoutStyle.WritingMode {
+    /// Which way lines run, and from where.
+    pub const Flow = struct {
+        lines: LayoutStyle.WritingMode = .horizontal_tb,
+        direction: LayoutStyle.Direction = .ltr,
+
+        pub fn of(style: *const LayoutStyle) Flow {
+            return .{ .lines = style.writing_mode, .direction = style.direction };
+        }
+
+        pub fn eql(self: Flow, other: Flow) bool {
+            return self.lines == other.lines and self.direction == other.direction;
+        }
+    };
+
+    /// How the lines of the root element run, and with them those of the page: as it says, but where it is an HTML html element with a body, and neither has
+    /// any containment, as the body says, "instead of from the root element's own values" (CSS Writing Modes 4 8). Chrome (HTMLHtmlElement
+    /// `PropagateWritingModeAndDirectionFromBody`) and Firefox (nsIFrame `PropagateWritingModeToSelfAndAncestors`) take both from it.
+    pub fn principal(self: *const Tree) Flow {
         if (self.lines_of.node == 0) return self.lines_of.root;
         const body = self.of(.{ .id = self.lines_of.node }) orelse return self.lines_of.root;
         return if (self.get(self.root).style.contained or self.get(body).style.contained) self.lines_of.root else self.lines_of.body;
@@ -2932,13 +2947,14 @@ pub const Builder = struct {
     }
 
     /// Whether what is in a box has a space of its own there, whose style in the space that it is in is `style`. (A writing mode is no matter of the rows
-    /// and the columns of a table, CSS Writing Modes 4 3.2. TODO: a list box, a customizable select and what a drawing shows have their contents by the
+    /// and the columns of a table, CSS Writing Modes 4 3.2. TODO: a customizable select and what a drawing shows have their contents by the
     /// lines around them still.)
     pub fn turnsInside(style: *const LayoutStyle, role: HtmlRole, replaced: Replaced) bool {
         if (style.writing_mode == .horizontal_tb or replaced != .no) return false;
         switch (role) {
             .other, .root, .body, .table, .cell, .button, .input_button, .alternative, .fieldset, .legend => {},
-            .column, .drawing, .word_break, .frameset, .foreign_object, .list_box, .option, .drawn_option, .option_group, .group_label, .turned => return false,
+            .list_box => return true,
+            .column, .drawing, .word_break, .frameset, .foreign_object, .option, .drawn_option, .option_group, .group_label, .turned => return false,
         }
         if (style.base_select) return false;
         return style.display.box != .internal or style.display.internal == .table_cell or style.display.internal == .table_caption;
@@ -2949,6 +2965,12 @@ pub const Builder = struct {
         var value = turn_mod.inside(style, Turn.of(box.style.writing_mode).within(@bitCast(box.style.space)), box.html_role);
         // (A button has its contents in its middle, HTML 15.5.3: here that is across.)
         if (box.html_role == .input_button or (box.html_role == .button and value.display.inner == .flow_root)) value.align_content = .{ .position = .center };
+        // "vertical-align" of a cell is about its own lines, whichever way those of the table run (CSS Align 3 5.1.1; Chrome 160, Firefox 162 and Safari 27.3).
+        if (style.display.box == .internal and !box.html_role.isButton() and Turn.of(box.style.writing_mode).crosses) value.align_content = if (style.align_content.position != .normal) style.align_content else switch (style.vertical_align.kind) {
+            .middle => .{ .position = .center },
+            .bottom => .{ .position = .end },
+            else => .{ .position = .start },
+        };
         // (One that says nothing is as high as a line all the same.)
         if (box.html_role == .input_button) value.line_if_empty = true;
         return value;
@@ -2970,7 +2992,8 @@ pub const Builder = struct {
     /// Where a text of an element of `style` stands that is one upright letter in `parent`: "similar to the contents of an inline-block box with a horizontal writing mode and a line-height of 1em
     /// [...] the effective size of the composition is assumed to be 1em square" (CSS Writing Modes 4 9.1.2). Nobody's box of that size, and the turned one in it. (What is wider than the square is
     /// drawn as wide as it is: paint.zig `letters`.)
-    noinline fn combined(self: *Builder, parent: Index, style: *const LayoutStyle) Allocator.Error!Index {
+    noinline fn combined(self: *Builder, parent: Index, style: *const LayoutStyle, text: LayoutNode) Allocator.Error!Index {
+        const fonts = self.fontsOfCombined(style, text);
         var value = anonymousStyle(style);
         value.space = 0;
         value.writing_mode = .horizontal_tb;
@@ -2984,6 +3007,7 @@ pub const Builder = struct {
         value.text_indent = .fixed(0);
         value.text_align = .center;
         value.text_wrap_mode = .nowrap;
+        value.fonts = fonts;
         const own = value;
         turn_mod.turnStyle(&value, self.space);
         const kept = try self.tree.styles.intern(self.allocator, &value);
@@ -2992,12 +3016,43 @@ pub const Builder = struct {
         return self.turnedInside(box, &own);
     }
 
+    /// The fonts of combined text `node`: those of its style, or the same with letters of theirs that are so narrow that all of it stands in the square ("OpenType
+    /// implementations must use width-specific variants (OpenType features hwid/twid/qwid [...]) to compress text in cases where those variants are available for
+    /// all typographic character units in the composition", 9.1.3). They are there for all of them where all of them fit.
+    fn fontsOfCombined(self: *Builder, style: *const LayoutStyle, node: LayoutNode) ?*platform.LayoutFonts {
+        const fonts = style.fonts orelse return null;
+        const read: text_metrics.Text = if (style.text_transform == .none) .same(self.reader.text(node)) else self.reader.shownText(node, .none);
+        const text = std.mem.trim(u8, read.shown, " \t\n\r\x0c");
+        var value = style.*;
+        value.letter_spacing = 0;
+        const room = style.font_size + 1.0 / 64.0;
+        if (text.len == 0 or text_metrics.Font.of(&value).width(text) <= room) return fonts;
+        var count: usize = 0;
+        var rest = text;
+        while (rest.len != 0) : (count += 1) {
+            if (count == 4) return fonts;
+            rest = rest[text_metrics.letterLength(rest)..];
+        }
+        if (count < 2) return fonts;
+        value.fonts = fonts.narrow[count - 2] orelse return fonts;
+        return if (text_metrics.Font.of(&value).width(text) <= room) value.fonts else fonts;
+    }
+
     /// Whether text box `index` is one upright letter (`combined`).
     pub fn isCombined(tree: *const Tree, index: Index) bool {
         const around = tree.get(index).parent;
         if (around == none or tree.get(around).html_role != .turned) return false;
         const box = tree.get(tree.get(around).parent);
         return box.kind == .atomic_inline and box.node.id == 0;
+    }
+
+    /// The text box in atomic inline `index` where that is one upright letter.
+    pub fn combinedIn(tree: *const Tree, index: Index) ?Index {
+        const box = tree.get(index);
+        if (box.node.id != 0 or box.kind != .atomic_inline) return null;
+        const inside = tree.turnedIn(index);
+        const text = if (inside == none) none else tree.get(inside).first_child;
+        return if (text != none and tree.get(text).kind == .text) text else null;
     }
 
     /// `node`'s computed style, shared with every box whose values are the
@@ -3060,8 +3115,10 @@ pub const Builder = struct {
             // On a copy of its own: the computed style may be another
             // element's too.
             var blockified = rootStyle(computed);
-            blockified.writing_mode = try self.principalMode(child, computed);
-            const is_turned = self.tree.lines_of.root != .horizontal_tb or self.tree.lines_of.body != .horizontal_tb;
+            const flow = try self.principal(child, computed);
+            blockified.writing_mode = flow.lines;
+            blockified.direction = flow.direction;
+            const is_turned = self.tree.lines_of.root.lines != .horizontal_tb or self.tree.lines_of.body.lines != .horizontal_tb;
             const style = try self.tree.styles.intern(self.allocator, &blockified);
             self.tree.styles.release(self.allocator, computed);
             self.tree.page = .of(style.writing_mode);
@@ -3074,28 +3131,25 @@ pub const Builder = struct {
         if (self.tree.root != none) try self.fixup(self.tree.root);
     }
 
-    /// `Tree.principalMode` before there is a box, and what that is by.
-    fn principalMode(self: *Builder, root: LayoutNode, style: *const LayoutStyle) Allocator.Error!LayoutStyle.WritingMode {
+    /// `Tree.principal` before there is a box, and what that is by.
+    fn principal(self: *Builder, root: LayoutNode, style: *const LayoutStyle) Allocator.Error!Tree.Flow {
         const kept = &self.tree.lines_of;
-        kept.* = .{ .root = style.writing_mode };
-        const body = (try self.bodyOf(root)) orelse return style.writing_mode;
-        const own = (try self.styleOf(body)) orelse return style.writing_mode;
-        defer self.tree.styles.release(self.allocator, own);
-        if (own.display.box == .none or own.display.box == .contents) return style.writing_mode;
-        kept.body = own.writing_mode;
-        kept.node = body.id;
-        return if (style.contained or own.contained) style.writing_mode else own.writing_mode;
-    }
-
-    fn bodyOf(self: *Builder, root: LayoutNode) Allocator.Error!?LayoutNode {
+        kept.* = .{ .root = .of(style) };
         const local, const space = self.reader.name(root);
-        if (space != .html or !std.mem.eql(u8, local, "html")) return null;
+        if (space != .html or !std.mem.eql(u8, local, "html")) return kept.root;
         for (try self.reader.children(root)) |child| {
             if (self.reader.kind(child) != .element) continue;
             const named, const its_space = self.reader.name(child);
-            if (its_space == .html and std.mem.eql(u8, named, "body")) return child;
+            if (its_space != .html or !std.mem.eql(u8, named, "body")) continue;
+            const own = (try self.styleOf(child)) orelse continue;
+            defer self.tree.styles.release(self.allocator, own);
+            // (The first that has a box, as a pass that hears of another one finds it: incremental.zig `markBodies`.)
+            if (own.display.box == .none or own.display.box == .contents) continue;
+            kept.body = .of(own);
+            kept.node = child.id;
+            return if (style.contained or own.contained) kept.root else kept.body;
         }
-        return null;
+        return kept.root;
     }
 
     pub fn append(self: *Builder, parent: Index, box: Box) Allocator.Error!Index {
@@ -3616,7 +3670,8 @@ pub const Builder = struct {
         run.children = try self.reader.children(node);
         if (run.style.details) try self.detailsRuns(outer, run);
         const parent = self.tree.get(run.parent);
-        if (parent.html_role == .list_box and parent.node.id == node.id) run.children = try self.elementsAmong(run.children);
+        const is_list = if (parent.html_role == .turned) self.tree.get(parent.parent).html_role == .list_box and self.tree.get(parent.parent).node.id == node.id else parent.html_role == .list_box and parent.node.id == node.id;
+        if (is_list) run.children = try self.elementsAmong(run.children);
     }
 
     /// Those of a list box's children that have a box in it: no text that is right in the select is
@@ -3756,7 +3811,7 @@ pub const Builder = struct {
                 }
                 // (One in an element without a box is on the lines of what is around that.)
                 const is_one = parent_style.combines and self.space.crosses;
-                const holder = if (is_one) try self.combined(parent, parent_style) else parent;
+                const holder = if (is_one) try self.combined(parent, parent_style, child) else parent;
                 const own_style = if (is_one) self.tree.get(holder).style else parent_style;
                 self.tree.styles.retain(own_style);
                 const index = try self.append(holder, .{ .node = child, .node_kind = .text, .kind = .text, .style = own_style });
@@ -4408,6 +4463,8 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.text_align_last = parent.text_align_last;
     style.aligns_blocks = parent.aligns_blocks;
     style.text_transform = parent.text_transform;
+    style.capitals = parent.capitals;
+    style.without_kerning = parent.without_kerning;
     style.white_space_collapse = parent.white_space_collapse;
     style.text_wrap_mode = parent.text_wrap_mode;
     style.text_wrap_style = parent.text_wrap_style;

@@ -101,6 +101,18 @@ pub fn fullWidth(cp: u21) u21 {
     return if (pointIndex(Wide, &widths, cp)) |i| widths[i].full else cp;
 }
 
+/// The way back: what is as wide as an ideograph as it is without that.
+pub fn narrow(cp: u21) u21 {
+    return for (&widths) |*one| {
+        if (one.full == cp) break one.cp;
+    } else cp;
+}
+
+test "what is made wide is made narrow again, and what is not wide is what it was" {
+    for (&widths) |*one| try std.testing.expectEqual(one.full, fullWidth(narrow(one.full)));
+    try std.testing.expectEqual([4]u21{ '0', 'Z', 'a', 0x3042 }, [4]u21{ narrow(0xFF10), narrow(0xFF3A), narrow('a'), narrow(0x3042) });
+}
+
 fn languageOf(tag: []const u8) Language {
     const end = std.mem.indexOfAny(u8, tag, "-_") orelse tag.len;
     inline for (.{ Language.tr, Language.az, Language.lt }) |language| {

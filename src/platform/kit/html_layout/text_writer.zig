@@ -9,7 +9,8 @@ const invariant = @import("invariant");
 const sorting = @import("sorting");
 const page_text = @import("page_text.zig");
 const text_metrics = @import("text_metrics.zig");
-const isUpright = @import("upright.zig").isUpright;
+const upright = @import("upright.zig");
+const capitals = @import("capitals.zig");
 const TextLine = @import("inline.zig").TextLine;
 
 const dl = platform.display_list;
@@ -33,10 +34,18 @@ pub const Writer = struct {
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
+    /// Of the page's fonts that have letters on lines that go down: those that stand there in the place of others.
+    standing: std.AutoArrayHashMapUnmanaged(*const Font, glyphs.Substitutes) = .empty,
     /// How the lines lie on the page whose letters are written now, for who turns the list with them (paint.zig `alongLines`): from left to right, or down or up it.
     lies: enum { level, down, up } = .level,
     /// A font of the list: `index`. A page's own is bolder or leans where the style says so and it has no such letters.
-    const Font = struct { index: u32, file: glyphs.Font, drawing: Drawing };
+    const Font = struct {
+        index: u32,
+        file: glyphs.Font,
+        drawing: Drawing,
+        /// A page's font may have something to see for U+0020.
+        shows_spaces: bool = false,
+    };
 
     /// `text` with its lines and its shadows, as `look` has it.
     pub fn write(self: *Writer, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook) Error!void {
@@ -186,7 +195,7 @@ pub const Writer = struct {
         }
 
         fn isUprightThere(self: *const Middle, character: u21) bool {
-            return self.style.letters == .upright or isUpright(character);
+            return self.style.letters == .upright or upright.isUpright(character);
         }
 
         /// One that is turned has its own middle there.
@@ -208,6 +217,10 @@ pub const Writer = struct {
         var all: std.ArrayList(Placed) = .empty;
         var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
         var line: usize = 0;
+        if (font.face.page != null) switch (Owner.of(font.face, ' ')) {
+            .page => |own| text.shows_spaces = if (try self.pageFont(own)) |its| its.shows_spaces else false,
+            .installed => {},
+        };
         while (true) {
             const letter = text.next();
             if (letter == null or letter.?.begins_line) {
@@ -219,6 +232,17 @@ pub const Writer = struct {
         }
     }
 
+    /// The letter that `font` has in the place of `glyph` on a line that goes down.
+    noinline fn standingOf(self: *Writer, font: *const Font, glyph: u16) Error!u16 {
+        const entry = try self.standing.getOrPut(self.scratch, font);
+        if (!entry.found_existing) {
+            entry.value_ptr.* = .{};
+            entry.value_ptr.* = try font.file.standing(self.scratch);
+        }
+        const other = entry.value_ptr.instead(glyph);
+        return if (other < font.file.glyph_count) other else glyph;
+    }
+
     /// The letters of a line, which stand in it as the text has them. Several that a page's font has one for are one (page_fonts.zig `unitsOfWord`, `ofOne`).
     fn placeRow(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, all: *std.ArrayList(Placed)) Error!void {
         // Of the letter that marks stand on, with those that do already.
@@ -228,19 +252,32 @@ pub const Writer = struct {
         while (i < row.len) {
             const first = &row[i];
             i += 1;
-            const owner: Owner = .of(font.face, first.character);
+            // A small capital that the font has none for is a capital in a smaller size (capitals.zig).
+            var owner: Owner = .of(font.face, first.character);
+            var character = first.character;
+            var size = font.size;
+            if (font.face.base != null) if (capitals.shownAs(font.face.how.capitals(), character)) |capital| if (owner != .page or !owner.page.has_small_capitals) {
+                character = capital;
+                owner = .of(font.face, capital);
+                size *= capitals.scale;
+            };
             if (owner == .installed and owner.installed.square) {
                 try all.append(self.scratch, .{ .font = null, .size = font.size, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown, .line = line, .along = first.x, .level = first.y });
                 if (middle) |own| own.turn(&all.items[all.items.len - 1]);
                 continue;
             }
-            const its, var glyph = try self.glyphOf(owner, style, look, first.character) orelse continue;
+            const its, var glyph = try self.glyphOf(owner, style, look, character) orelse continue;
             var x = first.x;
             var shown = first.shown;
             const stands: Stands = .of(first.character);
             // (A mark stands as the letter does that it is on.)
-            const is_upright = if (middle) |own| if (stands != .no and i > 1 and all.items.len != 0) all.items[all.items.len - 1].is_upright else own.isUprightThere(first.character) else false;
-            if (owner == .page and !is_upright) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
+            var is_upright = if (middle) |own| if (stands != .no and i > 1 and all.items.len != 0) all.items[all.items.len - 1].is_upright else own.isUprightThere(first.character) else false;
+            if (middle != null and owner == .page and stands == .no) {
+                const other = try self.standingOf(its.font, glyph);
+                if (other != glyph and upright.mayStand(first.character)) is_upright = true;
+                if (is_upright) glyph = other;
+            }
+            if (owner == .page and !is_upright and size == font.size) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
                 glyph = joined.glyph;
                 // (Where the line runs to the left, the last one is where they begin.)
                 for (row[i..][0 .. joined.count - 1]) |*other| {
@@ -250,7 +287,7 @@ pub const Writer = struct {
                 i += joined.count - 1;
             };
             const scale: f64 = if (owner == .page) owner.page.scale else 1;
-            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = font.size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y };
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y };
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
             if (stands == .no) {
                 base = null;
@@ -510,7 +547,7 @@ pub const Writer = struct {
         installed: *const text_metrics.Face,
 
         fn of(face: *const text_metrics.Face, character: u21) Owner {
-            const fonts = face.page orelse return .{ .installed = face.lying orelse face };
+            const fonts = face.page orelse return .{ .installed = face.base orelse face };
             return switch (fonts.fontOf(character)) {
                 .page => |own| .{ .page = own },
                 .installed => |installed| .{ .installed = installed },
@@ -637,6 +674,9 @@ pub const Writer = struct {
         };
         const font = try self.scratch.create(Font);
         font.* = .{ .index = 0, .file = own, .drawing = drawing };
+        self.outline.clear();
+        try own.outline(self.scratch, own.glyphOf(' '), 16, .{}, &self.outline);
+        font.shows_spaces = self.outline.points.items.len != 0;
         const same = try self.fonts_by_key.getOrPut(self.scratch, key);
         if (same.found_existing) font.index = same.value_ptr.*.index else {
             same.value_ptr.* = font;

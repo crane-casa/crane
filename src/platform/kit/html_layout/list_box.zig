@@ -7,6 +7,7 @@
 //! a scrollbar in it, as Chrome's has where its scrollbars are seen. It takes that from nobody here: the rows are as wide as the box, as they are in the three
 //! browsers where scrollbars are laid over the contents.
 
+const block = @import("block.zig");
 const box_tree = @import("box_tree.zig");
 const text_metrics = @import("text_metrics.zig");
 
@@ -16,10 +17,15 @@ const Tree = box_tree.Tree;
 /// What its natural width has beside its widest row: the room of a scrollbar, unless the page draws the box (`appearance: base-select`), which scrolls
 /// without one then as anything else does.
 pub fn beside(box: *const box_tree.Box) f64 {
+    return if (block.crossesLines(box.style)) 0 else besideLines(box);
+}
+
+/// The same of its lines, whichever way they go: one whose lines go down is as much higher.
+pub fn besideLines(box: *const box_tree.Box) f64 {
     return if (box.html_role == .list_box and !box.style.base_select) 15 else 0;
 }
 
-/// How high the content box of list box `index` is where nothing says its height, once what is in it is laid out.
+/// How high the content box of list box `index` is where nothing says its height, once what is in it is laid out: how wide, where its lines go down.
 pub fn heightOf(tree: *const Tree, index: Index) f64 {
     var highest: f64 = 0;
     var at = tree.get(index).first_child;

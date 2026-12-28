@@ -367,7 +367,7 @@ fn dumpContentEnds(tree: *root.box_tree.Tree) void {
 /// What else `style` says, but for initial values.
 fn dumpRest(style: *const LayoutStyle) void {
     const initial: LayoutStyle = .{};
-    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "justify_content", "align_items", "align_content", "row_gap", "column_gap", "align_self", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows", "text_box" }) |name| {
+    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "align_items", "align_content", "row_gap", "column_gap", "align_self", "justify_self", "justify_items", "justify_content", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows", "text_box" }) |name| {
         const value = @field(style, name);
         // (A width of columns that is `auto` is no number, which is equal to none.)
         if (!std.meta.eql(value, @field(initial, name)) and (@TypeOf(value) != f64 or value == value)) switch (@TypeOf(value)) {
@@ -387,6 +387,7 @@ fn dumpBoxes(tree: *root.box_tree.Tree, index: root.box_tree.Index, depth: usize
     const at = tree.cornerOf(index);
     std.debug.print("[{d}] node {d} {s} rel {d},{d} abs {d},{d} {d}x{d} m={d},{d} b={d} laid={} frags={d}", .{ index, box.node.id, @tagName(box.kind), box.x, box.y, at.x, at.y, box.width, box.height, box.margin[0], box.margin[3], box.baseline, box.flags.laid_out, box.fragment_count });
     if (box.part() != .none) std.debug.print(" {s}", .{@tagName(box.part())});
+    if (tree.itemOf(index)) |item| std.debug.print(" widths={d}..{d} line={d}->{d} room={d} held={}", .{ item.least, item.most, item.across.height, item.across.width, item.measured.available_height, item.widths_hold });
     if (box.fragment_count > 0) {
         const r = tree.fragmentsOf(box)[0];
         std.debug.print(" f0={d},{d} {d}x{d}", .{ r.x, r.y, r.width, r.height });
@@ -6326,6 +6327,67 @@ fn turnPage(tree: *TestTree, by: Turn) void {
     }
 }
 
+test "an item whose lines go down is asked again how wide it is in the room that its container had (GitHub #1431)" {
+    // A button of 6 px whose item, a size container with lines of `sideways-lr`, has other contents and another style in one read: it was 10 px narrower than in the whole layout.
+    try fuzzRoundWith(0xaeb52ed89e1a109, 29, .{ .marks = false, .changes = 3 });
+}
+
+test "the root element's lines begin where the ones of its body do, whichever that is, and whenever one says something else (GitHub #1431)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    f.tree.at(body).style.width = LayoutLength.fixed(100);
+    f.tree.at(body).style.height = LayoutLength.fixed(20);
+    try f.start();
+    try testing.expectEqual(0, (try f.rect(body)).x);
+    for (0..2) |_| {
+        f.tree.at(body).style.direction = .rtl;
+        f.restyled(body);
+        try f.expectWhole();
+        try testing.expectEqual(700, (try f.rect(body)).x);
+        // It says of itself what it is told already.
+        f.tree.at(html).style.direction = .rtl;
+        f.restyled(html);
+        try f.expectWhole();
+        // Another body before it, whose lines begin on the other side, and none again.
+        const other = try f.tree.element(html, "body", f.tree.at(body).style);
+        f.tree.at(other).style.direction = .ltr;
+        f.tree.remove(other);
+        try f.tree.insertBefore(html, other, body);
+        f.inserted(html, other);
+        try f.expectWhole();
+        try testing.expectEqual(0, (try f.rect(body)).x);
+        f.tree.at(other).style.display.box = .none;
+        f.restyled(other);
+        try f.expectWhole();
+        try testing.expectEqual(700, (try f.rect(body)).x);
+        f.tree.at(html).style.direction = .ltr;
+        f.restyled(html);
+        try f.expectWhole();
+        try testing.expectEqual(700, (try f.rect(body)).x);
+        f.tree.remove(other);
+        f.removed(html, other);
+        f.tree.at(body).style.direction = .ltr;
+        f.restyled(body);
+        try f.expectWhole();
+        try testing.expectEqual(0, (try f.rect(body)).x);
+    }
+}
+
+test "random pages that lines of another way had wrong once (GitHub #1431)" {
+    // A size container in a column whose lines go across those around it is as high as if it were empty, and not as what is in it wants to be.
+    try fuzzRoundWith(0x555d342f14f04851, 26, .{ .marks = false, .changes = 3 });
+    try fuzzRoundWith(0xef1d6ee698749959, 26, .{ .marks = true, .changes = 40 });
+    // A button whose display is that of a cell stands on its line as `vertical-align` says.
+    try expectTurned(0xaf49ba9e0e122e06, 33, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
+    // Where the edge of a control in `vertical-lr` is that a baseline is made of, whether any box of the page has turned contents or not.
+    try fuzzRoundWith(0x7225ea1c69b18368, 30, .{ .marks = false, .changes = 40 });
+    // A list box in a cell whose height a length says: along its rows it scrolls, and only where these go down does it take no room there.
+    try expectTurned(0x99afbf667cbab930, 45, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
+    // How far lines go of which something is trimmed.
+    try fuzzRoundWith(0x7adf088503dcaa7c, 51, .{ .marks = false, .changes = 40 });
+}
+
 /// What stands at the one side of a line stands so at the other. (The middle, `sub` and `super` are not as far from the line's own middle on both.)
 fn turnOver(at: *platform.LayoutVerticalAlign) void {
     at.kind = switch (at.kind) {
@@ -6372,6 +6434,29 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
         if (node.namespace == .svg) node.style.display = .{ .box = .none };
     }
     try chooseModes(&f.tree, rand, TestTree.document.id, modes[0], modes);
+    chooseEdges(&f.tree, TestTree.document.id, .{});
+}
+
+/// An item whose lines do not lie along those of the others that it shares a baseline with has that made of one of its edges, and which one that is the page says and not its lines (block.zig
+/// `standOf`, flex.zig `baselineOf`): it asks for something else here.
+fn chooseEdges(tree: *TestTree, id: u64, around: LayoutStyle) void {
+    for (tree.at(id).children.items) |child| {
+        const style = &tree.at(child).style;
+        for ([_]*platform.LayoutAlign{ &style.justify_items, &style.align_items }, [_]bool{ true, style.display.inner == .flex and isColumn(style) }) |own, is_across| if (is_across) withoutBaseline(own);
+        if (Turn.of(style.writing_mode).crosses == Turn.of(around.writing_mode).crosses) {
+            withoutBaseline(&style.justify_self);
+            if (around.display.inner == .flex and isColumn(&around)) withoutBaseline(&style.align_self);
+        }
+        chooseEdges(tree, child, if (style.display.box == .contents) around else style.*);
+    }
+}
+
+fn isColumn(style: *const LayoutStyle) bool {
+    return style.flex_direction == .column or style.flex_direction == .column_reverse;
+}
+
+fn withoutBaseline(own: *platform.LayoutAlign) void {
+    if (own.position == .baseline or own.position == .last_baseline) own.position = .start;
 }
 
 /// What is in `id` has the lines of that, or some others.
