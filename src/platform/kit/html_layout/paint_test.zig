@@ -133,6 +133,26 @@ test "boxes are painted in the order of CSS 2 Appendix E" {
     try p.expectOrder(&.{ under, body, block, float, line, auto, over });
 }
 
+test "nothing is seen of an inline box around a block in it, however high the line of that is (CSS 2 9.2.1.1)" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    const span = try tree.element(body, "span", test_tree.inlineBox());
+    _ = try tree.text(span, "X");
+    // Its line is as high as the margins have it: 30 and 10, and less than nothing.
+    for ([_][2]f64{ .{ 20, 10 }, .{ 10, -30 } }) |own| {
+        var style = sized(test_tree.block(), 20, own[0]);
+        style.margin[0] = .fixed(own[1]);
+        _ = try tree.element(span, "div", style);
+        _ = try tree.text(span, "X");
+    }
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    var buffer: [16]u8 = undefined;
+    try testing.expectEqual(3, std.mem.count(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0000", .{span})));
+}
+
 test "a marker is painted with the texts, right before those of its item" {
     var p: Painted = try .init();
     defer p.deinit();

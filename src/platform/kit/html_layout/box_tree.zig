@@ -1057,6 +1057,8 @@ pub const Tree = struct {
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
     /// its fragments are as wide as the line.
     line_areas: std.AutoArrayHashMapUnmanaged(Index, platform.Rect) = .empty,
+    /// Which of the fragments of the same box are those lines: nothing of it is seen there, though a script is told of them.
+    block_rows: std.AutoArrayHashMapUnmanaged(Index, []const bool) = .empty,
     /// What a line-clamp container cuts off ("visually suppressed", CSS Overflow 4
     /// 5.3.1): how many of its fragments a text or an inline box still shows, and 0
     /// of any other box, of which nothing is there, nor of what is in it. Each has
@@ -1209,6 +1211,8 @@ pub const Tree = struct {
         self.legend_rooms.deinit(allocator);
         self.rooms.deinit(allocator);
         self.line_areas.deinit(allocator);
+        for (self.block_rows.values()) |rows| allocator.free(rows);
+        self.block_rows.deinit(allocator);
         self.suppressed.deinit(allocator);
         self.lefts.deinit(allocator);
         self.tops.deinit(allocator);
@@ -1279,6 +1283,8 @@ pub const Tree = struct {
         self.legend_rooms.clearRetainingCapacity();
         self.rooms.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
+        for (self.block_rows.values()) |rows| allocator.free(rows);
+        self.block_rows.clearRetainingCapacity();
         self.suppressed.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
         self.tops.clearRetainingCapacity();
@@ -1677,7 +1683,7 @@ pub const Tree = struct {
         if (box.replaced == .select or is_list) self.selects -= 1;
         if (is_list) self.list_boxes -= 1;
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
-        if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
+        if (box.flags.block_line) self.dropLineArea(allocator, index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         if (box.html_role == .fieldset or box.html_role == .turned) _ = self.legend_rooms.swapRemove(index);
         if (box.kind == .text and self.text_cuts.count() != 0) _ = self.text_cuts.swapRemove(index);
@@ -2340,14 +2346,25 @@ pub const Tree = struct {
         return if (self.get(index).more.contents_shifted) self.content_shifts.get(index) orelse 0 else 0;
     }
 
-    /// `line_areas` of inline box `index`: `area`, or null when it has no
-    /// block's line.
-    pub fn setLineArea(self: *Tree, allocator: Allocator, index: Index, area: ?platform.Rect) Allocator.Error!void {
+    /// `line_areas` and `block_rows` of inline box `index`, which has a block's line.
+    pub fn setLineArea(self: *Tree, allocator: Allocator, index: Index, area: platform.Rect, rows: []const bool) Allocator.Error!void {
+        const own = try allocator.dupe(bool, rows);
+        errdefer allocator.free(own);
+        try self.line_areas.ensureUnusedCapacity(allocator, 1);
+        const entry = try self.block_rows.getOrPut(allocator, index);
+        if (entry.found_existing) allocator.free(entry.value_ptr.*);
+        entry.value_ptr.* = own;
+        self.line_areas.putAssumeCapacity(index, area);
+        self.get(index).flags.block_line = true;
+    }
+
+    /// It has none.
+    pub fn dropLineArea(self: *Tree, allocator: Allocator, index: Index) void {
         const box = self.get(index);
-        if (area) |own| {
-            try self.line_areas.put(allocator, index, own);
-        } else if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
-        box.flags.block_line = area != null;
+        if (!box.flags.block_line) return;
+        box.flags.block_line = false;
+        _ = self.line_areas.swapRemove(index);
+        if (self.block_rows.fetchSwapRemove(index)) |entry| allocator.free(entry.value);
     }
 
     /// `suppressed` of `index`, which is laid out again: nothing of it is, until its

@@ -4741,9 +4741,9 @@ const Painting = struct {
 
     fn write(node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) !i32 {
         // A layout's numbers are any that a page can say, but no box is nowhere.
-        for ([_]platform.Rect{ what.box, what.whole }) |rect| for ([_]f64{ rect.x, rect.y, rect.width, rect.height }) |n| if (!std.math.isFinite(n)) std.debug.panic("a box is painted at {any}", .{rect});
+        for ([_]platform.Rect{ what.box, what.whole }) |rect| for ([_]f64{ rect.x, rect.y, rect.width, rect.height }) |n| if (!std.math.isFinite(n)) return isWrong(node, what);
         // (What adding up lengths may be off by is less than nothing too.)
-        if (what.box.width < -0.001 or what.box.height < -0.001) std.debug.panic("node {d} has a box {t} of less than nothing: {any}", .{ node.id, what.part, what.box });
+        if (what.box.width < -0.001 or what.box.height < -0.001) return isWrong(node, what);
         const box: platform.display_list.Rect = .of(number(what.box.x), number(what.box.y), @max(0, number(what.box.width)), @max(0, number(what.box.height)));
         switch (what.part) {
             .group => {
@@ -4757,6 +4757,11 @@ const Painting = struct {
             else => try to.add(.fill_rect, .{ .rect = box, .paint = .of(.black) }),
         }
         return 0;
+    }
+
+    fn isWrong(node: platform.LayoutNode, what: *const platform.BoxToPaint) error{WrongBox} {
+        std.debug.print("node {d} has a box {t} that is none: {any} of {any}\n", .{ node.id, what.part, what.box, what.whole });
+        return error.WrongBox;
     }
 
     fn number(n: f64) f32 {
@@ -4776,8 +4781,8 @@ const Painting = struct {
         var to: platform.display_list.Builder = .init(testing.allocator);
         defer to.deinit();
         const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .gap = @floatFromInt(r.uintLessThan(u32, 60)), .most = if (r.boolean()) 2 else 1 };
-        const made = try f.layout.printList(TestTree.document, sheet, &to);
         errdefer std.debug.print("on sheets of {d} by {d}, {d} apart\n", .{ sheet.width, sheet.height, sheet.gap });
+        const made = try f.layout.printList(TestTree.document, sheet, &to);
         try testing.expect(made.count != 0 and made.times >= 1 and made.times <= sheet.most);
         var list = try to.finish(.{ .x = 1, .y = 1 });
         defer list.deinit();
@@ -4865,6 +4870,7 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
             return err;
         };
         if (model.paints) Painting.check(&f, rand) catch |err| {
+            f.dump(1, 0);
             std.debug.print("painted in fuzz round seed 0x{x}, version {d}\n", .{ seed, version });
             return err;
         };

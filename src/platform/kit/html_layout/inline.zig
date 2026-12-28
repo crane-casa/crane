@@ -282,7 +282,7 @@ pub const Collector = struct {
                 c.padding = @splat(0);
                 c.baseline = std.math.nan(f64);
                 c.flags.overflow_valid = false;
-                if (c.flags.block_line) try tree.setLineArea(self.ctx.allocator, child, null);
+                if (c.flags.block_line) tree.dropLineArea(self.ctx.allocator, child);
             },
             else => {},
         }
@@ -2482,6 +2482,7 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
     }.lessThan);
     var rects: std.ArrayList(platform.Rect) = .empty;
     var runs: std.ArrayList(box_tree.TextRun) = .empty;
+    var blocks: std.ArrayList(bool) = .empty;
     var first: usize = 0;
     while (first < spans.len) {
         const box_index = spans[first].box;
@@ -2495,6 +2496,7 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
         runs.clearRetainingCapacity();
         // Its rectangle without the lines of the blocks in it.
         var area: ?platform.Rect = null;
+        blocks.clearRetainingCapacity();
         var on_block_line = false;
         var shown: ?usize = null;
         for (own) |sp| {
@@ -2507,7 +2509,11 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
                 // it.
                 const from = if (std.math.isInf(sp.x0)) line.left else sp.x0;
                 try rects.append(scratch, .{ .x = from, .y = line.top, .width = if (line.block) sp.x1 - from else 0, .height = line.height });
-                if (line.block) on_block_line = true;
+                if (line.block) {
+                    on_block_line = true;
+                    try blocks.appendNTimes(scratch, false, rects.items.len - 1 - blocks.items.len);
+                    try blocks.append(scratch, true);
+                }
                 continue;
             }
             const font = Font.of(b.style);
@@ -2538,7 +2544,10 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
             if (sp.run.last != 0) try runs.append(scratch, sp.run);
             area = if (area) |a| around(a, rect) else rect;
         }
-        if (on_block_line) try tree.setLineArea(ctx.allocator, box_index, area orelse .{});
+        if (on_block_line) {
+            try blocks.appendNTimes(scratch, false, rects.items.len - blocks.items.len);
+            try tree.setLineArea(ctx.allocator, box_index, area orelse .{}, blocks.items);
+        }
         // In the box's own slots while they are enough (Tree.reserveFragments).
         const slots = try tree.reserveFragments(ctx.allocator, box_index, @intCast(rects.items.len));
         @memcpy(slots, rects.items);

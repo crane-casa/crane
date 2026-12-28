@@ -253,6 +253,8 @@ pub const LineBox = struct { top: f64, bottom: f64, baseline: f64, block: Index 
 pub const Pieces = struct {
     /// Its border box in each column, from the corner of the smallest rectangle around them. None: it is in one, and something in it is in another one.
     rects: []Rect,
+    /// Of an inline box, which of them are around a block in it (`Tree.block_rows`).
+    blocks: []const bool = &.{},
     /// How high it is, its pieces one below the other, and how wide.
     height: f64,
     width: f64,
@@ -1934,12 +1936,13 @@ const Moving = struct {
     }
 
     /// Where an inline box is that has a line which is a block's, in more than one column: its fragments, and one for each piece of that block where
-    /// that stood, in the order of the columns. `own`: the fragments as they were, which go to `to`, and `from` is how far the container of the lines went.
+    /// that stood, in the order of the columns. `own`: the fragments of box `index` as they were, which go to `to`, and `from` is how far the container of the lines went.
     /// Null where each such block is in one column.
-    fn aroundBlocks(self: *const Moving, general: Allocator, own: []const Rect, to: []const Moves.Shift, goes: anytype, from: Point) Allocator.Error!?[]Rect {
+    fn aroundBlocks(self: *const Moving, general: Allocator, index: Index, own: []const Rect, to: []const Moves.Shift, goes: anytype, from: Point) Allocator.Error!?struct { rects: []Rect, blocks: []const bool } {
         const Piece = struct {
             rect: Rect,
             place: Place,
+            is_block: bool,
 
             fn isBefore(_: void, one: @This(), other: @This()) bool {
                 return if (one.place.row != other.place.row) one.place.row < other.place.row else one.place.column < other.place.column;
@@ -1947,10 +1950,10 @@ const Moving = struct {
         };
         var all: std.ArrayList(Piece) = .empty;
         var is_parted = false;
-        for (own, to, goes) |*rect, *shift, *line| {
+        for (own, to, goes, self.tree.block_rows.get(index).?) |*rect, *shift, *line, is_block| {
             const move = if (line.line == box_tree.none) null else self.boxes.getPtr(line.line);
             if (move == null or move.?.pieces.len == 0) {
-                try all.append(self.scratch, .{ .rect = .{ .x = shift.to.x, .y = shift.to.y, .width = rect.width, .height = rect.height }, .place = line.place });
+                try all.append(self.scratch, .{ .rect = .{ .x = shift.to.x, .y = shift.to.y, .width = rect.width, .height = rect.height }, .place = line.place, .is_block = is_block });
                 continue;
             }
             is_parted = true;
@@ -1962,14 +1965,15 @@ const Moving = struct {
             for (pieces, move.?.places, 0..) |*piece, place, n| {
                 const above = if (n == 0) block_box.y - rect.y else 0;
                 const below = if (n == pieces.len - 1) rect.y + rect.height - block_box.y - block_box.height else 0;
-                try all.append(self.scratch, .{ .rect = .{ .x = x + piece.x, .y = y + piece.y - above, .width = rect.width, .height = above + piece.height + below }, .place = place });
+                try all.append(self.scratch, .{ .rect = .{ .x = x + piece.x, .y = y + piece.y - above, .width = rect.width, .height = above + piece.height + below }, .place = place, .is_block = true });
             }
         }
         if (!is_parted) return null;
         sorting.stable(Piece, all.items, {}, Piece.isBefore);
         const out = try general.alloc(Rect, all.items.len);
-        for (out, all.items) |*rect, *piece| rect.* = piece.rect;
-        return out;
+        const blocks = try general.alloc(bool, all.items.len);
+        for (out, blocks, all.items) |*rect, *is_block, *piece| rect.*, is_block.* = .{ piece.rect, piece.is_block };
+        return .{ .rects = out, .blocks = blocks };
     }
 
     /// Box `index` stands in another column than what is around it, as a menu may below the last item of one, or in several: how far a box around it can be
@@ -2038,13 +2042,14 @@ const Moving = struct {
                 const moved: Rect = .{ .x = shift.to.x, .y = shift.to.y, .width = one.width, .height = one.height };
                 out.to = if (i == 0) moved else boundsOf(&.{ out.to, moved });
             }
-            if (box.flags.block_line) if (try self.aroundBlocks(general, own, fragments[at..][0..own.len], goes, from)) |rects| {
+            if (box.flags.block_line) if (try self.aroundBlocks(general, run.box, own, fragments[at..][0..own.len], goes, from)) |around_blocks| {
+                const rects = around_blocks.rects;
                 out.to = boundsOf(rects);
                 for (rects) |*piece| {
                     piece.x -= out.to.x;
                     piece.y -= out.to.y;
                 }
-                try pieces.append(scratch, .{ .box = run.box, .own = .{ .rects = rects, .width = rect.width, .height = rect.height } });
+                try pieces.append(scratch, .{ .box = run.box, .own = .{ .rects = rects, .blocks = around_blocks.blocks, .width = rect.width, .height = rect.height } });
             };
             at += own.len;
             // (Without the lines that the blocks in it have to themselves, which are as wide as the

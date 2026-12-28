@@ -53,6 +53,9 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
         try testing.expectEqual(3, count(pdf, "/Type/Page/"));
         try testing.expectEqual(3, count(pdf, "/MediaBox[0 0 612 792 ]"));
         try testing.expectEqual(1, count(pdf, "/URI(https://example.com/)"));
+        // The other link leads to a place in the document itself.
+        try testing.expectEqual(1, count(pdf, "/URI("));
+        try testing.expectEqual(1, count(pdf, "/Dest(two)"));
         // (No client has asked for the table of contents.)
         try testing.expectEqual(0, count(pdf, "/Outlines"));
     }

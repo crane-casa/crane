@@ -487,7 +487,9 @@ pub const Painter = struct {
     noinline fn leads(self: *Painter, index: Index) Error!void {
         const tree = self.tree;
         const is_first = self.copy == null or self.copy.?.n == 0;
-        for (try fragments.placesOf(tree, self.frame, index, self.scratch()), 0..) |piece, i| {
+        for (try fragments.placesOf(tree, self.frame, index, self.scratch()), 0..) |own, i| {
+            // (The line of a block in an inline box is less than nothing high where its margins are.)
+            const piece: Rect = .{ .x = own.x, .y = own.y, .width = own.width, .height = @max(0, own.height) };
             _ = try self.askOf(tree.get(index).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(), .begins = is_first and i == 0 });
             if (tree.get(index).kind == .inline_box) continue;
             var at = tree.get(index).parent;
@@ -641,7 +643,7 @@ pub const Painter = struct {
         var pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
         for (pieces) |*piece| piece.* = seenFrom(space, piece.*);
         var shown = if (on_lines) self.tree.shownFragments(index).len else pieces.len;
-        if (on_lines and self.tree.line_areas.count() != 0 and self.tree.line_areas.contains(index)) pieces = try self.withoutBlocks(index, pieces, &shown);
+        if (box.flags.block_line) pieces = self.withoutBlocks(index, pieces, &shown);
         var length: f64 = 0;
         for (pieces) |piece| length += if (on_lines) piece.width else piece.height;
         // (From right to left the first line's piece is the row's right end: CSS Fragmentation 3 5.4, "in the direction of the containing block".)
@@ -677,33 +679,14 @@ pub const Painter = struct {
 
     /// `pieces` of inline box `index` without those that are around the blocks in it: "the line boxes before the break and after the break are enclosed in anonymous block boxes, and the
     /// block-level box becomes a sibling of those anonymous boxes" (CSS 2 9.2.1.1), so nothing of the inline box is seen there, though a script is told of them. `shown` counts what is left too.
-    noinline fn withoutBlocks(self: *Painter, index: Index, pieces: []Rect, shown: *usize) Error![]Rect {
+    noinline fn withoutBlocks(self: *Painter, index: Index, pieces: []Rect, shown: *usize) []Rect {
         const tree = self.tree;
-        var rows: std.ArrayList([2]f64) = .empty;
-        var at = tree.get(index).first_child;
-        walk: while (at != box_tree.none) {
-            const box = tree.get(at);
-            if (box.kind == .inline_box and box.first_child != box_tree.none) {
-                at = box.first_child;
-                continue;
-            }
-            if (box.out_of_flow == .no and box.isBlockLevel()) {
-                const place = try self.seenPlaceOf(at);
-                try rows.append(self.scratch(), .{ place.y, place.height });
-            }
-            while (tree.get(at).next_sibling == box_tree.none) {
-                at = tree.get(at).parent;
-                if (at == index) break :walk;
-            }
-            at = tree.get(at).next_sibling;
-        }
+        const kept = tree.pieces.getPtr(index);
+        const blocks = if (kept != null and kept.?.rects.len != 0) kept.?.blocks else tree.block_rows.get(index).?;
         var count: usize = 0;
         var left = shown.*;
         for (pieces, 0..) |piece, i| {
-            const is_around = for (rows.items) |row| {
-                if (@abs(row[0] - piece.y) < 0.01 and @abs(row[1] - piece.height) < 0.01) break true;
-            } else false;
-            if (is_around) {
+            if (i < blocks.len and blocks[i]) {
                 if (i < shown.*) left -= 1;
                 continue;
             }
