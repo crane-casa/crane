@@ -82,6 +82,14 @@ pub const Program = struct {
     /// The first page's process, which the program has started before all else, so that the two
     /// processes start beside each other. The server's from its start on, whatever becomes of that.
     started: ?platform.PageProcess = null,
+    /// Who stands between the browser and each process that it starts, for a test of what such a one may say.
+    between: ?Between = null,
+
+    pub const Between = struct {
+        context: *anyopaque,
+        /// The process as the browser has it from here on. Any thread.
+        stand: *const fn (context: *anyopaque, process: platform.PageProcess) platform.PageProcess,
+    };
 
     /// Start one: the caller's to give to a renderer (`Started.of`) or to end (`endProcess`).
     pub fn startProcess(self: Program) platform.Error!platform.PageProcess {
@@ -98,12 +106,13 @@ pub const Program = struct {
         var arguments: [8]platform.Str = undefined;
         invariant.assert(self.arguments.len <= arguments.len, @src());
         for (self.arguments, arguments[0..self.arguments.len]) |argument, *out| out.* = .from(argument);
-        return platform.startPageProcess(&.{
+        const process = try platform.startPageProcess(&.{
             .program = if (self.path) |path| .from(path) else .empty,
             .arguments = .from(arguments[0..self.arguments.len]),
             .channel = channel,
             .is_copied = is_copied,
         });
+        return if (self.between) |between| between.stand(between.context, process) else process;
     }
 
     /// End one that no renderer has.

@@ -6,6 +6,8 @@
 //!
 //! What he does follows from the run's seed, so a run that fails is made again with `--launch-seed`.
 //!
+//! He stands before the process of a site's workers too, which every page of the site speaks to, and which speaks to each of them.
+//!
 //! A second one says one false thing alone, in the place of a true one, and it is of what is not that page's (`Claim`): another
 //! page's tab, another target's name, an answer that somebody else was asked for.
 
@@ -15,6 +17,7 @@ const browser = @import("browser");
 const devtools = @import("devtools");
 const platform = @import("platform");
 const ipc = @import("ipc");
+const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 
@@ -41,6 +44,12 @@ const Liar = struct {
     claims: std.atomic.Value(?*const Claimed) = .init(null),
     hearing: ?std.Thread = null,
     speaking: ?std.Thread = null,
+
+    fn of(page: platform.PageChannel, to_browser: platform.PageChannel, seed: u64) Liar {
+        var prng: std.Random.DefaultPrng = .init(seed);
+        const honest = prng.random().uintLessThan(u32, 200);
+        return .{ .page = page, .browser = to_browser, .honest = honest, .one_in = prng.random().intRangeAtMost(u32, 3, 60), .prng = prng };
+    }
 
     fn start(self: *Liar) !void {
         self.hearing = try std.Thread.spawn(.{}, hear, .{self});
@@ -227,9 +236,15 @@ const site_pages = [_]events.Page{
     .{ "/shared.js", "onconnect = (e) => { const port = e.ports[0]; port.onmessage = (m) => { port.postMessage('c'); m.ports[0]?.postMessage('d') } }", "Content-Type: text/javascript\r\n" },
 };
 
-/// A browser whose first page's process speaks through somebody who lies, and a client of it.
+/// A browser one of whose processes speaks through somebody who lies, and a client of it.
 const Fixture = struct {
     site: *events.Site,
+    /// Whose word he changes: that of the first page's process, or of the first one that starts once `waits` is set.
+    who: enum { page, workers },
+    waits: std.atomic.Value(bool) = .init(false),
+    /// `liar` is there.
+    stands: std.atomic.Value(bool) = .init(false),
+    seed: u64,
     liar: Liar,
     profile: *browser.Profile,
     server: *devtools.Server,
@@ -237,19 +252,20 @@ const Fixture = struct {
     target: [32]u8,
     session: [32]u8,
 
-    fn start(self: *Fixture, seed: u64) !void {
+    fn start(self: *Fixture, who: @FieldType(Fixture, "who"), seed: u64) !void {
         const allocator = testing.allocator;
+        self.* = .{ .who = who, .seed = seed, .site = undefined, .liar = undefined, .profile = undefined, .server = undefined, .client = undefined, .target = undefined, .session = undefined };
         self.site = try events.Site.start(allocator, &site_pages);
         errdefer self.site.stop();
-        const process = try platform.startPageProcess(&.{ .arguments = .from(&.{platform.Str.from("--type=page")}) });
-        const pair = try platform.newPageChannelPair();
-        var prng: std.Random.DefaultPrng = .init(seed);
-        self.liar = .{ .page = process.channel, .browser = pair[1], .honest = prng.random().uintLessThan(u32, 200), .one_in = prng.random().intRangeAtMost(u32, 3, 60), .prng = prng };
-        errdefer self.liar.join();
-        try self.liar.start();
+        errdefer if (self.stands.load(.acquire)) self.liar.join();
+        var program: devtools.remote_renderer.Program = .{ .between = .{ .context = self, .stand = stand } };
+        if (who == .page) {
+            self.waits.store(true, .release);
+            program.started = stand(self, try platform.startPageProcess(&.{ .arguments = .from(&.{platform.Str.from("--type=page")}) }));
+        }
         self.profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
         errdefer self.profile.release();
-        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{ .started = .{ .id = process.id, .channel = pair[0] } }, .default_profile = self.profile, .renderer_limit = 8 });
+        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = self.profile, .renderer_limit = 8 });
         errdefer self.server.stop();
         var path: [96]u8 = undefined;
         self.client = try cdp.Client.openWebSocket(allocator, self.server.port, try std.fmt.bufPrint(&path, "/devtools/browser/{s}", .{self.server.browser_id.slice()}), null);
@@ -258,6 +274,19 @@ const Fixture = struct {
         defer listed.deinit();
         self.target = cdp.stringAt(cdp.at(listed.value, "result.targetInfos").?.array.items[0], "targetId").?[0..32].*;
         self.session = try self.attach(&self.target);
+    }
+
+    /// (`Program.Between`.)
+    fn stand(context: *anyopaque, process: platform.PageProcess) platform.PageProcess {
+        const self: *Fixture = @ptrCast(@alignCast(context));
+        if (!self.waits.swap(false, .acq_rel)) return process;
+        const pair = platform.newPageChannelPair() catch return process;
+        self.liar = .of(process.channel, pair[1], self.seed);
+        self.liar.start() catch @panic("no thread for the liar");
+        self.stands.store(true, .release);
+        var its = process;
+        its.channel = pair[0];
+        return its;
     }
 
     fn attach(self: *Fixture, target: []const u8) ![32]u8 {
@@ -271,18 +300,20 @@ const Fixture = struct {
         self.client.close();
         self.server.stop();
         self.profile.release();
-        self.liar.join();
+        if (self.stands.load(.acquire)) self.liar.join();
         self.site.stop();
     }
 };
 
-/// A browser whose first page's process lies, for as long as it says anything, and then what is left of it.
-fn withLies(seed: u64) !void {
+/// A browser one of whose processes lies, for as long as it says anything, and then what is left of it.
+fn withLies(who: @FieldType(Fixture, "who"), seed: u64) !void {
     var fixture: Fixture = undefined;
-    try fixture.start(seed);
+    try fixture.start(who, seed);
     defer fixture.stop();
     const liar = &fixture.liar;
-    errdefer std.debug.print("seed {d}: {d} messages, {d} lies, the last: {s}\n", .{ seed, liar.passed.load(.monotonic), liar.lies, std.mem.sliceTo(&liar.told, 0) });
+    errdefer if (fixture.stands.load(.acquire)) std.debug.print("{t}, seed {d}: {d} messages, {d} lies, the last: {s}\n", .{ who, seed, liar.passed.load(.monotonic), liar.lies, std.mem.sliceTo(&liar.told, 0) });
+    // The first process from here on is that of the site's workers.
+    if (who == .workers) fixture.waits.store(true, .release);
     const client = fixture.client;
     const site = fixture.site;
     const target = &fixture.target;
@@ -305,7 +336,7 @@ fn withLies(seed: u64) !void {
     // Until it said enough, or a lie ended it.
     // counted wait: its client asks for more in each round, and a page that waits for what was not said never says enough.
     for (0..400) |round| {
-        if (liar.is_over.load(.acquire) or liar.passed.load(.acquire) >= liar.honest + 400) break;
+        if (fixture.stands.load(.acquire) and (liar.is_over.load(.acquire) or liar.passed.load(.acquire) >= liar.honest + 400)) break;
         const answered = try client.call("Browser.getVersion", "{}", "");
         answered.deinit();
         std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
@@ -314,11 +345,29 @@ fn withLies(seed: u64) !void {
         if (round % 50 == 40) try post(client, &id, "\"Page.reload\",\"params\":{}", session);
     }
 
+    if (who == .workers) {
+        // It goes, and whatever waited for a word of it hears so: the page that asked it for so much answers its client.
+        if (!fixture.stands.load(.acquire)) return error.NoWorkers;
+        liar.end();
+        const still = try client.call("Runtime.evaluate", "{\"expression\":\"'still ' + 'here'\"}", session);
+        defer still.deinit();
+        try testing.expectEqualStrings("still here", cdp.stringAt(still.value, "result.result.value") orelse "");
+        (try client.call("Target.closeTarget", try std.fmt.bufPrint(&params, "{{\"targetId\":\"{s}\"}}", .{target}), "")).deinit();
+    }
+
     // Another page of the same site has all that it had to begin with.
-    const made = try client.call("Target.createTarget", try std.fmt.bufPrint(&params, "{{\"url\":\"{s}/honest\"}}", .{there}), "");
+    const made = try client.call("Target.createTarget", "{\"url\":\"about:blank\"}", "");
     defer made.deinit();
     const honest = cdp.stringAt(made.value, "result.targetId") orelse return error.NoTab;
     const own = try fixture.attach(honest);
+    const waiting: give_up.Deadline = .default();
+    while (true) {
+        const went = try client.call("Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"{s}/honest\"}}", .{there}), &own);
+        defer went.deinit();
+        // (What the workers' process was to answer as it went has failed.)
+        if (cdp.stringAt(went.value, "result.errorText") == null) break;
+        if (!waiting.on("another page of the site")) return error.NoPage;
+    }
     const works = "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":\"(async () => { while (document.readyState !== 'complete' || location.pathname !== '/honest') await new Promise((r) => setTimeout(r, 1));" ++
         " document.cookie = 'honest=1'; localStorage.honest = 'yes'; const cache = await caches.open('honest'); await cache.put('/honest', new Response('kept')); const open = indexedDB.open('honest', 1);" ++
         " open.onupgradeneeded = () => open.result.createObjectStore('s'); await new Promise((r, e) => { open.onsuccess = r; open.onerror = e }); await navigator.locks.request('honest', () => 1);" ++
@@ -326,6 +375,15 @@ fn withLies(seed: u64) !void {
     const answer = try client.call("Runtime.evaluate", works, &own);
     defer answer.deinit();
     try testing.expectEqualStrings("true,yes,kept,1,some data", cdp.stringAt(answer.value, "result.result.value") orelse "");
+    if (who == .workers) {
+        // And workers. (One that it asked for as that process went could not start.)
+        const has_workers = try client.call("Runtime.evaluate", "{\"awaitPromise\":true,\"returnByValue\":true,\"expression\":\"(async () => { const shared = await new Promise(function ask(r) { const w = new SharedWorker('/shared.js');" ++
+            " w.onerror = () => ask(r); w.port.onmessage = (e) => r(e.data); w.port.postMessage('a') }); const all = navigator.serviceWorker, heard = new Promise((r) => { all.onmessage = (e) => r(e.data) });" ++
+            " await all.register('/sw.js'); (await all.ready).active.postMessage('hello'); return [shared, await heard].join() })()\"}", &own);
+        defer has_workers.deinit();
+        try testing.expectEqualStrings("c,back", cdp.stringAt(has_workers.value, "result.result.value") orelse "");
+        return;
+    }
     // The tab of the one that lied can be closed.
     const closed = try client.call("Target.closeTarget", try std.fmt.bufPrint(&params, "{{\"targetId\":\"{s}\"}}", .{target}), "");
     closed.deinit();
@@ -423,7 +481,7 @@ const Claimed = struct {
 /// the other page sees anything of it.
 fn withClaim(claim: Claim) !void {
     var fixture: Fixture = undefined;
-    try fixture.start(0);
+    try fixture.start(.page, 0);
     defer fixture.stop();
     errdefer std.debug.print("{t}\n", .{claim});
     const client = fixture.client;
@@ -504,5 +562,10 @@ test "a page's process speaks for its own page alone: no other tab, target, sess
 
 test "a page's process that lies takes nothing with it: the browser, its client and the next page of the same site go on" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
-    for (0..6) |i| try withLies(@as(u64, testing.random_seed) *% 1000 +% i);
+    for (0..6) |i| try withLies(.page, @as(u64, testing.random_seed) *% 1000 +% i);
+}
+
+test "a process of a site's workers that lies takes no page of the site with it, and the next one has its workers" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    for (0..6) |i| try withLies(.workers, @as(u64, testing.random_seed) *% 1000 +% i);
 }
