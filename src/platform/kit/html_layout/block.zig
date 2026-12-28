@@ -673,7 +673,9 @@ fn containerOf(tree: *const Tree, box: *const Box) ?*const Box {
 
 /// The direction of that; the root's is ltr.
 fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction {
-    return if (containerOf(tree, box)) |around| around.style.direction else .ltr;
+    if (containerOf(tree, box)) |around| return around.style.direction;
+    // The initial containing block has the root element's (CSS Writing Modes 4 8.1), which is its body's (`Tree.principal`).
+    return if (tree.root == box_tree.none) .ltr else tree.get(tree.root).style.direction;
 }
 
 /// CSS Sizing 4 aspect-ratio for a non-replaced box: the content width that an

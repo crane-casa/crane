@@ -2528,6 +2528,16 @@ test "the lines of the root element begin where its body's do, whatever it says 
         errdefer std.debug.print("html {t}, body {t}\n", .{ case[0], case[1] });
         try testing.expectEqual(case[3], (try f.rect(body)).x);
     }
+    // What the root element is in begins there too.
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    f.tree.at(html).style = sized(test_tree.block(), 900, 20);
+    f.tree.at(body).style.direction = .rtl;
+    f.start();
+    try testing.expectEqual(-100, (try f.rect(html)).x);
+    try testing.expectEqual(0, f.layout.scrollPosition(TestTree.document, TestTree.document).x);
+    try expectScrollSize(&f, html, 900, 600);
 }
 
 test "a right-to-left page's scroll positions run from 0 to the left, as far as it has something there; a left-to-right one's to the right (CSSOM View 6 `scroll an element`; GitHub #895)" {
