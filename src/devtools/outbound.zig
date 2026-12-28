@@ -256,6 +256,12 @@ pub const Outbound = struct {
         return self.queue.len;
     }
 
+    /// Whoever waits for something to take looks again (`waitSince`).
+    pub fn wakeAll(self: *Outbound) void {
+        _ = self.wake.fetchAdd(1, .release);
+        futexIo().futexWake(u32, &self.wake.raw, std.math.maxInt(u32));
+    }
+
     fn wakeWriter(self: *Outbound) void {
         _ = self.wake.fetchAdd(1, .release);
         futexIo().futexWake(u32, &self.wake.raw, 1);
@@ -303,7 +309,11 @@ pub const Outbound = struct {
     /// With nothing to take (`takeAll`): block until a push, `finish`,
     /// `close`, or `timeout_ns` (null: none). Spurious returns are allowed.
     pub fn wait(self: *Outbound, timeout_ns: ?u64) void {
-        const seen = self.wake.load(.acquire);
+        self.waitSince(self.wake.load(.acquire), timeout_ns);
+    }
+
+    /// `wait`, which returns at once if anything has been pushed, or everybody been woken, since `wake` was `seen`.
+    pub fn waitSince(self: *Outbound, seen: u32, timeout_ns: ?u64) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         const ready = self.queue.len != 0 or self.closed or self.finishing;
         std.Io.Threaded.mutexUnlock(&self.mutex);

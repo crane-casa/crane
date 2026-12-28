@@ -61,7 +61,7 @@ fn resizePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *
     response.include_pages = true;
     // A page in a dialog has its new size once that is answered, as in Chrome,
     // and nobody waits for it here.
-    if (target.dialog != null) return ctx.session.client.post("Browser.setContentsSize", params, target.session_id);
+    if (target.standsIn() != null) return ctx.session.client.post("Browser.setContentsSize", params, target.session_id);
     var r = try ctx.session.client.call("Browser.setContentsSize", params, target.session_id, session_mod.command_timeout_ms);
     defer r.deinit();
     if (r.errorMessage()) |message| return ctx.fail("Protocol error (Browser.setContentsSize): {s}", .{message});
@@ -91,7 +91,7 @@ fn restoreWindow(ctx: *Context, page: *Page, window_id: i64) !void {
     const restore = try std.fmt.allocPrint(ctx.arena, "{{\"windowId\":{d},\"bounds\":{{\"windowState\":\"normal\"}}}}", .{window_id});
     const times: usize = if (std.mem.eql(u8, state, "fullscreen")) 2 else 1;
     for (0..times) |_| {
-        if (page.dialog != null) {
+        if (page.standsIn() != null) {
             try ctx.session.client.post("Browser.setWindowBounds", restore, "");
             continue;
         }
@@ -113,6 +113,8 @@ fn selectPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *
     const id = registry.wholeArg(i64, args, "pageId") orelse return ctx.fail("Input validation error: Invalid arguments for tool select_page: pageId: Invalid input: expected number, received undefined", .{});
     const target = ctx.session.pageById(id) orelse return ctx.fail("No page found", .{});
     try emulateFocus(ctx, target);
+    // Another client may have closed it meanwhile.
+    if (target.closed) return ctx.fail("No page found", .{});
     ctx.session.select(target);
     response.include_pages = true;
     // src/tools/pages.ts: response.setListThirdPartyDeveloperTools().
@@ -125,10 +127,13 @@ fn closePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *R
     _ = page;
     const id = registry.wholeArg(i64, args, "pageId") orelse return ctx.fail("Input validation error: Invalid arguments for tool close_page: pageId: Invalid input: expected number, received undefined", .{});
     const target = ctx.session.pageById(id) orelse return ctx.fail("No page found", .{});
-    const live = try ctx.session.livePages(ctx.arena);
-    if (live.len == 1) {
+    try ctx.use(target);
+    if (target.closed) return ctx.fail("No page found", .{});
+    if (!ctx.session.staysWithout(target)) {
         try response.line("{s}", .{close_page_error});
     } else {
+        target.closing = true;
+        defer target.closing = false;
         const params = try std.fmt.allocPrint(ctx.arena, "{{\"targetId\":{f}}}", .{std.json.fmt(target.target_id, .{})});
         var r = try ctx.session.client.call("Target.closeTarget", params, "", session_mod.command_timeout_ms);
         defer r.deinit();
@@ -162,17 +167,23 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     if (try url_check.validate(ctx.arena, url, ctx.url_options)) |message| return ctx.fail("{s}", .{message});
     const background = registry.boolArg(args, "background") orelse false;
     const session = ctx.session;
-    const previous = session.selected;
     var context_id: ?[]const u8 = null;
     var context_name: ?[]const u8 = null;
     // The context that this call makes, until the session has it: closed again where a step before that fails.
     var made: ?[]const u8 = null;
+    var makes = false;
+    defer if (makes) {
+        session.makes_context = false;
+    };
     errdefer if (made) |id| closeContext(ctx, id);
     if (registry.stringArg(args, "isolatedContext")) |name| {
         context_name = name;
+        while (session.makes_context) try session.pause(std.math.maxInt(u64));
         if (session.isolated_contexts.get(name)) |existing| {
             context_id = existing;
         } else {
+            session.makes_context = true;
+            makes = true;
             var created = try session.client.call("Target.createBrowserContext", "{}", "", session_mod.command_timeout_ms);
             defer created.deinit();
             if (created.errorMessage()) |message| return ctx.fail("Protocol error (Target.createBrowserContext): {s}", .{message});
@@ -195,6 +206,8 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     if (made) |id| {
         try keepContext(session, context_name.?, id);
         made = null;
+        makes = false;
+        session.makes_context = false;
     }
     const target_id = session_mod.str(created.result().?.object.get("targetId"));
     // The auto-attach announces it (Puppeteer waits for the page's target).
@@ -207,9 +220,12 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
     };
     if (!try session.waitUntil(session_mod.command_timeout_ms, Waiter{ .session = session, .target_id = target_id }, Waiter.found)) return ctx.fail("Timed out waiting for the new page", .{});
     try session.initPages();
-    const new = session.pageByTarget(target_id).?;
+    const new = session.pageByTarget(target_id) orelse return error.PageClosed;
+    try ctx.use(new);
+    if (new.closed) return error.PageClosed;
     if (context_name) |name| new.isolated_context = try session.allocator.dupe(u8, name);
     try emulateFocus(ctx, new);
+    const previous = if (session.selected) |selected| selected.id else null;
     session.select(new);
     session.snapshot();
     response.page = new;
@@ -223,22 +239,31 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
         }
     };
     _ = wait.afterAction(ctx, new, .{ .timeout = timeout }, Goto{ .page = new, .url = url, .timeout = timeout }) catch |err| {
-        if (err != error.ToolFailed) return err;
-        // A dialog-blocked load stays open for handle_dialog (the pages are
-        // listed); otherwise the previous selection comes back and the new
-        // tab is closed.
-        if (new.dialog != null) response.include_pages = true;
-        if (new.dialog == null) {
-            if (previous) |p| if (!p.closed) session.select(p);
-            if ((try session.livePages(ctx.arena)).len > 1) {
-                const close_params = try std.fmt.allocPrint(ctx.arena, "{{\"targetId\":{f}}}", .{std.json.fmt(new.target_id, .{})});
-                if (session.client.call("Target.closeTarget", close_params, "", session_mod.command_timeout_ms)) |r| {
-                    var closed = r;
-                    closed.deinit();
-                    session.pageClosed(new);
-                } else |_| {}
-            }
+        if (err != error.ToolFailed and err != error.DialogOpen) return err;
+        // A load that its own dialog holds up stays, for handle_dialog (the
+        // pages are listed); otherwise the previous selection comes back and
+        // the new tab is closed.
+        if (new.dialog != null) {
+            response.include_pages = true;
+            return if (err == error.DialogOpen) ctx.fail("{s}", .{(try new.dialogText(ctx.arena)).?}) else err;
         }
+        // Of another page on the same thread, which has to be answered first: that thread makes no page before that.
+        const holds = if (new.standsIn()) |by| try std.fmt.allocPrint(ctx.arena, "{s} Call handle_dialog with pageId {d} to handle it, and then new_page again.", .{ (try new.dialogText(ctx.arena)).?, by.id }) else null;
+        // Unless another client has selected one meanwhile.
+        if (session.selected == new) if (previous) |id| if (session.pageById(id)) |p| session.select(p);
+        if (session.staysWithout(new)) {
+            new.closing = true;
+            defer new.closing = false;
+            const close_params = try std.fmt.allocPrint(ctx.arena, "{{\"targetId\":{f}}}", .{std.json.fmt(new.target_id, .{})});
+            if (session.client.call("Target.closeTarget", close_params, "", session_mod.command_timeout_ms)) |r| {
+                var closed = r;
+                closed.deinit();
+                session.pageClosed(new);
+            } else |_| {}
+        }
+        if (holds) |words| return ctx.fail("{s}", .{words});
+        // It is answered by now.
+        if (err == error.DialogOpen) return ctx.fail("A dialog was open: call new_page again.", .{});
         return err;
     };
     response.include_pages = true;
@@ -252,6 +277,7 @@ fn handleDialog(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
     const target = page.?;
     const action = registry.stringArg(args, "action") orelse return ctx.fail("Input validation error: Invalid arguments for tool handle_dialog: action: Invalid option: expected one of \"accept\"|\"dismiss\"", .{});
     if (target.dialog == null) return ctx.fail("No open dialog found", .{});
+    const which = target.dialogs;
     const accept = std.mem.eql(u8, action, "accept");
     var params: std.Io.Writer.Allocating = .init(ctx.arena);
     try params.writer.print("{{\"accept\":{}", .{accept});
@@ -262,7 +288,8 @@ fn handleDialog(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
         answered.deinit();
     } else |err| if (err == error.OutOfMemory) return err;
     try response.line("Successfully {s} the dialog", .{if (accept) "accepted" else "dismissed"});
-    target.clearDialog(ctx.session.allocator);
+    // The page may have opened its next one.
+    if (target.dialogs == which) target.clearDialog(ctx.session.allocator);
     response.include_pages = true;
 }
 
@@ -271,7 +298,7 @@ fn handleDialog(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
 /// stands in a dialog, which would answer once that is gone, and one that has
 /// not come yet (`awaitStart`).
 pub fn emulateFocus(ctx: *Context, page: *Page) !void {
-    if (page.focus_emulated or page.dialog != null or try starts(ctx.session, page)) return;
+    if (page.focus_emulated or page.standsIn() != null or try starts(ctx.session, page)) return;
     page.focus_emulated = true;
     var r = ctx.session.client.call("Emulation.setFocusEmulationEnabled", "{\"enabled\":true}", page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -368,10 +395,8 @@ fn navigatePage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
         .ignore_cache = registry.boolArg(args, "ignoreCache") orelse false,
         .response = response,
     });
-    if (result.dialog_handled) {
-        try response.line("{s} a beforeunload dialog.", .{if (std.mem.eql(u8, action, "dismiss")) "Dismissed" else "Accepted"});
-        target.clearDialog(ctx.session.allocator);
-    }
+    // (One that is open now is another one: that which the wait answered was never the page's, `Session.event`.)
+    if (result.dialog_handled) try response.line("{s} a beforeunload dialog.", .{if (std.mem.eql(u8, action, "dismiss")) "Dismissed" else "Accepted"});
     response.include_pages = true;
     // src/tools/pages.ts: response.setListThirdPartyDeveloperTools().
     response.list_third_party_tools = true;
@@ -444,7 +469,12 @@ fn reload(ctx: *Context, page: *Page, ignore_cache: bool, timeout: u32) !void {
 /// load of a new document, or a same-document navigation) under one
 /// deadline (Promise.all of the two).
 fn history(ctx: *Context, page: *Page, back: bool, timeout: u32) !void {
-    var h = try ctx.session.client.call("Page.getNavigationHistory", "{}", page.session_id, timeout);
+    // One time for the whole of it, and one word when it is over.
+    const deadline = Deadline.after(timeout);
+    var h = ctx.session.client.call("Page.getNavigationHistory", "{}", page.session_id, deadline.leftMs()) catch |err| switch (err) {
+        error.Timeout => return navigationTimeout(ctx, timeout),
+        else => return err,
+    };
     defer h.deinit();
     if (h.errorMessage()) |message| return ctx.fail("Protocol error (Page.getNavigationHistory): {s}", .{message});
     const result = h.result().?.object;
@@ -453,7 +483,6 @@ fn history(ctx: *Context, page: *Page, back: bool, timeout: u32) !void {
     const next = if (back) index - 1 else index + 1;
     if (next < 0 or next >= entries.len) return ctx.fail("History entry to navigate to not found.", .{});
     const entry_id = entries[@intCast(next)].object.get("id").?.integer;
-    const deadline = Deadline.after(timeout);
     page.same_document_navigated = false;
     page.new_document = .none;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"entryId\":{d}}}", .{entry_id});
@@ -479,7 +508,7 @@ fn waitForNavigation(ctx: *Context, page: *Page, deadline: Deadline, timeout: u3
     const Navigated = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.dialog != null;
+            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.standsIn() != null;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Navigated{ .page = page }, Navigated.done)) return navigationTimeout(ctx, timeout);
@@ -488,8 +517,13 @@ fn waitForNavigation(ctx: *Context, page: *Page, deadline: Deadline, timeout: u3
 
 /// Whether `page`, which was there before this client, loads still (Page.start).
 fn starts(session: *Session, page: *Page) !bool {
+    // Another client's tool asks: its answer is this one's too.
+    while (page.start == .asked) try session.pause(std.math.maxInt(u64));
     if (page.start == .unknown) {
-        page.start = .over;
+        page.start = .asked;
+        defer if (page.start == .asked) {
+            page.start = .over;
+        };
         var answer = session.client.call(tell_loaded, "{}", page.session_id, session_mod.command_timeout_ms) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             // It has gone, or it is busy: the tool finds out.
@@ -497,7 +531,7 @@ fn starts(session: *Session, page: *Page) !bool {
         };
         defer answer.deinit();
         const result = answer.result() orelse return false;
-        if (result.object.get("loading")) |loading| if (loading == .bool and loading.bool) {
+        if (result.object.get("loading")) |loading| if (page.start == .asked and loading == .bool and loading.bool) {
             page.start = .loads;
         };
     }
@@ -517,7 +551,7 @@ pub fn awaitStart(session: *Session, arena: std.mem.Allocator, page: *Page, limi
         page: *Page,
         fn done(self: @This()) bool {
             // A dialog of its script's is the tool's to speak of.
-            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.dialog != null;
+            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.standsIn() != null;
         }
     };
     if (try session.waitUntil(limit, Started{ .page = page }, Started.done)) return null;
@@ -562,17 +596,17 @@ pub fn waitForNext(ctx: *Context, page: *Page, never_came: bool, deadline: Deadl
     const Over = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.dialog != null;
+            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.standsIn() != null;
         }
     };
     if (try starts(ctx.session, page)) if (!try ctx.session.waitUntil(deadline.leftMs(), Over{ .page = page }, Over.done)) return navigationTimeout(ctx, timeout);
     if (page.crashed) return error.PageCrashed;
     // Who looks for the navigation of this tool (wait.zig) has not heard of it either.
-    if (ctx.session.watch) |watch| if (watch.page == page) {
+    if (page.watch) |watch| {
         watch.navigation_started = true;
         watch.loaded_new_document = true;
         watch.navigation_finished = true;
-    };
+    }
 }
 
 /// The load of a new document (Page.new_document, which the caller set back), by
@@ -585,7 +619,7 @@ pub fn waitForLoad(ctx: *Context, page: *Page, deadline: Deadline, timeout: u32)
             // further until that is answered, by who waits here: the answer
             // names it (GitHub #1848). Puppeteer's LifecycleWatcher waits its
             // time out.
-            return self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.dialog != null;
+            return self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.standsIn() != null;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Loaded{ .page = page }, Loaded.done)) return navigationTimeout(ctx, timeout);
