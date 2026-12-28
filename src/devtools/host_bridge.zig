@@ -73,6 +73,9 @@ const StubHost = struct {
     pub fn abortAnyScript(self: *StubHost) void {
         _ = self;
     }
+    pub fn forgetTabAbort(self: *StubHost, tab: TabId) void {
+        _ = .{ self, tab };
+    }
     pub fn renewTabAbort(self: *StubHost, tab: TabId) bool {
         _ = .{ self, tab };
         return false;
@@ -165,6 +168,12 @@ pub fn reserveTabId() TabId {
 /// another tab's (BrowserHost.abortTabScript; GH #130).
 pub fn abortTabScript(host: *BrowserHost, tab: TabId) void {
     host.abortTabScript(tab);
+}
+
+/// Any thread: an abort asked for `tab` until now stops nothing any more
+/// (BrowserHost.forgetTabAbort).
+pub fn forgetTabAbort(host: *BrowserHost, tab: TabId) void {
+    host.forgetTabAbort(tab);
 }
 
 /// Any thread: interrupt `tab`'s running script again while its abort is

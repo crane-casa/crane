@@ -92,11 +92,11 @@ pub const BrowserDomain = struct {
         return .{};
     }
 
-    /// Answered, then the embedder ends (browser_handler.cc Close: replies,
-    /// then closes every window and exits).
+    /// Answered, then every page closes and the embedder ends (browser_handler.cc
+    /// Close: replies, then closes every window and exits).
     pub fn close(session: *Session, _: B.close.Params, reply: Reply(B.close)) !void {
         reply.ok(.{});
-        serverOf(session).requestClose();
+        serverOf(session).sayFarewell(null, null);
     }
 
     pub const setDownloadBehavior = @import("domains/downloads.zig").setDownloadBehavior;
@@ -495,59 +495,7 @@ pub const TargetDomain = struct {
             relay.closeWorker();
             return .{ .success = true };
         }
-        // A tab not made yet (createTarget while its Browser was busy): it
-        // is never reported (GH #130), and its close follows its making on
-        // the Browser's thread, in order - so it is closed whatever runs
-        // between, a server's stop included (GH #199: posted later, from
-        // CreatedTab, it could come after the context's uninstall).
-        const page = if (target.type == .tab) (target.partner orelse target) else target;
-        // A crashed tab (GH #418): its renderer is gone, so nothing is left
-        // to close on a Browser thread - the target goes now, its sessions'
-        // detachedFromTarget and the discoverers' targetDestroyed, as Chrome
-        // closes a crashed tab's target (tmp/oom418-probe
-        // result-chrome-attach.txt: {success: true}, then those events).
-        if (page.crashed) {
-            server.removeTarget(page, true);
-            return .{ .success = true };
-        }
-        if (page.pending != null) {
-            // Read before the cancel: it removes (frees) the target.
-            const side = page.context.side;
-            const tab = page.tab;
-            server.cancelPendingTab(page);
-            CloseTabTask.post(side, tab);
-            return .{ .success = true };
-        }
-        // Chrome ends the target's renderer, its running script included:
-        // answered at once, its targetDestroyed ~0.5 s later while its
-        // script looped (tmp/probes/hungtab/result-chrome-2.txt). Here every
-        // tab of a Browser shares its thread, so what the tab holds the
-        // thread in goes first - a blocking fetch its sessions' Fetch
-        // holds, a dialog open in it, the script it runs now
-        // (host_bridge.abortTabScript: its own, never another tab's) - and
-        // then it closes (GH #130).
-        //
-        // The close goes at the Browser loop's next task boundary
-        // (BrowserHost.postUrgent): none of the tab's queued tasks or due
-        // timers runs ahead of it, as none runs once Chrome has ended the
-        // tab's frame. As an ordinary command it waited for the next turn,
-        // behind the tab's queued tasks and every due timer of the turn's
-        // timer step - 0.75 s for a page of 20 busy intervals, 6 to 13 s on
-        // live sites, while every other tab of the Browser waited too (GH
-        // #417; tests/devtools/cdp417_closed_tab_timers_test.zig). It is
-        // posted before the abort, so the boundary that follows the stopped
-        // script finds it.
-        const side = target.context.side;
-        server.markClosing(target.context, target.tab);
-        server.releaseBlockingHolds(target.context, target.tab);
-        if (side.remote) |remote| remote.tell(.{ .answer_dialog = .{ .tab = target.tab, .accept = false, .text = "" } }) catch {} else _ = host_bridge.answerUserPrompt(side.host, target.tab, false, "");
-        browser_side.TabClosesTask.post(side, target.tab);
-        CloseTabTask.postAt(side, target.tab, .task_boundary, false);
-        server.abortScript(target.context, target.tab);
-        server.watchAbort(target.context, target.tab);
-        // Asked, its script may not stop: V8 can have taken the check for that out of a loop
-        // (GitHub #1613). Then its process is ended (GitHub #691).
-        server.watchClosing(target.context, target.tab);
+        closePage(server, target);
         return .{ .success = true };
     }
 
@@ -681,16 +629,14 @@ pub const TargetDomain = struct {
         // The default context's renderer is the server's own once it was
         // revived after a crash (GH #420): asked by identity, not `owned`.
         if (context == server.default_context) return session.fail("Default context cannot be disposed");
-        server.disposeContext(context);
-        // A session of the context's own pages or workers goes with this command.
-        if (server.running_detached) return reply.ok(.{});
-        server.answerWhenEnded(context, reply);
+        // (A session of the context's own pages or workers goes with this command.)
+        server.sayFarewell(context, .{ .reply = reply, .of = if (session.target) |target| (if (target.context.group() == context) session else null) else null });
     }
 
     pub fn getBrowserContexts(session: *Session, _: T.getBrowserContexts.Params) !T.getBrowserContexts.Result {
         const server = serverOf(session);
         var list: std.ArrayList([]const u8) = .empty;
-        for (server.contexts.items) |c| if (c != server.default_context and !c.disposed and c.primary == null) try list.append(session.arena.?, c.id.slice());
+        for (server.contexts.items) |c| if (c != server.default_context and !c.disposed and !c.leaves and c.primary == null) try list.append(session.arena.?, c.id.slice());
         return .{ .browserContextIds = list.items, .defaultBrowserContextId = server.default_context.?.id.slice() };
     }
 
@@ -976,6 +922,8 @@ pub const CloseTabTask = struct {
         const prompt_unload = task.prompt_unload;
         var departs = task.departs;
         var after = task.after;
+        // What was asked to stop was a script before this.
+        host_bridge.forgetTabAbort(side.host, tab);
         side.allocator.destroy(task);
         defer side.release();
         defer if (after) |its| its.run(its.context, b);
@@ -1010,6 +958,69 @@ pub const CloseTabTask = struct {
         side.release();
     }
 };
+
+/// The page or tab `target` closes, whatever its page is at, and is not asked: Target.closeTarget, and each page that goes with its
+/// browser or its context (Server.sayFarewell).
+pub fn closePage(server: *Server, target: *targets.Target) void {
+    // A tab not made yet (createTarget while its Browser was busy): it
+    // is never reported (GH #130), and its close follows its making on
+    // the Browser's thread, in order - so it is closed whatever runs
+    // between, a server's stop included (GH #199: posted later, from
+    // CreatedTab, it could come after the context's uninstall).
+    const page = if (target.type == .tab) (target.partner orelse target) else target;
+    // A crashed tab (GH #418): its renderer is gone, so nothing is left
+    // to close on a Browser thread - the target goes now, its sessions'
+    // detachedFromTarget and the discoverers' targetDestroyed, as Chrome
+    // closes a crashed tab's target (tmp/oom418-probe
+    // result-chrome-attach.txt: {success: true}, then those events).
+    if (page.crashed) {
+        server.removeTarget(page, true);
+        return;
+    }
+    if (page.pending != null) {
+        // Read before the cancel: it removes (frees) the target.
+        const side = page.context.side;
+        const tab = page.tab;
+        server.cancelPendingTab(page);
+        CloseTabTask.post(side, tab);
+        return;
+    }
+    // Chrome ends the target's renderer, its running script included:
+    // answered at once, its targetDestroyed ~0.5 s later while its
+    // script looped (tmp/probes/hungtab/result-chrome-2.txt). Here every
+    // tab of a Browser shares its thread, so what the tab holds the
+    // thread in goes first - a blocking fetch its sessions' Fetch
+    // holds, a dialog open in it, the script it runs now
+    // (host_bridge.abortTabScript: its own, never another tab's) - and
+    // then it closes (GH #130).
+    //
+    // The close goes at the Browser loop's next task boundary
+    // (BrowserHost.postUrgent): none of the tab's queued tasks or due
+    // timers runs ahead of it, as none runs once Chrome has ended the
+    // tab's frame. As an ordinary command it waited for the next turn,
+    // behind the tab's queued tasks and every due timer of the turn's
+    // timer step - 0.75 s for a page of 20 busy intervals, 6 to 13 s on
+    // live sites, while every other tab of the Browser waited too (GH
+    // #417; tests/devtools/cdp417_closed_tab_timers_test.zig).
+    //
+    // The script that runs now is stopped, and none that comes after: the
+    // page's `pagehide` has its turn (GitHub #1549). So the abort is asked
+    // for before the close is posted, and is over where the close begins
+    // (`CloseTabTask.run`). Behind the close, it ended the handler that ran
+    // by then, and no beacon of it was sent. A handler that does not return,
+    // or a script that began in between, is stopped later, and where that is
+    // not enough - V8 can have taken the check for it out of a loop (GitHub
+    // #1613) - the page's process is ended (`watchClosing`; GitHub #691).
+    const side = target.context.side;
+    server.markClosing(target.context, target.tab);
+    server.releaseBlockingHolds(target.context, target.tab);
+    if (side.remote) |remote| remote.tell(.{ .answer_dialog = .{ .tab = target.tab, .accept = false, .text = "" } }) catch {} else _ = host_bridge.answerUserPrompt(side.host, target.tab, false, "");
+    server.abortScript(target.context, target.tab);
+    server.watchAbort(target.context, target.tab);
+    browser_side.TabClosesTask.post(side, target.tab);
+    CloseTabTask.postAt(side, target.tab, .task_boundary, false);
+    server.watchClosing(target.context, target.tab);
+}
 
 /// Page.stopLoading: what the tab is on its way to, and what its page loads, ends
 /// (Browser.stopTraversable).

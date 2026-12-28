@@ -100,6 +100,8 @@ pub const TargetEvent = union(enum) {
     dialog_opening: struct { tab: host_bridge.TabId, answer: host_bridge.DialogAnswer },
     /// The tab's dialog closed (whoever answered it).
     dialog_closed: struct { tab: host_bridge.TabId },
+    /// The tab closes, whoever has closed it, and its page's `pagehide` comes now (`Server.watchClosing`).
+    tab_closes: struct { tab: host_bridge.TabId },
     /// A download of a page began, went on or ended. OWNED by the event.
     download: *downloads_domain.Change,
     /// The Browser crashed (host_events `crashed`; GH #418): every tab of it
@@ -124,7 +126,7 @@ pub const TargetEvent = union(enum) {
             .download => |change| change.destroy(),
             .process_gone => |remote| remote.release(),
             .crashed => |keep| if (keep) |k| k.destroy(),
-            .tab_created, .tab_destroyed, .tab_made, .run_if_waiting, .dialog_opening, .dialog_closed => {},
+            .tab_created, .tab_destroyed, .tab_made, .run_if_waiting, .dialog_opening, .dialog_closed, .tab_closes => {},
         }
     }
 };
@@ -630,8 +632,11 @@ pub const BrowserSide = struct {
             .stayed => |c| self.postNavigated(milestone.navigable_id, c.url, .stayed, &.{}),
             .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, .same_document, &.{}),
             .navigable_destroyed => |gone| contexts.onServedEnd(self, milestone.navigable_id, gone.with),
-            .unloading => for (self.sessions.items) |session| {
-                if (session.tab == milestone.navigable_id) session.leaving = true;
+            .unloading => {
+                for (self.sessions.items) |session| {
+                    if (session.tab == milestone.navigable_id) session.leaving = true;
+                }
+                self.sink.post(self.sink.context, self, .{ .tab_closes = .{ .tab = milestone.navigable_id } });
             },
             .unloaded => for (self.sessions.items) |session| {
                 if (session.tab == milestone.navigable_id) session.link.end();
