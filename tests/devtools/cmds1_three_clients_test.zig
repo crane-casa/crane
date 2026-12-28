@@ -154,19 +154,21 @@ const Fixture = struct {
     }
 
     /// How the pages are, for who reads of a failure.
-    fn sayWhere(self: *Fixture) void {
+    fn where(self: *Fixture, arena: Allocator) ![]const u8 {
         const watcher = &self.http.mcp_server.watcher;
         watcher.acquire();
         defer watcher.release();
         const session = self.http.mcp_server.session;
-        std.debug.print("{d} tools at work, {d} answers waited for\n", .{ session.at_work.items.len, session.client.expected.items.len });
-        for (session.pages.items) |page| std.debug.print("page {d} {s}{s}{s}{s}{s}, {t}, {t}, dialog {s}, held by {?d}\n", .{
-            page.id,                                              page.url,
-            if (page.closed) ", closed" else "",                  if (page.closing) ", closing" else "",
-            if (page.in_use) ", in use" else "",                  if (page.crashed) ", crashed" else "",
-            page.start,                                           page.new_document,
-            if (page.dialog) |dialog| dialog.message else "none", if (page.held_by) |other| other.id else null,
-        });
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(arena, "{d} tools at work, {d} answers waited for\n", .{ session.at_work.items.len, session.client.expected.items.len });
+        for (session.pages.items) |page| {
+            try out.print(arena, "page {d} {s}, {t}, {t}", .{ page.id, page.url, page.start, page.new_document });
+            for ([_]bool{ page.closed, page.closing, page.in_use, page.crashed }, [_][]const u8{ "closed", "closing", "in use", "crashed" }) |is, name| if (is) try out.print(arena, ", {s}", .{name});
+            if (page.dialog) |dialog| try out.print(arena, ", asks {s}", .{dialog.message});
+            if (page.held_by) |other| try out.print(arena, ", held by {d}", .{other.id});
+            try out.append(arena, '\n');
+        }
+        return out.items;
     }
 
     /// Whether nobody has anything of the server's session: no tool is at work or waits for an answer, and no page is held.
@@ -274,7 +276,11 @@ const Client = struct {
     /// What it asked last, and was told.
     asked: []const u8 = "",
     told: []const u8 = "",
+    /// All that it asked, each with the beginning of the answer.
+    said: std.ArrayList(u8) = .empty,
     failure: ?anyerror = null,
+    /// How the pages were then.
+    where: []const u8 = "",
 
     fn run(self: *Client) void {
         self.play() catch |err| {
@@ -308,6 +314,8 @@ const Client = struct {
                 continue;
             }
             self.told = try Fixture.read(stream, arena);
+            const body = if (std.mem.indexOf(u8, self.told, "\r\n\r\n")) |at| self.told[at + 4 ..] else self.told;
+            try self.said.print(arena, "  {s}\n    {s}\n", .{ self.asked[@min(self.asked.len, 59)..], body[0..@min(body.len, 160)] });
             try self.look();
         }
         if (self.session != null) try self.goes();
@@ -390,7 +398,7 @@ const Client = struct {
         if (std.mem.indexOf(u8, self.told, "\"jsonrpc\"") == null) return error.NoAnswer;
         // Nothing here takes as long as a tool may wait for a page at most.
         for ([_][]const u8{ "Error: Timeout", "Error: Closed", "Internal error" }) |never| if (std.mem.indexOf(u8, self.told, never) != null) {
-            self.fx.sayWhere();
+            self.where = try self.fx.where(self.arena.allocator());
             return error.WrongAnswer;
         };
         if (std.mem.indexOf(u8, self.told, "uid=") != null) self.elements = self.told;
@@ -425,8 +433,8 @@ fn play(leaves: bool) !void {
     for (&clients, &threads) |*client, *thread| thread.* = try .spawn(.{}, Client.run, .{client});
     for (threads) |thread| thread.join();
     for (&clients, 0..) |*client, i| if (client.failure) |err| {
-        std.debug.print("client {d}: {t}\nasked\n{s}\nand was told\n{s}\n", .{ i, err, client.asked, client.told });
-        for (&clients, 0..) |*other, k| if (other != client) std.debug.print("client {d} asked last\n{s}\n", .{ k, other.asked });
+        for (&clients, 0..) |*each, k| std.debug.print("client {d} asked\n{s}", .{ k, each.said.items });
+        std.debug.print("client {d}: {t}\n{s}asked\n{s}\nand was told\n{s}\n", .{ i, err, client.where, client.asked, client.told });
         return err;
     };
     // Another client's tools find the pages as they are.
