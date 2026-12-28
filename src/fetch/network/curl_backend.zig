@@ -359,6 +359,11 @@ pub const LibcurlBackend = struct {
             };
         }
 
+        /// `NetworkResponse.connection_id`.
+        fn sentOn(self: *const CallbackContext) i32 {
+            return std.math.cast(i32, self.sent_on) orelse -1;
+        }
+
         /// The response's from here on.
         fn takeCertificate(self: *CallbackContext) ?backend.Certificate {
             defer self.certificate = null;
@@ -1172,7 +1177,7 @@ pub const Transfer = struct {
             .app_connect_time_ms = connection.app_connect_time_ms,
             .pretransfer_time_ms = connection.pretransfer_time_ms,
             .connection_reused = connection.connection_reused,
-            .connection_id = self.ctx.sent_on,
+            .connection_id = self.ctx.sentOn(),
             .head_size = @intCast(block.len),
             .certificate = self.ctx.takeCertificate(),
             .queue_wait_ms = self.queue_wait_ms,
@@ -1411,7 +1416,7 @@ pub const Transfer = struct {
             .pretransfer_time_ms = connection.pretransfer_time_ms,
             .redirect_time_ms = @intFromFloat(redirect_time * 1000),
             .connection_reused = connection.connection_reused,
-            .connection_id = ctx.sent_on,
+            .connection_id = ctx.sentOn(),
             .head_size = @intCast(ctx.finalHeaderBlock().len),
             .certificate = ctx.takeCertificate(),
             .queue_wait_ms = self.queue_wait_ms,
