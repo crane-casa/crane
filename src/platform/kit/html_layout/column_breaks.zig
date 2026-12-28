@@ -231,10 +231,14 @@ pub const Runner = struct {
     /// How far down a column begins for unit `i` behind a break, and how much of its end is not the unit's: what the boxes around it take that have their borders and paddings in each column
     /// (`List.frames`). Of the top of such a box its own at the end is too; that is what the unit at its bottom is.
     pub fn framesAround(self: *const Runner, i: u32) [2]f64 {
-        if (!self.list.has_frames) return .{ 0, 0 };
+        if (!self.list.has_frames and !self.list.has_trims) return .{ 0, 0 };
         const units = self.list.units.items;
         const unit = &units[i];
-        return .{ self.list.frames(unit.parent)[0], self.list.frames(if (unit.kind == .begin) i else if (unit.kind == .end) units[unit.link].parent else unit.parent)[1] };
+        const frames = [2]f64{ self.list.frames(unit.parent)[0], self.list.frames(if (unit.kind == .begin) i else if (unit.kind == .end) units[unit.link].parent else unit.parent)[1] };
+        if (unit.kind != .line or !self.list.has_trims) return frames;
+        // (A line that is trimmed there goes over the edge.)
+        const trimmed = self.list.trimmed(i);
+        return .{ frames[0] - trimmed[0], frames[1] - trimmed[1] };
     }
 
     /// What is no further down than this has nothing of the column above it but what is there in each.
