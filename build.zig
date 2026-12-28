@@ -1388,12 +1388,15 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
     // Whoever is compiled for its machine code writes a file, and the build system keeps who
     // writes each: what only a module links is no step's to wait for yet.
     for (b.graph.generated_files.items) |step| {
-        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing or makers.contains(step)) continue;
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         const program = step.cast(std.Build.Step.Compile) orelse continue;
+        // The program that writes the engine's startup data is small, and is made in one piece from
+        // nothing. Every change has it made again, so its compiler may stay too.
+        if (makers.contains(step) and !(stay and isDebugOfLlvm(graph, program) and engine.isLinkedInto(program.root_module))) continue;
         if (program.kind != .exe and program.kind != .@"test" and !(program.kind == .lib and program.linkage == .static)) continue;
         // With a compiler that stays the small test programs are made so too: LLVM took most of the time
         // that one of them needs.
-        if (isDebugThroughLlvm(graph, engine, program) or (stay and program.kind == .@"test" and isDebugOfLlvm(graph, program))) programs.append(b.allocator, program) catch @panic("OOM");
+        if (isDebugThroughLlvm(graph, engine, program) or (stay and (program.kind == .@"test" or makers.contains(step)) and isDebugOfLlvm(graph, program))) programs.append(b.allocator, program) catch @panic("OOM");
     }
     // The most that was seen on any system in December 2026, and a fifth more: of the analysis,
     // of LLVM on the largest of four parts, and on that of 64. The build says so when a step took
@@ -7686,7 +7689,7 @@ pub fn build(b: *std.Build) void {
     // A Debug program through LLVM in parts
     // ========================================================================
     const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 64; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but in an x86-64 ELF program with debug information and without -Dsanitize-thread") orelse 64;
-    const llvm_parts_stay = b.option(bool, "stay", "Leave the compiler of each Debug program that is made in parts behind, for the next build of the same program: after a changed line its analysis takes a second or two in place of a minute. Each holds about 3 GB, at most two stay, and one ends when nobody asked for 20 minutes (tools/llvm_parts/stay.zig; not with -Dsanitize-thread)") orelse false;
+    const llvm_parts_stay = b.option(bool, "stay", "Leave the compiler of each Debug program that is made in parts behind, for the next build of the same program: after a changed line its analysis takes a second or two in place of a minute. Each holds about 3 GB, at most three stay, and one ends when nobody asked for 20 minutes (tools/llvm_parts/stay.zig; not with -Dsanitize-thread)") orelse false;
     const llvm_parts_module = b.createModule(.{
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
