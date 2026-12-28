@@ -2,7 +2,7 @@
 //! it once or twice, and `read(true)` says every style and every box, `read(false)` a height of the page. The same seed is the same page with the same changes in
 //! every document, whatever is kept of its styles: so two of them say the same, and who is wrong is the one that keeps more.
 //!
-//! `alone`: what an animation or a transition gives to the elements below its own comes to them with no other change. One that a script begins is of a value that nobody
+//! `alone`: the pages have more transitions of pseudo-elements, some of which begin with the size of a container, while the page is laid out. And what an animation or a transition gives to the elements below its own comes to them with no other change. One that a script begins is of a value that nobody
 //! inherits, and before and after some of them end the page is read in full. An element whose inherited value jumps so begins no transition of its own; where the same
 //! read finds another change of what is above it, it does, and whether it does is then a matter of how far that change is taken.
 //!
@@ -29,6 +29,13 @@ pub const script =
     \\  ])();
     \\  let sheet = '';
     \\  for (let i = 12 + r(14); i > 0; i--) { const rule = selector() + ' { ' + declaration() + '; ' + declaration() + ' }\n'; sheet += r(9) ? rule : pick(['@media (min-width: 300px)', '@container (min-width: 50px)', '@scope (.a)', '@layer one', '@starting-style']) + ' { ' + rule + '}\n'; }
+    \\  if (globalThis.alone) {
+    \\    sheet += pick(['.a', '.e', 'section', 'div']) + ' { container-type: inline-size }\n';
+    \\    for (let i = 3 + r(5); i > 0; i--) {
+    \\      const rule = pick(['.a', '.b', '.c', '.d', 'p', 'li', 'span', 'section > *', 'body > * > *', '[title]']) + pick(['::before', '::after']) + ' { content: ' + pick(['"x"', '"yy"', 'attr(title)']) + '; ' + declaration() + '; ' + declaration() + '; ' + transition() + ' }\n';
+    \\      sheet += r(2) ? rule : '@container (min-width: ' + pick([200, 400]) + 'px) { ' + rule + '}\n';
+    \\    }
+    \\  }
     \\  document.head.innerHTML = '<style></style>';
     \\  document.querySelector('style').textContent = sheet;
     \\  const dress = (e) => { if (r(2)) e.className = pick(classes) + (r(3) ? '' : ' ' + pick(classes)); if (!r(6)) e.title = pick(['x', 'y']); if (!r(9)) e.dataset.k = r(3); if (!r(12)) e.style.cssText = declaration(); if (e.localName === 'a' && r(3)) e.href = '#' + r(3); if (!r(14)) e.lang = pick(['de', 'en']); if (!r(14)) e.dir = pick(['rtl', 'ltr']);
@@ -44,6 +51,7 @@ pub const script =
     \\      const e = any();
     \\      switch (r(18)) {
     \\        default: e.classList.toggle(pick(classes)); break;
+    \\        case 5: case 6: if (globalThis.alone) { (r(2) ? e : pick(lists)).style.width = pick([100, 300, 600]) + 'px'; break; } e.classList.toggle(pick(classes)); break;
     \\        case 7: if (e.title) e.removeAttribute('title'); else e.title = pick(['x', 'y']); break;
     \\        case 8: if (e.parentNode && e.parentNode !== document && e !== document.body) e.after(row()); break;
     \\        case 9: if (e !== document.body && e !== document.documentElement && e.parentNode) e.remove(); break;
