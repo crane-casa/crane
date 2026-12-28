@@ -53,6 +53,14 @@ pub const InternalState = struct {
     data: ?engine.TracedValueHold = null,
     data_kind: ArrayKind = .uint8_clamped,
 
+    /// A loop over the pixels reads `data` for each of them: the engine reads it from the object (GitHub #2015).
+    pub const kept_answer: runtime.KeptAnswer = .{ .attribute = "data", .of = &dataOf };
+
+    fn dataOf(instance: *runtime.Instance) ?runtime.JSValue {
+        const internal = getInternal(instance) orelse return null;
+        return if (internal.data) |held| held.value() else null;
+    }
+
     fn deinit(self: *InternalState) void {
         if (self.data) |held| held.release();
         self.data = null;

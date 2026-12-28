@@ -4550,6 +4550,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // (lane docfast1: a property read never runs them -
                     // tests/html/docfast1_read_paths_test).
                     if (comptime is_global_interface and std.mem.eql(u8, iface_name, "Window") and isWindowCachedAttribute(prop_name)) protocol_agents.countReadPath(info.getIsolate(), "window_cached_getter_calls");
+                    if (comptime keeps_answer) protocol_agents.countReadPath(info.getIsolate(), "kept_answer_getter_calls");
                     // WebIDL 3.7.6 "attribute getter": a promise-typed
                     // attribute's exception - its receiver check's included -
                     // rejects the promise it returns. Chosen here, at
@@ -4585,6 +4586,9 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (comptime direct) if (direct_members.answerOfKept(direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), @import("dom").node_base.ofState(of.state), info)) return;
                     binding_plumbing.heldGetter(info, &plumbing, of);
                 }
+
+                /// Its answer is read from the object, and this getter is asked by the few that have none to read (kept_answers.zig).
+                const keeps_answer = @hasDecl(Interface, "vtable") and Interface.vtable.kept_answer != null and std.mem.eql(u8, Interface.vtable.kept_answer.?.attribute, prop_name);
 
                 /// The attribute's steps when no direct member answered.
                 fn indirect(info: *const v8.FunctionCallbackInfo) callconv(.c) void {

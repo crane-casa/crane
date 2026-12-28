@@ -190,6 +190,8 @@ pub const ReadPathCounts = struct {
     /// its global (`document`, `window`, `self`, `frames`): run only for a
     /// call of the getter itself, never for a property read.
     window_cached_getter_calls: u64 = 0,
+    /// Calls of a getter whose answer its object keeps for the engine to read (kept_answers.zig).
+    kept_answer_getter_calls: u64 = 0,
     /// GitHub #659, #948: the sequence conversions
     /// (protocol_conversions.createSequence; direct_members.answerOfList)
     /// that read an Array by index because its iteration is the default one,

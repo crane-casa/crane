@@ -2155,6 +2155,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // the global's and a Document's read paths make into the binding.
         .{ .name = "document_named_interceptor_gets", .value = @intCast(protocol_agents.readPathCountsOfCurrent().document_named_interceptor_gets) },
         .{ .name = "window_cached_getter_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().window_cached_getter_calls) },
+        .{ .name = "kept_answer_getter_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().kept_answer_getter_calls) },
         // Lane lean1 (GitHub #621): the member calls the binding's lean path
         // answered, and the [SameObject] links the binding ran.
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
