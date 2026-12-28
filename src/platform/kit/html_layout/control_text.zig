@@ -105,13 +105,13 @@ pub const Asked = struct {
         const reader: source_mod.Reader = .{ .source = self.src, .scratch = self.allocator };
         const text: Text = if (box.style.text_transform == .none) .same(reader.text(box.node)) else reader.shownText(box.node, .none);
         const key = keyOf(box, self.content().width, &text);
-        if (doc.control.node != box.node.id or doc.control.key != key or (what == .lines and doc.control.lines.items.len == 0)) try self.lay(&text, key);
+        if (doc.control.node != box.node.id or doc.control.key != key or (what == .lines and doc.control.lines.items.len == 0)) try self.lay(&text, key, styleOf(box));
         if (what == .size) doc.control.trim(self.allocator);
         doc.tree.control = .{ .index = self.index, .left = doc.control.left, .right = doc.control.right, .height = doc.control.height };
         return text;
     }
 
-    noinline fn lay(self: Asked, text: *const Text, key: u64) Allocator.Error!void {
+    noinline fn lay(self: Asked, text: *const Text, key: u64, values: platform.LayoutStyle) Allocator.Error!void {
         const doc = self.doc;
         const out = &doc.control;
         out.node = 0;
@@ -121,7 +121,7 @@ pub const Asked = struct {
         const scratch = doc.scratch.allocator();
         const box = self.boxOf();
         const content_width = self.content().width;
-        const shared: box_tree.StyleStore.Shared = .of(&styleOf(box));
+        const shared: box_tree.StyleStore.Shared = .of(&values);
         const style = &shared.style;
         // The line that a caret is on after the last line break, and in no text at all.
         // Something without a width stands on it, so that it is one.
@@ -156,11 +156,41 @@ pub const Asked = struct {
         out.key = key;
     }
 
+    pub const Shown = struct { text: Text, lines: []const Line, style: *const platform.LayoutStyle };
+
     /// Its text as it is drawn: the lines where they stand in the viewport, in `scratch`, with the style that they are in. Null: it has none, or too much to keep.
-    pub fn shown(self: Asked, frame: fragments.Frame, scratch: Allocator) Allocator.Error!?struct { text: Text, lines: []const Line, style: *const platform.LayoutStyle } {
+    pub fn shown(self: Asked, frame: fragments.Frame, scratch: Allocator) Allocator.Error!?Shown {
         const text = try self.laid(.lines);
         defer self.doc.control.trim(self.allocator);
         if (text.own.len == 0) return null;
+        const style = try scratch.create(platform.LayoutStyle);
+        style.* = styleOf(self.boxOf());
+        style.fonts = self.boxOf().style.fonts;
+        return try self.drawn(frame, scratch, &text, style);
+    }
+
+    /// The same of `own`, the hint that it shows while it has no text, whose style is `values`.
+    pub fn hint(self: Asked, frame: fragments.Frame, scratch: Allocator, own: []const u8, values: *const platform.LayoutStyle) Allocator.Error!Shown {
+        const box = self.boxOf();
+        const style = try scratch.create(platform.LayoutStyle);
+        style.* = box_tree.anonymousStyle(values);
+        style.fonts = values.fonts;
+        if (box.replaced == .text_input) {
+            style.white_space_collapse = .preserve;
+            style.text_wrap_mode = .nowrap;
+            // (In a font as large as the field's own it is where the field's text would be.)
+            if (values.font_size == box.style.font_size) style.line_height = .{ .kind = .length, .value = fieldLineOf(box) };
+        }
+        const text: Text = .same(own);
+        const doc = self.doc;
+        try self.lay(&text, 1, style.*);
+        // (Whoever asks for the control's text has that laid out.)
+        defer doc.control.node = 0;
+        defer doc.control.trim(self.allocator);
+        return self.drawn(frame, scratch, &text, style);
+    }
+
+    fn drawn(self: Asked, frame: fragments.Frame, scratch: Allocator, text: *const Text, style: *const platform.LayoutStyle) Allocator.Error!Shown {
         const origin = self.originIn(frame);
         const lines = try scratch.dupe(Line, self.doc.control.lines.items);
         for (lines) |*line| {
@@ -168,13 +198,10 @@ pub const Asked = struct {
             line.right += origin.x;
             line.top += origin.y;
         }
-        const style = try scratch.create(platform.LayoutStyle);
-        style.* = styleOf(self.boxOf());
-        style.fonts = self.boxOf().style.fonts;
         // (The text is the source's until it is asked again.)
         const own = try scratch.dupe(u8, text.own);
         const is_same = text.own.ptr == text.shown.ptr;
-        var kept = text;
+        var kept = text.*;
         kept.own = own;
         kept.shown = if (is_same) own else try scratch.dupe(u8, text.shown);
         if (text.starts) |starts| kept.starts = (try scratch.dupe(u32, starts[0 .. text.own.len + 1])).ptr;

@@ -396,7 +396,8 @@ pub fn isStretched(tree: *const Tree, index: Index) bool {
 /// 8.3: `align-self` of an item of `style`, and the container's `align-items` where
 /// that is `auto`.
 fn alignOf(container: *const LayoutStyle, style: *const LayoutStyle) platform.LayoutAlign {
-    return if (style.align_self.position == .auto) container.align_items else style.align_self;
+    // (In a `-webkit-box` none says it for itself: Chrome 160, Firefox 162 and Safari 27.3.)
+    return if (style.align_self.position == .auto or container.is_webkit_box) container.align_items else style.align_self;
 }
 
 /// The two widths, of the items so far, in the arena of the container's depth.
@@ -573,8 +574,8 @@ const Flex = struct {
         // Gaps 1 2.3, "cyclic percentage sizes resolve against zero in all cases"
         // (docs/deviations.md): of a width that the contents made without the gap it is
         // a part, once the items are laid out in that (Chrome and Firefox).
-        const column_gap = @max(0, style_mod.resolveOr(style, style.column_gap, width, 0));
-        const row_gap = @max(0, style_mod.resolveOr(style, style.row_gap, height, 0));
+        const column_gap = style_mod.gapOf(style, style.column_gap, width);
+        const row_gap = style_mod.gapOf(style, style.row_gap, height);
         self.* = .{
             .ctx = ctx,
             .index = index,
@@ -1001,7 +1002,10 @@ const Flex = struct {
         const room = filling_size orelse if (self.pressed) 0 else inf;
         // A, or C and E: "its used flex basis in place of its main size, treating a
         // value of content as max-content".
-        item.base = self.definiteBase(style, item) orelse switch (basis.kind) {
+        // (What says how high a table is says nothing of its captions, which its box has too: it is their wrapper, CSS Tables 3 2.)
+        const above, const below = if (across) .{ 0, 0 } else tree.captionsOf(item.box);
+        const captions: f64 = above + below;
+        item.base = if (self.definiteBase(style, item)) |base| base + captions else switch (basis.kind) {
             .min_content => contents.least,
             .fit_content => contents.named(.fit_content, room),
             else => contents.most,
@@ -1010,12 +1014,12 @@ const Flex = struct {
         const min = if (across) style.min_width else style.min_height;
         // (Asked how narrow it may be, one that is no wider than its contents is that:
         // Chrome and Firefox.)
-        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) else inf;
+        item.most = if (block.isNamed(max)) contents.named(max.kind, if (self.pressed) inf else room) else if (max.kind == .stretch) filling_size orelse inf else if (style_mod.resolve(style, max, main)) |most| @max(0, most - extra) + captions else inf;
         // 4.5: the content-based minimum size is no more than the size that the item
         // says, nor than its largest one.
         item.least = if (self.hasAutomaticMinimum(box))
-            (if (item.asks) @min(self.specified(box, item) orelse inf, contents.suggested, item.most) else 0)
-        else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) else 0;
+            (if (item.asks) @min((self.specified(box, item) orelse inf) + captions, contents.suggested, item.most) else 0)
+        else if (block.isNamed(min)) contents.named(min.kind, room) else if (min.kind == .stretch) filling_size orelse 0 else if (style_mod.resolve(style, min, main)) |least| @max(0, least - extra) + captions else 0;
         if (block.isTable(style) or block.holdsTable(tree, item.box)) item.least = @max(item.least, contents.least);
         item.most = @max(item.most, item.least);
         item.hypothetical = @max(item.least, @min(item.most, item.base));
@@ -1802,6 +1806,8 @@ const Flex = struct {
                 .last_baseline => edgeOf(.end, axes.cross_start_far),
                 else => edgeOf(item.place, axes.cross_far),
             };
+            const main_safe: ?box_tree.Static.Start = if (self.justification().safe) .{ .room = self.main, .edge = if (axes.main_start_far) .last else .first } else null;
+            const cross_safe: ?box_tree.Static.Start = if (item.safe) .{ .room = self.cross, .edge = if (axes.cross_start_far) .last else .first } else null;
             const x_edge = if (axes.across) main_edge else cross_edge;
             const y_edge = if (axes.across) cross_edge else main_edge;
             try block.recordStatic(self.ctx, child, .{
@@ -1810,6 +1816,7 @@ const Flex = struct {
                 .y = atEdge(y_edge, if (axes.across) self.cross else self.main),
                 .x_edge = x_edge,
                 .y_edge = y_edge,
+                .safe = if (axes.across) .{ main_safe, cross_safe } else .{ cross_safe, main_safe },
             });
         }
     }

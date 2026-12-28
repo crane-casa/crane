@@ -289,7 +289,8 @@ pub fn swatch(asked: *const Asked, color: dl.Color) Error!void {
 pub fn bullet(asked: *const Asked, which: enum { disc, circle, square, open, closed }, inside: bool, is_rtl: bool) Error!void {
     const box = asked.box.border;
     const size = try @import("lengths.zig").of(asked.scratch, asked.style.get(.font_size), 0) orelse 16;
-    const color = colors.used(asked.style, .color);
+    // (It stands for a letter: Chrome 160, Firefox 162 and Safari 27.3.)
+    const color = colors.used(asked.style, ._webkit_text_fill_color);
     if (color.alpha == 0) return;
     const ascent = @round(size * 0.9);
     const two_thirds = @floor(ascent * 2 / 3);

@@ -57,7 +57,7 @@ pub const Picturing = struct {
     /// The pictures that are in the list already.
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     /// The files that are drawings, read.
-    drawings: std.AutoArrayHashMapUnmanaged(*const available_images.Encoded, *DrawingFile) = .empty,
+    drawings: std.AutoArrayHashMapUnmanaged(Shown, *DrawingFile) = .empty,
     /// Those that a style names with an element of them, which is no mask: each is a picture as well.
     // tombstones: short-lived - one picture's, in its arena.
     named: std.AutoHashMapUnmanaged(*const svg_resources.Resource, *DrawingFile) = .empty,
@@ -86,13 +86,17 @@ pub const Picturing = struct {
         while (it.next()) |texts| if (texts.*) |own| own.destroy();
     }
 
-    /// `file`, a drawing, read for a page of `owner`'s; null where it is none.
-    pub fn drawingFile(self: *Picturing, file: *const available_images.Encoded, owner: *Instance) error{ OutOfMemory, TooLarge }!?*const DrawingFile {
-        const entry = try self.drawings.getOrPut(self.keep, file);
+    /// A file, and by which fragment of its URL (svg_view.zig).
+    const Shown = struct { file: *const available_images.Encoded, fragment: u64 };
+
+    /// `file`, a drawing, read for a page of `owner`'s, which names it by `url`; null where it is none.
+    pub fn drawingFile(self: *Picturing, file: *const available_images.Encoded, url: []const u8, owner: *Instance) error{ OutOfMemory, TooLarge }!?*const DrawingFile {
+        const fragment = url[std.mem.indexOfScalar(u8, url, '#') orelse url.len ..];
+        const entry = try self.drawings.getOrPut(self.keep, .{ .file = file, .fragment = std.hash.Wyhash.hash(0, fragment) });
         if (!entry.found_existing) {
             errdefer _ = self.drawings.pop();
             const own = try self.keep.create(DrawingFile);
-            own.* = .{ .file = file, .owner = owner };
+            own.* = .{ .file = file, .url = try std.mem.concat(self.keep, u8, &.{ "about:blank", fragment }), .owner = owner };
             entry.value_ptr.* = own;
             // (While styles are read no document can be made: `readDrawings`.)
             self.waits = true;
@@ -146,6 +150,8 @@ pub const Picturing = struct {
     pub const DrawingFile = struct {
         /// Null: somebody else read it.
         file: ?*const available_images.Encoded,
+        /// What its document has for a URL: what of it is shown, and no more, for it loads nothing.
+        url: []const u8 = "about:blank",
         owner: *Instance,
         is_read: bool = false,
         document: node_holds.RefHold = .{},
@@ -160,7 +166,7 @@ pub const Picturing = struct {
 
         fn read(context: ?*anyopaque) void {
             const self: *DrawingFile = @ptrCast(@alignCast(context.?));
-            _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.?.bytes, self.file.?.mime, "about:blank", &self.document) catch {};
+            _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.?.bytes, self.file.?.mime, self.url, &self.document) catch {};
         }
     };
 
@@ -210,22 +216,25 @@ pub const Picturing = struct {
             const file = try self.namedFile(resource_loading.documentOf(document, url) orelse return null, document);
             return drawn(file);
         };
-        return self.pictureFrom(&its, document, to);
+        return self.pictureFrom(&its, url.url, document, to);
+    }
+
+    /// The picture `image` that `element` of a drawing in `document` names.
+    pub fn imageOf(self: *Picturing, element: *Instance, image_: *const available_images.Image, document: *Instance, to: *dl.Builder) Error!?box_picture.Picture {
+        const encoded = image_.encoded orelse return null;
+        return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = image_.width, .height = image_.height }, .vector = image_.vector }, .encoded = @constCast(encoded) }, svg_resources.href(element) orelse "", document, to);
     }
 
     /// The picture that an feImage of `document` brings with it, or that its document has asked for; null for one of an element, and where it is not there.
     pub fn referencedAt(self: *Picturing, element: *Instance, document: *Instance, to: *dl.Builder) Error!?box_picture.Picture {
-        if (try self.broughtBy(element)) |own| {
-            const encoded = own.encoded orelse return null;
-            return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = own.width, .height = own.height }, .vector = own.vector }, .encoded = @constCast(encoded) }, document, to);
-        }
-        return self.pictureFrom(&(try resource_loading.referencedImage(element) orelse return null), document, to);
+        if (try self.broughtBy(element)) |own| return self.imageOf(element, own, document, to);
+        return self.pictureFrom(&(try resource_loading.referencedImage(element) orelse return null), svg_resources.href(element) orelse "", document, to);
     }
 
-    fn pictureFrom(self: *Picturing, its: *const resource_loading.Fetched, document: *Instance, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?box_picture.Picture {
+    fn pictureFrom(self: *Picturing, its: *const resource_loading.Fetched, url: []const u8, document: *Instance, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?box_picture.Picture {
         const size = &its.size.metadata;
         if (its.size.vector and !self.only_pixels) {
-            return drawn(try self.drawingFile(its.encoded, document) orelse return null);
+            return drawn(try self.drawingFile(its.encoded, url, document) orelse return null);
         }
         const number_of_it = try self.decoded(its.encoded, to) orelse return null;
         const width: f64 = @floatFromInt(size.width);
@@ -238,6 +247,12 @@ pub const Picturing = struct {
         const root = file.root() orelse return null;
         const natural = layout_source.drawingsSize(root.registeredInstance() orelse return null);
         return .{ .width = if (natural.has_width) natural.width else null, .height = if (natural.has_height) natural.height else null, .ratio = if (natural.ratio > 0) natural.ratio else null, .what = .{ .drawing = file } };
+    }
+
+    /// How large `picture` is for one who shows it in a place as large as `area`, by a `preserveAspectRatio` (SVG 2 8.6): one without a size of its own is as large as that, or as its ratio has it there.
+    pub fn sizeFor(picture: *const box_picture.Picture, area: [2]f64) [2]f64 {
+        if (picture.width) |width| if (picture.height) |height| return .{ width, height };
+        return if (picture.ratio) |ratio| .{ ratio * area[1], area[1] } else area;
     }
 
     /// The image of a file, decoded.
@@ -409,7 +424,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             try it.decorations(asked.prints(style) and !(asked.pseudo == null and isOnCanvas(asked.source, asked.node, style)));
             if (isChosenRow(asked)) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
             // (One that is written, or a picture, the layout has in the box.)
-            if (is_marker) try control_paint.marker(&it, asked.node, true);
+            if (is_marker) try control_paint.marker(&it, true, style.keyword(.direction) == .rtl);
             // (Two sheets: the box's letters go on the second.)
             if (asked.prints(style) and try it.throughLetters()) return 2;
         },
@@ -418,7 +433,22 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         .look => {
             const Part = platform.BoxToPaint.Part;
             const has_background = box_picture.color.used(style, .background_color).alpha > 0 or style.get(.background_image) != .keyword;
-            return @intCast(@as(i32, if (has_background) Part.background else 0) | @as(i32, if (style.keyword(.empty_cells) == .hide) Part.hides else 0));
+            var said: u32 = @as(u32, if (has_background) Part.background else 0) | @as(u32, if (style.keyword(.empty_cells) == .hide) Part.hides else 0);
+            for ([_]Longhand{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }, 0..) |side, at| {
+                const rank: u32 = switch (style.keyword(side)) {
+                    .double => 8,
+                    .solid => 7,
+                    .dashed => 6,
+                    .dotted => 5,
+                    .ridge => 4,
+                    .outset => 3,
+                    .groove => 2,
+                    .inset => 1,
+                    else => 0,
+                };
+                said |= rank << @intCast(Part.ranks + 4 * at);
+            }
+            return said;
         },
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
         .marker => try besideItem(asked, &it),
@@ -491,7 +521,7 @@ fn besideItem(asked: *const Asked, it: *const box_picture.Asked) Error!void {
         const content = written.content;
         const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
         const em = try box_picture.lengths.of(asked.scratch, it.style.get(.font_size), 0) orelse 16;
-        const goes_left = it.style.keyword(.direction) == .rtl;
+        const goes_left = asked.what.side == 1;
         var x = it.box.border.x;
         for (0..items.len) |i| {
             const image = try pictureIn(asked, it, &items[items.len - 1 - i]) orelse continue;
@@ -514,10 +544,10 @@ fn besideItem(asked: *const Asked, it: *const box_picture.Asked) Error!void {
         const box = it.box.border;
         // (On the baseline, and as far from the item as in Chrome and Safari.)
         const baseline = it.box.whole.y;
-        const x = if (it.style.keyword(.direction) == .rtl) box.x + 7 else box.x - 7 - wide;
+        const x = if (asked.what.side == 1) box.x + 7 else box.x - 7 - wide;
         return image.draw(it, .of(x, baseline - high, wide, high));
     };
-    return control_paint.marker(it, asked.node, false);
+    return control_paint.marker(it, false, asked.what.side == 1);
 }
 
 /// CSS Backgrounds 3 2.11.1: "The background of the root element becomes the background of the canvas", placed by the root's box.
@@ -605,14 +635,14 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
             return page(asked, style, document);
         }
         const picture = if (is_object) image_sources.embeddedPicture(asked.node, .object) else if (is_embed) image_sources.embeddedPicture(asked.node, .embed) else null;
-        return filePicture(asked, style, picture orelse return);
+        return filePicture(asked, style, picture orelse return, attributeOf(data, if (is_object) "data" else "src"));
     }
-    if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return);
-    if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)));
+    if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return, attributeOf(data, "poster"));
+    if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)), attributeOf(data, "src"));
     const is_image = data.name.is(.html, "img");
-    if (is_image) if (image_sources.imageDrawing(asked.node)) |encoded| {
+    if (is_image) if (image_sources.imageDrawing(asked.node)) |shown| {
         const natural = (image_sources.imageSize(asked.node) orelse return).natural();
-        const file = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return;
+        const file = try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return;
         var it = asked.styled(style);
         return show(asked, &it, .{ .picture = .{
             .width = if (natural.has_width) natural.width else null,
@@ -641,8 +671,12 @@ fn show(asked: *const Asked, it: *const box_picture.Asked, image: box_picture.Im
     return it.object(image, if (part) |own| .{ .x = @floatCast(own.x), .y = @floatCast(own.y), .width = @floatCast(own.width), .height = @floatCast(own.height) } else null, is_free);
 }
 
-/// A picture that is kept as its file alone: the poster of a video, and what an image button shows.
-fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const available_images.Image) Error!void {
+fn attributeOf(data: anytype, name: []const u8) []const u8 {
+    return if (data.findAttribute(null, name)) |attribute| attribute.value else "";
+}
+
+/// A picture that is kept as its file alone: the poster of a video, and what an image button shows. `url` is what the element calls it.
+fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const available_images.Image, url: []const u8) Error!void {
     const encoded = image.encoded orelse return;
     const natural = image_sources.Picture.of(image).natural();
     var it = asked.styled(style);
@@ -651,7 +685,7 @@ fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const a
         .height = if (natural.has_height) natural.height else null,
         .ratio = if (natural.ratio > 0) natural.ratio else null,
         .what = if (image.vector)
-            .{ .drawing = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return }
+            .{ .drawing = try asked.picturing.drawingFile(encoded, url, documentOf(asked.node) orelse return) orelse return }
         else
             .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = image.width, .height = image.height } },
     } });
@@ -1113,19 +1147,16 @@ fn over(color: dl.Color, under: dl.Color) dl.Color {
 pub fn controlLabel(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, into: *std.ArrayList(u8), out: *platform.ControlLabel) Error!bool {
     into.clearRetainingCapacity();
     if (!try control_paint.label(element, source.allocator, into)) return false;
-    const is_hint = control_paint.kindOf(element) == .text;
+    const kind = control_paint.kindOf(element);
+    // (Of a drop-down box no other element has the text: a field's own is the layout's.)
+    const styled = try source.readStyleOf(element, if (kind == .text or kind == .area) "placeholder" else null) orelse return false;
+    defer styled.release();
+    if (kind == .select or kind == .text or kind == .area) try layout_source.labelShown(source.allocator, element, styled.style, into);
     if (!try textLook(source, picturing, scratch, element, null, &out.look)) return false;
-    if (is_hint) {
-        // (Its own style, if a rule of the page has one for it.)
-        if (try source.readStyleOf(element, "placeholder")) |held| {
-            defer held.release();
-            const own = out.look.color;
-            out.look.color = box_picture.color.used(held.style, ._webkit_text_fill_color);
-            // One that no rule gives a colour is the field's text, half to be seen (Firefox's sheet has `opacity: 0.54`; Chrome's and Safari's a grey).
-            if (std.meta.eql(out.look.color, own)) out.look.color.alpha *= 0.54;
-            const slope = held.style.get(.font_style);
-            out.is_italic = slope != .keyword or slope.keyword != .normal;
-        } else out.look.color.alpha *= 0.54;
+    if (kind == .text or kind == .area) {
+        out.look.color = box_picture.color.used(styled.style, ._webkit_text_fill_color);
+        const opacity = styled.style.get(.opacity);
+        if (opacity == .number) out.look.color.alpha *= @floatCast(std.math.clamp(opacity.number, 0, 1));
     }
     out.text = .from(into.items);
     return true;

@@ -281,6 +281,8 @@ pub const Kept = struct {
         times: u32,
         /// Where each track begins and ends, from the left or the top of the content box.
         tracks: []const [2]f64,
+        /// Where the only line is of a grid without a track there.
+        only: f64 = 0,
         /// Which of them are none (7.2.3.2), of one that has rules.
         collapsed: []const bool = &.{},
 
@@ -289,8 +291,8 @@ pub const Kept = struct {
         fn between(self: *const Edges, from: ?i32, to: ?i32, room: [2]f64) [2]f64 {
             var edges = if (self.far) [2]f64{ room[1], room[0] } else room;
             // (Between the track that ends at a line and the one that begins there is the gap.)
-            if (self.place(from)) |at| edges[0] = if (at < self.tracks.len) self.tracks[at][0] else self.tracks[at - 1][1];
-            if (self.place(to)) |at| edges[1] = if (at > 0) self.tracks[at - 1][1] else self.tracks[at][0];
+            if (self.place(from)) |at| edges[0] = if (self.tracks.len == 0) self.only else if (at < self.tracks.len) self.tracks[at][0] else self.tracks[at - 1][1];
+            if (self.place(to)) |at| edges[1] = if (self.tracks.len == 0) self.only else if (at > 0) self.tracks[at - 1][1] else self.tracks[at][0];
             if (self.far) std.mem.swap(f64, &edges[0], &edges[1]);
             return .{ edges[0], @max(edges[0], edges[1]) };
         }
@@ -298,7 +300,7 @@ pub const Kept = struct {
         /// How many tracks are before that line, null for one that the grid does not have.
         fn place(self: *const Edges, line: ?i32) ?usize {
             const at = (line orelse return null) - self.first;
-            return if (self.tracks.len == 0 or at < 0 or at > self.tracks.len) null else @intCast(at);
+            return if (at < 0 or at > self.tracks.len) null else @intCast(at);
         }
 
         /// The left and the right end, or the top and the bottom one, of all of them; null
@@ -455,7 +457,7 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
     // Items that go down its columns make as many of those as its rows make necessary, which
     // may be as many as its height has room for.
     const height = if (repeats(box, 1)) block.definiteHeight(ctx, index) else null;
-    const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (isByRoom(box, 1)) block.definiteHeight(ctx, box.parent) else null };
+    const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (isByRoom(box, 1) or isByRatio(box)) block.definiteHeight(ctx, box.parent) else null };
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
     const grid = try Grid.begin(ctx, index, scratch, .{ null, height }, around, .first, .least);
@@ -482,6 +484,12 @@ fn repeats(box: *const Box, s: usize) bool {
 pub fn isByRoom(box: *const Box, s: usize) bool {
     const style = box.style;
     return !style_mod.holdsWidth(style) and (if (s == 0) style.min_width.has_percent or style.max_width.has_percent else style.min_height.has_percent or style.max_height.has_percent) and repeats(box, s);
+}
+
+/// Whether how many columns grid container `box` has is of a part of the height that it is in, by its ratio (`Grid.timesIn`).
+fn isByRatio(box: *const Box) bool {
+    const style = box.style;
+    return style.aspect_ratio > 0 and (style.min_height.has_percent or style.max_height.has_percent) and repeats(box, 0);
 }
 
 /// Whether `index` is an item that is as high as its area where nothing else says how high
@@ -604,7 +612,7 @@ pub const Grid = struct {
                 .far = axis == .columns and style.direction == .rtl,
                 .template = if (axis == .columns) &definition.columns else &definition.rows,
                 .size = size,
-                .gap = @max(0, style_mod.resolveOr(style, gap, size, 0)),
+                .gap = style_mod.gapOf(style, gap, size),
                 .of_size = gap.has_percent,
             };
             if (side.template.subgrid) {
@@ -674,7 +682,7 @@ pub const Grid = struct {
     fn gapOf(self: *const Grid, side: *const Side, s: usize) f64 {
         const own = if (side.axis == .columns) self.style.column_gap else self.style.row_gap;
         if (self.definition.columns.subgrid or self.definition.rows.subgrid) if (own.kind == .auto) if (self.handed(s)) |it| return it.gap;
-        return @max(0, style_mod.resolveOr(self.style, own, side.size, 0));
+        return style_mod.gapOf(self.style, own, side.size);
     }
 
     /// Whether the tracks of side `s` have their sizes already. (Asked how wide its contents are the subgrid says what they take of the columns; how high the rows are it may know then.)
@@ -805,7 +813,7 @@ pub const Grid = struct {
         const content = @max(0, all - edges[0] - edges[1]);
         const gap = gap: {
             const given = if (s == 0) box.style.column_gap else box.style.row_gap;
-            break :gap if (given.kind == .auto) it.gap else @max(0, style_mod.resolveOr(box.style, given, content, 0));
+            break :gap if (given.kind == .auto) it.gap else style_mod.gapOf(box.style, given, content);
         };
         // "The gutters of the subgrid are centered on those of its parent": the tracks beside them are so much smaller, or larger.
         const half = (gap - it.gap) / 2;
@@ -858,7 +866,7 @@ pub const Grid = struct {
         }
         // "(If the subgrid has no items there) its margin, border and padding at each edge are taken into account all the same."
         for ([2]u32{ 0, count - 1 }, edges, 0..) |at, edge, k| {
-            const more = if (count == 1) edges[0] + edges[1] else edge + half;
+            const more = if (count == 1) edges[0] + edges[1] else edge;
             if (more <= 0 or (count == 1 and k == 1)) continue;
             try told.append(self.allocator, .{ .first = at, .last = at + 1, .takes = .{ .least = more, .min = more, .max = more } });
         }
@@ -1350,8 +1358,20 @@ pub const Grid = struct {
         // possible positive integer that does not cause the grid to overflow the content box";
         // else for a definite minimum size "the smallest possible positive integer that
         // fulfills that minimum requirement".
-        const least = style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, self.around[s], extra);
-        const most = side.size orelse if (style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, self.around[s], extra)) |length| @max(length, least orelse 0) else null;
+        var least = style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, self.around[s], extra);
+        var largest = style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, self.around[s], extra);
+        // (A least or a largest height is one of the width too, by the ratio of the two: CSS Sizing 4 4.4.)
+        if (s == 0 and style.aspect_ratio > 0) {
+            const extra_v = style_mod.sizingExtra(style, pad, box.border(), false);
+            if (style_mod.contentSize(style, style.min_height, self.around[1], extra_v)) |height| least = @max(least orelse 0, block.ratioWidth(style, height, extra, extra_v));
+            if (style_mod.contentSize(style, style.max_height, self.around[1], extra_v)) |height| largest = @min(largest orelse inf, block.ratioWidth(style, height, extra, extra_v));
+        }
+        // ("Definite size ... uses intrinsic-size for the available space": what `contain: size` holds the box to is its size here, CSS Sizing 4 5.1.)
+        if (side.size == null and style.size_containment == .size) {
+            const own = if (s == 0) style.contain_intrinsic_width else style.contain_intrinsic_height;
+            if (own >= 0) largest = @min(largest orelse inf, own);
+        }
+        const most = side.size orelse if (largest) |length| @max(length, least orelse 0) else null;
         const room = most orelse least orelse return 1;
         // (One gap less than tracks.)
         const times = (room + side.gap - others) / each;
@@ -1629,7 +1649,8 @@ pub const Grid = struct {
         for (side.tracks[item.first[s]..item.last[s]]) |*track| {
             if (track.isContentSized()) return true;
             // 12.7: with no size to fill, an `fr` is as large as the items need.
-            if (track.max == .flexible and side.size == null) return true;
+            // (How large the grid around is a subgrid cannot tell by its own size.)
+            if (track.max == .flexible and (side.size == null or side.given)) return true;
         }
         return false;
     }
@@ -2721,6 +2742,7 @@ pub const Grid = struct {
                 .first = -@as(i32, @intCast(side.before)),
                 .times = side.times,
                 .tracks = tracks,
+                .only = if (side.far) side.size orelse 0 else 0,
                 .collapsed = collapsed: {
                     if (!self.style.has_rules) break :collapsed &.{};
                     const all = try allocator.alloc(bool, side.tracks.len);

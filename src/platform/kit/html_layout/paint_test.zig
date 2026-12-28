@@ -39,6 +39,10 @@ const Painted = struct {
             .rect = .of(@floatCast(what.box.x), @floatCast(what.box.y), @floatCast(what.box.width), @floatCast(what.box.height)),
             .paint = .of(.hex(@as(u24, @as(u8, @truncate(node.id))) << 16 | @as(u24, if (what.part == .contents) 1 else 0))),
         });
+        if (what.gap.width > 0) try to.add(.fill_rect, .{
+            .rect = .of(@floatCast(what.gap.x), @floatCast(what.gap.y), @floatCast(what.gap.width), @floatCast(what.gap.height)),
+            .paint = .of(.hex(@as(u24, @as(u8, @truncate(node.id))) << 16 | 2)),
+        });
     }
 
     fn markerOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNode {
@@ -206,6 +210,7 @@ test "what an inline box has behind a block in it is over what is in the block" 
     defer p.deinit();
     const tree = &p.tree;
     _, const body = try test_tree.page(tree);
+    _ = try tree.text(body, " before ");
     const span = try tree.element(body, "span", test_tree.inlineBox());
     _ = try tree.text(span, "A");
     const block = try tree.element(span, "div", test_tree.block());
@@ -213,8 +218,10 @@ test "what an inline box has behind a block in it is over what is in the block" 
     _ = try tree.text(inner, "B");
     const later = try tree.element(span, "span", test_tree.inlineBox());
     _ = try tree.text(later, "C");
-    // (The box of the block is under all that is on lines, E.2 step 4.)
-    try p.expectOrder(&.{ block, span, inner, span, later });
+    const after = try tree.element(body, "div", test_tree.block());
+    _ = try tree.text(after, "D");
+    // (The boxes of the blocks are under all that is on lines, E.2 step 4.)
+    try p.expectOrder(&.{ block, after, span, inner, span, later });
 }
 
 test "a document that is a drawing is painted" {
@@ -228,6 +235,26 @@ test "a document that is a drawing is painted" {
     defer testing.allocator.free(said);
     var buffer: [16]u8 = undefined;
     try testing.expect(std.mem.indexOf(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0001", .{drawing})) != null);
+}
+
+test "nothing of the border of a fieldset is seen above or below its legend, where the flow has that (HTML 15.3.12)" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var framed = sized(test_tree.block(), 200, 40);
+    framed.border = .{ 100, 0, 0, 0 };
+    const fieldset = try tree.element(body, "fieldset", framed);
+    var moved = sized(test_tree.block(), 60, 50);
+    moved.position = .relative;
+    moved.inset[3] = .fixed(30);
+    _ = try tree.element(fieldset, "legend", moved);
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    var buffer: [16]u8 = undefined;
+    const at = std.mem.indexOf(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0002", .{fieldset})) orelse return error.NoGap;
+    const line = said[if (std.mem.lastIndexOfScalar(u8, said[0..at], '\n')) |before| before + 1 else 0..at];
+    try testing.expectStringStartsWith(std.mem.trimStart(u8, line, " "), "fill_rect 0 0 60 100 ");
 }
 
 test "a box among vertical lines clips what is in it where it is" {

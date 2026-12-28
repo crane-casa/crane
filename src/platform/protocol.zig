@@ -2439,6 +2439,8 @@ pub const LayoutStyle = extern struct {
     /// another make a new line of columns below the first (`column-wrap`, 4.4), as far away as `row_gap`, which is 1em for `normal` too.
     column_height: f64 = std.math.nan(f64),
     columns_wrap: bool = false,
+    /// `display: -webkit-box`, whose items have no `align-self`: what they are aligned by is the container's alone.
+    is_webkit_box: bool = false,
     /// `column-fill: auto`: one column is filled after the other. Else they are about as high as each other.
     column_fill_auto: bool = false,
     /// `column-span: all`: the box stands across the columns that it is in.
@@ -3219,7 +3221,7 @@ pub const BoxToPaint = extern struct {
     gaps: ?*const GapLines = null,
     /// Who writes the letters of a drawing, for the source has no fonts. Null: nobody sees them.
     letters: ?*const LetterWriter = null,
-    /// Of an `edge`: 0 the upper one, and on with the clock.
+    /// Of an `edge`: 0 the upper one, and on with the clock. Of a `marker`: 1 for one that stands at the right side of its item, and 0 at the left one.
     side: u8 = 0,
     /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
     has_edges: bool = false,
@@ -3246,13 +3248,15 @@ pub const BoxToPaint = extern struct {
         /// The lines in the gaps of a grid, a flex or a multi-column container (`column-rule` and `row-rule`, CSS Gap Decorations 1). `box` is its content box, where that is scrolled to now.
         rules = 9,
         /// What of a part of a table is to be seen: nothing is written, and the answer is `background` for one that has a background, and `hides` for a cell that shows nothing where nothing is in it
-        /// (`empty-cells`).
+        /// (`empty-cells`). From bit `ranks` on four bits for each side: how strong the style of its border is where two that are as wide meet, 0 for none, 1 for `inset` and 8 for `double` (CSS Tables 3
+        /// 3.7.1.2).
         look = 10,
         /// Of an element's box on paper (`printList`), with that of each block and picture on the lines of an inline box: where it leads to, and what its place is called. Nothing is seen of that.
         link = 11,
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;
+        pub const ranks = 8;
     };
 };
 
@@ -3403,7 +3407,12 @@ pub const TextLine = extern struct {
 };
 
 /// What a control says (LayoutSource.controlLabel). Its letters look as `look` has it.
-pub const ControlLabel = extern struct { text: Str = .empty, look: TextLook = .{}, is_italic: bool = false };
+pub const ControlLabel = struct {
+    text: Str = .empty,
+    look: TextLook = .{},
+    /// It is the hint of an empty field (`::placeholder`), laid out as the field's text would be, in this style of its own, which stands until the source is asked again.
+    hint: ?LayoutStyle = null,
+};
 
 pub const TextShadow = extern struct { x: f64, y: f64, blur: f64, color: display_list.Color };
 
@@ -4494,7 +4503,7 @@ pub const ImageMetadata = extern struct {
     /// The file gives no size of its own - an SVG with neither a `width` nor a `height` (GitHub #1277) - and the two are the default ones,
     /// 300 by 150 CSS pixels held to `ratio`. A layout makes such a picture as wide as its place (CSS 2 10.3.2), and no density divides it.
     sizeless: bool = false,
-    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture.
+    /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture but an SVG one of whose two sizes is 0, which have none.
     ratio: f64 = 0,
     /// The one of the two that an SVG says nothing of, where it says the other and has no ratio: that is the default one, and as large as the place of the picture asks for.
     lacks: Lacks = .nothing,

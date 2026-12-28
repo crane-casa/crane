@@ -732,6 +732,8 @@ pub const Static = struct {
     aligns: bool = false,
     width: f64 = 0,
     height: f64 = 0,
+    /// `safe`, across and down (CSS Align 3 4.4): in a room so large it stands at that edge if it is larger.
+    safe: [2]?Start = .{ null, null },
     /// The width that its contents were offered where it was placed last
     /// (block.Placing.room), which its own style and its containing block do
     /// not say: it has no inset across, and stands where it was met.
@@ -742,6 +744,7 @@ pub const Static = struct {
     filled: Filled = .{},
 
     pub const Filled = packed struct { across: bool = false, down: bool = false };
+    pub const Start = struct { room: f64, edge: Edge };
 
     /// The left or the top margin edge, the middle, the right or the bottom one.
     pub const Edge = enum(u8) { first, middle, last };

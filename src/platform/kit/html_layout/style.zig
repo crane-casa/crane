@@ -50,6 +50,12 @@ pub fn resolveOr(style: *const LayoutStyle, length: LayoutLength, basis: ?f64, f
     return resolve(style, length, basis) orelse fallback;
 }
 
+/// How wide `gap` is between two items or two columns: `basis` null, a percentage of it is one of 0 ("cyclic percentages resolve against zero", CSS Box Alignment 3 8.3), which leaves the
+/// lengths beside it. `normal` is 0 here.
+pub fn gapOf(style: *const LayoutStyle, gap: LayoutLength, basis: ?f64) f64 {
+    return @max(0, resolve(style, gap, basis orelse 0) orelse 0);
+}
+
 /// Whether one of the sizes of a box of `style` is `stretch`: as large as makes the box's margin
 /// box fill what it is in (CSS Sizing 3 4.2), which its layout says (block.zig `stretchedStyle`).
 pub fn stretches(style: *const LayoutStyle) bool {

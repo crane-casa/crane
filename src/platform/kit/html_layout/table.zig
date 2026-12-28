@@ -1145,8 +1145,18 @@ const Table = struct {
     /// `baselineOf` once the cell is laid out as high as it is.
     fn ownBaseline(tree: *const Tree, cell: *const Cell) ?f64 {
         const box = tree.get(cell.box);
-        if (!isOnBaseline(box.style) or box.first_child == box_tree.none) return null;
+        if (!isOnBaseline(box.style) or !hasContents(tree, cell.box)) return null;
         return box.baselineOrNull() orelse box.style.border[top] + box.padding[top] + tree.itemOf(cell.box).?.contents.height;
+    }
+
+    /// Whether anything in cell `index` is in its flow: else nothing in it is moved, and a positioned box in it stays where it would be at its top (Chrome 160, Firefox 162 and Safari 27.3).
+    fn hasContents(tree: *const Tree, index: Index) bool {
+        var it = tree.children(index);
+        while (it.next()) |child| {
+            const box = tree.get(child);
+            if (!box.out_of_flow.isPositioned() and (box.kind != .text or tree.shownFragments(child).len != 0)) return true;
+        }
+        return false;
     }
 
     /// 3.11 has it as CSS 2 17.5.3: the baseline of a table is that of its first row, or of its last one for who asks for that.
