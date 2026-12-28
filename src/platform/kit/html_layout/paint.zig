@@ -389,7 +389,8 @@ pub const Painter = struct {
             try self.marker(index);
         }
         if (box.style.has_rules or self.tree.has_columns and self.tree.columns.contains(index)) try self.rules(index);
-        if (box.replaced != .no) {
+        // (The root of a document that is a drawing has no replaced box, and is all that is seen of it.)
+        if (box.replaced != .no or box.html_role == .drawing) {
             const waits = box.out_of_flow == .no and box.isBlockLevel() and hit_test.layerOf(self.tree, index) == null and box.parent != box_tree.none and !self.tree.get(box.parent).isItemContainer();
             if (waits) try self.replaced_blocks.append(self.scratch(), .{ .box = index, .layer = self.layerAround(index) }) else try self.replacedContents(index);
         }

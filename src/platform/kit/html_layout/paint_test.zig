@@ -160,6 +160,19 @@ test "what an inline box has behind a block in it is over what is in the block" 
     try p.expectOrder(&.{ block, span, inner, span, later });
 }
 
+test "a document that is a drawing is painted" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    // (The box of a root `<svg>` is no replaced one: nothing around it has a place for it.)
+    const drawing = try tree.element(TestTree.document, "svg", sized(test_tree.block(), 300, 150));
+    tree.at(drawing).namespace = .svg;
+    const said = try p.lines();
+    defer testing.allocator.free(said);
+    var buffer: [16]u8 = undefined;
+    try testing.expect(std.mem.indexOf(u8, said, try std.fmt.bufPrint(&buffer, "#{x:0>2}0001", .{drawing})) != null);
+}
+
 test "a box among vertical lines clips what is in it where it is" {
     // (From the right side of a box of 200 on 100 whose lines go down; `edges` had its left side twice.)
     for ([_]LayoutStyle.WritingMode{ .vertical_rl, .vertical_lr, .sideways_lr }, [_][]const u8{ "150 0 50 40", "0 0 50 40", "0 60 50 40" }) |mode, wanted| {
