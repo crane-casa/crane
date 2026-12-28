@@ -6,6 +6,7 @@ const runner_build_mode = @import("tests/wpt_runner/build_mode.zig");
 /// pinned by `zig build test` (`checkEveryTestDirectoryIsASuite`).
 const test_suites = @import("tools/test_suites.zig");
 /// A Debug program that LLVM gets in parts, each in a process of its own (`compileInParts`).
+const ModuleGraph = @import("tools/module_graph.zig").ModuleGraph;
 const program_in_parts = @import("tools/llvm_parts/program_in_parts.zig");
 
 /// THE BUILD SIDE OF THE ENGINE PROTOCOL (docs/engine-protocol.md, 7b): an engine adapter's build options, its
@@ -998,77 +999,6 @@ const suite_platform_line = "pub const platform: ?type = @import(\"platform\");"
 const suite_adapter_import = "engine_adapter";
 const suite_adapter_line = "// The engine adapter's root, whose comptime block names its exports.\ncomptime {\n    _ = @import(\"" ++ suite_adapter_import ++ "\");\n}\n";
 
-/// The build's modules by number, and what each imports, for the checks that ask
-/// something of every module of every program. There are about 1,500 for each
-/// platform, with 90,000 imports between them, and a walk by the modules' own tables
-/// asks a hash map about every import: those walks were half of the 12 to 20 s that
-/// each new configuration took. Made when every module has its imports, at the end
-/// of `build`, and each module is numbered when a walk first meets it.
-const ModuleGraph = struct {
-    gpa: std.mem.Allocator,
-    numbers: std.AutoHashMapUnmanaged(*std.Build.Module, u32) = .empty,
-    modules: std.ArrayList(*std.Build.Module) = .empty,
-    imports: std.ArrayList([]const u32) = .empty,
-    /// The walk that met each module last, and the number of this one.
-    met: std.ArrayList(u32) = .empty,
-    walk: u32 = 0,
-    /// The answers so far, by root: a program is asked about more than once.
-    answers: std.AutoHashMapUnmanaged(*std.Build.Module, []const *std.Build.Module) = .empty,
-
-    /// `root` and all that it imports, and what those import, each once.
-    fn of(graph: *ModuleGraph, root: *std.Build.Module) []const *std.Build.Module {
-        if (graph.answers.get(root)) |known| return known;
-        const gpa = graph.gpa;
-        const start = graph.number(root);
-        graph.walk += 1;
-        graph.met.items[start] = graph.walk;
-        var found: std.ArrayList(*std.Build.Module) = .empty;
-        var pending: std.ArrayList(u32) = .empty;
-        defer pending.deinit(gpa);
-        pending.append(gpa, start) catch @panic("OOM");
-        while (pending.pop()) |at| {
-            found.append(gpa, graph.modules.items[at]) catch @panic("OOM");
-            for (graph.importsOf(at)) |imported| if (graph.met.items[imported] != graph.walk) {
-                graph.met.items[imported] = graph.walk;
-                pending.append(gpa, imported) catch @panic("OOM");
-            };
-        }
-        graph.answers.put(gpa, root, found.items) catch @panic("OOM");
-        return found.items;
-    }
-
-    /// The module of the program of root module `root` whose own root file is
-    /// `sub_path` (relative to the build root); null when none is.
-    fn moduleAt(graph: *ModuleGraph, root: *std.Build.Module, sub_path: []const u8) ?*std.Build.Module {
-        for (graph.of(root)) |module| {
-            const source = module.root_source_file orelse continue;
-            if (source == .src_path and std.mem.eql(u8, source.src_path.sub_path, sub_path)) return module;
-        }
-        return null;
-    }
-
-    fn number(graph: *ModuleGraph, module: *std.Build.Module) u32 {
-        const entry = graph.numbers.getOrPut(graph.gpa, module) catch @panic("OOM");
-        if (!entry.found_existing) {
-            entry.value_ptr.* = @intCast(graph.modules.items.len);
-            graph.modules.append(graph.gpa, module) catch @panic("OOM");
-            graph.imports.append(graph.gpa, &.{}) catch @panic("OOM");
-            graph.met.append(graph.gpa, 0) catch @panic("OOM");
-        }
-        return entry.value_ptr.*;
-    }
-
-    fn importsOf(graph: *ModuleGraph, at: u32) []const u32 {
-        const module = graph.modules.items[at];
-        if (graph.imports.items[at].len != module.import_table.count()) {
-            const numbers = graph.gpa.alloc(u32, module.import_table.count()) catch @panic("OOM");
-            for (module.import_table.values(), numbers) |imported, *n| n.* = graph.number(imported);
-            graph.imports.items[at] = numbers;
-        }
-        return graph.imports.items[at];
-    }
-};
-
 /// The module `root` imports as `name`, or the first that one of its imports
 /// - and theirs - imports as `name`; null when none does.
 fn findImportByName(gpa: std.mem.Allocator, root: *std.Build.Module, name: []const u8) ?*std.Build.Module {
@@ -1470,7 +1400,7 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
     const bare: Memory = .{ .analysis = 6_300_000_000, .of_four = 4_000_000_000, .of_many = 900_000_000 };
     const with_names: Memory = .{ .analysis = 8_000_000_000, .of_four = 6_100_000_000, .of_many = 1_800_000_000 };
     const thread_checked: Memory = .{ .analysis = 8_000_000_000, .of_four = 5_800_000_000, .of_many = 1_800_000_000 };
-    var made: program_in_parts.Programs = .{ .b = b, .tool = tool, .parts = parts };
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = tool, .parts = parts };
     var waiting: std.ArrayList(u8) = .empty;
     for (programs.items) |program| {
         const root = program.root_module;
@@ -9444,8 +9374,9 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "made", .module = made.createModule() },
             },
         };
-        var one: program_in_parts.Programs = .{ .b = b, .tool = llvm_parts_exe, .parts = 1 };
-        var four: program_in_parts.Programs = .{ .b = b, .tool = llvm_parts_exe, .parts = 4, .least = 1 };
+        var fixture_graph: ModuleGraph = .{ .gpa = b.allocator };
+        var one: program_in_parts.Programs = .{ .b = b, .graph = &fixture_graph, .tool = llvm_parts_exe, .parts = 1 };
+        var four: program_in_parts.Programs = .{ .b = b, .graph = &fixture_graph, .tool = llvm_parts_exe, .parts = 4, .least = 1 };
         const object = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
         const apart = b.addObject(.{ .name = "llvm_parts_fixture", .use_llvm = true, .root_module = b.createModule(root) });
         // As `giveFunctionsTheirSections` has them at the end, which `make` cannot wait for.

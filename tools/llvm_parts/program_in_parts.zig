@@ -17,6 +17,7 @@ const Module = Build.Module;
 const Compile = Build.Step.Compile;
 const Run = Build.Step.Run;
 const LazyPath = Build.LazyPath;
+const ModuleGraph = @import("../module_graph.zig").ModuleGraph;
 const Allocator = std.mem.Allocator;
 
 /// Whether LLVM makes the machine code of `program`, a Debug one.
@@ -34,6 +35,8 @@ pub fn llvmMakesDebugFor(target: std.Target) bool {
 /// The programs of one build that are made in parts, and what they have in common.
 pub const Programs = struct {
     b: *Build,
+    /// What the programs are made of.
+    graph: *ModuleGraph,
     /// main.zig's program.
     tool: *Compile,
     /// How many parts each is made in.
@@ -45,8 +48,6 @@ pub const Programs = struct {
     /// (`std.Build.Step.max_rss`); 0 says nothing.
     analysis_memory: u64 = 0,
     llvm_memory: u64 = 0,
-    /// All that a module imports, and what that imports, itself first.
-    closures: std.AutoHashMapUnmanaged(*Module, []const *Module) = .empty,
     /// The modules below one that many programs import, described once.
     shared: std.AutoHashMapUnmanaged(*Module, *const Description) = .empty,
     libraries: std.AutoHashMapUnmanaged(*Module, Libraries) = .empty,
@@ -83,7 +84,7 @@ pub const Programs = struct {
             analysis.addFileArg2(shared.text, .{ .prefix = "--shared=" });
             for (shared.made) |file| analysis.addFileArg2(file, .{ .prefix = "--shared-file=", .make_absolute = true });
         }
-        const own = self.describe(self.below(root), common, program.name);
+        const own = self.describe(self.graph.of(root), common, program.name);
         analysis.addFileArg2(own.text, .{ .prefix = "--own=" });
         for (own.made) |file| analysis.addFileArg2(file, .{ .prefix = "--own-file=", .make_absolute = true });
         analysis.addArg("--");
@@ -127,7 +128,7 @@ pub const Programs = struct {
             llvm.addArgs(&.{ "-cflags", "-fno-addrsig", "--" });
             llvm.expectExitCode(0);
         }
-        for (self.below(root)) |module| {
+        for (self.graph.of(root)) |module| {
             for (module.link_objects.items) |object| switch (object) {
                 .static_path, .other_step, .system_lib => link.link_objects.append(b.allocator, object) catch @panic("OOM"),
                 // C has its module's own flags: it is compiled for itself.
@@ -168,7 +169,7 @@ pub const Programs = struct {
     /// Whether a module of the program of `root` is a file that the build writes from what one of
     /// `makers` made: the program is analysed after that one ran.
     pub fn waitsFor(self: *Programs, root: *Module, makers: std.AutoHashMapUnmanaged(*Build.Step, void)) bool {
-        for (self.below(root)) |module| {
+        for (self.graph.of(root)) |module| {
             const file = module.root_source_file orelse continue;
             if (file != .generated) continue;
             const writer = self.b.graph.generated_files.items[@backingInt(file.generated.index)];
@@ -177,32 +178,24 @@ pub const Programs = struct {
         return false;
     }
 
-    /// `module` and all below it, in the build system's order: the module, then what it
-    /// imports, then what those import.
-    fn below(self: *Programs, module: *Module) []const *Module {
-        const gpa = self.b.allocator;
-        if (self.closures.get(module)) |known| return known;
-        var found: std.array_hash_map.Auto(*Module, void) = .empty;
-        found.put(gpa, module, {}) catch @panic("OOM");
-        var at: usize = 0;
-        while (at < found.count()) : (at += 1) {
-            for (found.keys()[at].import_table.values()) |imported| found.put(gpa, imported, {}) catch @panic("OOM");
-        }
-        self.closures.put(gpa, module, found.keys()) catch @panic("OOM");
-        return found.keys();
-    }
-
     /// The modules below the import of `root`'s that has the most of them.
     fn sharedBelow(self: *Programs, root: *Module) ?*const Description {
         var most: ?*Module = null;
+        var below_most: []const *Module = &.{};
         for (root.import_table.values()) |imported| {
-            if (std.mem.indexOfScalar(*Module, self.below(imported), root) != null) continue; // it imports the root
-            if (most == null or self.below(imported).len > self.below(most.?).len) most = imported;
+            // Below one that another import of the root's has below it is no more than below that.
+            if (std.mem.indexOfScalar(*Module, below_most, imported) != null) continue;
+            const below = self.graph.of(imported);
+            if (std.mem.indexOfScalar(*Module, below, root) != null) continue; // it imports the root
+            if (below.len > below_most.len) {
+                most = imported;
+                below_most = below;
+            }
         }
         const module = most orelse return null;
         if (self.shared.get(module)) |known| return known;
         const description = self.b.allocator.create(Description) catch @panic("OOM");
-        description.* = self.describe(self.below(module), null, "shared");
+        description.* = self.describe(self.graph.of(module), null, "shared");
         self.shared.put(self.b.allocator, module, description) catch @panic("OOM");
         return description;
     }
@@ -217,11 +210,13 @@ pub const Programs = struct {
             numbers.put(gpa, module, numbers.count()) catch @panic("OOM");
         }
         var made: std.ArrayList(LazyPath) = .empty;
-        // The impls import the same ninety modules each: a set is written once.
+        // The impls import the same ninety modules each: a set is written once, and known by its
+        // names and modules before it is written. A build file runs unoptimized, and there are
+        // 90,000 imports.
         var flags: std.array_hash_map.String(void) = .empty;
         var imports: std.array_hash_map.String(void) = .empty;
         var text: std.Io.Writer.Allocating = .init(gpa);
-        var set: std.Io.Writer.Allocating = .init(gpa);
+        var set: std.ArrayList(u8) = .empty;
         const w = &text.writer;
         for (modules) |module| {
             if (!numbers.contains(module)) continue;
@@ -229,14 +224,20 @@ pub const Programs = struct {
             if (!own_flags.found_existing) w.print("flags{s}\n", .{own_flags.key_ptr.*}) catch @panic("OOM");
             set.clearRetainingCapacity();
             for (module.import_table.keys(), module.import_table.values()) |import, imported| {
-                if (numbers.get(imported)) |number| {
-                    set.writer.print("\t{s}\t{d}", .{ import, number }) catch @panic("OOM");
-                } else set.writer.print("\t{s}\ts{d}", .{ import, shared.?.numbers.get(imported).? }) catch @panic("OOM");
+                set.appendSlice(gpa, import) catch @panic("OOM");
+                set.append(gpa, 0) catch @panic("OOM");
+                set.appendSlice(gpa, std.mem.asBytes(&@intFromPtr(imported))) catch @panic("OOM");
             }
-            const own_imports = imports.getOrPut(gpa, set.written()) catch @panic("OOM");
+            const own_imports = imports.getOrPut(gpa, set.items) catch @panic("OOM");
             if (!own_imports.found_existing) {
-                own_imports.key_ptr.* = gpa.dupe(u8, set.written()) catch @panic("OOM");
-                w.print("imports{s}\n", .{own_imports.key_ptr.*}) catch @panic("OOM");
+                own_imports.key_ptr.* = gpa.dupe(u8, set.items) catch @panic("OOM");
+                w.writeAll("imports") catch @panic("OOM");
+                for (module.import_table.keys(), module.import_table.values()) |import, imported| {
+                    if (numbers.get(imported)) |number| {
+                        w.print("\t{s}\t{d}", .{ import, number }) catch @panic("OOM");
+                    } else w.print("\t{s}\ts{d}", .{ import, shared.?.numbers.get(imported).? }) catch @panic("OOM");
+                }
+                w.writeByte('\n') catch @panic("OOM");
             }
             w.print("module\t{d}\t{d}\t", .{ own_flags.index, own_imports.index }) catch @panic("OOM");
             if (module.root_source_file) |file| {
@@ -254,7 +255,7 @@ pub const Programs = struct {
         // Against a library that links itself.
         self.libraries.put(self.b.allocator, root, .{}) catch @panic("OOM");
         var found: Libraries = .{};
-        for (self.below(root)) |module| {
+        for (self.graph.of(root)) |module| {
             if (module.link_libc == true) found.c = true;
             if (module.link_libcpp == true) found.cpp = true;
             for (module.link_objects.items) |object| switch (object) {
