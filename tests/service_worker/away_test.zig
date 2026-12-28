@@ -600,6 +600,8 @@ test "a home that goes leaves the fetches that it was to answer to the network, 
     defer for (lost) |call| call.release();
     const asked: give_up.Deadline = .default();
     while (all.browser.asked.load(.acquire) == 0) try asked.check("a home to be asked for");
+    // (The Manager has both by now, before it hears of that.)
+    try all.page.settle();
     all.browser.homes.failed(all.browser.asked.swap(0, .acq_rel));
     for (lost) |call| try testing.expectEqual(.fallback, std.meta.activeTag(try answerTo(call)));
     try all.page.expectNoFetch();
