@@ -1840,7 +1840,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
 
 /// Whether the resolutions of an element's style, `computed`, and of its
 /// pseudo-elements' noted a value that a layout has not been answered.
-fn mayDiffer(state: *const element_style.ElementStyle, computed: *const ComputedStyle) bool {
+pub fn mayDiffer(state: *const element_style.ElementStyle, computed: *const ComputedStyle) bool {
     // The mark of a pseudo-element that no rule makes a box says nothing: a
     // field's stay as they were made, because its box has no children that a
     // layout would ask for. (One that a rule made until now is `own`.)

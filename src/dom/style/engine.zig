@@ -3751,6 +3751,8 @@ const Resolution = struct {
     /// It is read for a layout, which says how large the containers are as it
     /// comes to them.
     in_layout: bool = false,
+    /// Its element is gone by to count, for a layout (`TreeStyleReader.counts`).
+    counts: ?*generated_text.GeneratedText = null,
     /// The read is an update's, of the element that it is at (`TreeStyleReader.at`).
     in_walk: bool = false,
 
@@ -4628,6 +4630,8 @@ pub const TreeStyleReader = struct {
     /// recalculation that the first one to resolve a style begins, one for all
     /// of them, which the pass ends (GitHub #847).
     recalculation: ?*?script_timing.StyleWork = null,
+    /// What it reads is gone by to count: the texts, which note what a layout's pass had made so (`GeneratedText.gone_by`).
+    counts: ?*generated_text.GeneratedText = null,
     /// The reads that found the prepared inputs moved and prepared again
     /// (`readerInputs`; GitHub #597): never expected, since no script runs
     /// while a reader is open. A test reads it.
@@ -5621,6 +5625,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         .top_layer_read = true,
         .registry = prepared.registry,
         .in_layout = if (reader) |r| r.recalculation != null else false,
+        .counts = if (reader) |r| (if (r.recalculation != null) r.counts else null) else null,
         .in_walk = if (reader) |r| r.at == node else false,
     };
     if (pseudo != null and res.in_walk) res.pseudo_path = reader.?.of_pseudos.path;
@@ -5952,6 +5957,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 // is of the element that it asks about.)
                 if (!layout_same and !res.in_layout) @import("../layout_source.zig").changed(e, .style);
                 if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
+                // (One that had no style before has no box either: the layout asks for its style when it makes one.)
+                if (res.counts) |counts| if (serial_before != 0 and (!layout_same or reaches_layout)) try counts.wentBy(e, reaches_layout);
             }
             if (builtin.mode == .debug) if (known) |*it| {
                 checkKnown(engine, &it.outcome, &state.cached.?, "an element that was read");
@@ -6316,7 +6323,7 @@ const Known = struct {
         asked.* = true;
         const known = try below(reader, prepared, node, element) orelse return null;
         beginForced(prepared.document, reader, forced);
-        known.takeByRead(reader, prepared, node, element);
+        try known.takeByRead(reader, prepared, node, element);
         try known.goOn(reader, node);
         return known.state.cached.?.style;
     }
@@ -6328,7 +6335,7 @@ const Known = struct {
         if (builtin.mode == .debug) out.* = known;
         if (!isTaken(prepared.engine)) return false;
         beginForced(prepared.document, reader, forced);
-        known.takeByRead(reader, prepared, node, element);
+        try known.takeByRead(reader, prepared, node, element);
         place.* = known.place;
         return true;
     }
@@ -6347,6 +6354,7 @@ const Known = struct {
         if (!isTaken(prepared.engine)) return null;
         beginForced(prepared.document, reader, forced);
         try takePseudo(outcome, prepared, node, element, state, part, if (res.in_layout) .layout else .script);
+        if (res.counts) |counts| if (prepared.isLaidOut() and !outcome.layout_same) try counts.wentBy(element, false);
         return state.pseudoCached(@tagName(part)).?.cached.style;
     }
 
@@ -6527,11 +6535,12 @@ const Known = struct {
     }
 
     /// The same by a read that is no update's.
-    fn takeByRead(self: *const Known, reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance) void {
+    fn takeByRead(self: *const Known, reader: *TreeStyleReader, prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance) Error!void {
         const serial_before = self.state.cached.?.serial;
         self.take(reader, prepared, node, element, if (reader.recalculation != null) .layout else .script);
         // (The update that owes what is in it a walk may not take its serial as theirs: `readStyleIn`.)
         if (self.state.walk.subtree and self.state.cached.?.serial != serial_before) self.state.walk.resolved = true;
+        if (reader.counts) |counts| if (reader.recalculation != null and prepared.isLaidOut() and !(self.outcome.layout_same and self.outcome.same_below)) try counts.wentBy(element, !self.outcome.same_below);
     }
 
     /// What is below the element, which has the style now, begins with it in the lineage of the update's reader.
@@ -7355,6 +7364,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .rendered = resolved.rendered,
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
+    if (laid_out and !layout_same and had != null) if (res.counts) |counts| try counts.wentBy(element, false);
     if (is_moved) @import("../layout_source.zig").changed(element, .transform);
     return &state.pseudoCached(p).?.cached;
 }
