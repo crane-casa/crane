@@ -2637,6 +2637,11 @@ fn naturalSizeOf(resolved: Resolved) platform.NaturalSize {
         return (image_sources.buttonPictureSize(resolved.node) orelse return standsFor(image_sources.buttonInstead(resolved.node))).natural();
     }
     if (data.name.is(.svg, "svg")) return drawingsSize(resolved.node);
+    // Of a canvas its attributes say it, but for one that an OffscreenCanvas draws for.
+    if (data.name.is(.html, "canvas")) {
+        const width, const height = image_sources.canvasShownSize(resolved.node) orelse return .{};
+        return .{ .has_width = true, .has_height = true, .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    }
     // HTML 4.8.8: "The natural width of a video element's playback area is the natural width of the poster frame, if that is available and
     // the element currently represents its poster frame; otherwise, it is the natural width of the video resource, if that is available;
     // otherwise the natural width is missing." (Chrome and Safari take the video's as soon as it is known, under its poster too, and the page

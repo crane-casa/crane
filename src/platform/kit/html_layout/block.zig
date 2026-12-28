@@ -2287,6 +2287,14 @@ pub const Stack = struct {
         self.pending = .{};
     }
 
+    /// `margin-trim: block-end` (CSS Box 4 3.3.1): the margins below the last one with content are discarded, and in a box that has none all but its `own` at the
+    /// top, which they are one with.
+    pub fn trimEnd(self: *Stack, parent_top: *Strut, own: Strut) void {
+        self.pending = .{};
+        self.held = false;
+        if (self.collapses_through) parent_top.* = own;
+    }
+
     pub fn finish(self: Stack) FlowResult {
         // A box collapsed through at the top keeps its strut with the
         // parent's top: nothing trails.
@@ -2351,7 +2359,7 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: *Available, top_s
 
 // inline: a Debug build has a frame for each call, and this one stands on the stack once for every box around (depth_test.zig).
 inline fn layoutChildrenWith(children: *Children, ctx: *Context, index: Index, available: *Available, top_separated: bool, parent_top: *Strut) Allocator.Error!FlowResult {
-    children.begin(ctx, index, available, top_separated);
+    children.begin(ctx, index, available, top_separated, parent_top.*);
     defer children.trailing_through.deinit(ctx.allocator);
     while (true) switch (try children.next(ctx, index, available, parent_top)) {
         .block => while (true) {
@@ -2361,7 +2369,7 @@ inline fn layoutChildrenWith(children: *Children, ctx: *Context, index: Index, a
             break;
         },
         .float => try placeFloat(ctx, children.child, available, children.stack.next(), children.stack.at_top),
-        .none => return children.finish(ctx, index),
+        .none => return children.finish(ctx, index, parent_top),
     };
 }
 
@@ -2369,6 +2377,8 @@ inline fn layoutChildrenWith(children: *Children, ctx: *Context, index: Index, a
 /// says why).
 const Children = struct {
     stack: Stack,
+    /// The box's own margins at its top, without any of its children's.
+    own_top: Strut,
     /// The self-collapsing children after the last child with content: where
     /// margin-trim block-end puts them when it discards their margins.
     trailing_through: std.ArrayList(Index),
@@ -2383,9 +2393,10 @@ const Children = struct {
     child: Index,
     offer: Offer,
 
-    noinline fn begin(self: *Children, ctx: *Context, index: Index, available: *const Available, top_separated: bool) void {
+    noinline fn begin(self: *Children, ctx: *Context, index: Index, available: *const Available, top_separated: bool, own_top: Strut) void {
         self.* = .{
             .stack = .{ .at_top = !top_separated, .trimming_start = ctx.tree.get(index).style.margin_trim_block_start },
+            .own_top = own_top,
             .trailing_through = .empty,
             .unchanged = if (available.clamp == null and ctx.restricted != index) Unchanged.of(ctx, ctx.tree.get(index), available) else null,
             .it = ctx.tree.children(index),
@@ -2509,15 +2520,14 @@ const Children = struct {
         } else if (ctx.tree.get(index).style.margin_trim_block_end) try self.trailing_through.append(ctx.allocator, self.child);
     }
 
-    noinline fn finish(self: *Children, ctx: *Context, index: Index) FlowResult {
+    noinline fn finish(self: *Children, ctx: *Context, index: Index, parent_top: *Strut) FlowResult {
         if (self.stack.across) self.stack.endMargins();
         // margin-trim block-end: the last block-level child's block-end margin
         // and those collapsed with it - what trails, the self-collapsing
         // children's margins too - are discarded (3.3.1): those children sit at
         // the last content edge.
         if (ctx.tree.get(index).style.margin_trim_block_end) {
-            self.stack.pending = .{};
-            self.stack.held = false;
+            self.stack.trimEnd(parent_top, self.own_top);
             if (!self.stack.at_top) for (self.trailing_through.items) |t| {
                 ctx.tree.get(t).y = self.stack.cursor;
             };

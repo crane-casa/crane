@@ -7,6 +7,7 @@
 const std = @import("std");
 const box_tree = @import("box_tree.zig");
 const platform = @import("platform");
+const ruby = @import("ruby.zig");
 const text_metrics = @import("text_metrics.zig");
 const turn_mod = @import("turn.zig");
 
@@ -29,6 +30,11 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
     var at = block.first_child;
     const text, const place = found: while (at != none) {
         const box = tree.get(at);
+        // (Of a ruby the base is read, over which its annotation is: Chrome 160 and Firefox 162.)
+        if (tree.has_rubies and box.kind == .atomic_inline) if (ruby.baseOf(tree, at)) |base| if (tree.get(base).first_child != none) {
+            at = tree.get(base).first_child;
+            continue;
+        };
         const into = enters(box) orelse return;
         if (box.kind == .text) switch (letterIn(box_tree.textOf(tree, b.reader, at), box.style, block.style.first_letter == .of_two)) {
             .nothing => {},

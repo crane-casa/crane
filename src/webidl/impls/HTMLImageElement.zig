@@ -766,27 +766,15 @@ fn roundedCss(value: f64) u32 {
 
 /// HTML "check the usability of the image argument" for an img, and its
 /// image, with its pixels, when good.
-fn imageUsability(instance: *runtime.Instance) dom.image_sources.Usability {
+fn imageUsability(instance: *runtime.Instance, space: dom.canvas_colors.Space, when: dom.image_sources.When) dom.image_sources.Usability {
     const image = switch (usableImage(instance)) {
         .image => |image| image,
         .bad => return .bad,
         .invalid_state => return .invalid_state,
     };
-    // A canvas draws the pixels now: decoded here when nothing has yet
-    // (available_images.Image.decodeNow) [ruling imgdecode1-1]. A decode
-    // that failed outright draws nothing.
-    if (!image.decodeNow(runtime.BrowserScope.ofInstance(instance))) return .bad;
-    return .{
-        .good = .{
-            .width = image.width,
-            .height = image.height,
-            .pixels = image.pixels,
-            .alpha = .straight,
-            // "Not origin-clean if image's current request's image data is
-            // CORS-cross-origin."
-            .origin_clean = image.cors_same_origin,
-        },
-    };
+    // "Not origin-clean if image's current request's image data is
+    // CORS-cross-origin."
+    return dom.image_sources.usabilityOf(image, runtime.BrowserScope.ofInstance(instance), space, when);
 }
 
 /// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next

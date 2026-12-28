@@ -1354,7 +1354,7 @@ fn defersFetch(self: *InternalState, instance: *runtime.Instance) !bool {
     if (try interfaces.Element.call_hasAttribute(instance, .initInterned("autoplay"))) return automaticFeaturesSandboxed(instance);
     return true;
 }
-/// The load event that an element delays is that of the document it is in (HTML 13.2.7 "the end", step 8: "anything that delays the load event in the Document"): one that comes out of a template's
+/// The load event that an element delays is that of the document it is in (HTML 13.2.7 "the end", step 8): one that comes out of a template's
 /// contents takes the delay along, and the document that it was in has one less to wait for.
 fn adopted(instance: *runtime.Instance, _: ?*runtime.Instance) void {
     const self = data(instance);

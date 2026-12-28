@@ -43,6 +43,7 @@ const ruby = @import("ruby.zig");
 const columns = @import("columns.zig");
 const first_line = @import("first_line.zig");
 const style_mod = @import("style.zig");
+const joining = @import("glyphs").joining;
 const text_metrics = @import("text_metrics.zig");
 
 const Box = box_tree.Box;
@@ -158,7 +159,7 @@ pub const Collector = struct {
     last: ?usize = null,
     around: Index = box_tree.none,
     /// The last letter, or space, that text which comes next may be a pair with, and its piece (`joins`).
-    letter: ?struct { cp: u21, piece: usize, face: *const text_metrics.Face, size: f64 } = null,
+    letter: ?LastLetter = null,
     /// The last piece whose last letter stands closer to the space behind it than its advance says, and by how much (`endsLine`).
     beside_space: ?struct { piece: usize, by: f64 } = null,
     /// What is before the text that comes next, for where a line may end: the
@@ -424,6 +425,9 @@ pub const Collector = struct {
         return may;
     }
 
+    /// A letter that text which comes next may be a pair with, and its piece. `is_joined`: to the one before it (Arabic). `is_spaced`: its text has room between letters and ideographs.
+    const LastLetter = struct { cp: u21, is_joined: bool = false, is_spaced: bool = true, piece: usize, face: *const text_metrics.Face, size: f64 };
+
     /// One text while it is gone over.
     const Passage = struct {
         index: Index,
@@ -440,6 +444,9 @@ pub const Collector = struct {
         behind: enum { told, space, alphanumeric } = .told,
         /// How wide a space is, once there was one.
         space: ?f64 = null,
+        /// The letter before the text, in another element: there may be room between the two, in another font too (CSS Text 4 8.4). Only where both texts have it: Chrome 160. (The text goes by the
+        /// innermost element around both.)
+        first: ?LastLetter = null,
 
         fn spaceWidth(self: *Passage) f64 {
             if (self.space == null) self.space = self.font.spaceWidth();
@@ -472,7 +479,11 @@ pub const Collector = struct {
         // A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
         if (self.letter) |last| if (last.face == face and last.size == font.size) {
             it.word.before = last.cp;
+            it.word.is_joined = last.is_joined;
             it.ended = last.piece;
+        };
+        if (self.letter) |last| if (it.word.autospace.any()) {
+            it.first = last;
         };
         var i: usize = 0;
         while (i < data.len) {
@@ -500,6 +511,17 @@ pub const Collector = struct {
                     continue;
                 }
                 if (is_newline or first == ' ' or first == '\t' or first == 0x0c) {
+                    // (No letter of ASCII is as wide as one of Chinese.)
+                    if (i != 0 and data[i - 1] >= 0x80 and style.white_space_collapse == .collapse) if (line_breaks.unbroken(data, i)) |end| {
+                        // What comes behind it stands right behind what is before it.
+                        if (it.start != null) try self.wordEnds(&it, data, i, false, 0);
+                        if (it.stands) {
+                            self.last = it.ended;
+                            self.around = box.parent;
+                        }
+                        i = end;
+                        continue;
+                    };
                     // (Under `line-break: anywhere` a line may end before a space that takes up room too, CSS Text 3 5.2.)
                     if (it.start != null) try self.wordEnds(&it, data, i, wrap and rules.strictness == .anywhere and spaces_as_letters, 0);
                     if (!collapse) {
@@ -587,7 +609,7 @@ pub const Collector = struct {
         }
         if (it.start != null) try self.wordEnds(&it, data, data.len, false, self.hyphenBehind(&it));
         self.settle(&it, data);
-        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .piece = it.ended, .face = face, .size = font.size };
+        if (it.word.before != 0) self.letter = .{ .cp = it.word.before, .is_joined = it.word.is_joined, .is_spaced = it.word.autospace.any(), .piece = it.ended, .face = face, .size = font.size };
         if (it.stands) {
             self.last = it.ended;
             self.around = box.parent;
@@ -688,12 +710,19 @@ pub const Collector = struct {
     inline fn joins(self: *Collector, it: *Passage, cp: u21) void {
         const units = it.font.face.kerning.between(it.word.before, cp) +| it.font.face.joined(it.word.is_joined, it.word.before, cp);
         if (units != 0) self.pieces.items[it.ended].width += @as(f64, @floatFromInt(units)) * it.font.size / text_metrics.units_per_em;
-        if (it.word.autospace.any() and it.word.autospace.isBetween(it.word.before, cp)) {
-            const piece = &self.pieces.items[it.ended];
-            piece.width += it.font.size / 8;
-            if (piece.kind == .word and piece.hyphen == 0) piece.hyphen = @floatCast(-it.font.size / 8);
-        }
+        if (it.word.autospace.any()) self.spaces(it, cp);
+        if (cp >= 0x600 and joining.isJoining(cp)) it.word.begins_joined = joining.joins(it.word.before, cp);
         it.word.before = 0;
+    }
+
+    /// `joins`, of the room between an ideograph and a letter or a digit: an eighth of the size that the one before has.
+    fn spaces(self: *Collector, it: *Passage, cp: u21) void {
+        const last: LastLetter = it.first orelse if (it.word.before != 0) .{ .cp = it.word.before, .piece = it.ended, .face = it.font.face, .size = it.font.size } else return;
+        it.first = null;
+        if (!last.is_spaced or !it.word.autospace.isBetween(last.cp, cp)) return;
+        const piece = &self.pieces.items[last.piece];
+        piece.width += last.size / 8;
+        if (piece.kind == .word and piece.hyphen == 0) piece.hyphen = @floatCast(-last.size / 8);
     }
 
     /// The last piece is a word or a space of `it`, which ends with the letter `last`; 0 for none.
@@ -712,7 +741,7 @@ pub const Collector = struct {
         it.start = null;
         it.ended = self.pieces.items.len - 1;
         it.stands = true;
-        it.word = .{ .before = it.word.before, .autospace = it.word.autospace };
+        it.word = .{ .before = it.word.before, .is_joined = it.word.is_joined, .autospace = it.word.autospace };
         self.after_space = false;
     }
 
@@ -826,10 +855,21 @@ pub const Collector = struct {
         var width = piece.width;
         var at: usize = piece.from;
         const end = at + piece.len;
+        // Letters that are joined are so over a line's end too (CSS Text 3 5.6), and each is as wide as that has it.
+        var is_joined = false;
         while (at < end) {
             const len = word.letterAt(at, end);
             const letter = word.shown[at..][0..len];
-            const own = if (at + len == end) width else font.width(letter) + font.between(text_metrics.lastLetter(letter), text_metrics.ends(word.shown[at + len .. end])[0]);
+            var own = width;
+            if (at + len != end) {
+                const last = text_metrics.lastLetter(letter);
+                const next = text_metrics.ends(word.shown[at + len .. end])[0];
+                own = font.width(letter) + font.between(last, next);
+                if (joining.isJoining(next)) {
+                    own += @as(f64, @floatFromInt(font.face.joined(is_joined, last, next))) * font.size / text_metrics.units_per_em;
+                    is_joined = joining.joins(last, next);
+                }
+            }
             width -= own;
             try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = own, .splits = true, .from = @intCast(at), .len = @intCast(len) });
             at += len;
@@ -1377,6 +1417,8 @@ const Breaker = struct {
     /// which the first one's may be a part of.
     stack: block.Stack,
     parent_top: *box_tree.Strut,
+    /// That margin without any of theirs.
+    own_top: box_tree.Strut = .{},
     /// The first line that a line-clamp container cuts off: that one and all after it.
     cut: ?usize = null,
     /// The directions that the lines run in, where some letters run the other way (`Collector.turns`).
@@ -1419,8 +1461,9 @@ const Breaker = struct {
             .marker = tree.markerOn(index),
             .has_block = collector.has_block,
             .indents = .of(tree, index, collector.container_width),
-            .stack = .{ .at_top = !top_separated },
+            .stack = .{ .at_top = !top_separated, .trimming_start = style.margin_trim_block_start },
             .parent_top = parent_top,
+            .own_top = parent_top.*,
             .paragraphs = collector.paragraphs.items,
             .has_frames = collector.has_frames,
             .mixes_fonts = collector.mixes_fonts,
@@ -1519,6 +1562,7 @@ const Breaker = struct {
         const tree = self.ctx.tree;
         const cut = self.cut orelse lines.len;
         const in_flow = holdsMore(pieces);
+        if (collector.has_block and tree.get(index).style.margin_trim_block_end) self.trimEnd(pieces);
         // One that is on a line and was met on none stands at the corner of its container, over what is there.
         if (builtin.mode == .debug) for (pieces) |*p| if (self.isWaitingFloat(p)) std.debug.panic("html_layout: a float that was put nowhere", .{});
         if (collector.turns) {
@@ -1546,7 +1590,9 @@ const Breaker = struct {
             .out_of_flow => if (tree.get(p.box).out_of_flow.isFloat()) try tree.suppressed.put(self.ctx.allocator, p.box, 0),
             .word, .space, .open, .close, .forced_break, .word_break => {},
         };
-        if (collector.has_block) self.result.flow = self.stack.finish();
+        if (collector.has_block) {
+            self.result.flow = self.stack.finish();
+        }
         if (tree.has_columns) try self.keepBoxes(pieces);
     }
 
@@ -2019,6 +2065,11 @@ const Breaker = struct {
                                 end = at + 1;
                                 break;
                             };
+                            // (What neither collapses nor hangs, in a `white-space: pre` on lines that wrap, needs its room as a letter does.)
+                            if (!p.collapsible and !p.hangs and has_content and x + p.width > band_right + grain) if (last_break orelse last_split orelse last_hyphen) |at| {
+                                end = at + 1;
+                                break;
+                            };
                             p.x = x;
                             x += p.width;
                             if (!p.collapsible) has_content = true;
@@ -2229,6 +2280,7 @@ const Breaker = struct {
                 self.stack.held = false;
                 self.stack.at_top = false;
                 self.stack.collapses_through = false;
+                self.stack.trimming_start = false;
             }
             indents = indents and emptied;
             if (!emptied) self.behind_break = last.kind == .forced_break;
@@ -2252,6 +2304,25 @@ const Breaker = struct {
         try block.placeChild(self.ctx, child, &available, self.parent_top, &self.stack);
         self.available.bfc_y = available.bfc_y;
         return self.blockPlaced(child, at);
+    }
+
+    /// `margin-trim: block-end`: "the block-end margin of its last block-level child" is discarded and those that are one with it (CSS Box 4 3.3.1), also where the
+    /// blocks are in an inline box, as in Chrome 160 and Safari 27.3; Firefox 162 has no margin-trim. Those behind the last one with content have no room below it then.
+    noinline fn trimEnd(self: *Breaker, pieces: []const Piece) void {
+        self.stack.trimEnd(self.parent_top, self.own_top);
+        if (self.stack.at_top) return;
+        var at = self.lines.items.len;
+        while (at > 0) : (at -= 1) {
+            const line = &self.lines.items[at - 1];
+            if (!line.block) {
+                if (line.visible) break;
+                continue;
+            }
+            const child = self.ctx.tree.get(pieces[line.start].box);
+            if (!child.flags.collapses_through) break;
+            child.y = self.stack.cursor;
+            line.top = child.y;
+        }
     }
 
     /// `child` has its place: its line.

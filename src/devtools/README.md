@@ -73,7 +73,7 @@ pub fn sessionEnded(session: *PageSession) void {}     // detaching: clear overr
 pub fn onNavigation(session: *PageSession, milestone: *const host_bridge.Milestone) void {}
                                                        // every milestone of the Browser, in order:
                                                        // compare its navigable with session.tab
-pub fn dispatchRaw(session: *PageSession, method: []const u8, raw: []const u8) bool {}
+pub fn dispatchRaw(session: *PageSession, arena: Allocator, command: *const json_rpc.Command) bool {}
                                                        // methods with no function (V8's inspector)
 ```
 

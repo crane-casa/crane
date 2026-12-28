@@ -63,6 +63,9 @@ const calculation = @import("calculation");
 const impl = @import("platform_impl").protocol;
 const platform_options = @import("platform_options");
 
+/// A picture as a list of commands (src/picture/display_list): `textGlyphs` writes into one.
+pub const display_list = @import("display_list");
+
 /// The bound implementation itself, for surfaces only one platform has (the
 /// testing platform's control surface, contract section 9). Code that uses it
 /// compiles on that platform only, so only tests/ may use it; lint-platform

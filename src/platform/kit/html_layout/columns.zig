@@ -1044,8 +1044,9 @@ pub const Filling = struct {
             if (across == box_tree.none) return @max(0, self.wholeLine(y));
             if (first != last) self.runner.endRow(units[last].parent, self.runner.ends[last - 1]);
             const box = self.tree.get(across);
-            // Its margins are one with nothing but those of another such box right above it.
-            const margin = if (!is_below_across) box.margin[top] else units[last].top - units[last - 1].bottom;
+            // Its margins are one with nothing but those of another such box right above it. (The container may trim those at its own ends: `margin-trim`.)
+            const trims = self.tree.get(self.index).style;
+            const margin = if (last == main.first and trims.margin_trim_block_start) 0 else if (!is_below_across) box.margin[top] else units[last].top - units[last - 1].bottom;
             // One that has no room in what is left of a line begins the next one.
             if (self.lines) |*lines| {
                 if (lines.begun and lines.rest < @max(column_units.tiny, margin + box.height - column_units.tiny)) self.nextLine(&y);
@@ -1063,10 +1064,11 @@ pub const Filling = struct {
             first = last + 1;
             is_below_across = true;
             if (first == main.last or units[first].kind != .across) {
-                y += box.margin[bottom];
-                if (self.lines) |*lines| lines.take(box.margin[bottom]);
+                const below = if (first == main.last and trims.margin_trim_block_end) 0 else box.margin[bottom];
+                y += below;
+                if (self.lines) |*lines| lines.take(below);
                 from += box.margin[bottom];
-                above += box.margin[bottom];
+                above += below;
             }
             // (What goes on below it ends above it with its contents.)
             const ends = if (last == main.first) 0 else self.runner.ends[last - 1].y;

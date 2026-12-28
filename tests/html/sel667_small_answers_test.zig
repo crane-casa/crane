@@ -275,7 +275,7 @@ test "a custom property goes from no value to one and to none in a transition, a
 fn spaces() !void {
     try answers("smallSpaces()", "3,3,3,3,3");
     // (Chrome 160; Firefox 162 and Safari 27.3 pass css/css-text/text-autospace/text-autospace-break-001.html, which has the first three.)
-    try answers("autospaced()", "0,0,80+0,20,42.5 | 0,0,80+0,20,42.5 | 20,0,42.5+0,20,20 | 0,0,20+0,20,20 | 0,0,42.5");
+    try answers("autospaced()", "0,0,80+0,20,42.5 | 0,0,80+0,20,42.5 | 20,0,42.5+0,20,20 | 0,0,20+0,20,20 | 0,0,42.5 | 0,16,62.5 | 0,16,65 | 0,0,40");
 }
 
 test "two spaces with a letter of no width between them are both there" {

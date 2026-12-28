@@ -2504,7 +2504,13 @@ pub const Tree = struct {
 
     /// `legend_rooms` of fieldset `index`.
     pub fn setLegendRoom(self: *Tree, allocator: Allocator, index: Index, room: f64) Allocator.Error!void {
+        const before = self.fieldsetRoom(index);
         if (room != 0) try self.legend_rooms.put(allocator, index, room) else _ = self.legend_rooms.swapRemove(index);
+        if (room == before) return;
+        // It is a part of what a size container is told to be (`Layout.contentSize`), and no box around the legend may be another one for it.
+        const box = self.get(index);
+        const holder = if (box.html_role == .turned) box.parent else index;
+        if (holder != none and self.get(holder).isSizeContainer()) self.noteSized(holder);
     }
 
     /// How much room `index`'s legend takes below its border; 0 for a box that is no fieldset,

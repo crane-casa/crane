@@ -65,7 +65,8 @@ pub const Finder = struct {
             try if (kept.lanes) |side| self.ofLanes(kept, side) else self.ofGrid(kept);
         } else if (self.tree.columns.getPtr(index)) |kept| {
             kind = .columns;
-            for (kept.rowsNow()) |*row| if (row.height < std.math.inf(f64)) try self.ofColumns(kept, row);
+            const rows = kept.rowsNow();
+            for (rows, 0..) |*row, i| if (row.height < std.math.inf(f64)) try self.ofColumns(kept, row, if (i + 1 == rows.len and !endsAcross(self.tree, index)) kept.height orelse 0 else 0);
         } else return null;
         if (self.lines.items.len == 0) return null;
         return .{ .kind = kind, .lines = self.lines.items.ptr, .count = @intCast(self.lines.items.len), .parts = self.parts.items.ptr };
@@ -292,7 +293,10 @@ pub const Finder = struct {
     // ------------------------------------------------------------------------------------------------------------------------------------
 
     /// The columns between two boxes across them: "column gaps in multicol containers do not overlap row gaps, similar to flex" (3.1), and between two lines of columns there is a row gap.
-    fn ofColumns(self: *Finder, kept: *const columns.Kept, row: *const columns.Row) Allocator.Error!void {
+    ///
+    /// `end`: the lines of the last row go down to the end of a container that says how high it is, below the columns that were made as high as one another in it (Chrome 160 and Firefox 162; Safari
+    /// 27.3 ends them with the columns).
+    fn ofColumns(self: *Finder, kept: *const columns.Kept, row: *const columns.Row, end: f64) Allocator.Error!void {
         const shape = &kept.shape;
         // (Of one that goes on in other columns of the container around: the lines in the one that is asked of, or its part there.)
         const has_lines = row.tops.len != 0;
@@ -311,7 +315,7 @@ pub const Finder = struct {
             const used = if (has_lines or has_parts) @min(shape.count, row.used -| before) else row.used;
             const count = @max(used, shape.count);
             const above = if (behind == 0) row.y else 0;
-            const range: Interval = if (has_lines) .{ row.tops[n].y, row.tops[n].y + row.folds[n] } else .{ above, above + if (has_parts) row.folds[behind] else row.height };
+            const range: Interval = if (has_lines) .{ row.tops[n].y, row.tops[n].y + row.folds[n] } else if (has_parts) .{ above, above + row.folds[behind] } else .{ above, @max(end, above + row.height) };
             for (1..count) |i| {
                 const first = self.parts.items.len;
                 var one = self.part(1, range, false);
@@ -333,6 +337,21 @@ pub const Finder = struct {
                 try self.parts.append(self.allocator, one);
             }
             _ = try self.add(1, false, n, lines - 1, betweenLines(row, n), first);
+        }
+    }
+
+    /// Whether the last box in `index`, a container of columns, is one across all of them.
+    fn endsAcross(tree: *const Tree, index: Index) bool {
+        var at = index;
+        while (true) {
+            var last: Index = box_tree.none;
+            var it = tree.children(at);
+            while (it.next()) |child| if (tree.get(child).inFlow()) {
+                last = child;
+            };
+            if (last == box_tree.none or !tree.get(last).isBlockLevel()) return false;
+            if (tree.get(last).style.column_span) return true;
+            at = last;
         }
     }
 

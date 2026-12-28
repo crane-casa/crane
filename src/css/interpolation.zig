@@ -126,6 +126,11 @@ const type_table: [std.meta.fieldNames(Longhand).len]AnimationType = blk: {
     table[@backingInt(Longhand.overlay)] = .visibility;
     table[@backingInt(Longhand.display)] = .shown;
     table[@backingInt(Longhand.content_visibility)] = .shown;
+    // DEPARTURE from CSS Grid 2 7.6 [ruling sel667-136]: "if the list lengths match, by computed value type per item; discrete otherwise", as those of
+    // grid-template-columns and -rows are. Chrome 160, Firefox 162 and Safari 27.3 animate these two discretely, and web-animations/animation-model/animation-types/
+    // property-list.js has them so (docs/deviations.md).
+    table[@backingInt(Longhand.grid_auto_columns)] = .discrete;
+    table[@backingInt(Longhand.grid_auto_rows)] = .discrete;
     break :blk table;
 };
 

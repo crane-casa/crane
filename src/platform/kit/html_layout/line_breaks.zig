@@ -385,6 +385,108 @@ fn expectMarked(comptime own: bool, rules: Rules, expected: []const u8) !void {
     try std.testing.expectEqualStrings(expected, found);
 }
 
+/// Where the white space ends that begins at `at` in `text`, if it has a line feed in it and is nothing where white space collapses, not even a space: null for any other, and where the text begins or
+/// ends with it.
+///
+/// Chinese and Japanese have no space between words, and "'unbreaking' a line requires joining the two lines with no intervening space" (CSS Text 3 4.1.3, which leaves to the browser where that is
+/// so). It is so here beside a zero width space, between two characters as wide as an ideograph, neither of which is of Korean, which has spaces, nor an emoji or a sign of money; and beside a sign of
+/// punctuation as wide as that, whatever its other side is: it has its own room. Firefox 162 has the same rules, and the last one in a text alone that says that it is in Chinese or Japanese, which many
+/// pages leave out. Chrome 160 and Safari 27.3 have a space at the end of each line of the source.
+pub noinline fn unbroken(text: []const u8, at: usize) ?usize {
+    var end = at;
+    var has_line_feed = false;
+    while (end < text.len) : (end += 1) switch (text[end]) {
+        '\n', '\r' => has_line_feed = true,
+        ' ', '\t', 0x0c => {},
+        else => break,
+    };
+    if (!has_line_feed or at == 0 or end == text.len) return null;
+    if (beside(text[0..at], true) == 0x200B or beside(text[end..], false) == 0x200B) return end;
+    const before = Side.of(shownBeside(text[0..at], true));
+    const behind = Side.of(shownBeside(text[end..], false));
+    return if (before == .sign or behind == .sign or before == .wide and behind == .wide) end else null;
+}
+
+/// What is on a side of a line feed (`unbroken`).
+const Side = enum {
+    other,
+    wide,
+    sign,
+
+    fn of(cp: u21) Side {
+        const unit = classes.of(cp);
+        if (!unit.east or unit.picture) return .other;
+        return switch (cp) {
+            // Hangul: jamo, compatibility jamo, the letters in circles and brackets, syllables, and the narrow ones.
+            0x1100...0x11FF, 0x302E, 0x302F, 0x3131...0x318E, 0x3200...0x321E, 0x3260...0x327E, 0xA960...0xA97C, 0xAC00...0xD7FB, 0xFFA0...0xFFDC => .other,
+            // Money.
+            0x20A9, 0xFF04, 0xFFE0, 0xFFE1, 0xFFE5, 0xFFE6 => .other,
+            0x3005...0x3007, 0x3021...0x3029, 0x3031...0x3035, 0x3038...0x303C, 0x303F => .wide,
+            0x3000...0x3004, 0x3008...0x3020, 0x302A...0x302D, 0x3030, 0x3036, 0x3037, 0x303D, 0x303E, 0x30A0, 0x30FB => .sign,
+            0xFE10...0xFE19, 0xFE30...0xFE6B => .sign,
+            0xFF01...0xFF03, 0xFF05...0xFF0F, 0xFF1A...0xFF20, 0xFF3B...0xFF40, 0xFF5B...0xFF65 => .sign,
+            else => .wide,
+        };
+    }
+};
+
+/// The last character of `text`, or the first one.
+fn beside(text: []const u8, is_last: bool) u21 {
+    var from: usize = 0;
+    if (is_last) {
+        from = text.len - 1;
+        while (from != 0 and text[from] & 0xC0 == 0x80) from -= 1;
+    }
+    const len = @min(std.unicode.utf8ByteSequenceLength(text[from]) catch 1, text.len - from);
+    return std.unicode.utf8Decode(text[from..][0..len]) catch 0xFFFD;
+}
+
+/// The last one, or the first one, that is no mark of another, no joiner and no mark of a direction or a hyphen that nobody sees.
+fn shownBeside(text: []const u8, is_last: bool) u21 {
+    var rest = text;
+    while (rest.len != 0) {
+        const cp = beside(rest, is_last);
+        if (cp != soft_hyphen and !in(classes.of(cp).class, &.{ .cm, .zwj, .wj })) return cp;
+        const len = std.unicode.utf8CodepointSequenceLength(cp) catch 1;
+        rest = if (is_last) rest[0..rest.len -| len] else rest[@min(len, rest.len)..];
+    }
+    return 0;
+}
+
+test "the end of a line of the source is no space in Chinese and Japanese" {
+    for ([_]struct { []const u8, []const u8, bool }{
+        .{ "\u{65E5}", "\u{672C}", true },
+        .{ "\u{FF26}", "\u{FF83}", true },
+        .{ "\u{FF83}", "\u{6E2C}", true },
+        // Korean has spaces, and so has what is no wider than a letter.
+        .{ "\u{65E5}", "\u{C5B8}", false },
+        .{ "\u{FFA1}", "\u{65E5}", false },
+        .{ "\u{65E5}", "a", false },
+        .{ "\u{65E5}", "\u{20A9}1", false },
+        .{ "\u{65E5}", "\u{1F600}", false },
+        // A sign has its own room.
+        .{ "\u{3001}", "Edge", true },
+        .{ "Edge", "\u{30FB}", true },
+        .{ "\u{FF01}\u{3000}", "English", true },
+        // Beside a zero width space there is none for anybody.
+        .{ "\u{65E5}\u{200B}", "\u{C5B8}", true },
+        .{ "a", "\u{200B}b", true },
+        // What nobody sees does not stand between.
+        .{ "\u{793E}\u{FE00}", "\u{845B}\u{E0100}", true },
+        .{ "\u{845B}\u{AD}", "\u{200E}\u{845B}", true },
+        .{ "a", "b", false },
+    }) |row| for ([_][]const u8{ "\n", " \n\t\n ", "\r\n" }) |feed| {
+        errdefer std.debug.print("{s} and {s}\n", .{ row[0], row[1] });
+        const text = try std.mem.concat(std.testing.allocator, u8, &.{ row[0], feed, row[1] });
+        defer std.testing.allocator.free(text);
+        try std.testing.expectEqual(if (row[2]) row[0].len + feed.len else null, unbroken(text, row[0].len));
+    };
+    // Spaces alone are one, and the end of a text says nothing.
+    try std.testing.expectEqual(null, unbroken("\u{65E5} \u{672C}", 3));
+    try std.testing.expectEqual(null, unbroken("\u{65E5}\n", 3));
+    try std.testing.expectEqual(null, unbroken("\n\u{65E5}", 0));
+}
+
 test "a line ends where UAX #14 has it" {
     // Lines of LineBreakTest-18.0.0.txt (https://www.unicode.org/Public/18.0.0/ucd/auxiliary/), but for those that ask what stands before a
     // space. (All 19,346 of the file were run once, with the same result: GitHub #1209.)

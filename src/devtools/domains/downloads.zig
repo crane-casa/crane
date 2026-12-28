@@ -187,15 +187,9 @@ pub fn setDownloadBehavior(session: *Session, params: B.setDownloadBehavior.Para
 const save_downloads = "Browser._craneSaveDownloads";
 
 /// dispatch.zig's raw entry of the Browser domain, for Browser._craneSaveDownloads.
-pub fn dispatchRaw(session: *Session, method: []const u8, raw: []const u8) bool {
-    if (!std.mem.eql(u8, method, save_downloads) or !session.link.is_local) return false;
-    var arena_state = std.heap.ArenaAllocator.init(session.link.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const parsed = json_rpc.parse(arena, raw) catch return true;
-    if (parsed != .command) return true;
-    const command = parsed.command;
-    saveDownloads(session, arena, &command) catch |err| switch (err) {
+pub fn dispatchRaw(session: *Session, arena: Allocator, command: *const json_rpc.Command) bool {
+    if (!std.mem.eql(u8, command.method, save_downloads) or !session.link.is_local) return false;
+    saveDownloads(session, arena, command) catch |err| switch (err) {
         error.Protocol => dispatch.sendError(session.link, command.id, session.failure.code, session.failure.message(), null),
         error.OutOfMemory => dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.internal_error), "Out of memory", null),
     };

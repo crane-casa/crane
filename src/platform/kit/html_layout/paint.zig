@@ -39,6 +39,7 @@ const dl = platform.display_list;
 const Allocator = std.mem.Allocator;
 const Box = box_tree.Box;
 const Index = box_tree.Index;
+const joining = @import("glyphs").joining;
 const Rect = platform.Rect;
 const Tree = box_tree.Tree;
 const Error = error{ OutOfMemory, TooLarge };
@@ -130,7 +131,13 @@ pub const Painter = struct {
         try self.findIsolated(order);
         const root = self.tree.root;
         // (The background of the canvas is the root element's.)
-        if (self.isolated.contains(root)) try self.open(&.{.{ .kind = .isolation, .box = root }});
+        // What the root element is seen through, this is seen through too: "the root element group" has the canvas with it (Compositing 1 3.2.1.1; Chrome 160 and Safari 27.3 with an opacity, Chrome
+        // and Firefox 162 with a filter). Not where that turns or cuts off the element's box.
+        var first: std.ArrayList(Held) = .empty;
+        if (self.isolated.contains(root)) try first.append(self.scratch(), .{ .kind = .isolation, .box = root });
+        const its = self.tree.get(root).style;
+        if (self.tree.sheets == null and its.stacks and !its.clip_path and self.tree.get(root).node.id != 0 and (!self.tree.any_moved or self.matrices().around(root, .own) == null)) try first.append(self.scratch(), .{ .kind = .group, .box = root });
+        if (first.items.len != 0) try self.open(first.items);
         if (self.tree.sheets) |sheets| {
             const read = try sheets_mod.inReadingOrder(self.tree, self.scratch(), order);
             var ends = try self.tableEnds(read);
@@ -736,13 +743,15 @@ pub const Painter = struct {
         if (box.style.top_layer and (box.replaced != .no or box.style.content_visibility_hidden) and box.kind != .text) try self.backdropBehind(index);
         // (What is not seen itself may have something in it that is, which is another box.)
         const is_group = box.kind != .text and box.style.stacks;
-        if (box.style.visibility != .visible and !is_group) return;
+        // (Nor has a drawing to be, for what is in it: each shape says it of itself.)
+        const has_shapes = box.replaced == .svg and box.kind != .text;
+        if (box.style.visibility != .visible and !is_group and !has_shapes) return;
         if (self.tree.any_moved and self.isTurnedAway(index)) return;
         try self.open(try self.under(index));
         if (self.tree.has_first_lines and (box.kind == .text or box.kind == .inline_box)) try self.firstLine(index);
         if (box.kind == .atomic_inline) try self.cutLines(index);
         if (self.cuts.hides(index)) return;
-        if (box.style.visibility != .visible) return;
+        if (box.style.visibility != .visible) return if (has_shapes) self.replacedContents(index);
         if (box.kind == .text) return self.letters(index);
         // (An anonymous box is no element: nothing is seen of it, but for a picture in what is generated, and the sign for one that is not there.)
         if (box.html_role == .turned) {
@@ -946,7 +955,13 @@ pub const Painter = struct {
     fn marginsOf(self: *const Painter, index: Index) [4]f64 {
         const box = self.tree.get(index);
         var margin = box.margin;
-        if (box.out_of_flow == .no and box.parent != box_tree.none and self.tree.get(box.parent).kind != .inline_box) {
+        if (box.kind == .inline_box) {
+            // (Those above and below move nothing on a line, and are there all the same.)
+            var holder = box.parent;
+            while (holder != box_tree.none and self.tree.get(holder).kind == .inline_box) holder = self.tree.get(holder).parent;
+            const asked = style_mod.margins(box.style, if (holder == box_tree.none) 0 else self.tree.get(holder).width);
+            for (&margin, asked) |*side, its| side.* = its orelse 0;
+        } else if (box.out_of_flow == .no and box.parent != box_tree.none and self.tree.get(box.parent).kind != .inline_box) {
             const holder = self.tree.get(box.parent);
             const border = self.tree.borderOf(box.parent);
             const asked = style_mod.margins(box.style, @max(0, holder.width - border[1] - border[3] - holder.padding[1] - holder.padding[3]));
@@ -1388,7 +1403,7 @@ pub const Painter = struct {
                 .transform => try self.addMatrix(&(self.matrices().upTo(index, .flat).?)),
                 .group => {
                     const place = try self.placeOf(index);
-                    held.opened = try self.ask(index, .group, place, .{ .whole = place });
+                    held.opened = try self.ask(index, .group, place, .{ .whole = try self.firstOf(index, place) });
                 },
                 .isolation => try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6) }),
                 .clip => try self.addClip(index),
@@ -1671,6 +1686,12 @@ pub const Painter = struct {
         const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
         if (look.line_count != 0) try self.linesByOwner(index, &look);
+        if (joining.isJoining(endOf(text.text.shown, false)) or joining.isJoining(endOf(text.text.shown, true))) {
+            // (The text of a pseudo-element is there until the next one is read.)
+            text.text.shown = try self.scratch().dupe(u8, text.text.shown);
+            self.text.beside = self.lettersBeside(index, text.text.shown);
+        }
+        defer self.text.beside = .{ 0, 0 };
         const start = self.tree.startOf(index);
         if (look.part_count != 0 and start != 0) {
             // (They are of all of the text, of which this box shows a part.)
@@ -1703,6 +1724,15 @@ pub const Painter = struct {
         try self.alongLines(space, text);
         try self.text.write(text, font, style, look);
         return self.alongPage(space);
+    }
+
+    /// Of an inline box on several lines, which is at `place` with all of them, its part on the first one: a clip path is about that (Chrome 160 and Firefox 162: WPT css/css-masking/clip-path/
+    /// clip-path-reference-box-004.html).
+    fn firstOf(self: *Painter, index: Index, place: Rect) Error!Rect {
+        const box = self.tree.get(index);
+        if (box.kind != .inline_box or box.fragment_count < 2 or !box.style.clip_path) return place;
+        const pieces = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+        return if (pieces.len == 0) place else pieces[0];
     }
 
     /// What comes is written as the lines have it that lie as `space` does, up to `alongPage`. Letters are turned to one side or the other and are never seen in a mirror, as `vertical-lr` would
@@ -1777,7 +1807,91 @@ pub const Painter = struct {
         return if (place.from == .baseline) place.shift else null;
     }
 
-    /// Whether text box `index` is the first one with letters in `around`, or the last one.
+    /// The letters of other elements that stand right before `shown`, the text of box `index`, and right behind it, where one at that end of it may be joined to them: the layout has them joined
+    /// (inline.zig `Collector.letter`, `emitEdge`).
+    fn lettersBeside(self: *const Painter, index: Index, shown: []const u8) [2]u21 {
+        if (shown.len == 0) return .{ 0, 0 };
+        var out: [2]u21 = .{ 0, 0 };
+        for (&out, [_]bool{ false, true }) |*letter, is_behind| {
+            if (joining.isJoining(endOf(shown, is_behind))) letter.* = self.letterBeside(index, is_behind);
+        }
+        return out;
+    }
+
+    /// The first character of `shown`, or its last one, that is no mark; 0 for none.
+    fn endOf(shown: []const u8, is_last: bool) u21 {
+        if (!is_last) {
+            var at: usize = 0;
+            while (at < shown.len) {
+                const character = text_metrics.decoded(shown, &at);
+                if (!joining.isTransparent(character)) return character;
+            }
+            return 0;
+        }
+        var from = shown.len;
+        while (from != 0) {
+            from -= 1;
+            while (from != 0 and shown[from] & 0xC0 == 0x80) from -= 1;
+            var end = from;
+            const character = text_metrics.decoded(shown, &end);
+            if (!joining.isTransparent(character)) return character;
+        }
+        return 0;
+    }
+
+    fn letterBeside(self: *const Painter, index: Index, is_behind: bool) u21 {
+        const tree = self.tree;
+        const font = tree.fontOf(index);
+        var at = index;
+        while (true) {
+            var next = self.neighbor(at, is_behind);
+            if (next == box_tree.none) {
+                const parent = tree.get(at).parent;
+                if (parent == box_tree.none or tree.get(parent).kind != .inline_box or partsLetters(tree.get(parent))) return 0;
+                at = parent;
+                continue;
+            }
+            while (tree.get(next).kind == .inline_box) {
+                const box = tree.get(next);
+                if (partsLetters(box)) return 0;
+                next = if (is_behind) box.first_child else box.last_child;
+                if (next == box_tree.none) return 0;
+            }
+            if (tree.get(next).kind != .text) return 0;
+            const other = tree.fontOf(next);
+            if (other.face != font.face or other.size != font.size) return 0;
+            const text = box_tree.shownOf(tree, self.reader, next);
+            if (text.shown.len != 0) return endOf(text.shown, !is_behind);
+            at = next;
+        }
+    }
+
+    /// The sibling before box `at`, or the one behind it.
+    fn neighbor(self: *const Painter, at: Index, is_behind: bool) Index {
+        const box = self.tree.get(at);
+        if (is_behind) return box.next_sibling;
+        if (box.parent == box_tree.none) return box_tree.none;
+        var before: Index = box_tree.none;
+        var child = self.tree.get(box.parent).first_child;
+        while (child != at and child != box_tree.none) : (child = self.tree.get(child).next_sibling) before = child;
+        return before;
+    }
+
+    /// Whether the letters on both sides of an edge of inline box `box` are shaped by themselves (inline.zig `emitEdge`).
+    fn partsLetters(box: *const box_tree.Box) bool {
+        const style = box.style;
+        switch (style.unicode_bidi) {
+            .isolate, .isolate_override, .plaintext => return true,
+            .normal, .embed, .bidi_override => if (style.vertical_align.kind != .baseline or style.vertical_align.baseline != .auto) return true,
+        }
+        for (box.margin, box.border(), box.padding, 0..) |margin, border, padding, side| if (side % 2 == 1) {
+            if (margin != 0 or border != 0 or padding != 0) return true;
+        };
+        return false;
+    }
+
+    /// Whether text box `index` is the first one with letters of `around`, or the last one. What is around a block begins and ends in it anew: a line is propagated to the inline boxes that
+    /// the lines of each block are in (CSS Text Decoration 3 2.1), and an inline box that a block stands in has a part before it and a part behind it.
     fn isOutermost(self: *const Painter, around: Index, index: Index, which: enum { first, last }) bool {
         const tree = self.tree;
         var at = index;
@@ -1785,6 +1899,7 @@ pub const Painter = struct {
             const parent = tree.get(at).parent;
             if (parent == box_tree.none) return false;
             var is_behind = false;
+            var before = false;
             var it = tree.children(parent);
             while (it.next()) |child| {
                 if (child == at) {
@@ -1794,8 +1909,17 @@ pub const Painter = struct {
                 }
                 if (which == .last and !is_behind) continue;
                 const box = tree.get(child);
-                if (box.inFlow() and box.kind != .line_break and (box.kind != .text or tree.fragmentsOf(box).len != 0)) return false;
+                if (!box.inFlow()) continue;
+                if (box.isBlockLevel()) {
+                    if (which == .last) break;
+                    before = false;
+                } else if (box.kind != .line_break and (box.kind != .text or tree.fragmentsOf(box).len != 0)) {
+                    if (which == .last) return false;
+                    before = true;
+                }
             }
+            if (before) return false;
+            if (tree.get(parent).kind != .inline_box) return true;
             at = parent;
         }
         return true;
