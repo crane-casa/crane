@@ -6485,6 +6485,10 @@ test "fuzz (versions 52 and 53): lines that run in any way in one another, in al
     for (0..80) |n| try fuzzRoundWith(prng.random().int(u64), if (n % 4 < 2) 53 else 52, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "a fuzz round that once differed (version 53): a vertical box with a ratio was as wide as the lines made it that somebody had asked for last, where its own widths were kept (GitHub #1431)" {
+    try fuzzRoundWith(0xf2c3499d31e630fa, 53, .{ .marks = true, .changes = 40 });
+}
+
 test "a fuzz round that once differed (version 34): the cells of a table in a grid were asked how wide they are with the height of the table around them, and the grid read what they had said last (GitHub #512)" {
     try fuzzRoundWith(0xb1bd85be6a4dff54, 34, .{ .marks = true, .changes = 3 });
 }

@@ -43,6 +43,13 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
         (try tree.keepItem(ctx.allocator, own)).measured.available_width = ctx.sides.of;
     }
     var high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, level.style, available.width, ctx.sides.of) else null) orelse width;
+    if (shrinks and !by_contents and turn.crosses and level.specified_height == null) {
+        // (How long the lines are that its width comes from `Item.across` says, and that is of who asked last: its widths may have been kept from before.)
+        const before = ctx.known;
+        defer ctx.known = before;
+        ctx.known = .{ .box = index, .around = .{ available.width, available.height }, .height = null, .quirk_height = available.quirk_height };
+        _ = try widths(ctx, index, null);
+    }
     // (What is in one that is wider than its ratio says, for what is in it, was a part of that width and stays so.)
     if (shrinks and !by_contents and turn.crosses and !block.holdsTable(tree, index) and !standsInAll(tree, own)) {
         const line = if (level.specified_height != null) known else if (tree.itemOf(own)) |item| block.numberOrNull(item.across.height) else null;
