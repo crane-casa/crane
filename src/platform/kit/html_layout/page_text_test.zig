@@ -338,6 +338,20 @@ test "the space before a letter that is not shown is one with the space that the
     };
 }
 
+test "the space that a text begins with is there behind an image whose margin takes back some of its room" {
+    var f = try open();
+    defer f.deinit();
+    const style = blockOf(300);
+    const box = try f.tree.element(3, "div", style);
+    var over = spanOf(style);
+    over.margin[1] = LayoutLength.fixed(-10);
+    const image = try f.tree.element(box, "img", over);
+    f.tree.setNatural(image, .{ .has_width = true, .width = 40, .has_height = true, .height = 20 });
+    const behind = try f.tree.text(box, " cd");
+    try f.start();
+    for ([_]f64{ 30, 40, 50, 60 }, 0..) |x, letter| try testing.expectEqual(x, (try of(&f, behind, letter)).caret.x);
+}
+
 test "a line that begins farther to the right than the one before it ends is a line of its own" {
     var f = try open();
     defer f.deinit();

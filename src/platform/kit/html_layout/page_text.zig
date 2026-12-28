@@ -875,7 +875,7 @@ pub const Asked = struct {
                 const rects = self.tree.fragmentsOf(box);
                 break :last rects[rects.len - 1];
             },
-            .atomic_inline => .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height },
+            .atomic_inline => .{ .x = box.x, .y = box.y, .width = box.width + @min(0, box.margin[style_mod.right]), .height = box.height },
             else => return false,
         };
         return rect.x >= last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack and rect.y < last.y + last.height and last.y < rect.y + rect.height;

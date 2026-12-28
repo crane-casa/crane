@@ -1721,10 +1721,18 @@ fn turnLogical(context: ?*anyopaque, id: LayoutNode, computed: *const ComputedSt
     const turns_float = isLogical(read.keyword(.float));
     const turns_clear = isLogical(read.keyword(.clear));
     const source = sourceOf(context);
-    const around = source.resolveRead(parentOf(context, id)) orelse return;
-    const held = (try source.readStyleOf(around.node, if (around.pseudo == .none) null else pseudoName(around.pseudo))) orelse return;
-    defer held.release();
-    if ((Read{ .style = held.style }).keyword(.direction) != .rtl) return;
+    // (An inline box, and one that is not there, is no containing block of a float: the block container is that they are in.)
+    var holder = id;
+    const is_turned = while (true) {
+        holder = parentOf(context, holder);
+        const around = source.resolveRead(holder) orelse return;
+        const held = (try source.readStyleOf(around.node, if (around.pseudo == .none) null else pseudoName(around.pseudo))) orelse return;
+        defer held.release();
+        const display = held.style.display();
+        if (display.box == .contents or display.box == .normal and display.outer == .inline_ and display.inner == .flow) continue;
+        break (Read{ .style = held.style }).keyword(.direction) == .rtl;
+    };
+    if (!is_turned) return;
     if (turns_float) out.float = if (out.float == .left) .right else .left;
     if (turns_clear) out.clear = if (out.clear == .left) .right else .left;
 }
