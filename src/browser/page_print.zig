@@ -117,7 +117,7 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     const by = printed.times;
     const width, const height = printed.size;
     const left, const top = printed.corner;
-    var margins: ?html.print_margins.Margins = if (request.margins_have) |templates| try html.print_margins.make(document, templates, printed.paper(), allocator) else null;
+    var margins: ?html.print_margins.Margins = if (request.margins_have != null or printed.boxes.contexts.len != 0) try html.print_margins.make(document, request.margins_have, &printed.boxes, printed.paper(), request.has_backgrounds, allocator) else null;
     defer if (margins) |*own| own.deinit();
     var pictures: std.ArrayList(html.page_picture.Picture) = .empty;
     defer {

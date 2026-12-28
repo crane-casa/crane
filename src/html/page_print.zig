@@ -37,14 +37,18 @@ pub const Printed = struct {
     size: [2]f64,
     corner: [2]f64,
     times: f64,
+    /// What the page has printed in its margins.
+    boxes: print_margins.Boxes,
 
     pub fn deinit(self: *Printed) void {
         self.picture.deinit();
+        self.boxes.deinit();
     }
 
     /// The paper as `print_margins` takes it.
     pub fn paper(self: *const Printed) print_margins.Paper {
-        return .{ .size = self.size, .top = self.corner[1], .bottom = self.size[1] - self.corner[1] - self.sheet.height / self.times, .count = self.count };
+        const left, const top = self.corner;
+        return .{ .size = self.size, .margins = .{ top, self.size[0] - left - self.sheet.width / self.times, self.size[1] - top - self.sheet.height / self.times, left }, .count = self.count };
     }
 };
 
@@ -104,8 +108,13 @@ pub fn of(document: *runtime.Instance, paper: Paper, allocator: Allocator) (Allo
         smaller = @max(1, box[0] / size[0], box[1] / size[1]);
         for (&corner, size, box) |*place, whole, own| place.* = (whole - own / smaller) / 2 + place.* / smaller;
     }
-    const picture, const sheets, const marks = try page_picture.make(document, .{ .paper = .{ .sheet = sheet, .has_backgrounds = paper.has_backgrounds } }, allocator) orelse return null;
-    return .{ .picture = picture, .count = sheets.count, .sheet = sheet.larger(sheets.times), .marks = marks, .size = size, .corner = corner, .times = sheets.times * smaller / paper.scale };
+    var boxes: print_margins.Boxes = try .of(document, allocator);
+    errdefer boxes.deinit();
+    const picture, const sheets, const marks = try page_picture.make(document, .{ .paper = .{ .sheet = sheet, .has_backgrounds = paper.has_backgrounds } }, allocator) orelse {
+        boxes.deinit();
+        return null;
+    };
+    return .{ .picture = picture, .boxes = boxes, .count = sheets.count, .sheet = sheet.larger(sheets.times), .marks = marks, .size = size, .corner = corner, .times = sheets.times * smaller / paper.scale };
 }
 
 /// What is left of a sheet between its margins, in px of the page; null for nothing.

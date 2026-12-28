@@ -143,7 +143,7 @@ fn read(session: *PageSession, params: P.printToPDF.Params) !page_print.Request 
         request.margins[i] = own;
     };
     if (params.landscape orelse false) std.mem.swap(f64, &request.width, &request.height);
-    if (params.displayHeaderFooter orelse false) request.margins_have = .{ .header = params.headerTemplate, .footer = params.footerTemplate, .has_backgrounds = request.has_backgrounds };
+    if (params.displayHeaderFooter orelse false) request.margins_have = .{ .header = params.headerTemplate, .footer = params.footerTemplate };
     // (PDF's own limit, at 72 units to the inch: ISO 32000-2, Annex C.)
     const most = 200;
     if (request.width > most or request.height > most) return session.fail("Printing failed");

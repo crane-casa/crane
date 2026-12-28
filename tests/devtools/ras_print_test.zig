@@ -13,7 +13,11 @@ const markup = "<!doctype html><html lang=en><title>A page</title><style>body{ma
     "<body><h1 id=one>First</h1><p id=screen>on a screen</p><p id=print>on paper</p><a href='#two'>to the second</a> <a href='https://example.com/'>out</a>" ++
     "<h1 id=two style='break-before:page'>Second</h1><p style='break-before:page'>third</p>" ++
     "<script>said=[];for(const t of ['beforeprint','afterprint'])addEventListener(t,()=>said.push(t+matchMedia('print').matches));matchMedia('print').onchange=e=>said.push('change'+e.matches)</script>";
-const pages = [_]events.Page{.{ "/page", markup, "" }};
+/// Boxes in the margins (CSS Paged Media 3 5): on every page, on the first alone, on left ones and on right ones.
+const reported = "<!doctype html><title>A report</title><style>html{color:#060}@page{margin:1in;@top-left{content:'Report'}@top-right{content:counter(page) '/' counter(pages,lower-roman)}" ++
+    "@bottom-center{content:'Page ' counter(page);color:#666}@left-middle{content:none}}@page:first{@top-left{content:none}@bottom-center{content:'Cover'}}@page:left{@bottom-left{content:'verso'}}" ++
+    "@page:right{@bottom-right{content:'\"r\" & <b>'}}@page:left:first{@top-center{content:'never'}}</style><p>one<p style='break-before:page'>two<p style='break-before:page'>three";
+const pages = [_]events.Page{ .{ "/page", markup, "" }, .{ "/report", reported, "" } };
 
 fn start(fx: *events.Fixture) !Tab {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
@@ -195,6 +199,34 @@ test "a header and a footer are on each sheet, with what a client writes there" 
         var texts: Texts = try .of(pdf);
         defer texts.deinit();
         try testing.expectEqualStrings("third\n", texts.pages[0]);
+    }
+}
+
+test "the boxes that a page has in its margins are printed, with the number of each page" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.go("/report");
+    const expected = [_][]const u8{
+        "one\n1\n/\niii\nCover\n\"r\" & <b>\n",
+        "two\nReport\n2\n/\niii\nverso\nPage \n2\n",
+        "three\nReport\n3\n/\niii\nPage \n3\n\"r\" & <b>\n",
+    };
+    {
+        const pdf = try file(page, .{});
+        defer testing.allocator.free(pdf);
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        try testing.expectEqual(expected.len, texts.pages.len);
+        for (expected, texts.pages) |own, text| try testing.expectEqualStrings(own, text);
+    }
+    {
+        // Beside a header that a client asks for.
+        const pdf = try file(page, .{ .displayHeaderFooter = true, .headerTemplate = "<b>H</b>", .footerTemplate = " ", .pageRanges = "2" });
+        defer testing.allocator.free(pdf);
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        try testing.expectEqualStrings("two\nH\nReport\n2\n/\niii\nverso\nPage \n2\n", texts.pages[0]);
     }
 }
 
