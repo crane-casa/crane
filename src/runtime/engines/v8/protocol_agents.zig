@@ -190,6 +190,8 @@ pub const ReadPathCounts = struct {
     /// its global (`document`, `window`, `self`, `frames`): run only for a
     /// call of the getter itself, never for a property read.
     window_cached_getter_calls: u64 = 0,
+    /// Calls of a getter whose answer its object keeps for the engine to read (kept_answers.zig).
+    kept_answer_getter_calls: u64 = 0,
     /// The promises that specifications' steps had made with what settles them (protocol.createPromise): one that no page can have is none that is needed
     /// (tests/v8/sites2_pipe_promises_test.zig).
     promises_made: u64 = 0,
@@ -444,6 +446,8 @@ pub const AgentRecord = struct {
     /// where a test asks that an ordinary read made no such call and that the
     /// call still happens where it must.
     read_path_counts: ReadPathCounts = .{},
+    /// While a clone is read, the objects that have an answer to get after it (kept_answers.zig `Owed`). BORROWED, on the stack of the read.
+    owed_answers: ?*@import("kept_answers.zig").Owed = null,
     /// GitHub #657, #665: the times this record was found in the registry,
     /// under its lock (recordOf, the accessors, `ownRecordOf` off the
     /// isolate's thread). Debug builds only (a test pins that a listener call
