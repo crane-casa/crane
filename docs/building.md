@@ -90,6 +90,14 @@ zig build build-cost -j2 -- --build=crane --against=docs/research/compile-figure
 
 It fails at 12 GB (`--limit=<bytes>` for another limit), and when the build holds a tenth more than in the last record of the same build, system and `-j` in the file. `--history=<file> --commit=<sha>` adds its own record. [`docs/research/compile-figures.jsonl`](research/compile-figures.jsonl) has the builds of commit `2b527ac0d`, from before the work on [#1453](https://github.com/crane-casa/crane/issues/1453), and those since.
 
+### The C libraries, sixteen files at a time
+
+What the compiler does for a small C file is mostly to read the headers. So the files of BoringSSL, mbedTLS, curl, libwebp and dav1d are compiled in units: a file that includes sixteen of them is compiled as one (`inUnits` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig)). That is for a build without optimization. A release compiles them one by one: its functions would be copied into those of their unit, and it would be another program. Some files stand alone, in a list beside each library: a file that gives a name of its own to another thing than a file before it, and one that says to the system's headers what it wants of them, by a macro before the first one.
+
+A new version of a library may bring one more of either. The first kind does not compile, and the error names it. The second kind compiles and gets other functions than it asks for, without a word, so `zig build check-c-files`, one of the lints, looks for it.
+
+V8's wrapper, one large C++ file, is compiled once for all programs of a Debug build.
+
 ### A Debug build in parts
 
 Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into four parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. So is every Debug `crane`, `crane-lib` and `crane-webdriver` made, and every test program with the browser in it.
@@ -104,14 +112,6 @@ On arm64 Linux and on macOS a Debug build has no debug information by default. W
 | `-Dstrip-programs=false`, with debug information | 6.2 minutes, 9.6 GB; then 3.8 minutes, 9.5 GB | 3.2 minutes, 6.5 GB; then 2.4 minutes, 6.5 GB |
 
 What a crash or a failed test says then has no names, and a line of it says which option gives them: `-Dstrip-programs=false` for a program, `-Dstrip-tests=false` for a test file. `-Dllvm-parts=<n>` sets the number of the parts; with 0 the compiler makes the program in one process as it does everywhere else.
-
-### The C libraries, sixteen files at a time
-
-What the compiler does for a small C file is mostly to read the headers. So the files of BoringSSL, mbedTLS, curl, libwebp and dav1d are compiled in units: a file that includes sixteen of them is compiled as one (`inUnits` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig)). That is for a build without optimization. A release compiles them one by one: its functions would be copied into those of their unit, and it would be another program. Some files stand alone, in a list beside each library: a file that gives a name of its own to another thing than a file before it, and one that says to the system's headers what it wants of them, by a macro before the first one.
-
-A new version of a library may bring one more of either. The first kind does not compile, and the error names it. The second kind compiles and gets other functions than it asks for, without a word, so `zig build check-c-files`, one of the lints, looks for it.
-
-V8's wrapper, one large C++ file, is compiled once for all programs of a Debug build.
 
 ## Getting V8
 
