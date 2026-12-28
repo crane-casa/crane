@@ -3938,7 +3938,24 @@ pub const ImageLimits = extern struct {
     max_dimension: u32,
     /// The largest width * height.
     max_pixels: u64,
+    /// Which colours the caller can take: a picture says which its numbers are
+    /// (an ICC profile, a PNG's cICP), and they are converted (GitHub #2011).
+    colors: Colors = .srgb,
+
+    pub const Colors = enum(u8) {
+        /// The nearest that sRGB has.
+        srgb = 0,
+        /// Display P3's, of a picture that has some that sRGB has no numbers for;
+        /// `DecodedImage.space` says so.
+        srgb_or_p3 = 1,
+        /// None: the numbers as the file has them, whatever it says they are
+        /// (HTML 8.11.2, colorSpaceConversion "none").
+        as_in_file = 2,
+    };
 };
+
+/// The colour space of a picture's numbers (CSS Color 4 10.2, 10.3).
+pub const ImageSpace = enum(u8) { srgb = 0, display_p3 = 1 };
 
 /// How a decode ended. HTML breaks an image only when "the image dimensions
 /// cannot be obtained"; once a decoder knows them, data that ends early or
@@ -3962,10 +3979,11 @@ pub const ImageDecodeStatus = enum(u8) {
 
 /// One decoded image: `width` x `height` pixels, rows top to bottom, each
 /// pixel R, G, B, A as 8-bit samples with straight (not premultiplied)
-/// alpha, in the image's own colour space - no colour management (decision
-/// 19: sRGB conversion only where a spec requires it). Of an animated image,
-/// its default image (the first frame). `pixels` (width * height * 4 bytes)
-/// is OWNED, allocated with the allocator `decodeImage` was given.
+/// alpha, in `space`. What the file says of its colours has been looked at: a
+/// profile of three primaries and a curve for each, or H.273's numbers; whatever
+/// else one says counts as sRGB (GitHub #2011). Of an animated image, its default
+/// image (the first frame). `pixels` (width * height * 4 bytes) is OWNED,
+/// allocated with the allocator `decodeImage` was given.
 pub const DecodedImage = extern struct {
     width: u32,
     height: u32,
@@ -3977,6 +3995,10 @@ pub const DecodedImage = extern struct {
     /// transparent black. False for a complete decode, and whenever a
     /// platform cannot tell.
     empty: bool,
+    /// What its numbers are, of those that `ImageLimits.colors` lets it have.
+    space: ImageSpace = .srgb,
+    /// They are others than the file's: who wants those asks for `.as_in_file`.
+    converted: bool = false,
 
     /// Memory for `len` bytes of pixels, with nothing written to it: a
     /// photograph's is megabytes, which `Allocator.alloc` and `free` each fill
