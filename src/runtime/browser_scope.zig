@@ -353,6 +353,9 @@ pub const BrowserScope = struct {
         /// documents, which an idle loop and a system short of memory free
         /// ([ruling sel667-49]).
         query_indexes,
+        /// dom.style.restyle_memo.Kept: the tables of the Browser's documents
+        /// that say what came of making a style again, freed as those are.
+        restyle_tables,
         /// dom.hyperlink_url.Recent: the urls that the Browser's links were
         /// asked for last, parsed (GitHub #963).
         link_urls,

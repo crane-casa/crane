@@ -2279,6 +2279,56 @@ noinline fn layoutIsTold(node: *NodeBase, document: *NodeBase) void {
     layout_source.changedIn(document, node.registeredInstance() orelse return, .style);
 }
 
+/// Who tells the layout of `document`, if it was laid out, of the elements that a change of `root`'s names reaches: the next update of its
+/// styles, which this is for, or the change itself (null).
+fn tellsLater(root: *NodeBase) ?*engine_mod.StyleEngine.InvalidationState {
+    const document = root.getNodeDocument() orelse return null;
+    const counts = refcount.countsOfDocumentNode(document) orelse return null;
+    if (!counts.version.layout_watch) return null;
+    const engine = hooks.engineOf(document.registeredInstance() orelse return null) orelse return null;
+    return engine.tellsLater();
+}
+
+/// `node`, whose cached style is `state`'s, was marked by a change of another element's names, and is of a document whose next update tells the
+/// layout of it (`tellsLater`). False: the layout is to hear of it now, as of one without a style, without a box, or in a closed details, to
+/// which no update comes; and of one that the marks above it do not lead to, as where those of an earlier change are still.
+fn isToldLater(later: *engine_mod.StyleEngine.InvalidationState, node: *NodeBase, state: *const element_style.ElementStyle) bool {
+    if ((if (state.cached) |*cached| cached.rendered else return false) != .yes) return false;
+    var at = node;
+    while (shadowIncludingParentElement(at)) |parent| : (at = parent) {
+        const walk = (styleOf(parent) orelse return false).walk;
+        if (!walk.descendants and !walk.subtree or details_contents.skips(parent, at)) return false;
+    }
+    if (later.untold == 0) {
+        later.last_untold = @max(1, later.last_untold +% 1);
+        later.untold = later.last_untold;
+    }
+    return true;
+}
+
+/// The layout hears of each element in `root`, and of itself, whose style is marked and was made by no update since: the marks on what is above
+/// them lead there.
+pub fn tellMarked(root: *NodeBase) void {
+    const document = if (root.node_type == NodeBase.DOCUMENT_NODE) root else root.getNodeDocument() orelse return;
+    var at: ?*NodeBase = root;
+    while (at) |node| {
+        var descend = true;
+        if (node.node_type == NodeBase.ELEMENT_NODE) {
+            const state = styleOf(node);
+            if (state) |own| if (own.walk.subtree) layoutIsTold(node, document);
+            descend = node == root or if (state) |own| own.walk.descendants else false;
+        }
+        at = nextInSubtree(node, root, descend);
+    }
+}
+
+/// ... and of every element in `root`: an update of them ended early.
+pub fn tellAll(root: *NodeBase) void {
+    const document = if (root.node_type == NodeBase.DOCUMENT_NODE) root else root.getNodeDocument() orelse return;
+    var at: ?*NodeBase = root;
+    while (at) |node| : (at = nextInSubtree(node, root, true)) if (node.node_type == NodeBase.ELEMENT_NODE) layoutIsTold(node, document);
+}
+
 /// The parent element in the shadow-including tree: a shadow root's host
 /// for the elements at the top of its tree; null at the document.
 fn shadowIncludingParentElement(node: *NodeBase) ?*NodeBase {
@@ -2625,7 +2675,7 @@ pub const StateReads = struct {
     pub fn mayAsk(self: StateReads, node: *NodeBase) bool {
         const known = self.known orelse return true;
         if (known.place.readers.whole or (known.place.hosts and node.is_shadow_host)) return true;
-        const probe: Probe = .of(&.{&known.place.readers});
+        var probe: Probe = .of(&.{&known.place.readers}, node);
         return probe.carriedBy(node);
     }
 
@@ -2682,7 +2732,7 @@ const Reports = struct {
         } else {
             self.own(element);
             if (relation.ancestor) {
-                const probe: Probe = .of(&.{subjects});
+                var probe: Probe = .of(&.{subjects}, element);
                 var at = nextInSubtree(element, element, true);
                 while (at) |node| : (at = nextInSubtree(node, element, true)) {
                     if (node.node_type == NodeBase.ELEMENT_NODE and probe.carriedBy(node)) self.own(node);
@@ -2899,11 +2949,17 @@ fn styleSerialOf(node: *NodeBase) u64 {
 /// combinator's the light tree: both are walked.
 fn invalidateDescendants(features: *Features, root: *NodeBase, sets: []const *const Subjects) bool {
     features.descendant_walks +%= 1;
-    const probe: Probe = .of(sets);
+    var probe: Probe = .of(sets, root);
+    const later = tellsLater(root);
     var at: ?*NodeBase = nextInSubtree(root, root, true);
     while (at) |node| : (at = nextInSubtree(node, root, true)) {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         if (!probe.carriedBy(node)) continue;
+        if (later) |untold| if (styleOf(node)) |state| {
+            if (!invalidateState(node, state, true, null)) return false;
+            if (!isToldLater(untold, node, state)) if (node.getNodeDocument()) |document| layoutHears(node, document);
+            continue;
+        };
         if (!invalidate(node, true)) return false;
     }
     return true;
@@ -2936,7 +2992,7 @@ fn nextInSubtree(node: *NodeBase, root: *NodeBase, descend: bool) ?*NodeBase {
     return null;
 }
 
-/// What a walk looks for in each element: a key of one of `sets` (Blink's
+/// What a walk that begins at or below `root` looks for in each element: a key of one of `sets` (Blink's
 /// InvalidationSet::InvalidatesElement, core/css/invalidation/
 /// invalidation_set.cc, which reads an element's id, classes, tag name or
 /// attributes only when the set holds that kind; and its Backing keeps one
@@ -2947,9 +3003,16 @@ const Probe = struct {
     /// The sets' one key, when together they hold one (interned:
     /// `Features.subject_keys`): compared, not hashed.
     single: ?[]const u8 = null,
+    /// Reads the elements, which are all of one Browser. (None installed: a fixture's.)
+    reader: ?element_data.NodeReader = null,
+    /// What was said of the class values met last, by their numbers: the rows of a list have the same ones.
+    asked: [16]Asked = @splat(.{}),
 
-    fn of(sets: []const *const Subjects) Probe {
+    const Asked = struct { value: attribute_values.ValueId = .empty, carried: bool = false };
+
+    fn of(sets: []const *const Subjects, root: *NodeBase) Probe {
         var probe: Probe = .{ .sets = sets };
+        if (root.registeredInstance()) |instance| probe.reader = .of(runtime.BrowserScope.ofInstance(instance));
         var single: ?[]const u8 = null;
         var many = false;
         for (sets) |set| {
@@ -2971,14 +3034,19 @@ const Probe = struct {
 
     /// Whether `node` carries a key of the sets - or may: an element with no
     /// data to read reads as carrying one.
-    fn carriedBy(self: *const Probe, node: *NodeBase) bool {
-        const element = node.registeredInstance() orelse return true;
-        const data = element_data.of(element) orelse return true;
-        if (self.kinds.tag and self.has(.tag, data.localName())) return true;
+    fn carriedBy(self: *Probe, node: *NodeBase) bool {
+        const reader = self.reader orelse return true;
         if (self.kinds.class) {
-            var classes: Tokens = .of(data.classValue());
-            while (classes.next()) |class| if (self.has(.class, class)) return true;
+            const value = reader.classIdOf(node);
+            if (value != .empty) {
+                const asked = &self.asked[@backingInt(value) % self.asked.len];
+                if (asked.value != value) asked.* = .{ .value = value, .carried = self.hasClassOf(reader.viewOf(node)) };
+                if (asked.carried) return true;
+            }
         }
+        if (!self.kinds.tag and !self.kinds.id and !self.kinds.attribute) return false;
+        const data = reader.viewOf(node);
+        if (self.kinds.tag and self.has(.tag, data.localName())) return true;
         if (self.kinds.id) {
             const id = data.idValue();
             if (id.len != 0 and self.has(.id, id)) return true;
@@ -2990,6 +3058,12 @@ const Probe = struct {
                 if (self.has(.attribute, attribute.local_name)) return true;
             }
         }
+        return false;
+    }
+
+    noinline fn hasClassOf(self: *const Probe, data: element_data.View) bool {
+        var classes: Tokens = .of(data.classValue());
+        while (classes.next()) |class| if (self.has(.class, class)) return true;
         return false;
     }
 
@@ -3184,8 +3258,8 @@ pub fn invalidateRuleSubjects(allocator: Allocator, document: *NodeBase, sheets:
 /// cannot be made.
 fn invalidateCarriers(features: *const Features, top: *NodeBase, uses: bool) bool {
     if (features.rule_subjects.keys.count() == 0 and features.rule_roots.keys.count() == 0) return true;
-    const subjects: Probe = .of(&.{&features.rule_subjects});
-    const roots: Probe = .of(&.{&features.rule_roots});
+    var subjects: Probe = .of(&.{&features.rule_subjects}, top);
+    var roots: Probe = .of(&.{&features.rule_roots}, top);
     // The node behind the element that the walk is in, whose names say all that is in it.
     var in_root = false;
     var behind: ?*NodeBase = null;
