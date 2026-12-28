@@ -2297,7 +2297,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     if (Effects.isFiltered(held.style) and isDocumentElement(element)) return 0;
     // (Nor has one that is laid out by more than its style: `ownDisplay`, `asItsText`, `skipsNothing`, `containAtomic`, `rememberedSize`.)
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
-    if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or ownDisplay(element) != .its_styles or showsItsText(element) or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
+    if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or ownDisplay(element) != .its_styles or showsItsText(element) or representsNothing(element) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style)) return 0;
     // (Nor which rules are for its first letter.)
     if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;

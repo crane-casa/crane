@@ -697,7 +697,9 @@ pub const Writer = struct {
                 var drawing = its.drawing;
                 if (!look.may_embolden) drawing.embolden = 0;
                 if (!look.may_lean) drawing.slant = 0;
-                return .{ .{ .font = its, .drawing = drawing }, its.file.glyphOf(character) };
+                const glyph = its.file.glyphOf(character);
+                // (page_fonts.zig `fill`.)
+                return .{ .{ .font = its, .drawing = drawing }, if (glyph == 0 and character == 0x2011) its.file.glyphOf(0x2010) else glyph };
             },
             .installed => |face| {
                 // (Nobody sees a space, which a font may have as a letter without a line, or not at all: that of ideographs is in no font here.)

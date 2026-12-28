@@ -361,6 +361,11 @@ pub const PageFonts = struct {
             page.units[0xA0] = page.units[' '];
             page.owners[0xA0] = page.owners[' '];
         }
+        // (A hyphen where no line ends is one like any other: the first font that has either shows it, as HarfBuzz has it.)
+        if (number == 0x20 and page.owners[0x10] != nobody and page.owners[0x11] > page.owners[0x10]) {
+            page.units[0x11] = page.units[0x10];
+            page.owners[0x11] = page.owners[0x10];
+        }
     }
 };
 
