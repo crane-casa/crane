@@ -31,7 +31,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     const width = level.child_available.width;
     const known = level.child_available.height;
     // (One that is as wide as its contents has no width that a part of it could be of; that of a ratio is one, as a height by a ratio is: CSS Sizing 4 5.1.)
-    const shrinks = isByContents(tree.get(index), block.givenTo(tree, index).width, available.width);
+    const shrinks = isWideByContents(ctx, index, level, available);
     const by_contents = shrinks and level.style.aspect_ratio <= 0;
     // (The paddings that it has are the element's, and are of what those of this are. The layout cache does not know of it.)
     const sides = ctx.sides;
@@ -44,10 +44,11 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     }
     var high = (if (std.math.isNan(block.givenTo(tree, index).width)) saidOfTable(tree, index, level.style, available.width, ctx.sides.of) else null) orelse width;
     // (What is in one that is wider than its ratio says, for what is in it, was a part of that width and stays so.)
-    if (shrinks and !by_contents and turn.crosses and !block.holdsTable(tree, index) and !isColumn(tree.get(own).style)) if (tree.itemOf(own)) |item| if (!std.math.isNan(item.across.height)) {
+    if (shrinks and !by_contents and turn.crosses and !block.holdsTable(tree, index) and !isColumn(tree.get(own).style)) {
+        const line = if (level.specified_height != null) known else if (tree.itemOf(own)) |item| block.numberOrNull(item.across.height) else null;
         const pad = tree.get(index).padding;
-        high = @min(high, block.ratioWidth(level.style, item.across.height, style_mod.sizingExtra(level.style, pad, level.style.border, true), style_mod.sizingExtra(level.style, pad, level.style.border, false)));
-    };
+        if (line) |length| high = @min(high, block.ratioWidth(level.style, length, style_mod.sizingExtra(level.style, pad, level.style.border, true), style_mod.sizingExtra(level.style, pad, level.style.border, false)));
+    }
     // (What is asked of its contents before it is laid out is asked of them as they will be: `block.heightOf`.)
     (try tree.keepItem(ctx.allocator, own)).offered = if (turn.crosses and !by_contents) .{ .height = high, .definite = true } else .{ .by_contents = true };
     var needed: f64 = 0;
@@ -241,8 +242,15 @@ fn percentsOf(style: *const platform.LayoutStyle, of: f64) [2]f64 {
 }
 
 /// Whether nothing says how wide `box` is, but what is in it. (A table that says it is asked for its least width all the same, and counts as one that shrinks.)
-fn isByContents(box: *const box_tree.Box, given_width: f64, basis: ?f64) bool {
-    return box.flags.shrink and std.math.isNan(given_width) and box.style.width.kind != .stretch and style_mod.resolve(box.style, box.style.width, basis) == null;
+fn isByContents(box: *const box_tree.Box, style: *const platform.LayoutStyle, given_width: f64, basis: ?f64) bool {
+    return box.flags.shrink and std.math.isNan(given_width) and style.width.kind != .stretch and style_mod.resolve(style, style.width, basis) == null;
+}
+
+/// The same of box `index` as it is laid out now: one that is stretched has a width in the style of `level`, and one that is positioned may have it from its insets.
+fn isWideByContents(ctx: *const block.Context, index: Index, level: *const block.Midway, available: *const block.Available) bool {
+    const box = ctx.tree.get(index);
+    if (box.out_of_flow.isPositioned() and ctx.placing.width != null) return false;
+    return isByContents(box, level.style, block.givenTo(ctx.tree, index).width, available.width);
 }
 
 /// How long the lines of turned box `own` are where `index` around it has a ratio and says nothing of its height. One that has a width goes by that, and its lines are no shorter than
@@ -250,7 +258,7 @@ fn isByContents(box: *const box_tree.Box, given_width: f64, basis: ?f64) bool {
 fn byRatio(ctx: *block.Context, index: Index, own: Index, level: *block.Midway, available: *const block.Available) Allocator.Error!f64 {
     const tree = ctx.tree;
     const across = &tree.itemOf(own).?.across;
-    if (isByContents(tree.get(index), block.givenTo(tree, index).width, available.width) and !std.math.isNan(across.height)) {
+    if (isWideByContents(ctx, index, level, available) and !std.math.isNan(across.height)) {
         level.ratio_height = across.height;
         return across.height;
     }
@@ -313,7 +321,7 @@ pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?bloc
     const measured = &tree.itemOf(index).?.measured;
     const box = tree.get(index);
     const pad = style_mod.paddings(box.style, measured.available_width);
-    const is_by_contents = isByContents(box, measured.given_width, measured.available_width);
+    const is_by_contents = isByContents(box, box.style, measured.given_width, measured.available_width);
     // (Its width says it then: `byRatio`.)
     if (box.style.aspect_ratio > 0 and !is_by_contents) return null;
     const offered = tree.itemOf(own).?.offered;
