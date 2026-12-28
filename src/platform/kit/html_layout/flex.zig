@@ -318,6 +318,10 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
     if (box.replaced != .no or box.style.visibility == .collapse or before.widths_by_height or before.measured_before or before.widths_moved or !std.math.isNan(before.across.height)) return false;
     // (What a subgrid tells its grid is not in its own sizes.)
     if (isMeasuredOtherwise(tree, index) or tree.subgridNumber(index) != 0) return false;
+    // (How long its lines want to be where they cross those of the container: `turned.linesOf`.)
+    const own = tree.turnedIn(index);
+    const lines: ?box_tree.Item = if (own != box_tree.none and block.crossesLines(box.style)) (tree.itemOf(own) orelse return false).* else null;
+    if (lines) |was| if (was.widths_by_height) return false;
     if (!std.math.isNan(before.least)) {
         const known = ctx.known;
         // (Lines that go down in it are as long as there is room in its container: `block.heightsOf`.)
@@ -346,6 +350,10 @@ pub noinline fn answersAsBefore(ctx: *block.Context, index: Index) Allocator.Err
         ctx.measuring = measuring;
         const now = &tree.itemOf(index).?.measured;
         if (now.width != measured.width or now.height != measured.height or now.contents != measured.contents or !box_tree.Item.same(now.baseline, measured.baseline)) return false;
+        if (lines) |was| if (!std.math.isNan(was.least) and try turned.linesOf(ctx, index) != null) {
+            const asked = tree.itemOf(own).?;
+            if (asked.least != was.least or asked.most != was.most) return false;
+        };
     }
     offer.width = box.cache.width;
     offer.height = block.numberOrNull(box.cache.height);
@@ -726,6 +734,7 @@ const Flex = struct {
                     .available_height = self.offer.height orelse nan,
                     .height = record.offered.height,
                     .definite = record.offered.definite,
+                    .asked = self.offer.baseline,
                     .width = item.cross,
                     .baseline = tree.baselineOf(item.box),
                 };
@@ -1372,7 +1381,7 @@ const Flex = struct {
         if (item.asks and self.ctx.tree.get(item.box).replaced == .no and !self.isWideByHeight(item)) return false;
         const record = self.ctx.tree.itemOf(item.box).?;
         const offered = self.givenTo(item, nan);
-        const question: box_tree.Item.Across = .{ .available_width = self.offer.width, .available_height = self.offer.height orelse nan, .height = offered.height, .definite = offered.definite };
+        const question: box_tree.Item.Across = .{ .available_width = self.offer.width, .available_height = self.offer.height orelse nan, .height = offered.height, .definite = offered.definite, .asked = self.baselineAsked(item) };
         if (record.across.isOf(&question) or self.ctx.tree.recallAcross(item.box, &question)) {
             item.cross = record.across.width;
             item.across = .known;

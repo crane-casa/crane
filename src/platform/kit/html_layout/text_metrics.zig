@@ -101,21 +101,28 @@ pub const Face = struct {
         large_as_small,
         /// Nothing is between two of them beside their advances (`font-kerning: none`).
         apart,
+        /// They run from right to left, letters that go the other way too (font_kerning.zig `backwards`). (Of one of the page's own fonts: APPROXIMATION, as any other text.)
+        backwards,
 
         /// How the letters of a text in `style` are, whose font is one of the page's own or not.
         fn of(style: *const platform.LayoutStyle, is_of_page: bool) How {
             if (style.letters == .upright) return .upright;
             return switch (style.capitals) {
-                .as_written => if (style.without_kerning and !is_of_page) .apart else .as_it_is,
+                .as_written => if (style.without_kerning and !is_of_page) .apart else if (style.unicode_bidi != .normal and !is_of_page) .ofOrder(style) else .as_it_is,
                 .small => .small_capitals,
                 .all => .all_small_capitals,
                 .large => .large_as_small,
             };
         }
 
+        fn ofOrder(style: *const platform.LayoutStyle) How {
+            const is_forced = style.unicode_bidi == .bidi_override or style.unicode_bidi == .isolate_override;
+            return if (is_forced and style.direction == .rtl) .backwards else .as_it_is;
+        }
+
         pub fn capitals(self: How) platform.LayoutStyle.Capitals {
             return switch (self) {
-                .as_it_is, .upright, .apart => .as_written,
+                .as_it_is, .upright, .apart, .backwards => .as_written,
                 .small_capitals => .small,
                 .all_small_capitals => .all,
                 .large_as_small => .large,
@@ -181,6 +188,9 @@ const shown_faces = faces: {
     var out: [ways.len][all.len]Face = undefined;
     for (ways, &out) |how, *faces| for (all, faces) |face, *own| {
         own.* = .shown(face, how);
+        if (how == .backwards) own.kerning = &struct {
+            const seen: font_kerning.Kerning = .backwards(face.kerning);
+        }.seen;
     };
     break :faces out;
 };

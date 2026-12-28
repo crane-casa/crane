@@ -21,6 +21,7 @@ const focus = @import("focus.zig");
 const form_associated = @import("form_associated.zig");
 const option_view = @import("forms/option_view.zig");
 const layout_reads = @import("layout_reads.zig");
+const line_axes = @import("line_axes.zig");
 const page_lines = @import("page_lines.zig");
 const scrolling = @import("scrolling.zig");
 const user_scroll = @import("user_scroll.zig");
@@ -197,7 +198,7 @@ fn show(caret: Caret) void {
     else
         dom.selection.caretOf((interfaces.Document.call_getSelection(of) catch return) orelse return) orelse return;
     const line = page_lines.lineOf(at) orelse return;
-    scrolling.revealArea(line.node, .{ .left = line.caret.x, .top = line.line.y, .right = line.caret.x, .bottom = line.line.y + line.line.height }, by_the_least);
+    scrolling.revealArea(line.node, line_axes.areaOf(&line.caret, &line.line), by_the_least);
 }
 
 /// How far a page key takes the caret of the editing host `host`: as far as it scrolls the box that shows the least of it.
@@ -205,31 +206,37 @@ pub fn pageOf(host: *Instance) f64 {
     if (!has_layout) return 0;
     const document = documentOf(host) orelse return 0;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return 0;
-    var height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
+    // (Its lines stand beside one another in a vertical text.)
+    const across = line_axes.LineAxes.of(host) == .across;
+    var size: f64 = @floatFromInt((if (across) interfaces.Window.get_innerHeight(window) else interfaces.Window.get_innerWidth(window)) catch 0);
     // (A host in a line has no client box.)
-    if (layout_reads.boxSize(host)) |box| if (box.client.height > 0) {
-        height = @min(height, box.client.height);
-    };
+    if (layout_reads.boxSize(host)) |box| {
+        const own = if (across) box.client.height else box.client.width;
+        if (own > 0) size = @min(size, own);
+    }
     var at = host;
-    while (layout_reads.clipAround(at, null)) |clip| : (at = clip.element) height = @min(height, clip.bottom - clip.top);
-    return user_scroll.pageStep(height);
+    while (layout_reads.clipAround(at, null)) |clip| : (at = clip.element) size = @min(size, if (across) clip.bottom - clip.top else clip.right - clip.left);
+    return user_scroll.pageStep(size);
 }
 
-/// A page key has taken the caret of the selection of `document` `distance` pixels down: the nearest box around it that has more
+/// A page key has taken the caret of the selection of `document` `distance` pixels down, or in a vertical text to its side: the nearest box around it that has more
 /// than it shows scrolls by as much, or else the window, and the caret stays where its user looks. So the next page of the text
 /// is seen with the first press. (Chrome 160 has the line of the caret at the top of the box, and leaves out a line that was not
 /// seen yet; Firefox 162 scrolls a text area by the least, and an editing host by a page with its caret left behind.)
 pub fn goAlong(document: *Instance, distance: f64) void {
     if (!has_layout) return;
     const caret = dom.selection.caretOf((interfaces.Document.call_getSelection(document) catch return) orelse return) orelse return;
-    var at = (page_lines.lineOf(caret) orelse return).node;
+    const line = page_lines.lineOf(caret) orelse return;
+    const across = !line_axes.crosses(&line.caret);
+    var at = line.node;
     while (layout_reads.clipAround(at, null)) |clip| : (at = clip.element) {
         const box = layout_reads.layoutBox(clip.element) orelse continue;
-        if (box.scroll_top_max == 0) continue;
-        _ = scrolling.scrollElement(clip.element, null, layout_reads.scrollPosition(clip.element).y + distance);
+        if ((if (across) box.scroll_top_max else box.scroll_left_max) == 0) continue;
+        const scrolled = layout_reads.scrollPosition(clip.element);
+        _ = if (across) scrolling.scrollElement(clip.element, null, scrolled.y + distance) else scrolling.scrollElement(clip.element, scrolled.x + distance, null);
         return;
     }
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
     const before = layout_reads.viewportScrollPosition(document) orelse return;
-    dom.window_globals.performScroll(window, before.x, before.y + distance, .user);
+    dom.window_globals.performScroll(window, if (across) before.x else before.x + distance, if (across) before.y + distance else before.y, .user);
 }

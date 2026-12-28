@@ -1436,7 +1436,7 @@ pub const Midway = struct {
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         } else {
             // A table's auto width is its content's (CSS Tables 3 3.9.1):
-            // shrink-to-fit. So is a button's: "if the computed value of
+            // shrink-to-fit, but between two insets where its alignment says `stretch`. So is a button's: "if the computed value of
             // 'inline-size' is 'auto', then the used value is the fit-content inline size"
             // (HTML 15.5.3), but between two insets (Chrome and Firefox); and a list box's, of
             // which the text says nothing, in all three browsers. And so is that
@@ -1444,7 +1444,7 @@ pub const Midway = struct {
             // or the rows, make it, its "block size" (CSS Writing Modes 4 7.3); and of what is aligned
             // in the room beside it.
             const of_contents = isOfContents(across) or box.html_role.isButton() or box.html_role == .list_box or (crossesLines(style) and (box.isItemContainer() or tree.turnedIn(index) != box_tree.none));
-            const width_mode: WidthMode = if (part == .table) .shrink else if (stretched != null) .normal else if (of_contents or holds_table) .shrink else mode;
+            const width_mode: WidthMode = if (stretched != null) .normal else if (part == .table or of_contents or holds_table) .shrink else mode;
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
@@ -1856,7 +1856,7 @@ pub const Midway = struct {
     /// CSS Contain 2 3.2: size containment lays the contents out but sizes the box
     /// as if it had none - its auto height is contain-intrinsic-height (CSS Sizing
     /// 4 5.1), else 0, and that of a list box is of its rows.
-    fn contained(tree: *const Tree, index: Index, contents: f64) f64 {
+    pub fn contained(tree: *const Tree, index: Index, contents: f64) f64 {
         const box = tree.get(index);
         if (!style_mod.holdsHeight(box.style) or box.replaced != .no) return contents;
         const said = box.style.contain_intrinsic_height;
@@ -3011,8 +3011,10 @@ fn heightIn(ctx: *const Context, index: Index) ?f64 {
 /// The two heights that the widths of item `index` may be of.
 fn heightsOf(ctx: *const Context, index: Index) box_tree.Item.Heights {
     const own = optional(definiteHeight(ctx, index));
-    // (Nothing in a grid container has a percentage of what is around that. And lines that go down are as long as there is room in that.)
-    if (grid.isByRoom(ctx.tree.get(index), 1) or crossesLines(ctx.tree.get(index).style)) return .{ .own = own, .passed = optional(definiteHeight(ctx, ctx.tree.get(index).parent)) };
+    // (Lines that go down are as long as there is room in what is around them, and in their own layout that is what was offered: turned.zig `widths`.)
+    if (crossesLines(ctx.tree.get(index).style)) return .{ .own = own, .passed = optional(if (ctx.known.box == index) ctx.known.around[1] else definiteHeight(ctx, ctx.tree.get(index).parent)) };
+    // (Nothing in a grid container has a percentage of what is around that.)
+    if (grid.isByRoom(ctx.tree.get(index), 1)) return .{ .own = own, .passed = optional(definiteHeight(ctx, ctx.tree.get(index).parent)) };
     return .{ .own = own, .passed = if (ctx.quirks == .quirks) optional(heightIn(ctx, index)) else own };
 }
 
@@ -3115,7 +3117,7 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const across = ctx.across;
     if (columns.asksFor(ctx.tree.get(index).style)) ctx.across = .{};
     if (ctx.tree.turnedIn(index) != box_tree.none) {
-        out = try turned.widths(ctx, index);
+        out = try turned.widths(ctx, index, null);
     } else if (ctx.tree.get(index).isFlexContainer()) {
         out = try flex.intrinsic(ctx, index);
     } else if (ctx.tree.get(index).part() == .table) {
@@ -3581,8 +3583,8 @@ const Alignment = struct {
     }
 
     /// Whether the size of `box` is what its insets leave where it is automatic: not one with a natural size, nor a table, unless it says `stretch`. The
-    /// form controls that have a size of HTML's own are stretched (Chrome, Firefox, Safari), but the bars of a progress and a meter are not (Chrome and
-    /// Safari).
+    /// form controls that have a size of HTML's own are stretched (Chrome, Firefox, Safari), and so are the bars of a progress and a meter, whose sizes are those of
+    /// HTML's style sheet, where a page says `auto`.
     fn isFilledBy(self: Alignment, tree: *const Tree, index: Index) bool {
         const box = tree.get(index);
         return switch (self.fills) {
@@ -3590,8 +3592,8 @@ const Alignment = struct {
             .all => true,
             .what_has_no_size => switch (box.replaced) {
                 .no => box.style.display.inner != .table and !holdsTable(tree, index),
-                .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
-                .image, .video, .canvas, .iframe, .frame, .embed, .object, .svg, .audio, .image_input, .meter, .progress => false,
+                .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select, .meter, .progress => true,
+                .image, .video, .canvas, .iframe, .frame, .embed, .object, .svg, .audio, .image_input => false,
             },
         };
     }
