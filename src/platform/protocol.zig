@@ -1645,8 +1645,10 @@ pub inline fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*Browse
 
 /// Read ahead what takes long to read of the trust store, on a thread of its
 /// own: `systemTrustAnchors` then finds it, or waits for what is left of it.
-/// For a program that knows it will speak TLS, or most likely will: a client
-/// has come. The thread, OWNED until `joinThread`, for the one who asks first;
+/// For a program that knows it will speak TLS: it was started for an https
+/// page, or a transfer to an https server begins (fetch/network/
+/// trust_ahead.zig). The thread, OWNED until `joinThread`, for the one who
+/// asks first;
 /// null for every other, and on a platform whose store is read in no time.
 /// Any thread.
 pub inline fn readTrustAnchorsAhead() ?Thread {

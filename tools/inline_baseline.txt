@@ -122,7 +122,7 @@
 5 src/html/form_associated.zig
 2 src/html/forms/held_elements.zig
 2 src/html/forms/validity.zig
-23 src/html/inner_text.zig
+22 src/html/inner_text.zig
 15 src/html/markup.zig
 3 src/html/parser/fast_fragment.zig
 2 src/html/parser/tag_name_intern.zig
@@ -142,7 +142,7 @@
 1 src/infra/set.zig
 6 src/infra/string.zig
 4 src/infra/wtf8.zig
-2 src/mimesniff/mime_type.zig
+1 src/mimesniff/mime_type.zig
 2 src/mimesniff/predicates.zig
 2 src/mimesniff/sniffing.zig
 1 src/mimesniff/string_pool.zig
@@ -159,7 +159,7 @@
 1 src/platform/kit/html_layout/line_breaks.zig
 2 src/platform/kit/html_layout/root.zig
 2 src/platform/kit/html_layout/style.zig
-5 src/platform/kit/html_layout/text_metrics.zig
+4 src/platform/kit/html_layout/text_metrics.zig
 7 src/platform/kit/image_codecs/avif_colors.zig
 19 src/platform/kit/image_codecs/jpeg_kernels.zig
 2 src/platform/kit/inflate/root.zig
@@ -209,7 +209,7 @@
 1 src/runtime/engines/v8/world_members.zig
 1 src/runtime/engines/v8/world_records.zig
 36 src/runtime/engines/v8/wrapper_cache.zig
-20 src/runtime/engines/v8/young_objects.zig
+17 src/runtime/engines/v8/young_objects.zig
 2 src/runtime/exception_text.zig
 17 src/runtime/gc_integration.zig
 3 src/runtime/heap/classes.zig

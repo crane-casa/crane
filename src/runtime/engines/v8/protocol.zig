@@ -1228,6 +1228,7 @@ pub fn newDOMException(realm: Context, exception_name: []const u8, message: []co
 pub fn createPromise(realm: Context) Error!engine.PromiseCapability {
     const entered = try enter(realm);
     defer entered.leave();
+    protocol_agents.countReadPath(entered.isolate, "promises_made");
     const state = v8_engine.v8CreatePromise(@ptrCast(entered.context()), protocol_agents.allocatorOf(entered.isolate)) catch |err| return protocolError(err);
     // The capability owns the promise's Global; capabilityPromise reads it
     // from the state, which every copy of the capability shares.
@@ -1700,6 +1701,10 @@ pub fn structuredSerializeWithTransfer(realm: Context, value: JSValue, transfer_
 
 pub fn structuredDeserializeWithTransfer(realm: Context, serialized: []const u8, array_buffers: []const []const u8, transferred: []const *Instance) Error!Owned {
     return structuredDeserializeWithOptions(realm, serialized, .{ .array_buffers = array_buffers, .transferred = transferred });
+}
+
+pub fn clonePlainData(realm: Context, value: JSValue) Error!?Owned {
+    return owned((structured_serialization.clonePlainData(realm, value) catch |err| return protocolError(err)) orelse return null);
 }
 
 pub fn structuredDeserializeWithOptions(realm: Context, serialized: []const u8, options: engine.StructuredDeserializeOptions) Error!Owned {
@@ -2179,6 +2184,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "script_traces_shared", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 1)) else 0 },
         .{ .name = "script_traces_alive", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 2)) else 0 },
         .{ .name = "throws_with_no_message", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 3)) else 0 },
+        .{ .name = "plain_clones", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_PlainClones(isolate)) else 0 },
         .{ .name = "plain_pairs_read", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_PlainPairsRead(isolate)) else 0 },
         .{ .name = "dictionary_shapes_learned", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryShapesLearned(isolate)) else 0 },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },

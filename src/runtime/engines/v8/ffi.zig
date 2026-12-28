@@ -2177,6 +2177,20 @@ pub const PairRead = extern struct {
 pub extern fn v8_FunctionCallbackInfo_ReadPairs(info: *const FunctionCallbackInfo, index: c_int, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
 /// The same of `value`, BORROWED.
 pub extern fn v8_Value_ReadPairs(isolate: *Isolate, value: *const Value, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
+/// Argument `index` of the call `info`, a plain array of texts of ASCII or of small integers: how many, each the `name` of one of `texts`. Below zero,
+/// with nothing done that anybody can tell, for any other value, as for `v8_FunctionCallbackInfo_ReadPairs`.
+pub extern fn v8_FunctionCallbackInfo_ReadTexts(info: *const FunctionCallbackInfo, index: c_int, text: [*]u8, size: u32, texts: [*]PairRead, most: u32) c_int;
+/// The clone of a platform object for `v8_Value_ClonePlainData`: `make` answers its wrapper, the wrapper cache's, BORROWED, or null when it has none this way. It runs
+/// no script.
+pub const PlatformClone = extern struct {
+    data: ?*anyopaque,
+    make: *const fn (data: ?*anyopaque, object: *const Value) callconv(.c) ?*const Value,
+};
+/// The clone of `value` that structuredClone gives in the current context, where it is plain data through and through (v8_wrapper.cpp "PLAIN DATA, CLONED WHERE IT
+/// IS"): OWNED. Null for any other value, with nothing done that anybody can tell and nothing thrown.
+pub extern fn v8_Value_ClonePlainData(isolate: *Isolate, value: *const Value, platform: *const PlatformClone) ?*Value;
+/// How many clones `isolate` made so (tests).
+pub extern fn v8_Debug_PlainClones(isolate: *Isolate) u64;
 /// How many objects and arrays `isolate` read so (tests).
 pub extern fn v8_Debug_PlainPairsRead(isolate: *Isolate) u64;
 /// Whether a page that goes over argument `index` of the call `info` is given the pairs that the object has whose wrapper it is: `entries` is its
@@ -3018,6 +3032,8 @@ pub extern fn v8_ArrayBufferView_Buffer(view: *Value) ?*Value;
 pub extern fn v8_ArrayBufferView_New(kind: ViewKind, buffer: *Value, byte_offset: usize, length: usize) ?*Value;
 /// AllocateArrayBuffer(%ArrayBuffer%, byteLength). New owned Global, or null on failure.
 pub extern fn v8_ArrayBuffer_Allocate(byte_length: usize) ?*Value;
+/// A new one with a copy of the bytes. Null where there is no memory for them.
+pub extern fn v8_ArrayBuffer_OfBytes(bytes: [*]const u8, length: usize) ?*Value;
 /// Streams § 8.3 CanTransferArrayBuffer(O).
 pub extern fn v8_ArrayBuffer_CanTransfer(buffer: *Value) bool;
 /// Streams § 8.3 TransferArrayBuffer(O): detach and return a new owned
@@ -6186,7 +6202,7 @@ pub const ScriptStream = opaque {};
 /// A streaming parse in `isolate` (entered); `bounded`: the copies of its text
 /// count under the process's bound, and it is refused what would pass it.
 /// `module`: it is parsed as a module's.
-/// `status`: 1 made; -1 busy (the process's four slots are held); -2 out of memory.
+/// `status`: 1 made; -1 busy (the process's slots are held: four, or as many as V8 has worker threads for a `bounded` one); -2 out of memory.
 pub extern fn v8_ScriptStream_New(isolate: *Isolate, bounded: bool, module: bool, status: *c_int) ?*ScriptStream;
 /// The parse, start to stop, on its own thread - never the agent's.
 pub extern fn v8_ScriptStream_Run(stream: *ScriptStream) void;
@@ -6208,6 +6224,7 @@ pub extern fn v8_ScriptStream_Delete(stream: *ScriptStream) void;
 pub extern fn v8_ScriptStream_BytesHeld() usize;
 /// The process's slots held (tests).
 pub extern fn v8_ScriptStream_SlotsInUse() c_int;
+pub extern fn v8_ScriptStream_SlotsOfWhole() c_int;
 // ---- end lane: orb1 ----
 
 // ---- lane: wasmweb1 (WebAssembly Web API 2: compileStreaming, instantiateStreaming) ----

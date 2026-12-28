@@ -1313,6 +1313,31 @@ pub fn pairsArgument(comptime Union: type, info: *const v8.FunctionCallbackInfo,
     return plainPairs(Union, v8.v8_layout.isolateOf(info), .{ .argument = .{ .info = info, .index = index } });
 }
 
+/// Whether the parameter type `Value` is a sequence whose items may be a USVString among other things: a Blob's parts.
+pub fn takesTexts(comptime Value: type) bool {
+    comptime {
+        if (@typeInfo(Value) != .pointer or @typeInfo(Value).pointer.size != .slice) return false;
+        const Item = std.meta.Elem(Value);
+        return @typeInfo(Item) == .@"union" and @hasField(Item, "usvstring") and @FieldType(Item, "usvstring") == runtime.USVString;
+    }
+}
+
+/// Argument `index` of the call `info` for the parameter type `Value`, which `takesTexts`, when it is a plain array of texts of ASCII: each has the
+/// union's member of the strings (WebIDL 3.2.25 step 14). LENT: the agent's room's, until its next such read. Null for any other value.
+pub fn textsArgument(comptime Value: type, info: *const v8.FunctionCallbackInfo, index: c_int) ?Value {
+    const Item = std.meta.Elem(Value);
+    const storage = @import("isolate_templates.zig").getTemplateStorage(v8.v8_layout.isolateOf(info)) orelse return null;
+    const room = storage.pairs orelse firstPairs(storage) orelse return null;
+    // The items are in the place of a read's pairs, as many as it has room for.
+    comptime std.debug.assert(@alignOf(Item) <= @alignOf(PairsRoom.Pair));
+    const most = comptime @min(room.reads.len, @sizeOf(@TypeOf(room.pairs)) / @sizeOf(Item));
+    const count = v8.v8_FunctionCallbackInfo_ReadTexts(info, index, &room.text, room.text.len, &room.reads, most);
+    if (count < 0) return null;
+    const items = @as([*]Item, @ptrCast(&room.pairs))[0..@intCast(count)];
+    for (items, room.reads[0..items.len]) |*item, read| item.* = .{ .usvstring = room.textAt(read.name, read.name_length) };
+    return items;
+}
+
 /// `lent`, what `plainPairs` read or a part of it, as the conversion's caller frees it (`interface.freeConvertedArg`). OWNED.
 fn ownedPairs(comptime T: type, allocator: std.mem.Allocator, lent: T) error{OutOfMemory}!T {
     if (T == []const u8) return allocator.dupe(u8, lent);
