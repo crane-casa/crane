@@ -25,6 +25,7 @@
 //! ```
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 // No thread-local signal stack: Zig std's default (`signal_stack_size`,
 // 1 << 18) is a 256 KB thread-local array, which every thread that touches
@@ -44,7 +45,7 @@ const Server = webdriver.Server;
 const Config = webdriver.Config;
 
 /// Zig 0.16 removed std.heap.GeneralPurposeAllocator and std.process.argsAlloc:
-/// std.process.Init carries the gpa (std.start's DebugAllocator in Debug builds,
+/// std.process.Init carries the gpa (std.start's allocator of a safe build,
 /// which reports leaks when main returns, as the GPA's deinit did), the argument
 /// vector and the process Io.
 pub fn main(init: std.process.Init) !void {
@@ -80,7 +81,8 @@ pub fn main(init: std.process.Init) !void {
     // Adopt the Io std.start built rather than letting host.io() build a second
     // one (src/platform/host.zig: one Io.Threaded per process).
     host.adopt(init.io);
-    const allocator = init.gpa;
+    // direct-allocator: the program's own, as `crane` has it (tools/crane.zig); init's gpa, which checks each use of its memory in a safe release too, is a Debug build's, and finds its leaks
+    const allocator = if (builtin.mode == .debug) init.gpa else std.heap.c_allocator;
 
     const config: Config = switch (Config.parse(rest)) {
         .run => |c| c,
