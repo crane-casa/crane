@@ -540,7 +540,7 @@ pub const NodeBase = extern struct {
         /// ... and whether an outermost svg element did, which gets a `load` with the document's (dom.svg_load_event).
         svg_seen: bool = false,
 
-        _unused: u10 = 0,
+        _unused: u9 = 0,
 
         /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u8;
