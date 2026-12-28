@@ -3992,7 +3992,6 @@ pub fn build(b: *std.Build) void {
     // that installs the kit's image codecs for any target.
     const libraries = kit_build.libraries(b, target, optimize, null, platform_build.prepareC(target), .{
         .options = kit_options,
-        .without = platform_without,
         .image_codecs_step = true,
         .cxx = kitCxxLibrary(b, &engine),
     });
@@ -10946,7 +10945,6 @@ fn runnerGraph(b: *std.Build, target: std.Build.ResolvedTarget, runner: runner_b
     if (runner.modes.crane_modules != runner.modes.root) config.module_mode = runner.modes.crane_modules;
     config.libraries = kit_build.libraries(b, target, runner.modes.c_libraries, runner.modes.sanitize_c, platform_build.prepareC(target), .{
         .options = config.kit_options,
-        .without = config.platform_without,
         .cxx = kitCxxLibrary(b, config.engine),
         .as_shipped = runner.modes.kit_as_shipped,
     });

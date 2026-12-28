@@ -29158,6 +29158,9 @@ static bool protocolReadReferrer(Isolate* isolate, Local<Data> options, std::str
     return true;
 }
 
+static V8ModuleCompileResult* compileModule(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
+                                            int line_offset, int column_offset, const V8ScriptHostDefined* defined, CraneScriptStream* stream);
+
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name`, puts it at `line_offset` / `column_offset` (0-based,
 /// as v8_Script_CompileWithHostDefined_Safe's: an inline module script's
@@ -29171,6 +29174,31 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     int column_offset,
     const V8ScriptHostDefined* defined
 ) {
+    return compileModule(context, source, resource_name, line_offset, column_offset, defined, nullptr);
+}
+
+/// v8_Module_CompileWithHostDefined_Safe of a text that `stream` has parsed to
+/// its end as a module's (v8_ScriptStream_State 2), once: `source` is that text.
+V8ModuleCompileResult* v8_Module_CompileStreamed_Safe(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    const V8ScriptHostDefined* defined,
+    CraneScriptStream* stream
+) {
+    return compileModule(context, source, resource_name, 0, 0, defined, stream);
+}
+
+/// The two above: made here from `source`, or from the parse that `stream` has of it.
+static V8ModuleCompileResult* compileModule(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    int line_offset,
+    int column_offset,
+    const V8ScriptHostDefined* defined,
+    CraneScriptStream* stream
+) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> local_context = context->Get(isolate);
@@ -29181,18 +29209,25 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     V8ModuleCompileResult* result = new V8ModuleCompileResult();
     result->module = nullptr;
     result->error = nullptr;
-
     result->compiled_before = false;
 
     Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // Shared cross-origin, as Blink's JSModuleScript::CreateScriptOrigin
     // (module scripts are CORS: their errors are never muted).
     ScriptOrigin origin(local_name, line_offset, column_offset, true, -1, Local<Value>(), false, false, true, host_defined_options);
-    ScriptCompiler::Source script_source(local_source, origin);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Module> maybe_module = ScriptCompiler::CompileModule(isolate, &script_source);
-    result->compiled_before = script_source.GetCompilationDetails().in_memory_cache_result == ScriptCompiler::InMemoryCacheResult::kHit;
+    MaybeLocal<Module> maybe_module;
+    ScriptCompiler::InMemoryCacheResult memory;
+    if (stream) {
+        maybe_module = ScriptCompiler::CompileModule(local_context, streamedSourceOf(stream), local_source, origin);
+        memory = streamedSourceOf(stream)->compilation_details().in_memory_cache_result;
+    } else {
+        ScriptCompiler::Source script_source(local_source, origin);
+        maybe_module = ScriptCompiler::CompileModule(isolate, &script_source);
+        memory = script_source.GetCompilationDetails().in_memory_cache_result;
+    }
+    result->compiled_before = memory == ScriptCompiler::InMemoryCacheResult::kHit;
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -34620,11 +34655,11 @@ static void forgetText(CraneScriptStream* stream) {
 
 extern "C" {
 
-/// A streaming parse of a classic Script in `isolate` (entered), its task
-/// made and not yet run; `bounded`: under kScriptStreamBytes with the others.
+/// A streaming parse of a classic Script, or of a Module (`module`), in
+/// `isolate` (entered), its task made and not yet run; `bounded`: under kScriptStreamBytes with the others.
 /// `*status`: 1 made; -1 busy (kScriptStreamSlots
 /// parses hold the process's slots); -2 out of memory.
-CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* status) {
+CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, bool module, int* status) {
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
         if (used >= kScriptStreamSlots) {
@@ -34643,7 +34678,7 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* stat
         std::make_unique<CraneScriptSourceStream>(stream), ScriptCompiler::StreamedSource::UTF8);
     {
         HandleScope handle_scope(isolate);
-        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), ScriptType::kClassic));
+        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), module ? ScriptType::kModule : ScriptType::kClassic));
     }
     if (!stream->task) {
         stream->source.reset();
@@ -35133,6 +35168,20 @@ public:
 
     // ---- V8InspectorClient ----
 
+    /// A session is about to enable the Runtime domain (V8RuntimeAgentImpl::enable, its only caller). From here on V8 asks for the line of each
+    /// Error that is made, and for that of every function on the stack (Isolate::CaptureAndSetErrorStack, while
+    /// capture_stack_trace_for_uncaught_exceptions_), and it compiles functions with no table of their positions, to save the memory: the first
+    /// Error in one has it parsed a second time, whole (SharedFunctionInfo::EnsureSourcePositionsAvailable). Pages make many: 7.5 of 100 of what
+    /// the page's thread did until `load` on 43 recorded pages. So an agent with such a client keeps the positions from the first compile, as V8 does
+    /// where the Debugger domain is enabled or a profile is taken (Isolate::NeedsSourcePositions), as SpiderMonkey always does (its source notes)
+    /// and JavaScriptCore (UnlinkedCodeBlock's expression info). An agent without a client does without them. V8 collects those of what is
+    /// compiled already, once; nothing takes it back when the client goes.
+    void beginEnsureAllContextsInGroup(int) override {
+        if (keeps_source_positions_) return;
+        keeps_source_positions_ = true;
+        CpuProfiler::UseDetailedSourcePositionsForProfiling(isolate_);
+    }
+
     /// The inspector's ids (each context's unique id, the isolate's) from a
     /// counter of the agent's own: by default it draws them from the
     /// isolate's random number generator, which a seeded agent's Math.random
@@ -35266,6 +35315,8 @@ private:
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
     int64_t unique_id_ = 0x63726e65;
+    /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
+    bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
     std::unordered_map<int, Known> contexts_;
 };

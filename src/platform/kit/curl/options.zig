@@ -44,6 +44,12 @@ pub const CURLOPT_NOSIGNAL: c_uint = 99;
 /// CURLOPTTYPE_LONG + 322 (tests/fetch/dns1_resolver_test.zig checks it
 /// against curl.h).
 pub const CURLOPT_QUICK_EXIT: c_uint = 322;
+/// CURLOPTTYPE_LONG + 141, with the crane-casa/curl fork's third value, and CURLOPTTYPE_FUNCTIONPOINT + 163 with what its callback answers for no socket
+/// (tests/fetch/sites2_early_connection_test.zig checks them against curl.h).
+pub const CURLOPT_CONNECT_ONLY: c_uint = 141;
+pub const CURL_CONNECT_ONLY_POOL: c_long = 3;
+pub const CURLOPT_OPENSOCKETFUNCTION: c_uint = 20163;
+pub const CURL_SOCKET_BAD: c_int = -1;
 /// CURLOPTTYPE_FUNCTIONPOINT + 108 and CURLOPTTYPE_CBPOINT + 109: the SSL
 /// context callback and its data (tests/fetch/trust_store_test.zig checks
 /// them against curl.h).
@@ -355,6 +361,24 @@ pub fn forbidReuse(handle: *anyopaque) void {
 /// retry of a 421. The connection it opens joins the pool as any other.
 pub fn freshConnect(handle: *anyopaque) void {
     _ = curl_easy_setopt(handle, CURLOPT_FRESH_CONNECT, @as(c_long, 1));
+}
+
+/// The transfer on `handle` makes its connection, TLS handshake included, sends no request on it, and leaves it to its pool, where the next transfer that fits
+/// takes it; with such a connection there already it is over at once (the fork's CURL_CONNECT_ONLY_POOL). Whether it can: a system libcurl would send the
+/// request.
+pub fn connectAhead(handle: *anyopaque) bool {
+    if (!trust_store.enabled) return false;
+    return curl_easy_setopt(handle, CURLOPT_CONNECT_ONLY, CURL_CONNECT_ONLY_POOL) == 0;
+}
+
+/// The transfer on `handle` looks its server's name up, which its pool then knows for a while, and opens no socket: it ends as one that cannot connect. Nothing
+/// is looked up where a proxy does that.
+pub fn lookUpAhead(handle: *anyopaque) bool {
+    return curl_easy_setopt(handle, CURLOPT_OPENSOCKETFUNCTION, &opensNone) == 0;
+}
+
+fn opensNone(_: ?*anyopaque, _: c_int, _: ?*anyopaque) callconv(.c) c_int {
+    return CURL_SOCKET_BAD;
 }
 
 /// The pool that `handle`'s transfer joins keeps at most `kept` connections,

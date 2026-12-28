@@ -48,13 +48,15 @@ fn settled(stream: *protocol.ScriptStream) protocol.ScriptStreamState {
     return .parsing;
 }
 
-/// The agent's turn until no stream of the process holds a slot, for at most
-/// five seconds; whether none does.
+/// The agent's turn until no stream of the process holds a slot and it has
+/// none left itself, for at most five seconds; whether that is so. (A parse
+/// that stops gives its slot back from its own thread, and the agent's next
+/// turn lets go of the stream: the slot alone may be free before that turn.)
 fn reaped(agent: *protocol.Agent) bool {
     const waiting: give_up.Deadline = .default();
     while (waiting.on("no stream to hold a slot")) {
         _ = protocol.runEngineTasks(agent);
-        if (script_stream.slotsInUse() == 0) return true;
+        if (script_stream.slotsInUse() == 0 and script_stream.liveStreams(agent) == 0) return true;
         std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
     }
     return false;
@@ -81,7 +83,7 @@ fn bigScript(size: usize) ![]u8 {
 test "orb1 scriptStream: a run of dots is rejected on its first push - its input never ended" {
     const agent = try newAgent();
     defer protocol.destroyAgent(agent);
-    const stream = try protocol.scriptStreamBegin(agent, null);
+    const stream = try protocol.scriptStreamBegin(agent, .script, null);
     try protocol.scriptStreamPush(stream, &@as([2048]u8, @splat('.')));
     try testing.expectEqual(protocol.ScriptStreamState.rejected, settled(stream));
     protocol.scriptStreamRelease(agent, stream);
@@ -94,7 +96,7 @@ test "orb1 scriptStream: a large script pushed in pieces parses on until its end
     defer protocol.destroyAgent(agent);
     const text = try bigScript(1024 * 1024);
     defer testing.allocator.free(text);
-    const stream = try protocol.scriptStreamBegin(agent, null);
+    const stream = try protocol.scriptStreamBegin(agent, .script, null);
     var at: usize = 0;
     while (at < text.len) {
         const n = @min(4096, text.len - at);
@@ -115,7 +117,7 @@ test "orb1 scriptStream: an error at the end is found at the end; an early error
     {
         // Unclosed: a Script until its end says otherwise.
         const text = "var a = (1, 2";
-        const stream = try protocol.scriptStreamBegin(agent, null);
+        const stream = try protocol.scriptStreamBegin(agent, .script, null);
         try protocol.scriptStreamPush(stream, text);
         protocol.scriptStreamEnd(stream);
         try testing.expectEqual(protocol.ScriptStreamState.ended, settled(stream));
@@ -128,14 +130,14 @@ test "orb1 scriptStream: an error at the end is found at the end; an early error
         "{\"a\": 1, \"b\": [1, 2, 3]}",
     };
     for (early) |text| {
-        const stream = try protocol.scriptStreamBegin(agent, null);
+        const stream = try protocol.scriptStreamBegin(agent, .script, null);
         try protocol.scriptStreamPush(stream, text);
         try testing.expectEqual(protocol.ScriptStreamState.rejected, settled(stream));
         protocol.scriptStreamRelease(agent, stream);
     }
     {
         // The empty text is a Script.
-        const stream = try protocol.scriptStreamBegin(agent, null);
+        const stream = try protocol.scriptStreamBegin(agent, .script, null);
         protocol.scriptStreamEnd(stream);
         try testing.expectEqual(protocol.ScriptStreamState.ended, settled(stream));
         try testing.expect(try protocol.scriptStreamFinish(agent, stream, ""));
@@ -148,14 +150,14 @@ test "orb1 scriptStream: at most four parses run in the process - a fifth is Bus
     const agent = try newAgent();
     defer protocol.destroyAgent(agent);
     var streams: [4]*protocol.ScriptStream = undefined;
-    for (&streams) |*s| s.* = try protocol.scriptStreamBegin(agent, null);
+    for (&streams) |*s| s.* = try protocol.scriptStreamBegin(agent, .script, null);
     try testing.expectEqual(@as(usize, 4), script_stream.slotsInUse());
-    try testing.expectError(error.Busy, protocol.scriptStreamBegin(agent, null));
+    try testing.expectError(error.Busy, protocol.scriptStreamBegin(agent, .script, null));
     // One ends: its slot frees with its release.
     protocol.scriptStreamEnd(streams[0]);
     try testing.expectEqual(protocol.ScriptStreamState.ended, settled(streams[0]));
     protocol.scriptStreamRelease(agent, streams[0]);
-    const fifth = try protocol.scriptStreamBegin(agent, null);
+    const fifth = try protocol.scriptStreamBegin(agent, .script, null);
     protocol.scriptStreamRelease(agent, fifth);
     for (streams[1..]) |s| protocol.scriptStreamRelease(agent, s);
     try testing.expect(reaped(agent));
@@ -164,7 +166,7 @@ test "orb1 scriptStream: at most four parses run in the process - a fifth is Bus
 test "orb1 scriptStream: a stream released mid-parse leaves no thread - the agent's turn reaps it once its parse stops" {
     const agent = try newAgent();
     defer protocol.destroyAgent(agent);
-    const stream = try protocol.scriptStreamBegin(agent, null);
+    const stream = try protocol.scriptStreamBegin(agent, .script, null);
     // The parser waits inside V8 for more.
     try protocol.scriptStreamPush(stream, "function f() { var a = 1;");
     try testing.expectEqual(protocol.ScriptStreamState.parsing, protocol.scriptStreamState(stream));
@@ -178,9 +180,9 @@ test "orb1 scriptStream: the agent's end ends a parse still running within a bou
     {
         const agent = try newAgent();
         defer protocol.destroyAgent(agent);
-        const owned = try protocol.scriptStreamBegin(agent, null);
+        const owned = try protocol.scriptStreamBegin(agent, .script, null);
         try protocol.scriptStreamPush(owned, "function f() { var a = 1;");
-        const orphan = try protocol.scriptStreamBegin(agent, null);
+        const orphan = try protocol.scriptStreamBegin(agent, .script, null);
         try protocol.scriptStreamPush(orphan, "class C { m() {");
         protocol.scriptStreamRelease(agent, orphan);
         // What the agent's end does first (endAgent): every parse ends.
@@ -198,7 +200,7 @@ test "orb1 scriptStream: the agent's end ends a parse still running within a bou
     {
         // And through the agent's own end, a parse still running.
         const agent = try newAgent();
-        const orphan = try protocol.scriptStreamBegin(agent, null);
+        const orphan = try protocol.scriptStreamBegin(agent, .script, null);
         try protocol.scriptStreamPush(orphan, "var a = [1, 2,");
         protocol.scriptStreamRelease(agent, orphan);
         protocol.destroyAgent(agent);

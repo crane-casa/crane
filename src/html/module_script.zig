@@ -36,6 +36,9 @@ const interfaces = @import("interfaces");
 const webidl = @import("webidl");
 const fetch = @import("fetch");
 const script_request = @import("script_request.zig");
+const script_parse = @import("script_parse.zig");
+const encoding_sniffing = @import("html_core").parser.encoding_sniffing;
+const ScriptParse = script_parse.Parse;
 const engine = @import("engine");
 const dictionaries = @import("dictionaries");
 const import_map = @import("dom").import_map;
@@ -388,13 +391,23 @@ pub fn createJavaScriptModuleScript(
     start: engine.SourcePosition,
     base_url: []const u8,
 ) !*ModuleScript {
+    return createJavaScriptModuleScriptFrom(env, source, start, base_url, null);
+}
+
+/// The same. `parse`: another thread's of `source`, a fetched one, which has stopped.
+fn createJavaScriptModuleScriptFrom(env: *const Environment, source: []const u8, start: engine.SourcePosition, base_url: []const u8, parse: ?ScriptParse) !*ModuleScript {
     if (!supported) return error.NotSupported;
     const script = try ModuleScript.create(env.allocator, env.realm(), base_url, env.fetch_options);
     errdefer script.destroy();
 
     const referrer = try script.referencing().toHostDefined(env.allocator);
     defer env.allocator.free(referrer);
-    switch (try engine.parseModule(env.realm(), source, start, base_url, .{ .module = script, .referrer = referrer })) {
+    const defined: engine.ModuleHostDefined = .{ .module = script, .referrer = referrer };
+    const result = if (parse) |its|
+        try engine.parseStreamedModule(env.realm(), source, its.stream, base_url, defined)
+    else
+        try engine.parseModule(env.realm(), source, start, base_url, defined);
+    switch (result) {
         .record => |record| script.record = record,
         .parse_error => |parse_error| script.parse_error = parse_error,
     }
@@ -748,7 +761,7 @@ fn fetchAndCreate(env: *const Environment, url: []const u8, module_type: ModuleT
 
     // The same response steps as the async loader, including a response's
     // Referrer-Policy for subsequent static and dynamic imports.
-    return createFromResponse(env, url, module_type, response);
+    return createFromResponse(env, url, module_type, response, null);
 }
 
 /// Room for a MIME type essence: a longer one parses as failure.
@@ -1343,7 +1356,8 @@ pub const AsyncModuleLoader = struct {
         initiator_type: fetch.internal.InitiatorType = .script,
     };
 
-    const Graph = struct {
+    /// (Public for tests/html/module_graph_cancel_test.zig, which is linked with the engine, as this file's own tests are not.)
+    pub const Graph = struct {
         allocator: std.mem.Allocator,
         loader: ?*AsyncModuleLoader,
         client: Client,
@@ -1380,7 +1394,7 @@ pub const AsyncModuleLoader = struct {
         /// or everything else - its owner, its realm or its task is gone.
         const Cancel = enum { aborted, destroyed };
 
-        fn cancel(self: *Graph) void {
+        pub fn cancel(self: *Graph) void {
             self.cancelFor(.destroyed);
         }
 
@@ -1410,7 +1424,7 @@ pub const AsyncModuleLoader = struct {
             runtime.global_tasks.queueRealmGlobalTask(loader.env.realm(), .internal, runTask, self, dropTask) catch dropTask(self);
         }
 
-        fn dropTask(data: ?*anyopaque) void {
+        pub fn dropTask(data: ?*anyopaque) void {
             const self: *Graph = @ptrCast(@alignCast(data orelse return));
             self.task_queued = false;
             if (self.loader != null) self.cancel() else self.destroy();
@@ -1489,7 +1503,7 @@ pub const AsyncModuleLoader = struct {
             }
         }
 
-        fn addNode(self: *Graph, url: []const u8, module_type: ModuleType) !*Node {
+        pub fn addNode(self: *Graph, url: []const u8, module_type: ModuleType) !*Node {
             const key = try std.mem.concat(self.allocator, u8, &.{ module_type.keyPrefix(), url });
             errdefer self.allocator.free(key);
             for (self.nodes.items) |node| {
@@ -1669,7 +1683,7 @@ pub const AsyncModuleLoader = struct {
 
     const Waiter = struct { graph: *Graph, node: *Node };
 
-    const SingleFetch = struct {
+    pub const SingleFetch = struct {
         allocator: std.mem.Allocator,
         loader: ?*AsyncModuleLoader,
         key: []const u8,
@@ -1680,10 +1694,13 @@ pub const AsyncModuleLoader = struct {
         waiters: std.ArrayListUnmanaged(Waiter) = .empty,
         transport: ?*fetch.algorithms.AsyncFetch = null,
         outcome: ?fetch.algorithms.FetchResult = null,
+        /// Another thread's parse of the response's body (`beginParse`): the module is delivered when it has stopped.
+        parse: ?ScriptParse = null,
         task_queued: bool = false,
 
         fn destroy(self: *SingleFetch) void {
             if (self.transport) |transport| transport.terminate();
+            if (self.parse) |parse| parse.release();
             if (self.outcome) |*outcome| outcome.deinit();
             self.waiters.deinit(self.allocator);
             self.allocator.free(self.key);
@@ -1694,7 +1711,7 @@ pub const AsyncModuleLoader = struct {
             self.allocator.destroy(self);
         }
 
-        fn addWaiter(self: *SingleFetch, graph: *Graph, node: *Node) !void {
+        pub fn addWaiter(self: *SingleFetch, graph: *Graph, node: *Node) !void {
             for (self.waiters.items) |waiter| if (waiter.graph == graph and waiter.node == node) return;
             try self.waiters.append(self.allocator, .{ .graph = graph, .node = node });
         }
@@ -1739,13 +1756,37 @@ pub const AsyncModuleLoader = struct {
             self.outcome = outcome catch null;
             const loader = self.loader orelse return self.destroy();
             if (loader.env.realm().getOptionalEventLoop() == null) return loader.discard();
-            // Fetch "queue a fetch task": a global task on the networking task
-            // source given the fetch client's global (lane queuetask1).
+            if (!self.beginParse(loader.env.realm())) self.queueDelivery(loader);
+        }
+
+        /// Another thread parses the module, if it is a large one (script_parse.zig): the page's thread goes on meanwhile, and makes its record of that parse.
+        /// Whether one does. Blink parses modules off its thread too (bindings/core/v8/script_streamer.cc), and Gecko (dom/script/ModuleLoaderBase.cpp).
+        fn beginParse(self: *SingleFetch, realm: runtime.Context) bool {
+            if (self.module_type != .javascript) return false;
+            const outcome = self.outcome orelse return false;
+            const text = javaScriptOf(outcome.response) orelse return false;
+            // What it is parsed from here is its UTF-8 decoding, and the two are one text only where the body is UTF-8.
+            if (text.len < script_parse.shortest or encoding_sniffing.asItIs(text, encoding_sniffing.utf_8) == null) return false;
+            self.parse = ScriptParse.begin(realm, .module, text, .{ .context = self, .steps = parsed });
+            return self.parse != null;
+        }
+
+        /// The parse has stopped. (Whoever ended the fetch meanwhile released it, and this is not told: `destroy`.)
+        fn parsed(context: *anyopaque) void {
+            const self: *SingleFetch = @ptrCast(@alignCast(context));
+            const loader = self.loader orelse return self.destroy();
+            if (loader.env.realm().getOptionalEventLoop() == null) return loader.discard();
+            self.queueDelivery(loader);
+        }
+
+        /// Fetch "queue a fetch task": a global task on the networking task
+        /// source given the fetch client's global (lane queuetask1).
+        fn queueDelivery(self: *SingleFetch, loader: *AsyncModuleLoader) void {
             self.task_queued = true;
             runtime.global_tasks.queueRealmGlobalTask(loader.env.realm(), .networking, deliverTask, self, dropTask) catch dropTask(self);
         }
 
-        fn dropTask(data: ?*anyopaque) void {
+        pub fn dropTask(data: ?*anyopaque) void {
             const self: *SingleFetch = @ptrCast(@alignCast(data orelse return));
             if (self.loader) |loader| loader.discard();
             self.destroy();
@@ -1769,7 +1810,7 @@ pub const AsyncModuleLoader = struct {
             var env = loader.env;
             env.fetch_options = self.options;
             var script: ?*ModuleScript = null;
-            if (self.outcome) |outcome| script = createFromResponse(&env, self.url, self.module_type, outcome.response);
+            if (self.outcome) |outcome| script = createFromResponse(&env, self.url, self.module_type, outcome.response, self.parse);
             if (script) |created| {
                 if (!env.map.put(self.key, @ptrCast(created))) {
                     created.destroy();
@@ -1852,10 +1893,24 @@ pub const AsyncModuleLoader = struct {
     }
 };
 
+fn hasSucceeded(response: *const fetch.internal.InternalResponse) bool {
+    return response.response_type != .@"error" and response.status >= 200 and response.status < 300;
+}
+
+/// The body of `response`, if a JavaScript module script is made of it (`createFromResponse`).
+fn javaScriptOf(response: *fetch.internal.InternalResponse) ?[]const u8 {
+    if (!hasSucceeded(response)) return null;
+    var essence_buf: EssenceBuffer = undefined;
+    if (!isJavaScriptMimeTypeEssence(mimeEssence(response.header_list.getFirstValue("content-type") orelse "", &essence_buf))) return null;
+    const body = response.body orelse return null;
+    return body.getBytes();
+}
+
 /// HTML fetch-single processResponseConsumeBody, shared by the queued graph
 /// resource delivery. The created record's [[HostDefined]] stays stable.
-fn createFromResponse(env: *const Environment, url: []const u8, module_type: ModuleType, response: *fetch.internal.InternalResponse) ?*ModuleScript {
-    if (response.response_type == .@"error" or response.status < 200 or response.status >= 300) return null;
+/// `parse`: another thread's of its body, a JavaScript module's, which has stopped.
+fn createFromResponse(env: *const Environment, url: []const u8, module_type: ModuleType, response: *fetch.internal.InternalResponse, parse: ?ScriptParse) ?*ModuleScript {
+    if (!hasSucceeded(response)) return null;
     const body = if (response.body) |value| value.getBytes() else "";
     var essence_buf: EssenceBuffer = undefined;
     const essence = mimeEssence(response.header_list.getFirstValue("content-type") orelse "", &essence_buf);
@@ -1905,7 +1960,7 @@ fn createFromResponse(env: *const Environment, url: []const u8, module_type: Mod
         // engine; it is gone. Revisit with the roadmap item "Wasm ESM
         // integration: waiting on engine support".
         .javascript => if (isJavaScriptMimeTypeEssence(essence))
-            createJavaScriptModuleScript(&response_env, body, .{}, base_url) catch null
+            createJavaScriptModuleScriptFrom(&response_env, body, .{}, base_url, parse) catch null
         else
             null,
         .json => blk: {
@@ -2152,7 +2207,7 @@ pub fn run(env: *const Environment, script: *ModuleScript) RunResult {
 }
 
 // =============================================================================
-// Tests
+// Tests (of what needs no engine: the others are in tests/html/)
 // =============================================================================
 
 test "an asynchronous graph counts a cycle once and two roots independently" {
@@ -2180,83 +2235,6 @@ test "canceling graph progress releases every visited URL and remaining count" {
     progress.cancel();
     try std.testing.expectEqual(@as(usize, 0), progress.pending);
     try std.testing.expectEqual(@as(usize, 0), progress.visited.count());
-}
-
-test "canceling one module graph preserves a shared fetch until its last waiter ends" {
-    const Fixture = struct {
-        fn done(_: *anyopaque, _: ?*ModuleScript) void {
-            unreachable;
-        }
-        fn gone(data: *anyopaque) void {
-            const count: *usize = @ptrCast(@alignCast(data));
-            count.* += 1;
-        }
-        fn graph(loader: *AsyncModuleLoader, count: *usize) !*AsyncModuleLoader.Graph {
-            const allocator = loader.allocator;
-            const result = try allocator.create(AsyncModuleLoader.Graph);
-            errdefer allocator.destroy(result);
-            result.* = .{
-                .allocator = allocator,
-                .loader = loader,
-                .client = .{ .context = count, .done = done, .gone = gone },
-                .url = try allocator.dupe(u8, "https://example.test/module.mjs"),
-                .module_type = .javascript,
-                .inline_script = null,
-                .options = .{},
-                .progress = GraphProgress.init(allocator),
-            };
-            result.options.nonce = try allocator.dupe(u8, "");
-            result.options.integrity = try allocator.dupe(u8, "");
-            try loader.graphs.append(allocator, result);
-            return result;
-        }
-    };
-    const allocator = std.testing.allocator;
-    var loader: AsyncModuleLoader = .{
-        .allocator = allocator,
-        .env = undefined,
-        .owner = undefined,
-        .owner_generation = 0,
-        .pending = std.StringHashMap(*AsyncModuleLoader.SingleFetch).init(allocator),
-    };
-    defer loader.pending.deinit();
-    defer loader.graphs.deinit(allocator);
-    var count: usize = 0;
-    const first = try Fixture.graph(&loader, &count);
-    const second = try Fixture.graph(&loader, &count);
-    const first_node = try first.addNode(first.url, .javascript);
-    const second_node = try second.addNode(second.url, .javascript);
-    const single = try allocator.create(AsyncModuleLoader.SingleFetch);
-    single.* = .{
-        .allocator = allocator,
-        .loader = &loader,
-        .key = try allocator.dupe(u8, first_node.key),
-        .url = try allocator.dupe(u8, first.url),
-        .module_type = .javascript,
-        .options = .{ .nonce = try allocator.dupe(u8, ""), .integrity = try allocator.dupe(u8, "") },
-        .referrer = try allocator.dupe(u8, ""),
-    };
-    try single.addWaiter(first, first_node);
-    try single.addWaiter(first, first_node);
-    try single.addWaiter(second, second_node);
-    try loader.pending.put(single.key, single);
-    try std.testing.expectEqual(@as(usize, 2), single.waiters.items.len);
-    first.cancel();
-    try std.testing.expectEqual(@as(usize, 1), single.waiters.items.len);
-    try std.testing.expectEqual(@as(usize, 1), loader.pending.count());
-    try std.testing.expectEqual(@as(usize, 1), count);
-    // Last cancellation detaches queued payloads from the owner. They
-    // remain owned only by their task, which may be dropped after teardown.
-    single.task_queued = true;
-    second.task_queued = true;
-    second.cancel();
-    try std.testing.expectEqual(@as(usize, 0), loader.pending.count());
-    try std.testing.expectEqual(@as(usize, 0), loader.graphs.items.len);
-    try std.testing.expectEqual(@as(usize, 2), count);
-    try std.testing.expect(single.loader == null);
-    try std.testing.expect(second.loader == null);
-    AsyncModuleLoader.SingleFetch.dropTask(single);
-    AsyncModuleLoader.Graph.dropTask(second);
 }
 
 test "findByRecord finds every record of a cyclic graph with a shared child, walk after walk, and leaves no mark" {
