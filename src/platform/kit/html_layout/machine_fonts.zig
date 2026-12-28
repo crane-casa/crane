@@ -12,6 +12,8 @@ const text_metrics = @import("text_metrics.zig");
 
 const Face = text_metrics.Face;
 const is_there = platform.capabilities.font_fallback != .unsupported;
+/// (A test brings its own: `of_test`.)
+const asks = is_there or builtin.is_test;
 
 /// The answers for one kind of text: `rows[plane][page][character]`, in 1/2048 em.
 const Table = struct {
@@ -30,7 +32,7 @@ var tables: [4]Table = @splat(.{});
 
 /// How wide `character` is in the font of the machine that a text in `face`, a built-in one without it, has for it, in 1/2048 em; null where there is none.
 pub fn unitsOf(face: *const Face, character: u21) ?u16 {
-    if (!is_there) return null;
+    if (!asks) return null;
     const table = &tables[@as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs)];
     const entry = entryOf(table, character) orelse return ask(face, character);
     const known = entry.load(.monotonic);
@@ -49,9 +51,8 @@ noinline fn ask(face: *const Face, character: u21) ?u16 {
 
 /// The protocol's `fallbackFont`; false where the platform has not got it.
 pub fn find(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
-    if (!is_there) return false;
     if (builtin.is_test) if (of_test) |own| return own(request, out);
-    return platform.fallbackFont(request, out);
+    return if (is_there) platform.fallbackFont(request, out) else false;
 }
 
 // process-wide: a test build's own fonts of the machine, null but while that test runs; no other build has it
@@ -91,7 +92,6 @@ fn forget() void {
 
 test "a character that no built-in font has is as wide as in the machine's font, bold and with feet as its text, and as it was where there is none" {
     const testing = std.testing;
-    if (!is_there) return error.SkipZigTest;
     forget();
     defer forget();
     const Own = struct {
