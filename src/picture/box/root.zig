@@ -93,6 +93,8 @@ pub const Asked = struct {
     has_edges: bool = false,
     /// Where its borders are not seen: behind a legend.
     gap: dl.Rect = .{},
+    /// It is no box, but an element in an SVG drawing.
+    is_drawn: bool = false,
 
     /// Outer shadows, backgrounds, inner shadows, borders (CSS Backgrounds 3 7.1, CSS 2.2 E.2). With `background` where it is not painted elsewhere (`canvas`).
     pub fn decorations(self: *const Asked, background: bool) Error!void {

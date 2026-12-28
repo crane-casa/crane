@@ -2026,7 +2026,7 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7 };
+pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7, first_letter = 8 };
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
@@ -2261,6 +2261,8 @@ pub const LayoutStyle = extern struct {
     /// `text-combine-upright: all` where `writing_mode` is `vertical_rl` or `vertical_lr`: each text of the element is one upright letter, a square of an em with all of the text in it,
     /// beside one another (9.1).
     combines: bool = false,
+    /// A rule is for the ::first-letter of this block container (`LayoutSource.letterStyle`).
+    first_letter: FirstLetter = .as_it_is,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
     /// Of the last line of a block, and of one that a line break ends.
@@ -2280,6 +2282,8 @@ pub const LayoutStyle = extern struct {
     /// `text-emphasis`: there is a mark half as large as the letters over each of them, or under it, for which a line has room: "as if the emphasis marks were ruby annotations"
     /// (CSS Text Decoration 3 3.4). What marks they are is `TextLook.emphasis`.
     emphasis: Emphasis = .none,
+    /// `ruby-position: under` (CSS Ruby 1 4.1): what the box says of a base stands under it.
+    ruby_under: bool = false,
     /// `wrap-inside: avoid` of an inline box (CSS Text 4 5.4): a line ends in it where there is no other place for that.
     avoids_wrap: bool = false,
     /// `white-space-trim` of an inline box (4.2): the spaces that collapse before it, behind it, and at both of its ends in it are none.
@@ -2540,6 +2544,9 @@ pub const LayoutStyle = extern struct {
 
     pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
     pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
+    /// `of_two`: it is in Dutch, whose "ij" is one letter.
+    pub const FirstLetter = enum(u8) { as_it_is, of_one, of_two };
+
     pub const Emphasis = enum(u8) { none, over, under };
 
     pub const ColumnBreak = enum(u8) { auto = 0, avoid = 1, always = 2 };
@@ -3043,7 +3050,11 @@ pub const LayoutSource = extern struct {
     /// of the source, as what `text` answers does. Optional: a renderer that finds null, or
     /// asks for no more than `text`, has the text as it stands in the document, and may map its
     /// letters by itself (GitHub #1512).
-    shownText: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutShownText = null,
+    /// `by`: the node whose style says it, where that is another than the text's own: a ::first-letter's (`letterStyle`).
+    shownText: ?*const fn (context: ?*anyopaque, node: LayoutNode, by: LayoutNode) callconv(.c) LayoutShownText = null,
+    /// The style of the ::first-letter of `block`, an element with `LayoutStyle.first_letter`, where the letter is in `around`, whose style it inherits from: the element that the letter's text is in, or a
+    /// pseudo-element of it (CSS Pseudo 4 2.2). The node of the letter's box: `style`, `paint` and all that is asked of a node answer for that from here on. None: it looks as what is around it.
+    letterStyle: ?*const fn (context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode = null,
     /// Where the box of `node`, one with `LayoutStyle.transformed`, and what is in
     /// it are seen (CSS Transforms 1 and 2; GitHub #513): two matrices about the
     /// corner of its border box, which `box` says how large it is. False: neither
@@ -3260,10 +3271,10 @@ pub const TextLook = extern struct {
     emphasis: u32 = 0,
     emphasis_color: display_list.Color = .black,
     emphasis_under: bool = false,
-    /// Of a block: a line of it that is longer than the block, which cuts it off, ends with "…" (`text-overflow`); and so does the last line of those that it shows
-    /// (`block-ellipsis`, `-webkit-line-clamp`).
-    ends_cut: bool = false,
-    ends_clamped: bool = false,
+    /// Of a block: what a line of it ends with that is longer than the block, which cuts it off (`text-overflow`), and the last line of those that it shows (`block-ellipsis`, `-webkit-line-clamp`):
+    /// "…", or words of the page's. Nothing: they end where they are cut. (A block that nobody sees says it as well.)
+    cut_end: Str = .empty,
+    clamp_end: Str = .empty,
     part_count: u32 = 0,
     /// Its parts that are seen in another look, each somewhere else (CSS Pseudo 4 3, "highlight pseudo-elements"): what is selected, and what a script highlights.
     parts: ?[*]const TextPart = null,
@@ -3292,8 +3303,13 @@ pub const TextLine = extern struct {
     font_size: f64,
     /// Below all of the letters, and not at the font's place (`text-underline-position: under`).
     is_below: bool = false,
+    /// A line under the text is on the other side of its letters, and one over it where that would be: beside a line that goes down, `text-underline-position` says which side is which.
+    is_across: bool = false,
     /// `text-decoration-inset`: how much shorter it is where the element begins, and where that ends.
     inset: [2]f64 = @splat(0),
+    /// ... and so many percent of how long that is, on all of its lines; `clones`: each of them is as one of its own (`box-decoration-break: clone`).
+    inset_percent: [2]f64 = @splat(0),
+    clones: bool = false,
     /// The element that says so, "the decorating box". (A pseudo-element's own lines have none.)
     owner: LayoutNode = .none,
     /// The renderer's: how far the baseline of the element is below that of the text, whose letters may be raised in it, and how far its font goes above and below that; NaN: as the text's own.

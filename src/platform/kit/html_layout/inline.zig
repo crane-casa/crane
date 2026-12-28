@@ -472,8 +472,10 @@ pub const Collector = struct {
                 continue;
             }
             if (it.start == null) {
-                // (A space of this text says itself whether a line may end at it.)
-                if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
+                // (A space of this text says itself whether a line may end at it, and one of the others is told here.)
+                if (it.stands and self.pieces.items[it.ended].separator) {
+                    if (may_end and wrap) self.pieces.items[it.ended].break_after = true;
+                } else if (may_end and !space_before) self.meets(false) else if (goes_on) self.goesOn();
                 self.joins(&it, cp);
                 it.start = i;
             } else if (may_end and wrap and !read.isInside(i)) {

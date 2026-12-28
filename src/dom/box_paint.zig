@@ -8,6 +8,7 @@ const css = @import("css");
 const engine = @import("engine");
 const platform = @import("platform");
 const runtime = @import("runtime");
+const sorting = @import("sorting");
 const box_picture = @import("box_picture");
 const bridge = @import("instance_bridge.zig");
 const canvas_path = @import("canvas_path.zig");
@@ -876,11 +877,42 @@ fn addArc(to: *dl.Builder, arc: canvas_path.Arc) Error!void {
 
 // Its letters.
 
+/// What `text-overflow` or `block-ellipsis` puts where a line ends: "…" or a string, and nothing for `clip` and `no-ellipsis`. "If two values are specified, the first value applies to the line-left
+/// edge, and the second value to the line-right edge" (CSS Overflow 4 4.1): of a line from right to left the first one is the end.
+fn endOf(keep: Allocator, value: css.style_values.Value, is_turned: bool) Error![]const u8 {
+    const dots = "\u{2026}";
+    if (value == .keyword) return if (value.keyword == .ellipsis) dots else "";
+    if (value != .text) return "";
+    // (It is kept as it is written.)
+    var tokenizer: css.tokenizer.Tokenizer = .init(value.text.bytes);
+    var ends = [2]?[]const u8{ null, null };
+    for (&ends) |*end| {
+        var token = tokenizer.next();
+        while (token.token_type == .whitespace) token = tokenizer.next();
+        end.* = switch (token.token_type) {
+            .ident => if (std.mem.eql(u8, token.value, "ellipsis")) dots else "",
+            .string => written: {
+                const words = try css.tokenizer.decode(keep, token.stringContents());
+                // (They are on one line: a line break in them is a space.)
+                for (words) |*byte| if (byte.* < ' ') {
+                    byte.* = ' ';
+                };
+                break :written words;
+            },
+            else => null,
+        };
+    }
+    return (if (is_turned) ends[0] else ends[1] orelse ends[0]) orelse "";
+}
+
 /// How the letters of a text look that is in `element`, or its pseudo-element; false where nobody sees them.
 pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, pseudo: ?[]const u8, out: *platform.TextLook) Error!bool {
     const held = (try source.readStyleOf(element, pseudo)) orelse return false;
     defer held.release();
     const style = held.style;
+    const is_turned = style.keyword(.direction) == .rtl;
+    out.cut_end = .from(try endOf(picturing.keep, style.get(.text_overflow), is_turned));
+    out.clamp_end = .from(try endOf(picturing.keep, style.get(.block_ellipsis), is_turned));
     if (style.keyword(.visibility) == .hidden or style.keyword(.visibility) == .collapse) return false;
     out.color = box_picture.color.used(style, ._webkit_text_fill_color);
     out.stroke = try box_picture.lengths.of(scratch, style.get(._webkit_text_stroke_width), 0) orelse 0;
@@ -897,9 +929,6 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
         out.emphasis_color = box_picture.color.used(style, .text_emphasis_color);
         out.emphasis_under = layout_source.emphasisIsUnder(style, bridge.getNodeBase(element));
     }
-    // (Of two values the second one is for the end; the words of its own that a page may have there are Firefox's alone, and "…" stands for them.)
-    out.ends_cut = !style.get(.text_overflow).isKeyword(.clip);
-    out.ends_clamped = !style.get(.block_ellipsis).isKeyword(.no_ellipsis);
     try shadowsOf(picturing, scratch, style);
     try linesOf(source, picturing, scratch, element, style, pseudo != null);
     if (picturing.shadows.items.len != 0) {
@@ -924,7 +953,7 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
     if (marks.len == 0) return;
     var edges: std.ArrayList(u32) = .empty;
     for (marks) |*mark| try edges.appendSlice(scratch, &.{ mark.from, mark.to });
-    std.mem.sortUnstable(u32, edges.items, {}, std.sort.asc(u32));
+    sorting.unstable(u32, edges.items, {}, std.sort.asc(u32));
     const styles = try scratch.alloc(?style_engine.HeldStyle, all.layers.items.len);
     @memset(styles, null);
     defer for (styles) |held| if (held) |own| own.release();
@@ -1096,14 +1125,24 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
         .decoration_keywords => |all| std.mem.indexOfScalar(css.style_values.Keyword, all.items[0..all.count], .under) != null,
         else => false,
     };
+    // "In vertical typographic modes [...] the underline is aligned as for under, except it is always aligned to the right edge of the text. If this causes the underline to be drawn on the "over" side of
+    // the text, then an overline also switches sides and is drawn on the "under" side" (CSS Text Decoration 4 2.6).
+    const mode = style.keyword(.writing_mode);
+    const is_across = (mode == .vertical_rl or mode == .vertical_lr) and switch (place) {
+        .keyword => |keyword| keyword == .right,
+        .decoration_keywords => |all| std.mem.indexOfScalar(css.style_values.Keyword, all.items[0..all.count], .right) != null,
+        else => false,
+    };
     var inset: [2]f64 = @splat(0);
+    var inset_percent: [2]f64 = @splat(0);
     switch (style.get(.text_decoration_inset)) {
         // "The UA chooses a starting and an ending offset of the line decoration so as, e.g., two adjacent underlined elements do not appear to have a single underline."
         .keyword => |keyword| if (keyword == .auto) {
             inset = @splat(@max(1, size / 16));
         },
-        .text_values => |both| if (both.items.len == 2) for (&inset, both.items) |*to, side| {
-            to.* = try box_picture.lengths.of(scratch, side, size) orelse 0;
+        .text_values => |both| if (both.items.len == 2) for (&inset, &inset_percent, both.items) |*to, *percent, side| {
+            to.* = try box_picture.lengths.of(scratch, side, 0) orelse 0;
+            percent.* = (try box_picture.lengths.of(scratch, side, 100) orelse 0) - to.*;
         },
         else => {},
     }
@@ -1128,7 +1167,10 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
             .offset = if (where == .under) try box_picture.lengths.of(scratch, style.get(.text_underline_offset), size) orelse nan else nan,
             .font_size = size,
             .is_below = is_below and where == .under,
+            .is_across = is_across and where != .through,
             .inset = inset,
+            .inset_percent = inset_percent,
+            .clones = style.keyword(.box_decoration_break) == .clone,
         });
     }
 }

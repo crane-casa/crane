@@ -66,6 +66,7 @@ const replaced_mod = @import("replaced.zig");
 const text_metrics = @import("text_metrics.zig");
 const gaps_mod = @import("gaps.zig");
 const ruby = @import("ruby.zig");
+const first_letter = @import("first_letter.zig");
 const grid_mod = @import("grid.zig");
 const subgrid_mod = @import("subgrid.zig");
 const columns_mod = @import("columns.zig");
@@ -991,6 +992,9 @@ pub const Tree = struct {
     has_run_ins: bool = false,
     /// Some box is a ruby: the boxes in it are in columns of nobody (ruby.zig), and so is such a tree.
     has_rubies: bool = false,
+    /// Some block's first letter looks otherwise (first_letter.zig): such a tree too. And which part of its text each box shows where one text is in several.
+    has_letters: bool = false,
+    text_cuts: std.AutoArrayHashMapUnmanaged(Index, first_letter.Cut) = .empty,
     breaks_columns: bool = false,
     /// Some box is such a container since the last layout, or is none any more: how many are around another one is asked again (`columns.Kept.around`).
     containers_moved: bool = false,
@@ -1224,6 +1228,7 @@ pub const Tree = struct {
         self.shared.deinit(allocator);
         self.across.deinit(allocator);
         self.trims.deinit(allocator);
+        self.text_cuts.deinit(allocator);
         for (self.answers.values()) |*kept| kept.deinit(allocator);
         self.answers.deinit(allocator);
         self.by_node.deinit(allocator);
@@ -1298,8 +1303,10 @@ pub const Tree = struct {
         for (self.subgrids.values()) |*kept| kept.deinit(allocator);
         self.subgrids.clearRetainingCapacity();
         self.trims.clearRetainingCapacity();
+        self.text_cuts.clearRetainingCapacity();
         self.has_run_ins = false;
         self.has_rubies = false;
+        self.has_letters = false;
         self.clearColumns(allocator);
         // (`has_columns` stays: the layout that is made now may have them in a size container, which
         // is looked into later, and would be thrown away for them once more: incremental.zig.)
@@ -1644,7 +1651,7 @@ pub const Tree = struct {
         const own = self.naturals.getPtr(index) orelse return null;
         const box = self.get(index);
         if (box.replaced == .select and !own.has_width) {
-            own.width = replaced_mod.widthOfLabels(box, if (box.style.text_transform == .none) reader.text(box.node) else reader.shownText(box.node).shown);
+            own.width = replaced_mod.widthOfLabels(box, if (box.style.text_transform == .none) reader.text(box.node) else reader.shownText(box.node, .none).shown);
             own.has_width = true;
             self.measured_labels += 1;
         }
@@ -1669,6 +1676,7 @@ pub const Tree = struct {
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         if (box.html_role == .fieldset or box.html_role == .turned) _ = self.legend_rooms.swapRemove(index);
+        if (box.kind == .text and self.text_cuts.count() != 0) _ = self.text_cuts.swapRemove(index);
         if (box.flags.beside_floats) _ = self.rooms.swapRemove(index);
         // `keepItem` made room.
         if (self.itemOf(index) != null) {
@@ -1912,6 +1920,7 @@ pub const Tree = struct {
         if (style.text_box.trims_start or style.text_box.trims_end) self.has_trims = true;
         if (style.display.box == .normal and style.display.outer == .run_in) self.has_run_ins = true;
         if (style.display.box == .normal and style.display.inner == .ruby) self.has_rubies = true;
+        if (style.first_letter != .as_it_is) self.has_letters = true;
         if (style.column_span or style.break_before != .auto or style.break_after != .auto) self.breaks_columns = true;
         if (style.column_span) {
             const kept = try self.across.getOrPut(allocator, index);
@@ -2000,6 +2009,25 @@ pub const Tree = struct {
             .before, .after, .marker => self.textIn(index),
             else => null,
         };
+    }
+
+    /// The box of a ::first-letter that text box `index` is in.
+    pub fn letterAround(self: *const Tree, index: Index) ?Index {
+        if (self.text_cuts.count() == 0) return null;
+        const around = self.get(index).parent;
+        return if (around != none and self.get(around).node_kind == .first_letter) around else null;
+    }
+
+    /// Where in its text begins what text box `index` shows, where that is a part of it.
+    pub fn startOf(self: *const Tree, index: Index) usize {
+        return if (self.text_cuts.getPtr(index)) |cut| cut.from else 0;
+    }
+
+    /// The box that shows the letter at `offset` of the text whose first box is `index`: the last one, if the text ends there.
+    pub fn cutAt(self: *const Tree, index: Index, offset: usize) Index {
+        var at = index;
+        while (self.text_cuts.getPtr(at)) |cut| : (at = cut.next) if (offset < cut.to or cut.next == none) return at;
+        return at;
     }
 
     /// The first text box in `index`, which has nothing but what is written in it (`Builder.write`): what comes after it there, if anything,
@@ -3784,6 +3812,18 @@ pub const Builder = struct {
                             met.* = .{ .style = try self.placed(style), .kind = kind };
                             return .contents;
                         }
+                        // What a pseudo-element writes stands in the element, and it has no box itself: it is one on a line that nothing is seen of.
+                        if (kind == .before or kind == .after) {
+                            var value = anonymousStyle(style);
+                            value.display = style.display;
+                            value.display.outer = .inline_;
+                            value.pictures = style.pictures;
+                            value.picture_count = style.picture_count;
+                            const kept = try self.tree.styles.intern(self.allocator, &value);
+                            self.tree.styles.release(self.allocator, style);
+                            met.* = .{ .style = kept, .kind = kind };
+                            return .box;
+                        }
                         self.tree.styles.release(self.allocator, style);
                         return .passed;
                     },
@@ -3806,7 +3846,7 @@ pub const Builder = struct {
                 met.* = .{ .style = style, .kind = kind };
                 return .box;
             },
-            .document, .none => {},
+            .document, .none, .first_letter => {},
         }
         return .passed;
     }
@@ -3987,6 +4027,7 @@ pub const Builder = struct {
         var it = self.tree.children(index);
         while (it.next()) |child| try self.fixup(child);
         try self.fixupLevel(index);
+        if (self.tree.has_letters and self.tree.get(index).style.first_letter != .as_it_is) try first_letter.arrange(self, index);
     }
 
     /// `fixup`'s work at `index`'s own level: the anonymous blocks around the
@@ -4030,6 +4071,8 @@ pub const Builder = struct {
             } else none;
             if (into == none) {
                 tree.get(kids[i]).kind = .block;
+                // (What is in it was in an inline box until now.)
+                try self.fixupLevel(kids[i]);
                 continue;
             }
             gone[i] = true;
@@ -4296,11 +4339,14 @@ pub const Builder = struct {
 pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []const u8 {
     if (tree.given_text) |text| return text.own;
     const around = boxWithText(tree, index) orelse return "";
-    const text = reader.text(tree.get(around).node);
-    if (tree.get(around).style.picture_count == 0) return text;
-    const first, const last = betweenPictures(tree, around, index);
-    // (A text that is another one since is made again with its boxes: incremental.zig `recheckGeneratedText`.)
-    return text[@min(first, text.len)..@min(last, text.len)];
+    var text = reader.text(tree.get(around).node);
+    if (tree.get(around).style.picture_count != 0) {
+        const first, const last = betweenPictures(tree, around, index);
+        // (A text that is another one since is made again with its boxes: incremental.zig `recheckGeneratedText`.)
+        text = text[@min(first, text.len)..@min(last, text.len)];
+    }
+    const cut = tree.text_cuts.getPtr(index) orelse return text;
+    return text[@min(cut.from, text.len)..@min(cut.to, text.len)];
 }
 
 /// ... and what is shown for it (LayoutStyle.text_transform), borrowed as that is.
@@ -4308,17 +4354,20 @@ pub fn shownOf(tree: *const Tree, reader: source_mod.Reader, index: Index) text_
     if (tree.given_text) |text| return text;
     if (tree.get(index).style.text_transform == .none) return .same(textOf(tree, reader, index));
     const around = boxWithText(tree, index) orelse return .{};
-    const text = reader.shownText(tree.get(around).node);
-    if (tree.get(around).style.picture_count == 0) return text;
-    const first, const last = betweenPictures(tree, around, index);
-    return text.part(first, last);
+    var text = reader.shownText(tree.get(around).node, if (tree.letterAround(index)) |letter| tree.get(letter).node else .none);
+    if (tree.get(around).style.picture_count != 0) {
+        const first, const last = betweenPictures(tree, around, index);
+        text = text.part(first, last);
+    }
+    const cut = tree.text_cuts.getPtr(index) orelse return text;
+    return text.part(cut.from, cut.to);
 }
 
 /// The box whose node has the text that box `index` has: itself, or the nearest one around it that has a node.
 fn boxWithText(tree: *const Tree, index: Index) ?Index {
     var at = index;
     while (at != none) : (at = tree.get(at).parent) {
-        if (tree.get(at).node.id != 0) return at;
+        if (tree.get(at).node.id != 0 and tree.get(at).node_kind != .first_letter) return at;
     }
     return null;
 }
@@ -4366,6 +4415,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.text_wrap_mode = parent.text_wrap_mode;
     style.text_wrap_style = parent.text_wrap_style;
     style.word_break = parent.word_break;
+    style.ruby_under = parent.ruby_under;
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;
     style.hyphens = parent.hyphens;

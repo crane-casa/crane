@@ -156,7 +156,7 @@ fn noDocument(_: *runtime.Instance) ?*runtime.Instance {
     return null;
 }
 
-const nothing: Row = .{ .left = std.math.inf(f32), .right = -std.math.inf(f32) };
+pub const nothing: Row = .{ .left = std.math.inf(f32), .right = -std.math.inf(f32) };
 
 /// 5.1: the corners of each box: of the margin box "the corner radius (...) of the border box, plus the margin" where that is at least as large as the margin, and less of it for a small one.
 fn radiiOf(allocator: Allocator, style: *const ComputedStyle, boxes: *const platform.ClipBoxes, box: anytype) Allocator.Error![4]canvas_path.Point {
@@ -185,7 +185,7 @@ fn moved(radius: f64, by: f64) f64 {
 }
 
 /// How far the outline `commands` reaches in each row.
-fn mark(commands: []const canvas_path.Command, rows: []Row) void {
+pub fn mark(commands: []const canvas_path.Command, rows: []Row) void {
     var here: canvas_path.Point = .{ .x = 0, .y = 0 };
     var began = here;
     for (commands) |command| switch (command) {
@@ -263,7 +263,7 @@ fn line(a: canvas_path.Point, b: canvas_path.Point, rows: []Row) void {
 }
 
 /// All that is no farther than `margin` from what is in the rows (6.1).
-fn grow(allocator: Allocator, rows: []Row, margin: f64) Allocator.Error!void {
+pub fn grow(allocator: Allocator, rows: []Row, margin: f64) Allocator.Error!void {
     const own = try allocator.dupe(Row, rows);
     defer allocator.free(own);
     const reach: usize = @intFromFloat(@min(@ceil(margin), 1 << 16));
@@ -277,18 +277,4 @@ fn grow(allocator: Allocator, rows: []Row, margin: f64) Allocator.Error!void {
             row.right = @max(row.right, other.right + more);
         }
     }
-}
-
-test "a circle, its margin, and what is outside of the box" {
-    var path: canvas_path.Path = .{};
-    defer path.deinit(std.testing.allocator);
-    const build: canvas_path.Builder = .{ .allocator = std.testing.allocator, .path = &path, .transform = .identity };
-    try build.ellipse(50, 50, 50, 50, 0, 0, 2 * std.math.pi, false);
-    var rows: [100]Row = @splat(nothing);
-    mark(path.commands.items, &rows);
-    try std.testing.expectApproxEqAbs(@as(f32, 100), rows[49].right, 0.05);
-    try std.testing.expectApproxEqAbs(@as(f32, 0), rows[50].left, 0.05);
-    try std.testing.expectApproxEqAbs(@as(f32, 50 + @sqrt(50.0 * 50.0 - 40.0 * 40.0)), rows[9].right, 0.05);
-    try grow(std.testing.allocator, &rows, 10);
-    try std.testing.expectApproxEqAbs(@as(f32, 110), rows[49].right, 0.05);
 }

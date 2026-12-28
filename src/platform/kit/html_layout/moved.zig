@@ -261,7 +261,7 @@ pub const Matrices = struct {
     }
 
     /// Whether `index`'s box is one of its own in the space of the box around it.
-    fn isInSpace(self: Matrices, index: Index) bool {
+    pub fn isInSpace(self: Matrices, index: Index) bool {
         if (!self.tree.get(index).isTransformable()) return false;
         var parent = self.tree.get(index).parent;
         while (parent != box_tree.none and self.tree.get(parent).node.id == 0) parent = self.tree.get(parent).parent;
@@ -270,7 +270,7 @@ pub const Matrices = struct {
 
     /// How near `point` of the plane of `index`'s box is, seen from the plane that
     /// the space it is in is drawn flat on.
-    fn depthOf(self: Matrices, index: Index, point: Point) f64 {
+    pub fn depthOf(self: Matrices, index: Index, point: Point) f64 {
         const m = self.upTo(index, .flat) orelse return 0;
         const w = m[3] * point.x + m[7] * point.y + m[15];
         return (m[2] * point.x + m[6] * point.y + m[14]) / w;

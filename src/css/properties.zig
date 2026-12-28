@@ -1916,6 +1916,7 @@ const legacy_aliases = .{
     .{ "-webkit-background-clip", Property{ .longhand = .background_clip } },
     .{ "-webkit-background-origin", Property{ .longhand = .background_origin } },
     .{ "-webkit-background-size", Property{ .longhand = .background_size } },
+    .{ "-webkit-box-decoration-break", Property{ .longhand = .box_decoration_break } },
     .{ "-webkit-box-shadow", Property{ .longhand = .box_shadow } },
     .{ "-webkit-box-sizing", Property{ .longhand = .box_sizing } },
     .{ "-webkit-mask", Property{ .shorthand = .mask } },

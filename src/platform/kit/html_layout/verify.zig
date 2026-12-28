@@ -79,7 +79,8 @@ const Check = struct {
             return self.say("node {d}: kind {s}/{s}/{s}/{s}, the whole layout {s}/{s}/{s}/{s}", .{ node, @tagName(a.kind), @tagName(a.replaced), @tagName(a.out_of_flow), @tagName(a.html_role), @tagName(b.kind), @tagName(b.replaced), @tagName(b.out_of_flow), @tagName(b.html_role) });
         if (!style_mod.sameStyle(a.style, b.style)) return self.say("node {d}: a stale style ({s})", .{ node, style_mod.firstDifference(a.style, b.style) });
         if (a.node.id != 0) {
-            if (self.a.of(a.node) != ia) return self.say("node {d}: its box is not the one the node maps to", .{node});
+            // (A Text with a ::first-letter in it has several, and is named with the first of them.)
+            if (self.a.of(a.node) != ia and self.a.text_cuts.count() == 0) return self.say("node {d}: its box is not the one the node maps to", .{node});
         }
         const at_a = self.a.onPage(ia);
         const at_b = self.b.onPage(ib);

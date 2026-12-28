@@ -5,7 +5,7 @@
 //!
 //! The leading of the lines is not between the two: "the ruby annotation ... is positioned so that ... there is no gap", so each block of a small text begins so much higher (`columnIn`).
 //!
-//! APPROXIMATION: a small text is never on the text beside its own ("ruby-overhang"), its characters are not spread over a longer base ("ruby-align"), and it is always above ("ruby-position"). A tree
+//! APPROXIMATION: a small text is never on the text beside its own ("ruby-overhang"), its characters are not spread over a longer base ("ruby-align"). A tree
 //! with such boxes is made as a whole for every change of it.
 
 const std = @import("std");
@@ -137,19 +137,29 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index) Allocat
     const base_leading = leadingOf(own);
     var column_value = value;
     column_value.display = .{ .outer = .inline_, .inner = .flow_root };
+    // (Where what it says of the base is all under that, its line is the first one.)
+    for (notes) |note| {
+        if (!tree.nodeStyle(note).ruby_under) break;
+    } else column_value.baseline_source = .first;
     const column = try b.append(into, .{ .node = .none, .node_kind = .none, .kind = .atomic_inline, .style = try tree.styles.intern(b.allocator, &column_value) });
+    var is_first = true;
     var i = notes.len;
     while (i != 0) {
         i -= 1;
         const style = tree.nodeStyle(notes[i]);
+        if (style.ruby_under) continue;
         const leading = leadingOf(style);
         var note_value = box_tree.anonymousStyle(style);
         note_value.text_align = .center;
         note_value.text_indent = .fixed(0);
         note_value.step_count = 0;
         // (Two margins below zero that meet are the larger one: each block has what is between it and the next.)
-        if (i + 1 == notes.len) note_value.margin[0] = .fixed(-leading[0]);
-        const below = if (i == 0) base_leading[0] else leadingOf(tree.nodeStyle(notes[i - 1]))[0];
+        if (is_first) note_value.margin[0] = .fixed(-leading[0]);
+        is_first = false;
+        // (The next one that is over the base, or that itself.)
+        var next = i;
+        while (next != 0 and tree.nodeStyle(notes[next - 1]).ruby_under) next -= 1;
+        const below = if (next == 0) base_leading[0] else leadingOf(tree.nodeStyle(notes[next - 1]))[0];
         note_value.margin[2] = .fixed(-(leading[1] + below));
         const block = try b.append(column, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = try tree.styles.intern(b.allocator, &note_value) });
         tree.link(block, notes[i]);
@@ -158,6 +168,26 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Index) Allocat
     // (One without a base has the line of one.)
     value.line_if_empty = true;
     const base = try b.append(column, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = try tree.styles.intern(b.allocator, &value) });
+    // And those under it, from the nearest one on.
+    var above = base_leading[1];
+    for (notes, 0..) |note, n| {
+        const style = tree.nodeStyle(note);
+        if (!style.ruby_under) continue;
+        const leading = leadingOf(style);
+        var note_value = box_tree.anonymousStyle(style);
+        note_value.text_align = .center;
+        note_value.text_indent = .fixed(0);
+        note_value.step_count = 0;
+        note_value.margin[0] = .fixed(-(above + leading[0]));
+        const is_last = for (notes[n + 1 ..]) |next| {
+            if (tree.nodeStyle(next).ruby_under) break false;
+        } else true;
+        if (is_last) note_value.margin[2] = .fixed(-leading[1]);
+        above = leading[1];
+        const block = try b.append(column, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = try tree.styles.intern(b.allocator, &note_value) });
+        tree.link(block, note);
+        try b.fixupLevel(block);
+    }
     try b.fixupLevel(column);
     return base;
 }

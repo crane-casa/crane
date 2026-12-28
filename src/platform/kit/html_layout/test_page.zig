@@ -225,6 +225,7 @@ const Reader = struct {
         var attributes = tag[name_end..];
         var declared: []const u8 = "";
         var named: []const u8 = "";
+        var letter: []const u8 = "";
         const created = try tree.element(parent, name, style);
         while (true) {
             attributes = std.mem.trimStart(u8, attributes, " \n");
@@ -236,7 +237,7 @@ const Reader = struct {
             const to = std.mem.indexOfScalarPos(u8, attributes, from, if (quoted) '"' else ' ') orelse attributes.len;
             const value = attributes[from..to];
             attributes = attributes[@min(attributes.len, to + 1)..];
-            if (std.mem.eql(u8, key, "style")) declared = value else if (std.mem.eql(u8, key, "t")) named = value else try tree.setAttribute(created, key, value);
+            if (std.mem.eql(u8, key, "style")) declared = value else if (std.mem.eql(u8, key, "t")) named = value else if (std.mem.eql(u8, key, "letter")) letter = value else try tree.setAttribute(created, key, value);
         }
         // Its box is in that of the nearest one that has any.
         var up = parent;
@@ -248,6 +249,15 @@ const Reader = struct {
         // (`min-block-size: 1.2em`, of the font size that the page says.)
         const least = if (style.writing_mode == .horizontal_tb) &style.min_height else &style.min_width;
         if (std.mem.eql(u8, name, "option") and least.kind == .auto) least.* = LayoutLength.fixed(1.2 * style.font_size);
+        // (`letter="..."`: what a rule for the ::first-letter of the element says. Its box is called "letter".)
+        if (letter.len != 0) {
+            const own = try self.page.grids.allocator().create(LayoutStyle);
+            own.* = inherited(&style);
+            own.display = .{ .outer = .inline_ };
+            try Style.read(self.page.grids.allocator(), own, letter, &style);
+            tree.at(created).letter = own;
+            style.first_letter = .of_one;
+        }
         tree.at(created).style = style;
         // (The layout asks for round corners where a point is in a box: they are no part of a style.)
         if (std.mem.indexOf(u8, declared, "border-radius:")) |at| {
@@ -255,6 +265,7 @@ const Reader = struct {
             tree.at(created).corners = .{ .radii = @splat(@splat(try Style.pixels(value[0 .. std.mem.indexOfScalar(u8, value, ';') orelse value.len]))) };
         }
         if (named.len != 0) try self.page.names.append(testing.allocator, .{ .name = named, .node = created });
+        if (letter.len != 0) try self.page.names.append(testing.allocator, .{ .name = "letter", .node = created | @TypeOf(tree.*).letter_node });
         if (of(&void_elements, name)) return;
         try self.children(created);
         const close = self.text[self.at..];

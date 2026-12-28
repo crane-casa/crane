@@ -52,9 +52,9 @@ pub const Reader = struct {
     }
 
     /// `text`, and what is shown for it: for a node whose style has a `text_transform`.
-    pub fn shownText(self: Reader, node: LayoutNode) Text {
+    pub fn shownText(self: Reader, node: LayoutNode, by: LayoutNode) Text {
         const ask = self.source.shownText orelse return .same(self.text(node));
-        const read = ask(self.source.context, node);
+        const read = ask(self.source.context, node, by);
         return .{ .own = read.text.slice(), .shown = read.shown.slice(), .starts = read.starts };
     }
 
@@ -82,6 +82,16 @@ pub const Reader = struct {
         if (!self.source.style(self.source.context, node, out)) return false;
         @import("text_metrics.zig").settleFamilies(out);
         return true;
+    }
+
+    /// The style of the ::first-letter of `block` in `around`, and its node (LayoutSource.letterStyle); null for one without.
+    pub fn letterStyle(self: Reader, block: LayoutNode, around: LayoutNode, out: *platform.LayoutStyle) ?LayoutNode {
+        const ask = self.source.letterStyle orelse return null;
+        out.* = .{};
+        const node = ask(self.source.context, block, around, out);
+        if (node.id == 0) return null;
+        @import("text_metrics.zig").settleFamilies(out);
+        return node;
     }
 
     /// The pass's number for what `style` would answer for `node`
