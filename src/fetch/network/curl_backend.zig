@@ -17,6 +17,7 @@
 const std = @import("std");
 const log = std.log.scoped(.curl);
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const backend = @import("backend.zig");
 const address_space = @import("address_space.zig");
 const NetworkBackend = backend.NetworkBackend;
@@ -73,6 +74,49 @@ fn initLocked() !void {
     }
     global_init_count += 1;
 }
+
+/// A request's header lines as curl reads them, two lists of `curl_slist`, in one block of memory. `curl_slist_append` takes two blocks for a line, and goes
+/// through all lines before it.
+const HeaderLines = struct {
+    block: []align(@alignOf(curl.curl_slist)) u8 = &.{},
+    /// Where the next record goes, from the block's start, and the next text, behind all records.
+    record: usize = 0,
+    text: usize = 0,
+
+    const List = struct {
+        first: *?*curl.curl_slist,
+        last: ?*curl.curl_slist = null,
+    };
+
+    /// `more` short lines beside those of `headers`.
+    fn makeRoom(self: *HeaderLines, allocator: Allocator, headers: []const NetworkRequest.Header, more: usize) Allocator.Error!void {
+        invariant.assert(self.block.len == 0, @src());
+        self.text = (headers.len + more) * @sizeOf(curl.curl_slist);
+        var size = self.text + more * "Content-Length:\x00".len;
+        for (headers) |header| size += header.name.len + ": ".len + header.value.len + 1;
+        self.block = try allocator.alignedAlloc(u8, .of(curl.curl_slist), size);
+    }
+
+    fn add(self: *HeaderLines, list: *List, parts: []const []const u8) void {
+        const line = self.block.ptr + self.text;
+        for (parts) |part| {
+            @memcpy(self.block[self.text..][0..part.len], part);
+            self.text += part.len;
+        }
+        self.block[self.text] = 0;
+        self.text += 1;
+        const node: *curl.curl_slist = @ptrCast(@alignCast(self.block[self.record..][0..@sizeOf(curl.curl_slist)]));
+        self.record += @sizeOf(curl.curl_slist);
+        node.* = .{ .data = line, .next = null };
+        if (list.last) |last| last.next = node else list.first.* = node;
+        list.last = node;
+    }
+
+    fn deinit(self: *HeaderLines, allocator: Allocator) void {
+        allocator.free(self.block);
+        self.* = .{};
+    }
+};
 
 /// How much of a body that is handed on as it comes one buffer holds.
 pub const body_piece: usize = 64 * 1024;
@@ -320,6 +364,8 @@ pub const LibcurlBackend = struct {
         // Strings that must persist until request completes (curl doesn't copy them)
         url_z: ?[:0]u8 = null,
         method_z: ?[:0]u8 = null,
+        /// `header_list` and `proxy_header_list` are in it.
+        header_lines: HeaderLines = .{},
         header_list: ?*curl.curl_slist = null,
         /// What the proxy alone is told (kit_curl.options.setProxyHeaders).
         proxy_header_list: ?*curl.curl_slist = null,
@@ -362,8 +408,7 @@ pub const LibcurlBackend = struct {
             // Free strings that were stored for curl
             if (self.url_z) |url| self.allocator.free(url);
             if (self.method_z) |method| self.allocator.free(method);
-            if (self.header_list) |list| curl.slist_free_all(list);
-            if (self.proxy_header_list) |list| curl.slist_free_all(list);
+            self.header_lines.deinit(self.allocator);
         }
 
         /// Whether the header block that starts now is of an answer to the
@@ -571,8 +616,8 @@ pub const LibcurlBackend = struct {
             _ = curl.easy_setopt(handle, curl.c.CURLOPT_COPYPOSTFIELDS, body.ptr);
         }
 
-        // Headers (slist is stored in ctx and freed via slist_free_all in deinit)
-        // Note: curl_slist_append copies the strings, so we can free header_z after append
+        // Headers. curl reads the list for as long as the transfer lasts: it is
+        // the context's (`HeaderLines`), and goes with it.
         //
         // The request's header list is the whole of what is sent: libcurl
         // adds headers of its own to a request with a body - a Content-Type
@@ -609,31 +654,25 @@ pub const LibcurlBackend = struct {
         var has_accept = false;
         var has_content_type = false;
         var has_content_length = false;
-        // Each line in turn: curl copies what it is handed.
-        var line: std.ArrayList(u8) = .empty;
-        defer line.deinit(ctx.allocator);
+        const lines = &ctx.header_lines;
+        // (And the four that keep curl from adding its own.)
+        try lines.makeRoom(ctx.allocator, request.headers, 4);
+        var list: HeaderLines.List = .{ .first = &ctx.header_list };
+        var proxy_list: HeaderLines.List = .{ .first = &ctx.proxy_header_list };
         for (request.headers) |header| {
-            line.clearRetainingCapacity();
-            const empty = header.value.len == 0 and !std.ascii.eqlIgnoreCase(header.name, "proxy-authorization");
-            try line.ensureTotalCapacity(ctx.allocator, header.name.len + ": ".len + header.value.len + 1);
-            line.appendSliceAssumeCapacity(header.name);
-            line.appendSliceAssumeCapacity(if (empty) ";" else ": ");
-            line.appendSliceAssumeCapacity(header.value);
-            line.appendAssumeCapacity(0);
-            const line_z: [*:0]const u8 = @ptrCast(line.items.ptr);
-            if (std.ascii.eqlIgnoreCase(header.name, "accept")) has_accept = true;
             if (std.ascii.eqlIgnoreCase(header.name, "proxy-authorization")) {
-                ctx.proxy_header_list = curl.slist_append(ctx.proxy_header_list, line_z);
+                lines.add(&proxy_list, &.{ header.name, ": ", header.value });
                 continue;
             }
+            if (std.ascii.eqlIgnoreCase(header.name, "accept")) has_accept = true;
             if (std.ascii.eqlIgnoreCase(header.name, "content-type")) has_content_type = true;
             if (std.ascii.eqlIgnoreCase(header.name, "content-length")) has_content_length = true;
-            ctx.header_list = curl.slist_append(ctx.header_list, line_z);
+            lines.add(&list, &.{ header.name, if (header.value.len == 0) ";" else ": ", header.value });
         }
-        if (!has_accept) ctx.header_list = curl.slist_append(ctx.header_list, "Accept:");
+        if (!has_accept) lines.add(&list, &.{"Accept:"});
         if (request.body != null) {
-            if (!has_content_type) ctx.header_list = curl.slist_append(ctx.header_list, "Content-Type:");
-            ctx.header_list = curl.slist_append(ctx.header_list, "Expect:");
+            if (!has_content_type) lines.add(&list, &.{"Content-Type:"});
+            lines.add(&list, &.{"Expect:"});
             // A body Fetch gave no length - one made from a ReadableStream:
             // HTTP-network-or-cache fetch steps 8.5-8.9 append no
             // Content-Length - goes out with none. It goes out only on
@@ -646,12 +685,12 @@ pub const LibcurlBackend = struct {
             // CreateSpdyHeadersFromHttpRequest drops transfer-encoding
             // (net/http/http_network_transaction.cc,
             // net/spdy/spdy_http_utils.cc, at 263d3deaf7ce).
-            if (request.require_http2 and !has_content_length) ctx.header_list = curl.slist_append(ctx.header_list, "Content-Length:");
+            if (request.require_http2 and !has_content_length) lines.add(&list, &.{"Content-Length:"});
         }
         if (ctx.header_list != null) {
             _ = curl.easy_setopt(handle, curl.CURLOPT_HTTPHEADER, ctx.header_list);
         }
-        if (ctx.proxy_header_list) |list| kit_curl.options.setProxyHeaders(handle, list);
+        if (ctx.proxy_header_list) |first| kit_curl.options.setProxyHeaders(handle, first);
 
         // HTTP version. HTTP/2 is CURL_HTTP_VERSION_2TLS: h2 where ALPN
         // chooses it, HTTP/1.1 otherwise - CURL_HTTP_VERSION_2_0 would also
