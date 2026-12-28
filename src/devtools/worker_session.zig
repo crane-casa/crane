@@ -140,7 +140,9 @@ pub const WorkerSession = struct {
     /// The worker's thread: one message from the client, parsed into an
     /// arena that lives for the call.
     fn handle(self: *WorkerSession, raw: []const u8) void {
-        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        var room: [json_rpc.message_room]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&room, self.allocator);
+        var arena_state = std.heap.ArenaAllocator.init(first.allocator());
         defer arena_state.deinit();
         const parsed = json_rpc.parse(arena_state.allocator(), raw) catch {
             dispatch_mod.sendError(self.link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
