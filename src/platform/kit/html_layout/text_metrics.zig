@@ -155,6 +155,7 @@ pub const Face = struct {
     };
 
     /// How much wider a text is for `second`, which is joined to `first` in it: each of the two is another shape than by itself (Arabic). `is_joined`: `first` is so to the letter before it.
+    // inline: the letters of most texts are read past it one by one, and one comparison says that a letter is none of Arabic.
     pub inline fn joined(self: *const Face, is_joined: bool, first: u21, second: u21) i16 {
         // inline: a line's measure asks this of each two of its letters
         return if (joining.isJoining(second)) self.widerBy(is_joined, first, second) else 0;
@@ -822,6 +823,7 @@ pub fn lastLetter(text: []const u8) u21 {
 
 /// Whether `cp` has room of its own and is a part of the letter before it for a reader all the same (UAX #29, SpacingMark): vowels and signs of the scripts of India and
 /// of those that come from them, among them the two that are letters where a line may end.
+// inline: asked of each letter of a text, and one comparison is the answer for those of Latin.
 pub inline fn isSpacingMark(cp: u21) bool {
     if (cp < 0x903 or cp >= 0x1D000) return false;
     return switch (cp) {

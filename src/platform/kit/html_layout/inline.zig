@@ -1226,6 +1226,7 @@ pub fn alignOf(tree: *const box_tree.Tree, index: Index, above: f64, below: f64)
 /// How far down box `box` of `style` in one of `outer` is, whose own baseline is `over` below its upper edge and `under` above its lower one, so that the baseline that it is aligned by is on the same
 /// one of that (CSS Inline 3 4.2.2: "which baseline of the box is aligned to the corresponding baseline of its alignment context"; "the baseline keyword uses the dominant baseline choice of the
 /// parent").
+// inline: asked of each box on a line, and two that are of the same alphabetic baseline, nearly all, are done with its first comparison.
 inline fn besideBaseline(style: *const LayoutStyle, outer: *const LayoutStyle, box: *const Box, over: f64, under: f64) f64 {
     // inline: nearly every box says nothing of it, and a line asks this of each
     if (style.vertical_align.baseline == .auto and outer.dominant_baseline == .auto and (outer.fonts == null or outer.fonts.?.faces[0].alphabetic == 0)) return 0;
