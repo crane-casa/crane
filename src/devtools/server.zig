@@ -2981,8 +2981,8 @@ pub const Server = struct {
     fn handleTargetEvent(self: *Server, side: *BrowserSide, event: browser_side.TargetEvent) void {
         // Its context may have gone before it.
         if (event == .process_gone) return self.joinRenderer(event.process_gone);
-        const context = self.contextOfSide(side) orelse return dropEvent(event);
-        if (context.disposed) return dropEvent(event);
+        const context = self.contextOfSide(side) orelse return;
+        if (context.disposed) return;
         switch (event) {
             .process_gone => invariant.fail(@src(), "it was handled above"),
             .log => |l| self.writeLog(context, l.tab, l.text),
@@ -3077,14 +3077,6 @@ pub const Server = struct {
         log_.write(log_.context, if (count > 1 and place != 0) place else null, text);
     }
 
-    /// An event no context takes: what it carries for one goes.
-    fn dropEvent(event: browser_side.TargetEvent) void {
-        switch (event) {
-            .crashed => |keep| if (keep) |k| k.destroy(),
-            else => {},
-        }
-    }
-
     /// The renderer `context` crashed (GH #418: its Browser's window agent
     /// was killed at its memory limit, and its thread ended it): each of its
     /// page targets is marked crashed, and - Chrome's order
@@ -3107,8 +3099,10 @@ pub const Server = struct {
     /// `crash_held` (GH #420): its page half's link ended before the
     /// Browser's thread posted the crash (browser_side.zig), so the ids it
     /// still awaits are final.
+    ///
+    /// `keep` is the event's: what is taken out of it here is the context's
+    /// and its targets' from then on.
     fn rendererCrashed(self: *Server, context: *targets.Context, keep: ?*browser_side.CrashKeep) void {
-        defer if (keep) |k| k.destroy();
         if (context.crashed) return;
         // A process of shared workers has no tab that comes back: its record is the next one's.
         if (context.workers != 0) {
@@ -4259,30 +4253,12 @@ const TargetEventTask = struct {
     event: browser_side.TargetEvent,
 
     fn run(self: *TargetEventTask, server: *Server) void {
-        defer self.heard(server.allocator);
+        defer self.drop(server.allocator);
         server.handleTargetEvent(self.side, self.event);
     }
 
-    /// The server has ended before it heard this: what a context takes goes too.
     pub fn drop(self: *TargetEventTask, allocator: Allocator) void {
-        Server.dropEvent(self.event);
-        self.heard(allocator);
-    }
-
-    /// What of the event nobody takes goes, whoever heard it.
-    fn heard(self: *TargetEventTask, allocator: Allocator) void {
-        switch (self.event) {
-            .navigated => |e| {
-                allocator.free(e.url);
-                BrowserSide.letGo(allocator, e.held);
-            },
-            .title_changed => |e| allocator.free(e.title),
-            .log => |l| allocator.free(l.text),
-            .page_hears => |e| allocator.free(e.params),
-            .download => |change| change.destroy(),
-            .process_gone => |remote| remote.release(),
-            else => {},
-        }
+        self.event.deinit(allocator);
     }
 };
 
