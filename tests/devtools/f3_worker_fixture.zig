@@ -11,6 +11,7 @@ const devtools = @import("devtools");
 const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const site_mod = @import("f3_worker_site.zig");
+const page_ways = @import("page_ways.zig");
 
 const BrowserHost = browser_mod.BrowserHost;
 const Browser = browser_mod.Browser;
@@ -19,12 +20,18 @@ pub const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe
 pub const Fixture = struct {
     allocator: std.mem.Allocator,
     site: *site_mod.Site,
-    host: *BrowserHost,
+    /// The Browser that the page is in. Null: that is another process's (page_ways.zig).
+    own_host: ?*BrowserHost,
+    /// Its tab there.
     tab: Browser.TabId,
+    /// What the pages of several processes share.
+    profile: ?*browser_mod.Profile = null,
     server: ?*devtools.Server,
     client: ?*cdp.Client,
     /// The page target's session. OWNED.
     page_session: []u8,
+    /// One for `evaluate` alone, made where a test has ended the page's and that is another process's. OWNED.
+    own_session: []u8 = &.{},
     /// The page target's id (its main frame's): a dedicated worker's
     /// parentId and parentFrameId.
     page_id_buffer: [32]u8 = undefined,
@@ -52,6 +59,7 @@ pub const Fixture = struct {
     /// the server does not own: the console's); a client on the browser
     /// target that discovers targets and has a flat session on the page.
     pub fn open(allocator: std.mem.Allocator, options: Options) !Fixture {
+        if (page_ways.ofFixtures() == .processes) return openInProcesses(allocator, options);
         const site = try site_mod.Site.start(allocator);
         errdefer site.stop();
         const host = try BrowserHost.start(allocator, .{ .platform = .{ .virtual_clock = options.virtual_clock }, .js_memory_limit = options.js_memory_limit });
@@ -63,18 +71,41 @@ pub const Fixture = struct {
         allocator.free(loaded);
         const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host });
         errdefer server.stop();
+        return withClient(.{ .allocator = allocator, .site = site, .own_host = host, .tab = tab, .server = server, .client = null, .page_session = &.{} }, options);
+    }
+
+    /// The same page in a process of its own.
+    fn openInProcesses(allocator: std.mem.Allocator, options: Options) !Fixture {
+        // (These are a Browser's in this process.)
+        if (options.virtual_clock or options.give_up != null) return error.SkipZigTest;
+        const site = try site_mod.Site.start(allocator);
+        errdefer site.stop();
+        const profile = try browser_mod.Profile.create(allocator, .{ .watches_memory = false });
+        errdefer profile.release();
+        var url_buffer: [96]u8 = undefined;
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{}, .default_profile = profile, .first_window = .{ .url = try site.url(&url_buffer, "/page.html") }, .context_config = .{ .js_memory_limit = options.js_memory_limit } });
+        errdefer server.stop();
+        return withClient(.{ .allocator = allocator, .site = site, .own_host = null, .tab = 0, .profile = profile, .server = server, .client = null, .page_session = &.{} }, options);
+    }
+
+    /// `opened` with its client. (Where this fails, the rest is its maker's to end.)
+    fn withClient(opened: Fixture, options: Options) !Fixture {
+        var fx = opened;
+        const allocator = fx.allocator;
+        const server = fx.server.?;
+        var url_buffer: [96]u8 = undefined;
         var path_buffer: [96]u8 = undefined;
         const client = try cdp.Client.openWebSocket(allocator, server.port, try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()}), null);
         errdefer client.close();
         if (client.upgrade_status != 101) return error.UpgradeRefused;
+        fx.client = client;
+        if (fx.own_host == null) try waitForPage(client, try fx.site.url(&url_buffer, "/page.html"));
 
         const discover = try client.call("Target.setDiscoverTargets", "{\"discover\":true,\"filter\":[{}]}", "");
         discover.deinit();
-        const page_url = try site.url(&url_buffer, "/page.html");
-        var page_id_buffer: [32]u8 = undefined;
-        const page_session = try attachPage(allocator, client, page_url, &page_id_buffer);
+        const page_session = try attachPage(allocator, client, try fx.site.url(&url_buffer, "/page.html"), &fx.page_id_buffer);
         errdefer allocator.free(page_session);
-        var fx: Fixture = .{ .allocator = allocator, .site = site, .host = host, .tab = tab, .server = server, .client = client, .page_session = page_session, .page_id_buffer = page_id_buffer };
+        fx.page_session = page_session;
         if (options.page_auto_attach) |wait| try fx.autoAttach(page_session, wait, "[{}]");
         // Puppeteer's browser-session filter, the tabs left out too: only
         // the workers that are no page's child attach here.
@@ -82,6 +113,28 @@ pub const Fixture = struct {
         _ = client.dropQueued("Target.targetCreated");
         _ = client.dropQueued("Target.targetInfoChanged");
         return fx;
+    }
+
+    /// The first tab shows `page_url`, loaded.
+    fn waitForPage(client: *cdp.Client, page_url: []const u8) !void {
+        const waiting: give_up.Deadline = .default();
+        var params: [400]u8 = undefined;
+        while (waiting.on(page_url)) {
+            const listed = try client.call("Target.getTargets", "{}", "");
+            defer listed.deinit();
+            for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+                if (!std.mem.eql(u8, cdp.stringAt(info, "type").?, "page") or !std.mem.eql(u8, cdp.stringAt(info, "url").?, page_url)) continue;
+                const on = try client.call("Target.attachToTarget", try std.fmt.bufPrint(&params, "{{\"targetId\":\"{s}\",\"flatten\":true}}", .{cdp.stringAt(info, "targetId").?}), "");
+                defer on.deinit();
+                const session = cdp.stringAt(on.value, "result.sessionId") orelse return error.AttachRefused;
+                const there = "{\"awaitPromise\":true,\"expression\":\"new Promise((r) => document.readyState === 'complete' ? r() : addEventListener('load', () => setTimeout(r)))\"}";
+                (try client.call("Runtime.evaluate", there, session)).deinit();
+                (try client.call("Target.detachFromTarget", try std.fmt.bufPrint(&params, "{{\"sessionId\":\"{s}\"}}", .{session}), "")).deinit();
+                for ([_][]const u8{ "Target.detachedFromTarget", "Target.attachedToTarget" }) |event| _ = client.dropQueued(event);
+                return;
+            }
+        }
+        return error.NoPageTarget;
     }
 
     pub fn attachPage(allocator: std.mem.Allocator, client: *cdp.Client, page_url: []const u8, page_id: *[32]u8) ![]u8 {
@@ -120,9 +173,16 @@ pub const Fixture = struct {
 
     pub fn close(self: *Fixture) void {
         self.allocator.free(self.page_session);
+        self.allocator.free(self.own_session);
         self.stopServer();
-        self.host.stop();
+        if (self.own_host) |host| host.stop();
+        if (self.profile) |profile| profile.release();
         self.site.stop();
+    }
+
+    /// The Browser that the page is in, for a test that looks into it: skipped where that is another process's.
+    pub fn browserHost(self: *const Fixture) !*BrowserHost {
+        return page_ways.inside(BrowserHost, self.own_host);
     }
 
     pub fn url(self: *Fixture, buffer: []u8, path: []const u8) ![]const u8 {
@@ -136,9 +196,27 @@ pub const Fixture = struct {
     /// `source` evaluated in the tab, its promise awaited: the BiDi remote
     /// value's JSON. OWNED.
     pub fn evaluate(self: *Fixture, source: []const u8) ![]u8 {
-        const result = try self.host.evaluate(self.allocator, self.tab, source, .{ .await_promise = true }, give_up.hostCall(give_up.default_ms));
-        defer result.deinit(self.allocator);
-        return self.allocator.dupe(u8, result.json);
+        if (self.own_host) |host| {
+            const result = try host.evaluate(self.allocator, self.tab, source, .{ .await_promise = true }, give_up.hostCall(give_up.default_ms));
+            defer result.deinit(self.allocator);
+            return self.allocator.dupe(u8, result.json);
+        }
+        const params = try std.fmt.allocPrint(self.allocator, "{{\"expression\":{f},\"awaitPromise\":true,\"returnByValue\":true}}", .{std.json.fmt(source, .{})});
+        defer self.allocator.free(params);
+        var answer = try self.call("Runtime.evaluate", params, if (self.own_session.len != 0) self.own_session else self.page_session);
+        if (cdp.at(answer.value, "error.code")) |code| if (code.integer == -32001) {
+            answer.deinit();
+            var id: [32]u8 = undefined;
+            var url_buffer: [96]u8 = undefined;
+            self.allocator.free(self.own_session);
+            self.own_session = &.{};
+            self.own_session = try attachPage(self.allocator, self.client.?, try self.site.url(&url_buffer, "/page.html"), &id);
+            answer = try self.call("Runtime.evaluate", params, self.own_session);
+        };
+        defer answer.deinit();
+        const its_type = cdp.stringAt(answer.value, "result.result.type") orelse "undefined";
+        const value = cdp.at(answer.value, "result.result.value") orelse return std.fmt.allocPrint(self.allocator, "{{\"type\":\"{s}\"}}", .{its_type});
+        return std.fmt.allocPrint(self.allocator, "{{\"type\":\"{s}\",\"value\":{f}}}", .{ its_type, std.json.fmt(value, .{}) });
     }
 
     pub fn expectEvaluate(self: *Fixture, source: []const u8, expected: []const u8) !void {

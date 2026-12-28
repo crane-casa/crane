@@ -805,13 +805,13 @@ const CreateTabTask = struct {
             defer if (owned_history) |*h| h.deinit(side.allocator);
             var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
             defer arena_state.deinit();
-            return remote.tell(.{ .create_tab = .{
+            return remote.makeTab(.{
                 .tab = tab,
                 .url = url,
                 .background = background,
                 .hold = hold,
                 .restores = if (owned_history) |*h| .{ .history = try h.describe(arena_state.allocator()), .current = current } else null,
-            } });
+            });
         }
         const task = side.allocator.create(CreateTabTask) catch |err| {
             if (owned_history) |*h| h.deinit(side.allocator);

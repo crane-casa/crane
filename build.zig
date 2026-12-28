@@ -391,6 +391,11 @@ const TestLaunch = struct {
     /// a test that reads an answer after a fixed time fails with it every time
     /// (GitHub #1447).
     held_loop: ?u32,
+    /// -Dpage-processes: the page-processes variant - the remote end's tests
+    /// have a process for each page, those whose fixture can and that look
+    /// into no Browser of their own (tests/devtools/page_ways.zig; GitHub
+    /// #691).
+    page_processes: bool,
     /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
     /// without debug information, but for the few whose root another program
     /// imports and the few that read their own (stripTests). Two thirds of such
@@ -670,6 +675,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
         }
     }
     const held_loop = addHeldLoop(b, run, launch, test_exe);
+    if (launch.page_processes) run.addArg("--child-env=CRANE_TEST_PAGE_PROCESSES=1");
     addGroupArgs(b, run, launch, groups, many_browsers, true);
     // A variant's TEMPORARY report-only row: every verdict printed and
     // recorded, the step passes (`VariantMode`).
@@ -700,12 +706,13 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     // Relative to the repository root, where tests open their fixtures. A
     // variant's results, and a filtered run's, beside the suite's own, never
     // over them:
-    // tmp/test-launch/<name>[.tsan][.many-browsers][.held-loop][.filtered].jsonl
+    // tmp/test-launch/<name>[.tsan][.many-browsers][.held-loop][.page-processes][.filtered].jsonl
     // (the timings stay the plain full run's).
-    const variant = b.fmt("{s}{s}{s}{s}", .{
+    const variant = b.fmt("{s}{s}{s}{s}{s}", .{
         if (launch.sanitize_thread) ".tsan" else "",
         if (many_browsers) ".many-browsers" else "",
         if (held_loop) ".held-loop" else "",
+        if (launch.page_processes) ".page-processes" else "",
         if (launch.filters.len != 0) ".filtered" else "",
     });
     run.addArg(b.fmt("--out=tmp/test-launch/{s}{s}.jsonl", .{ name, variant }));
@@ -3099,6 +3106,7 @@ fn addTestRootWith(
     if (runs_engine and holdsEngineTests(launch.engine, config_name orelse name, groups)) {
         if (addEngineLateRun(builder, launch, test_exe, name, groups)) |late| step.dependOn(&late.step);
     }
+    if (addPageProcessesRun(builder, launch, test_exe, name)) |both| step.dependOn(&both.step);
     return test_exe;
 }
 
@@ -3283,6 +3291,33 @@ fn addEngineLateRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     // that sets one variable, and a cached configuration would hand later
     // builds that stale environment.
     run.addArg("--child-env=CRANE_TEST_ENGINE_EARLY=0");
+    if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
+    return run;
+}
+
+/// The remote end's tests run once more, with a process for each page (the
+/// page-processes variant): `crane` has its pages in both ways, and a client
+/// sees no difference (GitHub #691). The same executable, so nothing more is
+/// compiled; only the plain run of the whole directory has it.
+fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.Step.Compile, name: []const u8) ?*std.Build.Step.Run {
+    if (launch.page_processes or launch.sanitize_thread or launch.many_browsers or launch.held_loop != null or launch.filters.len != 0) return null;
+    if (!test_suites.isSuiteOf(name, "tests/devtools")) return null;
+    const config = suiteConfig(launch.engine, name);
+    const run = b.addRunArtifact(launch.launcher);
+    run.setName(b.fmt("test {s} (a process for each page)", .{name}));
+    run.stdio = .zig_test;
+    run.addArtifactArg(test_exe);
+    run.addArg(b.fmt("--name={s}-page-processes", .{name}));
+    run.addArg(b.fmt("--batch={d}", .{launch.batch orelse config.batch}));
+    if (config.jobs orelse launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
+    run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
+    run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
+    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
+    run.addArg(b.fmt("--out=tmp/test-launch/{s}.page-processes.jsonl", .{name}));
+    run.addArg(b.fmt("--timings=tmp/test-launch/{s}.jsonl", .{name}));
+    run.addArg("--child-env=CRANE_TEST_PAGE_PROCESSES=1");
+    addSuiteRuntimeInputs(b, run, launch, name, &.{});
+    run.setCwd(b.path("."));
     if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
     return run;
 }
@@ -4250,6 +4285,7 @@ pub fn build(b: *std.Build) void {
         const strip_tests = b.option(bool, "strip-tests", "Build every test executable without debug information: a third of the size and less memory to compile; a failure's trace has no line numbers: build its file alone with them, -Dtest-file=<file> -Dstrip-tests=false (not with -Dsanitize-thread; default: true for a Debug build of every target but x86-64 with ELF files, where the compiler has a back end of its own; else false)") orelse (debug_through_llvm and !sanitize_thread_option);
         const many_browsers = b.option(bool, "many-browsers", "The many-Browsers variant: every test runs beside a second, busy Browser on another thread of its process (suites that link the engine)") orelse false;
         const held_loop = b.option(u32, "held-loop", "The held-loop variant: each call that turns a Browser's event loop loses its own time before its first turn, this many milliseconds at most, as on a machine that has none to spare (500 finds every test that reads an answer after a fixed time; suites with a Browser)");
+        const page_processes = b.option(bool, "page-processes", "The page-processes variant: the remote end's tests have a process for each page, those that look into no Browser of their own") orelse false;
         const test_log_level = b.option(std.log.Level, "test-log-level", "The test executables' log level: compiled and printed while a test runs (default: compiled at info, printed at warn; debug for a local diagnosis)");
         // The CRANE_POISON_FREES switch the launcher reads for libc's
         // scribbling in every test child (child.zig, `malloc_scribble`), as
@@ -4468,6 +4504,7 @@ pub fn build(b: *std.Build) void {
             .symbolizer = symbolizer,
             .many_browsers = many_browsers,
             .held_loop = held_loop,
+            .page_processes = page_processes,
             .strip_tests = strip_tests,
             .log_level = test_log_level,
             .engine = &engine,
@@ -5137,6 +5174,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = testing_graph.host },
             .{ .name = "clock", .module = testing_graph.clock },
             .{ .name = "service_worker", .module = testing_graph.service_worker },
+            .{ .name = "urlpattern", .module = testing_graph.urlpattern },
             .{ .name = "ipc", .module = testing_graph.ipc },
             .{ .name = "storage", .module = testing_graph.storage },
             .{ .name = "html", .module = testing_graph.html },
@@ -5223,6 +5261,8 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "browser", .module = testing_graph.browser },
                 .{ .name = "engine", .module = testing_graph.engine },
                 .{ .name = "platform", .module = testing_graph.platform },
+                // What a page's process says, for a test that says it falsely.
+                .{ .name = "ipc", .module = testing_graph.ipc },
                 // The Browser's WebAuthn ceremonies, which lane webauthn1's
                 // tests count (webauthn1_ceremony_test.zig).
                 .{ .name = "credentials", .module = testing_graph.credentials },
@@ -5233,6 +5273,8 @@ pub fn build(b: *std.Build) void {
                 // What a tab's network rules come to, which a page cannot say
                 // without a clock (GitHub #1780).
                 .{ .name = "fetch", .module = testing_graph.fetch },
+                // What the pages of a browser's processes measure their times from.
+                .{ .name = "hr_time", .module = testing_graph.hr_time },
                 // Crane's version (build.zig.zon), which Browser.getVersion's
                 // product names.
                 .{ .name = "build_options", .module = build_options_module },
@@ -5427,6 +5469,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "permissions", .module = testing_graph.permissions },
             .{ .name = "ipc", .module = testing_graph.ipc },
             .{ .name = "platform", .module = testing_graph.platform },
+            .{ .name = "runtime", .module = testing_graph.runtime },
         };
         addTestFilesFromDir(b, test_step, "tests/permissions", target, &permissions_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add permissions test files: {}\n", .{err});
@@ -6577,7 +6620,7 @@ pub fn build(b: *std.Build) void {
     const install_crane_exe = b.addInstallArtifact(crane_exe, .{});
     // Its debug information beside it, as its OS keeps it, so the crash
     // banner's trace names source lines on a machine that did not build it.
-    platform_build.installDebugInfo(b, crane_exe, install_crane_exe);
+    platform_build.installDebugInfo(b, crane_exe, &install_crane_exe.step);
     browser_step.dependOn(&install_crane_exe.step);
 
     const crane_step = b.step("crane", "Build Crane headless browser CLI (zig-out/bin/crane)");
@@ -6675,11 +6718,10 @@ pub fn build(b: *std.Build) void {
     } else recording_step.dependOn(&b.addFail("recording-crane: the release crane is not optimized as one program for this target, or is a counting console; there is no counted profile of it").step);
 
     const counting_dir: std.Build.InstallDir = .{ .custom = "counting" };
-    const install_crane_release = b.addInstallArtifact(crane_release_exe, .{
-        .dest_dir = if (counting_console) .{ .override = counting_dir } else .default,
-        .dest_sub_path = channel.binaryName(),
-    });
-    if (!counting_console) platform_build.installDebugInfo(b, crane_release_exe, install_crane_release);
+    // What ships is the linked program with what its linker cannot do.
+    const crane_release_program = platform_build.finished(b, crane_release_exe);
+    const install_crane_release = b.addInstallFileWithDir(crane_release_program, if (counting_console) counting_dir else .bin, channel.binaryName());
+    if (!counting_console) platform_build.installDebugInfo(b, crane_release_exe, &install_crane_release.step);
     // The release crane names its build beside itself, zig-out/bin/
     // <binary>.modes (build_mode.zig `writeModesFile`): its modes and the CPU
     // its code is for (-Dcpu, or the build host's when none is given), in a
@@ -6766,7 +6808,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const check_release_linkage = b.addRunArtifact(release_linkage_exe);
-    check_release_linkage.addArtifactArg(crane_release_exe);
+    check_release_linkage.addFileArg(crane_release_program);
     if (target.query.glibc_version) |floor| check_release_linkage.addArg(b.fmt("--max-glibc={d}.{d}", .{ floor.major, floor.minor }));
     // A target that names its oldest OS version (the triple's
     // `<os>.<version>`): a binary that records the OS version it needs may
@@ -6830,7 +6872,7 @@ pub fn build(b: *std.Build) void {
             },
         }),
     }));
-    crane_smoke.addArtifactArg(crane_release_exe);
+    crane_smoke.addFileArg(crane_release_program);
     crane_smoke.has_side_effects = true;
     b.step("crane-smoke", "Run the release crane that this build makes, as its users do: a page, an evaluation with arguments over the DevTools port and over MCP, Ctrl-C; prints one line, crane-smoke: PASS or FAIL (tools/release/smoke.zig)").dependOn(&crane_smoke.step);
 
@@ -6970,6 +7012,14 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = symbolizer_module }), "tools-symbolizer", null).step);
 
+    // The step behind a linker that writes no chains of pointers (`platform_build.finished`): it reads and writes the
+    // file alone, on any system.
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/pointer_chains.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }), "tools-pointer_chains", null).step);
+
     // `crash-symbols` (below), which the CLI's tests give the crashes of a fixture.
     const crash_lines_module = b.createModule(.{
         .root_source_file = b.path("tools/crash_lines.zig"),
@@ -7038,7 +7088,7 @@ pub fn build(b: *std.Build) void {
         // ID where the platform gives one, which a crash log entry's
         // `Images:` line names and crash_handler_test.zig reads back from the
         // file. The install step is never run: nothing installs a fixture.
-        for (crash_fixtures) |fixture| platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
+        for (crash_fixtures) |fixture| platform_build.installDebugInfo(b, fixture, &b.addInstallArtifact(fixture, .{}).step);
         // The report fixture (lane cli3): the crash handler, the crash log
         // and the opt-in reporter wired as the front ends wire them, on the
         // testing platform, whose host requests reach loopback servers only.
@@ -7070,7 +7120,7 @@ pub fn build(b: *std.Build) void {
         // failed checks call the runtime); an optimized root links no UBSan
         // runtime by itself, so it bundles one, as crane does.
         if (shared_c.compilesFull()) report_fixture_exe.bundle_ubsan_rt = true;
-        platform_build.installDebugInfo(b, report_fixture_exe, b.addInstallArtifact(report_fixture_exe, .{}));
+        platform_build.installDebugInfo(b, report_fixture_exe, &b.addInstallArtifact(report_fixture_exe, .{}).step);
         // How a signal ends crane (GitHub #1844), without a browser.
         const end_fixture = b.addExecutable(.{
             .name = "cli_end_fixture",
@@ -12134,6 +12184,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // (fetch/cache/persistence.zig).
     fetch_mod.addImport("storage", storage_mod);
     dom_mod.addImport("platform", platform_mod);
+    file_mod.addImport("platform", platform_mod);
     dom_mod.addImport("ipc", ipc_mod);
     storage_mod.addImport("platform", platform_mod);
     // A scope with no Browser (a unit test's, the standalone one) reserves
@@ -12458,6 +12509,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("runtime", runtime_mod);
         devtools_mod.addImport("engine", engine_mod);
         devtools_mod.addImport("fetch", fetch_mod);
+        devtools_mod.addImport("hr_time", hr_time_mod); // the browser's estimate of the Unix epoch, for its pages' processes (GitHub #691)
         devtools_mod.addImport("infra", infra_mod);
         devtools_mod.addImport("css", css_mod); // the encoding that a style sheet names (body_text.zig)
         devtools_mod.addImport("url", url_mod); // the MCP server's validateUrl (lane mcp1)

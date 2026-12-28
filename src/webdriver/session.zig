@@ -747,7 +747,10 @@ pub const Session = struct {
         const arena = arena_state.allocator();
         const scope = std.json.parseFromSliceLeaky(state_commands.CookieScope, arena, answer.success, .{}) catch |err| return errorOf(err);
         const jar = try self.pages.profile.scope.of(cookiestore.CookieJar);
-        return switch (try state_commands.cookiesIn(arena, jar, which, name, &scope)) {
+        const its = try state_commands.cookiesIn(arena, jar, which, name, &scope);
+        // The page has heard of it before the client goes on.
+        if (which == .delete_all) if (self.ask(allocator, .cookie_scope, "", "", "")) |scoped| scoped.deinit(allocator) else |_| {};
+        return switch (its) {
             .success => |json| .{ .success = try allocator.dupe(u8, json) },
             .failure => |failure| .{ .failure = .{ .code = failure.code, .message = try allocator.dupe(u8, failure.message) } },
         };

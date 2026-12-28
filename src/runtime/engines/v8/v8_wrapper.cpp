@@ -3210,7 +3210,19 @@ class CranePlatform final : public Platform {
     /// `made_before_threads`: made by v8_Platform_InitializeBeforeThreadCreation,
     /// on the process's main thread before it made any other thread.
     explicit CranePlatform(bool made_before_threads)
-        : backend_(platform::NewDefaultPlatform()), made_before_threads_(made_before_threads) {}
+        : backend_(platform::NewSingleThreadedDefaultPlatform()), made_before_threads_(made_before_threads) {}
+    /// While `held`, what there is for V8's worker threads waits here, and none is made: a process that
+    /// is to be copied has them made in each copy, which has the thread alone that made it
+    /// (engine.holdThreads, engine.agentCopied; GitHub #691).
+    void holdWorkers(bool held) {
+        std::vector<Held> waiting;
+        {
+            std::lock_guard<std::mutex> guard(workers_mutex_);
+            held_ = held;
+            if (!held) waiting.swap(waiting_);
+        }
+        for (Held& it : waiting) PostDelayedTaskOnWorkerThreadImpl(it.priority, std::move(it.task), it.delay, SourceLocation::Current());
+    }
     Platform* backend() { return backend_.get(); }
     PageAllocator* GetPageAllocator() override { return backend_->GetPageAllocator(); }
     /// V8's thread isolation (13.1.203 src/common/code-memory-access.cc
@@ -3246,7 +3258,7 @@ class CranePlatform final : public Platform {
     /// PartitionAlloc reserved one (S7, tmp/plans/v8-update-plan.md 2.2).
     size_t GetZeroSegmentSize() override { return backend_->GetZeroSegmentSize(); }
     void OnCriticalMemoryPressure() override { backend_->OnCriticalMemoryPressure(); }
-    int NumberOfWorkerThreads() override { return backend_->NumberOfWorkerThreads(); }
+    int NumberOfWorkerThreads() override { return most_workers_; }
     std::unique_ptr<ScopedBoostablePriority> CreateBoostablePriorityScope() override { return backend_->CreateBoostablePriorityScope(); }
     std::shared_ptr<TaskRunner> GetForegroundTaskRunner(Isolate*, TaskPriority) override;
     bool IdleTasksEnabled(Isolate* isolate) override { return backend_->IdleTasksEnabled(isolate); }
@@ -3268,22 +3280,54 @@ class CranePlatform final : public Platform {
  protected:
     std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority priority, std::unique_ptr<JobTask> job,
                                            const SourceLocation& location) override {
-        return backend_->CreateJob(priority, std::move(job), location);
+        // (Held, a job is done by whoever joins it.)
+        Platform* workers = workersOrNull();
+        return (workers ? workers : backend_.get())->CreateJob(priority, std::move(job), location);
     }
-    // The backend's public entry points, which reach its Impl overrides with
+    // The public entry points, which reach the platform's Impl overrides with
     // the priority (the Call*OnWorkerThread forms are deprecated in 15.7,
     // "Use PostTaskOnWorkerThread instead", and the delayed one dropped the
     // priority).
     void PostTaskOnWorkerThreadImpl(TaskPriority priority, std::unique_ptr<Task> task,
                                     const SourceLocation& location) override {
-        backend_->PostTaskOnWorkerThread(priority, std::move(task), location);
+        if (Platform* workers = workersOrNull()) return workers->PostTaskOnWorkerThread(priority, std::move(task), location);
+        std::lock_guard<std::mutex> guard(workers_mutex_);
+        waiting_.push_back({priority, std::move(task), 0});
     }
     void PostDelayedTaskOnWorkerThreadImpl(TaskPriority priority, std::unique_ptr<Task> task,
                                            double delay, const SourceLocation& location) override {
-        backend_->PostDelayedTaskOnWorkerThread(priority, std::move(task), delay, location);
+        if (Platform* workers = workersOrNull()) return workers->PostDelayedTaskOnWorkerThread(priority, std::move(task), delay, location);
+        std::lock_guard<std::mutex> guard(workers_mutex_);
+        waiting_.push_back({priority, std::move(task), delay});
     }
  private:
+    struct Held {
+        TaskPriority priority;
+        std::unique_ptr<Task> task;
+        double delay;
+    };
+
+    /// Whose worker threads V8 has: another platform of V8's own, made with the first
+    /// work for them, which a process with a small page never has. Null: they are held.
+    Platform* workersOrNull() {
+        if (Platform* made = workers_.load(std::memory_order_acquire)) return made;
+        std::lock_guard<std::mutex> guard(workers_mutex_);
+        if (held_) return nullptr;
+        if (!workers_.load(std::memory_order_relaxed)) workers_.store(platform::NewDefaultPlatform(most_workers_).release(), std::memory_order_release);
+        return workers_.load(std::memory_order_relaxed);
+    }
+
+    /// All but the worker threads: it has none.
     std::unique_ptr<Platform> backend_;
+    /// As many as V8's own platform takes by itself (libplatform's default-platform.cc
+    /// GetActualThreadPoolSize).
+    const int most_workers_ = std::max(1, std::min(16, static_cast<int>(std::thread::hardware_concurrency()) - 1));
+    /// Never deleted, as this is not (`g_platform`).
+    std::atomic<Platform*> workers_ = nullptr;
+    std::mutex workers_mutex_;
+    /// Under the lock, both.
+    bool held_ = false;
+    std::vector<Held> waiting_;
     bool made_before_threads_;
 };
 
@@ -3823,6 +3867,13 @@ void v8_Platform_InitializeBeforeThreadCreation() {
     std::lock_guard<std::mutex> guard(g_platform.mutex);
     if (g_platform.disposed || g_platform.platform) return;
     g_platform.platform = new CranePlatform(true);
+}
+
+/// The engine protocol's holdWorkers: V8's worker threads take nothing while
+/// `held`, and none is made. After v8_Platform_InitializeBeforeThreadCreation.
+void v8_Platform_HoldWorkers(bool held) {
+    std::lock_guard<std::mutex> guard(g_platform.mutex);
+    if (g_platform.platform) static_cast<CranePlatform*>(g_platform.platform)->holdWorkers(held);
 }
 
 /// Whether V8 runs - or will run, once it starts - with thread isolation:
@@ -12244,6 +12295,19 @@ std::shared_ptr<TaskRunner> CranePlatform::GetForegroundTaskRunner(Isolate* isol
     if (!runner) runner = std::make_shared<ForegroundTaskRunner>(record->foreground_tasks,
                                                                backend_->GetForegroundTaskRunner(isolate, priority));
     return runner;
+}
+
+/// `isolate`'s random numbers go on `steps` further than they stand: a copy of
+/// this process would draw the same ones as the next copy otherwise, and its
+/// pages' Math.random() with them (V8 15.7 src/numbers/math-random.cc seeds each
+/// realm's from the isolate's generator, which nothing public seeds again). A
+/// new symbol draws one (src/heap/factory.cc NewSymbolInternal).
+void v8_Isolate_StepRandomNumbers(Isolate* isolate, uint64_t steps) {
+    HandleScope scope(isolate);
+    for (uint64_t i = 0; i < steps; i++) {
+        HandleScope each(isolate);
+        Symbol::New(isolate);
+    }
 }
 
 /// Attach one OWNED wake target. On failure the caller retains ownership.
@@ -34943,7 +35007,7 @@ struct CraneInspectorHooks {
 /// BSD-3 - reproduced, not copied).
 class CraneInspector final : public v8_inspector::V8InspectorClient {
 public:
-    explicit CraneInspector(Isolate* isolate) : isolate_(isolate) {
+    CraneInspector(Isolate* isolate, int64_t names) : isolate_(isolate), unique_id_(names) {
         inspector_ = v8_inspector::V8Inspector::create(isolate, this);
     }
 
@@ -35050,10 +35114,11 @@ public:
 
     // ---- V8InspectorClient ----
 
-    /// The inspector's ids (each context's unique id, the isolate's) from a
-    /// counter of the agent's own: by default it draws them from the
-    /// isolate's random number generator, which a seeded agent's Math.random
-    /// is seeded from (engine.capabilities.seeded_random).
+    /// The inspector's ids (each context's unique id, the isolate's, which
+    /// every object's begins with) from a counter of the agent's own, which
+    /// begins where nobody else's does (v8_Inspector_New): by default it draws
+    /// them from the isolate's random number generator, which a seeded agent's
+    /// Math.random is seeded from (engine.capabilities.seeded_random).
     int64_t generateUniqueId() override { return ++unique_id_; }
 
     /// The wall clock the agent's Date reads (CranePlatform answers the
@@ -35182,7 +35247,7 @@ private:
     Isolate* isolate_;
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
-    int64_t unique_id_ = 0x63726e65;
+    int64_t unique_id_;
     /// The contexts made known, by execution context id: weak handles.
     std::unordered_map<int, Known> contexts_;
 };
@@ -35498,11 +35563,11 @@ private:
 
 extern "C" {
 
-/// The agent's inspector for `isolate` (entered): null when V8 could not make
-/// one.
-CraneInspector* v8_Inspector_New(Isolate* isolate) {
+/// The agent's inspector for `isolate` (entered), whose ids count up from
+/// `names`: null when V8 could not make one.
+CraneInspector* v8_Inspector_New(Isolate* isolate, int64_t names) {
     if (!isolate) return nullptr;
-    auto* inspector = new CraneInspector(isolate);
+    auto* inspector = new CraneInspector(isolate, names);
     if (!inspector->ok()) {
         delete inspector;
         return nullptr;

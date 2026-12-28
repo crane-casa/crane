@@ -26,6 +26,7 @@
 //! would wait for itself).
 
 const std = @import("std");
+const worker_inspection = @import("html").worker_inspection;
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
@@ -330,6 +331,9 @@ pub const BrowserHost = struct {
     /// again, and for how long at most (`renewTabAbort`).
     pub const abort_renew_ms: i64 = 50;
     pub const abort_renew_for_ms: i64 = 3000;
+    /// What an abort may take until it stops a microtask checkpoint that does not end by itself
+    /// (`ScriptAbort.microtask_bound_ns`), asked again as often as that.
+    pub const abort_takes_ms: i64 = @divExact(ScriptAbort.microtask_bound_ns, std.time.ns_per_ms) + 2 * abort_renew_ms;
 
     /// Start a Browser on a thread of its own, made with `config` (BORROWED
     /// until this returns: Browser.init runs while the caller waits). The
@@ -436,6 +440,17 @@ pub const BrowserHost = struct {
             _ = sink.post(.{ .run = stopTask, .drop = ignoreDrop, .data = self, .source = .internal });
         }
         self.ended.wait();
+    }
+
+    /// DevTools' door for the workers that start in the Browser from now on
+    /// (html.worker_inspection.Slot), ahead of its listener, whose install is a
+    /// command: the first worker of a site's process for them may be asked for
+    /// before the Browser's thread has run that (GitHub #691). Any thread.
+    pub fn openWorkerDoor(self: *BrowserHost, door: worker_inspection.Door) std.mem.Allocator.Error!void {
+        self.lockEnd();
+        defer self.unlockEnd();
+        const scope = self.scope orelse return;
+        (try scope.of(worker_inspection.Slot)).install(door);
     }
 
     /// End the Browser's pages for good, as a browser ends its content

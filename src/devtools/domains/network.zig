@@ -140,6 +140,31 @@ fn holdTheRestTo(session: *PageSession, rules: []const host_overrides.NetworkRul
     try network.rules_in_force.set(network.allocator, @intFromPtr(session), rules);
 }
 
+/// A page's session in the browser's process, whose page has a process of its own: what `command` says of the addresses that the page is kept
+/// away from holds for the requests of its browser context that are no page's too (`holdTheRestTo`), and those go out from this process or from
+/// another one than the page's: `network` has the rules of all its sessions. (GitHub #691.)
+pub fn holdTheBrowserTo(network: *fetch.network.NetworkContext, session: usize, allocator: std.mem.Allocator, command: *const json_rpc.Command) void {
+    if (std.mem.eql(u8, command.method, N.emulateNetworkConditionsByRule.method)) {
+        const params = params_reader.read(N.emulateNetworkConditionsByRule.Params, allocator, command.params) catch return;
+        // (A pattern that is none is an error of the command, which changes nothing.)
+        const rules = switch (rules_mod.compileRules(allocator, params) catch return) {
+            .rules => |rules| rules,
+            .bad_pattern => return,
+        };
+        defer rules_mod.freeRules(allocator, rules);
+        network.rules_in_force.set(network.allocator, session, if (rules_mod.nameAddresses(rules)) rules else &.{}) catch return;
+    } else if (std.mem.eql(u8, command.method, N.emulateNetworkConditions.method)) {
+        const params = params_reader.read(N.emulateNetworkConditions.Params, allocator, command.params) catch return;
+        if (params.latency >= 0) letTheBrowserGo(network, session);
+    } else if (std.mem.eql(u8, command.method, N.disable.method)) letTheBrowserGo(network, session);
+}
+
+/// `holdTheBrowserTo`'s are over.
+pub fn letTheBrowserGo(network: *fetch.network.NetworkContext, session: usize) void {
+    // (With none it cannot fail.)
+    network.rules_in_force.set(network.allocator, session, &.{}) catch {};
+}
+
 /// The session's extra headers off its tab.
 fn dropHeaders(session: *PageSession) void {
     const bc = frames.navigable(session, session.tab) orelse return;

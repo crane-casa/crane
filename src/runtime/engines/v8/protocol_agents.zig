@@ -105,6 +105,7 @@ pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     // an earlier initializeEngine - it is a no-op; started with other flags,
     // which then stay in effect, it says so at err level.
     snapshot_loader.initializePlatformForRuntime();
+    @import("cage_budget.zig").process().agents_end_together.store(options.agents_end_together, .monotonic);
     // [code_generation_checks]: the process's dispatchers, once, before any
     // agent's thread runs; each agent enables its isolate's callbacks.
     ffi.v8_SetProtocolCodeGenerationDispatchers(onCodeGenerationFromStrings, onWasmCodeGeneration);
@@ -479,6 +480,8 @@ pub const AgentRecord = struct {
     /// (`inspectorOf`), on the agent's thread; ended by the agent's end in the
     /// console session's two steps, after it (endAgent).
     inspector: ?*protocol_inspector.Inspector = null,
+    /// engine.installInspectorClient's, which `inspector` has from its making on. BORROWED.
+    inspector_client: ?*const engine.InspectorClient = null,
     /// AgentOptions.deferred_teardown: the host's queue a garbage tree's
     /// teardown goes to (dom.refcount_teardown, refcount step 7), BORROWED;
     /// the agent's end drains and closes it. For an agent made without one,
@@ -706,8 +709,16 @@ pub fn patternMatcherOf(isolate: *ffi.Isolate) ?*ffi.PatternMatcher {
 /// on the agent's own thread only, with its isolate entered.
 pub fn inspectorOf(isolate: *ffi.Isolate) ?*protocol_inspector.Inspector {
     const record = recordOf(isolate) orelse return null;
-    if (record.inspector == null) record.inspector = protocol_inspector.Inspector.create(record.allocator, isolate) catch null;
+    if (record.inspector == null) record.inspector = protocol_inspector.Inspector.create(record.allocator, isolate, record.inspector_client) catch null;
     return record.inspector;
+}
+
+/// engine.installInspectorClient: no need of an inspector. A Browser without a client's session has none, and a
+/// process that is copied for each page (GitHub #691) has none that its copies would share the names of.
+pub fn setInspectorClient(isolate: *ffi.Isolate, client: ?*const engine.InspectorClient) void {
+    const record = recordOf(isolate) orelse return;
+    record.inspector_client = client;
+    if (record.inspector) |inspector| inspector.client = client;
 }
 
 /// The agent's inspector if one was made (never makes one): what an
@@ -2737,6 +2748,15 @@ pub fn queueAgentMicrotask(realm: Context, steps: engine.RealmSteps, data: ?*any
     const entered = EnteredIsolate.of(agent);
     defer entered.leave();
     return enqueueAgentMicrotaskOf(entered.isolate, realm, steps, data);
+}
+
+/// agentCopied: V8's worker threads begin, and the isolate's random numbers go on by as many
+/// steps as this copy's number.
+pub fn agentCopied(agent: *Agent, number: u32) void {
+    const entered = EnteredIsolate.of(agent);
+    defer entered.leave();
+    ffi.v8_Isolate_StepRandomNumbers(entered.isolate, number);
+    ffi.v8_Platform_HoldWorkers(false);
 }
 
 /// notifyMemoryPressure: Isolate::MemoryPressureNotification at both levels,

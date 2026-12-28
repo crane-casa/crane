@@ -1110,6 +1110,7 @@ pub fn httpNetworkOrCacheFetchStart(
     if (asks_browser) {
         @branchHint(.unlikely);
         network_request.offline = net_cond.offline;
+        network_request.nobodys = isNobodys(request);
         network_request.cache = cacheAskOf(request, options);
         network_request.password_ask = passwordAskOf(request, options, added.items);
     }
@@ -2027,9 +2028,12 @@ pub fn networkConditionsOf(allocator: Allocator, request: *const InternalRequest
 pub fn networkConditionsAt(allocator: Allocator, request: *const InternalRequest, url: []const u8) Allocator.Error!NetworkConditions {
     // One that says of no page and of no worker that it is theirs is held to
     // whatever is in force in its browser context (rules_in_force.zig).
-    const is_somebodys = request.override_snapshot != null or request.user_agent_client != null or request.traversable_for_user_prompts == .traversable;
-    if (!is_somebodys) return if (request.network) |context| context.rules_in_force.conditionsOf(allocator, url) else .{};
+    if (isNobodys(request)) return if (request.network) |context| context.rules_in_force.conditionsOf(allocator, url) else .{};
     return internal_request.resolveNetworkConditions(allocator, userAgentOverrideOf(request).network_rules, url);
+}
+
+fn isNobodys(request: *const InternalRequest) bool {
+    return request.override_snapshot == null and request.user_agent_client == null and request.traversable_for_user_prompts != .traversable;
 }
 
 /// What the connection of `request` may be to: Local Network Access 3.1.1's
@@ -2457,7 +2461,7 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
         },
         .verbose = false,
         .owned_values = owned_values,
-        .cookies = if (httpNetworkFetchUsesCookies(request) and !has(clientHeaders(request), "Cookie")) cookies.factsFor(request) else null,
+        .cookies = if (httpNetworkFetchUsesCookies(request)) cookies.factsFor(request) else null,
         .cookie_given = has(clientHeaders(request), "Cookie"),
     };
 }
@@ -2817,6 +2821,7 @@ fn buildPreflightRequest(allocator: Allocator, request: *InternalRequest) !Netwo
         .max_send_speed_bps = net_cond.upload_bps,
         .owned_values = owned_values,
         .offline = net_cond.offline,
+        .nobodys = isNobodys(request),
         .preflight = preflight_ask,
     };
 }
@@ -2882,7 +2887,7 @@ pub fn clearPreflightEntries(allocator: Allocator, request: *const InternalReque
     if (context.channel) |channel| {
         const stripped_url = try withoutUserinfo(allocator, request.currentUrl());
         defer if (stripped_url) |url| allocator.free(url);
-        return channel.forgetPreflight(partition, origin, withoutFragment(stripped_url orelse request.currentUrl()));
+        channel.forgetPreflight(partition, origin, withoutFragment(stripped_url orelse request.currentUrl()));
     }
     context.preflight_cache.clear(.{ .network_partition_key = partition, .origin = origin, .url = withoutFragment(request.currentUrl()) });
 }
@@ -2970,7 +2975,9 @@ fn preflightAllows(allocator: Allocator, request: *InternalRequest, network_resp
 
     // 8-15. Cache the permissions, each with its own monotonic expiry - but
     // those that were asked for before the cache was cleared (GitHub #1214).
-    if (request.network) |context| if (request.network_partition_key) |partition| if (context.channel == null and context.preflight_cache.clearings.load(.acquire) == request.preflight_clearings) {
+    // (The browser's process keeps those of a server for every page: relayed.zig. What a
+    // client answered in its place is for this page alone, and it is not told of that.)
+    if (request.network) |context| if (request.network_partition_key) |partition| if ((context.channel == null or network_response.is_clients) and context.preflight_cache.clearings.load(.acquire) == request.preflight_clearings) {
         const origin = try request.serializeOrigin(allocator);
         defer allocator.free(origin);
         const age_value = try response.header_list.get(allocator, "Access-Control-Max-Age");

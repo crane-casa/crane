@@ -131,8 +131,14 @@ pub fn cookies(remote: *RemoteEnd, command: CookieCommand, name: []const u8, com
     // The user agent's store as this context reaches it: a frame's is its
     // top-level context's (`cookie_jar` is set on top-level contexts only).
     // None: a document no cookie can be associated with.
-    const jar = if (context.cookieJar()) |its| remote.cookies orelse its else null;
+    const its_jar = context.cookieJar();
+    const jar = if (its_jar) |its| remote.cookies orelse its else null;
+    // (A page's process says what its script sets, and hears what others change: `remote.cookies`
+    // is the browser's own jar.)
+    const away = if (its_jar != null and remote.cookies != null) its_jar.?.away else null;
+    if (away) |its| its.catchUp();
     const answer = cookiesIn(arena_state.allocator(), jar, command, name, &scope) catch return remote_end.failWith(completion, out_of_memory);
+    if (command == .delete_all) if (away) |its| its.catchUp();
     completion.done(completion.context, answer);
 }
 
@@ -168,7 +174,11 @@ pub fn cookieScope(remote: *RemoteEnd, completion: Completion) void {
     defer arena_state.deinit();
     switch (scopeOf(remote, arena_state.allocator())) {
         .failure => |failure| remote_end.failWith(completion, failure),
-        .scope => |its| remote_end.succeedWith(completion, std.json.Stringify.valueAlloc(arena_state.allocator(), its[0], .{}) catch return remote_end.failWith(completion, out_of_memory)),
+        .scope => |its| {
+            // What its script has set is there once this is answered, and what others changed is here.
+            if (its[1].cookieJar()) |jar| if (jar.away) |away| away.catchUp();
+            remote_end.succeedWith(completion, std.json.Stringify.valueAlloc(arena_state.allocator(), its[0], .{}) catch return remote_end.failWith(completion, out_of_memory));
+        },
     }
 }
 
@@ -381,8 +391,20 @@ pub fn settle(remote: *RemoteEnd, completion: Completion) void {
 /// the page has.
 pub fn setPermissionOf(remote: *RemoteEnd, key: []const u8, descriptor: permissions.PermissionDescriptor, state: permissions.PermissionState, completion: Completion) void {
     const its_store = remote.browser.scope.of(permissions.BrowserStore) catch return remote_end.failWith(completion, out_of_memory);
-    const batch = (remote.permissions orelse its_store).set(key, descriptor, state) catch return remote_end.failWith(completion, out_of_memory);
-    if (its_store.away) |away| away.catchUp(key);
+    const away = its_store.away orelse {
+        const batch = (remote.permissions orelse its_store).set(key, descriptor, state) catch return remote_end.failWith(completion, out_of_memory);
+        return PermissionWait.start(remote, batch, completion);
+    };
+    // The browser's process says it to this one, whose copy tells the page: its tasks are the ones to wait for.
+    const batch = its_store.gather() catch return remote_end.failWith(completion, out_of_memory);
+    const said = (remote.permissions orelse its_store).set(key, descriptor, state);
+    if (said) |its| its.release() else |_| {}
+    away.catchUp(key);
+    its_store.gathered();
+    if (std.meta.isError(said)) {
+        batch.release();
+        return remote_end.failWith(completion, out_of_memory);
+    }
     PermissionWait.start(remote, batch, completion);
 }
 

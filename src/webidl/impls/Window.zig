@@ -832,7 +832,7 @@ fn settingsTopLevelSite(instance: *runtime.Instance) error{OutOfMemory}!?[]u8 {
     const top_internal = getInternal(top) orelse return null;
     if (!std.mem.eql(u8, effectiveOrigin(top, top_internal), "null")) return null;
     const record = (try @import("dom").global_settings.shareableOriginOf(top)) orelse return null;
-    const nonce = (try record.opaqueNonce(top.ctx.browserScope())) orelse return null;
+    const nonce = record.opaqueNonce(top.ctx.browserScope()) orelse return null;
     const request_client = @import("fetch").internal.request_client;
     var buffer: [request_client.opaque_top_level_site_len]u8 = undefined;
     return try instance.ctx.allocator.dupe(u8, request_client.writeOpaqueTopLevelSite(&buffer, nonce));
@@ -891,11 +891,11 @@ fn settingsStorageKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u
     defer instance.ctx.allocator.free(site);
     var key = storage.StorageKey.initBorrowed(if (origin.len == 0) "null" else origin, site, try hasCrossSiteAncestor(instance));
     if (try @import("dom").global_settings.shareableOriginOf(instance)) |record|
-        key.origin_nonce = try record.opaqueNonce(instance.ctx.browserScope());
+        key.origin_nonce = record.opaqueNonce(instance.ctx.browserScope());
     if (std.mem.eql(u8, site, "null")) {
         if (topLevelWindowForStorage(instance)) |top| {
             if (try @import("dom").global_settings.shareableOriginOf(top)) |record|
-                key.top_level_nonce = try record.opaqueNonce(top.ctx.browserScope());
+                key.top_level_nonce = record.opaqueNonce(top.ctx.browserScope());
         }
     }
     internal.storage_key = try key.serialize(allocator);

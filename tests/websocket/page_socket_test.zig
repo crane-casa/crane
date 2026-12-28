@@ -15,7 +15,7 @@ const Connection = websocket.WebSocketConnection;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 /// A server for one connection after the other: answers the handshake once it may, gives every data frame back as it came, and a Close with its own code. It reads no frame while
-/// `is_deaf`, and sends `greeting` first.
+/// `is_deaf`, and sends `greeting` first. One that `leaves` says goodbye behind that, and waits for no answer.
 const Peer = struct {
     listener: LoopbackListener,
     thread: ?std.Thread = null,
@@ -25,6 +25,7 @@ const Peer = struct {
     /// So many text frames of `greeting_len` bytes, as soon as it is open.
     greetings: usize = 0,
     greeting_len: usize = 0,
+    leaves: bool = false,
     handshakes: std.atomic.Value(u32) = .init(0),
     ended: std.atomic.Value(u32) = .init(0),
     head: [2048]u8 = undefined,
@@ -91,6 +92,11 @@ const Peer = struct {
         for (0..self.greetings) |_| {
             try writeHead(out, 1, self.greeting_len);
             try out.splatByteAll('g', self.greeting_len);
+        }
+        if (self.leaves) {
+            try writeHead(out, 8, 6);
+            try out.writeAll("\x0f\xa0done");
+            return out.flush();
         }
         try out.flush();
         while (true) {
@@ -212,6 +218,29 @@ test "messages of every length go to the server and come back whole, in their or
     const next = try opened(&rig, &peer);
     defer next.deinit();
     try testing.expect(std.mem.indexOf(u8, peer.head[0..peer.head_len.load(.acquire)], "\r\nCookie: seen=1\r\n") != null);
+}
+
+test "a server that says goodbye and goes at once has closed cleanly, though the page comes to it later" {
+    var peer: Peer = .{ .listener = undefined, .leaves = true };
+    try peer.start();
+    defer peer.stop();
+    var rig: Rig = undefined;
+    try rig.init(.{});
+    defer rig.deinit();
+    const connection = try opened(&rig, &peer);
+    defer connection.deinit();
+    // The end has reached the page's process before its script has read anything.
+    try until("the end of the connection", connection.backend.?.line.?.far, struct {
+        fn is(socket: *network.FarSocket) !bool {
+            std.Io.Threaded.mutexLockUncancelable(&socket.mutex);
+            defer std.Io.Threaded.mutexUnlock(&socket.mutex);
+            return socket.over != null;
+        }
+    }.is);
+    try until("the close", connection, isClosed);
+    try testing.expect(connection.close_was_clean);
+    try testing.expectEqual(4000, connection.close_code.?);
+    try testing.expectEqualStrings("done", connection.close_reason.?);
 }
 
 test "a page that lets its socket go, and a page's process that goes, end the server's connection" {

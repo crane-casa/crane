@@ -97,6 +97,9 @@ pub fn initializeEngine(_: engine.EngineOptions) Error!void {
     return error.NotSupported;
 }
 pub fn deinitializeEngine() void {}
+/// No engine: it has no threads, and no process that has it is copied.
+pub fn holdThreads() void {}
+pub fn agentCopied(_: *Agent, _: u32) void {}
 
 /// No engine, no version.
 pub fn engineVersion() error{NotSupported}![]const u8 {

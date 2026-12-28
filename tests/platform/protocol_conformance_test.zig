@@ -150,8 +150,11 @@ test "conformance: the bound platform matches every operation" {
     // 303 since a page's process is started, spoken to and ended
     // (startPageProcess and the eight around it; GitHub #691); 304 since
     // webSocketWaits (6.7: what a thread that sleeps on more than one
-    // connection waits for; GitHub #691).
-    try testing.expectEqual(@as(usize, 304), count);
+    // connection waits for; GitHub #691); 307 since a page's process may be a
+    // copy of another (6.13: copyPageProcess, waitForPageCopy, copyThisProcess);
+    // 308 since what the system allows says how many of them there may be
+    // (6.13: pageProcessRoom; GitHub #691).
+    try testing.expectEqual(@as(usize, 308), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

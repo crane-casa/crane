@@ -79,6 +79,8 @@ pub const Context = struct {
     /// The first renderer's: how many renderers the context may run (at
     /// least 1; 1 when it has no `profile`).
     limit: u32 = 1,
+    /// How many tabs it has, by the last count (Server.placeTab).
+    counted: u32 = 0,
     /// The first renderer's, OWNED: the proxy Target.createBrowserContext
     /// gave (proxyServer, proxyBypassList), which its later renderers start
     /// with.
@@ -113,8 +115,8 @@ pub const Context = struct {
     /// needs its Browser - revives it (Server.reviveRenderer). The context's
     /// web state is its Profile's, which outlives it.
     retired: bool = false,
-    /// Its process is one of a site's shared workers (html.worker_processes, whose number for it
-    /// this is), which takes no tab and ends when they have; 0: no such one.
+    /// Its process is one of a site's shared and service workers (html.worker_processes, whose number
+    /// for it this is), which takes no tab and ends when they have; 0: no such one.
     workers: u64 = 0,
 
     /// The context's first renderer, which keeps the context's own state.

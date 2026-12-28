@@ -41,6 +41,7 @@ const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
 const give_up = @import("give_up");
 const page_ways = @import("page_ways.zig");
+const events = @import("page_events.zig");
 const Way = page_ways.Way;
 const ways = page_ways.ways;
 
@@ -783,6 +784,78 @@ test "a page that runs out of memory as it loads is told as crashed, and not as 
             if (wrong) std.debug.print("before the crash: {s} {s}\n", .{ method, name });
         }
         try testing.expect(!wrong);
+    }
+}
+
+/// It fills the heap in its first script, unless it is loaded again.
+const crashes_once_url = "data:text/html,<script>if (performance.navigation.type !== 1) { const keep = []; for (;;) keep.push(new Array(8192).fill(0)); }</script><p>full";
+
+/// Where Page.getNavigationHistory says that the tab is: "1 of 2 full", with the end of that entry's URL.
+fn whereHistoryIs(client: *cdp.Client, session: []const u8, out: []u8) ![]const u8 {
+    const listed = try send(client, "Page.getNavigationHistory", "{}", session);
+    defer listed.deinit();
+    const entries = cdp.at(listed.value, "result.entries").?.array.items;
+    const current: usize = @intCast(cdp.at(listed.value, "result.currentIndex").?.integer);
+    const url = cdp.stringAt(entries[current], "url").?;
+    return std.fmt.bufPrint(out, "{d} of {d} {s}", .{ current, entries.len, url[std.mem.lastIndexOfAny(u8, url, "/>").? + 1 ..] });
+}
+
+test "a page that fills the heap in its first script is the entry that its tab is at, and the one that is loaded again" {
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        const t = try f.newTarget(page_url, null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        try evaluateOn(f.client, a, "document.title", "page");
+        _ = try sendOnly(f.client, "Page.navigate", "{\"url\":\"" ++ crashes_once_url ++ "\"}", a);
+        (try f.client.waitEvent("Inspector.targetCrashed")).deinit();
+        var buffer: [128]u8 = undefined;
+        try testing.expectEqualStrings("1 of 2 full", try whereHistoryIs(f.client, a, &buffer));
+        (try send(f.client, "Page.reload", "{}", a)).deinit();
+        try evaluateOn(f.client, a, "document.body?.textContent + ' ' + history.length", "full 2");
+        try testing.expectEqualStrings("1 of 2 full", try whereHistoryIs(f.client, a, &buffer));
+    }
+}
+
+test "the history is at the page that a step back waits for, and its tab, crashed meanwhile, at the page that it showed" {
+    const no_store = "Cache-Control: no-store\r\n";
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const site = try events.Site.start(testing.allocator, &.{
+            .{ "/one", "<!doctype html><title>one</title>", no_store },
+            // It fills the heap by itself, as its request is answered: what a client asks of the page meanwhile waits behind the step back.
+            .{ "/two", "<!doctype html><title>two</title><script>if (performance.navigation.type !== 1) fetch('/go').then(() => { const keep = []; for (;;) keep.push(new Array(8192).fill(0)); });</script>", no_store },
+            .{ "/go", "", no_store },
+        });
+        defer site.stop();
+        site.holdToo("/go");
+        const f = try Fixture.start(testing.allocator, 2, way);
+        defer f.stop();
+        var url_buffer: [64]u8 = undefined;
+        const t = try f.newTarget(try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/one", .{site.listener.port()}), null);
+        defer testing.allocator.free(t);
+        const a = try attach(f.client, t);
+        defer testing.allocator.free(a);
+        try evaluateOn(f.client, a, "document.title", "one");
+        var buffer: [128]u8 = undefined;
+        (try send(f.client, "Page.navigate", try std.fmt.bufPrint(&buffer, "{{\"url\":\"http://127.0.0.1:{d}/two\"}}", .{site.listener.port()}), a)).deinit();
+        try evaluateOn(f.client, a, "document.title", "two");
+        try testing.expectEqualStrings("1 of 2 two", try whereHistoryIs(f.client, a, &buffer));
+
+        testing.allocator.free(try site.takeAsked(testing.allocator));
+        site.hold("/one");
+        (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.back()\"}", a)).deinit();
+        try testing.expect(site.awaitAsked("/one"));
+        try testing.expectEqualStrings("0 of 2 one", try whereHistoryIs(f.client, a, &buffer));
+        site.letGoOf("/go");
+        (try f.client.waitEvent("Inspector.targetCrashed")).deinit();
+        try testing.expectEqualStrings("1 of 2 two", try whereHistoryIs(f.client, a, &buffer));
+        site.letGo();
+        (try send(f.client, "Page.reload", "{}", a)).deinit();
+        try evaluateOn(f.client, a, "document.title", "two");
     }
 }
 

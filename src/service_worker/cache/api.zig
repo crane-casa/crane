@@ -101,11 +101,10 @@ pub const CacheHandle = struct {
 /// in Chrome 155, Firefox 158 and Safari 27); a service worker's key is its
 /// registration's (lane sw1-b11). Caches persisted under the old origin-only
 /// key are not found under it (no migration).
-/// The store platform `realm`'s caches live in: its Browser's Profile's, when
+/// The store platform the caches of a Browser live in: its Profile's, when
 /// the Browser shares one - the Cache Storage `Storage` is the Profile's then
 /// (lane conc1 B3) - else its Browser's own platform state.
-fn storePlatformOf(realm: runtime.Context) ?*platform.BrowserPlatform {
-    const browser_scope = realm.browserScope() orelse return null;
+fn storePlatformOf(browser_scope: *runtime.BrowserScope) ?*platform.BrowserPlatform {
     const owner = browser_scope.profile orelse browser_scope;
     const state = owner.existing(html.platform_state.PlatformState) orelse return null;
     return state.browser;
@@ -121,7 +120,7 @@ const Scope = struct {
     fn of(realm: runtime.Context) !Scope {
         const browser_scope = realm.browserScope() orelse return error.InvalidStateError;
         const storage = try browser_scope.of(Storage);
-        const browser = storePlatformOf(realm) orelse return error.InvalidStateError;
+        const browser = storePlatformOf(browser_scope) orelse return error.InvalidStateError;
         const global = globalOf(realm) orelse return error.InvalidStateError;
         const settings = dom.global_settings.of(global) orelse return error.InvalidStateError;
         const origin = try settings.origin(global);
@@ -453,37 +452,30 @@ fn queryOptionsOf(options: ?dictionaries.CacheQueryOptions) store_mod.QueryOptio
 // ============================================================================
 
 /// Handle Fetch step 13.3.3.6-13.3.3.7 for the cache source `cache_name`
-/// (null: "cache", any cache), on the fetching thread in `realm` (whose
-/// Browser's Cache Storage it reads): the caches of `storage_key` in order,
-/// those not named `cache_name` skipped; Query Cache with `request` and a
+/// (null: "cache", any cache), on the fetching thread, from the Cache
+/// Storage of `browser_scope` (the Manager's, whose registrations route):
+/// the caches of `storage_key` in order, those not named `cache_name`
+/// skipped; Query Cache with `request` and a
 /// new CacheQueryOptions in the first left - "if requestResponses is an
 /// empty list, return timingInfo" - so only that one is asked. The response
 /// (filtered as the record keeps it, its body with it), OWNED by
 /// `allocator`; null: the network. Step 13.3.3.7.4.6's cross-origin resource
 /// policy check of an opaque response is not made (stated, as the Cache
 /// API's matchAll()).
-pub fn routerMatch(realm: runtime.Context, allocator: Allocator, storage_key: []const u8, cache_name: ?[]const u8, request: *const InternalRequest) ?*InternalResponse {
-    return routerMatchSteps(realm, allocator, storage_key, cache_name, request) catch |err| {
+pub fn routerMatch(browser_scope: *runtime.BrowserScope, allocator: Allocator, storage_key: []const u8, cache_name: ?[]const u8, request: *const InternalRequest) ?*InternalResponse {
+    return routerMatchSteps(browser_scope, allocator, storage_key, cache_name, request) catch |err| {
         log.debug("a router's cache source: {s}", .{@errorName(err)});
         return null;
     };
 }
 
-fn routerMatchSteps(realm: runtime.Context, allocator: Allocator, storage_key: []const u8, cache_name: ?[]const u8, request: *const InternalRequest) !?*InternalResponse {
-    const browser_scope = realm.browserScope() orelse return null;
+fn routerMatchSteps(browser_scope: *runtime.BrowserScope, allocator: Allocator, storage_key: []const u8, cache_name: ?[]const u8, request: *const InternalRequest) !?*InternalResponse {
     const storage = try browser_scope.of(Storage);
-    const browser = storePlatformOf(realm) orelse return null;
+    const browser = storePlatformOf(browser_scope) orelse return null;
+    // (A page's process asks the browser's for its fetches, and has no routes: service_worker/away.zig.)
+    invariant.assert(storage.away == null, @src());
     var stored = try storedRequestOf(allocator, request);
     defer stored.deinit(allocator);
-    if (storage.away) |away| {
-        // A page's process: the browser's does what is below, behind what it was asked before.
-        const name = if (cache_name) |its| try allocator.dupe(u8, its) else null;
-        defer if (name) |its| allocator.free(its);
-        var answer = away.askAndWait(storage_key, &.{ .match_storage = .{ .request = stored, .options = .{}, .cache_name = name } }) catch return null;
-        defer answer.deinit();
-        const entries = if (answer.value == .entries) answer.value.entries else return null;
-        return if (entries.len == 0) null else try internalResponseOf(allocator, &entries[0]);
-    }
     // The work handed to the storage sequence before this, done first:
     // Handle Fetch waits for the answer here, on this thread.
     if (storage.sequence) |sequence| sequence.barrier();
@@ -938,7 +930,7 @@ const PutOp = struct {
         };
         defer self.allocator.free(operations);
         for (self.slots, operations) |*slot, *operation| operation.* = .{ .kind = .put, .request = &slot.request, .response = &slot.response.? };
-        const browser = storePlatformOf(self.realm) orelse {
+        const browser = (if (self.realm.browserScope()) |scope| storePlatformOf(scope) else null) orelse {
             self.settled = false;
             return self.failWith(error.InvalidStateError);
         };

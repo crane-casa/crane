@@ -192,7 +192,10 @@ pub const usage =
     \\  --max-download-bytes=<n>         How many bytes in all (default 1073741824)
     \\  --renderer-process-limit=<n>     Run a context's tabs on up to n threads (default:
     \\                                   Chrome's figure for this machine, at most
-    \\                                   max(4, its logical processors))
+    \\                                   max(4, its logical processors)); with
+    \\                                   --process-per-tab all tabs in up to n processes
+    \\                                   (default: as many as a quarter of the memory
+    \\                                   has room for)
     \\  --viewport=<WxH>                 Initial viewport in CSS px (e.g. 1280x720)
     \\  --accept-insecure-certs          Skip TLS certificate verification
     \\  --ca-bundle=<pem>                Additional trusted CA bundle PEM

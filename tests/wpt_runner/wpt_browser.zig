@@ -349,7 +349,7 @@ pub const WptBrowser = struct {
         var out: Settle = .{ .settled = false, .rounds = 0, .pending_work = false, .extra_agents = 0 };
         self.closeOldWindows();
         self.browser.navigateWithOptions("about:blank", .window, .{ .skip_load = true }) catch return out;
-        _ = dom.service_worker_clients.terminateRunning(self.browser.scope);
+        _ = dom.service_worker_clients.terminateRunning(self.profile.scope);
         if (self.browser.scope.existing(html.worker_host.SharedWorkerManager)) |shared| _ = shared.closeOrphansNow();
         const page = self.browser.current_context orelse return out;
         const window = page.window_instance orelse return out;

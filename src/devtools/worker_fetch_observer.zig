@@ -194,6 +194,7 @@ pub fn observerFor(relay: *WorkerRelay) observer.Observer {
         .redirect_received = redirectReceived,
         .served_from_cache = servedFromCache,
         .watches = watches,
+        .hears_preflight = hearsPreflight,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -389,6 +390,13 @@ fn networkIdOf(relay: *const WorkerRelay, request: *const InternalRequest, main:
 /// frame's network idleness does not count it: it is no page's request
 /// (fetch_observer's, W5).
 pub fn scriptAsked(door: *WorkerDoor, target: ids.Token, asked: inspection.Asked) void {
+    // A page's of another process: the browser has its sessions.
+    if (asked.elsewhere) |page| {
+        var arena_state: std.heap.ArenaAllocator = .init(door.allocator);
+        defer arena_state.deinit();
+        const params = scriptRequest(arena_state.allocator(), &target, asked, page.frame_token) catch return;
+        return door.tellPage(page, .request_will_be_sent, json_rpc.encodeParams(door.allocator, N.requestWillBeSent, params) catch return);
+    }
     if (asked.parent != 0) {
         // This is its owner worker's thread: its sessions are here to read.
         const owner = door.relayOf(asked.parent) orelse return;
@@ -563,6 +571,7 @@ fn tellOwnerItFailed(relay: *WorkerRelay, error_text: []const u8, canceled: bool
         .errorText = error_text,
         .canceled = canceled,
     }) catch return;
+    if (relay.elsewhere) |page| return relay.door.tellPage(page, .loading_failed, params);
     if (relay.parent != 0) return OwnerEvent.post(relay, N.loadingFailed.method, params);
     PageExtraInfo.post(relay, relay.owner_network, N.loadingFailed.method, params);
 }
@@ -644,10 +653,22 @@ fn servedFromCache(context: *anyopaque, request: *const InternalRequest) void {
 fn watches(context: *anyopaque, request: *const InternalRequest) ?fetch.network.NetworkRequest.Watched {
     const relay = relayOf(context);
     const main = isMainScript(relay, request);
+    // A shared worker's page is told of its script alone, by the browser, which knows it by the worker.
+    if (relay.kind == .shared) return if (main and relay.elsewhere != null) .{ .request = 0, .tab = 0, .worker = relay.id } else null;
     const its_own = relay.kind == .service and !main;
-    // A nested worker's reach no page, and a shared worker's page is not known here.
-    if (!its_own and (relay.kind == .shared or relay.parent != 0)) return null;
+    // A nested worker's reach no page.
+    if (!its_own and relay.parent != 0) return null;
     return .{ .request = if (main) 0 else request.request_id, .tab = if (its_own) 0 else relay.tab, .worker = relay.id };
+}
+
+/// Whether a client may hold a preflight of the worker's, or hears of it on a session of its own.
+/// (Whether a dedicated worker's page has a session that hears of it, its thread does not know:
+/// such a session is told of it as its answer comes.)
+fn hearsPreflight(context: *anyopaque, _: *const InternalRequest) bool {
+    const relay = relayOf(context);
+    const reach = heldBy(relay);
+    var buffer: [16]*WorkerSession = undefined;
+    return reach.pages or reach.browser or relay.kind != .dedicated and sessionsOn(relay, &buffer).len != 0;
 }
 
 /// Network.requestWillBeSentExtraInfo: the headers as they went over the
@@ -1269,7 +1290,7 @@ fn frameIdOf(relay: *const WorkerRelay, request: *const InternalRequest, buffer:
         buffer.* = id.text;
         return buffer;
     }
-    buffer.* = ids.frameId(relay.door.browser_token, relay.frame).text;
+    buffer.* = ids.frameId(if (relay.elsewhere) |page| page.frame_token else relay.door.browser_token, relay.frame).text;
     return buffer;
 }
 
@@ -1303,6 +1324,15 @@ fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, ne
     return true;
 }
 
+/// Whose sessions may hold the relay's requests now, but for a service worker's own: a page or
+/// browser session reaches a relay that its door registered. No lock.
+fn heldBy(relay: *WorkerRelay) struct { pages: bool, browser: bool } {
+    return .{
+        .pages = relay.registered and relay.kind == .dedicated and relay.door.page_fetch_count.load(.acquire) > 0,
+        .browser = relay.registered and relay.door.browser_fetch.count.load(.acquire) > 0,
+    };
+}
+
 /// A worker's request at its request stage (`answer` null) or its response
 /// stage, held for the first holder in Chrome's order whose patterns take it
 /// (a request stage's `interception.chain`-th: the ones before let it go
@@ -1312,9 +1342,9 @@ fn hold(relay: *WorkerRelay, holder: Holder, request: *const InternalRequest, ne
 /// relay, so a worker no session watches takes none.
 fn holdRequest(relay: *WorkerRelay, request: *const InternalRequest, network_request: *const fetch.network.NetworkRequest, interception: observer.Interception, answer: ?observer.NetworkAnswer) bool {
     const door = relay.door;
-    // A page or browser session reaches a relay its door registered.
-    const with_pages = relay.registered and relay.kind == .dedicated and door.page_fetch_count.load(.acquire) > 0;
-    const with_browser = relay.registered and door.browser_fetch.count.load(.acquire) > 0;
+    const reach = heldBy(relay);
+    const with_pages = reach.pages;
+    const with_browser = reach.browser;
     if (relay.kind != .service and !with_pages and !with_browser) return false;
     // A nested worker's own script graph is not held (probe7 step 7).
     if (relay.kind == .dedicated and relay.parent != 0) switch (request.destination) {

@@ -34,6 +34,8 @@ pub const Two = struct {
     server: *devtools.Server = undefined,
     /// The most processes that pages may have.
     processes: u32 = 8,
+    /// Its pages' `BrowserConfig.unix_epoch`.
+    unix_epoch: ?i64 = null,
     /// The page that ends, and the one that goes on, each its own client's.
     mine: Page = undefined,
     other: Page = undefined,
@@ -56,7 +58,7 @@ pub const Two = struct {
         self.origin = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{self.site.listener.port()});
         self.profile = try browser.Profile.create(allocator, .{});
         errdefer self.profile.release();
-        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{ .arguments = &.{ "--type=page", "--ends-on-purpose" } }, .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit } });
+        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{ .arguments = &.{ "--type=page", "--ends-on-purpose" } }, .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit, .unix_epoch = self.unix_epoch } });
         errdefer self.server.stop();
         self.mine = try self.connect();
         errdefer self.mine.close();
@@ -123,7 +125,7 @@ pub const Two = struct {
     /// The system's number of the process that `target`'s page runs in.
     pub fn processOf(self: *Two, target: []const u8) !i64 {
         for (self.server.target_list.items) |t| {
-            if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.process;
+            if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.processId();
         }
         return error.NoTarget;
     }

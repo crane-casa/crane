@@ -357,6 +357,77 @@ test "a Mach-O binary's minimum macOS is held to the stated floor: a native buil
     try testing.expectEqual(@as(?std.SemanticVersion, null), ios.min_macos);
 }
 
+test "a Mach-O binary whose pointers dyld writes at every start fails the check" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const bytes = try machoWithMinos(arena.allocator(), 1, 0x000d0000);
+    // In place of the version: dyld_info_command, whose list has as many bytes, or is empty.
+    std.mem.writeInt(u32, bytes[32..36], @backingInt(std.macho.LC.DYLD_INFO_ONLY), .little);
+    for ([_]u32{ 8, 0 }) |size| {
+        std.mem.writeInt(u32, bytes[44..48], size, .little);
+        const p = try problems(try linkage.read(arena.allocator(), bytes), .{});
+        defer testing.allocator.free(p.text);
+        try testing.expectEqual(@as(usize, @intFromBool(size != 0)), p.count);
+    }
+}
+
+/// A program of a page of commands and one of constants, with a pointer to a place of its own and behind it one to a
+/// library's function, in a chain; and where its chains' description is in it.
+fn chained(allocator: std.mem.Allocator) !struct { bytes: []u8, chains: usize } {
+    const page = 0x4000;
+    const bytes = try allocator.alloc(u8, 2 * page + 88);
+    @memset(bytes, 0);
+    const Number = struct { usize, u32 };
+    // Its header; two LC_SEGMENT_64, LC_DYLD_CHAINED_FIXUPS and LC_LOAD_DYLIB.
+    for ([_]Number{ .{ 0, 0xfeedfacf }, .{ 12, 2 }, .{ 16, 4 }, .{ 20, 72 + 72 + 16 + 56 } }) |n| std.mem.writeInt(u32, bytes[n[0]..][0..4], n[1], .little);
+    for (0..2) |i| {
+        const segment: std.macho.segment_command_64 = .{ .cmdsize = 72, .segname = @splat(0), .vmaddr = 0x100000000 + i * page, .vmsize = page, .fileoff = i * page, .filesize = page };
+        @memcpy(bytes[32 + 72 * i ..][0..72], std.mem.asBytes(&segment));
+    }
+    for ([_]Number{ .{ 0, 0x80000034 }, .{ 4, 16 }, .{ 8, 2 * page }, .{ 12, 88 }, .{ 16, 0xc }, .{ 20, 56 }, .{ 24, 24 } }) |n| std.mem.writeInt(u32, bytes[32 + 144 + n[0] ..][0..4], n[1], .little);
+    @memcpy(bytes[32 + 144 + 16 + 24 ..][0.."/usr/lib/libSystem.B.dylib".len], "/usr/lib/libSystem.B.dylib");
+    // dyld_chained_fixups_header; what it has of two segments, the second's at 48: 24 bytes, pages of 16 KB, the form
+    // DYLD_CHAINED_PTR_64_OFFSET, one page whose first pointer is at 16; an import of the first library.
+    const chains = bytes[2 * page ..];
+    for ([_]Number{ .{ 4, 32 }, .{ 8, 72 }, .{ 12, 76 }, .{ 16, 1 }, .{ 20, 1 }, .{ 32, 2 }, .{ 40, 16 }, .{ 48, 24 }, .{ 52, 0x4000 | 6 << 16 }, .{ 56, page }, .{ 68, 1 | 16 << 16 }, .{ 72, 1 | 1 << 9 } }) |n| std.mem.writeInt(u32, chains[n[0]..][0..4], n[1], .little);
+    @memcpy(chains[77..][0..7], "_malloc");
+    std.mem.writeInt(u64, bytes[page + 16 ..][0..8], 0x20 | 2 << 51, .little);
+    std.mem.writeInt(u64, bytes[page + 24 ..][0..8], 1 << 63, .little);
+    return .{ .bytes = bytes, .chains = 2 * page };
+}
+
+test "chains of pointers that Apple's loader would refuse fail the check, each by what is wrong" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const right = try chained(arena);
+    try testing.expectEqual(null, (try linkage.read(arena, right.bytes)).refused_of_chains);
+    const at = right.chains;
+    for ([_]struct { usize, u64, u4, []const u8 }{
+        .{ at, 1, 4, "their version" },
+        .{ at + 20, 2, 4, "the form of their names" },
+        .{ at + 8, 74, 4, "the order of their parts" },
+        .{ at + 72, 2 | 1 << 9, 4, "a name of a library that it does not load" },
+        .{ at + 32, 3, 4, "how many segments they are of" },
+        .{ at + 48, 20, 4, "how long a segment's list is" },
+        .{ at + 52, 0x1000, 2, "how large a page is" },
+        .{ at + 54, 2, 2, "the form of their pointers" },
+        .{ at + 56, 0x8000, 8, "where a segment is" },
+        .{ at + 70, 0x3ffc, 2, "a pointer that is not whole in its page" },
+        .{ 0x4000 + 16, 0x20 | 0xfff << 51, 8, "a pointer that is not whole in its page" },
+        .{ 0x4000 + 16, 0x9000 | 2 << 51, 8, "a pointer that leads nowhere" },
+        .{ 0x4000 + 24, 1 << 63 | 1, 8, "a pointer that leads nowhere" },
+    }) |wrong| {
+        const bytes = try arena.dupe(u8, right.bytes);
+        std.mem.writeVarPackedInt(bytes[wrong[0]..][0..wrong[2]], 0, @as(usize, wrong[2]) * 8, wrong[1], .little);
+        const l = try linkage.read(arena, bytes);
+        try testing.expectEqualStrings(wrong[3], l.refused_of_chains orelse "nothing");
+        const p = try problems(l, .{});
+        defer testing.allocator.free(p.text);
+        try testing.expectEqual(@as(usize, 1), p.count);
+    }
+}
+
 test "Mach-O versions are nibble-encoded xxxx.yy.zz" {
     try testing.expectEqual(std.SemanticVersion{ .major = 12, .minor = 0, .patch = 0 }, linkage.nibbleVersion(0x000c0000));
     try testing.expectEqual(std.SemanticVersion{ .major = 10, .minor = 15, .patch = 7 }, linkage.nibbleVersion(0x000a0f07));
