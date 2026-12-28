@@ -23,7 +23,9 @@
 //!   transaction (storage.StorageSequence; lane prof2): Chromium writes its
 //!   disk cache off the requesting path, on the cache's own sequence
 //!   (net/disk_cache/simple/simple_backend_impl.cc), never on the thread
-//!   that stored the response.
+//!   that stored the response. Not before the batch that went before it is
+//!   written: a transaction waits for the disk, and a page that stores
+//!   faster than that puts all that came meanwhile into the next one.
 //! - A batch handed over and not yet written is kept IN FLIGHT: a read finds
 //!   a response there before it looks in the store, so a read never waits
 //!   for the sequence and never misses a write it has not yet made (Chrome's
@@ -148,6 +150,7 @@ pub const Persistence = struct {
     commit_posted: bool = false,
     /// The batches handed to the storage sequence and not yet written,
     /// oldest first: a read looks in them, newest first, after `pending`.
+    /// One, and at the Browser's end two (`commitFired`, `flush`).
     in_flight: std.ArrayListUnmanaged(*Batch) = .empty,
     /// BORROWED: the Browser's storage sequence, which writes every batch
     /// and stops before this ends (profile_stores.flush).
@@ -338,12 +341,15 @@ pub const Persistence = struct {
             if (slot.value_ptr.* == .put) slot.value_ptr.put.release();
         }
         slot.value_ptr.* = what;
-        if (!self.commit_posted) {
-            if (self.timer) |timer| {
-                self.commit_posted = true;
-                timer.post(timer.context, 0, commitFired, self, commitDropped);
-            }
-        }
+        self.postCommit();
+    }
+
+    /// Under the lock: the queue is handed over with the loop's next task.
+    fn postCommit(self: *Persistence) void {
+        if (self.commit_posted) return;
+        const timer = self.timer orelse return;
+        self.commit_posted = true;
+        timer.post(timer.context, 0, commitFired, self, commitDropped);
     }
 
     /// Under the lock: SimpleIndex::StartEvictionIfNeeded.
@@ -478,8 +484,19 @@ pub const Persistence = struct {
 
     // -------------------------------------------------------------- commits
 
+    /// The loop's task. While a batch is on its way the queue waits: the
+    /// sequence asks for it when that one is written (`Batch.run`). Each
+    /// batch waits for the disk once, and a crawl of small pages had one for
+    /// each response: they came sooner than the disk took them, hundreds
+    /// were on their way, and each fetch looked for its response in all.
     fn commitFired(data: ?*anyopaque) void {
         const self: *Persistence = @ptrCast(@alignCast(data orelse return));
+        {
+            self.lock();
+            defer self.unlock();
+            self.commit_posted = false;
+            if (self.in_flight.items.len != 0) return;
+        }
         self.commit();
     }
 
@@ -584,6 +601,8 @@ pub const Persistence = struct {
                     }
                 }
                 persistence.retireLocked(self);
+                // What came meanwhile. (Nothing does after the Browser's end handed over the last.)
+                if (persistence.pending.count() != 0) persistence.postCommit();
             }
             self.destroy();
         }
