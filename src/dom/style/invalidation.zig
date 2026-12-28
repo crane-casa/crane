@@ -4030,19 +4030,23 @@ fn markInserted(node: *NodeBase) bool {
     return true;
 }
 
+/// Whether `node` is a summary: asked of each node that goes from a page whose styles were read, twice, so it stands where it is asked.
+fn isSummary(node: *const NodeBase) callconv(invariant.hot) bool {
+    return node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.styling.summary;
+}
+
 /// The summary that `parent`, a closed details, shows once `removed`, a
 /// summary, is not among its children.
 fn summaryNowShown(parent: *NodeBase, removed: *NodeBase) ?*NodeBase {
-    if (removed.node_type != NodeBase.ELEMENT_NODE or !element_data.ofElement(removed).name.styling.summary) return null;
     if (!details_contents.isDetails(parent) or details_contents.isOpen(parent)) return null;
     var child = parent.firstChild();
     while (child) |node| : (child = node.next_sibling) {
-        if (node != removed and node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.styling.summary) return node;
+        if (node != removed and isSummary(node)) return node;
     }
     return null;
 }
 
-/// What the summary that `parent` shows now uses of images and fonts is looked for, whatever style it had (resource_loading).
+/// `removed`, a summary, has gone from `parent`: what the one that it shows now uses of images and fonts is looked for, whatever style it had (resource_loading).
 fn tellOfSummary(engine: *engine_mod.StyleEngine, parent: *NodeBase, removed: *NodeBase) void {
     const resources = engine.resourceState() orelse return;
     resources.placed(summaryNowShown(parent, removed) orelse return);
@@ -4322,7 +4326,7 @@ pub fn childListChanged(parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase
     // root forgets them all before it can be freed (WalkMemo).
     styled.features.noteSerial(parent);
     if (!inserted) styled.features.noteRemoved(node);
-    if (!inserted) tellOfSummary(styled.engine, parent, node);
+    if (!inserted and isSummary(node)) tellOfSummary(styled.engine, parent, node);
     if (childListInvalidation(styled.features, parent, .of(styled.features, document, parent, .change), node, previous, next, inserted)) handled(styled.engine);
 }
 
@@ -4354,7 +4358,7 @@ pub const ChildList = struct {
         if (audits) if (parent.getNodeDocument()) |document| if (!std.meta.eql(OfParent.of(styled.features, document, parent, .audit), self.of_parent)) invariant.fail(@src(), "what several children's parent says of its styles changed between two of them");
         styled.features.noteSerial(parent);
         if (!inserted) styled.features.noteRemoved(node);
-        if (!inserted) tellOfSummary(styled.engine, parent, node);
+        if (!inserted and isSummary(node)) tellOfSummary(styled.engine, parent, node);
         if (childListInvalidation(styled.features, parent, self.of_parent, node, previous, next, inserted)) handled(styled.engine);
     }
 };
@@ -4449,7 +4453,7 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
     }
     // A summary that goes from a closed details leaves the next one shown,
     // below which no update resolved a style (engine.updateSubtreeWith).
-    if (!inserted) if (summaryNowShown(parent, node)) |shown| {
+    if (!inserted and isSummary(node)) if (summaryNowShown(parent, node)) |shown| {
         if (!markInserted(shown)) return false;
     };
     if (flags.goByContents()) {
