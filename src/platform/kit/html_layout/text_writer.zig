@@ -933,18 +933,19 @@ pub const Writer = struct {
             }
             const x = if (turns) 0 else letter.x;
             const y = if (turns) 0 else letter.y;
+            // (A mark stands where the letter before it ends, and goes from there to where the font has it on that.)
+            var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
             var at: usize = 0;
             var width: f64 = 0;
             while (at < shown.len) {
                 const from = at;
                 const character = text_metrics.decoded(shown, &at);
-                // (A mark stands where the letter before it ends.)
-                const row = [1]page_text.Drawn.Letter{.{ .character = character, .x = x + width, .y = y, .shown = shown[from..at], .begins_line = false }};
+                try row.append(self.scratch, .{ .character = character, .x = x + width, .y = y, .shown = shown[from..at], .begins_line = false });
                 width += font.width(shown[from..at]);
-                var placed: std.ArrayList(Placed) = .empty;
-                try self.placeRow(&row, 0, &font, style, &.{}, &placed);
-                for (placed.items) |*one_of_them| try run.addPlaced(one_of_them, .{});
             }
+            var placed: std.ArrayList(Placed) = .empty;
+            try self.placeRow(row.items, 0, &font, style, &.{}, &placed);
+            for (placed.items) |*one_of_them| try run.addPlaced(one_of_them, .{});
             if (turns) {
                 try run.end();
                 try self.to.pop();

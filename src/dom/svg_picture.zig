@@ -543,6 +543,9 @@ pub const Painter = struct {
         };
         const data = character_data.dataOf(run.node.registeredInstance() orelse return) orelse return;
         const transform = style.textTransform();
+        // (All of the text: which letters begin a word is to be seen in that alone.)
+        var shown: shown_text.Shown = .{};
+        if (!transform.isNone()) try shown.of(self.scratch, data, transform, selector_matching.languageOf(run.element), .{});
         const all = try self.scratch.alloc(platform.LetterWriter.PlacedLetter, end - first);
         var count: usize = 0;
         for (first..end) |i| {
@@ -552,9 +555,8 @@ pub const Painter = struct {
             // (White space that is kept is a space: svg_geometry.zig `addText`.)
             if (own.len == 1 and std.ascii.isWhitespace(own[0])) continue;
             if (!transform.isNone()) {
-                var shown: shown_text.Shown = .{};
-                try shown.of(self.scratch, own, transform, selector_matching.languageOf(run.element), .{});
-                own = shown.text.items;
+                const starts = shown.starts.items;
+                own = if (starts.len == 0) shown.text.items[text.from[i].first..text.from[i].end] else shown.text.items[starts[text.from[i].first]..starts[text.from[i].end]];
             }
             const turn = letter.rotation(text.mode);
             const way = std.math.degreesToRadians(turn);
