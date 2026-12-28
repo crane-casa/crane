@@ -1567,8 +1567,8 @@ pub const Tree = struct {
 
     /// Whether nobody sees what is in ::details-content of `index`, a details element that has a style for that. (APPROXIMATION: of an element with a box.)
     pub fn skipsHolder(self: *const Tree, index: Index) bool {
-        var at = self.get(self.insideOf(index)).last_child;
-        while (at != none) : (at = self.get(at).prev_sibling) if (self.get(at).node_kind == .details_content) return self.get(at).style.content_visibility_hidden;
+        var it = self.children(self.insideOf(index));
+        while (it.next()) |at| if (self.get(at).node_kind == .details_content) return self.get(at).style.content_visibility_hidden;
         return false;
     }
 

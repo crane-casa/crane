@@ -7951,11 +7951,11 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
                 style.destroy();
                 return error.Unsized;
             }
-            style.animated = animated;
+            style.about.animated = animated;
             return .{ .style = style, .base = base, .rendered = rendered, .transitions_changed = transitions_changed };
         }
         // (One that waits, and gives it nothing yet.)
-        if (animated.any()) (try ComputedStyle.writable(&base)).animated = animated;
+        if (animated.any()) (try ComputedStyle.writable(&base)).about.animated = animated;
     }
     return .{ .style = base, .base = null, .rendered = rendered, .transitions_changed = transitions_changed };
 }
