@@ -13,6 +13,7 @@
 //! (flipForWritingMode). They were read for the design; no code is taken.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const platform = @import("platform");
 const style_mod = @import("style.zig");
 const box_tree = @import("box_tree.zig");
@@ -37,13 +38,13 @@ pub const Turn = packed struct(u8) {
     from_below: bool = false,
     rest: u5 = 0,
 
-    pub inline fn isNone(self: Turn) bool {
+    pub fn isNone(self: Turn) callconv(hot) bool {
         return @as(u8, @bitCast(self)) == 0;
     }
 
     /// Whether what is over a line lies behind it, where the next line is: so it is in `vertical-lr` alone, whose letters stand as in `vertical-rl`, with
     /// their tops to the right (CSS Writing Modes 4 6.3), while its lines come from the left.
-    pub inline fn overIsLast(self: Turn) bool {
+    pub fn overIsLast(self: Turn) callconv(hot) bool {
         return self.crosses and !self.from_right and !self.from_below;
     }
 

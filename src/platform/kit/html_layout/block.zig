@@ -1047,7 +1047,7 @@ fn isOfHeight(box: *const Box) bool {
 }
 
 /// Whether the lines of a box of `style` go down where it stands (turn.zig).
-pub inline fn crossesLines(style: *const LayoutStyle) bool {
+pub fn crossesLines(style: *const LayoutStyle) callconv(hot) bool {
     return style.writing_mode != .horizontal_tb and Turn.of(style.writing_mode).crosses;
 }
 

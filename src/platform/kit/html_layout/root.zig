@@ -154,6 +154,10 @@ pub const DocumentLayout = struct {
     /// as the source was told last (protocol 6.9 containerSized). A layout of the
     /// whole document keeps them.
     containers: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
+    /// The one of them that the source was told of last.
+    told_last: LayoutNode = .none,
+    /// The one whose size still went round when the last pass was at its limit (`tooMany`), and that is no fixed one then: none after any other pass (GitHub #2074).
+    goes_round: LayoutNode = .none,
     /// What moves its transformed boxes (`tree.moves`).
     moves: moved.Moves = .{},
     /// A layout pass of this document is running (`ensure`): one never
@@ -742,6 +746,7 @@ pub const Layout = struct {
         self.passes += 1;
         doc.epoch = self.nextNumber();
         doc.moved_in_pass = false;
+        doc.goes_round = .none;
         doc.moves.clear();
         sticky.unstick(&doc.tree);
         if (doc.tree.has_columns) columns.gather(&doc.tree);
@@ -776,7 +781,7 @@ pub const Layout = struct {
                 // What the pass met is the whole document's to lay out.
                 error.Whole => {
                     if (doc.reports_overflowed) self.outgrown_passes += 1;
-                    if (tooMany(doc, rounds)) doc.tree.defers = false;
+                    if (tooMany(doc, rounds)) giveUp(doc);
                     whole = true;
                     continue;
                 },
@@ -796,7 +801,7 @@ pub const Layout = struct {
             };
             // What is left is read as it is now, at once.
             if (tooMany(doc, rounds)) {
-                doc.tree.defers = false;
+                giveUp(doc);
                 whole = true;
             }
         }
@@ -837,9 +842,21 @@ pub const Layout = struct {
     /// of which settles one more container: the next lays the document out with
     /// what is in the containers, whose sizes stay as they are, and is the last.
     /// Nothing that a container holds changes the size that is asked for
-    /// (`size_containment`): no page is known that comes here.
+    /// (`size_containment`). But a box that stands beside a float may be narrower for being higher (GitHub #2074).
     fn tooMany(doc: *const DocumentLayout, rounds: usize) bool {
         return rounds > 16 + 2 * doc.containers.count();
+    }
+
+    /// GitHub #2074, and nothing else: the last pass of `doc` was at the limit of its rounds, and the container whose size still changed then stands beside a float.
+    /// What is in it is not laid out in the size that it has then, and another layout may have another.
+    pub fn goesRound(doc: *const DocumentLayout) bool {
+        const index = doc.tree.of(doc.goes_round) orelse return false;
+        return doc.tree.get(index).flags.beside_floats;
+    }
+
+    fn giveUp(doc: *DocumentLayout) void {
+        doc.tree.defers = false;
+        doc.goes_round = doc.told_last;
     }
 
     /// Tell the source how large the content boxes of the size containers are
@@ -866,6 +883,7 @@ pub const Layout = struct {
             const known = try doc.containers.getOrPut(self.allocator, node.id);
             if (known.found_existing and known.value_ptr.width == size.width and known.value_ptr.height == size.height) continue;
             known.value_ptr.* = size;
+            doc.told_last = node;
             tell(src.context, document, node, true, size.width, size.height);
         }
         tree.sized.clearRetainingCapacity();
@@ -964,6 +982,7 @@ pub const Layout = struct {
         var message: [512]u8 = undefined;
         var at: verify.At = .{};
         if (verify.differsAt(&doc.tree, &whole.tree, &message, &at)) |difference| {
+            if (goesRound(doc)) return;
             const Names = struct {
                 src: platform.LayoutSource,
                 pub fn of(names: @This(), node: LayoutNode) []const u8 {

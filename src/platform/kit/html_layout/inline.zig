@@ -955,7 +955,7 @@ noinline fn turnedBaseline(tree: *const Tree, index: Index, outer: f64) ?f64 {
 
 /// Whether what is over the lines that box `index` is on lies behind them (`Turn.overIsLast`). All that stands on such a line is placed as on any other, from
 /// the over side, and then seen from the first one (`Line.fromFirst`).
-inline fn overIsLast(tree: *const Tree, index: Index) bool {
+fn overIsLast(tree: *const Tree, index: Index) callconv(hot) bool {
     return tree.has_turned and tree.spaceOf(index).overIsLast();
 }
 

@@ -270,7 +270,7 @@ const Origins = struct {
     }
 
     /// `point` of the page as the space of box `index` sees it.
-    inline fn under(self: *const Origins, index: Index, point: platform.Point) platform.Point {
+    fn under(self: *const Origins, index: Index, point: platform.Point) callconv(hot) platform.Point {
         return if (self.turns.len == 0) point else self.turns[index].back().point(point);
     }
 
