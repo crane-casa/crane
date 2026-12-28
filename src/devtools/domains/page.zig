@@ -158,8 +158,7 @@ fn onHostEvent(context: *anyopaque, event: *const @import("browser").host_events
 /// ([ruling cmds1-42], GitHub #1686). Chrome 160 says true in every case, and a
 /// page of its headless mode does stand still.
 fn dialogOpening(session: *PageSession, opening: *const @import("browser").host_events.DialogOpening) void {
-    if (!state(session).enabled or isUnheard(session)) return;
-    if (opening.tab != session.tab) return heldByAnother(session, opening.tab);
+    if (!state(session).enabled or opening.tab != session.tab or isUnheard(session)) return;
     const frame_id = session.frameId(opening.navigable);
     session.emit(P.javascriptDialogOpening, .{
         .url = opening.url,
@@ -193,22 +192,13 @@ fn isUnheard(session: *PageSession) bool {
 
 /// The dialog closed, whoever answered: Page.javascriptDialogClosed.
 fn dialogClosed(session: *PageSession, closed: *const @import("browser").host_events.DialogClosed) void {
-    if (!state(session).enabled or isUnheard(session)) return;
-    if (closed.tab != session.tab) return heldByAnother(session, null);
+    if (!state(session).enabled or closed.tab != session.tab or isUnheard(session)) return;
     const frame_id = session.frameId(closed.navigable);
     session.emit(P.javascriptDialogClosed, .{
         .frameId = frame_id.slice(),
         .result = closed.accepted,
         .userInput = closed.user_input,
     });
-}
-
-/// The dialog of another tab on this thread, `by`, holds the session's page up as well; null: no more. A client of the protocol has no word
-/// for that, and hears of the other tab's dialog there.
-fn heldByAnother(session: *PageSession, by: ?u64) void {
-    if (!session.link.is_local) return;
-    const id = if (by) |tab| session.frameId(tab) else null;
-    session.emit(document_watch.Held, .{ .by = if (id) |*its| its.slice() else null });
 }
 
 /// Script reached a frame of the tab still on its initial about:blank: its

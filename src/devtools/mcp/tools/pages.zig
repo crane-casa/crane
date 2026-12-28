@@ -239,25 +239,31 @@ fn newPage(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
         }
     };
     _ = wait.afterAction(ctx, new, .{ .timeout = timeout }, Goto{ .page = new, .url = url, .timeout = timeout }) catch |err| {
-        if (err != error.ToolFailed) return err;
-        // A dialog-blocked load stays open for handle_dialog (the pages are
-        // listed); otherwise the previous selection comes back and the new
-        // tab is closed.
-        if (new.standsIn() != null) response.include_pages = true;
-        if (new.standsIn() == null) {
-            // Unless another client has selected one meanwhile.
-            if (session.selected == new) if (previous) |id| if (session.pageById(id)) |p| session.select(p);
-            if (session.staysWithout(new)) {
-                new.closing = true;
-                defer new.closing = false;
-                const close_params = try std.fmt.allocPrint(ctx.arena, "{{\"targetId\":{f}}}", .{std.json.fmt(new.target_id, .{})});
-                if (session.client.call("Target.closeTarget", close_params, "", session_mod.command_timeout_ms)) |r| {
-                    var closed = r;
-                    closed.deinit();
-                    session.pageClosed(new);
-                } else |_| {}
-            }
+        if (err != error.ToolFailed and err != error.DialogOpen) return err;
+        // A load that its own dialog holds up stays, for handle_dialog (the
+        // pages are listed); otherwise the previous selection comes back and
+        // the new tab is closed.
+        if (new.dialog != null) {
+            response.include_pages = true;
+            return if (err == error.DialogOpen) ctx.fail("{s}", .{(try new.dialogText(ctx.arena)).?}) else err;
         }
+        // Of another page on the same thread, which has to be answered first: that thread makes no page before that.
+        const holds = if (new.standsIn()) |by| try std.fmt.allocPrint(ctx.arena, "{s} Call handle_dialog with pageId {d} to handle it, and then new_page again.", .{ (try new.dialogText(ctx.arena)).?, by.id }) else null;
+        // Unless another client has selected one meanwhile.
+        if (session.selected == new) if (previous) |id| if (session.pageById(id)) |p| session.select(p);
+        if (session.staysWithout(new)) {
+            new.closing = true;
+            defer new.closing = false;
+            const close_params = try std.fmt.allocPrint(ctx.arena, "{{\"targetId\":{f}}}", .{std.json.fmt(new.target_id, .{})});
+            if (session.client.call("Target.closeTarget", close_params, "", session_mod.command_timeout_ms)) |r| {
+                var closed = r;
+                closed.deinit();
+                session.pageClosed(new);
+            } else |_| {}
+        }
+        if (holds) |words| return ctx.fail("{s}", .{words});
+        // It is answered by now.
+        if (err == error.DialogOpen) return ctx.fail("A dialog was open: call new_page again.", .{});
         return err;
     };
     response.include_pages = true;

@@ -43,6 +43,7 @@ const memory_domain = @import("domains/memory.zig");
 const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
 const downloads_domain = @import("domains/downloads.zig");
+const document_watch = @import("domains/document_watch.zig");
 const protocol = @import("protocol/root.zig");
 const params_reader = @import("params.zig");
 const PageSession = @import("page_session.zig").PageSession;
@@ -1604,6 +1605,21 @@ pub const Server = struct {
     pub fn begin(self: *Server, session: *targets.Session, target: *targets.Target) void {
         if (session.kind == .page) self.attachPage(session, target);
         if (session.kind == .worker) self.attachWorker(session, target);
+        for (self.target_list.items) |t| if (t.dialog != null and isHeldBy(session, t)) session.emit(document_watch.Held, .{ .by = t.id.slice() });
+    }
+
+    /// Whether `session` is one of the MCP server's on a page that stands while a dialog of `target`, another page of the same thread, is open.
+    fn isHeldBy(session: *const targets.Session, target: *const targets.Target) bool {
+        const its = session.target orelse return false;
+        return session.kind == .page and session.link.is_local and its.context == target.context and its.tab != target.tab;
+    }
+
+    /// The dialog of `target` has opened, or has closed: the MCP server hears it for each other page of that thread, which answers nothing
+    /// meanwhile. A client of the protocol has no word for that, and hears of the dialog on its own page. Said here and not on the thread
+    /// itself: that stands before it has taken in a page that came just before the dialog, and hears of none that comes behind it.
+    fn tellHeld(self: *Server, target: *const targets.Target) void {
+        const by: ?[]const u8 = if (target.dialog != null) target.id.slice() else null;
+        for (self.sessions.items) |s| if (isHeldBy(s, target)) s.emit(document_watch.Held, .{ .by = by });
     }
 
     /// Target.attachToBrowserTarget: another browser session on `parent`'s
@@ -2504,9 +2520,11 @@ pub const Server = struct {
             },
             .dialog_opening => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = e.answer;
+                self.tellHeld(t);
             },
             .dialog_closed => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = null;
+                self.tellHeld(t);
             },
             .download => |change| downloads_domain.changed(self, context, change),
             .crashed => |keep| self.rendererCrashed(context, keep),
