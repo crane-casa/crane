@@ -56,8 +56,9 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
         // (No client has asked for the table of contents.)
         try testing.expectEqual(0, count(pdf, "/Outlines"));
     }
-    // The page heard of it in this order, as in Chrome 160, Firefox 161 and Safari 27.3; and is on a screen again.
-    try page.run("if(said.join()!='beforeprintfalse,changetrue,afterprintfalse')throw Error(said.join());if(matchMedia('print').matches||innerWidth<300)throw Error('on paper')");
+    // The page heard of it in this order, as in Chrome 160, and is on a screen again. (In Firefox 161 its media are still those of paper at `afterprint`; Safari 27.3 has the first two so, and was not
+    // asked for the others.)
+    try page.run("if(!'beforeprintfalse,changetrue,afterprintfalse,changefalse'.startsWith(said.join())||said.length<3)throw Error(said.join());if(matchMedia('print').matches||innerWidth<300)throw Error('on paper')");
     {
         const pdf = try file(page, .{ .landscape = true, .paperWidth = 5, .paperHeight = 7, .pageRanges = "2-", .generateDocumentOutline = true });
         defer testing.allocator.free(pdf);
