@@ -706,7 +706,7 @@ pub const Grid = struct {
             }
             track.* = it.tracks[i];
             if (!side.fixed) continue;
-            const size = it.places[i][1] - it.places[i][0];
+            const size = it.places[i][1];
             track.* = .{ .min = .fixed, .max = .fixed, .base = size, .limit = size, .at = it.places[i][0] };
         }
     }
@@ -841,9 +841,9 @@ pub const Grid = struct {
         const is_turned = self.isTurned(item.box, s);
         for (own, 0..) |*track, i| {
             const from = if (i == 0) 0 else track.at - own[0].at + half - edges[0];
-            const to = if (i + 1 == count) content else track.at + track.base - own[0].at - half - edges[0];
-            const place = [2]f64{ from, @max(from, to) };
-            places[if (is_turned) count - 1 - i else i] = if (is_turned) .{ content - place[1], content - place[0] } else place;
+            // (By its own size, to the last digit, as `areaOf`: each of three cards has it at another place.)
+            const size = if (count == 1) content else @max(0, track.base - (if (i == 0) edges[0] else half) - (if (i + 1 == count) edges[1] else half));
+            places[if (is_turned) count - 1 - i else i] = .{ if (is_turned) content - from - size else from, size };
         }
         self.ctx.allocator.free(it.places);
         it.places = places;

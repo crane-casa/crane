@@ -9575,3 +9575,23 @@ test "a column ends where it does before a box that clips what is below a float 
         },
     });
 }
+
+test "the margin above an item of a lane is gone where a column ends before it, and not where a break is asked for (CSS Fragmentation 3 5.2)" {
+    // (WPT css/css-break/grid/grid-lanes/column-forced-breaks-margins.html.)
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a column ends",
+            .page =
+            \\<div style="columns:2;column-gap:0;column-fill:auto;width:80px;height:100px"><div style="display:grid;grid-lanes:column;grid-template-columns:20px 20px"><div style="grid-column:1;height:90px"></div><div t=a style="grid-column:1;height:20px;margin-top:10px;break-inside:avoid"></div><div t=b style="grid-column:1;height:20px"></div></div></div>
+            ,
+            .browser = "a=40,0,20,20 | b=40,20,20,20",
+        },
+        .{
+            .what = "a break is asked for",
+            .page =
+            \\<div style="columns:2;column-gap:0;column-fill:auto;width:80px;height:100px"><div style="display:grid;grid-lanes:column;grid-template-columns:20px 20px"><div style="grid-column:1;height:20px"></div><div t=a style="grid-column:1;height:20px;margin-top:10px;break-before:column"></div><div t=b style="grid-column:1;height:20px"></div></div></div>
+            ,
+            .browser = "a=40,10,20,20 | b=40,30,20,20",
+        },
+    });
+}
