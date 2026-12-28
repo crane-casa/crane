@@ -74,7 +74,7 @@ pub const Marks = struct {
 };
 
 /// `color`, of a text whose background is not printed, as dark as a white sheet asks for: at least 4.5 times as dark as that by the contrast that a reader with low vision needs (WCAG 2.2 1.4.3), in its own
-/// hue. "Fiddling with colors in order to increase contrast" is the user agent's to choose (CSS Color Adjustment 1 3). Chrome 160 and Safari 27.3 take the same amount off each colour that is near white, so
+/// hue: where backgrounds are not printed "a user agent might [...] adjust text color to be sufficiently dark" (CSS Color Adjustment 1, `print-color-adjust: economy`). Chrome 160 and Safari 27.3 take the same amount off each colour that is near white, so
 /// that `#ccc` is `#808080` and white is `#aaa`; Firefox 162 makes grey text black and leaves yellow as it is.
 pub fn readable(color: dl.Color) dl.Color {
     const most = 1.05 / 4.5 - 0.05;
