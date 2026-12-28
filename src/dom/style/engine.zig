@@ -12626,14 +12626,14 @@ fn containerRendered(container: *runtime.Instance, comptime skipped: Skipped) Er
 /// Whether `document` has boxes at all: not that of a frame that has none, or is in
 /// one. (What something skips has boxes, for who asks for them.)
 pub fn documentHasBoxes(document: *runtime.Instance) bool {
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return paperOf(document) != null;
     return frameRendered(window, .boxed) catch true;
 }
 
 /// Whether anything in `document` may be seen, for all that the frames around it are:
 /// not in a frame without a box, nor in one that something skips.
 pub fn documentIsShown(document: *runtime.Instance) bool {
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return paperOf(document) != null;
     return frameRendered(window, .hidden) catch true;
 }
 

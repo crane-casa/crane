@@ -154,12 +154,12 @@ test "a header and a footer are on each sheet, with what a client writes there" 
             .pageRanges = "2-3",
         });
         defer testing.allocator.free(pdf);
-        try testing.expectEqual(2, count(pdf, "/URI(https://header.example/)"));
         var texts: Texts = try .of(pdf);
         defer texts.deinit();
         try testing.expectEqual(2, texts.pages.len);
         try testing.expectEqualStrings("Second\nA page\nH\n2 of 3\n", texts.pages[0]);
         try testing.expectEqualStrings("third\nA page\nH\n3 of 3\n", texts.pages[1]);
+        try testing.expectEqual(2, count(pdf, "/URI(https://header.example/)"));
     }
     {
         // Who writes none has the date and the title, the address and the number, as in Chrome.

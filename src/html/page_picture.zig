@@ -59,6 +59,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     var marks: dom.print_marks.Marks = .{ .keep = keep.allocator(), .has_backgrounds = false };
     if (asked == .paper) {
         marks.has_backgrounds = asked.paper.has_backgrounds;
+        marks.is_page = is_shown;
         picturing.marks = &marks;
     }
     source.picturing = &picturing;
