@@ -121,15 +121,16 @@ pub const Asked = struct {
         const scratch = doc.scratch.allocator();
         const box = self.boxOf();
         const content_width = self.content().width;
-        const style = styleOf(box);
+        const shared: box_tree.StyleStore.Shared = .of(&styleOf(box));
+        const style = &shared.style;
         // The line that a caret is on after the last line break, and in no text at all.
         // Something without a width stands on it, so that it is one.
         const own = text.own;
         const ends_open = own.len == 0 or (style.white_space_collapse != .collapse and (own[own.len - 1] == '\n' or own[own.len - 1] == '\r'));
         var tree: box_tree.Tree = .{ .given_text = if (ends_open) try text.with(scratch, no_width) else text.* };
-        const around = try tree.add(scratch, .{ .node = .none, .node_kind = .element, .kind = .block, .style = &style });
+        const around = try tree.add(scratch, .{ .node = .none, .node_kind = .element, .kind = .block, .style = &shared.style });
         tree.root = around;
-        tree.link(around, try tree.add(scratch, .{ .node = .none, .node_kind = .text, .kind = .text, .style = &style }));
+        tree.link(around, try tree.add(scratch, .{ .node = .none, .node_kind = .text, .kind = .text, .style = &shared.style }));
         var ctx: block.Context = .{
             .tree = &tree,
             .reader = .{ .source = self.src, .scratch = scratch },
