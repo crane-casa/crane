@@ -6789,6 +6789,8 @@ fn runContainerLoadEventSteps(container: *runtime.Instance) void {
 
 fn containerLoadEventSteps(data: ?*anyopaque) void {
     const container: *runtime.Instance = @ptrCast(@alignCast(data.?));
+    // Its box may be as large as the document says (dom.layout_source `embeddedDrawing`).
+    @import("dom").layout_source.changed(container, .attribute);
     if (!@import("dom").content_navigables.runLoadEventSteps(container)) {
         fireEvent(container, container, "load", false);
     }
