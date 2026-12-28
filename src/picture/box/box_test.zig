@@ -328,6 +328,16 @@ test "where a background's image is, how large and how often" {
     try two.expect(50, 30, 0x0000FF);
 }
 
+test "an image in the middle of two boxes that have one middle is in one place, whatever parts of a pixel they begin at" {
+    const css_text = "background: linear-gradient(red, red) center / 18.5px 20px no-repeat";
+    var one = try shown(css_text, boxAt(23.75, 10, 47.5, 40, 0, 0), .decorations);
+    defer one.deinit();
+    var other = try shown(css_text, boxAt(7.5, 10, 80, 40, 0, 0), .decorations);
+    defer other.deinit();
+    try one.expect(45, 30, 0xFF0000);
+    for (0..60) |y| for (30..65) |x| try testing.expectEqual(one.at(@intCast(x), @intCast(y)), other.at(@intCast(x), @intCast(y)));
+}
+
 test "the page's background is on all of the canvas, and placed by the root" {
     var seen = try shown("background: blue linear-gradient(red, red) 0 0 / 10px 10px no-repeat", boxAt(20, 20, 40, 20, 0, 0), .canvas);
     defer seen.deinit();
