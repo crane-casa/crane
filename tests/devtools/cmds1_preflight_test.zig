@@ -74,7 +74,7 @@ fn allow(held: Held) !void {
 }
 
 test "a client is told of a CORS preflight as of a request of its own, once for as long as its answer is kept" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c: Client = .{ .pages = &pages, .holds = &.{.{ .urlPattern = "*/no-such-page" }} };
         c.fx.own_processes = in_own_process;
@@ -124,7 +124,7 @@ test "a client is told of a CORS preflight as of a request of its own, once for 
 }
 
 test "a client answers the preflight that it holds, and the request after it, and the server is asked for neither" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = at_request;
         c.fx.own_processes = in_own_process;
@@ -169,7 +169,7 @@ test "a client answers the preflight that it holds, and the request after it, an
 }
 
 test "a preflight that its client refuses or fails ends the request that it was for" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = at_request;
         c.fx.own_processes = in_own_process;
@@ -202,7 +202,7 @@ test "a preflight that its client refuses or fails ends the request that it was 
 
 test "a preflight that its client lets go reaches the server, held at its response and before a page that waits too" {
     const at_response: Client = .{ .pages = &pages, .holds = &.{.{ .urlPattern = "*/x*", .requestStage = "Response" }} };
-    for ([_]Client{ at_request, at_response }) |client| for (held_requests.forms) |in_own_process| {
+    for ([_]Client{ at_request, at_response }) |client| for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = client;
         c.fx.own_processes = in_own_process;
@@ -224,7 +224,7 @@ test "a preflight that its client lets go reaches the server, held at its respon
 }
 
 test "a preflight of a page's worker waits for the page's client, who is told of it" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = at_request;
         c.fx.own_processes = in_own_process;
@@ -250,7 +250,7 @@ test "a preflight of a page's worker waits for the page's client, who is told of
 }
 
 test "a request that its page gives up while its preflight waits ends both, and the client may no longer answer" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = at_request;
         c.fx.own_processes = in_own_process;

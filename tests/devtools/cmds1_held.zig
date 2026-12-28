@@ -5,11 +5,7 @@ const std = @import("std");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 const Tab = @import("cmds1_tabs.zig").Tab;
-const platform = @import("platform");
 const eql = std.ascii.eqlIgnoreCase;
-
-/// Whether each page has a process of its own (`Client.fx.own_processes`; GitHub #691): a client is told the same in both forms.
-pub const forms: []const bool = if (platform.capabilities.page_processes == .unsupported) &.{false} else &.{ false, true };
 
 pub const Header = struct { name: []const u8, value: []const u8 };
 

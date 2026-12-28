@@ -40,8 +40,10 @@ pub const Tab = struct {
     }
 
     /// A tab that the fixture's own Browser opens beside its first, at `path`:
-    /// the two have one agent.
+    /// the two have one agent. With a process for each page they have none in common, and it
+    /// is the browser's.
     pub fn beside(self: Tab, path: []const u8) !Tab {
+        if (self.fx.own_processes) return self.opened(path, null);
         const id = try self.fx.host.createTab(.{});
         const loaded = try self.fx.host.navigate(testing.allocator, id, try self.format("{s}{s}", .{ self.fx.origin, path }), .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) });
         testing.allocator.free(loaded);

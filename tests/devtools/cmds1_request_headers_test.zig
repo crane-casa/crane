@@ -62,7 +62,7 @@ fn fetchOf(tab: Tab, url: []const u8, options: []const u8) ![]const u8 {
 }
 
 test "a client is told a request's user agent and referrer, and of one that it holds the cookies and the origin too" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = client;
         c.fx.own_processes = in_own_process;
@@ -114,7 +114,7 @@ fn joinedNames(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
 }
 
 test "a request that its client lets go with the headers it was told and one more has the network's too" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = client;
         c.fx.own_processes = in_own_process;
@@ -155,7 +155,7 @@ test "a request that its client lets go with the headers it was told and one mor
 }
 
 test "a header that the client was told and leaves out is not sent; one that the network adds is" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = client;
         c.fx.own_processes = in_own_process;
@@ -178,7 +178,7 @@ test "a header that the client was told and leaves out is not sent; one that the
 }
 
 test "a header that the client gives is sent in place of the network's own" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = client;
         c.fx.own_processes = in_own_process;
@@ -214,7 +214,7 @@ test "a header that the client gives is sent in place of the network's own" {
 }
 
 test "a client may not say how the message is sent" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = client;
         c.fx.own_processes = in_own_process;
@@ -234,7 +234,7 @@ test "a client may not say how the message is sent" {
 }
 
 test "the cookies of a held request are those that the browser has as it goes on, and its headers are no redirect's" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = client;
         c.fx.own_processes = in_own_process;
@@ -268,7 +268,7 @@ test "the cookies of a held request are those that the browser has as it goes on
 }
 
 test "the type of a body that a redirect has taken does not come back with the headers that a client had before it" {
-    for (held_requests.forms) |in_own_process| {
+    for (events.forms) |in_own_process| {
         errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
         var c = client;
         c.fx.own_processes = in_own_process;
