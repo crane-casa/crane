@@ -41,6 +41,7 @@ const line_break_classes = @import("line_break_classes.zig");
 const line_breaks = @import("line_breaks.zig");
 const machine_fonts = @import("machine_fonts.zig");
 const joining = @import("glyphs").joining;
+const compositions = @import("glyphs").compositions;
 const PageFonts = @import("page_fonts.zig").PageFonts;
 
 pub const units_per_em: f64 = 2048;
@@ -637,6 +638,7 @@ pub const Reading = struct {
 
     pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
         if (cp >= 0x200D and (self.emoji.count != 0 or emoji.mayGoOn(cp))) if (self.goesOn(face, cp)) return;
+        if (cp >= 0x300 and compositions.mayEnd(cp)) if (self.composes(face, cp)) return;
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return if (joining.isJoining(self.before)) self.parts(face, cp);
@@ -666,6 +668,14 @@ pub const Reading = struct {
         };
         self.units += @as(i32, units) - self.emoji_units;
         self.emoji_units = units;
+        return true;
+    }
+
+    /// Whether `cp`, a mark or a part of a Korean syllable, is one letter with the one before it.
+    noinline fn composes(self: *Reading, face: *const Face, cp: u21) bool {
+        const one = oneFor(face, self.before, cp) orelse return false;
+        self.units += @as(i32, unitsOf(face, one)) - unitsOf(face, self.before);
+        self.before = one;
         return true;
     }
 
@@ -999,6 +1009,26 @@ test "a place in what is shown leads back to its letter, and a letter to what is
 
 pub fn unitsOf(face: *const Face, cp: u21) callconv(hot) u16 {
     return if (cp >= 0x20 and cp <= 0xFF) face.advances[cp - 0x20] else unitsPast(face, cp);
+}
+
+/// The one letter that a text in `face` shows for `first` and the mark or the part `second` behind it (glyphs/compositions.zig); null where it shows the two. A font of the page's shows it that has it,
+/// where it is the one that `first` is in, or `first` is in none of them: "considering canonical equivalents" (CSS Fonts 4 5.3, cluster matching).
+pub fn oneFor(face: *const Face, first: u21, second: u21) ?u21 {
+    const one = compositions.of(first, second) orelse return null;
+    if (face.page orelse if (face.base) |base| base.page else null) |fonts| {
+        const own = fonts.fontOf(one);
+        const plain = fonts.fontOf(first);
+        return switch (own) {
+            .page => |its| if (plain != .page or plain.page == its) one else null,
+            .installed => |its| if (plain != .page and hasOne(its, one)) one else null,
+        };
+    }
+    return if (hasOne(face.base orelse face, one)) one else null;
+}
+
+/// Whether `face`, an installed one, or the machine has a letter for `cp`, as far as that is known without asking.
+fn hasOne(face: *const Face, cp: u21) bool {
+    return isWide(cp) or hasCharacter(face, cp);
 }
 
 /// Whether `face`, an installed one, has a glyph of its own for `cp`.
@@ -1910,4 +1940,15 @@ test "a style whose families are settled has the face that its list means" {
         style.font_weight = 700;
         try testing.expectEqual(faceFor(list, generic, .{ .bold = true }), Font.of(&style).face);
     };
+}
+
+test "a letter and its mark, and the parts of a Korean syllable, are as wide as the one letter for them" {
+    const style: platform.LayoutStyle = .{ .font_size = 20, .font_generic = .sans_serif };
+    const font: Font = .of(&style);
+    for ([_][2][]const u8{
+        .{ "e\u{301}a", "\u{E9}a" },
+        .{ "\u{304B}\u{3099}", "\u{304C}" },
+        .{ "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}", "\u{D55C}\u{AE00}" },
+        .{ "\u{399}\u{308}\u{301}", "\u{3AA}\u{301}" },
+    }) |pair| try std.testing.expectEqual(font.width(pair[1]), font.width(pair[0]));
 }

@@ -227,6 +227,33 @@ test "a page's picture has its text as letters of a font" {
     try helpers.onFreshThread(letters);
 }
 
+fn letterAndMark() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    const area: platform.Rect = .{ .width = width, .height = height };
+    // Two marks over one another: the first is of the letter, and the second over both.
+    for ([_][2][]const u8{ .{ "e\u{301}", "\u{E9}" }, .{ "\u{399}\u{308}\u{301}", "\u{3AA}\u{301}" }, .{ "\u{110}\u{1EB9}\u{302}", "\u{110}\u{1EC7}" } }) |pair| {
+        var seen: [2][]u8 = @splat(&.{});
+        defer for (seen) |one| testing.allocator.free(one);
+        for (&seen, pair) |*out, text| {
+            const write = try std.fmt.allocPrint(testing.allocator, "document.body.innerHTML = '<p style=\"margin: 0; font: 40px/80px serif\">{s}</p>'", .{text});
+            defer testing.allocator.free(write);
+            try page.run(write);
+            try page.settle();
+            var picture = (try html.page_picture.of(try documentOf(page), area, testing.allocator)) orelse return error.NoPicture;
+            defer picture.deinit();
+            out.* = try html.page_picture.pixels(&picture, area, 1, .white, testing.allocator);
+        }
+        try testing.expect(!std.mem.allEqual(u8, seen[0], 0xFF));
+        try testing.expectEqualSlices(u8, seen[1], seen[0]);
+    }
+}
+
+test "a letter that is written with its mark behind it looks as the one letter that is both" {
+    try helpers.onFreshThread(letterAndMark);
+}
+
 fn broughtFonts() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     if (comptime platform.capabilities.font_decoding == .unsupported) return error.SkipZigTest;

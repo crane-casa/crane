@@ -334,8 +334,15 @@ pub const Writer = struct {
         var joined_at: ?f64 = null;
         var i: usize = 0;
         while (i < row.len) {
-            const first = &row[i];
+            var own_letter = row[i];
+            const first = &own_letter;
             i += 1;
+            // (A letter and the marks behind it that the font has one letter for: text_metrics.zig `oneFor`.)
+            while (i < row.len and row[i].character >= 0x300 and glyphs.compositions.mayEnd(row[i].character) and isBeside(first, &row[i])) : (i += 1) {
+                first.character = text_metrics.oneFor(font.face, first.character, row[i].character) orelse break;
+                first.shown.len += row[i].shown.len;
+            }
+            const is_one = first.shown.len != row[i - 1].shown.len;
             // A small capital that the font has none for is a capital in a smaller size (capitals.zig).
             var owner: Owner = .of(font.face, first.character);
             var character = first.character;
@@ -389,7 +396,7 @@ pub const Writer = struct {
                 if (other != glyph and upright.mayStand(first.character)) is_upright = true;
                 if (is_upright) glyph = other;
             }
-            if (owner == .page and !is_upright and size == font.size and !glyphs.joining.isJoining(character)) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
+            if (owner == .page and !is_one and !is_upright and size == font.size and !glyphs.joining.isJoining(character)) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
                 glyph = joined.glyph;
                 // (Where the line runs to the left, the last one is where they begin.)
                 for (row[i..][0 .. joined.count - 1]) |*other| {
