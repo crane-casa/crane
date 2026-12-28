@@ -148,11 +148,24 @@ pub const Fetches = struct {
         new.replaces_client_id = request.replaces_client_id;
         // 14.
         new.timing_start = fetch.algorithms.http_fetch.getCurrentTimeMs();
+        const said = try ipc.wire.encode(allocator, messages.FromProcess, .{ .fetch = new });
+        defer allocator.free(said);
         const given_up = try allocator.create(GivenUp);
         errdefer allocator.destroy(given_up);
         given_up.* = .{ .fetches = self, .number = number, .allocator = allocator };
         const call = try Call.create(allocator);
         errdefer allocator.destroy(call);
+        if (said.len > self.longest) {
+            allocator.destroy(given_up);
+            if (upload) |its| {
+                its.cancel();
+                its.release();
+            }
+            if (teed) |*its| its.abandon();
+            call.answer(.network_error);
+            call.release();
+            return .{ .call = call };
+        }
         const begins: ?*Outgoing = if (upload) |its| its.retain() else null;
         errdefer if (begins) |its| its.release();
         {
@@ -164,7 +177,7 @@ pub const Fetches = struct {
         call.blocking = .{ .context = manager, .data = blocked, .before_wait = ServiceWorkerChannel.beforeBlockingWait, .after_wait = ServiceWorkerChannel.afterBlockingWait };
         call.upload = teed;
         teed = null;
-        self.channel.tell(.{ .fetch = new });
+        self.channel.send(said);
         if (begins) |its| {
             its.begin();
             its.release();
@@ -372,7 +385,10 @@ pub const Fetches = struct {
             // Its event is not fired, and is over (fetch_event.fire).
             whole.dispatch.call.answer(.network_error);
             whole.dispatch.call.abandon();
-        } else try WireRequest.giveBody(whole.dispatch.request, whole.bytes.items);
+        } else WireRequest.giveBody(whole.dispatch.request, whole.bytes.items) catch |err| {
+            whole.dispatch.destroy();
+            return err;
+        };
         manager.giveHere(whole.worker, .{ .fetch = .{ .dispatch = whole.dispatch, .generation = whole.generation } });
     }
 
@@ -547,30 +563,28 @@ pub const Fetches = struct {
         defer arena.deinit();
         const response = if (value == .response) value.response.response else null;
         defer if (response) |its| its.deinit();
-        const relay = if (value == .response) value.response.body else null;
-        const body: ?*Outgoing = if (relay) |its| Outgoing.create(self.allocator, its, .{ .context = self, .number = number, .say = sayAnswer, .over = answerSaid }) catch |err| {
+        var relay = if (value == .response) value.response.body else null;
+        // (Until it is an `Outgoing`'s.)
+        defer if (relay) |its| {
             its.cancel();
             its.release();
-            return err;
-        } else null;
-        // One for `serves`, and one for here.
-        if (body) |its| _ = its.retain();
-        defer if (body) |its| its.release();
-        const said: WireAnswer = switch (value) {
+        };
+        const answer: WireAnswer = switch (value) {
             .fallback => .fallback,
             .timing_info => |timing| .{ .timing_info = timing },
             .network_error => .network_error,
-            .response => .{ .response = .{
-                .head = WireResponse.of(arena.allocator(), response.?) catch |err| {
-                    if (body) |its| {
-                        its.cancel();
-                        its.release();
-                    }
-                    return err;
-                },
-                .has_body = body != null,
-            } },
+            .response => .{ .response = .{ .head = try .of(arena.allocator(), response.?), .has_body = relay != null } },
         };
+        var said = try ipc.wire.encode(arena.allocator(), messages.FromProcess, .{ .fetch_answer = .{ .number = number, .answer = answer } });
+        const is_too_long = said.len > self.longest;
+        if (is_too_long) said = try ipc.wire.encode(arena.allocator(), messages.FromProcess, .{ .fetch_answer = .{ .number = number, .answer = .network_error } });
+        const body: ?*Outgoing = if (relay == null or is_too_long) null else try .create(self.allocator, relay.?, .{ .context = self, .number = number, .say = sayAnswer, .over = answerSaid });
+        // One for `serves`, and one for here.
+        if (body) |its| {
+            relay = null;
+            _ = its.retain();
+        }
+        defer if (body) |its| its.release();
         const call = call: {
             self.lock();
             defer self.unlock();
@@ -589,7 +603,7 @@ pub const Fetches = struct {
             return;
         };
         call.release();
-        self.channel.tell(.{ .fetch_answer = .{ .number = number, .answer = said } });
+        self.channel.send(said);
         if (body) |its| its.begin();
     }
 

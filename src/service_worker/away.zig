@@ -178,6 +178,11 @@ pub const ServiceWorkerChannel = struct {
         _ = self.channel.tell(.service_workers, FromProcess, said);
     }
 
+    /// `tell` of a `FromProcess` that is written already.
+    pub fn send(self: *ServiceWorkerChannel, bytes: []const u8) void {
+        _ = self.channel.send(.service_workers, bytes);
+    }
+
     // ------------------------------------------------------------------
     // The Manager's steps
     // ------------------------------------------------------------------
@@ -1011,7 +1016,7 @@ pub const ServiceWorkerRelay = struct {
             },
             .fetch => |*its| try self.fetch_(its, message.bytes),
             .stale => |number| manager.updateIfStale((try self.there_(number)).id),
-            .body => |*its| self.processes.passBody(self, its),
+            .body => |*its| try self.processes.passBody(self, its),
             .body_taken => |its| if (self.cachedOf(its.of)) |body| body.taken(its.bytes) else self.processes.passTaken(self, its.of, its.bytes),
             .fetch_cancelled => |of| if (self.cachedOf(of)) |body| {
                 body.cancel();

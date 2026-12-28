@@ -83,14 +83,19 @@ pub const ServiceWorkerProcesses = struct {
     runs: std.AutoArrayHashMapUnmanaged(u64, *Run) = .empty,
     /// The fetches of one process that another one's worker answers, by the browser's own numbers.
     fetches: std.AutoArrayHashMapUnmanaged(u64, Between) = .empty,
+    /// The same, by who asks and what that calls them.
+    asked: std.AutoArrayHashMapUnmanaged(Asked, u64) = .empty,
     last_fetch: u64 = 0,
     /// The Manager's lock's: what the processes were told.
     has_registrations: bool = false,
 
+    /// A process, by its number, and its own number for a fetch.
+    const Asked = struct { process: u64, number: u64 };
+
     /// One fetch: of what crosses it has nothing but what came before its worker ran.
     const Between = struct {
         allocator: Allocator,
-        /// Who asks, by its process's number, and its own for the fetch.
+        /// Who asks (`Asked`).
         asker: u64,
         asked_as: u64,
         /// The client that is reserved for it, the registry's; 0: none.
@@ -100,6 +105,7 @@ pub const ServiceWorkerProcesses = struct {
         /// The `FromProcess.fetch`, and what came of its body since, until that. OWNED.
         message: []u8,
         pieces: std.ArrayListUnmanaged(Piece) = .empty,
+        kept: usize = 0,
         /// Which of the two bodies may still come.
         has_request_body: bool,
         has_answer_body: bool = false,
@@ -111,8 +117,10 @@ pub const ServiceWorkerProcesses = struct {
             return self.is_answered and !self.has_request_body and !self.has_answer_body;
         }
 
-        /// A piece of the request's body, whose worker is not there yet: no more than `away_fetch.window` of them come unread.
-        fn keep(self: *Between, said: *const messages.Piece) Allocator.Error!void {
+        /// A piece of the request's body, whose worker is not there yet. No more of them come unread (`Outgoing`).
+        fn keep(self: *Between, said: *const messages.Piece) ipc.wire.Error!void {
+            self.kept += said.bytes.len;
+            if (self.kept > away_fetch.window + away_fetch.piece) return error.Malformed;
             const bytes = try self.allocator.dupe(u8, said.bytes);
             errdefer self.allocator.free(bytes);
             try self.pieces.append(self.allocator, .{ .bytes = bytes, .end = said.end });
@@ -144,6 +152,7 @@ pub const ServiceWorkerProcesses = struct {
         self.relays.deinit(self.allocator);
         for (self.fetches.values()) |*between| between.dropMessage();
         self.fetches.deinit(self.allocator);
+        self.asked.deinit(self.allocator);
     }
 
     /// The Manager's lock held: `relay`'s process is one of them.
@@ -258,6 +267,7 @@ pub const ServiceWorkerProcesses = struct {
 
     fn dropFetch(self: *ServiceWorkerProcesses, number: u64) void {
         var gone = self.fetches.fetchSwapRemove(number) orelse return;
+        _ = self.asked.swapRemove(.{ .process = gone.value.asker, .number = gone.value.asked_as });
         gone.value.dropMessage();
     }
 
@@ -267,11 +277,14 @@ pub const ServiceWorkerProcesses = struct {
 
     /// The Manager's lock not held: `relay`'s process asks for a fetch that the service worker of `facts` answers. `message`: what it said, `new`, whose
     /// `request` (taken) the Manager has looked at. `reserved`: the registry's environment for its client; 0: none is reserved.
-    pub fn beginFetch(self: *ServiceWorkerProcesses, manager: *Manager, relay: *ServiceWorkerRelay, new: *const messages.NewFetch, message: []const u8, request: *?*fetch.internal.InternalRequest, facts: *Manager.FetchEventFacts, reserved: u64) Allocator.Error!void {
+    pub fn beginFetch(self: *ServiceWorkerProcesses, manager: *Manager, relay: *ServiceWorkerRelay, new: *const messages.NewFetch, message: []const u8, request: *?*fetch.internal.InternalRequest, facts: *Manager.FetchEventFacts, reserved: u64) ipc.wire.Error!void {
         const allocator = self.allocator;
         const homes = self.homes.?;
         homes.lock();
         defer homes.unlock();
+        const asked: Asked = .{ .process = relay.processNumber(), .number = new.number };
+        if (self.asked.contains(asked)) return error.Malformed;
+        try self.asked.ensureUnusedCapacity(allocator, 1);
         try self.fetches.ensureUnusedCapacity(allocator, 1);
         const kept = try allocator.dupe(u8, message);
         errdefer allocator.free(kept);
@@ -283,10 +296,11 @@ pub const ServiceWorkerProcesses = struct {
         request.* = null;
         self.last_fetch += 1;
         const number = self.last_fetch;
+        self.asked.putAssumeCapacityNoClobber(asked, number);
         self.fetches.putAssumeCapacityNoClobber(number, .{
             .allocator = allocator,
-            .asker = relay.processNumber(),
-            .asked_as = new.number,
+            .asker = asked.process,
+            .asked_as = asked.number,
             .reserved = reserved,
             .message = kept,
             .has_request_body = new.request.body == .parts or new.request.body == .stream,
@@ -363,13 +377,12 @@ pub const ServiceWorkerProcesses = struct {
     /// Whose fetch `of` is, as `from` calls it.
     fn numberOf(self: *ServiceWorkerProcesses, from: *const ServiceWorkerRelay, of: messages.FetchName) ?u64 {
         const process = from.processNumber();
-        if (!of.asks) return if ((self.fetches.get(of.number) orelse return null).home == process) of.number else null;
-        for (self.fetches.keys(), self.fetches.values()) |number, *between| if (between.asked_as == of.number and between.asker == process) return number;
-        return null;
+        if (of.asks) return self.asked.get(.{ .process = process, .number = of.number });
+        return if ((self.fetches.get(of.number) orelse return null).home == process) of.number else null;
     }
 
     /// Any of the four: what is of no fetch is of one that has ended meanwhile.
-    pub fn passBody(self: *ServiceWorkerProcesses, from: *ServiceWorkerRelay, said: *const messages.Piece) void {
+    pub fn passBody(self: *ServiceWorkerProcesses, from: *ServiceWorkerRelay, said: *const messages.Piece) ipc.wire.Error!void {
         const homes = self.homes.?;
         homes.lock();
         defer homes.unlock();
@@ -379,7 +392,7 @@ pub const ServiceWorkerProcesses = struct {
             if (said.end != .open) between.has_request_body = false;
             if (self.relays.get(between.home)) |home| {
                 home.tell(.{ .body = .{ .of = .{ .asks = false, .number = number }, .bytes = said.bytes, .end = said.end } });
-            } else between.keep(said) catch return from.channel.close();
+            } else try between.keep(said);
         } else {
             if (said.end != .open) between.has_answer_body = false;
             if (self.relays.get(between.asker)) |asker| asker.tell(.{ .body = .{ .of = .{ .asks = true, .number = between.asked_as }, .bytes = said.bytes, .end = said.end } });
