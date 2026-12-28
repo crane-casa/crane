@@ -276,6 +276,13 @@ pub const Finder = struct {
 
     fn marginBox(self: *const Finder, index: Index, side: usize) Interval {
         const box = self.tree.get(index);
+        if (side == 0 and self.inPieces()) {
+            // (What is across is the same in each piece.)
+            const width = if (self.tree.piecesOf(index)) |own| own[0].width else box.width;
+            const first = if (self.tree.piecesOf(index)) |own| own[0].x else 0;
+            const x = box.x + first - self.pieces[self.spanOf(index, 0, 0).from.piece].x;
+            return .{ x - box.margin[3], x + width + box.margin[1] };
+        }
         return if (side == 0) .{ box.x - box.margin[3], box.x + box.width + box.margin[1] } else .{ box.y - box.margin[0], box.y + box.height + box.margin[2] };
     }
 
@@ -399,7 +406,9 @@ pub const Finder = struct {
                 const first = self.parts.items.len;
                 const across = if (side == 0 or spans.len == 0) betweenTwo(own[i], own[i + 1]) else self.gapSeen(&spans[i], &spans[i + 1]) orelse continue;
                 for (other, 0..) |whole, j| {
-                    const track = if (side == 0) seen_rows[j] orelse continue else whole;
+                    var track = if (side == 0) seen_rows[j] orelse continue else whole;
+                    // (Behind the last one here what is left of the gap goes with it, where the next one is in another piece.)
+                    if (side == 0 and spans.len != 0 and j + 1 < other.len and seen_rows[j + 1] == null) track[1] = @max(track[1], self.heightOf(self.piece));
                     var one = self.part(side ^ 1, track, kept.sides[side ^ 1].far);
                     const near = cells.at(i, j);
                     const far = cells.at(i + 1, j);

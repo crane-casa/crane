@@ -1079,6 +1079,8 @@ pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts,
         if (!try builder.storeAlone(l, d, &own.source)) return null;
     }
     if (adjusts) try builder.adjust();
+    // (What the page's rules say of a control's look: the attribute says nothing of that.)
+    style.flags.has_own_look = rules.flags.has_own_look;
     // The rules' custom properties are the element's: what a var() here asked for.
     if (ctx.custom_reads) |reads| style.custom_reads = reads.end(rules.custom_reads);
     made = true;

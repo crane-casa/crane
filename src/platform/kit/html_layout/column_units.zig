@@ -235,6 +235,8 @@ pub const Flow = struct {
     /// and where the column was filled to, and to where in the one column, when its height came
     /// (`.rest`).
     stretches: bool = false,
+    /// How far above the end of what is beside it its area ends, in a grid whose items are in several rows.
+    short: f64 = 0,
     least: f64 = 0,
     filled_to: Place = .{},
     filled_y: f64 = 0,
@@ -979,7 +981,7 @@ pub const List = struct {
                     const c = tree.get(child);
                     // (An item on a line of a flex container that begins below the top of that may go on alone.)
                     const is_apart = part == .none and !is_grid and c.y > y + tiny;
-                    _ = try self.addFlow(.{ .what = .box, .box = child, .corner = .{ .x = corner.x + c.x, .y = corner.y + c.y }, .parent = parent, .avoid = avoid, .appeal = if (is_apart) .perfect else .last_resort, .top = corner.y + y, .below = c.margin[bottom], .has_margin = !is_grid and c.margin[top] > 0, .stretches = self.isStretched(child) });
+                    _ = try self.addFlow(.{ .what = .box, .box = child, .corner = .{ .x = corner.x + c.x, .y = corner.y + c.y }, .parent = parent, .avoid = avoid, .appeal = if (is_apart) .perfect else .last_resort, .top = corner.y + y, .below = c.margin[bottom], .has_margin = !is_grid and c.margin[top] > 0, .stretches = self.isStretched(child), .short = if (is_grid) @max(0, own.low - c.y - c.height - c.margin[bottom]) else 0 });
                 }
                 _ = try self.append(.{ .kind = .beside, .how = .row, .appeal = before.appeal, .forced = before.forced, .margin = before.margin, .avoid = avoid, .box = index, .parent = parent, .link = first, .count = @intCast(row.len), .top = corner.y + y, .bottom = corner.y + own.low, .above = if (is_aligned) .space else .other });
             }

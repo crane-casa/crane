@@ -411,7 +411,7 @@ pub const Runner = struct {
             // (Of a column that something in it sticks out of nothing is left.)
             var from = flow.end;
             if (from.column < end.column) from.y = @min(from.y, self.heightAt(from));
-            const more = if (is_cell and from.column < end.column) self.heightAt(from) - from.y else self.between(from, end) orelse continue;
+            const more = if (is_cell and from.column < end.column) self.heightAt(from) - from.y else (self.between(from, end) orelse continue) - flow.short;
             if (more > tiny and more < inf) try self.stretch(@intCast(n), more);
         }
     }

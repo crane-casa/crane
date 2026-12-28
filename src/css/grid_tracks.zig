@@ -211,9 +211,9 @@ pub const Tracks = struct {
     // Grid 2 7.2.5: "by computed value type per item in the computed track list"
     // ------------------------------------------------------------------------------------------------------------------------------------
 
-    /// `a` and `b` combined, a reference that the caller owns; null for two that are no lists of the same length: "discrete otherwise". So are a subgrid, `repeat(auto-fill)`, and a `repeat()` beside
-    /// a track or beside another count ("7.2.3.3": "if the <track-repeat> has the same number of repetitions and the same number of tracks"). A track that is a length on one side and something else
-    /// on the other is one of the two, and the names are those of one of them.
+    /// `a` and `b` combined, a reference that the caller owns; null for two that are no lists of the same length: "discrete otherwise". So are a subgrid, `repeat(auto-fill)`, and a `repeat()` that is not
+    /// beside one with "the same first argument (repetition count) and the same number of tracks" (7.2.3.3): the text has only those two combine discretely then, the web platform tests all of the list.
+    /// A track that is a length on one side and something else on the other is one of the two, and the names are those of one of the lists.
     pub fn mix(a: *const Tracks, allocator: Allocator, b: *const Tracks, w: interpolation.Weights) Allocator.Error!?*Tracks {
         if (a.subgrid or b.subgrid or !isSameList(a.items, b.items)) return null;
         const out = try create(allocator);
