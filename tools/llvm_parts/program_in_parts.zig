@@ -17,6 +17,8 @@ const Module = Build.Module;
 const Compile = Build.Step.Compile;
 const Run = Build.Step.Run;
 const LazyPath = Build.LazyPath;
+const ModuleGraph = @import("../module_graph.zig").ModuleGraph;
+const GivenOnce = @import("given_once.zig").GivenOnce;
 const Allocator = std.mem.Allocator;
 
 /// Whether LLVM makes the machine code of `program`, a Debug one.
@@ -34,6 +36,8 @@ pub fn llvmMakesDebugFor(target: std.Target) bool {
 /// The programs of one build that are made in parts, and what they have in common.
 pub const Programs = struct {
     b: *Build,
+    /// What the programs are made of.
+    graph: *ModuleGraph,
     /// main.zig's program.
     tool: *Compile,
     /// How many parts each is made in.
@@ -41,15 +45,18 @@ pub const Programs = struct {
     /// How many bytes of the compiler's file make a part worth its cost: main.zig's
     /// `default_least`, or this.
     least: ?usize = null,
+    /// Whether the compiler is left behind for the next build (stay.zig).
+    stay: bool = false,
     /// What a program's analysis and what LLVM on one part of it may hold in memory
     /// (`std.Build.Step.max_rss`); 0 says nothing.
     analysis_memory: u64 = 0,
     llvm_memory: u64 = 0,
-    /// All that a module imports, and what that imports, itself first.
-    closures: std.AutoHashMapUnmanaged(*Module, []const *Module) = .empty,
     /// The modules below one that many programs import, described once.
     shared: std.AutoHashMapUnmanaged(*Module, *const Description) = .empty,
     libraries: std.AutoHashMapUnmanaged(*Module, Libraries) = .empty,
+    objects_of_c: usize = 0,
+    /// What tells the steps of `patch` from each other.
+    patched: GivenOnce = .{},
 
     /// Whether a program links the C library and that of C++: any module may ask for it,
     /// one of a library that it links too.
@@ -71,17 +78,15 @@ pub const Programs = struct {
         analysis.setName(b.fmt("analyse {s}", .{said}));
         analysis.step.max_rss = self.analysis_memory;
         if (self.least) |bytes| analysis.addArg(b.fmt("--least={d}", .{bytes}));
+        if (self.stay) analysis.addDirectoryArg2(stay_at, .{ .prefix = "--stay=" });
         _ = analysis.addDepFileOutputArg2("inputs.d", .{ .prefix = "--inputs=" });
         const files = b.allocator.alloc(LazyPath, self.parts) catch @panic("OOM");
-        for (files, 0..) |*file, i| file.* = analysis.addOutputFileArg2(b.fmt("part{d}.bc", .{i}), .{ .prefix = "--part=" });
-        const common = self.sharedBelow(root);
-        if (common) |shared| {
-            analysis.addFileArg2(shared.text, .{ .prefix = "--shared=" });
-            for (shared.made) |file| analysis.addFileArg2(file, .{ .prefix = "--shared-file=", .make_absolute = true });
+        const sums = b.allocator.alloc(LazyPath, self.parts) catch @panic("OOM");
+        for (files, sums, 0..) |*file, *sum, i| {
+            file.* = analysis.addOutputFileArg2(b.fmt("part{d}.bc", .{i}), .{ .prefix = "--part=" });
+            sum.* = analysis.addOutputFileArg2(b.fmt("part{d}.sum", .{i}), .{ .prefix = "--sum=" });
         }
-        const own = self.describe(self.below(root), common, program.name);
-        analysis.addFileArg2(own.text, .{ .prefix = "--own=" });
-        for (own.made) |file| analysis.addFileArg2(file, .{ .prefix = "--own-file=", .make_absolute = true });
+        self.say(analysis, program);
         analysis.addArg("--");
         self.arguments(analysis, program);
         analysis.expectExitCode(0);
@@ -93,17 +98,22 @@ pub const Programs = struct {
         link.link_libc = if (linked.c) true else null;
         link.link_libcpp = if (linked.cpp) true else null;
         const objects = b.allocator.alloc(LazyPath, files.len) catch @panic("OOM");
-        for (files, objects, 1..) |file, *object, number| {
+        for (files, sums, objects, 1..) |file, sum, *object, number| {
             const llvm = b.addRunArtifact(self.tool);
             llvm.setName(b.fmt("LLVM {s}, part {d} of {d}", .{ said, number, files.len }));
             llvm.step.max_rss = self.llvm_memory;
             llvm.addArg("object");
             llvm.addDirectoryArg2(.{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts" } }, .{ .prefix = "--kept=" });
-            llvm.addFileArg2(file, .{ .prefix = "--part=" });
+            // The build reads what is an input to know whether it is another one. The sum says it.
+            llvm.addFileArg2(sum, .{ .prefix = "--sum=" });
+            llvm.addDirectoryArg2(file.dirname(), .{ .prefix = "--in=" });
+            llvm.addArg(b.fmt("--part=part{d}.bc", .{number - 1}));
             object.* = llvm.addOutputFileArg2(b.fmt("{s}-{d}.o", .{ program.name, number }), .{ .prefix = "--out=" });
             link.addObjectFile(object.*);
             llvm.addArg("--");
-            llvm.addFileArg2(.zig_exe, .{ .make_absolute = true });
+            // By its path alone: as an input the build would read the compiler's 180 MB once for each
+            // part. Another compiler is another analysis, and `--in` says which one.
+            llvm.addDirectoryArg2(.zig_exe, .{ .make_absolute = true });
             llvm.addArg("build-obj");
             var flags = std.mem.tokenizeScalar(u8, flagsOf(b.allocator, root), '\t');
             while (flags.next()) |flag| llvm.addArg(flag);
@@ -118,17 +128,11 @@ pub const Programs = struct {
             llvm.addArgs(&.{ "-cflags", "-fno-addrsig", "--" });
             llvm.expectExitCode(0);
         }
-        for (self.below(root)) |module| {
+        for (self.graph.of(root)) |module| {
             for (module.link_objects.items) |object| switch (object) {
                 .static_path, .other_step, .system_lib => link.link_objects.append(b.allocator, object) catch @panic("OOM"),
                 // C has its module's own flags: it is compiled for itself.
-                .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => {
-                    const alone = self.withoutCode(module);
-                    alone.include_dirs.appendSlice(b.allocator, module.include_dirs.items) catch @panic("OOM");
-                    alone.c_macros.appendSlice(b.allocator, module.c_macros.items) catch @panic("OOM");
-                    alone.link_objects.append(b.allocator, object) catch @panic("OOM");
-                    link.addObject(b.addObject(.{ .name = b.fmt("{s}-c-{d}", .{ program.name, link.link_objects.items.len }), .root_module = alone }));
-                },
+                .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => link.addObject(self.alone(program, module, object)),
             };
             for (module.frameworks.keys(), module.frameworks.values()) |name, options| link.frameworks.put(b.allocator, name, options) catch @panic("OOM");
             // Where those are is said among the directories of headers. A build for another target
@@ -148,6 +152,120 @@ pub const Programs = struct {
         return objects;
     }
 
+    /// Tells the tool the modules of `program`.
+    fn say(self: *Programs, run: *Run, program: *Compile) void {
+        const root = program.root_module;
+        const common = self.sharedBelow(root);
+        if (common) |shared| {
+            run.addFileArg2(shared.text, .{ .prefix = "--shared=" });
+            for (shared.made) |file| run.addFileArg2(file, .{ .prefix = "--shared-file=", .make_absolute = true });
+        }
+        const own = self.describe(self.graph.of(root), common, program.name);
+        run.addFileArg2(own.text, .{ .prefix = "--own=" });
+        for (own.made) |file| run.addFileArg2(file, .{ .prefix = "--own-file=", .make_absolute = true });
+    }
+
+    /// A program that a compiler that stays has linked, and patches from then on.
+    pub const Patched = struct {
+        /// The directory that it is in, under `name`.
+        directory: LazyPath,
+        name: []const u8,
+        /// Another text whenever it is another program.
+        sum: LazyPath,
+    };
+
+    /// A text that says where a file is that the program reads, how long it is whatever file that
+    /// is, and the object that has it in a program that is not patched.
+    pub const Data = struct { name: []const u8, bytes: usize, object: *Compile };
+
+    /// The step that puts `file` where the text `name` of the patched programs says: whoever runs
+    /// one that has the text waits for it.
+    pub fn keep(self: *Programs, name: []const u8, file: LazyPath) *Build.Step {
+        const run = self.b.addRunArtifact(self.tool);
+        run.setName("keep the file that the patched programs read");
+        run.addArg("keep");
+        // Another program of the build may have put another one there.
+        run.has_side_effects = true;
+        run.addDirectoryArg2(stay_at, .{ .prefix = "--stay=" });
+        run.addFileArg2(file, .{ .prefix = self.b.fmt("--data={s}=", .{name}) });
+        run.expectExitCode(0);
+        return &run.step;
+    }
+
+    const stay_at: LazyPath = .{ .relative = .{ .base = .local_cache, .sub_path = "llvm-parts/stay" } };
+
+    /// `program`, a Debug one whose machine code Zig makes itself, whole and linked from a compiler
+    /// that stays (patched.zig). Its own step is left as it was. `beside`: what is linked with it
+    /// too, for that compiler's linker.
+    pub fn patch(self: *Programs, program: *Compile, beside: []const LazyPath, data: ?Data) Patched {
+        const b = self.b;
+        const run = b.addRunArtifact(self.tool);
+        run.setName(b.fmt("patch {s}", .{nameOf(program)}));
+        run.step.max_rss = self.analysis_memory;
+        // The program is changed where it is: what the build knows of it from before is true no more.
+        run.has_side_effects = true;
+        run.addDirectoryArg2(stay_at, .{ .prefix = "--stay=" });
+        run.addArg(b.fmt("--of={s}", .{self.patched.give(b.allocator, nameOf(program)) catch @panic("OOM")}));
+        const out = run.addOutputFileArg2(program.name, .{ .prefix = "--program=" });
+        const sum = run.addOutputFileArg2(b.fmt("{s}.sum", .{program.name}), .{ .prefix = "--sum=" });
+        if (data) |d| run.addArg(b.fmt("--data={s}:{d}", .{ d.name, d.bytes }));
+        self.say(run, program);
+        run.addArg("--");
+        self.arguments(run, program);
+        self.linkedWith(run, program, if (data) |d| d.object else null);
+        for (beside) |object| run.addFileArg2(object, .{ .make_absolute = true });
+        run.expectExitCode(0);
+        return .{ .directory = out.dirname(), .name = program.name, .sum = sum };
+    }
+
+    /// What `program` is linked with beside its own code, for the compiler: what its modules bring,
+    /// and each library that one of those links. `without`: not this object.
+    fn linkedWith(self: *Programs, run: *Run, program: *Compile, without: ?*Compile) void {
+        const b = self.b;
+        var programs: std.ArrayList(*Compile) = .empty;
+        var seen: std.AutoHashMapUnmanaged(*Compile, void) = .empty;
+        var libraries: std.array_hash_map.String(void) = .empty;
+        programs.append(b.allocator, program) catch @panic("OOM");
+        var next: usize = 0;
+        while (next < programs.items.len) : (next += 1) for (self.graph.of(programs.items[next].root_module)) |module| {
+            const own = next == 0;
+            for (module.link_objects.items) |object| switch (object) {
+                .static_path => |path| if (own) run.addFileArg2(path, .{ .make_absolute = true }),
+                .other_step => |other| {
+                    if (other == without or (seen.getOrPut(b.allocator, other) catch @panic("OOM")).found_existing) continue;
+                    if (!own and other.kind != .lib) continue;
+                    run.addFileArg2(other.getEmittedBin(), .{ .make_absolute = true });
+                    if (other.kind == .lib) programs.append(b.allocator, other) catch @panic("OOM");
+                },
+                .system_lib => |library| {
+                    const said = b.fmt("-{s}l{s}", .{ if (library.needed) "needed-" else if (library.weak) "weak-" else "", library.name });
+                    if (!(libraries.getOrPut(b.allocator, said) catch @panic("OOM")).found_existing) run.addArg(said);
+                },
+                .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => if (own) run.addFileArg2(self.alone(program, module, object).getEmittedBin(), .{ .make_absolute = true }),
+            };
+            if (!own) continue;
+            for (module.lib_paths.items) |path| run.addDirectoryArg2(path, .{ .prefix = "-L", .make_absolute = true });
+            for (module.rpaths.items) |path| switch (path) {
+                .lazy_path => |directory| {
+                    run.addArg("-rpath");
+                    run.addDirectoryArg2(directory, .{ .make_absolute = true });
+                },
+                .special => |text| run.addArgs(&.{ "-rpath", text }),
+            };
+        };
+    }
+
+    /// What a module has compiled beside its Zig code, as an object of its own: it has the module's flags.
+    fn alone(self: *Programs, program: *Compile, module: *Module, object: Module.LinkObject) *Compile {
+        const b = self.b;
+        const own = self.withoutCode(module);
+        own.include_dirs.appendSlice(b.allocator, module.include_dirs.items) catch @panic("OOM");
+        own.c_macros.appendSlice(b.allocator, module.c_macros.items) catch @panic("OOM");
+        own.link_objects.append(b.allocator, object) catch @panic("OOM");
+        self.objects_of_c += 1;
+        return b.addObject(.{ .name = b.fmt("{s}-c-{d}", .{ program.name, self.objects_of_c }), .root_module = own });
+    }
+
     /// What the steps are called by. A suite inside a source file has that file for its
     /// name, no other.
     fn nameOf(program: *Compile) []const u8 {
@@ -156,32 +274,36 @@ pub const Programs = struct {
         return if (file == .src_path) file.src_path.sub_path else program.name;
     }
 
-    /// `module` and all below it, in the build system's order: the module, then what it
-    /// imports, then what those import.
-    fn below(self: *Programs, module: *Module) []const *Module {
-        const gpa = self.b.allocator;
-        if (self.closures.get(module)) |known| return known;
-        var found: std.array_hash_map.Auto(*Module, void) = .empty;
-        found.put(gpa, module, {}) catch @panic("OOM");
-        var at: usize = 0;
-        while (at < found.count()) : (at += 1) {
-            for (found.keys()[at].import_table.values()) |imported| found.put(gpa, imported, {}) catch @panic("OOM");
+    /// Whether a module of the program of `root` is a file that the build writes from what one of
+    /// `makers` made: the program is analysed after that one ran.
+    pub fn waitsFor(self: *Programs, root: *Module, makers: std.AutoHashMapUnmanaged(*Build.Step, void)) bool {
+        for (self.graph.of(root)) |module| {
+            const file = module.root_source_file orelse continue;
+            if (file != .generated) continue;
+            const writer = self.b.graph.generated_files.items[@backingInt(file.generated.index)];
+            for (writer.dependencies.items) |before| if (before.cast(Run) != null and makers.contains(before)) return true;
         }
-        self.closures.put(gpa, module, found.keys()) catch @panic("OOM");
-        return found.keys();
+        return false;
     }
 
     /// The modules below the import of `root`'s that has the most of them.
     fn sharedBelow(self: *Programs, root: *Module) ?*const Description {
         var most: ?*Module = null;
+        var below_most: []const *Module = &.{};
         for (root.import_table.values()) |imported| {
-            if (std.mem.indexOfScalar(*Module, self.below(imported), root) != null) continue; // it imports the root
-            if (most == null or self.below(imported).len > self.below(most.?).len) most = imported;
+            // Below one that another import of the root's has below it is no more than below that.
+            if (std.mem.indexOfScalar(*Module, below_most, imported) != null) continue;
+            const below = self.graph.of(imported);
+            if (std.mem.indexOfScalar(*Module, below, root) != null) continue; // it imports the root
+            if (below.len > below_most.len) {
+                most = imported;
+                below_most = below;
+            }
         }
         const module = most orelse return null;
         if (self.shared.get(module)) |known| return known;
         const description = self.b.allocator.create(Description) catch @panic("OOM");
-        description.* = self.describe(self.below(module), null, "shared");
+        description.* = self.describe(self.graph.of(module), null, "shared");
         self.shared.put(self.b.allocator, module, description) catch @panic("OOM");
         return description;
     }
@@ -196,11 +318,13 @@ pub const Programs = struct {
             numbers.put(gpa, module, numbers.count()) catch @panic("OOM");
         }
         var made: std.ArrayList(LazyPath) = .empty;
-        // The impls import the same ninety modules each: a set is written once.
+        // The impls import the same ninety modules each: a set is written once, and known by its
+        // names and modules before it is written. A build file runs unoptimized, and there are
+        // 90,000 imports.
         var flags: std.array_hash_map.String(void) = .empty;
         var imports: std.array_hash_map.String(void) = .empty;
         var text: std.Io.Writer.Allocating = .init(gpa);
-        var set: std.Io.Writer.Allocating = .init(gpa);
+        var set: std.ArrayList(u8) = .empty;
         const w = &text.writer;
         for (modules) |module| {
             if (!numbers.contains(module)) continue;
@@ -208,14 +332,20 @@ pub const Programs = struct {
             if (!own_flags.found_existing) w.print("flags{s}\n", .{own_flags.key_ptr.*}) catch @panic("OOM");
             set.clearRetainingCapacity();
             for (module.import_table.keys(), module.import_table.values()) |import, imported| {
-                if (numbers.get(imported)) |number| {
-                    set.writer.print("\t{s}\t{d}", .{ import, number }) catch @panic("OOM");
-                } else set.writer.print("\t{s}\ts{d}", .{ import, shared.?.numbers.get(imported).? }) catch @panic("OOM");
+                set.appendSlice(gpa, import) catch @panic("OOM");
+                set.append(gpa, 0) catch @panic("OOM");
+                set.appendSlice(gpa, std.mem.asBytes(&@intFromPtr(imported))) catch @panic("OOM");
             }
-            const own_imports = imports.getOrPut(gpa, set.written()) catch @panic("OOM");
+            const own_imports = imports.getOrPut(gpa, set.items) catch @panic("OOM");
             if (!own_imports.found_existing) {
-                own_imports.key_ptr.* = gpa.dupe(u8, set.written()) catch @panic("OOM");
-                w.print("imports{s}\n", .{own_imports.key_ptr.*}) catch @panic("OOM");
+                own_imports.key_ptr.* = gpa.dupe(u8, set.items) catch @panic("OOM");
+                w.writeAll("imports") catch @panic("OOM");
+                for (module.import_table.keys(), module.import_table.values()) |import, imported| {
+                    if (numbers.get(imported)) |number| {
+                        w.print("\t{s}\t{d}", .{ import, number }) catch @panic("OOM");
+                    } else w.print("\t{s}\ts{d}", .{ import, shared.?.numbers.get(imported).? }) catch @panic("OOM");
+                }
+                w.writeByte('\n') catch @panic("OOM");
             }
             w.print("module\t{d}\t{d}\t", .{ own_flags.index, own_imports.index }) catch @panic("OOM");
             if (module.root_source_file) |file| {
@@ -233,7 +363,7 @@ pub const Programs = struct {
         // Against a library that links itself.
         self.libraries.put(self.b.allocator, root, .{}) catch @panic("OOM");
         var found: Libraries = .{};
-        for (self.below(root)) |module| {
+        for (self.graph.of(root)) |module| {
             if (module.link_libc == true) found.c = true;
             if (module.link_libcpp == true) found.cpp = true;
             for (module.link_objects.items) |object| switch (object) {

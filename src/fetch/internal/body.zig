@@ -266,6 +266,14 @@ pub const Body = struct {
         return body;
     }
 
+    /// Its bytes, `allocator`'s, for a stream made of it: it has none from here, nor a source.
+    pub fn giveBytes(self: *Self) std.ArrayListUnmanaged(u8) {
+        const bytes = self.data;
+        self.data = .empty;
+        self.source = .none;
+        return bytes;
+    }
+
     /// Whether bytes are still to arrive.
     pub fn isArriving(self: *const Self) bool {
         const pipe = self.pipe orelse return false;

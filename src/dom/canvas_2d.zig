@@ -14,21 +14,12 @@
 //! transformation matrix and the clipping region too. The current default
 //! path (4.12.5.1.13) is the context's, outside the drawing state.
 //!
-//! Painting: Crane 0.1 has no rasterizer (the user's rulings on GitHub #221:
-//! the 2D context's state and steps are the spec's, the rasterization a
-//! renderer's - and [ruling user-canvas-a], 2026-12-09, "paint where the
-//! answer is exact"). Rectangles (fillRect, strokeRect, clearRect) and
-//! images (drawImage) are painted only while the current transformation
-//! matrix is axis-aligned and no clipping region is set, and only in a
-//! solid color (a rectangle) or with alpha 1, no shadow, source-over and no
-//! filter (an image) - `exactPainting`, `exactImagePainting`; otherwise
-//! nothing is painted. putImageData always writes: it is no drawing, "not
-//! affected by the current transformation matrix, the current clipping
-//! region, global alpha, shadows, or the current compositing operator"
-//! (4.12.5.1.16; [ruling canvas1-5]). Paths and text paint nothing.
-//! Shadows, filters, the compositing operator other than source-over,
-//! dashes and round or bevel joins are kept in the state and read back, as
-//! the attributes require, but not painted.
+//! Drawing: what the context's members draw is kept as a list, and becomes
+//! pixels when somebody asks for some (canvas_drawing.zig, `OutputBitmap`).
+//! putImageData writes pixels at once: it is no drawing, "not affected by the
+//! current transformation matrix, the current clipping region, global alpha,
+//! shadows, or the current compositing operator" (4.12.5.1.16;
+//! [ruling canvas1-5]). A drawImage is painted at once too.
 //!
 //! A fill or stroke style can be a CanvasGradient or a CanvasPattern, which
 //! the getters must return as the very object they were given for as long
@@ -41,6 +32,7 @@
 //! lint-impls: hook for CanvasRenderingContext2D, OffscreenCanvasRenderingContext2D
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -52,12 +44,14 @@ const engine = @import("engine");
 const invariant = @import("invariant");
 const platform = @import("platform");
 const image_sources = @import("image_sources.zig");
+const canvas_colors = @import("canvas_colors.zig");
 const canvas_path = @import("canvas_path.zig");
+const canvas_drawing = @import("canvas_drawing.zig");
 const same_object = @import("same_object.zig");
 const style_engine = @import("style/engine.zig");
 const fire_event = @import("fire_event.zig");
 const layout_source = @import("layout_source.zig");
-const layout_fonts = @import("style/layout_fonts.zig");
+const font_loading = @import("style/font_loading.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 const ComputedStyle = css.computed_style.ComputedStyle;
 const node_holds = @import("node_holds.zig");
@@ -72,21 +66,11 @@ pub const Color = struct {
     g: u8,
     b: u8,
     a: u8,
+    /// Of a colour that is no legacy one its own numbers, in sRGB: one that is of a wider space has some below 0 or above 1.
+    wide: ?[3]f32 = null,
 
     pub const black: Color = .{ .r = 0, .g = 0, .b = 0, .a = 255 };
     pub const transparent_black: Color = .{ .r = 0, .g = 0, .b = 0, .a = 0 };
-
-    /// The color premultiplied by its alpha scaled by `coverage` (0-1): the
-    /// premultiplied source a shape covering that much of a pixel paints.
-    fn premultipliedSource(self: Color, coverage: f64) [4]u8 {
-        const alpha: u8 = @intFromFloat(@round(@as(f64, @floatFromInt(self.a)) * std.math.clamp(coverage, 0, 1)));
-        return .{
-            image_sources.premultiply(self.r, alpha),
-            image_sources.premultiply(self.g, alpha),
-            image_sources.premultiply(self.b, alpha),
-            alpha,
-        };
-    }
 };
 
 /// A fill or stroke style (4.12.5.1.10): "either CSS colors,
@@ -123,6 +107,20 @@ pub const Gradient = union(enum) {
 pub const ColorStop = struct {
     offset: f64,
     color: Color,
+};
+
+/// What a CanvasGradient paints with. The stops are its own.
+pub const GradientStyle = struct { geometry: Gradient, stops: []const ColorStop };
+
+/// What a CanvasPattern paints with.
+pub const Pattern = struct {
+    /// The image as it was when the pattern was made. Null: there is nothing on it.
+    image: ?*canvas_drawing.PatternImage,
+    repetition: Repetition,
+    /// "Initially, a pattern's transformation matrix must be the identity matrix."
+    transform: canvas_path.Transform,
+    /// False: marked as not origin-clean (createPattern step 7).
+    origin_clean: bool,
 };
 
 /// addColorStop() step 4: "place a new stop on the gradient, at offset
@@ -165,6 +163,14 @@ pub fn convertSettings(realm: runtime.Context, options: runtime.JSValue, allocat
     return Settings.from(settings.value);
 }
 
+/// The same of an ImageBitmapRenderingContext (4.12.5.2, the creation algorithm's step 1), whose dictionary, ImageBitmapRenderingContextSettings, has `alpha` alone.
+pub fn convertAlpha(realm: runtime.Context, options: runtime.JSValue, allocator: Allocator) (engine.Error || error{ExceptionPending})!bool {
+    if (engine.typeOf(realm, options) != .object) return true;
+    const settings = try engine.convertFromJS(dictionaries.ImageBitmapRenderingContextSettings, realm, options, allocator);
+    defer settings.release(allocator);
+    return settings.value.alpha orelse true;
+}
+
 /// The clipping region (4.12.5.1.13): "the largest infinite surface"
 /// (null) intersected with the area of each path clip() was given, each
 /// under its fill rule, implicitly closed. Kept as a chain, newest first,
@@ -182,12 +188,12 @@ pub const Clip = struct {
     path: canvas_path.Path,
     rule: enums.CanvasFillRule,
 
-    fn retain(self: *Clip) *Clip {
+    pub fn retain(self: *Clip) *Clip {
         self.references += 1;
         return self;
     }
 
-    fn release(self: *Clip) void {
+    pub fn release(self: *Clip) void {
         var next: ?*Clip = self;
         while (next) |clip| {
             clip.references -= 1;
@@ -218,7 +224,7 @@ pub const operators = [_][]const u8{
     "hard-light",     "soft-light", "difference",      "exclusion",        "hue",
     "saturation",     "color",      "luminosity",
 };
-const source_over: u8 = 2;
+pub const source_over: u8 = 2;
 
 /// A context's drawing state (4.12.5.1.3), as one value: everything it
 /// consists of that this context models, each at its initial value. The
@@ -233,6 +239,10 @@ pub const DrawingState = struct {
     /// region must be set to the largest infinite surface" - null. A
     /// reference, OWNED.
     clip: ?*Clip = null,
+    /// What the two styles and the shadow's colour are read back as, where that is not as `serializeColor` has it. OWNED.
+    fill_text: ?[]u8 = null,
+    stroke_text: ?[]u8 = null,
+    shadow_text: ?[]u8 = null,
     /// The dash list (CanvasPathDrawingStyles), OWNED.
     line_dash: []f64 = &.{},
     line_dash_offset: f64 = 0,
@@ -290,11 +300,14 @@ pub const DrawingState = struct {
         copy.letter_spacing = null;
         copy.word_spacing = null;
         copy.lang = null;
+        copy.fill_text = null;
+        copy.stroke_text = null;
+        copy.shadow_text = null;
         copy.clip = null;
         errdefer copy.deinit(allocator);
         if (self.clip) |clip| copy.clip = clip.retain();
         if (self.line_dash.len > 0) copy.line_dash = try allocator.dupe(f64, self.line_dash);
-        inline for (.{ "filter", "font", "letter_spacing", "word_spacing", "lang" }) |name| {
+        inline for (.{ "filter", "font", "letter_spacing", "word_spacing", "lang", "fill_text", "stroke_text", "shadow_text" }) |name| {
             if (@field(self, name)) |text| @field(copy, name) = try allocator.dupe(u8, text);
         }
         return copy;
@@ -303,7 +316,7 @@ pub const DrawingState = struct {
     pub fn deinit(self: *DrawingState, allocator: Allocator) void {
         if (self.clip) |clip| clip.release();
         if (self.line_dash.len > 0) allocator.free(self.line_dash);
-        inline for (.{ "filter", "font", "letter_spacing", "word_spacing", "lang" }) |name| {
+        inline for (.{ "filter", "font", "letter_spacing", "word_spacing", "lang", "fill_text", "stroke_text", "shadow_text" }) |name| {
             if (@field(self, name)) |text| allocator.free(text);
         }
         self.* = .{};
@@ -340,10 +353,6 @@ pub const Settings = struct {
             .color_type = settings.colorType orelse ._unorm8_, // 5.
             .will_read_frequently = settings.willReadFrequently orelse false, // 6.
         };
-    }
-
-    fn cleared(self: Settings) image_sources.OutputBitmap.Clear {
-        return if (self.alpha) .transparent else .opaque_black;
     }
 };
 
@@ -399,9 +408,21 @@ pub const Context2D = struct {
     context_lost: bool = false,
     /// The style that a text was last measured in (`textStyle`). OWNED.
     text_style: ?*TextStyle = null,
+    /// The last colours that were set, for the two styles and the shadow, and the last fonts, those of them that are the same whatever the canvas's own style is: a page
+    /// sets the same few again and again, a chart before each of its points (GitHub #2003). Chrome keeps the last 8 colours too, and Firefox all of a page's.
+    color_texts: [8]ColorText = @splat(.{}),
+    next_color_text: u8 = 0,
+    font_texts: [4]FontText = @splat(.{}),
+    next_font_text: usize = 0,
+    /// How many texts were read as a colour or a font, for the tests.
+    parses: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
+
+    const ColorText = struct { bytes: [32]u8 = undefined, len: u8 = 0, color: Color = .black };
+    /// `given` parses to `font`. OWNED, both.
+    const FontText = struct { given: []u8 = &.{}, font: []u8 = &.{} };
 
     pub fn init(allocator: Allocator) Context2D {
-        return .{ .allocator = allocator, .bitmap = .{ .allocator = allocator } };
+        return .{ .allocator = allocator, .bitmap = .init(allocator) };
     }
 
     /// "Reset the rendering context to its default state" (4.12.5.1.3)
@@ -468,6 +489,70 @@ pub const Context2D = struct {
             self.forgetStyle(kind, depth, slot.*);
         }
         slot.* = style;
+        const said = self.saidOf(kind);
+        if (said.*) |text| self.allocator.free(text);
+        said.* = null;
+    }
+
+    fn saidOf(self: *Context2D, kind: StyleKind) *?[]u8 {
+        return if (kind == .fill) &self.drawing.fill_text else &self.drawing.stroke_text;
+    }
+
+    /// The fill or the stroke style is the colour `text` (the setters' steps 1.1 to 1.4); nothing changes where that is none.
+    pub fn setColor(self: *Context2D, kind: StyleKind, text: []const u8, source: ?StyleSource) (Allocator.Error || engine.Error)!void {
+        const said = try self.colorOf(text, source) orelse return;
+        errdefer if (said.text) |own| self.allocator.free(own);
+        try self.setStyle(kind, .{ .color = said.color });
+        self.saidOf(kind).* = said.text;
+    }
+
+    /// The same of the shadow's.
+    pub fn setShadowColor(self: *Context2D, text: []const u8, source: ?StyleSource) Allocator.Error!void {
+        const said = try self.colorOf(text, source) orelse return;
+        if (self.drawing.shadow_text) |own| self.allocator.free(own);
+        self.drawing.shadow_text = said.text;
+        self.drawing.shadow_color = said.color;
+    }
+
+    /// `parseColorIn` of `text`.
+    fn colorOf(self: *Context2D, text: []const u8, source: ?StyleSource) Allocator.Error!?SaidColor {
+        if (text.len != 0) for (&self.color_texts) |*known| {
+            if (known.len == text.len and std.mem.eql(u8, known.bytes[0..text.len], text)) return .{ .color = known.color };
+        };
+        if (builtin.is_test) self.parses += 1;
+        const said = try parseColorIn(self.allocator, text, source) orelse return null;
+        // (Others may be another colour when the canvas's own style is: `currentcolor`, one in `em`, a colour of the system in the other scheme.)
+        const next = &self.color_texts[self.next_color_text];
+        if (text.len <= next.bytes.len and isPlainColor(text)) {
+            @memcpy(next.bytes[0..text.len], text);
+            next.len = @intCast(text.len);
+            next.color = said.color;
+            self.next_color_text = @intCast((self.next_color_text + 1) % self.color_texts.len);
+        }
+        return said;
+    }
+
+    /// The font setter: `parseFont` of `text`, and the font is that where it is one.
+    pub fn setFont(self: *Context2D, text: []const u8, source: ?StyleSource) Allocator.Error!void {
+        for (self.font_texts) |known| if (known.given.len != 0 and std.mem.eql(u8, known.given, text))
+            return self.drawing.setText(self.allocator, "font", known.font, DrawingState.initial_font);
+        if (builtin.is_test) self.parses += 1;
+        var is_relative = false;
+        const font = try parseFont(self.allocator, text, source, &is_relative) orelse return;
+        {
+            defer self.allocator.free(font);
+            try self.drawing.setText(self.allocator, "font", font, DrawingState.initial_font);
+        }
+        // (One that is relative to the canvas's own is another one tomorrow.)
+        if (is_relative or text.len > 256) return;
+        const given = try self.allocator.dupe(u8, text);
+        errdefer self.allocator.free(given);
+        const own = try self.allocator.dupe(u8, self.drawing.font orelse DrawingState.initial_font);
+        const known = &self.font_texts[self.next_font_text];
+        self.next_font_text = (self.next_font_text + 1) % self.font_texts.len;
+        self.allocator.free(known.given);
+        self.allocator.free(known.font);
+        known.* = .{ .given = given, .font = own };
     }
 
     /// clip()'s clip steps for an intended path already in the canvas's
@@ -491,12 +576,21 @@ pub const Context2D = struct {
     /// pixel must be silently ignored", so its bitmap "starts off as opaque
     /// black" and clears to it (4.12.5.1.2).
     pub fn clearBitmap(self: *Context2D) void {
-        self.bitmap.clear(self.settings.cleared());
+        const settings = &self.settings;
+        self.bitmap.is_opaque = !settings.alpha;
+        self.bitmap.drawing.space = canvas_colors.spaceOf(settings.color_space);
+        self.bitmap.is_precise = settings.color_type == ._float16_;
+        self.bitmap.clear();
     }
 
     pub fn deinit(self: *Context2D) void {
+        self.bitmap.shown_by = null;
         self.reset();
-        if (self.text_style) |known| known.destroy(self.allocator);
+        if (self.text_style) |known| known.release();
+        for (self.font_texts) |known| {
+            self.allocator.free(known.given);
+            self.allocator.free(known.font);
+        }
         self.stack.deinit(self.allocator);
         self.path.deinit(self.allocator);
         self.bitmap.deinit();
@@ -577,12 +671,127 @@ pub fn stateOf(context: *runtime.Instance) ?*Context2D {
 // Colors (4.12.5.1.10)
 // ---------------------------------------------------------------------------
 
-/// HTML "parse a CSS <color> value" for a fill or stroke style given
-/// `text`: the color, or null on failure. With no context element,
-/// currentcolor is opaque black (CSS Color 4 4.5 step 2: the initial value
-/// of 'color' - an OffscreenCanvas's context, and a canvas element's until
-/// its computed 'color' is read here: stated, the element's own color is
-/// not consulted yet).
+/// A canvas element, whose own style is what `currentcolor`, an `em` and a `rem` of a context are of ("font style source object", 4.12.5.1.5).
+pub const StyleSource = struct {
+    element: *runtime.Instance,
+    steps: *const Steps,
+
+    /// The style engine's, which this file does not name: a context that no canvas element has asks for none of it.
+    pub const Steps = struct {
+        computed: *const fn (element: *runtime.Instance) ?style_engine.HeldStyle,
+        release: *const fn (held: style_engine.HeldStyle) void,
+        /// Of the document's root element: a `rem`.
+        root_font_size: *const fn (element: *runtime.Instance) f64,
+    };
+
+    const Held = struct {
+        of: style_engine.HeldStyle,
+        steps: *const Steps,
+
+        fn end(self: Held) void {
+            self.steps.release(self.of);
+        }
+    };
+
+    fn held(source: ?StyleSource) ?Held {
+        const own = source orelse return null;
+        return .{ .of = own.steps.computed(own.element) orelse return null, .steps = own.steps };
+    }
+};
+
+/// Whose style the texts and the colours of `context` are of; null for an OffscreenCanvas's.
+pub fn styleSourceOf(context: *runtime.Instance) ?StyleSource {
+    const steps = struct {
+        fn computed(element: *runtime.Instance) ?style_engine.HeldStyle {
+            return style_engine.computedStyle(element, null) catch null;
+        }
+        fn release(held: style_engine.HeldStyle) void {
+            held.release();
+        }
+        const all: StyleSource.Steps = .{ .computed = computed, .release = release, .root_font_size = rootFontSize };
+    };
+    return .{ .element = elementOf(context) orelse return null, .steps = &steps.all };
+}
+
+/// A colour that a context was given, and what it is read back as where that is no legacy one's (`serializeColor`): `color(srgb 0.5 0 0.5)`. OWNED, the text.
+pub const SaidColor = struct {
+    color: Color,
+    text: ?[]u8 = null,
+};
+
+/// HTML "parse a CSS <color> value" of `text`, for a style, a shadow or a gradient's stop. `source`: the canvas, whose own `color` is what `currentcolor` names; null for a context that
+/// has none and for a gradient, where it is opaque black (CSS Color 4 4.5, step 2). Null on failure.
+///
+/// What nearly every page writes - a name, `#`, `rgb()`, `hsl()` - is read by itself (`parseColor`); all the others are the computed value of the element's `color`, if it were this.
+pub fn parseColorIn(allocator: Allocator, text: []const u8, source: ?StyleSource) Allocator.Error!?SaidColor {
+    if (isPlainColor(text)) if (parseColor(text)) |color| return .{ .color = color };
+    const needs: Needs = .of(text);
+    if (needs.random or source == null and (needs.font or needs.siblings)) return null;
+    var block = Block.init(allocator);
+    defer block.deinit();
+    if (!try block.setProperty(.{ .allocator = allocator }, "color", text, "")) return null;
+    if (!plainValues(&block, &.{.color})) return null;
+    const held = StyleSource.held(source);
+    defer if (held) |of_element| of_element.end();
+    const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = if (held) |of_element| of_element.of.style else null }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+    defer style.destroy();
+    const used = style.usedColor(.color);
+    const color: Color = .{ .r = used.r, .g = used.g, .b = used.b, .a = @intFromFloat(@round(std.math.clamp(used.a, 0, 1) * 255)) };
+    const value = style.get(.color);
+    // (What is no expression, or one that a legacy function said, is a legacy colour.)
+    if (value != .color or value.color != .expression or css.color_values.finalLegacy(value.color) != null) return .{ .color = color };
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try css.properties.serializeValue(.color, value, &out, allocator);
+    var wide = color;
+    if (value.color.expression.data == .resolved) {
+        const channels = value.color.expression.data.resolved.value.convert(.srgb).channels;
+        wide.wide = .{ @floatCast(channels[0]), @floatCast(channels[1]), @floatCast(channels[2]) };
+    }
+    return .{ .color = wide, .text = try out.toOwnedSlice(allocator) };
+}
+
+/// What in a text only an element can say.
+const Needs = struct {
+    /// How long an `em` is.
+    font: bool = false,
+    /// Which of its siblings it is.
+    siblings: bool = false,
+    /// A random number, which no canvas has: "random() is not allowed in contexts without an element" (CSS Values 5 9.2).
+    random: bool = false,
+
+    fn of(text: []const u8) Needs {
+        var out: Needs = .{};
+        var tokens = css.Tokenizer.init(text);
+        while (true) {
+            const token = tokens.next();
+            const is = css.tokenizer.nameEql;
+            switch (token.token_type) {
+                .eof => return out,
+                .function => {
+                    if (is(token.value, "random") or is(token.value, "random-item")) out.random = true;
+                    if (is(token.value, "sibling-index") or is(token.value, "sibling-count")) out.siblings = true;
+                },
+                .dimension => for ([_][]const u8{ "em", "ex", "cap", "ch", "ic", "lh", "rem", "rex", "rcap", "rch", "ric", "rlh" }) |unit| {
+                    if (is(token.unit orelse "", unit)) out.font = true;
+                },
+                else => {},
+            }
+        }
+    }
+};
+
+/// Whether `text` begins as a legacy colour does that is of no other thing: a name, but not `currentcolor` or a system colour; `#`; `rgb(` or `hsl(` and no `from` in it.
+fn isPlainColor(text: []const u8) bool {
+    const own = std.mem.trim(u8, text, " \t\r\n\x0c");
+    const open = std.mem.indexOfScalar(u8, own, '(') orelse return !std.ascii.eqlIgnoreCase(own, "currentcolor") and css.color.SystemColor.parse(own) == null;
+    for ([_][]const u8{ "rgb", "rgba", "hsl", "hsla", "hwb" }) |name| {
+        if (std.ascii.eqlIgnoreCase(own[0..open], name)) return std.mem.indexOf(u8, own, "from") == null and std.mem.indexOf(u8, own, "FROM") == null;
+    }
+    return false;
+}
+
+/// A legacy colour with no context. Null: it is none.
 pub fn parseColor(text: []const u8) ?Color {
     // The parser's scratch on the stack: its error set has no OutOfMemory,
     // so an allocation failure would read as "not a color".
@@ -643,8 +852,13 @@ fn plainValues(block: *const Block, longhands: []const css.properties.Longhand) 
 /// (One with `display: none` has them, and Chrome and Firefox take them; the
 /// specification's "e.g." counts it among those that have none.) No other
 /// font asks for the element's style.
-pub fn parseFont(allocator: Allocator, text: []const u8, source: ?*runtime.Instance) Allocator.Error!?[]u8 {
+///
+/// `is_relative` says whether it is one of those that `source` has a part in.
+pub fn parseFont(allocator: Allocator, text: []const u8, source: ?StyleSource, is_relative: *bool) Allocator.Error!?[]u8 {
     const options: css.properties.ParseOptions = .{ .allocator = allocator };
+    // (With no element an `em` is of the font that a context begins with, but there are no siblings to count.)
+    const needs: Needs = .of(text);
+    if (needs.random or source == null and needs.siblings) return null;
     var block = Block.init(allocator);
     defer block.deinit();
     if (!try block.setProperty(options, "font", text, "")) return null;
@@ -656,9 +870,11 @@ pub fn parseFont(allocator: Allocator, text: []const u8, source: ?*runtime.Insta
     _ = try default_block.setProperty(options, "font", DrawingState.initial_font, "");
     const default_style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &default_block, .source = .{ .origin = .author } }});
     defer default_style.destroy();
-    const held = if (source) |element| if (isRelative(&block)) style_engine.computedStyle(element, null) catch null else null else null;
-    defer if (held) |of_source| of_source.release();
-    const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = if (held) |of_source| of_source.style else default_style }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+    is_relative.* = isRelative(&block);
+    const held = if (is_relative.*) StyleSource.held(source) else null;
+    defer if (held) |of_source| of_source.end();
+    const root_size = if (held != null) source.?.steps.root_font_size(source.?.element) else 16;
+    const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = if (held) |of_source| of_source.of.style else default_style, .root_font_size = root_size }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
     defer style.destroy();
 
     var assigned: [longhands.len]css.properties.Assigned = undefined;
@@ -670,6 +886,16 @@ pub fn parseFont(allocator: Allocator, text: []const u8, source: ?*runtime.Insta
         return null;
     }
     return try out.toOwnedSlice(allocator);
+}
+
+/// The size of the font of the root element of the document that `element` is in: a `rem`.
+fn rootFontSize(element: *runtime.Instance) f64 {
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return 16;
+    const root = (interfaces.Document.get_documentElement(document) catch null) orelse return 16;
+    const own = (style_engine.computedStyle(root, null) catch null) orelse return 16;
+    defer own.release();
+    const size = own.style.get(.font_size);
+    return if (size == .length) size.length.toPixels() orelse 16 else 16;
 }
 
 /// Whether the size or the weight of the font that `block` declares may be of another font's.
@@ -684,16 +910,31 @@ fn isRelative(block: *const Block) bool {
     return !stands or weight.value.value.isKeyword(.bolder) or weight.value.value.isKeyword(.lighter);
 }
 
-/// A style that a text is measured in, and what it was made of. OWNED, all.
-const TextStyle = struct {
+/// A computed style of nothing but these values, of properties that know no element. OWNED: `destroy`.
+pub fn styleOf(allocator: Allocator, said: []const [2][]const u8) Allocator.Error!*ComputedStyle {
+    var block = Block.init(allocator);
+    defer block.deinit();
+    for (said) |one| _ = try block.setProperty(.{ .allocator = allocator }, one[0], one[1], "");
+    return css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+}
+
+/// A style that a text is measured and drawn in, and what it was made of. OWNED, all; and itself by its references.
+pub const TextStyle = struct {
+    allocator: Allocator,
+    references: usize = 1,
+    /// Its `fonts` are held.
     style: platform.LayoutStyle,
     /// The computed style that it was made of: the fonts of the page's own are looked for with it, each time that a text is measured.
     computed: *ComputedStyle,
     said: Said,
 
-    const properties = [_][]const u8{ "font", "letter-spacing", "word-spacing" };
-    /// The value of each of `properties`.
+    const properties = [_][]const u8{ "font", "letter-spacing", "word-spacing", "font-kerning", "font-stretch", "font-variant-caps" };
+    /// The value of each of `properties`; empty where the context says none.
     const Said = [properties.len][]const u8;
+
+    fn valueOf(said: anytype, none: @TypeOf(said)) []const u8 {
+        return if (said == none) "" else @TypeOf(said).idl_values[@backingInt(said)];
+    }
 
     fn isOf(self: *const TextStyle, said: Said) bool {
         for (self.said, said) |own, other| if (!std.mem.eql(u8, own, other)) return false;
@@ -701,51 +942,112 @@ const TextStyle = struct {
     }
 
     fn create(allocator: Allocator, said: Said) Allocator.Error!*TextStyle {
-        var block = Block.init(allocator);
-        defer block.deinit();
-        for (properties, said) |property, value| _ = try block.setProperty(.{ .allocator = allocator }, property, value, "");
-        const computed = try css.cascade.cascade(.{ .allocator = allocator, .parent = null }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+        var pairs: [properties.len][2][]const u8 = undefined;
+        var count: usize = 0;
+        for (properties, said) |property, value| {
+            // (What `font` says stands where nothing else is said.)
+            if (value.len == 0) continue;
+            pairs[count] = .{ property, value };
+            count += 1;
+        }
+        const computed = try styleOf(allocator, pairs[0..count]);
         errdefer computed.destroy();
         const made = try allocator.create(TextStyle);
         errdefer allocator.destroy(made);
-        made.* = .{ .style = .{}, .computed = computed, .said = @splat("") };
+        made.* = .{ .allocator = allocator, .style = .{}, .computed = computed, .said = @splat("") };
         errdefer for (made.said) |value| allocator.free(value);
         for (&made.said, said) |*own, value| own.* = try allocator.dupe(u8, value);
         return made;
     }
 
-    fn destroy(self: *TextStyle, allocator: Allocator) void {
+    /// The style has the fonts that `set` has now. False: it has others, and whoever holds it keeps those.
+    fn look(self: *TextStyle, fonts: ?Fonts) bool {
+        const now = Fonts.styleOf(fonts, self.computed);
+        if (now.fonts == self.style.fonts and std.mem.eql(u8, now.family(), self.style.family())) return true;
+        if (self.references != 1) return false;
+        if (now.fonts) |its| its.retain();
+        if (self.style.fonts) |its| its.release();
+        self.style = now;
+        return true;
+    }
+
+    pub fn retain(self: *TextStyle) *TextStyle {
+        self.references += 1;
+        return self;
+    }
+
+    pub fn release(self: *TextStyle) void {
+        self.references -= 1;
+        if (self.references != 0) return;
+        const allocator = self.allocator;
         for (self.said) |value| allocator.free(value);
+        if (self.style.fonts) |fonts| fonts.release();
         self.computed.destroy();
         allocator.destroy(self);
     }
 };
 
+/// The fonts of a page or of a worker, and what is asked of them.
+pub const Fonts = struct {
+    set: *font_loading.Set,
+    steps: *const Steps,
+
+    /// The style engine's, which this file does not name: who has no fonts of its own asks for none of it.
+    pub const Steps = struct {
+        /// How a layout reads a style with those of them that it names.
+        style: *const fn (set: ?*font_loading.Set, style: *const ComputedStyle) platform.LayoutStyle,
+        /// Those that a text needs and nobody has asked for are asked for.
+        select: *const fn (set: *font_loading.Set, style: *const ComputedStyle, text: []const u8) void,
+    };
+
+    pub fn of(set: *font_loading.Set) Fonts {
+        const own = struct {
+            fn select(fonts: *font_loading.Set, style: *const ComputedStyle, text: []const u8) void {
+                font_loading.selectForText(fonts, style, text) catch {};
+            }
+            const steps: Steps = .{ .style = layout_source.textStyleIn, .select = select };
+        };
+        return .{ .set = set, .steps = &own.steps };
+    }
+
+    fn styleOf(fonts: ?Fonts, style: *const ComputedStyle) platform.LayoutStyle {
+        return if (fonts) |its| its.steps.style(its.set, style) else layout_source.installedTextStyle(style);
+    }
+};
+
 /// The text preparation algorithm's step 8 (4.12.5.1.5): the style of "a single inline box containing the text", which the renderer measures the text by
-/// (platform.textInk): the current font with the letter spacing and the word spacing, "and with all other properties set to their initial values". BORROWED,
-/// until one of the three is another.
+/// (platform.textInk): the current font with the letter spacing, the word spacing, the kerning, the width and the capitals of the context, "and with all other properties set to their initial values". BORROWED,
+/// until one of them is another.
 ///
 /// It is made once for a font: a page measures many texts in one. Of the other six text styles the layout has nothing yet, so `fontKerning`, `fontStretch`,
 /// `fontVariantCaps` and `textRendering` change no width.
 ///
-/// `document`: whose fonts count beside the installed ones, as they are now (HTML 4.12.5.1.4: a font that is not loaded yet is "treated as if it was an unknown font"
-/// when it is used); null for a worker's, which has none here.
-pub fn textStyle(context: *Context2D, document: ?*NodeBase) Allocator.Error!*const platform.LayoutStyle {
+/// `fonts`: those that count beside the installed ones, as they are now (HTML 4.12.5.1.4: a font that is not loaded yet is "treated as if it was an unknown font" when it
+/// is used). Those of them that `text` needs and that nobody has asked for yet are asked for.
+pub fn textStyle(context: *Context2D, fonts: ?Fonts, text: []const u8) Allocator.Error!*const platform.LayoutStyle {
     const drawing = &context.drawing;
     const said: TextStyle.Said = .{
         drawing.font orelse DrawingState.initial_font,
         drawing.letter_spacing orelse DrawingState.initial_spacing,
         drawing.word_spacing orelse DrawingState.initial_spacing,
+        TextStyle.valueOf(drawing.font_kerning, ._auto_),
+        TextStyle.valueOf(drawing.font_stretch, ._normal_),
+        TextStyle.valueOf(drawing.font_variant_caps, ._normal_),
     };
-    if (context.text_style == null or !context.text_style.?.isOf(said)) {
+    const known = context.text_style;
+    const has_own = if (fonts) |its| its.set.members.items.len != 0 else false;
+    // (A text that was drawn in it, and has no pixels yet, keeps the fonts that there were.)
+    if (known == null or !known.?.isOf(said) or (has_own or known.?.style.fonts != null) and !known.?.look(fonts)) {
         const made = try TextStyle.create(context.allocator, said);
-        if (context.text_style) |known| known.destroy(context.allocator);
+        if (known) |old| old.release();
         context.text_style = made;
-        made.style = layout_source.textStyle(document, made.computed);
-    } else if (document) |of| if (context.text_style.?.style.fonts != null or layout_fonts.areThere(of)) {
-        context.text_style.?.style = layout_source.textStyle(document, context.text_style.?.computed);
-    };
-    return &context.text_style.?.style;
+        made.style = Fonts.styleOf(fonts, made.computed);
+        if (made.style.fonts) |its| its.retain();
+    }
+    const own = context.text_style.?;
+    // (Without them the text has the next font of its list.)
+    if (has_own) fonts.?.steps.select(fonts.?.set, own.computed, text);
+    return &own.style;
 }
 
 /// The letterSpacing and wordSpacing setters' parsing: `text` as a CSS
@@ -777,350 +1079,128 @@ pub fn isFilterValueList(allocator: Allocator, text: []const u8) Allocator.Error
 }
 
 // ---------------------------------------------------------------------------
-// Painting (4.12.5.1.14, CanvasRect)
+// Drawing: kept as a list until somebody asks for pixels (canvas_drawing.zig)
 // ---------------------------------------------------------------------------
 
-/// An axis-aligned rectangle in bitmap coordinates, with a positive size.
-pub const Rect = struct {
-    left: f64,
-    top: f64,
-    right: f64,
-    bottom: f64,
-
-    /// The rectangle with corners (x, y) and (x + w, y + h): a negative
-    /// width or height puts the corner on the other side.
-    pub fn of(x: f64, y: f64, w: f64, h: f64) Rect {
-        return .{ .left = @min(x, x + w), .top = @min(y, y + h), .right = @max(x, x + w), .bottom = @max(y, y + h) };
-    }
-
-    fn isEmpty(self: Rect) bool {
-        return !(self.right > self.left and self.bottom > self.top);
-    }
-
-    /// The fraction of the pixel at (column, row) this rectangle covers.
-    fn coverage(self: Rect, column: usize, row: usize) f64 {
-        const x: f64 = @floatFromInt(column);
-        const y: f64 = @floatFromInt(row);
-        const width = @min(x + 1, self.right) - @max(x, self.left);
-        const height = @min(y + 1, self.bottom) - @max(y, self.top);
-        if (width <= 0 or height <= 0) return 0;
-        return width * height;
-    }
-};
-
-/// The pixels of `bitmap` a shape could touch: its bounds, clamped to the
-/// bitmap. Empty when it touches none.
-const Span = struct {
-    first_column: usize,
-    end_column: usize,
-    first_row: usize,
-    end_row: usize,
-
-    fn of(bitmap: *const image_sources.OutputBitmap, bounds: Rect) ?Span {
-        const width: f64 = @floatFromInt(bitmap.width);
-        const height: f64 = @floatFromInt(bitmap.height);
-        const left = @max(bounds.left, 0);
-        const top = @max(bounds.top, 0);
-        const right = @min(bounds.right, width);
-        const bottom = @min(bounds.bottom, height);
-        if (!(right > left and bottom > top)) return null;
-        return .{
-            .first_column = @intFromFloat(@floor(left)),
-            .end_column = @intFromFloat(@ceil(right)),
-            .first_row = @intFromFloat(@floor(top)),
-            .end_row = @intFromFloat(@ceil(bottom)),
-        };
-    }
-
-    const none: Span = .{ .first_column = 0, .end_column = 0, .first_row = 0, .end_row = 0 };
-
-    /// Of the pixels that `bounds` touches, which are these, those that it covers wholly; `none` where it covers none so.
-    fn whole(self: Span, bounds: Rect) Span {
-        var inside = self;
-        // (A side that is a fraction of the way into its pixel leaves that one out.)
-        if (bounds.left > @as(f64, @floatFromInt(self.first_column))) inside.first_column += 1;
-        if (bounds.top > @as(f64, @floatFromInt(self.first_row))) inside.first_row += 1;
-        if (bounds.right < @as(f64, @floatFromInt(self.end_column))) inside.end_column -= 1;
-        if (bounds.bottom < @as(f64, @floatFromInt(self.end_row))) inside.end_row -= 1;
-        return if (inside.first_column < inside.end_column and inside.first_row < inside.end_row) inside else none;
-    }
-
-    fn hasRow(self: Span, row: usize) bool {
-        return row >= self.first_row and row < self.end_row;
-    }
-
-    fn isAll(self: Span, bitmap: *const image_sources.OutputBitmap) bool {
-        return self.first_column == 0 and self.first_row == 0 and self.end_column == bitmap.width and self.end_row == bitmap.height;
-    }
-};
-
-/// Paint `color` over the area `outer` covers less what `inner` covers
-/// (inner inside outer, or null), source-over, each pixel by its coverage
-/// (the edges anti-aliased by area, as the browsers' rasterizers do).
-fn paint(bitmap: *image_sources.OutputBitmap, outer: Rect, inner: ?Rect, color: Color) void {
-    if (outer.isEmpty() or color.a == 0) return;
-    const span = Span.of(bitmap, outer) orelse return;
-    const stride = @as(usize, bitmap.width) * 4;
-    const pixels = bitmap.drawable();
-    // The middle of a filled rectangle is one color, and takes no arithmetic of its own for a pixel.
-    const middle: Span = if (inner == null) span.whole(outer) else .none;
-    const source = color.premultipliedSource(1);
-    var row = span.first_row;
-    while (row < span.end_row) : (row += 1) {
-        const has_middle = middle.hasRow(row);
-        if (has_middle) {
-            const line = image_sources.asPixels(pixels[row * stride ..][0..stride])[middle.first_column..middle.end_column];
-            if (source[3] == 255) @memset(line, source) else for (line) |*pixel| image_sources.sourceOver(pixel, source);
-        }
-        var column = span.first_column;
-        while (column < span.end_column) : (column += 1) {
-            if (has_middle and column == middle.first_column) column = middle.end_column;
-            if (column == span.end_column) break;
-            var covered = outer.coverage(column, row);
-            if (inner) |hole| if (!hole.isEmpty()) {
-                covered -= hole.coverage(column, row);
-            };
-            if (covered <= 0) continue;
-            const pixel: *[4]u8 = pixels[row * stride + column * 4 ..][0..4];
-            image_sources.sourceOver(pixel, color.premultipliedSource(covered));
-        }
-    }
-}
-
-/// A style's color with the global alpha applied (4.12.5.1.17: "an alpha
-/// value that is applied to shapes and images before they are composited").
-fn withGlobalAlpha(color: Color, global_alpha: f64) Color {
-    var out = color;
-    out.a = @intFromFloat(@round(@as(f64, @floatFromInt(color.a)) * std.math.clamp(global_alpha, 0, 1)));
-    return out;
-}
-
-/// When painting now has an exact answer without a rasterizer: the
-/// axis-aligned current transformation matrix, and the clipping region when
-/// it is a rectangle - the user's ruling on GitHub #221 ([ruling
-/// user-canvas-a], 2026-12-09: "paint where the answer is exact"):
-/// rectangles and images are painted only while the matrix is axis-aligned
-/// (a scale and a translation, applied to their corners) and the clipping
-/// region is the whole surface or an axis-aligned rectangle (every path
-/// clip() was given one, under the matrix it was given under: [ruling
-/// canvas1-10]), which the shape is intersected with; with a rotating or
-/// skewing matrix, or any other clip, nothing is painted - the renderer's
-/// job, and Crane 0.1 has none. (The style's part of the rule is each
-/// painter's: a solid color for a rectangle; for an image, a global alpha
-/// of 1, no shadow, source-over and no filter.)
-pub const Exact = struct {
-    transform: canvas_path.Transform,
-    /// The clipping region as a rectangle in the canvas's coordinate space;
-    /// null for none (the whole surface).
-    clip: ?Rect,
-
-    /// `rect` within the clipping region.
-    fn clipped(self: Exact, rect: Rect) Rect {
-        const region = self.clip orelse return rect;
-        return .{
-            .left = @max(rect.left, region.left),
-            .top = @max(rect.top, region.top),
-            .right = @min(rect.right, region.right),
-            .bottom = @min(rect.bottom, region.bottom),
-        };
-    }
-};
-
-pub fn exactPainting(state: *const Context2D) ?Exact {
+/// Whether the rectangle (x, y, w, h) has the whole bitmap in it, with nothing that would leave some of it as it is. The bitmap's own alpha has no part in that.
+fn isWhole(state: *const Context2D, x: f64, y: f64, w: f64, h: f64) bool {
     const t = state.drawing.transform;
-    if (t.b != 0 or t.c != 0) return null;
-    var region: ?Rect = null;
-    var clip = state.drawing.clip;
-    while (clip) |node| : (clip = node.parent) {
-        const rect = rectangleOf(node.path.commands.items) orelse return null;
-        // The browsers anti-alias a clip edge that falls inside a pixel: a
-        // clip rectangle is exact only with every edge on a whole device
-        // pixel ([ruling canvas1-10]).
-        inline for (.{ rect.left, rect.top, rect.right, rect.bottom }) |edge| {
-            if (!std.math.isFinite(edge) or @floor(edge) != edge) return null;
-        }
-        region = if (region) |r| (Exact{ .transform = t, .clip = r }).clipped(rect) else rect;
-    }
-    return .{ .transform = t, .clip = region };
+    if (state.drawing.clip != null or t.b != 0 or t.c != 0) return false;
+    const from: canvas_path.Point = t.apply(.{ .x = x, .y = y });
+    const to = t.apply(.{ .x = x + w, .y = y + h });
+    return @min(from.x, to.x) <= 0 and @min(from.y, to.y) <= 0 and
+        @max(from.x, to.x) >= @as(f64, @floatFromInt(state.bitmap.width)) and @max(from.y, to.y) >= @as(f64, @floatFromInt(state.bitmap.height));
 }
 
-/// The area of the path `commands` when it is one axis-aligned rectangle -
-/// a single subpath of four corners joined by horizontal and vertical lines
-/// (closed, or back at its first point; trailing subpaths of one point add
-/// no area) - an empty rectangle for a path with no lines, and null for
-/// anything else.
-fn rectangleOf(commands: []const canvas_path.Command) ?Rect {
-    var found: ?[4]canvas_path.Point = null;
-    var current: [6]canvas_path.Point = undefined;
-    var n: usize = 0;
-    for (commands) |command| {
-        switch (command) {
-            .move => |p| {
-                if (n >= 2) {
-                    if (found != null) return null;
-                    found = fourCorners(current[0..n]) orelse return null;
-                }
-                current[0] = p;
-                n = 1;
-            },
-            .line => |p| {
-                if (n > 0 and current[n - 1].x == p.x and current[n - 1].y == p.y) continue;
-                if (n == current.len) return null;
-                current[n] = p;
-                n += 1;
-            },
-            .close => {},
-            .quad, .cubic, .arc => return null,
-        }
-    }
-    if (n >= 2) {
-        if (found != null) return null;
-        found = fourCorners(current[0..n]) orelse return null;
-    }
-    const c = found orelse return .{ .left = 0, .top = 0, .right = 0, .bottom = 0 };
-    return .{
-        .left = @min(@min(c[0].x, c[1].x), @min(c[2].x, c[3].x)),
-        .top = @min(@min(c[0].y, c[1].y), @min(c[2].y, c[3].y)),
-        .right = @max(@max(c[0].x, c[1].x), @max(c[2].x, c[3].x)),
-        .bottom = @max(@max(c[0].y, c[1].y), @max(c[2].y, c[3].y)),
-    };
+/// After something was put on the list: it has a bound.
+fn kept(state: *Context2D) Allocator.Error!void {
+    state.bitmap.changed();
+    if (!state.bitmap.drawing.is_clean) state.bitmap.origin_clean = false;
+    if (state.bitmap.drawing.isFull()) _ = try state.bitmap.painted();
 }
 
-/// The four corners of a subpath's points when they are an axis-aligned
-/// rectangle (a last point back at the first dropped); null otherwise.
-fn fourCorners(points: []const canvas_path.Point) ?[4]canvas_path.Point {
-    var list = points;
-    if (list.len == 5 and list[4].x == list[0].x and list[4].y == list[0].y) list = list[0..4];
-    if (list.len != 4) return null;
-    const p = list;
-    const vertical_first = p[0].x == p[1].x and p[1].y == p[2].y and p[2].x == p[3].x and p[3].y == p[0].y;
-    const horizontal_first = p[0].y == p[1].y and p[1].x == p[2].x and p[2].y == p[3].y and p[3].x == p[0].x;
-    if (!vertical_first and !horizontal_first) return null;
-    return p[0..4].*;
+/// The fill steps (4.12.5.1.13): "fill all the subpaths of the intended path". `path`: a Path2D's, or null for the current default path.
+pub fn fill(state: *Context2D, path: ?*canvas_path.Path, rule: enums.CanvasFillRule) Allocator.Error!void {
+    if (path) |own| try state.bitmap.drawing.fill(state, own, .own, rule) else try state.bitmap.drawing.fill(state, &state.path, .canvas, rule);
+    return kept(state);
 }
 
-/// The rectangle (x, y, w, h) mapped by the axis-aligned matrix `t`.
-fn mapped(t: canvas_path.Transform, x: f64, y: f64, w: f64, h: f64) Rect {
-    return Rect.of(t.a * x + t.e, t.d * y + t.f, t.a * w, t.d * h);
+/// The stroke steps: "trace the intended path".
+pub fn stroke(state: *Context2D, path: ?*canvas_path.Path) Allocator.Error!void {
+    if (path) |own| try state.bitmap.drawing.stroke(state, own, .own) else try state.bitmap.drawing.stroke(state, &state.path, .canvas);
+    return kept(state);
 }
 
-/// fillRect(x, y, w, h) steps 2-3 (step 1, the non-finite check, is the
-/// caller's): paint the rectangle, through the current transformation
-/// matrix, with the fill style - only where that is exact
-/// (`exactPainting`) and the style is a solid color.
-pub fn fillRect(state: *Context2D, x: f64, y: f64, w: f64, h: f64) void {
-    // 2. If either w or h are zero, then return.
-    if (w == 0 or h == 0) return;
-    const exact = exactPainting(state) orelse return;
-    switch (state.drawing.fill_style) {
-        .color => |color| paint(&state.bitmap, exact.clipped(mapped(exact.transform, x, y, w, h)), null, withGlobalAlpha(color, state.drawing.global_alpha)),
-        .gradient, .pattern => {},
-    }
-}
-
-/// clearRect(x, y, w, h) step 2: "Let pixels be the set of pixels in the
-/// specified rectangle that also intersect the current clipping region",
-/// cleared to transparent black - a pixel the rectangle only partly covers
-/// keeps the uncovered part. The rectangle passes through the current
-/// transformation matrix; cleared only where that is exact
-/// (`exactPainting`: within a rectangular clip, none other).
-pub fn clearRect(state: *Context2D, x: f64, y: f64, w: f64, h: f64) void {
-    const exact = exactPainting(state) orelse return;
-    const bitmap = &state.bitmap;
-    const rect = exact.clipped(mapped(exact.transform, x, y, w, h));
-    if (rect.isEmpty()) return;
-    const span = Span.of(bitmap, rect) orelse return;
-    const middle = span.whole(rect);
-    const cleared = state.settings.cleared();
-    if (middle.isAll(bitmap)) return bitmap.clear(cleared);
-    // What is clear already stays so, whatever part of it is cleared.
-    if (bitmap.cleared == cleared) return;
-    const stride = @as(usize, bitmap.width) * 4;
-    const pixels = bitmap.drawable();
-    var row = span.first_row;
-    while (row < span.end_row) : (row += 1) {
-        const has_middle = middle.hasRow(row);
-        if (has_middle) @memset(image_sources.asPixels(pixels[row * stride ..][0..stride])[middle.first_column..middle.end_column], cleared.pixel());
-        var column = span.first_column;
-        while (column < span.end_column) : (column += 1) {
-            if (has_middle and column == middle.first_column) column = middle.end_column;
-            if (column == span.end_column) break;
-            const covered = rect.coverage(column, row);
-            if (covered <= 0) continue;
-            const keep: u8 = @intFromFloat(@round((1 - std.math.clamp(covered, 0, 1)) * 255));
-            const pixel: *[4]u8 = pixels[row * stride + column * 4 ..][0..4];
-            for (pixel) |*channel| channel.* = image_sources.premultiply(channel.*, keep);
-            // alpha false: "clearRect() always results in opaque black
-            // pixels" (4.12.5.1.2).
-            if (!state.settings.alpha) pixel[3] = 255;
-        }
-    }
-}
-
-/// strokeRect(x, y, w, h) step 2: the path of the rectangle traced with the
-/// line styles and filled with the stroke style, through the current
-/// transformation matrix - only where that is exact (`exactPainting`) and
-/// the style is a solid color. The line is traced in the rectangle's own
-/// space, so an axis-aligned matrix scales its width per axis: half the
-/// width times |a| across the vertical sides, times |d| across the
-/// horizontal ones. Both w and h zero: an empty path, nothing drawn. One
-/// zero: a single line from (x, y) to (x + w, y + h), capped: a butt cap
-/// ends it at its points, a square cap half the line width past them.
-/// Otherwise a closed path of four lines whose right-angled corners are
-/// mitred, so the trace is the rectangle grown by half the line width less
-/// the rectangle shrunk by it. TODO: round caps, round and bevel joins, a
-/// miter limit under sqrt 2 (which bevels the corners) and the dash list are
-/// not traced yet: those shapes paint as butt caps and miter joins.
-pub fn strokeRect(state: *Context2D, x: f64, y: f64, w: f64, h: f64) void {
-    const exact = exactPainting(state) orelse return;
-    const t = exact.transform;
-    const color = withGlobalAlpha(switch (state.drawing.stroke_style) {
-        .color => |color| color,
-        // A gradient or a pattern paints nothing (the module's header).
-        .gradient, .pattern => return,
-    }, state.drawing.global_alpha);
-    if (w == 0 and h == 0) return;
-    const half_x = @abs(t.a) * state.drawing.line_width / 2;
-    const half_y = @abs(t.d) * state.drawing.line_width / 2;
-    const rect = mapped(t, x, y, w, h);
-    if (w == 0 or h == 0) {
-        // One line: its caps end it at its points (butt) or half the line
-        // width past them (square).
-        const square = state.drawing.line_cap == ._square_;
-        const line: Rect = if (w == 0) blk: {
-            const cap: f64 = if (square) half_y else 0;
-            const at = t.a * x + t.e;
-            break :blk .{ .left = at - half_x, .right = at + half_x, .top = rect.top - cap, .bottom = rect.bottom + cap };
-        } else blk: {
-            const cap: f64 = if (square) half_x else 0;
-            const at = t.d * y + t.f;
-            break :blk .{ .left = rect.left - cap, .right = rect.right + cap, .top = at - half_y, .bottom = at + half_y };
-        };
-        return paint(&state.bitmap, exact.clipped(line), null, color);
-    }
-    const outer: Rect = .{ .left = rect.left - half_x, .top = rect.top - half_y, .right = rect.right + half_x, .bottom = rect.bottom + half_y };
-    const inner: Rect = .{ .left = rect.left + half_x, .top = rect.top + half_y, .right = rect.right - half_x, .bottom = rect.bottom - half_y };
-    paint(&state.bitmap, exact.clipped(outer), exact.clipped(inner), color);
-}
-
-/// Whether drawing an image now has an exact answer without a rasterizer:
-/// `exactPainting`'s, with a positive scale (a negative one mirrors the
-/// image, which the copy does not), a global alpha of 1, no shadow,
-/// source-over and no filter - drawImage() is subject to each, and the
-/// image painter copies pixels source-over and nothing more ([ruling
-/// user-canvas-a], [ruling canvas1-5]).
-pub fn exactImagePainting(state: *const Context2D) ?Exact {
-    const exact = exactPainting(state) orelse return null;
-    const t = exact.transform;
-    if (!(t.a > 0 and t.d > 0)) return null;
+/// "Draw a focus ring of the appropriate style along the intended path, following platform conventions" (4.12.5.1.18, step 2): the ring of a page's `outline-style: auto`
+/// (box_picture's borders), a dark line of 2 px within a light one that is 1 px wider on each side. "The focus ring should not be subject to the shadow effects, the current
+/// global alpha, the current compositing and blending operator, the fill styles, the stroke styles, or any of the members in the CanvasPathDrawingStyles [...], but should
+/// be subject to the clipping region."
+pub fn focusRing(state: *Context2D, path: ?*canvas_path.Path) Allocator.Error!void {
+    const own = state.drawing;
+    defer state.drawing = own;
     const drawing = &state.drawing;
-    if (drawing.global_alpha != 1) return null;
-    if (drawing.composite_operator != source_over) return null;
-    if (drawing.filter != null) return null;
-    // 4.12.5.1.19: shadows are drawn only when the shadow color is not
-    // fully transparent and the blur or an offset is non-zero.
-    if (drawing.shadow_color.a != 0 and (drawing.shadow_blur != 0 or drawing.shadow_offset_x != 0 or drawing.shadow_offset_y != 0)) return null;
-    return exact;
+    const plain: DrawingState = .{};
+    drawing.shadow_color = plain.shadow_color;
+    drawing.global_alpha = plain.global_alpha;
+    drawing.composite_operator = plain.composite_operator;
+    drawing.filter = null;
+    drawing.line_dash = &.{};
+    drawing.line_cap = plain.line_cap;
+    drawing.line_join = ._round_;
+    for ([_]Color{ .{ .r = 255, .g = 255, .b = 255, .a = 255 }, .{ .r = 0x10, .g = 0x10, .b = 0x10, .a = 255 } }, [_]f64{ 4, 2 }) |color, width| {
+        drawing.stroke_style = .{ .color = color };
+        drawing.line_width = width;
+        try stroke(state, path);
+    }
+}
+
+/// fillRect(x, y, w, h), from its second step on (the first, about numbers that are not finite, is the caller's).
+pub fn fillRect(state: *Context2D, x: f64, y: f64, w: f64, h: f64) Allocator.Error!void {
+    const drawing = &state.drawing;
+    // What is under one colour that covers all of it is never seen again. (Its shadow is under it too.)
+    if (drawing.fill_style == .color and drawing.fill_style.color.a == 255 and drawing.global_alpha == 1 and drawing.composite_operator == source_over and drawing.filter == null and isWhole(state, x, y, w, h))
+        state.bitmap.clear();
+    try state.bitmap.drawing.fillRect(state, .{ x, y, w, h });
+    return kept(state);
+}
+
+/// clearRect(x, y, w, h), from its second step on: "Let pixels be the set of pixels in the specified rectangle that also intersect the current clipping region", cleared to
+/// transparent black: of one that it covers in part, that part. Always opaque black where `alpha` is false (4.12.5.1.2).
+pub fn clearRect(state: *Context2D, x: f64, y: f64, w: f64, h: f64) Allocator.Error!void {
+    // Where nothing is, nothing goes: a page may well clear a canvas that it has not drawn on yet.
+    if (state.bitmap.is_blank and state.bitmap.drawing.isEmpty()) return;
+    if (isWhole(state, x, y, w, h)) return state.bitmap.clear();
+    try state.bitmap.drawing.clearRect(state, .{ x, y, w, h });
+    return kept(state);
+}
+
+/// strokeRect(x, y, w, h), from its second step on: along the rectangle's four corners, a subpath that is closed; nothing where both sides are zero.
+///
+/// Where one of them is zero HTML has "two points [...] connected by a single straight line", which would have caps. web-platform-tests have a closed line there, with joins and no caps
+/// (2d.strokeRect.zero.4 and .5), and so it is here (docs/deviations.md).
+pub fn strokeRect(state: *Context2D, x: f64, y: f64, w: f64, h: f64) Allocator.Error!void {
+    if (w == 0 and h == 0) return;
+    var path: canvas_path.Path = .{};
+    defer path.deinit(state.allocator);
+    const builder: canvas_path.Builder = .{ .allocator = state.allocator, .path = &path };
+    try builder.rect(x, y, w, h);
+    return stroke(state, &path);
+}
+
+/// fillText() and strokeText() (4.12.5.1.12), once the text is as it is shown and its style is the context's (`textStyle`).
+pub fn drawText(state: *Context2D, kind: StyleKind, text: canvas_drawing.Text) Allocator.Error!void {
+    try state.bitmap.drawing.drawText(state, kind, text);
+    return kept(state);
+}
+
+/// drawImage()'s sixth step: the part `from` of `source`, which is within it, on the rectangle `to`, each of them x, y, width and height, those above 0. The picture of an element is put
+/// on the list, and need not even be decoded; anything else is painted at once: its pixels are lent for this call alone.
+pub fn drawImage(state: *Context2D, source: image_sources.ImageSource, from: [4]f64, to: [4]f64) Allocator.Error!void {
+    const bitmap = &state.bitmap;
+    if (source.later) |later| {
+        try bitmap.drawing.drawImage(state, later, from, to);
+        return kept(state);
+    }
+    const pixels = try bitmap.painted();
+    if (pixels.len == 0) return;
+    var own = source;
+    // "When a canvas or CanvasRenderingContext2D object is drawn onto itself, the drawing model requires the source to be copied before the image is drawn".
+    const copied: ?[]u8 = if (source.pixels.ptr == pixels.ptr) try state.allocator.dupe(u8, pixels) else null;
+    defer if (copied) |copy| state.allocator.free(copy);
+    if (copied) |copy| own.pixels = copy;
+    const Now = struct {
+        state: *Context2D,
+        source: *const image_sources.ImageSource,
+        from: *const [4]f64,
+        to: *const [4]f64,
+
+        fn paint(self: @This(), onto: *image_sources.OutputBitmap) error{OutOfMemory}!void {
+            var painter: canvas_drawing.Painter = try .init(self.state.allocator, onto);
+            defer painter.deinit();
+            return painter.drawImage(self.state, self.source, self.from, self.to);
+        }
+    };
+    return bitmap.paintNow(own.space, Now{ .state = state, .source = &own, .from = &from, .to = &to }, Now.paint);
 }
 
 // ---------------------------------------------------------------------------
@@ -1255,7 +1335,7 @@ pub fn runContextLostSteps(document: *runtime.Instance, frame: update_the_render
         // 13.6. Attempt to restore context by creating a backing storage
         //       using context's attributes and associating them with context.
         //       If this fails, then abort these steps.
-        live_state.bitmap.resize(width, height) catch continue;
+        live_state.bitmap.resize(width, height);
 
         // 13.7. Set context's context lost to false.
         live_state.context_lost = false;
@@ -1314,104 +1394,174 @@ test "fillRect paints whole pixels exactly and a half-covered pixel at half alph
     const allocator = std.testing.allocator;
     var state = Context2D.init(allocator);
     defer state.deinit();
-    try state.bitmap.resize(3, 1);
+    state.bitmap.resize(3, 1);
     state.drawing.fill_style = .{ .color = .{ .r = 255, .g = 0, .b = 0, .a = 255 } };
-    fillRect(&state, 0, 0, 1.5, 1);
-    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, state.bitmap.pixels[0..4]);
-    try std.testing.expectEqualSlices(u8, &.{ 128, 0, 0, 128 }, state.bitmap.pixels[4..8]);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, state.bitmap.pixels[8..12]);
+    try fillRect(&state, 0, 0, 1.5, 1);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255, 128, 0, 0, 128, 0, 0, 0, 0 }, try state.bitmap.painted());
     // A negative size draws on the other side of the corner.
-    fillRect(&state, 3, 1, -1, -1);
-    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, state.bitmap.pixels[8..12]);
+    try fillRect(&state, 3, 1, -1, -1);
+    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, (try state.bitmap.painted())[8..12]);
 }
 
 test "clearRect clears what it covers; strokeRect traces the rectangle's outline" {
     const allocator = std.testing.allocator;
     var state = Context2D.init(allocator);
     defer state.deinit();
-    try state.bitmap.resize(4, 4);
-    state.drawing.fill_style = .{ .color = Color.black };
-    fillRect(&state, 0, 0, 4, 4);
-    clearRect(&state, 1, 1, 2, 2);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255 }, state.bitmap.pixels[0..4]);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, state.bitmap.pixels[(1 * 4 + 1) * 4 ..][0..4]);
-    clearRect(&state, 0, 0, 4, 4);
+    state.bitmap.resize(4, 4);
+    try fillRect(&state, 0, 0, 4, 4);
+    try clearRect(&state, 1, 1, 2, 2);
+    const filled = try state.bitmap.painted();
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255 }, filled[0..4]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, filled[(1 * 4 + 1) * 4 ..][0..4]);
+    try clearRect(&state, 0, 0, 4, 4);
     // A 1-wide stroke of the rectangle (0.5, 0.5)-(3.5, 3.5) covers the
     // edge pixels exactly and leaves the middle.
-    strokeRect(&state, 0.5, 0.5, 3, 3);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255 }, state.bitmap.pixels[0..4]);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, state.bitmap.pixels[(1 * 4 + 1) * 4 ..][0..4]);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255 }, state.bitmap.pixels[(3 * 4 + 3) * 4 ..][0..4]);
+    try strokeRect(&state, 0.5, 0.5, 3, 3);
+    const traced = try state.bitmap.painted();
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255 }, traced[0..4]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, traced[(1 * 4 + 1) * 4 ..][0..4]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255 }, traced[(3 * 4 + 3) * 4 ..][0..4]);
 }
 
-test "a rectangle of any place and size gives the pixels that its cover of each one gives" {
-    const allocator = std.testing.allocator;
-    var prng = std.Random.DefaultPrng.init(1974);
-    const random = prng.random();
-    var expected: [13 * 11][4]u8 = undefined;
-    for (0..4000) |turn| {
-        var state = Context2D.init(allocator);
-        defer state.deinit();
-        try state.bitmap.resize(13, 11);
-        state.settings.alpha = random.boolean();
-        random.bytes(state.bitmap.drawable());
-        // (Premultiplied: no color is more than its alpha.)
-        for (image_sources.asPixels(state.bitmap.drawable())) |*pixel| {
-            if (!state.settings.alpha) pixel[3] = 255;
-            for (pixel[0..3]) |*channel| channel.* = @min(channel.*, pixel[3]);
-        }
-        @memcpy(&expected, image_sources.asPixels(state.bitmap.drawable()));
-        if (random.boolean()) state.drawing.transform = .{ .a = random.float(f64) * 4 - 2, .d = 1.5, .e = @floatFromInt(random.intRangeAtMost(i32, -3, 9)), .f = random.float(f64) };
-        if (turn % 4 == 0) {
-            var path: canvas_path.Path = .{};
-            defer path.deinit(allocator);
-            try (canvas_path.Builder{ .allocator = allocator, .path = &path }).rect(2, 1, 7, 8);
-            try state.clip(path.commands.items, ._nonzero_);
-        }
-        var at: [4]f64 = undefined;
-        for (&at) |*number| number.* = if (random.boolean()) @floatFromInt(random.intRangeAtMost(i32, -4, 16)) else random.float(f64) * 20 - 4;
-        const color: Color = .{ .r = random.int(u8), .g = random.int(u8), .b = random.int(u8), .a = if (random.boolean()) 255 else random.int(u8) };
-        state.drawing.fill_style = .{ .color = color };
-        const is_clear = random.boolean();
-        // Each pixel by itself, as the two are defined.
-        const exact = exactPainting(&state).?;
-        const rect = exact.clipped(mapped(exact.transform, at[0], at[1], at[2], at[3]));
-        for (&expected, 0..) |*pixel, i| {
-            const covered = rect.coverage(i % 13, i / 13);
-            if (covered <= 0) continue;
-            if (!is_clear) {
-                image_sources.sourceOver(pixel, color.premultipliedSource(covered));
-                continue;
-            }
-            const keep: u8 = @intFromFloat(@round((1 - covered) * 255));
-            for (pixel) |*channel| channel.* = image_sources.premultiply(channel.*, keep);
-            if (!state.settings.alpha) pixel[3] = 255;
-        }
-        if (is_clear) clearRect(&state, at[0], at[1], at[2], at[3]) else fillRect(&state, at[0], at[1], at[2], at[3]);
-        try std.testing.expectEqualSlices([4]u8, &expected, image_sources.asPixels(state.bitmap.drawable()));
-    }
-}
-
-test "a canvas that nobody has drawn on since it was cleared is not cleared again" {
+test "what a bitmap has nobody makes before it is asked for, and what is cleared or covered whole is forgotten" {
     const allocator = std.testing.allocator;
     var state = Context2D.init(allocator);
     defer state.deinit();
-    try state.bitmap.resize(8, 8);
-    try std.testing.expectEqual(.transparent, state.bitmap.cleared.?);
-    fillRect(&state, 1, 1, 2, 2);
-    try std.testing.expectEqual(null, state.bitmap.cleared);
-    clearRect(&state, 1, 1, 2, 2);
-    try std.testing.expectEqual(null, state.bitmap.cleared);
-    clearRect(&state, -1, 0, 10, 8);
-    try std.testing.expectEqual(.transparent, state.bitmap.cleared.?);
-    // (Nor is a part of it.)
-    clearRect(&state, 0.5, 1, 2, 2);
-    try std.testing.expectEqual(.transparent, state.bitmap.cleared.?);
-    // Without alpha it is another color that a cleared pixel has.
+    state.bitmap.resize(4, 4);
+    try std.testing.expect(state.bitmap.isTransparent());
+    const drawing = &state.bitmap.drawing;
+    // Part of nothing is cleared.
+    try clearRect(&state, 1, 1, 2, 2);
+    try std.testing.expect(drawing.isEmpty());
+    try (canvas_path.Builder{ .allocator = allocator, .path = &state.path }).arc(2, 2, 1, 0, 6, false);
+    try fill(&state, null, ._nonzero_);
+    try stroke(&state, null);
+    // The circle is there once, for both of them.
+    try std.testing.expectEqual([2]usize{ 2, 1 }, [2]usize{ drawing.ops.items.len, drawing.paths.items.len });
+    try std.testing.expectEqual(0, state.bitmap.pixels.len);
+    // Not all of it, and then all of it.
+    try clearRect(&state, 0, 0, 4, 3);
+    try std.testing.expectEqual(3, drawing.ops.items.len);
+    state.drawing.transform = state.drawing.transform.scale(2, 2);
+    try clearRect(&state, 0, 0, 2, 2);
+    try std.testing.expect(drawing.isEmpty() and state.bitmap.isTransparent());
+    try fill(&state, null, ._nonzero_);
+    try fillRect(&state, -1, -1, 9, 9);
+    try std.testing.expectEqual(1, drawing.ops.items.len);
+    // One that lets something through covers nothing, and a clip leaves some as it is.
+    state.drawing.fill_style = .{ .color = .{ .r = 9, .g = 9, .b = 9, .a = 254 } };
+    try fillRect(&state, -1, -1, 9, 9);
+    try state.clip(state.path.commands.items, ._nonzero_);
+    try clearRect(&state, -1, -1, 9, 9);
+    try std.testing.expectEqual(3, drawing.ops.items.len);
+    try std.testing.expectEqual(0, state.bitmap.pixels.len);
+    // An opaque one is black, whatever is cleared.
+    state.reset();
     state.settings.alpha = false;
-    clearRect(&state, 0, 0, 8, 8);
-    try std.testing.expectEqual(.opaque_black, state.bitmap.cleared.?);
-    for (0..64) |i| try std.testing.expectEqual([4]u8{ 0, 0, 0, 255 }, state.bitmap.pixels[i * 4 ..][0..4].*);
+    state.clearBitmap();
+    try clearRect(&state, 0.5, 0.5, 2, 2);
+    for (std.mem.bytesAsSlice([4]u8, try state.bitmap.painted())) |pixel| try std.testing.expectEqual([4]u8{ 0, 0, 0, 255 }, pixel);
+}
+
+test "a list that grows without end is painted" {
+    const allocator = std.testing.allocator;
+    var state = Context2D.init(allocator);
+    defer state.deinit();
+    state.bitmap.resize(2, 1);
+    var longest: usize = 0;
+    for (0..40_000) |i| {
+        state.drawing.fill_style = .{ .color = .{ .r = @truncate(i), .g = @truncate(i >> 8), .b = 0, .a = 255 } };
+        try fillRect(&state, 1, 0, 1, 1);
+        longest = @max(longest, state.bitmap.drawing.ops.items.len);
+    }
+    try std.testing.expect(longest < 1 << 14);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 39_999 & 255, 39_999 >> 8, 0, 255 }, try state.bitmap.painted());
+}
+
+test "a colour and a font that were set before are known, and what is none changes nothing" {
+    const allocator = std.testing.allocator;
+    var state = Context2D.init(allocator);
+    defer state.deinit();
+    for ([_][]const u8{ "red", "red", "", "rgba(0, 0, 255, 0.3)", "no colour", "rgba(0, 0, 255, 0.3)", "#ff0000", "red", "RED" }) |text| {
+        const before = state.drawing.fill_style.color;
+        try state.setColor(.fill, text, null);
+        try std.testing.expectEqual(parseColor(text) orelse before, state.drawing.fill_style.color);
+    }
+    for ([_][]const u8{ "12px serif", "bold 9px/2 Arial", "12px serif", "", "12 serif", "italic 1in x", "12px serif", "10px sans-serif", "2px a", "3px a", "4px a", "12px serif" }) |text| {
+        var is_relative = false;
+        const font = try parseFont(allocator, text, null, &is_relative);
+        defer if (font) |own| allocator.free(own);
+        try state.setFont(text, null);
+        if (font) |own| try std.testing.expectEqualStrings(own, state.drawing.font orelse DrawingState.initial_font);
+    }
+}
+
+test "a colour and a font that were set a moment ago are not parsed again (GitHub #2003)" {
+    const allocator = std.testing.allocator;
+    var state = Context2D.init(allocator);
+    defer state.deinit();
+    for (0..50) |_| {
+        for ([_][]const u8{ "#36c", "red", "rgba(75, 192, 192, 0.2)", "hsl(10 50% 50%)" }) |text| {
+            try state.setColor(.fill, text, null);
+            try state.setColor(.stroke, text, null);
+            try state.setShadowColor(text, null);
+        }
+        for ([_][]const u8{ "12px sans-serif", "italic 20px Arial" }) |text| try state.setFont(text, null);
+    }
+    try std.testing.expectEqual(4 + 2, state.parses);
+    try std.testing.expectEqualStrings("italic 20px Arial", state.drawing.font.?);
+    // What depends on the canvas's own style is read each time: it may be another one now.
+    const before = state.parses;
+    for (0..3) |_| for ([_][]const u8{ "currentcolor", "CanvasText", "color-mix(in srgb, currentcolor, red)" }) |text| try state.setColor(.fill, text, null);
+    try std.testing.expectEqual(before + 9, state.parses);
+    // One that is none changes nothing, however often it is asked for.
+    try state.setColor(.fill, "red", null);
+    try state.setColor(.fill, "reddish", null);
+    try std.testing.expectEqual(Color{ .r = 255, .g = 0, .b = 0, .a = 255 }, state.drawing.fill_style.color);
+}
+
+test "a colour and a font that are said by an element are none where there is no element" {
+    const allocator = std.testing.allocator;
+    var state = Context2D.init(allocator);
+    defer state.deinit();
+    try state.setColor(.fill, "red", null);
+    try state.setFont("17px Arial", null);
+    for ([_][]const u8{ "rgb(calc(1em / 1px) 0 0)", "color(srgb calc(1EM / 1px) 0 0)", "color-mix(in srgb, blue calc(1% * random(1, 50)), red)" }) |text| try state.setColor(.fill, text, null);
+    for ([_][]const u8{ "calc(10px * sibling-index()) serif", "calc(1px * Sibling-Count()) serif" }) |text| try state.setFont(text, null);
+    try std.testing.expectEqual(Color{ .r = 255, .g = 0, .b = 0, .a = 255 }, state.drawing.fill_style.color);
+    try std.testing.expectEqualStrings("17px Arial", state.drawing.font.?);
+    // All the others are what they are without one too, and a text that ends too early is ended.
+    for ([_][]const u8{ "rgb(0, 255, 0", "color-mix(in srgb, #0f0, #0f0)", "rgb(from #0f0 r g b)", "rgb(from lime r g b / alpha)", "color(srgb 0 1 0)" }) |text| {
+        try state.setColor(.fill, "red", null);
+        try state.setColor(.fill, text, null);
+        const color = state.drawing.fill_style.color;
+        try std.testing.expectEqual([4]u8{ 0, 255, 0, 255 }, [4]u8{ color.r, color.g, color.b, color.a });
+    }
+}
+
+test "a picture with more colours than the canvas's space keeps them where the canvas has numbers beyond its own" {
+    const allocator = std.testing.allocator;
+    var state = Context2D.init(allocator);
+    defer state.deinit();
+    state.settings.color_type = ._float16_;
+    state.bitmap.resize(4, 1);
+    state.clearBitmap();
+    state.drawing.fill_style = .{ .color = .{ .r = 10, .g = 20, .b = 30, .a = 255 } };
+    try fillRect(&state, 0, 0, 1, 1);
+    // The red of display-p3, all of it and half of it.
+    const red = [_]u8{ 255, 0, 0, 255, 255, 0, 0, 128 };
+    const source: image_sources.ImageSource = .{ .width = 2, .height = 1, .pixels = &red, .alpha = .straight, .space = .display_p3, .origin_clean = true };
+    try drawImage(&state, source, .{ 0, 0, 2, 1 }, .{ 1, 0, 2, 1 });
+    var bytes: [4][4]u8 = undefined;
+    try state.bitmap.read(0, 0, 4, .{ .bytes = &bytes }, .display_p3);
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, bytes[1]);
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 128 }, bytes[2]);
+    // What it is not on is as it was, and each colour is also the nearest one that the canvas has a byte for.
+    try state.bitmap.read(0, 0, 4, .{ .bytes = &bytes }, .srgb);
+    try std.testing.expectEqual([4][4]u8{ .{ 10, 20, 30, 255 }, .{ 255, 0, 0, 255 }, .{ 255, 0, 0, 128 }, .{ 0, 0, 0, 0 } }, bytes);
+    var halves: [4][4]f16 = undefined;
+    try state.bitmap.read(0, 0, 4, .{ .halves = &halves }, .srgb);
+    try std.testing.expect(halves[1][0] > 1.09 and halves[1][1] < -0.2);
 }
 
 test "save and restore carry the matrix and the clipping region; reset ends both and empties the path" {
@@ -1468,40 +1618,4 @@ test "createPattern's repetition: the four values, the empty string, nothing els
     try std.testing.expectEqual(Repetition.no_repeat, parseRepetition("no-repeat").?);
     try std.testing.expect(parseRepetition("Repeat") == null);
     try std.testing.expect(parseRepetition("repeat ") == null);
-}
-
-test "exactPainting: an axis-aligned matrix, and a clip only as a whole-pixel rectangle" {
-    const allocator = std.testing.allocator;
-    var state = Context2D.init(allocator);
-    defer state.deinit();
-    try std.testing.expect(exactPainting(&state).?.clip == null);
-    state.drawing.transform = state.drawing.transform.rotate(0.1);
-    try std.testing.expect(exactPainting(&state) == null);
-    state.drawing.transform = .identity;
-    var path: canvas_path.Path = .{};
-    defer path.deinit(allocator);
-    // rect() and the same four lines back to the start are rectangles.
-    try (canvas_path.Builder{ .allocator = allocator, .path = &path }).rect(10, 10, 20, 20);
-    try state.clip(path.commands.items, ._nonzero_);
-    path.clear();
-    const lines: canvas_path.Builder = .{ .allocator = allocator, .path = &path };
-    try lines.moveTo(0, 0);
-    try lines.lineTo(0, 15);
-    try lines.lineTo(100, 15);
-    try lines.lineTo(100, 0);
-    try lines.lineTo(0, 0);
-    try state.clip(path.commands.items, ._evenodd_);
-    const exact = exactPainting(&state).?;
-    try std.testing.expectEqual(Rect{ .left = 10, .top = 10, .right = 30, .bottom = 15 }, exact.clip.?);
-    // A fractional edge, or a curve, is no exact clip.
-    path.clear();
-    try (canvas_path.Builder{ .allocator = allocator, .path = &path }).rect(0.5, 0, 10, 10);
-    try state.save();
-    try state.clip(path.commands.items, ._nonzero_);
-    try std.testing.expect(exactPainting(&state) == null);
-    state.restore();
-    path.clear();
-    try (canvas_path.Builder{ .allocator = allocator, .path = &path }).arc(5, 5, 5, 0, 1, false);
-    try state.clip(path.commands.items, ._nonzero_);
-    try std.testing.expect(exactPainting(&state) == null);
 }

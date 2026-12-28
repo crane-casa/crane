@@ -583,6 +583,8 @@ pub const protocol = struct {
         c.system_trust_store = .emulated;
         // Reserved address space for each Browser's heap (6.11): kit/posix.
         c.address_space = .native;
+        // A thread's class of service (6.4): kit/posix.
+        c.thread_qos = posix.thread_qos;
         // The remote debugging transport (6.12): kit/posix's loopback
         // listener and inherited pipes.
         if (devtools_transport_built_in) c.devtools_transport = .native;
@@ -918,6 +920,7 @@ pub const protocol = struct {
     pub const textMetrics = layout_ops.textMetrics;
     pub const measureText = layout_ops.measureText;
     pub const textInk = layout_ops.textInk;
+    pub const textGlyphs = layout_ops.textGlyphs;
     pub const clientRects = layout_ops.clientRects;
     pub const mapRect = layout_ops.mapRect;
     pub const scrollPosition = layout_ops.scrollPosition;

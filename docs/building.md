@@ -90,9 +90,17 @@ zig build build-cost -j2 -- --build=crane --against=docs/research/compile-figure
 
 It fails at 12 GB (`--limit=<bytes>` for another limit), and when the build holds a tenth more than in the last record of the same build, system and `-j` in the file. `--history=<file> --commit=<sha>` adds its own record. [`docs/research/compile-figures.jsonl`](research/compile-figures.jsonl) has the builds of commit `2b527ac0d`, from before the work on [#1453](https://github.com/crane-casa/crane/issues/1453), and those since.
 
+### The C libraries, sixteen files at a time
+
+What the compiler does for a small C file is mostly to read the headers. So the files of BoringSSL, mbedTLS, curl, libwebp and dav1d are compiled in units: a file that includes sixteen of them is compiled as one (`inUnits` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig)). That is for a build without optimization. A release compiles them one by one: its functions would be copied into those of their unit, and it would be another program. Some files stand alone, in a list beside each library: a file that gives a name of its own to another thing than a file before it, and one that says to the system's headers what it wants of them, by a macro before the first one.
+
+A new version of a library may bring one more of either. The first kind does not compile, and the error names it; nor does a file that gives a macro another meaning, which the files behind it would get. The second kind compiles and gets other functions than it asks for, without a word, so `zig build check-c-files`, one of the lints, looks for it.
+
+V8's wrapper, one large C++ file, is compiled once for all programs of a Debug build.
+
 ### A Debug build in parts
 
-Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into four parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. So is every Debug `crane`, `crane-lib` and `crane-webdriver` made, and every test program with the browser in it.
+Where LLVM makes the code of a Debug build, the build does not have the compiler make the whole program in one process. Zig's own work on it is one process, which ends with a file of the whole program for LLVM. `tools/llvm_parts` cuts the file into 64 parts and compares them with it. LLVM then makes an object of each part, a process each, and one more links them. A part has nothing in it that another part changes, so after a change LLVM gets only the parts that the change is in, one or two of them, and the build takes the objects of all others from the time before. So is every Debug `crane`, `crane-lib` and `crane-webdriver` made, and every test program with the browser in it.
 
 LLVM makes it on every target but x86-64 Linux, where the compiler has a back end of its own for a Debug program. There only a program without debug information (`-Dstrip-programs`, `-Dstrip-tests`) and one with the thread checker go through LLVM: without debug information that back end can take the wrong branch after a comparison of two floats ([#1861](https://github.com/crane-casa/crane/issues/1861)).
 
@@ -104,6 +112,33 @@ On arm64 Linux and on macOS a Debug build has no debug information by default. W
 | `-Dstrip-programs=false`, with debug information | 6.2 minutes, 9.6 GB; then 3.8 minutes, 9.5 GB | 3.2 minutes, 6.5 GB; then 2.4 minutes, 6.5 GB |
 
 What a crash or a failed test says then has no names, and a line of it says which option gives them: `-Dstrip-programs=false` for a program, `-Dstrip-tests=false` for a test file. `-Dllvm-parts=<n>` sets the number of the parts; with 0 the compiler makes the program in one process as it does everywhere else.
+
+### A compiler that stays
+
+Whoever changes a line and wants to know whether the tests still pass gets the answer in seconds with `-Dstay`. The build leaves the compiler of each test program behind when it ends, and the next build asks it:
+
+```bash
+zig build test-launch -j4 -Dspec=dom -Dstay                                       # once: as long as ever
+zig build test-launch -j4 -Dspec=dom -Dstay -- --filter='remove_child_test*'      # after each edit
+```
+
+What stands after `--` is given to the test launcher. `-Dtest-filter` does the same, but another option is another configuration of the build, which takes longer than the change.
+
+The compiler takes a change up where it was, in a second or two. The tests of `src/dom`, from the save to the linked programs, in the middle of sixty commits of one week in December 2026 that were taken back and put again one after the other, on machines that had other work too:
+
+| | without `-Dstay` | with it | a mistake is told |
+| :--- | :--- | :--- | :--- |
+| Linux x86_64 | 1,049 billion instructions | 5 billion, 1.4 seconds | after 1.6 seconds |
+| Linux arm64 | 1,099 billion instructions | 93 billion, 10 seconds | after 3 seconds |
+| macOS arm64 | 1,177 billion instructions | 169 billion, 8 seconds | after 4 seconds |
+
+A change of the build itself begins the programs from nothing, and on x86_64 one of a C or C++ file too.
+
+- **On Linux x86_64** the compiler makes the machine code itself, and puts the changed functions into the program that it linked before (`tools/llvm_parts/patched.zig`). The program has the names of its functions, and a trace may say wrong lines: the launcher says so when a test fails.
+- **On arm64 and on macOS** LLVM makes the code. It gets the parts of the program that are others, one to four of 64, and the program is linked anew.
+- **It holds memory:** about 3 GB for the tests of `dom`, 6 for those of `html`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than eight stay in one cache.
+- **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program sixteen times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
+- **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
 
 ## Getting V8
 

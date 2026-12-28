@@ -250,6 +250,8 @@ test "import() in a large script resolves against the script" {
 }
 
 extern fn crane_test_hold_script_streams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) void;
+/// How many texts the process's threads parse at a time.
+extern fn crane_test_script_stream_slots() usize;
 /// How many parses the agent keeps: those that run, and those that somebody has still to take or to let go.
 extern fn crane_test_live_script_streams(agent: *anyopaque) usize;
 
@@ -532,7 +534,10 @@ test "a script that is parsed ahead of its element is decoded once" {
 test "of more scripts than may be parsed at a time each has its turn, before the parser comes to it" {
     const script = try libraryThen(60_000, "ran('large');");
     defer testing.allocator.free(script);
-    const count = 10;
+    // (Sixteen at most: V8's platform has no more threads.)
+    const count = 24;
+    const at_a_time = crane_test_script_stream_slots();
+    try testing.expect(at_a_time >= 4 and at_a_time < count);
     var routes: [count + 2]http.Route = undefined;
     var paths: [count][16]u8 = undefined;
     var behind: std.ArrayList(u8) = .empty;
@@ -553,8 +558,8 @@ test "of more scripts than may be parsed at a time each has its turn, before the
     defer gate.open();
     const waiting: Waiting = .{ .page = page, .gate = &gate };
     try page.browser.current_context.?.runScript("const f = document.createElement('iframe'); f.src = '/frame.html'; document.body.append(f);");
-    // Four run at a time in a process. All the others are there too, but for the script that the parser waits for.
-    try waiting.turnUntilHandedOver(4);
+    // As many run as there may be in a process. All the others are there too, but for the script that the parser waits for.
+    try waiting.turnUntilHandedOver(@intCast(at_a_time));
     const fetching: give_up.Deadline = .default();
     while (page.browser.event_loop.?.fetches.?.inFlight() > 1) {
         if (!fetching.on("the scripts")) return error.TestUnexpectedResult;
@@ -566,9 +571,46 @@ test "of more scripts than may be parsed at a time each has its turn, before the
     try waiting.goOn();
     const said = try waiting.said("frames[0].seen.join()");
     defer testing.allocator.free(said);
-    try testing.expectEqualStrings("first,large,large,large,large,large,large,large,large,large,large", said);
+    try testing.expectStringStartsWith(said, "first,large,");
+    try testing.expectEqual(@as(usize, count), std.mem.count(u8, said, ",large"));
     try testing.expectEqual(@as(u32, count), gate.reached.load(.acquire));
     try waiting.turnUntilNoneIsKept();
+}
+
+test "large modules that come together are parsed at a time, as many as the process has threads for" {
+    // A page's modules are there within a few milliseconds of each other, and no more than four of them were parsed by other threads: the page's own parsed the rest.
+    const count = 10;
+    const at_a_time = crane_test_script_stream_slots();
+    if (at_a_time < count) {
+        std.debug.print("SKIPPED: this machine has threads for {d} parses alone\n", .{at_a_time});
+        return error.SkipZigTest;
+    }
+    const module = try libraryThen(60_000, "seen.push('module');");
+    defer testing.allocator.free(module);
+    var routes: [count + 1]http.Route = undefined;
+    var paths: [count][16]u8 = undefined;
+    var importing: std.ArrayList(u8) = .empty;
+    defer importing.deinit(testing.allocator);
+    for (&paths, routes[0..count], 0..) |*path, *route, index| {
+        route.* = .{ .path = try std.fmt.bufPrint(path, "/large{d}.js", .{index}), .body = module };
+        try importing.print(testing.allocator, "import '{s}';", .{route.path});
+    }
+    routes[count] = .{ .path = "/all.js", .body = importing.items };
+    const page = try Page.open(testing.allocator, &routes, listening);
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    var gate: Gate = .{};
+    gate.close(page.browser);
+    defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+    defer gate.open();
+    try page.browser.current_context.?.runScript("seen.length = 0; import('/all.js').then(() => seen.push('all'));");
+    try gate.turnUntilReached(page.browser, count);
+    gate.open();
+    try loop_settle.settle(page.browser);
+    const said = try page.said();
+    defer testing.allocator.free(said);
+    try testing.expectEqual(@as(usize, count), std.mem.count(u8, said, "module\n"));
+    try testing.expectStringEndsWith(said, "module\nall");
 }
 
 test "what was parsed for a script that never comes, or that comes otherwise, is let go of" {

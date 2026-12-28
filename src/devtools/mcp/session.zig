@@ -254,6 +254,24 @@ pub const Page = struct {
     /// Page, Runtime, Network and Log enabled on its session (`initPages`).
     initialized: bool = false,
     closed: bool = false,
+    /// The last call that had begun by then (`Session.calls`).
+    closed_at: u64 = 0,
+    /// A tool has asked the browser to close it, and has no answer yet: it is not there for who counts the pages that stay.
+    closing: bool = false,
+    /// A tool works on it (tools.zig `Context.use`).
+    in_use: bool = false,
+    /// The wait that tool's action runs under (wait.zig), if any.
+    watch: ?*Watch = null,
+    /// Its heap snapshot capture (tools/memory.zig), if any.
+    heap_capture: ?*HeapCapture = null,
+    /// Its file-chooser interception wait (tools/input.zig), if any.
+    file_chooser: ?*FileChooserWait = null,
+    /// The page was there before this client, and may load still: that of the
+    /// command line, say, whose site has not answered yet (GitHub #2067).
+    /// `asked`: a tool asks the browser. `loads`: it does, and
+    /// `Crane._craneLoaded` will say when it is over. tools/pages.zig
+    /// `awaitStart` has it.
+    start: enum { unknown, asked, loads, over } = .over,
     /// Its page has ended, and not by a client's wish: the browser holds what
     /// it is asked until it is reloaded or navigated (GitHub #831).
     crashed: bool = false,
@@ -262,6 +280,11 @@ pub const Page = struct {
     /// How often it crashed: whether it did in a call (tools.zig `call`).
     crashes: u32 = 0,
     dialog: ?Dialog = null,
+    /// How many it has opened: whether one is still that one.
+    dialogs: u32 = 0,
+    /// The page of the same thread in whose dialog that thread stands (`Crane._craneHeld`): one that this page has opened, say, or that has
+    /// opened it. As long as a tool that is at work there has not answered it, this one answers nothing either (`standsIn`).
+    held_by: ?*Page = null,
     /// The loaderId of the main frame's newest document (Page.frameNavigated's),
     /// the one `new_document` is about; null before the first. OWNED.
     loader_id: ?[]u8 = null,
@@ -306,6 +329,9 @@ pub const Page = struct {
     /// (logpoints.initUniverse), its Debugger enabled. OWNED; a tool asks for
     /// `universe`.
     debugger_session_id: ?[]u8 = null,
+    /// The one that is over, whose end is told before the page's own where a page closes: a question that was asked on it waits for that
+    /// (`Session.fateOf`). OWNED.
+    former_debugger_session_id: ?[]u8 = null,
     /// set_logpoints' scripts and logpoints (logpoints.zig).
     logpoints: logpoints_mod.State = .{},
     /// configure_webauthn's authenticator (McpPage's #webAuthnEnabled,
@@ -444,6 +470,7 @@ pub const Page = struct {
         self.uids.deinit(allocator);
         self.emulation.deinit(allocator);
         if (self.debugger_session_id) |id| allocator.free(id);
+        if (self.former_debugger_session_id) |id| allocator.free(id);
         self.logpoints.deinit(allocator);
         self.webauthn.deinit(allocator);
     }
@@ -524,6 +551,21 @@ pub const Page = struct {
         return self.main_frame_id orelse self.target_id;
     }
 
+    /// The page whose open dialog this one stands in: itself, or another of its thread. Null where it goes on.
+    pub fn standsIn(self: *const Page) ?*const Page {
+        if (self.dialog != null) return self;
+        const other = self.held_by orelse return null;
+        return if (other.dialog != null and !other.closed and !other.crashed) other else null;
+    }
+
+    /// Which dialog that is, for a tool that has to end. Null: none is open.
+    pub fn dialogText(self: *const Page, arena: Allocator) Allocator.Error!?[]const u8 {
+        const page = self.standsIn() orelse return null;
+        const dialog = page.dialog.?;
+        if (page == self) return try std.fmt.allocPrint(arena, "A dialog is open ({s}: {s}).", .{ dialog.type, dialog.message });
+        return try std.fmt.allocPrint(arena, "A dialog is open on page {d} ({s}: {s}).", .{ page.id, dialog.type, dialog.message });
+    }
+
     pub fn clearDialog(self: *Page, allocator: Allocator) void {
         if (self.dialog) |d| {
             allocator.free(d.type);
@@ -565,18 +607,19 @@ pub const Session = struct {
     /// new_page's isolated contexts by name: the browserContextId.
     isolated_contexts: std.StringArrayHashMapUnmanaged([]u8) = .empty,
     next_isolated_context: u32 = 1,
-    /// The wait a tool's action runs under (wait.zig), if any.
-    watch: ?*Watch = null,
     /// Test builds only: how many `waitUntil` calls reached their deadline
     /// with their event still to come - what a test reads to assert that a
     /// wait ended at its event, not at its timeout (an order, counted:
     /// tests/AGENTS.md "Tests check instruction counts and events, never
     /// elapsed time").
     given_up_waits: if (builtin.is_test) u32 else void = if (builtin.is_test) 0 else {},
-    /// Active heap snapshot capture (tools/memory.zig), if any.
-    heap_capture: ?*HeapCapture = null,
-    /// Active file-chooser interception wait (tools/input.zig), if any.
-    file_chooser: ?*FileChooserWait = null,
+    /// The tools that are at work, each by its number (`beginWork`): what one of them may still have a pointer to stays.
+    at_work: std.ArrayList(u64) = .empty,
+    calls: u64 = 0,
+    /// How a tool that waits lets the server's other clients at the session (`Watcher.turns`). Null: it has the session to itself.
+    turns: ?Client.Turns = null,
+    /// A tool makes an isolated context: another one that asks for it by its name waits for that.
+    makes_context: bool = false,
     /// What the server says of its tools, once a client has asked
     /// (`definitions`).
     made_definitions: ?tools_mod.Definitions = null,
@@ -723,6 +766,8 @@ pub const Session = struct {
             self.allocator.destroy(p);
         }
         self.pages.deinit(self.allocator);
+        self.at_work.deinit(self.allocator);
+        self.client.expected.deinit(self.allocator);
         var it = self.isolated_contexts.iterator();
         while (it.next()) |e| {
             self.allocator.free(e.key_ptr.*);
@@ -817,13 +862,16 @@ pub const Session = struct {
         if (answer.errorMessage()) |message| log.warn("mcp: downloads are not saved: {s}", .{message});
     }
 
-    /// Free the closed pages (at a call's start) that no call works on.
+    /// Free the closed pages (at a call's start) that no call works on, or may know of.
     pub fn dropClosed(self: *Session) void {
         var i: usize = 0;
         while (i < self.pages.items.len) {
             const p = self.pages.items[i];
-            if (p.closed and p != self.selected and p.held == 0) {
+            if (p.closed and p != self.selected and p.held == 0 and !self.mayBeKnown(p)) {
                 _ = self.pages.orderedRemove(i);
+                for (self.pages.items) |other| if (other.held_by == p) {
+                    other.held_by = null;
+                };
                 p.deinit(self.allocator);
                 self.allocator.destroy(p);
                 continue;
@@ -835,6 +883,12 @@ pub const Session = struct {
     fn firstLive(self: *Session) ?*Page {
         for (self.pages.items) |p| if (!p.closed) return p;
         return null;
+    }
+
+    /// Whether `page` may be closed: another one stays.
+    pub fn staysWithout(self: *const Session, page: *const Page) bool {
+        for (self.pages.items) |p| if (p != page and !p.closed and !p.closing) return true;
+        return false;
     }
 
     /// The open pages, in id order.
@@ -991,7 +1045,12 @@ pub const Session = struct {
         // that speaks all the time others have their turn even so.
         const came = try self.client.pump(0);
         if (came) try self.initPages();
-        if (self.watcher) |watcher| return watcher.rest(if (came) @min(most_ms, 1) else most_ms, request.idle);
+        if (self.watcher) |watcher| {
+            const turns = self.client.turns;
+            self.client.turns = null;
+            defer self.client.turns = turns;
+            return watcher.rest(if (came) @min(most_ms, 1) else most_ms, request.idle);
+        }
         if (came) return;
         const ms: u64 = @intCast(@min(@max(most_ms, 1), 10));
         _ = try self.client.pump(ms * std.time.ns_per_ms);
@@ -1025,6 +1084,7 @@ pub const Session = struct {
     pub fn pageClosed(self: *Session, page: *Page) void {
         if (page.closed) return;
         page.closed = true;
+        page.closed_at = self.calls;
         self.move(&self.list_state);
         self.move(&self.pages_state);
     }
@@ -1065,13 +1125,12 @@ pub const Session = struct {
         self.event(method, params, session_id) catch |err| log.warn("mcp: event {s}: {t}", .{ method, err });
     }
 
-    /// What has become of the page of `session_id`: its own, or its universe's.
+    /// What has become of the page of `session_id`: its own, or its universe's, the one it had included.
     fn fateOf(context: *anyopaque, session_id: []const u8) client_mod.Fate {
         const self: *const Session = @ptrCast(@alignCast(context));
         for (self.pages.items) |page| {
-            if (!page.crashed and !page.closed) continue;
-            const its = std.mem.eql(u8, page.session_id, session_id) or if (page.debugger_session_id) |universe| std.mem.eql(u8, universe, session_id) else false;
-            if (its) return if (page.closed) .closed else .crashed;
+            for ([_]?[]const u8{ page.session_id, page.debugger_session_id, page.former_debugger_session_id }) |its| if (std.mem.eql(u8, its orelse continue, session_id))
+                return if (page.closed) .closed else if (page.crashed) .crashed else if (page.dialog != null) .stands else if (page.standsIn() != null) .held else .open;
         }
         return .open;
     }
@@ -1106,6 +1165,7 @@ pub const Session = struct {
                 try replace(self.allocator, &known.session_id, str(p.get("sessionId")));
                 try replace(self.allocator, &known.url, str(info.get("url")));
                 try replace(self.allocator, &known.title, str(info.get("title")));
+                known.start = .unknown;
                 return self.initPage(known);
             }
             // TargetManager #onAttachedToTarget: during the initial attach,
@@ -1120,9 +1180,12 @@ pub const Session = struct {
                 }
             }
             const page = try self.addPage(info, str(p.get("sessionId")));
+            if (self.initial_attach) page.start = .unknown;
             const opener = str(info.get("openerId"));
-            if (self.watch) |w| if (std.mem.eql(u8, opener, w.page.target_id)) try w.opened.append(self.allocator, page);
-            if (self.pageByTarget(opener)) |by| try self.happened(by, .page, page.id, null, null);
+            if (self.pageByTarget(opener)) |by| {
+                if (by.watch) |w| try w.opened.append(self.allocator, page);
+                try self.happened(by, .page, page.id, null, null);
+            }
             // At once: it may wait for its rules, and a tool for it.
             return self.initPage(page);
         }
@@ -1150,7 +1213,8 @@ pub const Session = struct {
             if (by_session.len != 0) for (self.pages.items) |page| {
                 const universe = page.debugger_session_id orelse continue;
                 if (!std.mem.eql(u8, universe, by_session)) continue;
-                self.allocator.free(universe);
+                if (page.former_debugger_session_id) |former| self.allocator.free(former);
+                page.former_debugger_session_id = universe;
                 page.debugger_session_id = null;
                 return;
             };
@@ -1176,12 +1240,20 @@ pub const Session = struct {
             if (page.watching_changes != 0 or page.watching_content != 0) try self.watchDocument(page);
             return;
         }
+        if (std.mem.eql(u8, method, "Crane._craneLoaded")) {
+            if (page.start != .unknown) page.start = .over;
+            return;
+        }
+        if (std.mem.eql(u8, method, "Crane._craneHeld")) {
+            page.held_by = self.pageByTarget(str(p.get("by")));
+            return;
+        }
         if (std.mem.eql(u8, method, "Crane._craneDocumentChanged")) {
             if (std.mem.eql(u8, str(p.get("what")), "content")) self.move(&page.content_state) else page.document_changes += 1;
             return;
         }
         if (std.mem.eql(u8, method, "HeapProfiler.addHeapSnapshotChunk")) {
-            if (self.heap_capture) |cap| {
+            if (page.heap_capture) |cap| {
                 if (std.mem.eql(u8, cap.session_id, session_id) and !cap.failed) {
                     cap.chunks.appendSlice(cap.allocator, str(p.get("chunk"))) catch {
                         cap.failed = true;
@@ -1191,7 +1263,7 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, method, "Page.javascriptDialogOpening")) {
-            if (self.watch) |w| if (w.page == page) {
+            if (page.watch) |w| {
                 w.dialog_detected = true;
                 if (w.dialog_action.forType(str(p.get("type")))) |action| {
                     // Dialog.accept/dismiss, not awaited; a handled dialog is
@@ -1208,8 +1280,9 @@ pub const Session = struct {
                     return self.dialogOpened(page, p, if (std.mem.eql(u8, action, "dismiss")) " (dismissed by the tool that was running)" else " (accepted by the tool that was running)");
                 }
                 w.aborted = true;
-            };
+            }
             page.clearDialog(self.allocator);
+            page.dialogs += 1;
             page.dialog = .{
                 .type = try self.allocator.dupe(u8, str(p.get("type"))),
                 .message = try self.allocator.dupe(u8, str(p.get("message"))),
@@ -1225,7 +1298,7 @@ pub const Session = struct {
             return;
         }
         if (std.mem.eql(u8, method, "Page.fileChooserOpened")) {
-            if (self.file_chooser) |fc| {
+            if (page.file_chooser) |fc| {
                 if (std.mem.eql(u8, fc.session_id, session_id) and !fc.opened) {
                     fc.opened = true;
                     fc.is_multiple = std.mem.eql(u8, str(p.get("mode")), "selectMultiple");
@@ -1238,7 +1311,7 @@ pub const Session = struct {
         }
         if (std.mem.eql(u8, method, "Page.loadEventFired")) {
             if (page.new_document == .committed) page.new_document = .loaded;
-            if (self.watch) |w| if (w.page == page and w.loaded_new_document) {
+            if (page.watch) |w| if (w.loaded_new_document) {
                 w.navigation_finished = true;
             };
             return;
@@ -1249,14 +1322,13 @@ pub const Session = struct {
             // load (`new_document`).
             if (!std.mem.eql(u8, str(p.get("frameId")), page.mainFrameId())) return;
             if (page.new_document == .committed) page.new_document = .loaded;
-            if (self.watch) |w| if (w.page == page and w.loaded_new_document) {
+            if (page.watch) |w| if (w.loaded_new_document) {
                 w.navigation_finished = true;
             };
             return;
         }
         if (std.mem.eql(u8, method, "Page.frameStartedNavigating") or std.mem.eql(u8, method, "Page.frameRequestedNavigation")) {
-            const w = self.watch orelse return;
-            if (w.page != page) return;
+            const w = page.watch orelse return;
             if (!std.mem.eql(u8, str(p.get("frameId")), page.mainFrameId())) return;
             const kind = str(p.get("navigationType"));
             if (std.mem.eql(u8, method, "Page.frameStartedNavigating") and (std.mem.eql(u8, kind, "sameDocument") or std.mem.eql(u8, kind, "historySameDocument"))) return;
@@ -1299,11 +1371,11 @@ pub const Session = struct {
             const loader_id = try self.allocator.dupe(u8, str(frame.get("loaderId")));
             if (page.loader_id) |old| self.allocator.free(old);
             page.loader_id = loader_id;
-            if (self.watch) |w| if (w.page == page) {
+            if (page.watch) |w| {
                 w.loaded_new_document = true;
                 w.navigation_started = true;
                 if (shown_again) w.navigation_finished = true;
-            };
+            }
             try self.happened(page, .navigation, 0, page.url, null);
             return;
         }
@@ -1446,9 +1518,44 @@ pub const Session = struct {
                 if (builtin.is_test) self.given_up_waits += 1;
                 return false;
             };
-            _ = try self.client.pump(@min(left_ns, 10 * std.time.ns_per_ms));
+            try self.pause(left_ns);
         }
         return true;
+    }
+
+    /// Who waits for something looks again after this: what the pages have said is recorded, and the server's other clients have had
+    /// their turn, for ten milliseconds or for `most_ns`. What the caller knew of another page than its own may be old afterwards.
+    pub fn pause(self: *Session, most_ns: u64) !void {
+        const slice_ns: u64 = 10 * std.time.ns_per_ms;
+        if (self.client.turns == null) {
+            _ = try self.client.pump(@min(most_ns, slice_ns));
+            return;
+        }
+        // Beside a page that speaks all the time others have their turn even so.
+        self.client.rest(if (try self.client.pump(0)) 1 else @min(most_ns, slice_ns));
+    }
+
+    /// A tool begins, or what reads a page as one does, until `endWork`: while it waits the server's other clients have their
+    /// turns (Client.Turns), and no page that it may know of is freed.
+    pub fn beginWork(self: *Session) !u64 {
+        try self.at_work.append(self.allocator, self.calls + 1);
+        self.calls += 1;
+        self.client.turns = self.turns;
+        return self.calls;
+    }
+
+    pub fn endWork(self: *Session, call: u64) void {
+        self.client.turns = null;
+        for (self.at_work.items, 0..) |one, i| if (one == call) {
+            _ = self.at_work.swapRemove(i);
+            return;
+        };
+    }
+
+    /// Whether a tool is at work that began before `page` was closed.
+    fn mayBeKnown(self: *const Session, page: *const Page) bool {
+        for (self.at_work.items) |call| if (call <= page.closed_at) return true;
+        return false;
     }
 };
 

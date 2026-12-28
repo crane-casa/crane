@@ -539,10 +539,11 @@ fn requestFlags(b: *std.Build, request: engine_build.LinkRequest) []const []cons
 ///     ships does not;
 ///   - `request.link` false: the wrapper is compiled and nothing is linked -
 ///     no V8 archive, no system library is read;
-///   - `request.one_of_many` (the test executables): the wrapper is compiled
-///     apart too, as the same static library for every one of them - one
-///     compile and one cache entry, where its source compiled into each root
-///     module was compiled once per executable (GitHub #445, `addSource`);
+///   - `request.one_of_many` (the programs of a Debug build): the wrapper is
+///     compiled apart too, as the same static library for every one of them -
+///     one compile and one cache entry, where its source compiled into each
+///     root module was compiled once per executable (GitHub #445, #1453,
+///     `addSource`);
 ///   - `request.code` (the release programs): the wrapper is compiled to LLVM
 ///     code, which the program's optimizer takes with Crane's Zig, so that a
 ///     call between the two can be inlined. V8's archives are machine code
@@ -605,7 +606,7 @@ const Apart = enum {
 /// v8_wrapper.cpp weak ones that keep libc++abi's from being linked, so the
 /// runtime's win (see there).
 ///
-/// `.shared` (the test executables, GitHub #445): Zig compiles a C source of
+/// `.shared` (the programs of a Debug build, GitHub #445): Zig compiles a C source of
 /// an artifact's root module for that artifact alone - a cold `zig build
 /// test` compiled v8_wrapper.cpp 26 times, from byte-identical command lines,
 /// into 26 cache entries (server2, 0.57 GB and 25 needless compiles). As a

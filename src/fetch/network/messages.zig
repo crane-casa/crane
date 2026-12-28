@@ -254,6 +254,7 @@ pub const Request = struct {
     proxy_password_for: u32,
     preflight: ?NetworkRequest.PreflightAsk,
     watched: ?NetworkRequest.Watched,
+    tells_certificate: bool,
 
     /// What the browser's process has its own values for, or hears of by itself.
     const not_said = [_][]const u8{ "http_version", "connect_timeout_ms", "tls_handshake_timeout_ms", "timeout_ms", "follow_redirects", "max_redirects", "verbose", "owned_values", "early" };
@@ -298,6 +299,7 @@ pub const Request = struct {
             .proxy_password_for = request.proxy_password_for,
             .preflight = request.preflight,
             .watched = request.watched,
+            .tells_certificate = request.tells_certificate,
         };
     }
 
@@ -329,6 +331,7 @@ pub const Request = struct {
             .proxy_password_for = self.proxy_password_for,
             .preflight = self.preflight,
             .watched = self.watched,
+            .tells_certificate = self.tells_certificate,
         };
     }
 };
@@ -359,6 +362,9 @@ pub const Head = struct {
     pretransfer_time_ms: f64,
     redirect_time_ms: u64,
     connection_reused: bool,
+    connection_id: i32,
+    head_size: u32,
+    certificate: ?backend.Certificate,
     queue_wait_ms: f64,
 
     // A field that `NetworkResponse` gets has to cross as well. (`is_clients`: what crosses is
@@ -388,10 +394,12 @@ pub const Head = struct {
         response.status_message = "";
         response.final_url = null;
         response.remote_ip = null;
+        response.certificate = null;
         errdefer response.deinit();
         if (self.status_message.len > 0) response.status_message = try allocator.dupe(u8, self.status_message);
         if (self.final_url) |url| response.final_url = try allocator.dupe(u8, url);
         if (self.remote_ip) |ip| response.remote_ip = try allocator.dupe(u8, ip);
+        if (self.certificate) |*certificate| response.certificate = try certificate.clone(allocator);
         const headers = try allocator.alloc(NetworkResponse.Header, self.headers.len);
         var made: usize = 0;
         errdefer {
@@ -435,6 +443,9 @@ test "a response's head crosses whole, and nothing of it is lost when memory end
         .untold = 9,
         .asked_by_proxy = 2,
         .connection_reused = true,
+        .connection_id = 12,
+        .head_size = 300,
+        .certificate = .{ .protocol = "TLS 1.3", .group = "X25519", .cipher = "AES_128_GCM", .subject = "a.test", .issuer = "An issuer", .names = &.{ "a.test", "*.a.test" }, .valid_from = 1, .valid_to = 2, .signature_algorithm = 0x804 },
         .queue_wait_ms = 0.25,
     };
     try testing.checkAllAllocationFailures(testing.allocator, struct {
@@ -474,6 +485,7 @@ test "what a request says is what the browser's process hears" {
         .proxy_password_for = 3,
         .preflight = .{ .partition = "https://a.test", .origin = "https://b.test", .method = "PUT", .headers = &.{.{ .name = "x", .value = "y" }}, .goes_out = true, .includes_credentials = true, .is_always_needed = true },
         .watched = .{ .request = 1, .tab = 2, .worker = 3 },
+        .tells_certificate = true,
     };
     const said: Request = .of(&request);
     try testing.expectEqualDeep(request, said.asked());

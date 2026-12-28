@@ -70,7 +70,7 @@ is docs/research/a-process-for-each-page.md.
 - `protocol.<Domain>.<Type>` for the protocol's types. Optional fields are `?T = null`; string enums
   are Zig enums; `any` and property-less objects are `std.json.Value`; a type that contains itself
   holds it through `*const T`.
-- Whole domains: Audits, Browser, DOM, DOMSnapshot, Emulation, Fetch, IO, Input, Inspector, Log, Network, Page,
+- Whole domains: Audits, Browser, DOM, DOMSnapshot, DOMStorage, Emulation, Fetch, IO, Input, Inspector, Log, Network, Page,
   Performance, Runtime, Security, Target, WebAuthn (`full_domains` in the generator); other domains only the
   types those use. `protocol.findMethod(name)` knows every command of both files, and
   `Domain.origin()` says whether V8's inspector implements it (js_protocol).
@@ -104,7 +104,7 @@ pub fn sessionEnded(session: *PageSession) void {}     // detaching: clear overr
 pub fn onNavigation(session: *PageSession, milestone: *const host_bridge.Milestone) void {}
                                                        // every milestone of the Browser, in order:
                                                        // compare its navigable with session.tab
-pub fn dispatchRaw(session: *PageSession, method: []const u8, raw: []const u8) bool {}
+pub fn dispatchRaw(session: *PageSession, arena: Allocator, command: *const json_rpc.Command) bool {}
                                                        // methods with no function (V8's inspector)
 ```
 

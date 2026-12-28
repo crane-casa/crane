@@ -96,6 +96,79 @@ pub fn answeredInBrowser(method: []const u8) bool {
     return answered_in_browser.has(method);
 }
 
+/// Whether `method` asks nothing of the page, runs no script of it and takes nothing away that a
+/// script which stands in a dialog uses: it goes beside the dialog (Server.goesBesideDialogs;
+/// GitHub #1952).
+pub fn goesBesideDialogs(method: []const u8) bool {
+    return beside_dialogs.has(method);
+}
+
+/// Chrome's browser process answers each of these beside a dialog (670 commands were asked, of
+/// Chrome 160 and of Crane). Of those that it answers there and that have a handler here, these
+/// wait all the same:
+/// - Fetch.disable: the requests that it lets go go on in the page's thread, and their answers
+///   with them;
+/// - Input.cancelDragging: the page hears of the end of its drag;
+/// - Network.loadNetworkResource: the request is the page's own;
+/// - Debugger.setBreakpointByUrl: V8 sets it, in the page's thread.
+/// (Page.navigate and its kin answer the dialog, and Page.stopLoading and the input of a
+/// tab whose own dialog is open are the server's to answer.)
+const beside_dialogs = setOf(&.{
+    "Emulation.clearDeviceMetricsOverride",
+    "Emulation.clearGeolocationOverride",
+    "Emulation.setGeolocationOverride",
+    "Fetch.enable",
+    "Input.setInterceptDrags",
+    "Inspector.disable",
+    "Inspector.enable",
+    "Network.canEmulateNetworkConditions",
+    "Network.clearBrowserCache",
+    "Network.clearBrowserCookies",
+    "Network.deleteCookies",
+    "Network.emulateNetworkConditionsByRule",
+    "Network.getAllCookies",
+    "Network.getCookies",
+    "Network.setCookie",
+    "Network.setCookies",
+    "Page.bringToFront",
+    "Page.getNavigationHistory",
+    "Page.removeScriptToEvaluateOnNewDocument",
+    "Page.resetNavigationHistory",
+    "Page.screencastFrameAck",
+    "Page.setDownloadBehavior",
+    "Page.startScreencast",
+    "Page.stopScreencast",
+    "Security.disable",
+    "Security.enable",
+    "Security.setIgnoreCertificateErrors",
+    "WebAuthn.addCredential",
+    "WebAuthn.addVirtualAuthenticator",
+    "WebAuthn.clearCredentials",
+    "WebAuthn.disable",
+    "WebAuthn.enable",
+    "WebAuthn.getCredential",
+    "WebAuthn.getCredentials",
+    "WebAuthn.removeCredential",
+    "WebAuthn.removeVirtualAuthenticator",
+    "WebAuthn.setAutomaticPresenceSimulation",
+    "WebAuthn.setCredentialProperties",
+    "WebAuthn.setResponseOverrideBits",
+    "WebAuthn.setUserVerified",
+});
+
+/// Input that a tab does not get while its own dialog is open: it is the dialog's then (Chrome:
+/// WebContentsImpl::ShouldIgnoreInputEvents). Chrome 160 answers each at once, and the page
+/// hears of none.
+pub fn isInputOfADialog(method: []const u8) bool {
+    return input_of_a_dialog.has(method);
+}
+
+const input_of_a_dialog = setOf(&.{
+    "Input.dispatchKeyEvent",
+    "Input.dispatchMouseEvent",
+    "Input.dispatchTouchEvent",
+});
+
 /// devtools_session.cc ShouldSendOnIO: sent to the agent even while held,
 /// "so that the renderer can be woken up via the IO thread even if the
 /// renderer does not process message loops" - a debugger paused in the page
@@ -575,6 +648,41 @@ pub fn waitsForReload(method: []const u8) bool {
     return !answeredInBrowser(method) and !answered_after_crash.has(method);
 }
 
+/// Whether a command to a page waits while the page stands in a dialog. What the server does itself does not, nor what needs nothing of the
+/// page (server.zig `handleMessage`, `goesBesideDialogs`; browser_target.zig `WindowTask`).
+pub fn waitsForDialog(method: []const u8) bool {
+    if (std.mem.startsWith(u8, method, "Browser.")) return std.mem.eql(u8, method, "Browser.setContentsSize") or std.mem.eql(u8, method, "Browser.setWindowBounds");
+    for ([_][]const u8{ "Target.", "IO." }) |domain| if (std.mem.startsWith(u8, method, domain)) return false;
+    return !beside_a_dialog.has(method) and !goesBesideDialogs(method);
+}
+
+/// Whether a command takes the page elsewhere: away from a dialog of its own, but not by the thread that stands in another page's.
+pub fn navigates(method: []const u8) bool {
+    for ([_][]const u8{ "Page.navigate", "Page.navigateToHistoryEntry", "Page.reload" }) |one| if (std.mem.eql(u8, method, one)) return true;
+    return false;
+}
+
+/// Of those that `goesBesideDialogs` does not name.
+const beside_a_dialog = setOf(&.{
+    "Fetch.continueRequest",
+    "Fetch.continueResponse",
+    "Fetch.continueWithAuth",
+    "Fetch.failRequest",
+    "Fetch.fulfillRequest",
+    "Fetch.getResponseBody",
+    "Memory.simulatePressureNotification",
+    "Page.addScriptToEvaluateOnNewDocument",
+    "Page.handleJavaScriptDialog",
+    "Page.navigate",
+    "Page.navigateToHistoryEntry",
+    "Page.reload",
+    "Page.stopLoading",
+    "Runtime.terminateExecution",
+    "Storage.clearCookies",
+    "Storage.getCookies",
+    "Storage.setCookies",
+});
+
 /// What the server answers for a crashed tab though Chrome's browser hands it
 /// to a live one's renderer: device metrics, set on the tab all the same.
 /// (Page.reload, which makes the tab again, the browser answers.)
@@ -600,6 +708,8 @@ const crashed_answers = std.StaticStringMap(CrashedAnswer).initComptime(.{
     // one is {} in Chrome too.
     .{ "Page.startScreencast", CrashedAnswer{ .failure = .{ .code = -32000, .message = "Screencast is not supported without a renderer" } } },
     .{ "Page.stopScreencast", CrashedAnswer.empty },
+    // Nothing of it loads. (Chrome 160 the same.)
+    .{ "Page.stopLoading", CrashedAnswer.empty },
     .{ "Page.screencastFrameAck", CrashedAnswer.empty },
     .{ "Security.enable", CrashedAnswer.empty },
     .{ "Security.disable", CrashedAnswer.empty },
@@ -739,6 +849,13 @@ test "what a browser handler takes and lets through has its params decoded in th
     for ([_][]const u8{ "Runtime.evaluate", "DOM.getDocument", "Page.getFrameTree", "Page.navigate", "Target.getTargets", "Fetch.continueRequest" }) |method| {
         try testing.expect(!decodedInBrowser(method));
     }
+}
+
+test "what goes beside a page's dialog does not wait for it" {
+    for ([_][]const u8{ "Network.getCookies", "Page.bringToFront", "Page.getNavigationHistory", "Page.removeScriptToEvaluateOnNewDocument", "Page.stopLoading", "Page.navigate", "WebAuthn.enable", "Browser.getWindowForTarget", "Target.getTargets" }) |method| {
+        try testing.expect(!waitsForDialog(method));
+    }
+    for ([_][]const u8{ "Runtime.evaluate", "DOM.getDocument", "Fetch.disable", "Input.dispatchMouseEvent", "Browser.setWindowBounds" }) |method| try testing.expect(waitsForDialog(method));
 }
 
 test "the record holds a navigable while any of its navigations is in flight, and forgets a navigable that went" {

@@ -843,6 +843,9 @@ pub fn structuredSerializeForStorage(_: Context, _: JSValue, _: Allocator) Error
 pub fn structuredSerializeForStorageWithAttachments(_: Context, _: JSValue, _: Allocator) Error!engine.SerializedForStorage {
     return error.NotSupported;
 }
+pub fn clonePlainData(_: Context, _: JSValue) Error!?Owned {
+    return null;
+}
 pub fn structuredDeserialize(_: Context, _: []const u8) Error!Owned {
     return error.NotSupported;
 }

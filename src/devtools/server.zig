@@ -44,6 +44,7 @@ const memory_domain = @import("domains/memory.zig");
 const storage_domain = @import("domains/storage.zig");
 const permissions_domain = @import("domains/permissions.zig");
 const downloads_domain = @import("domains/downloads.zig");
+const document_watch = @import("domains/document_watch.zig");
 const protocol = @import("protocol/root.zig");
 const params_reader = @import("params.zig");
 const PageSession = @import("page_session.zig").PageSession;
@@ -518,7 +519,10 @@ pub const Server = struct {
         // and a worker of a Browser the server does not own runs on
         // (ruling cdpworker1-3). StopTask closed them already, unless it
         // never ran.
-        for (self.contexts.items) |c| c.door.close();
+        for (self.contexts.items) |c| {
+            c.door.close();
+            self.makeNoWorkers(c);
+        }
         self.inbox.close();
         // Nor does a page's process.
         self.unhearPressure();
@@ -1506,6 +1510,14 @@ pub const Server = struct {
         return first.profile;
     }
 
+    /// The Profile of `context`, if it is the first of its, is told that this server starts no process for workers any more. It may
+    /// have outlived the server, whose memory its service workers' thread would ask.
+    fn makeNoWorkers(self: *Server, context: *targets.Context) void {
+        if (context.primary != null) return;
+        const profile = context.profile orelse return;
+        if (profile.scope.existing(WorkerProcesses)) |processes| processes.forgetMaker(self);
+    }
+
     /// No Browser of it runs any more, so nothing reads it: it ends here, with
     /// its threads, its connections, its files and its memory.
     fn releaseProfile(self: *Server, profile: *host_bridge.Profile) void {
@@ -1522,7 +1534,7 @@ pub const Server = struct {
         // Its workers post nothing more, and none is held from now on
         // (ruling cdpworker1-3); the targets below release the ones held.
         context.door.close();
-        if (context.primary == null) if (context.profile) |p| if (p.scope.existing(WorkerProcesses)) |processes| processes.setMaker(null);
+        self.makeNoWorkers(context);
         // A context's first renderer: its Profile's workers open nothing
         // from now on (WorkerDoor.installOnProfile).
         if (context.primary == null) if (context.profile) |p| worker_relay.WorkerDoor.uninstallFromProfile(p.scope);
@@ -1746,10 +1758,17 @@ pub const Server = struct {
             const session = q.session orelse continue;
             const page = session.page orelse continue;
             if (q.raw) |raw| {
-                // Its answer is awaited on the half's link (`rendererCrashed`).
-                const id = self.messageId(raw);
-                if (id) |i| _ = page.link.expect(i);
-                browser_side.MessageTask.post(side, page, raw) catch if (id) |i| pageIsGone(session, i) else dispatch.sendError(session.link, null, @backingInt(json_rpc.Code.server_error), "Target closed", null);
+                var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+                defer arena_state.deinit();
+                const parsed = json_rpc.parse(arena_state.allocator(), raw) catch null;
+                const command = if (parsed) |*its| (if (its.* == .command) &its.command else null) else null;
+                const its = command orelse {
+                    dispatch.sendError(session.link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
+                    continue;
+                };
+                // From here on as one that comes now (`handleMessage`).
+                if (startsNavigation(its.method) and !pending.again) self.watchNavigate(target);
+                giveToPage(session, page, its, raw, pending.again);
             } else {
                 browser_side.AttachTask.post(side, page) catch {
                     page.discard();
@@ -2045,6 +2064,21 @@ pub const Server = struct {
     pub fn begin(self: *Server, session: *targets.Session, target: *targets.Target) void {
         if (session.kind == .page) self.attachPage(session, target);
         if (session.kind == .worker) self.attachWorker(session, target);
+        for (self.target_list.items) |t| if (t.dialog != null and isHeldBy(session, t)) session.emit(document_watch.Held, .{ .by = t.id.slice() });
+    }
+
+    /// Whether `session` is one of the MCP server's on a page that stands while a dialog of `target`, another page of the same thread, is open.
+    fn isHeldBy(session: *const targets.Session, target: *const targets.Target) bool {
+        const its = session.target orelse return false;
+        return session.kind == .page and session.link.is_local and its.context == target.context and its.tab != target.tab;
+    }
+
+    /// The dialog of `target` has opened, or has closed: the MCP server hears it for each other page of that thread, which answers nothing
+    /// meanwhile. A client of the protocol has no word for that, and hears of the dialog on its own page. Said here and not on the thread
+    /// itself: that stands before it has taken in a page that came just before the dialog, and hears of none that comes behind it.
+    fn tellHeld(self: *Server, target: *const targets.Target) void {
+        const by: ?[]const u8 = if (target.dialog != null) target.id.slice() else null;
+        for (self.sessions.items) |s| if (isHeldBy(s, target)) s.emit(document_watch.Held, .{ .by = by });
     }
 
     /// Target.attachToBrowserTarget: another browser session on `parent`'s
@@ -2743,7 +2777,9 @@ pub const Server = struct {
     // ------------------------------------------------------------------
 
     fn handleMessage(self: *Server, connection: *Connection, raw: []const u8) void {
-        var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+        var room: [json_rpc.message_room]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&room, self.allocator);
+        var arena_state = std.heap.ArenaAllocator.init(first.allocator());
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const fallback_link = if (connection.implicit_session) |s| s.link else return;
@@ -2823,7 +2859,7 @@ pub const Server = struct {
         // these in the browser's process too. What script may not see of them never
         // goes to the page's.
         if (session.kind == .page) if (session.target) |t| if (cookiesOf(t.context)) |jar| {
-            if (network_domain.isOfCookies(&command) and network_domain.answerWithJar(session.link, jar, command.method, raw, t.url, self.allocator)) return;
+            if (network_domain.isOfCookies(&command) and network_domain.answerWithJar(session.link, jar, arena, &command, t.url)) return;
         };
         // And the addresses that the page is kept away from, for what is fetched for no page.
         if (session.kind == .page and std.mem.eql(u8, domain, "Network")) if (session.target) |t| if (t.context.side.remote != null) if (networkOf(t.context)) |network| {
@@ -2886,6 +2922,16 @@ pub const Server = struct {
                 return remote.crash();
             };
         }
+        // What nothing here takes is refused without the page, which may stand in a dialog.
+        if (session.kind == .page and !dispatch.handles(page_domains.Handlers, command.method)) return dispatch.sendNotFound(session.link, &command);
+        // Input for a tab whose own dialog is open.
+        if (session.kind == .page and held_commands.isInputOfADialog(command.method)) {
+            if (session.target) |t| if (t.dialog != null) {
+                if (!dispatch.paramsDecode(page_domains.Handlers, arena, &command)) return dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.invalid_params), "Invalid parameters", null);
+                const reply: dispatch.Reply(protocol.Inspector.disable) = .{ .link = session.link.retain(), .id = command.id };
+                return reply.okRaw("{}");
+            };
+        }
         // Page.getNavigationHistory of a page that has a process: the browser has its tab's history, and
         // Chrome's answers this one from it too (PageHandler::GetNavigationHistory), whatever the
         // page does.
@@ -2905,6 +2951,17 @@ pub const Server = struct {
         if (session.kind == .page and startsNavigation(command.method)) {
             if (session.target) |t| if (t.pending == null) self.watchNavigate(t);
         }
+        // Page.stopLoading: answered here, whatever the page's thread stands in - a loop, a dialog, a
+        // breakpoint - as Chrome's browser process answers it (PageHandler::StopLoading; Chrome 160
+        // in all three). The page carries it out behind what the session has asked of it before:
+        // what the client asks next finds it stopped.
+        if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.stopLoading.method)) {
+            if (session.target) |t| if (t.pending == null and session.page != null) {
+                browser_target.StopLoadingTask.post(t.context.side, t.tab);
+                const reply: dispatch.Reply(protocol.Page.stopLoading) = .{ .link = session.link.retain(), .id = command.id };
+                return reply.ok(.{});
+            };
+        }
         if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.close.method)) {
             if (session.target) |t| if (t.pending == null and session.page != null) return self.closePage(session, t, command.id);
         }
@@ -2918,18 +2975,27 @@ pub const Server = struct {
             };
             return;
         }
+        giveToPage(session, page, &command, raw, false);
+    }
+
+    /// `raw`, whose `command` `session`'s page answers, goes to its Browser's
+    /// thread, which has its tab. `is_last`: a navigation that brings back a
+    /// crashed tab, and is not carried out once more where that crashes too.
+    fn giveToPage(session: *targets.Session, page: *PageSession, command: *const json_rpc.Command, raw: []const u8, is_last: bool) void {
+        const side = session.target.?.context.side;
+        const navigates = startsNavigation(command.method);
         // Its answer is awaited on the half's link: a crash of the page
         // leaves it waiting for the tab's reload, as Chrome's pending
         // messages wait (`rendererCrashed`; GH #420).
-        if (startsNavigation(command.method)) page.link.expectNavigation(command.id, raw) else _ = page.link.expect(command.id);
+        if (navigates and !is_last) page.link.expectNavigation(command.id, raw) else _ = page.link.expect(command.id);
         // A navigation the browser starts goes between tasks (GH #220):
         // Chrome's browser process answers these without the renderer.
-        const posted = if (startsNavigation(command.method))
-            browser_side.MessageTask.postUrgent(target.context.side, page, raw)
-        else if (goesBesideDialogs(&command))
-            browser_side.MessageTask.postBesideDialogs(target.context.side, page, raw)
+        const posted = if (navigates)
+            browser_side.MessageTask.postUrgent(side, page, raw)
+        else if (goesBesideDialogs(command))
+            browser_side.MessageTask.postBesideDialogs(side, page, raw)
         else
-            browser_side.MessageTask.post(target.context.side, page, raw);
+            browser_side.MessageTask.post(side, page, raw);
         posted catch pageIsGone(session, command.id);
     }
 
@@ -2967,24 +3033,20 @@ pub const Server = struct {
     /// answers itself (content/browser/devtools/protocol/page_handler.cc:
     /// PageHandler::Navigate, Reload, NavigateToHistoryEntry).
     fn startsNavigation(method: []const u8) bool {
-        return std.mem.eql(u8, method, protocol.Page.navigate.method) or
-            std.mem.eql(u8, method, protocol.Page.reload.method) or
-            std.mem.eql(u8, method, protocol.Page.navigateToHistoryEntry.method);
+        return held_commands.navigates(method);
     }
 
-    /// Whether the page's session answers `command` from what it keeps itself:
-    /// a page that stands in a dialog does not hold it up. The history, which
-    /// Chrome's browser process answers too (PageHandler::GetNavigationHistory),
-    /// and the scripts for the next documents, which a client brings before it
-    /// takes the page elsewhere and takes back when it is there. Chrome's page
-    /// answers the first of the two after the dialog.
+    /// Whether a page that stands in a dialog does not hold `command` up
+    /// (held_commands.goesBesideDialogs): the history among them, which a client asks for
+    /// before it goes back, and the scripts for the next documents, which it brings before it
+    /// takes the page elsewhere and takes back when it is there. Chrome's page answers the
+    /// first of these two after the dialog.
     fn goesBesideDialogs(command: *const json_rpc.Command) bool {
         if (std.mem.eql(u8, command.method, protocol.Page.addScriptToEvaluateOnNewDocument.method)) {
             // It may have to run in the document that is there: that one waits.
             return command.params != .object or command.params.object.get("runImmediately") == null;
         }
-        return std.mem.eql(u8, command.method, protocol.Page.getNavigationHistory.method) or
-            std.mem.eql(u8, command.method, protocol.Page.removeScriptToEvaluateOnNewDocument.method);
+        return held_commands.goesBesideDialogs(command.method);
     }
 
     fn answerDialog(self: *Server, session: *targets.Session, arena: Allocator, command: *const json_rpc.Command) void {
@@ -3089,9 +3151,11 @@ pub const Server = struct {
             },
             .dialog_opening => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = e.answer;
+                self.tellHeld(t);
             },
             .dialog_closed => |e| if (self.pageTargetOf(context, e.tab)) |t| {
                 t.dialog = null;
+                self.tellHeld(t);
             },
             .download => |change| downloads_domain.changed(self, context, change),
             .crashed => |keep| self.rendererCrashed(context, keep),
@@ -3330,7 +3394,7 @@ pub const Server = struct {
         // later commands wait); an id the tab never had, InvalidParams
         // (`answerFromKept`).
         if (std.mem.eql(u8, method, protocol.Page.navigateToHistoryEntry.method)) {
-            if (self.answerFromKept(session, target, command, raw)) return true;
+            if (self.answerFromKept(session, target, command)) return true;
             self.reviveTab(session, target, command, raw);
             return true;
         }
@@ -3369,7 +3433,7 @@ pub const Server = struct {
         // ClearDeviceMetricsOverride: Response::Success() when
         // GetWebContents()->IsCrashed()).
         if (std.mem.eql(u8, method, protocol.Emulation.setDeviceMetricsOverride.method) or std.mem.eql(u8, method, protocol.Emulation.clearDeviceMetricsOverride.method)) {
-            if (self.answerFromKept(session, target, command, raw)) return true;
+            if (self.answerFromKept(session, target, command)) return true;
         }
         if (held_commands.answeredInBrowser(method)) {
             // A command no page domain here takes: answered as for a live
@@ -3380,7 +3444,7 @@ pub const Server = struct {
             }
             // What the browser keeps (result2-chrome-state.txt, -history.txt,
             // -window.txt; result-chrome-flat-reload-browser.txt).
-            if (self.answerFromKept(session, target, command, raw)) return true;
+            if (self.answerFromKept(session, target, command)) return true;
             // One the browser has nothing kept for: "Target crashed".
             dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.server_error), "Target crashed", null);
             return true;
@@ -3400,7 +3464,7 @@ pub const Server = struct {
     /// keeps of the tab (GH #420): the session's state
     /// (PageSession.kept - taken up by the reload), the tab's history and
     /// the renderer's cookies (browser_side.CrashKeep). True when answered.
-    fn answerFromKept(self: *Server, session: *targets.Session, target: *targets.Target, command: *const json_rpc.Command, raw: []const u8) bool {
+    fn answerFromKept(self: *Server, session: *targets.Session, target: *targets.Target, command: *const json_rpc.Command) bool {
         const method = command.method;
         const link = session.link;
         var arena_state = std.heap.ArenaAllocator.init(self.allocator);
@@ -3408,7 +3472,7 @@ pub const Server = struct {
         const arena = arena_state.allocator();
         // The renderer's cookies, the browser context's.
         if (target.context.crash_jar) |jar| {
-            if (network_domain.answerWithJar(link, jar, method, raw, null, self.allocator)) return true;
+            if (network_domain.answerWithJar(link, jar, arena, command, null)) return true;
         } else if (std.mem.startsWith(u8, method, "Network.") and std.mem.endsWith(u8, method, "ookies")) {
             dispatch.sendError(link, command.id, @backingInt(json_rpc.Code.internal_error), "Internal error", null);
             return true;
@@ -4498,6 +4562,22 @@ pub const LocalLink = struct {
             self.connection.outbound.wait(timeout_ns);
             waited = true;
         }
+    }
+
+    /// The moment, for `awaitMessage`. From any thread.
+    pub fn now(self: *LocalLink) u32 {
+        return self.connection.outbound.wake.load(.acquire);
+    }
+
+    /// Until the server has sent something that nobody has taken, or `wake` was called since `moment`, or for `timeout_ns`. From any thread;
+    /// it may return for nothing.
+    pub fn awaitMessage(self: *LocalLink, moment: u32, timeout_ns: u64) void {
+        self.connection.outbound.waitSince(moment, timeout_ns);
+    }
+
+    /// Whoever is in `awaitMessage` returns from it.
+    pub fn wake(self: *LocalLink) void {
+        self.connection.outbound.wakeAll();
     }
 
     /// `outbound.Outbound.listen` of what the server sends.

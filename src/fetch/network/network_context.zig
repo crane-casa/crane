@@ -178,6 +178,8 @@ pub const NetworkContext = struct {
     /// 0) - every request bypasses it.
     http_cache: ?*HttpCache = null,
     auth_entries: auth.AuthEntries,
+    /// The orders that its requests' headers go in. Locks itself.
+    wire_orders: @import("wire_order.zig").Memo = .{},
     /// What DevTools clients keep its pages away from, for the requests that are
     /// no page's. Locks itself.
     rules_in_force: RulesInForce = .{},
@@ -1384,6 +1386,9 @@ pub const Keeping = struct {
     /// How long a request waits at most for a connection to its site that is being made ahead of it, before it makes its own (`NetworkThread.awaitEarly`):
     /// as long as Chromium has one wait for a session of HTTP/2 (`NetworkThread.session_wait_ns`).
     early_wait_ns: u64 = 300 * std.time.ns_per_ms,
+    /// How long a WebSocket waits at most for its server while it closes
+    /// (websocket.connection `ClosingWait`).
+    closing_ns: u64 = 20 * std.time.ns_per_s,
 };
 
 /// How long a pool with no transfer is kept: curl's own age past which an

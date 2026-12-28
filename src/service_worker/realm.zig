@@ -639,7 +639,12 @@ pub const RealmEnvironment = struct {
                 defer engine.releasePromiseCapability(&capability);
                 const values = try self.allocator.alloc(runtime.JSValue, m.clients.len);
                 defer self.allocator.free(values);
-                for (m.clients, values) |*info, *value| value.* = runtime.JSValue.fromInstance(try self.clientObject(info));
+                var made: usize = 0;
+                defer for (values[0..made]) |value| (engine.Owned{ .value = value }).release();
+                for (m.clients, values) |*info, *value| {
+                    value.* = (try self.clientObject(info)).hold.take();
+                    made += 1;
+                }
                 const array = try engine.createFrozenArray(self.realm, values);
                 defer array.release();
                 try engine.resolvePromise(&capability, array.borrow());
@@ -705,7 +710,9 @@ pub const RealmEnvironment = struct {
                 var capability = self.takePromise(m.promise) orelse return;
                 defer engine.releasePromiseCapability(&capability);
                 const info = if (m.client) |*c| c else return engine.resolvePromise(&capability, runtime.JSValue.jsUndefined);
-                try engine.resolvePromise(&capability, runtime.JSValue.fromInstance(try self.clientObject(info)));
+                const client = try self.clientObject(info);
+                defer client.hold.release();
+                try engine.resolvePromise(&capability, client.hold.borrow());
             },
         }
     }
@@ -715,8 +722,10 @@ pub const RealmEnvironment = struct {
     // ------------------------------------------------------------------
 
     /// A new Client - a WindowClient when `info` has window data - in this
-    /// (a service worker's) realm, representing `info`'s client.
-    pub fn clientObject(self: *RealmEnvironment, info: *const ClientInfo) !*runtime.Instance {
+    /// (a service worker's) realm, representing `info`'s client. Its `hold` is
+    /// OWNED, until script or what is given to it has the object: whatever is
+    /// made meanwhile may collect a wrapper that nothing holds (GitHub #1663).
+    pub fn clientObject(self: *RealmEnvironment, info: *const ClientInfo) !struct { instance: *runtime.Instance, hold: engine.Owned } {
         // The Client impl takes the object's state from `holder`; what it
         // has not taken when the construction fails is still ours.
         var holder: ?*objects.ClientObject = try objects.ClientObject.create(self.allocator, info);
@@ -728,12 +737,11 @@ pub const RealmEnvironment = struct {
             try interfaces.Client.initWith(self.realm.allocator, self.realm, .{ .client = &holder });
         // Wrapped at once: its wrapper owns it from here, so a step that
         // fails before script holds it leaves nothing behind.
-        const wrapper = engine.retainValue(self.realm, runtime.JSValue.fromInstance(instance)) catch |err| {
+        const hold = engine.retainValue(self.realm, runtime.JSValue.fromInstance(instance)) catch |err| {
             instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
             return err;
         };
-        wrapper.release();
-        return instance;
+        return .{ .instance = instance, .hold = hold };
     }
 
     /// This environment as a client its service worker sees: its id, URL,

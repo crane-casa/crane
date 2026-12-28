@@ -75,6 +75,8 @@
 //!   `session_idle_timeout_ms`.
 
 const std = @import("std");
+const json_reader = @import("../json_reader.zig");
+const tools = @import("tools.zig");
 const Allocator = std.mem.Allocator;
 const json = std.json;
 const platform = @import("platform");
@@ -328,6 +330,13 @@ const RateWindow = struct {
     }
 };
 
+/// Whether `params`, of a tools/call, name a tool that rests until something happens (`Tool.waits`).
+fn callsOneThatWaits(params: ?json.ObjectMap) bool {
+    const name = (params orelse return false).get("name") orelse return false;
+    const tool = tools.find(if (name == .string) name.string else return false) orelse return false;
+    return tool.waits;
+}
+
 /// One legacy (2025-11-25) HTTP session. Everything but `roots_signal` is
 /// under `HttpServer.state_mutex`; its protocol state (`proto`) is under the
 /// MCP server's lock (`McpServer.watcher`).
@@ -365,6 +374,25 @@ const HttpSession = struct {
     /// wait ended or the session ended: what a call waiting for the client's
     /// roots waits on.
     roots_signal: std.atomic.Value(u32) = .init(0),
+    /// Its tools' calls, in the order in which they came: each has a number, and its turn once those before it have ended. (A tool
+    /// that `waits` has none, and holds none up.)
+    next_call: std.atomic.Value(u32) = .init(0),
+    served_calls: std.atomic.Value(u32) = .init(0),
+
+    /// Whether the turn of `call` has come: not where the server stops first.
+    fn awaitTurn(self: *HttpSession, call: u32, stopping: *const std.atomic.Value(bool)) bool {
+        while (true) {
+            const served = self.served_calls.load(.acquire);
+            if (served == call) return true;
+            if (stopping.load(.acquire)) return false;
+            futexIo().futexWaitTimeout(u32, &self.served_calls.raw, served, .{ .duration = .{ .raw = .fromMilliseconds(250), .clock = .awake } }) catch {};
+        }
+    }
+
+    fn endTurn(self: *HttpSession) void {
+        _ = self.served_calls.fetchAdd(1, .acq_rel);
+        futexIo().futexWake(u32, &self.served_calls.raw, std.math.maxInt(u32));
+    }
 
     /// Messages kept for a stream that is not there; beyond it the oldest go.
     const max_queued = 64;
@@ -1506,7 +1534,7 @@ pub const HttpServer = struct {
         body: []const u8,
         close_after: bool,
     ) ConnOutcome {
-        const parsed = json.parseFromSliceLeaky(json.Value, arena, body, .{}) catch {
+        const parsed = json_reader.parse(arena, body) catch {
             const err_body = protocol.errorMessage(arena, .null, .parse_error, "Parse error", null) catch return .close;
             writeJsonResponse(io, arena, 400, null, err_body, close_after) catch return .close;
             return if (close_after) .close else .keep_alive;
@@ -1645,6 +1673,11 @@ pub const HttpServer = struct {
                 return if (close_after) .close else .keep_alive;
             };
             defer self.releaseSession(session);
+            // One tool of a client's after the other, in the order in which it called them.
+            const has_turn = has_id and method_str != null and std.mem.eql(u8, method_str.?, "tools/call") and !callsOneThatWaits(params_obj);
+            const turn = if (has_turn) session.next_call.fetchAdd(1, .acq_rel) else 0;
+            defer if (has_turn) session.endTurn();
+            if (has_turn and !session.awaitTurn(turn, &self.stopping)) return .close;
 
             // The first tools/call waits for the client's roots (#getContext);
             // true: its answer goes on the SSE response that wait opened.
@@ -1918,7 +1951,7 @@ pub const HttpServer = struct {
     }
 
     fn modernHttpStatus(arena: Allocator, response_json: []const u8) u16 {
-        const parsed = json.parseFromSliceLeaky(json.Value, arena, response_json, .{}) catch return 200;
+        const parsed = json_reader.parse(arena, response_json) catch return 200;
         if (parsed != .object) return 200;
         const err_val = parsed.object.get("error") orelse return 200;
         if (err_val != .object) return 200;

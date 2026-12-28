@@ -177,8 +177,9 @@ fn waitForEvent(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
         const now = session.clock.nowMs();
         nameless.is_told = now >= @min(began + timeout_ms, (nameless.since orelse now) + Nameless.longest_ms);
         if (try first(ctx, target, wanted, &next, &nameless)) |found| return tell(ctx, target, wanted, found, if (rested) session.clock.nowMs() - began else null, response);
-        // A page that a dialog holds answers nothing.
-        if (looks and target.dialog == null and seen != target.document_changes) {
+        // A page that a dialog holds answers nothing, and nothing happens in it until that is answered.
+        if (target.standsIn() != null) return error.DialogOpen;
+        if (looks and seen != target.document_changes) {
             const as_they_are = target.document_changes;
             if (try inPage(ctx, target, wanted)) |found| return tell(ctx, target, wanted, found, if (rested) session.clock.nowMs() - began else null, response);
             if (!ctx.unanswered) {

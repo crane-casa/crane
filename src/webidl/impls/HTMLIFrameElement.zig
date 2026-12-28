@@ -2350,6 +2350,10 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         navigateToFragment(integration, url, active_url, history_handling, options);
         return;
     }
+    // A document's script address, for the navigation observer (CDP frameScheduledNavigation).
+    if (navigate_steps.isJavascript(url) and options.traversal_entry == 0 and options.user_involvement != .browser_ui and !options.initial_insertion) {
+        observer.notify(browsing_context.navigables, .{ .navigable_id = browsing_context.id, .event = .{ .script_address = .{ .url = url, .reason = options.reason } } });
+    }
 
     // Step 16: "If navigable's parent is non-null, then set navigable's is
     // delaying load events to true." A popup has no parent.
@@ -7592,7 +7596,7 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     integration.setDocumentUrl(url);
     // The navigation observer: a same-document navigation (CDP
     // navigatedWithinDocument).
-    if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment, .initiator = if (options.user_involvement == .browser_ui) .browser_ui else .document } } });
+    if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment, .initiator = if (options.user_involvement == .browser_ui) .browser_ui else .document, .reason = if (options.user_involvement == .browser_ui) null else options.reason } } });
     // Steps 17-18: "Append the following session history synchronous
     // navigation steps involving navigable to traversable: finalize a
     // same-document navigation" (lane nav2 E). Deviation, stated ([ruling
@@ -8284,7 +8288,7 @@ fn stopLoadingDocument(document: *runtime.Instance, by: dom_module.content_navig
         // WebKit FrameLoader::stopAllLoaders retains its frame for this call.
         integration.busy += 1;
         defer finishBusy(integration);
-        if (!document_lifecycle.isUnloading(document)) stopNavigation(integration);
+        if (!document_lifecycle.isUnloading(document)) stopNavigation(integration, by);
     }
     if (runtime.SlabAllocator.generationOf(document) != generation) return;
     // The planned form navigations aimed at this navigable and at its
@@ -8304,13 +8308,13 @@ fn stopLoadingDocument(document: *runtime.Instance, by: dom_module.content_navig
         var start = end;
         while (start > 1 and documents.items[start - 1].depth == depth) start -= 1;
         for (documents.items[start..end]) |entry| {
-            stopFrame(document, entry);
+            stopFrame(document, entry, by);
             if (runtime.SlabAllocator.generationOf(document) != generation) return;
         }
         end = start;
     }
     switch (by) {
-        .stop => document_lifecycle.stop(document),
+        .stop, .user => document_lifecycle.stop(document),
         .open => document_lifecycle.abort(document),
     }
 }
@@ -8330,14 +8334,19 @@ fn stopLoadingDocument(document: *runtime.Instance, by: dom_module.content_navig
 /// no NavigationScheduler). Crane test dw-abort-descendant-navigation-control.html.
 /// Setting the ongoing navigation informs the descendant's navigation API about
 /// aborting navigation, as Blink's does.
-fn stopFrame(root: *runtime.Instance, entry: dom_module.navigables.DocumentEntry) void {
+fn stopFrame(root: *runtime.Instance, entry: dom_module.navigables.DocumentEntry, by: dom_module.content_navigables.StoppedBy) void {
     if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) return;
     const frame = navigableOfDocument(entry.document) orelse return;
     const pin = engine.retainValue(entry.document.ctx, .{ .instance = entry.document }) catch null;
     defer if (pin) |held| held.release();
     frame.busy += 1;
     defer finishBusy(frame);
-    if (!document_lifecycle.isUnloading(entry.document)) stopNavigation(frame);
+    if (!document_lifecycle.isUnloading(entry.document)) {
+        stopNavigation(frame, by);
+        // One that its page has intercepted ends too, as the stopped navigable's own does: Chrome 160 and
+        // Firefox 162 abort both, Safari 27.3 and HTML, whose step 3 aborts documents alone, the page's.
+        if (frame.browsing_context) |bc| if (bc.getActiveWindow()) |active| dom_module.navigation_api.informAboutAbortingNavigation(@ptrCast(@alignCast(active)));
+    }
     if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation or !entry.document.ctx.hasEngine()) return;
     engine.runInRealm(entry.document.ctx, stopDocument, entry.document) catch {};
     // "If descendantNavigable's active document's salvageable state is false,
@@ -8359,9 +8368,9 @@ fn stopDocument(data: ?*anyopaque) void {
 /// holds, a navigation just asked for too. What the user has on its way is not
 /// the page's to stop, unless the user has acted on it since (`Asker`): a page
 /// that called stop() from a timer kept its user.
-fn stopNavigation(integration: *IFrameIntegration) void {
+fn stopNavigation(integration: *IFrameIntegration, by: dom_module.content_navigables.StoppedBy) void {
     const window: ?*runtime.Instance = if (integration.browsing_context) |bc| if (bc.getActiveWindow()) |active| @ptrCast(@alignCast(active)) else null else null;
-    if (staysOnItsWay(integration, .{ .page = if (window) |own| html_module.user_activation.transientActivationTime(own) else null }, .anyones)) return;
+    if (by != .user and staysOnItsWay(integration, .{ .page = if (window) |own| html_module.user_activation.transientActivationTime(own) else null }, .anyones)) return;
     const stopped: html_core.navigation.apply_history_step.Replaced = if (integration.browsing_context) |bc| html_core.navigation.apply_history_step.replaceReloads(bc, .user) else .{};
     switch (integration.ongoing_navigation) {
         .id => {

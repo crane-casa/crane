@@ -1978,6 +1978,27 @@ pub const Browser = struct {
         @import("dom").history_traversal.reloadWithUserInvolvement(window, .browser_ui);
     }
 
+    /// HTML "stop loading" for traversable `id`, as a browser's Stop button does: an
+    /// address, a reload and a step of its history that it is on its way to end, whoever
+    /// has asked for them, and what its page and the frames in it load ends as by
+    /// window.stop(). The page stays, and can run script now.
+    pub fn stopTraversable(self: *Browser, id: u64) !void {
+        const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
+        html_mod.navigation.apply_history_step.stopTraversals(bc, self.allocator);
+        // Its document waits for a turn of its own, and nothing of it loads.
+        const window = self.traversableWindow(id) orelse return;
+        engine.runInRealm(window.ctx, stopLoading, window) catch return error.OutOfMemory;
+    }
+
+    fn stopLoading(data: ?*anyopaque) void {
+        const dom = @import("dom");
+        const window: *runtime.Instance = @ptrCast(@alignCast(data.?));
+        const generation = runtime.SlabAllocator.generationOf(window);
+        dom.content_navigables.stopLoading(interfaces.Window.get_document(window) catch return, .user);
+        // A listener may have ended the page.
+        if (runtime.SlabAllocator.generationOf(window) == generation) dom.navigation_api.informAboutAbortingNavigation(window);
+    }
+
     /// HTML "traverse the history by a delta" for traversable `id`, as a
     /// browser's back (-1) and forward (+1) buttons do: no sourceDocument
     /// (step 3's allowed-to-navigate check is the document's, and the user

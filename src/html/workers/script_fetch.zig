@@ -984,8 +984,8 @@ pub fn serviceWorkerScriptRequest(allocator: Allocator, url: []const u8, options
 }
 
 /// Fetch one of a service worker's script resources, `url` (serialized),
-/// synchronously - the job thread waits for it, as Update step 7 does
-/// ("asynchronously complete these steps"). A network error - a failed
+/// synchronously, for a thread that has nothing else to do meanwhile: the
+/// service worker's own, which imports it. A network error - a failed
 /// fetch, a refused one (CSP, a cross-origin main script), a redirect of a
 /// main script - is error.NetworkError; any response is returned, whatever
 /// its status.
@@ -997,8 +997,15 @@ pub fn fetchServiceWorkerResource(allocator: Allocator, url: []const u8, options
         else => error.NetworkError,
     };
     defer result.timing_info.deinit();
-    const response = result.response;
-    defer response.deinit();
+    defer result.response.deinit();
+    return serviceWorkerResourceOf(allocator, url, options.kind, result.response);
+}
+
+/// What `response` (BORROWED), whole, has of the script resource `url` that was
+/// asked for as `kind`: `fetchServiceWorkerResource`'s answer, for whoever
+/// fetched it himself (`serviceWorkerScriptRequest`; service_worker/run.zig
+/// JobFetch).
+pub fn serviceWorkerResourceOf(allocator: Allocator, url: []const u8, kind: ServiceWorkerResourceKind, response: *fetch.internal.InternalResponse) error{ NetworkError, OutOfMemory }!ServiceWorkerResource {
     if (response.response_type == .@"error") return error.NetworkError;
 
     const body = try allocator.dupe(u8, if (response.body) |b| b.getBytes() else "");
@@ -1018,7 +1025,7 @@ pub fn fetchServiceWorkerResource(allocator: Allocator, url: []const u8, options
         .service_worker_allowed = if (allowed) |value| @constCast(value) else null,
         .from_network = response.cache_state != .local,
     };
-    if (options.kind == .main_script) {
+    if (kind == .main_script) {
         // Step 10: its policy container - CSP, Referrer-Policy and the
         // reporting endpoints of the response.
         const csp_value = response.header_list.get(allocator, "Content-Security-Policy") catch return error.OutOfMemory;

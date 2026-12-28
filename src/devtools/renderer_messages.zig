@@ -167,6 +167,8 @@ pub const ToPage = union(enum) {
     /// `marker` is said (`ToBrowser.passed`) once it has, or stays.
     close_page: struct { tab: TabId, marker: u64 },
     activate_tab: TabId,
+    /// Page.stopLoading (browser_target.StopLoadingTask).
+    stop_loading: TabId,
     /// A held tab's first navigation goes on.
     release_tab: struct { tab: TabId, page_opened_it: bool },
     /// Whether tabs that its pages open start held.

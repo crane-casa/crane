@@ -2820,65 +2820,51 @@ pub const StyleEngine = struct {
     /// The sheets in `was` and not `now` (removed), in `now` and not `was`
     /// (added), the rules that came, went or were written to in one that is in
     /// both (`edited`) and, in the document tree, the kept sheets whose cascade
-    /// order may have moved (a reorder), appended to `changed`; false when the
+    /// order moved (`moved`), appended to `changed`; false when the
     /// change reaches every style: a sheet in both that is another in more than
     /// such rules or, in the document tree (`document_tree`), whose layer order
     /// changed, or an added or removed sheet with a global rule. A removed sheet's
     /// contents are read only while its record still has them (a sheet edited
     /// since was rebuilt).
+    ///
+    /// A style element that a script takes out and puts in again has another sheet
+    /// after that, of the same text: it is the old one here (`meansSame`). A page
+    /// whose components bring their styles moves all its server's style elements
+    /// into its head as it starts, and all of its styles were made anew for that
+    /// (GitHub #2032).
     fn sheetDiff(self: *StyleEngine, was: []const ActiveSheet, now: []const ActiveSheet, changed: *std.ArrayList(*const Contents), document_tree: bool, edited: *EditedRules) bool {
         // Nearly always one sheet came, went or was edited among many that are as
         // they were: those before it and behind it are not looked for in each other.
         // (One that is among them too, listed twice, is one more in what is left.)
         var first: usize = 0;
-        while (first < was.len and first < now.len and sameSheet(&was[first], &now[first])) first += 1;
+        while (first < was.len and first < now.len and meansSame(&was[first], &now[first])) first += 1;
         var last: usize = 0;
-        while (last < was.len - first and last < now.len - first and sameSheet(&was[was.len - 1 - last], &now[now.len - 1 - last])) last += 1;
+        while (last < was.len - first and last < now.len - first and meansSame(&was[was.len - 1 - last], &now[now.len - 1 - last])) last += 1;
         const old = was[first .. was.len - last];
         const new = now[first .. now.len - last];
         // In the document tree no sheet is listed twice (adoptedStyleSheets
         // may list one more than once): otherwise the cascade order of rules
         // no added or removed sheet holds changed.
-        if (document_tree) {
-            if (hasDuplicateSheet(old) or hasDuplicateSheet(new)) return false;
-            var before_it: ?usize = null;
-            const reordered = for (new) |*after| {
-                const index = sheetIndex(old, after.record) orelse continue;
-                if (before_it) |previous_index| if (index < previous_index) break true;
-                before_it = index;
-            } else false;
-            // GitHub #659: sheets in both builds in another order. Only the
-            // rules of the sheets between the common prefix and the common
-            // suffix can have changed their cascade order against another's
-            // - a sheet outside them kept its place against every other - so
-            // those sheets' rules' subjects are invalidated, as an added or
-            // removed sheet's are, and the generation stays: Blink's
-            // CompareActiveStyleSheets invalidates "every old rule set
-            // between the common prefix and the common suffix" when the
-            // common entries may have been reordered
-            // (CommonEntriesMayHaveBeenReordered; chromium dbf0f52bb825
-            // core/css/active_style_sheets.cc). A sheet there with a global
-            // rule still reaches every style (`localRules`). Its contents
-            // and layer order are checked below, as every kept sheet's.
-            if (reordered) {
-                var prefix: usize = 0;
-                while (prefix < old.len and prefix < new.len and old[prefix].record == new[prefix].record) prefix += 1;
-                var suffix: usize = 0;
-                while (suffix < old.len - prefix and suffix < new.len - prefix and
-                    old[old.len - 1 - suffix].record == new[new.len - 1 - suffix].record) suffix += 1;
-                for (old[prefix .. old.len - suffix]) |*before| {
-                    // One that was edited has no old contents to ask any more.
-                    if (before.record.contents_version != before.contents_version) return false;
-                    // A sheet that left is the removed sheets' (below).
-                    if (sheetIn(new, before.record) == null) continue;
-                    if (!localRules(before.contents)) return false;
-                    changed.append(self.allocator, before.contents) catch return false;
-                }
-            }
-        }
-        for (old) |*before| {
+        if (document_tree and (hasDuplicateSheet(old) or hasDuplicateSheet(new))) return false;
+        // Which of `old` each of `new` is.
+        const none = std.math.maxInt(u32);
+        const is_old = self.allocator.alloc(u32, new.len) catch return false;
+        defer self.allocator.free(is_old);
+        @memset(is_old, none);
+        for (new, is_old) |*after, *which| if (sheetIndex(old, after.record)) |index| {
+            which.* = @intCast(index);
+        };
+        for (old, 0..) |*before, index| {
             const after = sheetIn(new, before.record) orelse {
                 if (before.record.contents_version != before.contents_version) return false;
+                // Another of the same text and with the same place among the layers, which none of the old ones is.
+                const another = for (new, is_old) |*one, *which| {
+                    if (which.* == none and meansSame(before, one)) break which;
+                } else null;
+                if (another) |which| {
+                    which.* = @intCast(index);
+                    continue;
+                }
                 if (!localRules(before.contents)) return false;
                 changed.append(self.allocator, before.contents) catch return false;
                 continue;
@@ -2889,12 +2875,73 @@ pub const StyleEngine = struct {
             }
             if (document_tree and (!std.mem.eql(u16, after.layer_order, before.layer_order) or after.import_layer != before.import_layer)) return false;
         }
-        for (new) |*after| {
-            if (sheetIn(old, after.record) != null) continue;
+        for (new, is_old) |*after, which| {
+            if (which != none) continue;
+            if (!localRules(after.contents)) return false;
+            changed.append(self.allocator, after.contents) catch return false;
+        }
+        // (Of one that stands there twice no place is the one that it had.)
+        const all = !document_tree and !sameRow(old, new) and (hasDuplicateSheet(old) or hasDuplicateSheet(new));
+        return self.moved(new, is_old, all, changed);
+    }
+
+    /// The sheets that have another place among the others than they had, to `changed`: `is_old` says of each of `new` which of the old ones it is, and `maxInt` of
+    /// one that is none. `all`: each has.
+    ///
+    /// GitHub #659: the rules of two sheets change their order against each other
+    /// where the sheets do, and an element's style changes with that only where it
+    /// matches rules of both. So of each two that did it is enough to look at the
+    /// subjects of one. Those that are left out are the longest row of sheets - by
+    /// their rules - that stand in the order that they had: of each two that do not,
+    /// one is not in it. Blink's CompareActiveStyleSheets invalidates "every old rule
+    /// set between the common prefix and the common suffix" where common entries may
+    /// have been reordered (CommonEntriesMayHaveBeenReordered; chromium dbf0f52bb825
+    /// core/css/active_style_sheets.cc), a sheet that is made anew for a moved
+    /// style element among them; so do WebKit (Style::Scope::analyzeStyleSheetChange,
+    /// style/StyleScope.cpp) with every style, and Gecko (StylesheetSet, servo/
+    /// components/style/stylesheet_set.rs) with the sheet that left and came. A
+    /// sheet there with a global rule still reaches every style (`localRules`).
+    fn moved(self: *StyleEngine, new: []const ActiveSheet, is_old: []const u32, all: bool, changed: *std.ArrayList(*const Contents)) bool {
+        const none = std.math.maxInt(u32);
+        var before_it: ?u32 = null;
+        const reordered = all or for (is_old) |which| {
+            if (which == none) continue;
+            if (before_it) |previous| if (which < previous) break true;
+            before_it = which;
+        } else false;
+        if (!reordered) return true;
+        // The row that ends with each: its weight, and the one before it.
+        const Row = struct { weight: usize, previous: u32, stays: bool = false };
+        const rows = self.allocator.alloc(Row, is_old.len) catch return false;
+        defer self.allocator.free(rows);
+        var heaviest: u32 = none;
+        for (is_old, new, rows, 0..) |which, *after, *row, i| {
+            row.* = .{ .weight = 0, .previous = none };
+            if (which == none) continue;
+            for (is_old[0..i], rows[0..i], 0..) |earlier, *behind, at| {
+                if (earlier == none or earlier > which or behind.weight <= row.weight) continue;
+                row.weight = behind.weight;
+                row.previous = @intCast(at);
+            }
+            row.weight += 1 + after.contents.rules.items.len;
+            if (heaviest == none or row.weight > rows[heaviest].weight) heaviest = @intCast(i);
+        }
+        while (!all and heaviest != none) : (heaviest = rows[heaviest].previous) rows[heaviest].stays = true;
+        for (is_old, new, rows) |which, *after, row| {
+            if (which == none or row.stays) continue;
+            // (Of one that was edited, what it has now: what it had and has no more is in `changed`, and may be freed here.)
             if (!localRules(after.contents)) return false;
             changed.append(self.allocator, after.contents) catch return false;
         }
         return true;
+    }
+
+    /// Whether the rules of `now` are those of `was`, in the same layers: the same sheet as it was, or another of the same text (`text_sheets`), which
+    /// reads the same rules. (`was`'s are there still, where its sheet has not been written to since: so no others have their address.)
+    fn meansSame(was: *const ActiveSheet, now: *const ActiveSheet) bool {
+        if (sameSheet(was, now)) return true;
+        return was.contents == now.contents and was.record.contents_version == was.contents_version and
+            was.import_layer == now.import_layer and std.mem.eql(u16, was.layer_order, now.layer_order);
     }
 
     /// Whether an added or removed sheet's rules reach no style beyond what
@@ -2927,6 +2974,12 @@ pub const StyleEngine = struct {
             next = index + 1;
             if (after.import_layer != old[index].import_layer or !std.mem.eql(u16, after.layer_order, old[index].layer_order)) return false;
         }
+        return true;
+    }
+
+    fn sameRow(a: []const ActiveSheet, b: []const ActiveSheet) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |*x, *y| if (x.record != y.record) return false;
         return true;
     }
 
@@ -5851,14 +5904,15 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                         if (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, is_root)) {
                             serial = old.serial;
                             child_explicit_inheritance = old.child_explicit_inheritance;
-                            // Its own values moved (a style change event): the base
-                            // serial advances, as it does at every change - only the
-                            // serial its children compare stays. The same style
-                            // keeps both.
-                            if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
+                            // Both numbers are for its children, and they keep their styles: a
+                            // change that is none for them is not outstanding either. They would
+                            // take the next frame of an animation above for it, and begin
+                            // transitions there.
+                            base_serial = old.base_serial;
                         }
                     } else if (childrenHear(engine, document, e, entry.node, old.style, resolved.style, is_root, !told_alone)) {
                         serial = old.serial;
+                        base_serial = old.base_serial;
                         child_explicit_inheritance = old.child_explicit_inheritance;
                         children_heard = true;
                     }
@@ -6395,11 +6449,16 @@ const Known = struct {
         return rare;
     }
 
+    /// Whether the table is of what holds for `reader`: it was asked by it, or something was written down.
+    fn isEntered(reader: *const TreeStyleReader, rare: *const StyleEngine.Rare) bool {
+        // (Where the reads have their inputs prepared once, these are the same until the root has another style.)
+        return reader.restyles_entered and reader.prepared != null and rare.restyles.run == rare.paths.run;
+    }
+
     /// The outcomes are asked for, and written down, from here on for what these inputs are.
     fn enter(reader: *TreeStyleReader, prepared: *const Prepared, rare: *StyleEngine.Rare) void {
         const table = &rare.restyles;
-        // (Where the reads have their inputs prepared once, these are the same until the root has another style.)
-        if (reader.restyles_entered and reader.prepared != null and table.run == rare.paths.run) return;
+        if (isEntered(reader, rare)) return;
         table.enter(outcomeRules(prepared.engine, &prepared.key), rare.paths.run, outcomeInputs(prepared, reader.root), prepared.isLaidOut());
         reader.restyles_entered = true;
     }
@@ -6498,9 +6557,10 @@ const Known = struct {
         if (keepsSerial(old, &prepared.key, above.parent_serial)) {
             if (outcome.same_below) {
                 serial = before.serial;
-                if (outcome.same_itself) base_serial = before.base_serial;
+                base_serial = before.base_serial;
             } else if (childrenHear(engine, prepared.document, element, node, before.style, outcome.style, false, by != .update)) {
                 serial = before.serial;
+                base_serial = before.base_serial;
                 children_heard = true;
             }
         }
@@ -6602,6 +6662,7 @@ const Known = struct {
             .rendered = outcome.rendered,
         });
         if (outcome.layout_same) state.layout.restorePseudo(name, layout_was) else if (laid_out and by != .layout) @import("../layout_source.zig").changed(element, .style);
+        if (laid_out and before.rendered != .no and outcome.rendered == .no) state.layout.own = true;
         if (outcome.is_moved) @import("../layout_source.zig").changed(element, .transform);
         if (engine.resourceState()) |resources| resources.styleMade(element, true, before.style, outcome.style, before.rendered != outcome.rendered, false);
     }
@@ -6635,7 +6696,7 @@ const Known = struct {
                     made = selector_matching.StyleMatcher.in(root, reads, has_cache) orelse return .{ .unfit = true };
                     break :make &made.?;
                 };
-                const holds = matcher.isIn(node, step.rule.own_states) and matcher.matchesCandidate(node, step.rule.complex, name);
+                const holds = mayMake(matcher, node, step.rule, name);
                 said.note(holds);
                 if (!holds) continue;
             }
@@ -6754,7 +6815,6 @@ noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reade
         .layout_same = layout_same,
         .is_moved = is_moved,
         .same_below = same_below and same_customs,
-        .same_itself = cached.style == resolved.style or cached.style.nonInheritedEqual(resolved.style),
         .customs_moved = same_below and !same_customs,
     });
 }
@@ -6765,7 +6825,8 @@ noinline fn keepPseudoOutcome(res: *const Resolution, name: []const u8, state: *
     if (reads.beyond_path or reads.@"volatile" or res.beyond_path or !res.from_cache or res.own_blocks or res.starting) return;
     if (!isStill(state, cached) or own.@"volatile" or own.base != null or own.rendered != .yes or resolved.base != null or resolved.transitions_changed or !beginsNothing(resolved.style, had_event)) return;
     const rare = res.engine.rare orelse return;
-    // (Its element's style was looked for there, or written down: they are of these rules.)
+    // (Its element's style was looked for there, or written down: they are of these rules. Of other inputs the table may be yet: then its element's style, which is
+    // made of the inputs that hold, is another one than any that an element has once the ones before are back.)
     if (rare.restyles.rules != outcomeRules(res.engine, &res.key)) return;
     rare.restyles.keep(res.engine.allocator, runtime.BrowserScope.ofInstance(res.document), outcomeRoom(res.engine), &.{ .path = res.pseudo_path, .part = part, .parent = own.style, .last = cached.style, .was_rendered = cached.rendered }, &.{
         .style = resolved.style,
@@ -7364,6 +7425,8 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .rendered = resolved.rendered,
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
+    // (One that went is no child of the element's when the layout reads those, which it may do for another reason: that is the element's to say, `LayoutRead.listed`.)
+    if (laid_out and had != null and had.?.rendered != .no and resolved.rendered == .no) state.layout.own = true;
     if (laid_out and !layout_same and had != null) if (res.counts) |counts| try counts.wentBy(element, false);
     if (is_moved) @import("../layout_source.zig").changed(element, .transform);
     return &state.pseudoCached(p).?.cached;
@@ -9727,7 +9790,7 @@ noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.
         if (step.retest) {
             replay.noteRetest();
             const matcher = replay.matcherOf() orelse return;
-            const holds = matcher.isIn(node, step.rule.own_states) and matcher.matchesCandidate(node, step.rule.complex, name);
+            const holds = mayMake(matcher, node, step.rule, name);
             if (res.notes) replay.said.note(holds);
             if (!holds) continue;
         }
@@ -10353,19 +10416,25 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
-            if (recording and (std.mem.eql(u8, name, "marker") or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
+            if (recording and (std.mem.eql(u8, name, "marker") or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null or @as(u8, @bitCast(rule.own_states)) != 0);
             continue;
         }
         // ::before and ::after only from a rule that declares `content`.
         if (!std.mem.eql(u8, name, "marker") and !sheet_mod.declaresContent(try rule.declarations(contents))) continue;
         if (recording) matcher.matcher.state_reads.?.beyond_path = false;
-        const holds = matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
+        const holds = mayMake(matcher, node, rule, name);
         if (recording) {
             const retest = matcher.matcher.state_reads.?.beyond_path;
             if (holds or retest) try noteGeneratedStep(res, rule, retest);
         }
         if (holds) found.* = found.with(.of(name));
     }
+}
+
+/// Whether `rule`, one for the pseudo-element `name`, may be one of `node`'s: asked alike of the element whose rules are written down for its path and of each that takes them.
+/// A rule of a scope is taken for one, in the states that it says: outside of the scope its selector says something else.
+fn mayMake(matcher: *selector_matching.StyleMatcher, node: *NodeBase, rule: *const RuleData, name: []const u8) callconv(hot) bool {
+    return matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
 }
 
 fn noteGeneratedStep(res: *Resolution, rule: *const RuleData, retest: bool) Error!void {
@@ -11990,6 +12059,8 @@ const UpdateWalk = struct {
             const known: ?restyle_memo.Outcome = if (builtin.mode == .debug) known: {
                 const reader = self.reader orelse break :known null;
                 if (reader.of_pseudos.path == match_sharing.unknown or !state.cached.?.generated.has(n)) break :known null;
+                // (Nobody may have asked the table in this update yet, and it is of the rules before then. A release does not ask it here.)
+                if (!Known.isEntered(reader, reader.prepared.?.engine.rare.?)) break :known null;
                 break :known Known.ofPseudo(&reader.prepared.?, element, state, restyle_memo.Key.Part.of(n) orelse break :known null, reader.of_pseudos.path);
             } else null;
             _ = resolvedStyleWith(element, n, self.filter, self.reader) catch |err| {

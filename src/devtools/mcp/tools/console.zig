@@ -10,6 +10,7 @@
 //! (Copyright 2025 Google LLC, Apache-2.0; THIRD_PARTY_NOTICES.md).
 
 const std = @import("std");
+const json_reader = @import("../../json_reader.zig");
 const Allocator = std.mem.Allocator;
 const registry = @import("../tools.zig");
 const Context = registry.Context;
@@ -142,7 +143,7 @@ fn detailed(ctx: *Context, page: *Page, message: *console.Message) !struct { tex
     var stack_text: ?[]const u8 = null;
     var arg_texts: std.ArrayList([]const u8) = .empty;
     if (message.uncaught) {
-        const details = try std.json.parseFromSliceLeaky(std.json.Value, arena, message.detail_json, .{});
+        const details = try json_reader.parse(arena, message.detail_json);
         const symbolized = try fromDetails(ctx, page, details.object, 0);
         text = symbolized.message;
         if (symbolized.stack_json) |s| {
@@ -150,7 +151,7 @@ fn detailed(ctx: *Context, page: *Page, message: *console.Message) !struct { tex
             if (formatted.len != 0) stack_text = formatted;
         }
     } else {
-        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, message.detail_json, .{});
+        const parsed = try json_reader.parse(arena, message.detail_json);
         var resolved: std.ArrayList([]const u8) = .empty;
         if (parsed == .array) for (parsed.array.items, 0..) |arg, i| {
             const value = resolveArg(ctx, page, arg) catch |err| switch (err) {
@@ -217,7 +218,7 @@ fn resolveArg(ctx: *Context, page: *Page, arg: std.json.Value) ![]const u8 {
     };
     // A page in a dialog answers nothing before that is answered: what the
     // message says of the object itself.
-    if (page.dialog != null) return console.formatRemoteObject(arena, remote);
+    if (page.standsIn() != null) return console.formatRemoteObject(arena, remote);
     // JSHandle.jsonValue: the object by value; JSON can't carry it (a
     // cycle): the preview describes it.
     const params = try std.fmt.allocPrint(arena, "{{\"functionDeclaration\":\"(object => object)\",\"objectId\":{f},\"arguments\":[{{\"objectId\":{f}}}],\"returnByValue\":true,\"awaitPromise\":true}}", .{ std.json.fmt(object_id, .{}), std.json.fmt(object_id, .{}) });
@@ -251,7 +252,7 @@ fn messageStack(ctx: *Context, page: *Page, message: *console.Message) !?Message
         if (message.stack_json.len == 0) return null;
         return .{ .stack_json = message.stack_json, .cause_lines = &.{} };
     }
-    const details = try std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, message.detail_json, .{});
+    const details = try json_reader.parse(ctx.arena, message.detail_json);
     const symbolized = try fromDetails(ctx, page, details.object, 0);
     const stack = symbolized.stack_json orelse return null;
     return .{ .stack_json = stack, .cause_lines = try causeLines(ctx, page, symbolized.cause) };
@@ -293,7 +294,7 @@ fn isErrorLike(remote: std.json.ObjectMap) bool {
 fn exceptionDetails(ctx: *Context, page: *Page, remote: std.json.ObjectMap) !?std.json.ObjectMap {
     if (!isErrorLike(remote)) return null;
     const object_id = remote.get("objectId") orelse return null;
-    if (page.dialog != null) return null;
+    if (page.standsIn() != null) return null;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"errorObjectId\":{f}}}", .{std.json.fmt(object_id, .{})});
     var r = try ctx.session.client.call("Runtime.getExceptionDetails", params, page.session_id, session_mod.command_timeout_ms);
     defer r.deinit();
@@ -308,7 +309,7 @@ fn exceptionDetails(ctx: *Context, page: *Page, remote: std.json.ObjectMap) !?st
 fn lookupCause(ctx: *Context, page: *Page, remote: std.json.ObjectMap) !?std.json.ObjectMap {
     if (!isErrorLike(remote)) return null;
     const object_id = remote.get("objectId") orelse return null;
-    if (page.dialog != null) return null;
+    if (page.standsIn() != null) return null;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"objectId\":{f}}}", .{std.json.fmt(object_id, .{})});
     var r = try ctx.session.client.call("Runtime.getProperties", params, page.session_id, session_mod.command_timeout_ms);
     defer r.deinit();
@@ -389,7 +390,7 @@ fn ensureStackSourceMaps(ctx: *Context, page: *Page, stack_json: []const u8) !vo
     if (stack_json.len == 0) return;
     const state = &page.logpoints;
     _ = state.pollLoads();
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, stack_json, .{}) catch return;
+    const parsed = json_reader.parse(ctx.arena, stack_json) catch return;
     if (parsed != .object) return;
 
     var need_wait = false;
@@ -440,7 +441,7 @@ fn findScriptIndex(state: *const lp.State, script_id: []const u8, url: []const u
 
 fn stackLinesResolved(arena: Allocator, state: *const lp.State, stack_json: []const u8, lines: *std.ArrayList([]const u8)) !void {
     if (stack_json.len == 0) return;
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, stack_json, .{}) catch return;
+    const parsed = json_reader.parse(arena, stack_json) catch return;
     if (parsed != .object) return;
     var fragment: ?std.json.ObjectMap = parsed.object;
     var first = true;

@@ -653,6 +653,9 @@ fn pump(token: *PollToken, instance: *runtime.Instance) bool {
         if (after_message.pump_done) return false;
     }
 
+    // The server may never answer our Close frame.
+    connection.endLongClosing(@import("platform").monotonicNow().ns);
+
     // 5. The WebSocket connection is closed: the close task - for a page the
     // back/forward cache keeps (a socket it closed in pagehide finishes its
     // closing handshake while the page is cached), queued on its document,

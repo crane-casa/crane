@@ -13,6 +13,7 @@
 const std = @import("std");
 const protocol = @import("protocol/root.zig");
 const dispatch = @import("dispatch.zig");
+const json_rpc = @import("json_rpc.zig");
 const ids = @import("ids.zig");
 const targets = @import("targets.zig");
 const host_bridge = @import("host_bridge.zig");
@@ -67,8 +68,8 @@ const B = protocol.Browser;
 pub const BrowserDomain = struct {
     /// grantPermissions, setPermission and resetPermissions; and Crane's own, of the MCP
     /// server's downloads.
-    pub fn dispatchRaw(session: *Session, method: []const u8, raw: []const u8) bool {
-        return @import("domains/permissions.zig").dispatchRaw(session, method, raw) or @import("domains/downloads.zig").dispatchRaw(session, method, raw);
+    pub fn dispatchRaw(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
+        return @import("domains/permissions.zig").dispatchRaw(session, arena, command) or @import("domains/downloads.zig").dispatchRaw(session, arena, command);
     }
 
     /// Decision D4 (the user, 2026-11-21): Crane's product (server.zig
@@ -1015,6 +1016,58 @@ pub const PageCloseTask = struct {
         it.side.allocator.destroy(task);
         it.after.drop(it.after.context);
         it.side.release();
+    }
+};
+
+/// Page.stopLoading: what the tab is on its way to, and what its page loads, ends
+/// (Browser.stopTraversable).
+pub const StopLoadingTask = struct {
+    side: *browser_side.BrowserSide,
+    tab: host_bridge.TabId,
+
+    /// Behind what its sessions have sent it, and ahead of what its page has queued. An
+    /// open dialog stays, and holds it up.
+    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+        if (side.remote) |remote| return remote.tell(.{ .stop_loading = tab }) catch {};
+        const task = make(side, tab) orelse return;
+        _ = host_bridge.postSessionMessageUrgent(side.host, task, run, drop);
+    }
+
+    /// Now, on the tab's thread; or, where its script stands at a breakpoint below this,
+    /// once that has ended: what ends then may run script of the page's.
+    pub fn carryOut(side: *browser_side.BrowserSide, b: *host_bridge.Browser, tab: host_bridge.TabId) void {
+        if (host_bridge.standsAtBreakpoint(b, tab)) {
+            const task = make(side, tab) orelse return;
+            _ = side.host.postUrgent(task, run, drop);
+            return;
+        }
+        b.stopTraversable(tab) catch |err| switch (err) {
+            // It has closed.
+            error.NoSuchTraversable => {},
+            error.OutOfMemory => {},
+        };
+    }
+
+    fn make(side: *browser_side.BrowserSide, tab: host_bridge.TabId) ?*StopLoadingTask {
+        const task = side.allocator.create(StopLoadingTask) catch return null;
+        task.* = .{ .side = side.retain(), .tab = tab };
+        return task;
+    }
+
+    fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
+        const task: *StopLoadingTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        const tab = task.tab;
+        side.allocator.destroy(task);
+        defer side.release();
+        carryOut(side, b, tab);
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *StopLoadingTask = @ptrCast(@alignCast(context.?));
+        const side = task.side;
+        side.allocator.destroy(task);
+        side.release();
     }
 };
 

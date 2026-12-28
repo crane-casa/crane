@@ -72,14 +72,13 @@ In the middle of a script:
 
 ## On by default: January 11
 
-In `crane` on Linux and macOS, once
+In `crane` on Linux and macOS, once WebDriver's windows have processes (piece 9). What else had to hold does:
 
-- WebDriver's windows have processes (piece 9);
 - 100 pages cost less than they do anywhere else (12);
 - the browser reads each message of a page's process to a client whole, and lets on only what is one message of that page's own session, an answer that is awaited or a page's event. A changed byte in one ended the client's connection, and with it every other page's, in the first run of a page's process that lies (December 27);
 - that page, which changes, cuts, repeats, drops and misdirects what a real page's process says, by chance, or claims by plan what is another page's, has run for an hour without a finding (`tests/devtools/page_process_lies_test.zig`).
 
-Until the last two hold, a page that takes over its process can reach the other pages through what it says, and the switch's help says so. Until all four do, Chrome's switch `--process-per-tab` turns it on; afterwards Chrome's `--single-process` turns it off. Programs that build Crane in, and iOS, keep the one process: `page_processes` is a capability of the platform, and a host that names a program gets processes too.
+Until then Chrome's switch `--process-per-tab` turns it on; afterwards Chrome's `--single-process` turns it off. What is still missing against a page that takes over its process - a sandbox, and a check of the site that it speaks for - is said where the switch is described ([cli.md](../cli.md)). Programs that build Crane in, and iOS, keep the one process: `page_processes` is a capability of the platform, and a host that names a program gets processes too.
 
 ## What it costs
 
@@ -87,18 +86,18 @@ Medians of five starts, small pages, each of a site of its own, all processes of
 
 | | Crane, one process | Crane, a process each | Chrome 160 | Firefox 162 | Safari 27.3 |
 |---|---|---|---|---|---|
-| one page, MB | 43 | 43 | 437 | 522 | 54 |
-| ten pages, MB | 74 | 68 | 535 | 604 | 313 |
-| a page more, MB | 1.7 | 2.8 | 10.5 | 10.9 | 25.7 |
-| 100 pages, MB | 213 | 317 | 1,480 | 1,595 | not asked |
-| a new tab until its page asks for something, ms | 8.6 | 11.5 | 16 | 43 | 66 |
+| one page, MB | 32 | 39 | 437 | 522 | 54 |
+| ten pages, MB | 62 | 63 | 535 | 604 | 313 |
+| a page more, MB | 1.7 | 2.6 | 10.5 | 10.9 | 25.7 |
+| 100 pages, MB | 196 | 300 | 1,480 | 1,595 | not asked |
+| a new tab until its page asks for something, ms | 8.1 | 10.5 | 16 | 43 | 66 |
 | reading `document.cookie`, microseconds | 0.57 | 0.14 | 1.03 | 2.15 | not asked |
-| `fetch()` of 200 bytes from the same machine, microseconds | 63 | 74 | 247 | 327 | not asked |
-| a page of 181 files, millions of instructions, the system's among them | 451 | 496 | 3,878 | 13,964 | 3,222 (Crane there 505) |
+| `fetch()` of 200 bytes from the same machine, microseconds | 61 | 73 | 247 | 327 | not asked |
+| a page of 181 files, millions of instructions, the system's among them | 257 | 284 | 3,878 | 13,964 | 3,222 (Crane there 505) |
 | a service worker that runs, MB more | 6.2; its own 1.7 | 7.9; its own 2.4 | 3.2; its own 2.3 | 19.0; its own 17.4 | not asked |
 | a `fetch()` that a service worker answers, thousands of instructions, without the system's | 349 | 405 | 2,257 | not asked | not asked |
 
-A process each, started one by one and not copied, held 510 MB with 100 pages.
+A process each, started one by one and not copied, holds 481 MB with 100 pages.
 
 A service worker: a second page, of a site of its own, whose worker has answered a fetch of it, against the same page without one. "Its own" is what comes from no file; the rest is the program's code that it is the first to touch. In Chrome it runs in the page's process, in Firefox and in Crane with processes in another one. Without work it ends after half a minute, and its process with it.
 

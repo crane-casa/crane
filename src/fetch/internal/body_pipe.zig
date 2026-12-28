@@ -62,6 +62,7 @@
 //! NetworkLoad pause the same way, on a reader that falls behind.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
 pub const State = enum { open, closed, errored };
@@ -119,6 +120,20 @@ pub const Consumer = struct {
     notify: *const fn (context: *anyopaque) void,
 };
 
+/// Bytes of a body in the network's own memory, for a reader that is through with them in a moment and gives the memory back (`BodyPipe.takes_lent`).
+pub const Lent = struct {
+    bytes: []const u8,
+    /// Whose it is, and which piece of it.
+    lender: *anyopaque,
+    capacity: usize,
+    /// On the thread that it was lent on.
+    takeBack: *const fn (lent: Lent) void,
+
+    pub fn giveBack(self: Lent) void {
+        self.takeBack(self);
+    }
+};
+
 /// The network end of a body, shared by every reader of it.
 pub const PipeSource = struct {
     allocator: Allocator,
@@ -172,7 +187,7 @@ pub const PipeSource = struct {
         // Appended to all first, notified after: a reader's notification may
         // release another reader.
         for (self.branches.items) |pipe| {
-            pipe.buffered.appendSlice(pipe.allocator, bytes) catch {
+            pipe.append(bytes) catch {
                 pipe.state = .errored;
                 continue;
             };
@@ -183,11 +198,26 @@ pub const PipeSource = struct {
         self.notifyAll();
     }
 
+    /// `push` of bytes in memory that is lent, which goes to the one reader there is if it takes such, and is copied for any other.
+    pub fn pushLent(self: *PipeSource, lent: Lent) void {
+        const one = self.state == .open and self.branches.items.len == 1;
+        if (!one or !self.branches.items[0].appendLent(lent)) {
+            self.push(lent.bytes);
+            return lent.giveBack();
+        }
+        self.delivering += 1;
+        defer self.endDelivery();
+        self.branches.items[0].received += lent.bytes.len;
+        if (self.observer) |o| o.data(o.context, lent.bytes);
+        self.holdBackIfBehind();
+        self.notifyAll();
+    }
+
     /// The least any reader has not taken: what decides backpressure.
     fn leastUnread(self: *const PipeSource) usize {
         if (self.branches.items.len == 0) return self.unread_by_none;
         var least: usize = std.math.maxInt(usize);
-        for (self.branches.items) |pipe| least = @min(least, pipe.buffered.items.len);
+        for (self.branches.items) |pipe| least = @min(least, pipe.unread());
         return least;
     }
 
@@ -317,6 +347,12 @@ pub const BodyPipe = struct {
     source: *PipeSource,
     /// Received and not yet taken.
     buffered: std.ArrayListUnmanaged(u8) = .empty,
+    /// What came after that and is in the network's memory yet, in its order.
+    lent: std.ArrayListUnmanaged(Lent) = .empty,
+    lent_bytes: usize = 0,
+    /// Its reader is a stream that is being read, which copies each piece once, into an ArrayBuffer (`next`). Nobody else reads what is in here then, and
+    /// `buffered` is not all of it.
+    takes_lent: bool = false,
     state: State,
     /// Every byte received so far, taken or not.
     received: u64 = 0,
@@ -330,14 +366,86 @@ pub const BodyPipe = struct {
     /// so it reads `allocator` first.
     /// A paused producer goes on once this reader has caught up.
     pub fn take(self: *BodyPipe) ![]u8 {
+        try self.gather();
         const bytes = try self.buffered.toOwnedSlice(self.allocator);
         self.source.goOnIfCaughtUp();
         return bytes;
     }
 
+    /// `take`, with the room that they came in, for a reader that is done with them at once and has more to come: `giveRoom` gives it back.
+    /// What is lent comes after them: `next`.
+    pub fn takeWithRoom(self: *BodyPipe) std.ArrayListUnmanaged(u8) {
+        const bytes = self.buffered;
+        self.buffered = .empty;
+        self.source.goOnIfCaughtUp();
+        return bytes;
+    }
+
+    /// The most room that waits for more.
+    const most_room = 256 << 10;
+
+    /// `room` is `takeWithRoom`'s, of this pipe.
+    pub fn giveRoom(self: *BodyPipe, room: std.ArrayListUnmanaged(u8)) void {
+        var given = room;
+        if (self.state != .open or self.buffered.capacity != 0 or given.capacity > most_room) return given.deinit(self.allocator);
+        self.buffered = given;
+        self.buffered.items.len = 0;
+    }
+
+    /// `bytes`, this pipe's `allocator`'s, are what has arrived so far: a body that had been here, whose source has pushed nothing.
+    pub fn begin(self: *BodyPipe, bytes: std.ArrayListUnmanaged(u8)) void {
+        invariant.assert(self.buffered.capacity == 0 and self.received == 0, @src());
+        self.buffered = bytes;
+        self.received = bytes.items.len;
+    }
+
+    /// The first piece that is lent, where nothing stands before it: the caller's, to give back.
+    pub fn next(self: *BodyPipe) ?Lent {
+        if (self.buffered.items.len != 0 or self.lent.items.len == 0) return null;
+        const first = self.lent.orderedRemove(0);
+        self.lent_bytes -= first.bytes.len;
+        self.source.goOnIfCaughtUp();
+        return first;
+    }
+
+    /// False: it is to be copied. So is what fills no more than half of its memory, or a few kilobytes, but not where others wait, which would be copied
+    /// with it - as long as they are no crowd: each may keep more memory than it has bytes.
+    fn appendLent(self: *BodyPipe, lent: Lent) bool {
+        if (!self.takes_lent) return false;
+        const waiting = self.lent.items.len;
+        if (waiting == 0 and (lent.bytes.len < 4 * 1024 or lent.bytes.len <= lent.capacity / 2) or waiting >= 64) return false;
+        self.lent.append(self.allocator, lent) catch return false;
+        self.lent_bytes += lent.bytes.len;
+        return true;
+    }
+
+    fn append(self: *BodyPipe, bytes: []const u8) !void {
+        try self.gather();
+        try self.buffered.appendSlice(self.allocator, bytes);
+    }
+
+    /// All of it into `buffered`.
+    fn gather(self: *BodyPipe) !void {
+        if (self.lent.items.len == 0) return;
+        try self.buffered.ensureUnusedCapacity(self.allocator, self.lent_bytes);
+        for (self.lent.items) |lent| self.buffered.appendSliceAssumeCapacity(lent.bytes);
+        self.giveBackLent();
+    }
+
+    fn giveBackLent(self: *BodyPipe) void {
+        for (self.lent.items) |lent| lent.giveBack();
+        self.lent.clearRetainingCapacity();
+        self.lent_bytes = 0;
+    }
+
+    /// How many bytes wait here.
+    fn unread(self: *const BodyPipe) usize {
+        return self.buffered.items.len + self.lent_bytes;
+    }
+
     /// Whether there is anything to take.
     pub fn hasBytes(self: *const BodyPipe) bool {
-        return self.buffered.items.len > 0;
+        return self.unread() > 0;
     }
 
     /// Why the body failed, once `state` is errored.
@@ -350,7 +458,9 @@ pub const BodyPipe = struct {
     pub fn tee(self: *BodyPipe) !*BodyPipe {
         const other = try self.source.branch();
         errdefer other.release();
-        try other.buffered.appendSlice(other.allocator, self.buffered.items);
+        try other.buffered.ensureTotalCapacityPrecise(other.allocator, self.unread());
+        other.buffered.appendSliceAssumeCapacity(self.buffered.items);
+        for (self.lent.items) |lent| other.buffered.appendSliceAssumeCapacity(lent.bytes);
         other.received = self.received;
         other.state = self.state;
         return other;
@@ -363,7 +473,7 @@ pub const BodyPipe = struct {
     pub fn releaseCollected(self: *BodyPipe) void {
         const source = self.source;
         // What the producer is held to from here, if this is the last reader.
-        source.unread_by_none = self.buffered.items.len;
+        source.unread_by_none = self.unread();
         self.leave();
     }
 
@@ -379,6 +489,8 @@ pub const BodyPipe = struct {
         self.consumer = null;
         source.detachBranch(self);
         self.buffered.deinit(self.allocator);
+        self.giveBackLent();
+        self.lent.deinit(self.allocator);
         self.allocator.destroy(self);
         // The reader that held it back may be the one that went.
         if (source.branches.items.len > 0) source.goOnIfCaughtUp();
@@ -430,6 +542,115 @@ test "bytes pushed reach the reader, which is told, and the end closes it" {
     pipe.release();
     // The body ended on its own: nothing to cancel.
     try testing.expectEqual(@as(usize, 0), producer.cancelled);
+}
+
+/// A lender of buffers that hold 16 bytes each, and count those that are out.
+const CountingLender = struct {
+    out: usize = 0,
+
+    fn lend(self: *CountingLender, bytes: []const u8, capacity: usize) !Lent {
+        const memory = try testing.allocator.alloc(u8, capacity);
+        @memcpy(memory[0..bytes.len], bytes);
+        self.out += 1;
+        return .{ .bytes = memory[0..bytes.len], .lender = self, .capacity = capacity, .takeBack = takeBack };
+    }
+
+    fn takeBack(lent: Lent) void {
+        const self: *CountingLender = @ptrCast(@alignCast(lent.lender));
+        self.out -= 1;
+        testing.allocator.free(lent.bytes.ptr[0..lent.capacity]);
+    }
+};
+
+test "a reader that takes lent memory gives each piece back, and gets all bytes in their order" {
+    const large = 5000;
+    const source = try PipeSource.create(testing.allocator);
+    const pipe = try source.branch();
+    var lender: CountingLender = .{};
+    const a: [large]u8 = @splat('a');
+    const c: [large]u8 = @splat('c');
+
+    // One that takes none has a copy, and the memory goes back at once.
+    source.pushLent(try lender.lend(&a, large));
+    try testing.expectEqual(@as(usize, 0), lender.out);
+    try testing.expectEqual(@as(usize, large), pipe.buffered.items.len);
+
+    pipe.takes_lent = true;
+    // The first waits behind what was there. A few bytes are kept beside it, where alone they would have been copied.
+    source.pushLent(try lender.lend(&c, large));
+    source.pushLent(try lender.lend("few", large));
+    try testing.expectEqual(@as(usize, 2), lender.out);
+    try testing.expectEqual(@as(usize, 2 * large + 3), pipe.unread());
+    try testing.expect(pipe.next() == null);
+    var room = pipe.takeWithRoom();
+    try testing.expectEqualStrings(&a, room.items);
+    pipe.giveRoom(room);
+    room = .empty;
+    const first = pipe.next().?;
+    try testing.expectEqualStrings(&c, first.bytes);
+    first.giveBack();
+    const second = pipe.next().?;
+    try testing.expectEqualStrings("few", second.bytes);
+    second.giveBack();
+    try testing.expect(pipe.next() == null and !pipe.hasBytes());
+    source.pushLent(try lender.lend("alone", large));
+    try testing.expectEqualStrings("alone", pipe.buffered.items);
+
+    // Bytes that are no lender's come behind those that are, and whoever wants all of them has them in one piece.
+    source.pushLent(try lender.lend(&c, large));
+    source.push("copied");
+    try testing.expectEqual(@as(usize, 0), lender.out);
+    const all = try pipe.take();
+    defer testing.allocator.free(all);
+    try testing.expectEqual(@as(usize, large + 11), all.len);
+    try testing.expect(std.mem.startsWith(u8, all, "alonecc") and std.mem.endsWith(u8, all, "cccopied"));
+
+    // A clone has a copy, and each further piece too.
+    source.pushLent(try lender.lend(&a, large));
+    const clone = try pipe.tee();
+    source.pushLent(try lender.lend(&c, large));
+    const cloned = try clone.take();
+    defer testing.allocator.free(cloned);
+    try testing.expectEqualStrings(&(a ++ c), cloned);
+    clone.release();
+    // What nobody has read goes back when the reader goes.
+    source.pushLent(try lender.lend(&a, large));
+    source.pushLent(try lender.lend(&a, large));
+    try testing.expect(lender.out > 0);
+    pipe.release();
+    try testing.expectEqual(@as(usize, 0), lender.out);
+}
+
+test "pieces that are lent hold the producer back as those that are copied do" {
+    const source = try PipeSource.create(testing.allocator);
+    const pipe = try source.branch();
+    pipe.takes_lent = true;
+    var lender: CountingLender = .{};
+    const Pausing = struct {
+        paused: bool = false,
+        fn cancel(_: *anyopaque) void {}
+        fn pause(context: *anyopaque) void {
+            @as(*@This(), @ptrCast(@alignCast(context))).paused = true;
+        }
+        fn unpause(context: *anyopaque) void {
+            @as(*@This(), @ptrCast(@alignCast(context))).paused = false;
+        }
+    };
+    var producer: Pausing = .{};
+    source.producer = .{ .context = &producer, .cancel = Pausing.cancel, .pause = Pausing.pause, .unpause = Pausing.unpause };
+    const piece: [64 << 10]u8 = @splat('x');
+    var sent: usize = 0;
+    while (!producer.paused) : (sent += piece.len) source.pushLent(try lender.lend(&piece, piece.len));
+    try testing.expectEqual(high_water_mark, sent);
+    var read: usize = 0;
+    while (producer.paused) {
+        const lent = pipe.next().?;
+        read += lent.bytes.len;
+        lent.giveBack();
+    }
+    try testing.expect(sent - read < low_water_mark and sent - read + piece.len >= low_water_mark);
+    pipe.release();
+    try testing.expectEqual(@as(usize, 0), lender.out);
 }
 
 test "the last reader to go cancels the producer" {

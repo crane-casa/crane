@@ -419,6 +419,19 @@ fn internalStateOf(comptime Field: type) ?type {
     }
 }
 
+/// The VTable's `kept_answer` for an interface whose generated `State` is `State`: what the InternalState of the interface's own level
+/// declares; null when it declares none.
+pub fn keptAnswerOf(comptime State: type) ?*const @import("instance.zig").KeptAnswer {
+    comptime {
+        if (@typeInfo(State) != .@"struct" or !@hasField(State, "own")) return null;
+        const Own = @FieldType(State, "own");
+        if (@typeInfo(Own) != .@"struct" or !@hasField(Own, "_internal")) return null;
+        const T = internalStateOf(@FieldType(Own, "_internal")) orelse return null;
+        // hasdecl: an interface's impl InternalState; ImageData's declares it pub, every other one has none
+        return if (@hasDecl(T, "kept_answer")) &T.kept_answer else null;
+    }
+}
+
 /// How many of its traced edges every wrapper of an interface has a place for
 /// (engine.TracedSlot.field), for one whose generated `State` is `State`: the
 /// `pub const traced_fields: u8` its impl's InternalState declares, found as

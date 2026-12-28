@@ -1681,7 +1681,8 @@ pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
         if (queue.running) |item| if (givesWay(item, .user)) abandonInto(queue, top, item, allocator, &ended);
     }
     const history = top.joint_history orelse return;
-    if (history.usedStepAtOrBefore(history.viewStep()) != step) {
+    // An entry that the page has just added has its step once the queue comes to it, before this traversal: the history is past `step` then.
+    if (history.usedStepAtOrBefore(history.viewStep()) != step or history.hasPendingPush()) {
         return traverse(top, allocator, .{ .step = step }, .{
             .cross_document_delta = changesDocument(top, history, step),
             .delta_navigable = top.id,
@@ -1691,6 +1692,21 @@ pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
     // The tab stays: an address or a reload whose page is on its way ends too.
     const stopped = dom.navigables.endNavigationForReload(@ptrCast(top));
     if (stopped and std.mem.indexOfScalar(u64, ended.items, top.id) == null) ended.append(allocator, top.id) catch {};
+    tellStopped(top, ended.items);
+}
+
+/// The browser's own Stop, for the history of the tab `top`: every traversal and every
+/// reload ends, whatever it changes, and the history stays at its step. HTML 7.5.11,
+/// at "stop loading": "Through their user interface, user agents also allow stopping
+/// traversals", which window.stop() does not. What else is on its way the caller ends
+/// (dom.content_navigables.stopLoading).
+pub fn stopTraversals(top: *BrowsingContext, allocator: Allocator) void {
+    const queue = top.traversal_queue orelse return;
+    var ended: std.ArrayListUnmanaged(u64) = .empty;
+    defer ended.deinit(allocator);
+    giveWayQueued(queue, .user);
+    var begun = queue.waiting();
+    while (begun.next()) |item| if (givesWay(item, .user)) abandonInto(queue, top, item, allocator, &ended);
     tellStopped(top, ended.items);
 }
 

@@ -80,24 +80,10 @@ const levels = [_]platform.MemoryPressureLevel{ .warning, .critical };
 /// name gets Chrome's own answer (the header's step 1). A tab target's
 /// session has no MemoryHandler in Chrome (TabDevToolsAgentHost; the probe:
 /// "wasn't found"), so it is not taken there.
-pub fn dispatchRaw(session: *Session, method: []const u8, raw: []const u8) bool {
-    if (!std.mem.eql(u8, method, simulate_pressure_notification)) return false;
+pub fn dispatchRaw(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
+    if (!std.mem.eql(u8, command.method, simulate_pressure_notification)) return false;
     if (session.kind == .tab) return false;
-    var arena_state = std.heap.ArenaAllocator.init(session.link.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const parsed = json_rpc.parse(arena, raw) catch {
-        dispatch.sendError(session.link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
-        return true;
-    };
-    const command = switch (parsed) {
-        .failure => |f| {
-            dispatch.sendError(session.link, f.id, @backingInt(f.code), f.message, null);
-            return true;
-        },
-        .command => |c| c,
-    };
-    simulatePressureNotification(session, arena, &command);
+    simulatePressureNotification(session, arena, command);
     return true;
 }
 

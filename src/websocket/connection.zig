@@ -217,6 +217,34 @@ pub const OutgoingQueue = struct {
     }
 };
 
+/// The closing handshake as it waits for the other side: for the socket to take what is
+/// to go out before our Close frame, and that, and then for the server's (GitHub #1893).
+///
+/// RFC 6455 § 7.1.1: "a client MAY attempt to close the connection at any time when
+/// convenient", but "SHOULD wait for the server to close the connection" - for how long it
+/// does not say. Each byte that the socket takes begins the wait again, so what send()
+/// queued goes out however slow the line is ("does not discard previously sent
+/// messages"); what the server still sends does not, since the page hears none of it.
+///
+/// 20 seconds, as Firefox 162; Chrome 160 waits 60, and Safari 27.3 five. A server that
+/// is slow, or whose machine is under load, still answers in that time, and its
+/// application hears of a clean end; and a page that opens its next socket when it hears
+/// `close` does not stand for a minute.
+const ClosingWait = struct {
+    since_ns: ?u64 = null,
+    /// Frames and bytes of theirs that had not gone out when it was last looked at.
+    frames: usize = 0,
+    bytes: u64 = 0,
+
+    /// Whether it is over at `now_ns`.
+    fn isOver(self: *ClosingWait, outgoing: *const OutgoingQueue, now_ns: u64, limit_ns: u64) bool {
+        const since = self.since_ns orelse now_ns;
+        const went_on = self.frames != outgoing.frames.items.len or self.bytes != outgoing.untransmitted;
+        self.* = .{ .since_ns = if (went_on) now_ns else since, .frames = outgoing.frames.items.len, .bytes = outgoing.untransmitted };
+        return now_ns -| self.since_ns.? >= limit_ns;
+    }
+};
+
 /// WebSocket connection abstraction.
 /// Manages the connection lifecycle and wraps the underlying transport (libcurl).
 pub const WebSocketConnection = struct {
@@ -282,6 +310,9 @@ pub const WebSocketConnection = struct {
 
     /// Whether the peer's Close frame has arrived.
     close_received: bool = false,
+
+    /// While `close_queued`.
+    closing: ClosingWait = .{},
 
     /// The message being assembled across frames and receive calls.
     incoming: std.ArrayListUnmanaged(u8) = .empty,
@@ -778,6 +809,19 @@ pub const WebSocketConnection = struct {
         if (!(self.close_sent and self.close_received) or self.closed) return;
         self.close_was_clean = true;
         self.markClosed();
+    }
+
+    /// The closing handshake is not waited for any longer, if it has taken its time by
+    /// `now_ns`, the monotonic clock's: the client ends the TCP connection.
+    ///
+    /// It is closed, not cleanly, and with 1006 unless the server's Close frame came. It
+    /// has not _failed_ (§ 7.1.7): nothing went wrong that a page has to hear of, which
+    /// asked for the end itself - so no `error` before the `close`, as in Chrome 160 and
+    /// Safari 27.3 (Firefox 162 fires one).
+    pub fn endLongClosing(self: *Self, now_ns: u64) void {
+        if (self.closed or !self.close_queued) return;
+        const limit_ns = if (self.network) |network| network.keeping.closing_ns else (@FieldType(NetworkContext, "keeping"){}).closing_ns;
+        if (self.closing.isOver(&self.outgoing, now_ns, limit_ns)) self.markClosed();
     }
 
     /// The TCP connection went - by error, or the peer closing it.

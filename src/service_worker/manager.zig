@@ -15,7 +15,8 @@
 //! - The job thread - an html.WorkerThread whose host makes no agent,
 //!   registered in the Browser's WorkerRegistry, so the Browser's end
 //!   terminates and joins it before the realms' teardown - runs Run Job, the
-//!   Update algorithm's script fetch (without the lock), the start of each
+//!   Update algorithm's script fetches (on its loop, without the lock: nothing
+//!   else that is listed here waits for one, GitHub #2120), the start of each
 //!   service worker thread (Run Service Worker steps 7-9), and every report a
 //!   service worker thread sends back: its start status, the end of an
 //!   install or activate event's extended lifetime, its extended events,
@@ -856,8 +857,10 @@ pub const Started = struct {
 /// service worker threads. Production: run.zig. Each is called on the job
 /// thread with the lock NOT held.
 pub const Host = struct {
-    /// Update step 7: perform `plan`'s fetch, and the byte-for-byte checks.
-    fetch: *const fn (manager: *Manager, plan: *const registry_mod.FetchPlan) registry_mod.FetchOutcome,
+    /// Update step 7: begin `plan`'s fetches, and the byte-for-byte checks. Their
+    /// outcome comes back as `Manager.fetched`, and `plan` is the host's until
+    /// then (null); or it is known at once, as a test's is.
+    fetch: *const fn (manager: *Manager, plan: *const registry_mod.FetchPlan) ?registry_mod.FetchOutcome,
     /// Run Service Worker steps 7-9: start the worker on a thread of its own.
     /// Its start status comes back as `reportEvaluated`, its end as
     /// `reportEnded`.
@@ -987,6 +990,8 @@ pub const Manager = struct {
     job_link: ?*WorkerLink = null,
     /// The job thread's loop, while it runs. Read only on the job thread.
     job_loop: ?*html.WorkerEventLoop = null,
+    /// Its jobs' fetches, as long. The same thread's (`jobFetches`).
+    job_fetches: ?fetch.algorithms.AgentFetches = null,
     /// Where the job thread's end is posted: no loop runs it; the manager's
     /// end drops it.
     owner_sink: ?*TaskSink = null,
@@ -3917,13 +3922,26 @@ pub const Manager = struct {
     fn jobThreadStart(data: ?*anyopaque, thread: *html.WorkerThread) bool {
         const self: *Manager = @ptrCast(@alignCast(data.?));
         self.job_loop = &thread.loop;
+        self.job_fetches = .init(self.allocator);
+        thread.loop.fetches = &self.job_fetches.?;
         return true;
     }
 
-    /// The job thread's loop has stopped: its idle checks go with its timers.
-    fn jobThreadEnd(data: ?*anyopaque, _: *html.WorkerThread) void {
+    /// The job thread's loop has stopped: its idle checks go with its timers,
+    /// and its jobs' fetches with it.
+    fn jobThreadEnd(data: ?*anyopaque, thread: *html.WorkerThread) void {
         const self: *Manager = @ptrCast(@alignCast(data.?));
         self.job_loop = null;
+        _ = self.job_fetches.?.sweep();
+        thread.loop.fetches = null;
+        self.job_fetches.?.deinit();
+        self.job_fetches = null;
+    }
+
+    /// The job thread: where the fetches of its jobs are, moved by its loop.
+    /// Null: that has stopped.
+    pub fn jobFetches(self: *Manager) ?*fetch.algorithms.AgentFetches {
+        return if (self.job_loop == null) null else &self.job_fetches.?;
     }
 
     fn jobThreadFree(_: ?*anyopaque) void {}
@@ -3933,7 +3951,8 @@ pub const Manager = struct {
     fn jobThreadEnded(_: ?*anyopaque, _: *WorkerLink) void {}
 
     /// Run Job's task (step 2): the queue's first job runs; a register or
-    /// update job that reaches its fetch fetches here, without the lock.
+    /// update job that reaches its fetch begins it here, without the lock, and
+    /// goes on when that has ended (`fetched`).
     const RunJobTask = struct {
         manager: *Manager,
         /// The job queue's key (Registry.jobQueueKey). OWNED.
@@ -3964,13 +3983,19 @@ pub const Manager = struct {
             defer self.unlock();
             break :blk (try self.registry.runJob(queue_key)) orelse return;
         };
-        defer plan.deinit(self.allocator);
         // Update step 7: the fetch, with the lock not held (the job stays
         // first in its queue; nothing else runs it).
-        var outcome = self.host.fetch(self, &plan);
+        var outcome = self.host.fetch(self, &plan) orelse return;
+        defer plan.deinit(self.allocator);
+        self.fetched(plan.job, &outcome);
+    }
+
+    /// The job thread, without the lock: `outcome` (taken) is what came of the
+    /// fetches of `job`, which goes on.
+    pub fn fetched(self: *Manager, job: u64, outcome: *registry_mod.FetchOutcome) void {
         self.lock();
         defer self.unlock();
-        try self.registry.updateFetched(plan.job, &outcome);
+        self.registry.updateFetched(job, outcome) catch |err| log.debug("a service worker's update: {s}", .{@errorName(err)});
     }
 
     /// Run Service Worker steps 7-9, on the job thread.

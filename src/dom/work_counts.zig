@@ -10,6 +10,10 @@ pub const Counts = struct {
     text_readers: u64 = 0,
     /// Live ranges whose boundary points a direct writer's question read (mutation.zig RangesOf).
     ranges: u64 = 0,
+    /// Live ranges and NodeIterators of a document that anybody went over, once for each pass (live_range_list.zig).
+    live_visits: u64 = 0,
+    /// Live ranges whose ends an editing command wrote again after a move (html execcommand/common.zig movePreservingRanges).
+    ranges_rewritten: u64 = 0,
     /// Runs of a parent's children changed steps by a direct writer, or for a Text that stays and has new data (mutation.zig).
     children_steps: u64 = 0,
     /// Attribute selectors whose names and value a query readied for its matcher (selector_matching.zig AttributeOperands).
@@ -54,6 +58,9 @@ pub const Counts = struct {
     keyframe_cascades: u64 = 0,
     /// Effects that were put in the index of who animates what, for the first time or again (animations/effect_stack.zig `current`).
     effects_indexed: u64 = 0,
+    /// Animations that a frame looked at, once for each time (animations/registry.zig `awakeTimedBy`), and that it went through for what
+    /// replaces what.
+    animations_seen: u64 = 0,
     /// AnimationEvents and TransitionEvents that were made (animations/registry.zig).
     style_events_made: u64 = 0,
     /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).

@@ -130,6 +130,27 @@ test "a space that a text begins with stands on its line where a letter is befor
     }
 }
 
+test "the space that a text begins with is there behind an image that stands above all of its letters, by a margin below it or at the top of a high line (GitHub #2094)" {
+    var f = try open();
+    defer f.deinit();
+    const style = blockOf(300);
+    const Case = struct { margin: f64 = 0, align_to: platform.LayoutVerticalAlign.Kind = .baseline, line: f64 = 0 };
+    for ([_]Case{ .{ .margin = 15 }, .{ .margin = 40 }, .{ .align_to = .top, .line = 80 }, .{ .align_to = .bottom, .line = 80 } }) |case| {
+        errdefer std.debug.print("{any}\n", .{case});
+        var own = style;
+        if (case.line != 0) own.line_height = .{ .kind = .length, .value = case.line };
+        const box = try f.tree.element(3, "div", own);
+        var shown = spanOf(style);
+        shown.margin[2] = LayoutLength.fixed(case.margin);
+        shown.vertical_align = .{ .kind = case.align_to };
+        const image = try f.tree.element(box, "img", shown);
+        f.tree.setNatural(image, .{ .has_width = true, .width = 40, .has_height = true, .height = 10 });
+        const behind = try f.tree.text(box, " cd");
+        if (f.layout.source == null) try f.start() else f.inserted(3, box);
+        for ([_]f64{ 40, 50, 60, 70 }, 0..) |x, letter| try testing.expectEqual(x, (try of(&f, behind, letter)).caret.x);
+    }
+}
+
 test "the empty lines of a text that keeps its line breaks have a place each" {
     var f = try open();
     defer f.deinit();

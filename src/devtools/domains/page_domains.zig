@@ -17,6 +17,7 @@ pub const Handlers = struct {
     pub const DOM = @import("dom.zig");
     pub const DOMDebugger = @import("dom_debugger.zig");
     pub const DOMSnapshot = @import("dom_snapshot.zig");
+    pub const DOMStorage = @import("dom_storage.zig");
     pub const CSS = @import("css.zig");
     pub const Emulation = @import("emulation.zig");
     pub const Log = @import("log.zig");
@@ -55,7 +56,7 @@ pub const Handlers = struct {
 /// messagehandler/sessiondata/SessionData.sys.mjs); Safari's inspector sends all of it
 /// again. A page's process knows best what a command came to there, and the browser needs
 /// no second reading of each command: Chrome's way.
-pub const Keeps = enum(u8) { Page, Runtime, DOM, DOMSnapshot, CSS, Emulation, Log, Inspector, Performance, Audits, Network, Fetch, Security, Accessibility, WebAuthn };
+pub const Keeps = enum(u8) { Page, Runtime, DOM, DOMSnapshot, DOMStorage, CSS, Emulation, Log, Inspector, Performance, Audits, Network, Fetch, Security, Accessibility, WebAuthn };
 
 comptime {
     for (@typeInfo(Handlers).@"struct".decl_names) |name| {
@@ -112,6 +113,7 @@ pub const States = struct {
     DOM: Handlers.DOM.State = .{},
     DOMDebugger: Handlers.DOMDebugger.State = .{},
     DOMSnapshot: Handlers.DOMSnapshot.State = .{},
+    DOMStorage: Handlers.DOMStorage.State = .{},
     CSS: Handlers.CSS.State = .{},
     Emulation: Handlers.Emulation.State = .{},
     Log: Handlers.Log.State = .{},

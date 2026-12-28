@@ -534,6 +534,8 @@ pub fn clearBrowserCache(session: *PageSession, _: N.clearBrowserCache.Params) !
     return .{};
 }
 
+pub const raw_methods = [_][]const u8{ N.setCookie.method, N.setCookies.method };
+
 /// Network.clearBrowserCache on the session of a page that has a process of its own, on the
 /// devtools thread: its browser context's caches are this process's (GitHub #691).
 pub const DevtoolsThread = struct {
@@ -549,32 +551,18 @@ pub const DevtoolsThread = struct {
 /// Network.setCookie and Network.setCookies, whose params are read here
 /// rather than as the generated types: Chrome takes a sameSite or priority
 /// string it does not know as the default (cookies.Param).
-pub fn dispatchRaw(session: *PageSession, method: []const u8, raw: []const u8) bool {
-    const which: SetWhich = if (std.mem.eql(u8, method, N.setCookie.method))
+pub fn dispatchRaw(session: *PageSession, arena: Allocator, command: *const json_rpc.Command) bool {
+    const which: SetWhich = if (std.mem.eql(u8, command.method, N.setCookie.method))
         .set_cookie
-    else if (std.mem.eql(u8, method, N.setCookies.method))
+    else if (std.mem.eql(u8, command.method, N.setCookies.method))
         .set_cookies
     else
         return false;
-    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const parsed = json_rpc.parse(arena, raw) catch {
-        dispatch_mod.sendError(session.link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
-        return true;
-    };
-    const command = switch (parsed) {
-        .failure => |f| {
-            dispatch_mod.sendError(session.link, f.id, @backingInt(f.code), f.message, null);
-            return true;
-        },
-        .command => |c| c,
-    };
     const jar = jarOf(session) orelse {
         dispatch_mod.sendError(session.link, command.id, @backingInt(json_rpc.Code.internal_error), "Internal error", null);
         return true;
     };
-    setCookies(session.link, jar, which, &command, arena);
+    setCookies(session.link, jar, which, command, arena);
     return true;
 }
 
@@ -648,26 +636,13 @@ pub fn isOfCookies(command: *const json_rpc.Command) bool {
 /// renderer is gone (wpt-results/lanes/crash420/evidence/probe/
 /// result2-chrome-state.txt): getCookies with no URLs has no frame to read
 /// them from - none. False for any other method. `page_url`: the page's, whose partition is seen.
-pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, method: []const u8, raw: []const u8, page_url: ?[]const u8, allocator: Allocator) bool {
+pub fn answerWithJar(link: *SessionLink, jar: *cookiestore.CookieJar, arena: Allocator, command: *const json_rpc.Command, page_url: ?[]const u8) bool {
+    const method = command.method;
     const Which = enum { get_all, get, delete, clear, set_cookie, set_cookies };
     const which: Which = if (std.mem.eql(u8, method, N.getAllCookies.method)) .get_all else if (std.mem.eql(u8, method, N.getCookies.method)) .get else if (std.mem.eql(u8, method, N.deleteCookies.method)) .delete else if (std.mem.eql(u8, method, N.clearBrowserCookies.method)) .clear else if (std.mem.eql(u8, method, N.setCookie.method)) .set_cookie else if (std.mem.eql(u8, method, N.setCookies.method)) .set_cookies else return false;
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const parsed = json_rpc.parse(arena, raw) catch {
-        dispatch_mod.sendError(link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
-        return true;
-    };
-    const command = switch (parsed) {
-        .failure => |f| {
-            dispatch_mod.sendError(link, f.id, @backingInt(f.code), f.message, null);
-            return true;
-        },
-        .command => |c| c,
-    };
     switch (which) {
-        .set_cookie => setCookies(link, jar, .set_cookie, &command, arena),
-        .set_cookies => setCookies(link, jar, .set_cookies, &command, arena),
+        .set_cookie => setCookies(link, jar, .set_cookie, command, arena),
+        .set_cookies => setCookies(link, jar, .set_cookies, command, arena),
         .get_all => {
             const listed = cookies.all(arena, jar) catch |err| return blk: {
                 internalError(link, command.id, err);

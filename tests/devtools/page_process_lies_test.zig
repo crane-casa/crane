@@ -393,6 +393,9 @@ fn withLies(who: @FieldType(Fixture, "who"), seed: u64) !void {
     var url: [96]u8 = undefined;
     const there = try std.fmt.bufPrint(&url, "http://127.0.0.1:{d}", .{site.listener.port()});
     var id: i64 = 100000;
+    // It asks before the tab is there, as it comes, or behind it: what the process says then has another order, and a
+    // navigation that it did not live to answer is carried out by the next one.
+    std.Io.sleep(testing.io, .fromMilliseconds(@intCast(seed *% 7919 % 90)), .awake) catch {};
     for ([_][]const u8{
         "\"Page.enable\",\"params\":{}",
         "\"Runtime.enable\",\"params\":{}",

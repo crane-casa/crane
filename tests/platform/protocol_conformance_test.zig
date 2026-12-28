@@ -148,14 +148,15 @@ test "conformance: the bound platform matches every operation" {
     // (6.12: a write to a pipe that a stop can end; GitHub #1872); 294 since
     // compactStore (6.6: a store gives back the room of its log; GitHub #1902);
     // 295 since readTrustAnchorsAhead (6.7: macOS's roots before a handshake
-    // needs them; GitHub #1985); 304 since a page's process is started, spoken
-    // to and ended (startPageProcess and the eight around it; GitHub #691); 305
-    // since webSocketWaits (6.7: what a thread that sleeps on more than one
-    // connection waits for; GitHub #691); 308 since a page's process may be a
-    // copy of another (6.13: copyPageProcess, waitForPageCopy, copyThisProcess);
-    // 309 since what the system allows says how many of them there may be
-    // (6.13: pageProcessRoom; GitHub #691).
-    try testing.expectEqual(@as(usize, 309), count);
+    // needs them; GitHub #1985); 296 since textGlyphs (6.9: the letters of a
+    // canvas's text; GitHub #717); 305 since a page's process is started,
+    // spoken to and ended (startPageProcess and the eight around it; GitHub
+    // #691); 306 since webSocketWaits (6.7: what a thread that sleeps on more
+    // than one connection waits for; GitHub #691); 309 since a page's process
+    // may be a copy of another (6.13: copyPageProcess, waitForPageCopy,
+    // copyThisProcess); 310 since what the system allows says how many of them
+    // there may be (6.13: pageProcessRoom; GitHub #691).
+    try testing.expectEqual(@as(usize, 310), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

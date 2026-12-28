@@ -7,6 +7,7 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
 const mcp = devtools.mcp;
+const give_up = @import("give_up");
 const page_ways = @import("page_ways.zig");
 
 const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true });
@@ -27,6 +28,26 @@ pub const Harness = struct {
     /// The test ends those processes itself, by signals (tests/test_runner/runner.zig).
     ends_on_purpose: bool = false,
     profile: *browser_mod.Profile = undefined,
+    /// The address of the command line, which the first page goes to: before the server starts, as `crane --mcp` has it, or behind it, as
+    /// `crane --mcp-port` has it. With `.processes` the server itself opens it as it starts, for both.
+    first: ?struct { url: []const u8, goes: enum { before_server, behind_server } } = null,
+
+    fn goToFirst(self: *Harness) !void {
+        const Go = struct {
+            url: []const u8,
+            err: ?anyerror = null,
+
+            fn run(context: ?*anyopaque, browser: *browser_mod.Browser) void {
+                const go: *@This() = @ptrCast(@alignCast(context.?));
+                browser.navigateTraversable(browser.hostTraversableId().?, go.url) catch |err| {
+                    go.err = err;
+                };
+            }
+        };
+        var go: Go = .{ .url = self.first.?.url };
+        try self.host.call(&go, Go.run);
+        if (go.err) |err| return err;
+    }
 
     pub fn start(self: *Harness) !void {
         const allocator = self.gpa.allocator();
@@ -36,11 +57,13 @@ pub const Harness = struct {
         switch (self.way.?) {
             .threads => {
                 self.host = try browser_mod.BrowserHost.start(allocator, self.config);
+                if (self.first) |first| if (first.goes == .before_server) try self.goToFirst();
                 self.server = try devtools.Server.start(allocator, .{ .default_host = self.host });
+                if (self.first) |first| if (first.goes == .behind_server) try self.goToFirst();
             },
             .processes => {
                 self.profile = try browser_mod.Profile.create(allocator, .{});
-                self.server = try devtools.Server.start(allocator, .{ .page_processes = .{ .arguments = if (self.ends_on_purpose) &.{ "--type=page", "--ends-on-purpose" } else &.{"--type=page"} }, .default_profile = self.profile, .context_config = self.config });
+                self.server = try devtools.Server.start(allocator, .{ .page_processes = .{ .arguments = if (self.ends_on_purpose) &.{ "--type=page", "--ends-on-purpose" } else &.{"--type=page"} }, .first_window = if (self.first) |first| .{ .url = first.url } else .{}, .default_profile = self.profile, .context_config = self.config });
             },
         }
         self.mcp_server = try mcp.server.McpServer.createWith(allocator, self.server, self.options);
@@ -124,7 +147,7 @@ pub const Harness = struct {
         defer self.letGo();
         const page = session.pages.items[0];
         const params = try std.fmt.allocPrint(self.arena.allocator(), "{{\"expression\":{f}}}", .{std.json.fmt(expression, .{})});
-        var response = try session.client.call("Runtime.evaluate", params, page.session_id, 5000);
+        var response = try session.client.call("Runtime.evaluate", params, page.session_id, give_up.default_ms);
         defer response.deinit();
         if (response.result() == null) return error.EvaluateFailed;
     }

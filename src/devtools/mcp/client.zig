@@ -13,6 +13,8 @@ const LocalLink = @import("../server.zig").LocalLink;
 const SessionLink = @import("../outbound.zig").SessionLink;
 const held_commands = @import("../held_commands.zig");
 const platform = @import("platform");
+const invariant = @import("invariant");
+const json_reader = @import("../json_reader.zig");
 
 /// A command's answer: the whole message, parsed. `deinit` frees it.
 pub const Response = struct {
@@ -57,17 +59,23 @@ pub const EventSink = struct {
 };
 
 /// A tab, for who waits on it: it may have crashed, and not be back, or be
-/// closed.
-pub const Fate = enum { open, crashed, closed };
+/// closed, or stand in a dialog that nobody has answered: `stands` in its own,
+/// `held` in another tab's, by the thread that both are on.
+pub const Fate = enum { open, crashed, closed, stands, held };
 
 /// The tab a call waits on. One that crashes answers nothing any more: its
 /// browser holds the command that was running, and most that come after it,
 /// until the tab is reloaded (`held_commands.waitsForReload`; GitHub #831).
 /// Nor does one that is closed, with whatever waited in it (GitHub #1346).
+/// One that opens a dialog answers once somebody has answered that, which is
+/// for who waits here to do (GitHub #1848).
 const Tab = struct {
     sink: ?EventSink,
     session_id: []const u8,
     fate: Fate = .open,
+    /// Whether the command is one that an open dialog of the tab holds up, and whether one of another tab does.
+    waits_for_its: bool = true,
+    waits_for_others: bool = true,
 
     fn of(client: *const Client, session_id: []const u8) Tab {
         var tab: Tab = .{ .sink = client.sink, .session_id = session_id };
@@ -83,17 +91,21 @@ const Tab = struct {
     }
 
     /// Whether a command that is sent now is answered.
-    fn takes(self: *const Tab, method: []const u8) error{ PageCrashed, PageClosed }!void {
+    fn takes(self: *Tab, method: []const u8) error{ PageCrashed, PageClosed, DialogOpen }!void {
+        self.waits_for_its = held_commands.waitsForDialog(method);
+        self.waits_for_others = self.waits_for_its or held_commands.navigates(method);
         switch (self.fate) {
             .open => {},
             .crashed => if (held_commands.waitsForReload(method)) return error.PageCrashed,
             .closed => return error.PageClosed,
+            .stands => if (self.waits_for_its) return error.DialogOpen,
+            .held => if (self.waits_for_others) return error.DialogOpen,
         }
     }
 
-    /// The tab crashed or was closed since the last look, with the command
-    /// there.
-    fn check(self: *Tab) error{ PageCrashed, PageClosed }!void {
+    /// The tab crashed, was closed or opened a dialog since the last look, with
+    /// the command there.
+    fn check(self: *Tab) error{ PageCrashed, PageClosed, DialogOpen }!void {
         const before = self.fate;
         self.fate = self.fateNow();
         if (self.fate == before) return;
@@ -101,6 +113,8 @@ const Tab = struct {
             .open => {},
             .crashed => error.PageCrashed,
             .closed => error.PageClosed,
+            .stands => if (self.waits_for_its) error.DialogOpen else {},
+            .held => if (self.waits_for_others) error.DialogOpen else {},
         };
     }
 };
@@ -110,6 +124,13 @@ pub const Client = struct {
     link: *LocalLink,
     next_id: i64 = 1,
     sink: ?EventSink = null,
+    /// Set while a tool is at work that may wait long (tools.zig `call`).
+    turns: ?Turns = null,
+    /// How long a call waits for its answer before others have their turn: most answers are there by then. (A test has none, and others act
+    /// before each answer.)
+    own_turn_ms: u32 = 10,
+    /// The answers that threads wait for whose turn it is not.
+    expected: std.ArrayList(*Expected) = .empty,
     /// The program ends (`hangUp`).
     is_over: std.atomic.Value(bool) = .init(false),
     /// Debug builds: what the client did with the messages it took (GitHub
@@ -129,7 +150,8 @@ pub const Client = struct {
 
     /// PageCrashed: the tab of the call's session crashed, before it or in it,
     /// and would answer only at its reload. PageClosed: the tab is closed.
-    pub const Error = error{ Timeout, Closed, OutOfMemory, PageCrashed, PageClosed };
+    /// DialogOpen: it stands in a dialog, its own or another tab's, and would answer once that is gone.
+    pub const Error = error{ Timeout, Closed, OutOfMemory, PageCrashed, PageClosed, DialogOpen };
 
     /// Send `method` with `params_json` (an object's text; "{}" when none)
     /// on `session_id` (empty: the browser session) and wait up to
@@ -138,19 +160,11 @@ pub const Client = struct {
     /// back (GH #120 - a page that logged at every timer turn kept a wait
     /// that counted only its quiet 10 ms slices from ever ending).
     pub fn call(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32) Error!Response {
-        var tab: Tab = .of(self, session_id);
-        try tab.takes(method);
-        const id = try self.send(method, params_json, session_id);
-        const deadline = Deadline.after(timeout_ms);
-        while (deadline.leftNs()) |left_ns| {
-            const text = try self.receive(@min(left_ns, slice_ns)) orelse {
-                if (self.link.closed) return error.Closed;
-                continue;
-            };
-            if (try self.take(text, id)) |response| return response;
-            try tab.check();
-        }
-        return error.Timeout;
+        const never = false;
+        return self.callOrAbort(method, params_json, session_id, timeout_ms, &never) catch |err| switch (err) {
+            error.Aborted => invariant.fail(@src(), "a call that nobody ends was ended"),
+            else => |other| other,
+        };
     }
 
     /// Like `call` (the same deadline, events dispatched as they come), but
@@ -159,19 +173,11 @@ pub const Client = struct {
     /// #618: parsing it into JSON values was three quarters of the
     /// snapshot's cost over the tree).
     pub fn callText(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32) Error!TextResponse {
-        var tab: Tab = .of(self, session_id);
-        try tab.takes(method);
-        const id = try self.send(method, params_json, session_id);
-        const deadline = Deadline.after(timeout_ms);
-        while (deadline.leftNs()) |left_ns| {
-            const text = try self.receive(@min(left_ns, slice_ns)) orelse {
-                if (self.link.closed) return error.Closed;
-                continue;
-            };
-            if (try self.takeText(text, id)) |answer| return .{ .allocator = self.allocator, .text = answer };
-            try tab.check();
-        }
-        return error.Timeout;
+        const never = false;
+        return self.asked(TextResponse, method, params_json, session_id, timeout_ms, &never) catch |err| switch (err) {
+            error.Aborted => invariant.fail(@src(), "a call that nobody ends was ended"),
+            else => |other| other,
+        };
     }
 
     /// Like `call` (the same wall-clock deadline), but stops waiting
@@ -180,22 +186,109 @@ pub const Client = struct {
     /// `Page.javascriptDialogOpening` paused the Browser thread during an
     /// interactive action). Any reply that arrives later is ignored by `take`.
     pub fn callOrAbort(self: *Client, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32, abort: *const bool) (Error || error{Aborted})!Response {
+        return self.asked(Response, method, params_json, session_id, timeout_ms, abort);
+    }
+
+    fn asked(self: *Client, comptime Kept: type, method: []const u8, params_json: []const u8, session_id: []const u8, timeout_ms: u32, abort: *const bool) (Error || error{Aborted})!Kept {
         var tab: Tab = .of(self, session_id);
         try tab.takes(method);
         const id = try self.send(method, params_json, session_id);
         const deadline = Deadline.after(timeout_ms);
-        while (deadline.leftNs()) |left_ns| {
+        var mine: Expected = .{ .id = id };
+        // Others may take this answer out of the queue once they have had their turn.
+        var is_listed = false;
+        defer if (is_listed) self.unlist(&mine);
+        var own_turn: Deadline = .after(self.own_turn_ms);
+        while (true) {
+            const left_ns = deadline.leftNs() orelse if (mine.text == null) return error.Timeout else 0;
             if (abort.*) return error.Aborted;
-            const text = try self.receive(@min(left_ns, slice_ns)) orelse {
-                if (abort.*) return error.Aborted;
-                if (self.link.closed) return error.Closed;
-                continue;
-            };
-            if (try self.take(text, id)) |response| return response;
+            var text = mine.text;
+            mine.text = null;
+            const stands_back = text == null and self.turns != null and self.isOwed();
+            if (text == null and !stands_back and (is_listed or self.turns == null or self.own_turn_ms != 0)) {
+                text = try self.receive(if (is_listed) 0 else @min(left_ns, slice_ns));
+            }
+            if (text) |its| {
+                if (Kept == TextResponse) {
+                    if (try self.takeText(its, id)) |answer| return .{ .allocator = self.allocator, .text = answer };
+                } else if (try self.take(its, id)) |response| return response;
+            } else if (self.link.closed) return error.Closed;
             if (abort.*) return error.Aborted;
             try tab.check();
+            // What is there is taken first, but not for longer than a turn: a page may speak all the time.
+            if (self.turns == null or (!stands_back and (text != null or !is_listed) and own_turn.leftNs() != null)) continue;
+            if (!is_listed) try self.expected.append(self.allocator, &mine);
+            is_listed = true;
+            self.rest(@min(left_ns, slice_ns));
+            own_turn = .after(self.own_turn_ms);
+            // As if this call had heard of it itself, before its answer.
+            try tab.check();
         }
-        return error.Timeout;
+    }
+
+    /// An answer that somebody waits for whose turn it is not.
+    const Expected = struct {
+        id: i64,
+        /// OWNED by the client's allocator until its waiter takes it.
+        text: ?[]u8 = null,
+    };
+
+    fn unlist(self: *Client, mine: *Expected) void {
+        if (mine.text) |text| self.allocator.free(text);
+        for (self.expected.items, 0..) |one, i| if (one == mine) {
+            _ = self.expected.swapRemove(i);
+            return;
+        };
+    }
+
+    /// Whose the answer `text` (OWNED) to the command `id` is, if somebody's: they have it from here on.
+    fn handOver(self: *Client, id: i64, text: []u8) bool {
+        for (self.expected.items) |one| if (one.id == id) {
+            one.text = text;
+            self.link.wake();
+            return true;
+        };
+        return false;
+    }
+
+    /// Whether an answer has been taken out of the queue whose waiter has not had its turn since. What the browser has said behind that stays in
+    /// the queue until then: a tool makes something of an answer before anything that came after it is recorded (`Page.new_document` after
+    /// Page.navigate's, say), whoever takes the messages out.
+    fn isOwed(self: *const Client) bool {
+        for (self.expected.items) |one| if (one.text != null) return true;
+        return false;
+    }
+
+    /// How a tool that waits lets the server's other clients at the session (server.zig, GitHub #1847): the lock that it holds
+    /// is given back for so many milliseconds at most.
+    pub const Turns = struct {
+        context: *anyopaque,
+        give: *const fn (context: *anyopaque, ms: i64) void,
+    };
+
+    /// Others have their turn for `most_ns` at most. What the caller knew of the session may be old afterwards.
+    pub fn rest(self: *Client, most_ns: u64) void {
+        const turns = self.turns orelse return;
+        // Whoever has the session meanwhile may be nobody who can wait so.
+        self.turns = null;
+        defer self.turns = turns;
+        // Messages that somebody has taken out of the queue and not come to are no reason to sleep.
+        const there = self.link.pending.items.len != 0 and !self.isOwed();
+        turns.give(turns.context, if (there) 0 else @intCast(@max(1, most_ns / std.time.ns_per_ms)));
+    }
+
+    /// A tool begins: everything that the browser has said until now is recorded, in between with others' turns.
+    pub fn hear(self: *Client) Error!void {
+        var left = self.link.pending.items.len + self.link.queued();
+        while (left != 0) {
+            if (self.turns != null and self.isOwed()) {
+                self.rest(slice_ns);
+                continue;
+            }
+            const text = try self.receive(0) orelse return;
+            left -= 1;
+            try self.dispatchStray(text);
+        }
     }
 
     /// From any thread: nothing is waited for here any more. Whoever waits, for an answer or for
@@ -258,7 +351,7 @@ pub const Client = struct {
         var any = false;
         const end_ns = nowNs() + wait_ns;
         var left_ns = wait_ns;
-        while (try self.receive(left_ns)) |text| {
+        while (if (self.isOwed()) null else try self.receive(left_ns)) |text| {
             any = true;
             try self.dispatchStray(text);
             const now_ns = nowNs();
@@ -284,12 +377,13 @@ pub const Client = struct {
     /// "until nothing is left": events that come faster than this thread
     /// dispatches them (a page logging at every timer turn, under
     /// ThreadSanitizer and a leak-checking allocator) would keep a tool
-    /// call's opening pump from ever ending (GH #120).
+    /// call's opening pump from ever ending (GH #120). And not what is behind
+    /// an answer that somebody waits for (`isOwed`).
     fn pumpQueued(self: *Client) Error!bool {
         var any = false;
         var left = self.link.pending.items.len;
         var took = false;
-        while (true) {
+        while (!self.isOwed()) {
             if (left == 0) {
                 if (took) break;
                 took = true;
@@ -320,8 +414,19 @@ pub const Client = struct {
     /// Parse `text` (OWNED: freed here): the answer to `want` when it is
     /// that, else an event (to the sink) or a stray answer (dropped).
     fn take(self: *Client, text: []u8, want: ?i64) Error!?Response {
-        defer self.allocator.free(text);
+        var is_mine = true;
+        defer if (is_mine) self.allocator.free(text);
+        if (self.expected.items.len != 0) if (SessionLink.responseId(text)) |id| if (id != want and self.handOver(id, text)) {
+            is_mine = false;
+            return null;
+        };
         const parsed = (try self.parse(text)) orelse return null;
+        // An answer in another form than the id-first one.
+        if (self.expected.items.len != 0) if (parsed.value.object.get("id")) |id| if (id == .integer and id.integer != want and self.handOver(id.integer, text)) {
+            is_mine = false;
+            parsed.deinit();
+            return null;
+        };
         return self.route(parsed, want);
     }
 
@@ -334,8 +439,8 @@ pub const Client = struct {
     fn takeText(self: *Client, text: []u8, want: i64) Error!?[]u8 {
         if (SessionLink.responseId(text)) |id| {
             if (id != want) {
-                // An answer nobody waits for, as `take` drops it.
-                self.allocator.free(text);
+                // Another waiter's, or one nobody waits for, as `take` drops it.
+                if (!self.handOver(id, text)) self.allocator.free(text);
                 return null;
             }
             self.countText(text, false);
@@ -346,6 +451,10 @@ pub const Client = struct {
             return err;
         }) orelse {
             self.allocator.free(text);
+            return null;
+        };
+        if (parsed.value.object.get("id")) |id| if (id == .integer and id.integer != want and self.handOver(id.integer, text)) {
+            parsed.deinit();
             return null;
         };
         if (self.route(parsed, want)) |answer| {
@@ -369,7 +478,7 @@ pub const Client = struct {
     /// it is no JSON object.
     fn parse(self: *Client, text: []const u8) Error!?std.json.Parsed(std.json.Value) {
         if (builtin.mode == .debug) self.counts.parsed_bytes += text.len;
-        const parsed = std.json.parseFromSlice(std.json.Value, self.allocator, text, .{}) catch |err| switch (err) {
+        const parsed = json_reader.parseOwned(self.allocator, text) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
