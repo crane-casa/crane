@@ -73,6 +73,8 @@ pub const Responder = struct {
     /// timingInfo (Handle Fetch step 14, Create Fetch Event and Dispatch
     /// step 17.4.12): set on the response it answers with (step 18).
     timing: fetch.internal.ServiceWorkerTimingInfo = .{},
+    /// What it is, should the worker go without an answer.
+    left: manager_mod.LeftFetch,
 
     pub fn retain(self: *Responder) *Responder {
         self.refs += 1;
@@ -82,8 +84,8 @@ pub const Responder = struct {
     pub fn release(self: *Responder) void {
         self.refs -= 1;
         if (self.refs > 0) return;
-        // An answer never given (the realm ended first): handleFetchFailed.
-        self.answer(.network_error);
+        // An answer never given: the realm ended first, or there was no event.
+        self.answer(manager_mod.answerOfNobody(self.left, if (self.respond_with_entered) .called else .not_called));
         if (self.handled) |*capability| engine.releasePromiseCapability(capability);
         self.handled = null;
         self.allocator.destroy(self);
@@ -627,8 +629,8 @@ fn takeUploadRelay(realm: runtime.Context, request: *InternalRequest) !void {
 }
 
 fn fireEvent(manager: *Manager, realm: runtime.Context, global_scope: *runtime.Instance, dispatch: *FetchDispatch, done: FetchDone) !void {
-    // The responder answers the call from here; failures below answer it
-    // with a network error (its last release).
+    // The responder answers the call from here; failures below answer it as
+    // one whose event never ran (its last release).
     const responder = try realm.allocator.create(Responder);
     responder.* = .{
         .allocator = realm.allocator,
@@ -637,6 +639,7 @@ fn fireEvent(manager: *Manager, realm: runtime.Context, global_scope: *runtime.I
         // The responder's own reference: the dispatch lets go of its own.
         .call = dispatch.call.retain(),
         .handled = null,
+        .left = .of(dispatch.request),
     };
     defer responder.release();
     errdefer done.report();
