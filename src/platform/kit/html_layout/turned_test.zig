@@ -53,3 +53,13 @@ test "a list box whose lines go down has its options beside one another, as many
         .{ .what = "down, from the left", .page = "<select t=s size=2 style=\"writing-mode:vertical-lr\"><option t=a>XX</option><option t=b>XXX</option><option t=c>X</option></select>", .browser = "s=0,0,28,51 | a=1,1,13,49 | b=14,1,13,49 | c=27,1,13,49" },
     });
 }
+
+test "a combined text is one letter of a line, whatever is in it (WPT css-writing-modes/text-combine-upright-layout-rules-001, -break-inside-001, -line-breaking-rules-001, tcy-white-space-processing-003; GitHub #1431)" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "five letters among others", .page = "<div t=d style=\"writing-mode:vertical-rl;font-size:50px;line-height:50px;margin:10px\">AAA<br>A<span style=\"text-combine-upright:all\">12345</span><span t=i>A</span><br>AAA</div>", .browser = "d=10,0,150,150 | i=60,100,50,50" },
+        .{ .what = "a space in it ends no line", .page = "<div t=d style=\"writing-mode:vertical-rl;font-size:10px;line-height:10px;height:30px\">XXXXX<span style=\"text-combine-upright:all\">X X</span><span t=i>XXXXX</span></div>", .browser = "d=0,0,10,30 | i=0,60,10,50" },
+        .{ .what = "a space alone", .page = "<div style=\"writing-mode:vertical-rl;font-size:10px;line-height:10px\"><b t=b style=\"display:inline-block\">XXX<span style=\"text-combine-upright:all\"> </span>XX<span style=\"text-combine-upright:all\"> </span></b></div>", .browser = "b=0,0,10,70" },
+        .{ .what = "a bracket before it goes with it", .page = "<div style=\"writing-mode:vertical-rl;font-size:10px;line-height:10px;height:20px\">\u{3042}<span t=a>\u{300C}</span><span t=b style=\"text-combine-upright:all\">12</span></div>", .browser = "a=0,0,10,10 | b=0,10,10,10" },
+        .{ .what = "a line ends before it and behind it where it would among its letters", .page = "<div style=\"writing-mode:vertical-rl;font-size:10px;line-height:10px;height:10px\"><span t=a>\u{3042}</span><span t=b style=\"text-combine-upright:all\">12</span><span t=c>\u{3042}</span></div>", .browser = "a=20,0,10,10 | b=10,0,10,10 | c=0,0,10,10" },
+    });
+}

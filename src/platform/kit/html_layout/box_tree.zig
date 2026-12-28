@@ -2953,6 +2953,15 @@ pub const Builder = struct {
         return box.kind == .atomic_inline and box.node.id == 0;
     }
 
+    /// The text box in atomic inline `index` where that is one upright letter.
+    pub fn combinedIn(tree: *const Tree, index: Index) ?Index {
+        const box = tree.get(index);
+        if (box.node.id != 0 or box.kind != .atomic_inline) return null;
+        const inside = tree.turnedIn(index);
+        const text = if (inside == none) none else tree.get(inside).first_child;
+        return if (text != none and tree.get(text).kind == .text) text else null;
+    }
+
     /// `node`'s computed style, shared with every box whose values are the
     /// same, one reference the caller owns; null when it has none.
     pub fn styleOf(self: *Builder, node: LayoutNode) Allocator.Error!?*const LayoutStyle {
