@@ -258,11 +258,12 @@ fn compiledBefore(browser: *browser_mod.Browser) !i64 {
 test "a module that another thread parsed is compiled once for the documents of one origin below one site, and anew for any other" {
     if (@import("builtin").mode != .debug) return error.SkipZigTest;
     // Each document's module is its own, whoever compiled it: its variables, and what it knows of its URL.
-    const big = try module("let runs = 0;\n", 60_000, "runs += 1; globalThis.ran = 'run ' + runs + ' of ' + import.meta.url + ' in ' + location.host; parent.postMessage(globalThis.ran, '*');");
+    const big = try module("let runs = 0;\n", 60_000, "runs += 1; globalThis.ran = 'run ' + runs + ' of ' + import.meta.url + ' in ' + location.host; top.postMessage(globalThis.ran, '*');");
     defer testing.allocator.free(big);
     const routes = [_]http.Route{
         .{ .path = "/big.js", .body = big },
         .{ .path = "/frame.html", .body = "<!doctype html><script type=module src='http://own.test/big.js'></script>", .content_type = "text/html" },
+        .{ .path = "/around.html", .body = "<!doctype html><iframe src='http://own.test/frame.html'></iframe>", .content_type = "text/html" },
     };
     const page = try Page.open(&routes, "<!doctype html><body><script>globalThis.seen = []; onmessage = (e) => seen.push(e.data);</script>");
     defer page.close();
@@ -271,7 +272,7 @@ test "a module that another thread parsed is compiled once for the documents of 
     crane_test_hold_script_streams(page.browser.getAgent().?, &.{ .context = &parses, .call = Parses.one });
     defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
 
-    const Step = struct { top: []const u8, frame: []const u8, found: i64 };
+    const Step = struct { top: []const u8, frame: []const u8, path: []const u8 = "frame", found: i64 };
     var top: []const u8 = "own.test";
     var wrong: usize = 0;
     for ([_]Step{
@@ -281,12 +282,13 @@ test "a module that another thread parsed is compiled once for the documents of 
         .{ .top = "own.test", .frame = "a.own.test", .found = 0 },
         .{ .top = "own.test", .frame = "other.test", .found = 0 },
         .{ .top = "own.test", .frame = "other.test", .found = 1 },
+        // The first origin again, with a document of another site between it and the page; and not.
+        .{ .top = "own.test", .frame = "other.test", .path = "around", .found = 0 },
+        .{ .top = "own.test", .frame = "own.test", .found = 1 },
         // The first origin below another site, and that site below itself.
         .{ .top = "other.test", .frame = "own.test", .found = 0 },
         .{ .top = "other.test", .frame = "other.test", .found = 0 },
         .{ .top = "other.test", .frame = "own.test", .found = 1 },
-        // Back: the first ones' is there still.
-        .{ .top = "own.test", .frame = "own.test", .found = 1 },
     }, 0..) |step, i| {
         var text: [256]u8 = undefined;
         if (!std.mem.eql(u8, top, step.top)) {
@@ -296,15 +298,15 @@ test "a module that another thread parsed is compiled once for the documents of 
         }
         const parsed = parses.count.load(.acquire);
         // (A text of its own each time: the same one would be found compiled, and be counted.)
-        try page.browser.current_context.?.runScript(try std.fmt.bufPrint(&text, "seen.length = 0; document.body.append(Object.assign(document.createElement('iframe'), {{ src: 'http://{s}/frame.html#{d}' }}));", .{ step.frame, i }));
+        try page.browser.current_context.?.runScript(try std.fmt.bufPrint(&text, "seen.length = 0; document.body.append(Object.assign(document.createElement('iframe'), {{ src: 'http://{s}/{s}.html#{d}' }}));", .{ step.frame, step.path, i }));
         const before = try compiledBefore(page.browser);
         try loop_settle.settle(page.browser);
         const found = try compiledBefore(page.browser) - before;
         const said = try page.said();
         defer testing.allocator.free(said);
-        const expected = try std.fmt.bufPrint(&text, "run 1 of http://own.test/big.js in {s}", .{step.frame});
+        const expected = try std.fmt.bufPrint(&text, "run 1 of http://own.test/big.js in {s}", .{if (std.mem.eql(u8, step.path, "around")) "own.test" else step.frame});
         if (found == step.found and parses.count.load(.acquire) == parsed + 1 and std.mem.eql(u8, expected, said)) continue;
-        std.debug.print("{s} below {s}: {d} found compiled for {d}; {d} parsed by another thread; it said {s}\n", .{ step.frame, step.top, found, step.found, parses.count.load(.acquire) - parsed, said });
+        std.debug.print("{d}: {s} below {s}: {d} found compiled for {d}; {d} parsed by another thread; it said {s}\n", .{ i, step.frame, step.top, found, step.found, parses.count.load(.acquire) - parsed, said });
         wrong += 1;
     }
     try testing.expectEqual(@as(usize, 0), wrong);
