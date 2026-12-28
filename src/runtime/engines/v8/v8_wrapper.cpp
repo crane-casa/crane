@@ -17387,6 +17387,36 @@ static int readPairs(Isolate* isolate, Local<Value> value, char* text, uint32_t 
     return count;
 }
 
+/// The texts that `value`, a plain array of them, is for a sequence, each the `name` of one of `texts`: how many, or kNotPlain, with nothing done that
+/// anybody can tell.
+static int readTexts(Isolate* isolate, Local<Value> value, char* text, uint32_t size, PairRead* texts, uint32_t most) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !value->IsArray()) return kNotPlain;
+    Local<Context> context = isolate->GetCurrentContext();
+    Local<Array> list = value.As<Array>();
+    if (!iteratesByDefault(isolate, list) || !readsMapFacts(isolate, context, record)) return kNotPlain;
+    const uint32_t count = list->Length();
+    if (count > most || (count != 0 && elementsKindOf(taggedAddress(list)) > kHoley)) return kNotPlain;
+    TextRoom room{text, size};
+    for (uint32_t i = 0; i < count; i++) {
+        if (!room.take(isolate, elementAt(taggedAddress(list), i), &texts[i].name, &texts[i].name_length)) return kNotPlain;
+    }
+#if CRANE_FOR_TESTS
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    for (uint32_t i = 0; i < count; i++) {
+        Local<Value> item;
+        Local<String> said;
+        if (!list->Get(context, i).ToLocal(&item) || !item->ToString(context).ToLocal(&said)) return static_cast<int>(count);  // The agent is ending.
+        const String::Utf8Value wanted(isolate, said);
+        if (wanted.length() == static_cast<size_t>(texts[i].name_length) && memcmp(*wanted, text + texts[i].name, texts[i].name_length) == 0) continue;
+        fprintf(stderr, "v8_wrapper: the texts read of an array in one go are not those that it has\n");
+        abort();
+    }
+    record->plain_pairs_read++;
+#endif
+    return static_cast<int>(count);
+}
+
 /// WebIDL 3.2.18 step 4 (ffi.v8_Dictionary_Read): `dictionary`'s members from
 /// `first` on, each step 4.1.4.1's "? Get(jsDict, key)" and, in the same step,
 /// the ECMAScript operation a boolean or a number begins its conversion with -
@@ -17517,6 +17547,13 @@ int v8_FunctionCallbackInfo_ReadPairs(const FunctionCallbackInfo<Value>* info, i
 int v8_Value_ReadPairs(Isolate* isolate, const Global<Value>* value, char* text, uint32_t size, PairRead* pairs, uint32_t most, bool* listed) {
     HandleScope scope(isolate);
     return readPairs(isolate, value->Get(isolate), text, size, pairs, most, listed);
+}
+/// Argument `index` of the call `info`, a plain array of texts of ASCII (`new Blob(['a', 'b'])`; "PAIRS OF TEXTS"): how many, or kNotPlain,
+/// with nothing done that anybody can tell. Each is the `name` of one of `texts`.
+int v8_FunctionCallbackInfo_ReadTexts(const FunctionCallbackInfo<Value>* info, int index, char* text, uint32_t size, PairRead* texts, uint32_t most) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    return readTexts(isolate, (*info)[index], text, size, texts, most);
 }
 
 /// The objects and arrays this isolate read so (IsolateData.plain_pairs_read).

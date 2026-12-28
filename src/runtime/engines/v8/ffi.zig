@@ -2177,6 +2177,9 @@ pub const PairRead = extern struct {
 pub extern fn v8_FunctionCallbackInfo_ReadPairs(info: *const FunctionCallbackInfo, index: c_int, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
 /// The same of `value`, BORROWED.
 pub extern fn v8_Value_ReadPairs(isolate: *Isolate, value: *const Value, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
+/// Argument `index` of the call `info`, a plain array of texts of ASCII or of small integers: how many, each the `name` of one of `texts`. Below zero,
+/// with nothing done that anybody can tell, for any other value, as for `v8_FunctionCallbackInfo_ReadPairs`.
+pub extern fn v8_FunctionCallbackInfo_ReadTexts(info: *const FunctionCallbackInfo, index: c_int, text: [*]u8, size: u32, texts: [*]PairRead, most: u32) c_int;
 /// How many objects and arrays `isolate` read so (tests).
 pub extern fn v8_Debug_PlainPairsRead(isolate: *Isolate) u64;
 /// Whether a page that goes over argument `index` of the call `info` is given the pairs that the object has whose wrapper it is: `entries` is its

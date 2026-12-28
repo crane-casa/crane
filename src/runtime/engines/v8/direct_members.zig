@@ -902,8 +902,8 @@ pub inline fn writeOfKept(comptime Interface: type, comptime change: anytype, co
 }
 
 /// Answer the construct call `info` is with `Interface`'s own `call_constructor`, when each argument it gives is a string where
-/// a `DOMString` is taken, or one of ASCII where a `USVString` is among other things, an integer where a number is, or an options
-/// object that is plain data where a dictionary is (conversions.plainDictionaryArgument). The constructor's steps are ones codegen's list answers for
+/// a `DOMString` is taken, or one of ASCII where a `USVString` is among other things, a plain array of those where a sequence of them is, an integer where a
+/// number is, or an options object that is plain data where a dictionary is (conversions.plainDictionaryArgument). The constructor's steps are ones codegen's list answers for
 /// (src/webidl/codegen/direct_members.zig `plain_constructors`): they make the object and write it, so there is nothing here
 /// that the bracket would have to end. False with nothing done for any other call, and where a step failed: the generic
 /// callback runs them again, and throws.
@@ -981,6 +981,10 @@ inline fn plainArguments(comptime Parameters: type, info: *const ffi.FunctionCal
                 if (comptime !conversions.takesPairs(Value)) return false;
                 comptime std.debug.assert(arguments.len == 2);
                 break :member conversions.pairsArgument(Value, info, at - 1) orelse return false;
+            } else if (comptime conversions.takesTexts(Value)) member: {
+                // Lent as the pairs are, and read as they are: what else the constructor takes is in dictionaries, whose texts are in `reads`.
+                comptime for (1..arguments.len) |other| if (other != at) std.debug.assert(dictionaryParameter(@TypeOf(arguments[other])) != null);
+                break :member conversions.textsArgument(Value, info, at - 1) orelse return false;
             } else return false;
             arguments[at] = if (comptime optional) .passed(value) else value;
         }
