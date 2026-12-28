@@ -764,6 +764,24 @@ test "a dash of nothing ends, and very many are none" {
     try testing.expectEqual(20, scan.edges.items.len);
 }
 
+test "a line wider than anything has no more edges in a row for how wide it is" {
+    const testing = std.testing;
+    var scan: Scan = .{ .allocator = testing.allocator };
+    defer scan.deinit();
+    const verbs = [_]dl.Verb{ .move, .cubic, .quad, .close };
+    const points = [_]dl.Point{ .{ .x = -1e5, .y = 20 }, .{ .x = 5, .y = 18 }, .{ .x = 2, .y = 16 }, .{ .x = 1, .y = 1 }, .{ .x = 7, .y = 0 }, .{ .x = 0, .y = 19 } };
+    for ([_]f64{ 1e3, 1e6, 1e9, 1e20 }) |width| {
+        var pen: Pen = .init(&scan, &.identity);
+        scan.begin(.{ .right = 24, .bottom = 24 });
+        try pen.stroke(.{ .verbs = &verbs, .points = &points }, &.{ .width = width, .cap = .round, .join = .bevel }, testing.allocator);
+        // The curves have a thousand pieces.
+        try testing.expect(scan.edges.items.len < 20_000);
+        var told: Told = .{};
+        try scan.finish(.nonzero, &told);
+        try testing.expectEqual(255, told.amounts[12 * 64 + 12]);
+    }
+}
+
 test "a dash along a curve begins as far on as the curve is long" {
     // A quarter of a circle, as near as one third power comes to it: by many chords, and by few pieces with the ways at their ends.
     const part = 0.5522847498;
