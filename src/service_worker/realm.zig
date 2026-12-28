@@ -1480,7 +1480,7 @@ const router_steps: manager_mod.RouterSteps = .{
 
 fn endpointMatchUrlPattern(endpoint: *manager_mod.Endpoint, pattern: *anyopaque, url: []const u8) bool {
     const self = RealmEnvironment.ofEndpoint(endpoint);
-    if (self.realm.engine_ctx == null) return false;
+    if (!self.realm.hasEngine()) return false;
     return @import("add_routes.zig").patternMatches(self.realm, pattern, url);
 }
 
@@ -1489,7 +1489,7 @@ fn endpointMatchUrlPattern(endpoint: *manager_mod.Endpoint, pattern: *anyopaque,
 /// its internal response's fields, marked opaque; the body's bytes apart.
 fn endpointCacheMatch(endpoint: *manager_mod.Endpoint, allocator: std.mem.Allocator, storage_key: []const u8, cache_name: ?[]const u8, request: *const @import("fetch").internal.InternalRequest) ?manager_mod.CacheHit {
     const self = RealmEnvironment.ofEndpoint(endpoint);
-    if (self.realm.engine_ctx == null) return null;
+    if (!self.realm.hasEngine()) return null;
     const filtered = @import("cache/root.zig").api.routerMatch(self.realm, allocator, storage_key, cache_name, request) orelse return null;
     defer filtered.deinit();
     const fetch_event = @import("fetch_event.zig");
