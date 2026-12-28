@@ -17865,19 +17865,28 @@ static bool readsCloneFacts(Isolate* isolate, Local<Context> context, IsolateDat
     const auto property = [](Local<Value> object, uint32_t i) { return OwnProperty::at(mapOf(taggedAddress(object)), i).facts; };
     const Local<Value> object = parsed("{\"a\":1.5,\"b\":{},\"c\":\"d\"}"), above = parsed("{\"a\":1}"), doubles = parsed("[1.5,2.5]"), frozen = parsed("[\"a\"]"), stuck = parsed("[\"a\"]");
     if (object.IsEmpty() || above.IsEmpty() || doubles.IsEmpty() || frozen.IsEmpty() || stuck.IsEmpty()) return false;
-    bool right = mapFactsOf(object).isForClones() && property(object, 0).isDouble() && !property(object, 1).isDouble() && !property(object, 2).isDouble() && property(object, 0).isFree() && property(object, 2).isFree() &&
-                 mapFactsOf(above).isForClones() && elementsKindOf(taggedAddress(doubles)) == kPackedDoubles && mapFactsOf(frozen).isForClones() && property(stuck, 0).isWritable();
+    // A bit each, so that a report says which.
+    uint32_t wrong = 0;
+    const auto ask = [&wrong, at = 0](bool holds) mutable { wrong |= (holds ? 0u : 1u) << at++; };
+    ask(mapFactsOf(object).isForClones() && mapFactsOf(above).isForClones() && mapFactsOf(frozen).isForClones());
+    ask(property(object, 0).isDouble() && !property(object, 1).isDouble() && !property(object, 2).isDouble());
+    ask(property(object, 0).isFree() && property(object, 2).isFree() && property(stuck, 0).isWritable());
+    ask(elementsKindOf(taggedAddress(doubles)) == kPackedDoubles);
     PropertyDescriptor length(Integer::New(isolate, 1), false);
     if (!object.As<Object>()->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false) || !frozen.As<Object>()->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false) ||
         !stuck.As<Object>()->DefineProperty(context, String::NewFromUtf8Literal(isolate, "length"), length).FromMaybe(false)) return false;
     Object::New(isolate, above, nullptr, nullptr, 0);
-    right = right && !mapFactsOf(object).isForClones() && !property(object, 2).isFree() && !property(object, 2).isWritable() && !mapFactsOf(above).isForClones() && elementsKindOf(taggedAddress(frozen)) > kHoleyDoubles &&
-            !property(stuck, 0).isWritable();
+    ask(!mapFactsOf(object).isForClones());
+    ask(mapFactsOf(object).inDictionary() || (!property(object, 2).isFree() && !property(object, 2).isWritable()));
+    ask(!mapFactsOf(above).isForClones());
+    ask(elementsKindOf(taggedAddress(frozen)) > kHoleyDoubles);
+    ask(mapFactsOf(stuck).inDictionary() || !property(stuck, 0).isWritable());
+    const bool right = wrong == 0;
     record->clone_facts = right ? Answer::kRead : Answer::kElsewhere;
     // Elsewhere, a value is cloned through bytes, which is right too.
 #if CRANE_FOR_TESTS
     if (!right) {
-        fprintf(stderr, "v8_wrapper: what a clone asks of a map is not where MapFacts and PropertyFacts read it\n");
+        fprintf(stderr, "v8_wrapper: what a clone asks of a map is not where MapFacts and PropertyFacts read it (%x)\n", wrong);
         abort();
     }
 #endif

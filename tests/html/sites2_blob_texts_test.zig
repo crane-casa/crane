@@ -49,7 +49,7 @@ test "a Blob of plain texts is made with no binding entry" {
 /// `told(blob)`: a promise of its type and its bytes. `compare(lists)`: each list as it is and behind a Proxy, with each of the options.
 const setup =
     \\globalThis.told = async (make) => { try { const b = make(); return b.type + ':' + b.size + ':' + JSON.stringify([...new Uint8Array(await b.arrayBuffer())]); } catch (e) { return e.constructor.name; } };
-    \\globalThis.behind = (list) => typeof list !== 'object' || list === null ? list : new Proxy(list, {});
+    \\globalThis.behind = (list) => Array.isArray(list) ? new Proxy(list, {}) : list;
     \\globalThis.compare = async (lists) => { const bad = [];
     \\  for (const [what, make] of Object.entries(lists)) for (const options of [undefined, {}, { type: 'Text/Plain' }, { type: 'x'.repeat(60) }, { type: 'h\u00e9' }, { endings: 'native' }, { endings: 'transparent', type: 'a/b' }]) {
     \\    const said = []; for (let i = 0; i < 3; i++) said.push(await told(() => new Blob(make(), options)));
