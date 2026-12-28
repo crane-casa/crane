@@ -307,6 +307,7 @@ fn withLies(seed: u64) !void {
         answered.deinit();
         std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
         if (round % 20 == 10) try post(client, &id, "\"Runtime.evaluate\",\"params\":{\"expression\":\"go()\"}", session);
+        if (round % 10 == 5) try post(client, &id, if (round % 20 == 5) "\"Emulation.setTimezoneOverride\",\"params\":{\"timezoneId\":\"Asia/Tokyo\"}" else "\"Emulation.setLocaleOverride\",\"params\":{\"locale\":\"de-DE\"}", session);
         if (round % 50 == 40) try post(client, &id, "\"Page.reload\",\"params\":{}", session);
     }
 
