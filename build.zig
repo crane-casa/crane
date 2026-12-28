@@ -1602,8 +1602,8 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// (GitHub #1815). The build runs such steps beside each other only where the machine's
 /// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
 /// one took more than it says. The figures are the most that was seen of each kind on
-/// any system in December 2026 and a fifth more. The steps of a program in parts say
-/// theirs where they are made (`compileInParts`). The step that optimizes a release at
+/// any system in December 2026 and a fifth more. The steps of a program in parts and
+/// those of a release say theirs where they are made (`compileInParts`, `addProgram`). The step that optimizes a release at
 /// its link says none: it takes 18 to 56 GB, as the machine's cores work beside each other
 /// and as the counted profile fits, and runs when the others are over.
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
@@ -1618,8 +1618,7 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
         const root = program.root_module;
         appendLinked(b, graph, root, &stack);
         if (step.max_rss > 0 or makers.contains(step)) continue;
-        // A release's compile is linked by another step, which has the engine.
-        if (!engine.isLinkedInto(root) and program.generated_llvm_bc == .none) continue;
+        if (!engine.isLinkedInto(root)) continue;
         if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
         const names = root.strip != true;
         const target = root.resolved_target.?.result;
@@ -1628,7 +1627,7 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
             2_000
         else if (root.sanitize_thread == true)
             35_000
-        else if (program.generated_bin == .none and program.generated_llvm_bc == .none)
+        else if (program.generated_bin == .none)
             3_500 // its analysis alone
         else if ((root.optimize orelse .debug) != .debug)
             if (!names)
