@@ -3079,8 +3079,8 @@ pub const Set = struct {
     }
 
     /// What the first face of the family `name` that is there says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
-    /// loaded that has a space (CSS Fonts 4 5.1, "first available font"), and `undeclared` where there is none at all.
-    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest) Allocator.Error!union(enum) {
+    /// loaded that has `letter`, a space (CSS Fonts 4 5.1, "first available font") or a "0", and `undeclared` where there is none at all.
+    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest, letter: enum { space, zero }) Allocator.Error!union(enum) {
         font: struct { metrics: platform.FontMetrics, line: @import("layout_fonts.zig").Line },
         absent,
         undeclared,
@@ -3090,12 +3090,12 @@ pub const Set = struct {
         defer self.giveDescribed(described);
         const at = Described.indexIn(described.families, name) orelse return .undeclared;
         for (described.choose(&described.families[at], request)) |place| {
-            if (!textIntersects(described.faces[place].ranges, " ")) continue;
+            if (!textIntersects(described.faces[place].ranges, if (letter == .space) " " else "0")) continue;
             const face = described.faceAt(place) orelse continue;
             const metrics = (face.font orelse {
                 // "The first available font ... is used for font-relative units" (CSS Fonts 4 5.1), in a box without a text too: 10ex of a rule's font has it loaded,
                 // in Chrome (FontFallbackList::PrimarySimpleFontData), in Firefox (gfxFontGroup::GetFirstValidFont) and in Safari (FontCascadeFonts::primaryFont).
-                if (face.status == .unloaded and !face.binary) try self.wantFigures(name, request);
+                if (face.status == .unloaded and !face.binary and letter == .space) try self.wantFigures(name, request);
                 continue;
             }).metrics;
             return .{ .font = .{ .metrics = metrics, .line = .of(face, &metrics) } };
