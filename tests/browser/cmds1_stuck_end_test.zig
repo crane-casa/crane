@@ -10,6 +10,8 @@ const Browser = browser_mod.Browser;
 const BrowserHost = browser_mod.BrowserHost;
 const give_up = @import("give_up");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
+/// It sees memory that is given back twice.
+const Checked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true, .stack_trace_frames = 0 });
 
 /// The loop is in the optimizing compiler's code when the page asks for /loops, and has an end far off, for the test to end behind it.
 const loops =
@@ -121,7 +123,28 @@ const Stands = struct {
         self.may_go.waitUncancelable(testing.io);
     }
 
-    fn drop(_: ?*anyopaque) void {}
+    /// `BrowserHost.call`, on a thread of the caller's own.
+    fn call(self: *Stands, host: *BrowserHost, answer: *?anyerror) void {
+        host.call(self, run) catch |err| {
+            answer.* = err;
+        };
+    }
+};
+
+/// A command that comes behind one that stands.
+const Behind = struct {
+    ran: u32 = 0,
+    dropped: u32 = 0,
+
+    fn run(context: ?*anyopaque, _: *Browser) void {
+        const self: *Behind = @ptrCast(@alignCast(context.?));
+        self.ran += 1;
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const self: *Behind = @ptrCast(@alignCast(context.?));
+        self.dropped += 1;
+    }
 };
 
 fn endsWithout(who: enum { page, worker }) !void {
@@ -137,25 +160,39 @@ fn endsWithout(who: enum { page, worker }) !void {
     try site.start();
     defer site.stop();
 
-    // What ends with its process gives nothing back: no allocator that looks for leaks.
-    const host = try BrowserHost.start(std.heap.page_allocator, .{ .profile_dir = dir });
+    // What ends with its process gives nothing back: nobody asks this one for what is left, and its own memory stays too.
+    const checked = try std.heap.page_allocator.create(Checked);
+    checked.* = .init;
+    const host = try BrowserHost.start(checked.allocator(), .{ .profile_dir = dir });
     var stands: Stands = .{};
+    var behind: Behind = .{};
     try open(host, &site, if (who == .page) "/page" else "/page-of-worker");
     try site.wait(&.{if (who == .page) .written else .loops});
+    var answer: ?anyerror = null;
+    var caller: ?std.Thread = null;
     if (who == .page) {
-        try testing.expect(host.post(&stands, Stands.run, Stands.drop));
+        caller = try .spawn(.{}, Stands.call, .{ &stands, host, &answer });
         stands.is_there.waitUncancelable(testing.io);
+        try testing.expect(host.post(&behind, Behind.run, Behind.drop));
     }
     const thread = host.thread.?;
     host.endsWithProcess();
     try testing.expectEqual(who == .page, host.leaveBehindIfStuck());
-    // It stands there still, and what is asked of it is answered at once: it is gone.
-    if (who == .page) try testing.expectError(error.BrowserGone, open(host, &site, "/reads"));
+    if (caller) |waits| {
+        // It stands there still, and what is asked of it is answered at once: it is gone.
+        try testing.expectError(error.BrowserGone, open(host, &site, "/reads"));
+        // So is the call that it stands in, and what waited behind that.
+        waits.join();
+        try testing.expect(answer != null and answer.? == error.BrowserGone);
+        try testing.expectEqual(1, behind.dropped);
+    }
     host.stop();
     try copy(tmp.dir, other.dir);
     // (The process goes on, for once.)
     stands.may_go.set(testing.io);
     if (who == .page) platform.joinThread(thread);
+    try testing.expectEqual(0, behind.ran);
+    try testing.expectEqual(@intFromBool(who == .page), behind.dropped);
 
     const next = try BrowserHost.start(testing.allocator, .{ .profile_dir = other_dir });
     defer next.stop();
@@ -164,7 +201,7 @@ fn endsWithout(who: enum { page, worker }) !void {
     try testing.expectEqual(1, site.count(.kept));
 }
 
-test "a program ends without a page's thread that nothing brings back, and has what the page kept" {
+test "a program ends without a page's thread that nothing brings back, tells who waits for it, and has what the page kept" {
     try endsWithout(.page);
 }
 
