@@ -847,8 +847,8 @@ test "a round shape, and the line around one, is only its sums, and is what it i
             try scan.finish(.nonzero, told);
             for (scan.field) |n| if (n != 0) return error.NotEmpty;
         }
-        // (A row with more ends in it than it is cut at is a little off: a very flat one.)
-        for (both[0].amounts, both[1].amounts) |a, b| if (@max(a, b) - @min(a, b) > 5) {
+        // (A row with more ends in it than it is cut at is off by as much as one of its 32 pieces, 8 of 255: that of a very flat shape. The sums are not.)
+        for (both[0].amounts, both[1].amounts) |a, b| if (@max(a, b) - @min(a, b) > 8) {
             std.debug.print("turn {d}: {d} and {d}, {any} {any}\n", .{ turn, a, b, path.points, line });
             return error.NotTheSame;
         };
