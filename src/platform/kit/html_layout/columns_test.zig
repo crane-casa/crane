@@ -9515,8 +9515,8 @@ test "the first line in each column is trimmed, and the last one there, of a con
 }
 
 test "a column ends where it does before a box that clips what is below a float (GitHub #1431)" {
-    // `p` is Chrome 160, and `b` Firefox 162: that has a piece of `o` at the end of the first column too, and `p` as high as the second one. Chrome has `b`
-    // beside the float that it is to be below. Safari 27.3 was not asked.
+    // `p` is Chrome 160, and `b` Firefox 162 and Safari 27.3. Firefox has a piece of `o` at the end of the first column too, and `p` as high as the second
+    // one; Safari one piece of each. Chrome has `b` beside the float that it is to be below.
     try test_page.expectPieces(&.{
         .{
             .what = "in it, and behind it",

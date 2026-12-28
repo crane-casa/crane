@@ -1,8 +1,9 @@
 //! Which way the lines of a text go on the page (CSS Writing Modes 4 3.1, 6.2), for a caret that goes along them, and from
 //! one to the next. In a vertical text the next line is beside the last one, and a letter below the one before it: the caret
 //! keeps how far down it is, a key takes it where its arrow points to, and what is to be seen of it is as wide as its line.
-//! So it is in Chrome 160 and Firefox 162, but that in `sideways-lr`, whose lines go up, Firefox has the upper arrow take it
-//! back. Safari 27.3 was not asked.
+//! So it is in Chrome 160 and in Firefox 162, but that in `sideways-lr`, whose lines go up, Firefox has the upper arrow take it
+//! back. In Safari 27.3 the lower arrow takes it to the next line in every mode, which is beside it, and the right one a letter
+//! on, or back in `vertical-rl`: there no arrow points to where the caret goes.
 
 const std = @import("std");
 const runtime = @import("runtime");
