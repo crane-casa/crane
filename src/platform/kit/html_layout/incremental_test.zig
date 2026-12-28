@@ -6332,6 +6332,48 @@ test "an item whose lines go down is asked again how wide it is in the room that
     try fuzzRoundWith(0xaeb52ed89e1a109, 29, .{ .marks = false, .changes = 3 });
 }
 
+test "the root element's lines begin where the ones of its body do, whichever that is, and whenever one says something else (GitHub #1431)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    f.tree.at(body).style.width = LayoutLength.fixed(100);
+    f.tree.at(body).style.height = LayoutLength.fixed(20);
+    try f.start();
+    try testing.expectEqual(0, (try f.rect(body)).x);
+    for (0..2) |_| {
+        f.tree.at(body).style.direction = .rtl;
+        f.restyled(body);
+        try f.expectWhole();
+        try testing.expectEqual(700, (try f.rect(body)).x);
+        // It says of itself what it is told already.
+        f.tree.at(html).style.direction = .rtl;
+        f.restyled(html);
+        try f.expectWhole();
+        // Another body before it, whose lines begin on the other side, and none again.
+        const other = try f.tree.element(html, "body", f.tree.at(body).style);
+        f.tree.at(other).style.direction = .ltr;
+        f.tree.remove(other);
+        try f.tree.insertBefore(html, other, body);
+        f.inserted(html, other);
+        try f.expectWhole();
+        try testing.expectEqual(0, (try f.rect(body)).x);
+        f.tree.at(other).style.display.box = .none;
+        f.restyled(other);
+        try f.expectWhole();
+        try testing.expectEqual(700, (try f.rect(body)).x);
+        f.tree.at(html).style.direction = .ltr;
+        f.restyled(html);
+        try f.expectWhole();
+        try testing.expectEqual(700, (try f.rect(body)).x);
+        f.tree.remove(other);
+        f.removed(html, other);
+        f.tree.at(body).style.direction = .ltr;
+        f.restyled(body);
+        try f.expectWhole();
+        try testing.expectEqual(0, (try f.rect(body)).x);
+    }
+}
+
 test "random pages that lines of another way had wrong once (GitHub #1431)" {
     // A size container in a column whose lines go across those around it is as high as if it were empty, and not as what is in it wants to be.
     try fuzzRoundWith(0x555d342f14f04851, 26, .{ .marks = false, .changes = 3 });

@@ -1279,7 +1279,10 @@ const Pass = struct {
             defer tree.styles.release(self.allocator, read);
             // Whatever it is but none it is a block.
             if (read.display.box == .none) return true;
-            const blockified = box_tree.Builder.rootStyle(read);
+            tree.lines_of.root = .of(read);
+            var blockified = box_tree.Builder.rootStyle(read);
+            // (Another body than this is by is found once all have been read: `markBodies`.)
+            blockified.direction = tree.principal().direction;
             break :root try tree.styles.intern(self.allocator, &blockified);
         } else read;
         // Equal values are one kept style (box_tree.StyleStore).
@@ -1331,7 +1334,9 @@ const Pass = struct {
         var own = read.*;
         if (index == tree.root) {
             own = box_tree.Builder.rootStyle(read);
-            own.writing_mode = tree.principalMode();
+            const flow = tree.principal();
+            own.writing_mode = flow.lines;
+            own.direction = flow.direction;
         }
         const new = try self.builder.seat(&own, @bitCast(box.style.space), box.html_role, box.replaced);
         const old = tree.nodeStyle(index);
@@ -1372,7 +1377,7 @@ const Pass = struct {
     fn checkPage(self: *Pass, index: Index, read: *const LayoutStyle) Error!void {
         const tree = self.tree;
         const own = if (index == tree.root) &tree.lines_of.root else &tree.lines_of.body;
-        if (own.* != read.writing_mode or tree.get(index).style.contained != read.contained) return error.Whole;
+        if (!own.eql(.of(read)) or tree.get(index).style.contained != read.contained and !tree.lines_of.root.eql(tree.lines_of.body)) return error.Whole;
     }
 
     /// Debug builds: box `index`, whose node the source answered unchanged
@@ -1398,9 +1403,15 @@ const Pass = struct {
             if (try self.isUndecided(index)) return;
             std.debug.panic("html_layout: styleChanged answered unchanged for a node with no style now ({t})", .{node_kind});
         }
-        if (index == tree.root) value = box_tree.Builder.rootStyle(&value);
+        if (index == tree.root) {
+            // (By a body that has no box now: `markBodies` finds what it is by.)
+            if (tree.lines_of.node != 0 and tree.of(.{ .id = tree.lines_of.node }) == null) return;
+            value = box_tree.Builder.rootStyle(&value);
+            const flow = tree.principal();
+            value.writing_mode = flow.lines;
+            value.direction = flow.direction;
+        }
         if (tree.has_turned or value.writing_mode != .horizontal_tb) {
-            if (index == tree.root) value.writing_mode = tree.principalMode();
             const seated = try self.builder.seat(&value, @bitCast(tree.get(index).style.space), tree.get(index).html_role, tree.get(index).replaced);
             defer tree.styles.release(self.allocator, seated);
             if (!style_mod.sameStyle(tree.nodeStyle(index), seated) and !self.attributesTold(index)) std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed, whose lines are turned", .{node_kind});
@@ -2390,19 +2401,34 @@ const Pass = struct {
         if (self.around.count() != 0) _ = self.around.swapRemove(index);
     }
 
+    /// The box of the first body in box `around`, or in one of nobody there: of an inline body, or one beside a text.
+    fn firstBody(tree: *const Tree, around: Index) Index {
+        var it = tree.children(around);
+        while (it.next()) |child| {
+            const box = tree.get(child);
+            if (box.html_role == .body) return child;
+            if (box.node.id != 0 or box.first_child == none) continue;
+            const inside = firstBody(tree, child);
+            if (inside != none) return inside;
+        }
+        return none;
+    }
+
     /// The viewport may have the overflow of another body than before, or of none: the
     /// root element's style says so, and which body is the first one. A body whose overflow
     /// it had or has holds its margins and its floats now where it did not, or the other way
     /// around (block.establishesBfc).
     fn markBodies(self: *Pass) Error!void {
         const tree = self.tree;
+        // How the lines of the page run may be by another body now.
+        const first = firstBody(tree, tree.root);
+        const node = if (first == none) 0 else tree.get(first).node.id;
         if (tree.has_turned) {
-            // (How the lines of the page run may be by another body now.)
-            var it = tree.children(tree.root);
-            const body = while (it.next()) |child| {
-                if (tree.get(child).html_role == .body) break tree.get(child).node.id;
-            } else 0;
-            if (body != tree.lines_of.node) return error.Whole;
+            if (node != tree.lines_of.node) return error.Whole;
+        } else {
+            tree.lines_of.node = node;
+            tree.lines_of.body = if (first == none) .{} else .of(tree.get(first).style);
+            if (tree.get(tree.root).style.direction != tree.principal().direction) return error.Whole;
         }
         const before = tree.viewport_body;
         const now = fragments.bodyOfViewport(tree);
