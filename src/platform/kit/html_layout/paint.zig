@@ -328,7 +328,7 @@ pub const Painter = struct {
             const node = if (box.html_role == .turned) self.tree.get(box.parent).node else box.node;
             if (node.id == 0) continue;
             const at = space.rect(strip.rect);
-            _ = try self.askOf(node, .{ .part = .edge, .box = at, .whole = at, .viewport = self.window(), .side = @intCast(space.side(strip.side)) });
+            _ = try self.askOf(node, .{ .part = .edge, .box = at, .whole = at, .viewport = self.window(strip.box), .side = @intCast(space.side(strip.side)) });
         }
     }
 
@@ -465,7 +465,7 @@ pub const Painter = struct {
         defer self.reader.onLine(null);
         for (1..kept.blocks.items.len + 1) |count| {
             self.reader.onFirstLine(kept, count);
-            const opened = try self.askOf(kept.holder, .{ .part = .box, .box = place, .whole = place, .viewport = self.window(), .on_lines = !space.crosses });
+            const opened = try self.askOf(kept.holder, .{ .part = .box, .box = place, .whole = place, .viewport = self.window(index), .on_lines = !space.crosses });
             for (0..opened) |_| try self.to.pop();
         }
     }
@@ -521,14 +521,23 @@ pub const Painter = struct {
     }
 
     fn askRules(self: *Painter, index: Index, at: Rect, found: *const platform.GapLines) Error!void {
-        _ = try self.askOf(self.tree.get(index).node, .{ .part = .rules, .box = at, .whole = at, .viewport = self.window(), .gaps = found });
+        _ = try self.askOf(self.tree.get(index).node, .{ .part = .rules, .box = at, .whole = at, .viewport = self.window(index), .gaps = found });
     }
 
     /// Whether the box, or one that it is in, shows its back and says that nothing is seen there.
+    /// Whether nothing is seen of what is drawn on the plane of box `index`: by a matrix around it that has no inverse ("the element and its content must not be displayed", CSS Transforms 1 9), or
+    /// for the plane shows its back. One of its own in the space of the boxes around it does not turn with theirs.
     fn isTurnedAway(self: *const Painter, index: Index) bool {
         const all = self.matrices();
+        const tree = self.tree;
         var at = index;
-        while (at != box_tree.none) : (at = self.tree.get(at).parent) if (self.tree.get(at).kind != .text and all.isTurnedAway(at)) return true;
+        var is_apart = false;
+        while (at != box_tree.none) : (at = tree.get(at).parent) {
+            const box = tree.get(at);
+            if (box.kind == .text) continue;
+            if (all.isFlattened(at) or !is_apart and all.isTurnedAway(at)) return true;
+            if (box.node.id != 0) is_apart = all.isInSpace(at) and (is_apart or box.style.transformed or box.style.holds == .transformable);
+        }
         return false;
     }
 
@@ -858,7 +867,7 @@ pub const Painter = struct {
             .on_lines = piece.on_lines,
             .gap = piece.gap,
             .has_edges = part == .box and self.hasEdges(index),
-            .viewport = self.window(),
+            .viewport = self.window(index),
             .scrolled = if (part == .box and fragments.isScrollContainer(self.tree, index)) self.scrolledArea(index, place) else .{},
         };
         return self.askOf(box.node, what);
@@ -887,8 +896,12 @@ pub const Painter = struct {
     }
 
     /// (None under a transform: there `background-attachment: fixed` "is treated as if it had a value of scroll", CSS Transforms 1 3.)
-    fn window(self: *const Painter) Rect {
-        for (self.held.items) |*held| if (held.kind == .transform) return .{};
+    fn window(self: *const Painter, index: Index) Rect {
+        if (self.tree.any_moved) {
+            // (One that moves nothing, `translate(0)`, is one too.)
+            var at = index;
+            while (at != box_tree.none) : (at = self.tree.get(at).parent) if (self.tree.get(at).style.transformed) return .{};
+        }
         return .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
     }
 
@@ -1073,7 +1086,7 @@ pub const Painter = struct {
         const node = self.tree.get(self.tree.get(index).parent).node;
         if (node.id == 0) return;
         const place = try self.placeOf(index);
-        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window() });
+        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(index) });
     }
 
     /// A picture in the `content` of a pseudo-element, or its marker's (box_tree.zig `write`).
@@ -1088,7 +1101,7 @@ pub const Painter = struct {
         var at = tree.get(around).first_child;
         while (at != index and at != box_tree.none) : (at = tree.following(at, around)) which += @intFromBool(tree.get(at).replaced == .image);
         const place = try self.placeOf(index);
-        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(), .picture = which });
+        _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(index), .picture = which });
     }
 
     // What stands beside a list item, and in a control.
@@ -1117,7 +1130,7 @@ pub const Painter = struct {
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
             // (`whole`: its baseline. APPROXIMATION: a picture is turned with the line, as the signs are.)
-            var what: platform.BoxToPaint = .{ .part = .marker, .box = at, .whole = .{ .x = start, .y = @round(baseline) }, .viewport = self.window(), .side = @intFromBool(is_turned) };
+            var what: platform.BoxToPaint = .{ .part = .marker, .box = at, .whole = .{ .x = start, .y = @round(baseline) }, .viewport = self.window(index), .side = @intFromBool(is_turned) };
             if (!space.isNone()) {
                 if (space.overIsLast()) {
                     what.box.y = -at.y - at.height;

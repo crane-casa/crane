@@ -1681,6 +1681,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         .fieldset => asFieldset(out),
         .list_box => asListBox(out),
     }
+    if (out.display.box == .contents and hasNoContents(resolved.node)) out.display.box = .none;
     if (showsItsText(resolved.node)) asItsText(resolved.node, out);
     if (out.size_containment == .none and isOnALine(out.display)) containAtomic(held.style, resolved.node, out);
     if (source.isAskedForSize(id, held.style)) rememberedSize(id, resolved, held.style, out) catch {
@@ -2074,6 +2075,16 @@ fn isBreak(element: *Instance) bool {
 }
 
 /// Whose `display` the box of `element` has: what its style says, or another one by what the element is.
+/// The replaced elements and the controls with `display: contents`, by which they have no box: "br, wbr, meter, progress, canvas, embed, object, audio, iframe, img, video, frame, frameset, input,
+/// textarea, select" act as with `none` (CSS Display 4 B). An object shows none of what is in its place then.
+fn hasNoContents(element: *Instance) bool {
+    const data = element_data.of(element) orelse return false;
+    inline for (.{ "br", "wbr", "meter", "progress", "canvas", "embed", "object", "audio", "iframe", "img", "video", "frame", "frameset", "input", "textarea", "select" }) |local| {
+        if (data.name.is(.html, local)) return true;
+    }
+    return false;
+}
+
 fn ownDisplay(element: *Instance) enum { its_styles, foreign, fieldset, list_box } {
     const data = element_data.of(element) orelse return .its_styles;
     if (data.name.is(.svg, "foreignObject")) return .foreign;

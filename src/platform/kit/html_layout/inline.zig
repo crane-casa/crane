@@ -2405,6 +2405,20 @@ const Breaker = struct {
         try extent.add(self.allocator, self.ctx.tree, holder, .{}, self.strut.above, self.strut.below);
     }
 
+    /// Text box `text`, whose element has no box, stands on the line with the line height of that element, as if it were in an inline box of it alone (Chrome 160, Firefox 162 and Safari 27.3 each make
+    /// one there: Blink's `LayoutText` has an "inline wrapper for display: contents").
+    noinline fn countAlone(self: *const Breaker, extent: *Extent, text: Index) Allocator.Error!void {
+        const tree = self.ctx.tree;
+        const style = tree.get(text).style;
+        const holder = tree.get(text).parent;
+        const outer = tree.get(holder).style;
+        if (style == outer or (style_mod.sameText(style, outer) and std.meta.eql(style.line_height, outer.line_height))) return;
+        const m = metricsOf(style, Font.of(style));
+        const its = metricsOf(outer, Font.of(outer));
+        const alignment: Align = if (tree.get(holder).kind == .inline_box) alignOf(tree, holder, its.above, its.below) else .{};
+        try extent.add(self.allocator, tree, holder, alignment, m.above, m.below);
+    }
+
     /// What inline box `index`, with its line height, adds to a line.
     fn countBox(self: *const Breaker, extent: *Extent, index: Index) Allocator.Error!void {
         const tree = self.ctx.tree;
@@ -2469,7 +2483,9 @@ const Breaker = struct {
                     const base = atomicBaseline(tree, p.box);
                     try extent.add(self.allocator, tree, p.box, alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
                 },
-                .word, .space, .forced_break, .close, .out_of_flow, .block, .word_break => {},
+                // (In a document that has an element with `display: contents` alone.)
+                .word, .space => if (tree.contents.count() != 0 and !quirky) try self.countAlone(&extent, p.box),
+                .forced_break, .close, .out_of_flow, .block, .word_break => {},
             }
         }
         if (!visible) return .{ extent, false };
