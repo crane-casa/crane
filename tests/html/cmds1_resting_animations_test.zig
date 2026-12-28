@@ -105,6 +105,12 @@ fn woken() !void {
     try page.run("b.style.display = ''");
     try until(page, "b.getAnimations()[0]?.playState == 'finished'");
     try expect(page, "b.offsetWidth", "110");
+    // One that stands, and has told that it runs, is over once its effect is taken from it: a frame says so.
+    try page.run("told = []; its = b.getAnimations()[0]; its.pause(); its.currentTime = 0.5");
+    try until(page, "told.join() == 'start b'");
+    _ = try seenIn(page, 3);
+    try page.run("told = []; its.effect = null");
+    try until(page, "told.join() == 'end b'");
     // One that is over goes to another element that has none.
     try page.run("two.effect.target = document.body.appendChild(document.createElement('div'))");
     try expect(page, "document.body.lastChild.offsetWidth + ' ' + (c.offsetWidth > 40)", "40 true");
