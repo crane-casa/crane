@@ -100,7 +100,7 @@ fn update(arena: Allocator, io: Io, asked: Asked, place: stay.Place, text: []con
         const since = try main.clock(arena, io, asked.directory);
         const said = try fromOneThatStays(arena, io, place, asked.given, text) orelse try main.once(arena, io, asked.given, try std.mem.concat(arena, u8, &.{ place.arguments, ".once" }), text);
         // Each file is what it was when the compiler began to read, so `Asked.sum` is of what it read.
-        if (said.wrong() or !try main.savedMeanwhile(io, asked.given, said.inputs, since, again)) return said;
+        if (said.wrong() or !try main.savedMeanwhile(io, &.{ main.directoryOf(asked.given, "--global-cache-dir"), asked.directory }, said.inputs, since, again)) return said;
     }
 }
 

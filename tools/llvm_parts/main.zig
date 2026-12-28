@@ -183,7 +183,7 @@ pub fn main(init: std.process.Init) !void {
         const since = try clock(arena, io, out);
         stayed = if (stay_in) |where| try analyseByOneThatStays(arena, io, argv.items, where) else null;
         inputs = if (stayed) |answer| answer.inputs else try analyse(arena, io, argv.items, whole);
-        if (!try savedMeanwhile(io, argv.items, inputs, since, again)) break;
+        if (!try savedMeanwhile(io, &.{ directoryOf(argv.items, "--global-cache-dir"), stay_in }, inputs, since, again)) break;
     }
     const padded = if (stayed) |answer| answer.text else readPadded(arena, io, whole) catch |first| again: {
         // The compiler has the result of this in its cache, from a run that ended
@@ -259,12 +259,16 @@ pub fn clock(arena: Allocator, io: Io, directory: []const u8) !i96 {
 /// Whether one of `files`, which a compiler has read since then, was saved since then: perhaps after
 /// it was read. The build looks at them when this program ends, and would take what comes of the old
 /// text for what comes of the new one, now and each time after. So the compiler looks again, and that
-/// is said; `again`: how often it did. `given`: the compiler's arguments.
-pub fn savedMeanwhile(io: Io, given: []const []const u8, files: []const []const u8, since: i96, again: usize) !bool {
-    const cache = directoryOf(given, "--global-cache-dir");
+/// is said; `again`: how often it did.
+///
+/// What is in `written` nobody saved: the compiler's own cache, in which it writes each program's
+/// `builtin` at its first look, and the directory in which this tool keeps what the programs share.
+pub fn savedMeanwhile(io: Io, written: []const ?[]const u8, files: []const []const u8, since: i96, again: usize) !bool {
     const path = for (files) |path| {
-        // The compiler writes some for itself there, at its first look: each program's `builtin`.
-        if (cache) |directory| if (std.mem.startsWith(u8, path, directory)) continue;
+        const ours = for (written) |directory| {
+            if (std.mem.startsWith(u8, path, directory orelse continue)) break true;
+        } else false;
+        if (ours) continue;
         const stat = Io.Dir.cwd().statFile(io, path, .{}) catch |err| if (err == error.FileNotFound) break path else return err;
         if (stat.mtime.nanoseconds >= since) break path;
     } else return false;
@@ -701,12 +705,11 @@ test "a file that is saved while the compiler reads it is read again" {
     const files = [_][]const u8{try std.fs.path.join(arena, &.{ here, "a.zig" })};
     try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "one" });
     const saved = (try tmp.dir.statFile(io, "a.zig", .{})).mtime.nanoseconds;
-    const given = [_][]const u8{ "zig", "test", "--global-cache-dir", "/no/such/cache" };
-    try testing.expect(!try savedMeanwhile(io, &given, &files, saved + 1, 0));
-    try testing.expect(try savedMeanwhile(io, &given, &files, saved, 0));
-    try testing.expect(!try savedMeanwhile(io, &.{ "zig", "test", "--global-cache-dir", here }, &files, saved, 0));
+    try testing.expect(!try savedMeanwhile(io, &.{"/no/such/cache"}, &files, saved + 1, 0));
+    try testing.expect(try savedMeanwhile(io, &.{ null, "/no/such/cache" }, &files, saved, 0));
+    try testing.expect(!try savedMeanwhile(io, &.{ null, here }, &files, saved, 0));
     try tmp.dir.deleteFile(io, "a.zig");
-    try testing.expect(try savedMeanwhile(io, &given, &files, saved + 1, 0));
+    try testing.expect(try savedMeanwhile(io, &.{}, &files, saved + 1, 0));
     try testing.expect(try clock(arena, io, here) >= saved);
 }
 
