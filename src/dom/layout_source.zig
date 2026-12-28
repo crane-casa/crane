@@ -631,7 +631,7 @@ const NumberedStyle = struct {
 
     const Adapted = struct {
         pub fn hash(_: Adapted, asked: Asked) u32 {
-            var out: u64 = @as(u6, @bitCast(asked.state));
+            var out: u64 = @as(u7, @bitCast(asked.state));
             inline for (layout_groups) |g| out = (std.math.rotl(u64, out, 23) ^ @intFromPtr(asked.style.slots[g.group])) *% 0x9e3779b97f4a7c15;
             return @truncate(out >> 32);
         }
