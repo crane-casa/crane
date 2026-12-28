@@ -67,7 +67,7 @@ const Registry = runtime.InstanceRegistry(.svg_image_element, InternalState);
 
 pub fn installHooks() void {
     resources.installAttributeSteps();
-    dom.image_sources.installSvgImageElement(pictureOf);
+    dom.image_sources.installSvgImageElement(pictureOf, usabilityOf);
     dom.style.hooks.install(.{ .svg_image_resource_changed = queueUpdate });
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
@@ -77,6 +77,15 @@ pub fn installHooks() void {
 fn pictureOf(instance: *runtime.Instance) ?*const dom.style.engine.available_images.Image {
     const internal = Registry.get(instance) orelse return null;
     return (internal.loader orelse return null).image;
+}
+
+/// HTML "check the usability of the image argument" for an SVG image element: one whose image could not be had is broken, and one whose image has not come draws nothing.
+fn usabilityOf(instance: *runtime.Instance, space: dom.canvas_colors.Space, when: dom.image_sources.When) dom.image_sources.Usability {
+    const internal = Registry.get(instance) orelse return .bad;
+    const loader = internal.loader orelse return .bad;
+    const image = loader.image orelse return if (loader.answered) .invalid_state else .bad;
+    if (image.width == 0 or image.height == 0) return .bad;
+    return dom.image_sources.usabilityOf(image, runtime.BrowserScope.ofInstance(instance), space, when);
 }
 
 /// The generated SVGGraphicsElement construction/destruction chain owns

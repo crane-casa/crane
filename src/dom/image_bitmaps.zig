@@ -22,6 +22,8 @@ const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const platform = @import("platform");
 const mimesniff = @import("mimesniff");
+const canvas_colors = @import("canvas_colors.zig");
+const canvas_frames = @import("canvas_frames.zig");
 const image_sources = @import("image_sources.zig");
 
 /// An ImageBitmap's bitmap data (8.11.2): `width` x `height` RGBA8 pixels,
@@ -37,6 +39,7 @@ pub const Bitmap = struct {
     /// premultiplyAlpha "none" keeps a source's straight alpha; every other
     /// bitmap is premultiplied (a canvas's bitmap is, 4.12.5.7).
     alpha: @FieldType(image_sources.ImageSource, "alpha") = .premultiplied,
+    space: canvas_colors.Space = .srgb,
     /// 8.11.2: "initially set to true and may be changed to false by the
     /// steps of createImageBitmap()".
     origin_clean: bool = true,
@@ -59,6 +62,7 @@ pub const Bitmap = struct {
         @memcpy(copy.pixels, self.pixels);
         copy.alpha = self.alpha;
         copy.origin_clean = self.origin_clean;
+        copy.space = self.space;
         return copy;
     }
 
@@ -71,16 +75,14 @@ pub const Bitmap = struct {
     /// The bitmap as an image source a 2D context draws from. BORROWED
     /// while `self` lives.
     pub fn source(self: *const Bitmap) image_sources.ImageSource {
-        return .{ .width = self.width, .height = self.height, .pixels = self.pixels, .alpha = self.alpha, .origin_clean = self.origin_clean };
+        return .{ .width = self.width, .height = self.height, .pixels = self.pixels, .alpha = self.alpha, .space = self.space, .origin_clean = self.origin_clean };
     }
 };
 
 /// An OffscreenCanvas's data holder (4.12.5.3, its transfer steps 6-7):
 /// [[Width]] and [[Height]] - its bitmap's dimensions - and [[Language]]
-/// and [[Direction]], its inherited language and direction. A transferred
-/// canvas has no placeholder canvas element here (none is ever made:
-/// transferControlToOffscreen is not modelled), so [[PlaceholderCanvas]] is
-/// always null.
+/// and [[Direction]], its inherited language and direction, and
+/// [[PlaceholderCanvas]], the element that shows it (dom.canvas_frames).
 pub const CanvasHolder = struct {
     allocator: Allocator,
     width: u64,
@@ -88,6 +90,8 @@ pub const CanvasHolder = struct {
     /// The inherited language: null is "explicitly unknown". OWNED.
     language: ?[]u8 = null,
     direction: Direction = .ltr,
+    /// A reference, the holder's own.
+    placeholder: ?*canvas_frames.Placeholder = null,
 
     pub const Direction = enum { ltr, rtl };
 
@@ -101,6 +105,7 @@ pub const CanvasHolder = struct {
             .height = self.height,
             .language = if (self.language) |language| try allocator.dupe(u8, language) else null,
             .direction = self.direction,
+            .placeholder = if (self.placeholder) |placeholder| placeholder.retain() else null,
         };
         return copy;
     }
@@ -108,6 +113,7 @@ pub const CanvasHolder = struct {
     pub fn destroy(self: *CanvasHolder) void {
         const allocator = self.allocator;
         if (self.language) |language| allocator.free(language);
+        if (self.placeholder) |placeholder| placeholder.release();
         allocator.destroy(self);
     }
 };
@@ -121,6 +127,8 @@ pub const ImageBitmapSteps = struct {
     /// (the holder is the caller's), and `instance` detached.
     /// error.DataCloneError when its bitmap is not origin-clean (step 1).
     transfer: *const fn (instance: *runtime.Instance) anyerror!*Bitmap,
+    /// Its bitmap data, and `instance` detached; null for one that is so already.
+    take: *const fn (instance: *runtime.Instance) ?*Bitmap,
     /// ImageBitmap's transfer-receiving steps: a new ImageBitmap of `realm`
     /// with `bitmap`, which it takes - also on failure.
     receive: *const fn (realm: runtime.Context, bitmap: *Bitmap) anyerror!*runtime.Instance,
@@ -206,6 +214,13 @@ pub fn transfer(instance: *runtime.Instance) !?Holder {
     return null;
 }
 
+/// The bitmap data of `instance`, an ImageBitmap that is detached with it: OWNED by the caller. An InvalidStateError for one that is detached already. (What
+/// `transferFromImageBitmap` does with its argument: a tainted one is no error here, as in the transfer steps.)
+pub fn takeBitmap(instance: *runtime.Instance) !*Bitmap {
+    const owner = Installed.read().image_bitmap orelse return error.InvalidStateError;
+    return owner.take(instance) orelse error.InvalidStateError;
+}
+
 /// The transfer-receiving steps of an ImageBitmap's data holder in
 /// `realm`. Takes `bitmap`, also on failure.
 pub fn receiveImageBitmap(realm: runtime.Context, bitmap: *Bitmap) !*runtime.Instance {
@@ -246,8 +261,8 @@ pub const Formatting = struct {
 /// for `input`, given `crop` (the sx, sy, sw, sh arguments, when given) and
 /// `formatting`: a new bitmap. error.TooLarge for an output past
 /// canvas_2d's pixel limit (the browsers reject such a bitmap: it cannot be
-/// allocated). colorSpaceConversion has nothing to do here: every bitmap is
-/// sRGB.
+/// allocated). colorSpaceConversion has nothing to do here: a bitmap says of
+/// which space its colors are, and who draws it converts them.
 pub fn cropWithFormatting(allocator: Allocator, input: image_sources.ImageSource, crop: ?Crop, formatting: Formatting) error{ OutOfMemory, TooLarge }!*Bitmap {
     // 1-2. sourceRectangle: the crop's corners - a negative sw or sh puts
     //      the top-left corner left of or above (sx, sy) - or the whole
@@ -277,6 +292,7 @@ pub fn cropWithFormatting(allocator: Allocator, input: image_sources.ImageSource
     errdefer output.destroy();
     output.alpha = if (premultiplied) .premultiplied else .straight;
     output.origin_clean = input.origin_clean;
+    output.space = input.space;
     // 5-6. The input on an infinite transparent black plane; output is the
     //      plane's sourceRectangle.
     const region: Region = .{ .input = input, .left = left, .top = top, .width = width, .height = height };
@@ -421,8 +437,9 @@ pub fn decodeBlob(allocator: Allocator, bytes: []const u8, blob_type: []const u8
     const decoded = platform.decodeImage(allocator, platform.Str.from(mime), platform.Bytes.from(bytes), .{
         .max_dimension = std.math.maxInt(u16),
         .max_pixels = canvas_max_pixels,
+        .colors = .srgb_or_p3,
     }) catch return null;
-    return .{ .allocator = allocator, .width = decoded.width, .height = decoded.height, .pixels = @constCast(decoded.pixels.slice()) };
+    return .{ .allocator = allocator, .width = decoded.width, .height = decoded.height, .pixels = @constCast(decoded.pixels.slice()), .space = if (decoded.space == .display_p3) .display_p3 else .srgb };
 }
 
 /// A Blob's decoded image (`decodeBlob`).
@@ -432,9 +449,10 @@ pub const DecodedBlob = struct {
     height: u32,
     /// Straight-alpha RGBA8, OWNED.
     pixels: []u8,
+    space: canvas_colors.Space,
 
     pub fn source(self: *const DecodedBlob) image_sources.ImageSource {
-        return .{ .width = self.width, .height = self.height, .pixels = self.pixels, .alpha = .straight, .origin_clean = true };
+        return .{ .width = self.width, .height = self.height, .pixels = self.pixels, .alpha = .straight, .space = self.space, .origin_clean = true };
     }
 
     pub fn deinit(self: *DecodedBlob) void {

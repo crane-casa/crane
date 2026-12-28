@@ -4,6 +4,7 @@
 const std = @import("std");
 const box_paint = @import("box_paint.zig");
 const box_picture = @import("box_picture");
+const css = @import("css");
 const element_data = @import("element_data.zig");
 const enumerations = @import("svg_enumerations.zig");
 const layout_source = @import("layout_source.zig");
@@ -28,8 +29,8 @@ const most_steps = 256;
 
 /// What a filter is of.
 pub const Filtered = struct {
-    /// Whose styles the primitives have.
-    styles: union(enum) { drawing: *Drawing, source: *layout_source.Source },
+    /// Whose styles the primitives have. `page`: as script reads them, for a canvas.
+    styles: union(enum) { drawing: *Drawing, source: *layout_source.Source, page },
     /// Its bounding box, or its border box, in the coordinates of the list.
     box: Rect,
     /// Where 0, 0 of its own coordinates is in those: the corner of a CSS box.
@@ -39,11 +40,15 @@ pub const Filtered = struct {
     to: *dl.Builder,
     scratch: Allocator,
     picturing: ?*box_paint.Picturing,
+    /// Set where a primitive has the colour of the text around it, which may be a link's that somebody has followed (15.1).
+    is_tainted: ?*bool = null,
 
     fn styleOf(self: *const Filtered, node: *NodeBase) Error!?style_engine.HeldStyle {
         return switch (self.styles) {
             .drawing => |drawing| drawing.styleOf(node),
             .source => |source| source.readStyleOf(node.registeredInstance() orelse return null, null),
+            // held-style: it is what the caller asks for, and releases
+            .page => style_engine.computedStyle(node.registeredInstance() orelse return null, null),
         };
     }
 };
@@ -211,6 +216,15 @@ const Maker = struct {
         const held = (try self.of.styleOf(node)) orelse return;
         defer held.release();
         const light: dl.Light = if (held.style.keyword(.color_interpolation_filters) == .srgb) .srgb else .linear;
+        if (self.of.is_tainted) |is_tainted| switch (primitive) {
+            .flood, .drop_shadow => if (isOfText(held.style.get(.flood_color))) {
+                is_tainted.* = true;
+            },
+            .diffuse_lighting, .specular_lighting => if (isOfText(held.style.get(.lighting_color))) {
+                is_tainted.* = true;
+            },
+            else => {},
+        };
         const in = self.input(node, "in");
         var one: Step = .{ .op = .flood, .in = in.step, .region = undefined, .light = light };
         const n = &one.numbers;
@@ -367,6 +381,10 @@ const Maker = struct {
     }
 
     const blend_modes = [_]dl.Mode{ .normal, .multiply, .screen, .darken, .lighten, .overlay, .color_dodge, .color_burn, .hard_light, .soft_light, .difference, .exclusion, .hue, .saturation, .color, .luminosity };
+
+    fn isOfText(color: css.style_values.Value) bool {
+        return color == .color and color.color.containsCurrentColor();
+    }
 
     fn floodOf(self: *const Maker, held: *const style_engine.HeldStyle) Error!dl.Color {
         const color = box_picture.color.used(held.style, .flood_color);
