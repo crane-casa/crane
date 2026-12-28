@@ -1356,6 +1356,11 @@ pub const LazyPromise = struct {
         self.release();
     }
 
+    /// Whether its owner's end has nothing to do for it: no steps wait, script never had it, and it keeps no reason.
+    pub fn holdsNothing(self: *const LazyPromise) bool {
+        return self.internal.holdsNothing() and self.reason == null and self.made == .none;
+    }
+
     fn release(self: *LazyPromise) void {
         const reason = self.reason;
         const made = self.made;

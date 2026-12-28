@@ -67,6 +67,13 @@ pub const Stream = struct {
     pub fn deinit(self: *Stream) void {
         if (self.has_stored_error) js.forgetTraced(self.instance, js.slot.stored_error);
     }
+
+    /// runtime.VTable.ends_plainly. (An edge is its wrapper's, and goes with that.)
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "instance", "state", "has_stored_error", "reader", "controller", "disturbed", "detached" });
+        const self: *const Stream = &state._embedded;
+        return !self.has_stored_error;
+    }
 };
 
 /// stream.[[storedError]], OWNED (dispose it): undefined when none is kept -
@@ -325,6 +332,20 @@ pub const Reader = struct {
         self.released.release();
     }
 
+    /// runtime.VTable.ends_plainly: nobody waits for it, and script never had its promise.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(Reader, &.{ "allocator", "instance", "kind", "stream", "closed_promise", "released", "read_requests", "read_into_requests", "settling", "algorithm" });
+        const self: *const Reader = &state._embedded;
+        return self.read_requests.len() == 0 and self.read_into_requests.len() == 0 and self.settling == null and self.released.made == null and self.closed_promise.holdsNothing();
+    }
+
+    /// The room of its queues.
+    pub fn letGo(state: anytype) void {
+        const self: *Reader = &state._embedded;
+        self.read_requests.deinit(self.allocator);
+        self.read_into_requests.deinit(self.allocator);
+    }
+
     /// The realm of the reader and of the promises its methods return.
     fn realm(self: *const Reader) Realm {
         return .{ .ctx = self.instance.ctx };
@@ -439,6 +460,18 @@ pub const DefaultController = struct {
     pub fn deinit(self: *DefaultController) void {
         defaultClearAlgorithms(self);
         defaultResetQueue(self);
+        self.queue.deinit(self.allocator);
+    }
+
+    /// runtime.VTable.ends_plainly: its algorithms are cleared, as those of a stream that has closed or failed are, and all chunks taken.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(DefaultController, &.{ "allocator", "instance", "stream", "source", "script", "size_algorithm", "strategy_hwm", "pull_reaction", "queue", "queue_total_size", "started", "close_requested", "pull_again", "pulling", "dequeued" });
+        const self: *const DefaultController = &state._embedded;
+        return self.source == null and self.size_algorithm.size == .absent and self.pull_reaction == null and self.queue.len() == 0 and self.dequeued == null;
+    }
+
+    pub fn letGo(state: anytype) void {
+        const self: *DefaultController = &state._embedded;
         self.queue.deinit(self.allocator);
     }
 
@@ -608,6 +641,19 @@ pub const ByteController = struct {
         byteResetQueue(self);
         self.queue.deinit(self.allocator);
         for (self.pending_pull_intos.items()) |p| p.buffer.release();
+        self.pending_pull_intos.deinit(self.allocator);
+    }
+
+    /// runtime.VTable.ends_plainly, as DefaultController's.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(ByteController, &.{ "allocator", "instance", "stream", "source", "script", "strategy_hwm", "pull_reaction", "queue", "queue_total_size", "started", "close_requested", "pull_again", "pulling", "auto_allocate_chunk_size", "byob_request", "pending_pull_intos" });
+        const self: *const ByteController = &state._embedded;
+        return self.source == null and self.pull_reaction == null and self.queue.len() == 0 and self.pending_pull_intos.len() == 0;
+    }
+
+    pub fn letGo(state: anytype) void {
+        const self: *ByteController = &state._embedded;
+        self.queue.deinit(self.allocator);
         self.pending_pull_intos.deinit(self.allocator);
     }
 

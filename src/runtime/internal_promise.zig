@@ -85,6 +85,11 @@ pub const InternalPromise = struct {
         self.dropWaiting();
     }
 
+    /// Whether `deinit` has nothing to do: no steps wait, and it keeps no result.
+    pub fn holdsNothing(self: *const InternalPromise) bool {
+        return self.first == null and self.result == null;
+    }
+
     /// "Set the slot to a new promise": this one again, pending. What waited
     /// on the promise it was has been settled, or is dropped.
     pub fn renew(self: *InternalPromise) void {

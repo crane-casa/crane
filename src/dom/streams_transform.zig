@@ -81,6 +81,13 @@ pub const Stream = struct {
         self.write_promise.deinit();
         self.transform_promise.deinit();
     }
+
+    /// runtime.VTable.ends_plainly: nothing waits for a promise of its algorithms. (An edge is its wrapper's, and goes with that.)
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "backpressure", "controller", "readable", "writable", "backpressure_change_promise", "start_promise", "write_promise", "write_wait", "transform_promise", "detached" });
+        const self: *const Stream = &state._embedded;
+        return self.backpressure_change_promise.holdsNothing() and self.start_promise.holdsNothing() and self.write_promise.holdsNothing() and self.transform_promise.holdsNothing();
+    }
 };
 
 /// The transformer's algorithms (§ 6.3.2 [[transformAlgorithm]] etc.).
@@ -141,6 +148,13 @@ pub const Controller = struct {
     pub fn deinit(self: *Controller) void {
         clearAlgorithms(self);
         if (self.finish_promise) |*finish| finish.deinit();
+    }
+
+    /// runtime.VTable.ends_plainly: its algorithms are cleared, as those of a transform that has ended are.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(Controller, &.{ "allocator", "instance", "stream", "transformer", "script", "finish_promise" });
+        const self: *const Controller = &state._embedded;
+        return self.transformer == null and (self.finish_promise == null or self.finish_promise.?.holdsNothing());
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what

@@ -93,6 +93,19 @@ pub const Stream = struct {
         self.write_requests.deinit(self.allocator);
     }
 
+    /// runtime.VTable.ends_plainly: no request of it waits. (An edge is its wrapper's, and goes with that.)
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "instance", "state", "has_stored_error", "writer", "controller", "in_flight_write_request", "close_request", "in_flight_close_request", "pending_abort_request", "write_requests", "backpressure", "detached" });
+        const self: *const Stream = &state._embedded;
+        return !self.has_stored_error and self.in_flight_write_request == null and self.close_request == null and self.in_flight_close_request == null and self.pending_abort_request == null and self.write_requests.len() == 0;
+    }
+
+    /// The room of its queue.
+    pub fn letGo(state: anytype) void {
+        const self: *Stream = &state._embedded;
+        self.write_requests.deinit(self.allocator);
+    }
+
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the pending
     /// promises of the stream's requests - [[writeRequests]],
     /// [[inFlightWriteRequest]], [[closeRequest]], [[inFlightCloseRequest]],
@@ -204,6 +217,13 @@ pub const Writer = struct {
         self.closed_promise.deinit();
         self.ready_promise.deinit();
         self.released.release();
+    }
+
+    /// runtime.VTable.ends_plainly: nobody waits for it, and script never had a promise of it.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(Writer, &.{ "allocator", "instance", "stream", "closed_promise", "ready_promise", "released", "pipe" });
+        const self: *const Writer = &state._embedded;
+        return self.pipe == null and self.released.made == null and self.closed_promise.holdsNothing() and self.ready_promise.holdsNothing();
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what
@@ -333,6 +353,18 @@ pub const Controller = struct {
     pub fn deinit(self: *Controller) void {
         clearAlgorithms(self);
         resetQueue(self);
+        self.queue.deinit(self.allocator);
+    }
+
+    /// runtime.VTable.ends_plainly: its algorithms are cleared, as those of a stream that has closed or failed are, and all chunks written.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(Controller, &.{ "allocator", "instance", "stream", "sink", "script", "size_algorithm", "strategy_hwm", "queue", "queue_total_size", "started", "abort_controller" });
+        const self: *const Controller = &state._embedded;
+        return self.sink == null and self.size_algorithm.size == .absent and self.queue.len() == 0;
+    }
+
+    pub fn letGo(state: anytype) void {
+        const self: *Controller = &state._embedded;
         self.queue.deinit(self.allocator);
     }
 
