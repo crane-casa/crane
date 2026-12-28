@@ -300,19 +300,21 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
 }
 
 /// CSS Contain 2 3.1 and 3.2: a replaced element with size containment has a natural
-/// width (and with `contain: size` a height) of 0 and no natural ratio, or what
+/// size along its lines (and with `contain: size` one across them) of 0 and no natural ratio, or what
 /// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form and the
 /// controls of a sound keep the size that they are drawn in: the browsers differ for
 /// each kind of those (Chrome 160 and Firefox 162).
 noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platform.NaturalSize {
     if (isControl(box.replaced) or box.replaced == .audio) return natural;
     const style = box.style;
-    const both = style.size_containment == .size;
+    // (`inline-size` holds its height where its lines go down.)
+    const across = style_mod.holdsWidth(style);
+    const down = style_mod.holdsHeight(style);
     return .{
-        .has_width = true,
-        .width = @max(0, style.contain_intrinsic_width),
-        .has_height = both or natural.has_height,
-        .height = if (both) @max(0, style.contain_intrinsic_height) else natural.height,
+        .has_width = across or natural.has_width,
+        .width = if (across) @max(0, style.contain_intrinsic_width) else natural.width,
+        .has_height = down or natural.has_height,
+        .height = if (down) @max(0, style.contain_intrinsic_height) else natural.height,
     };
 }
 
