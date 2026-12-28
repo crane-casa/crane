@@ -142,7 +142,7 @@ const Read = struct {
                 try testing.expect(in_text);
                 in_text = false;
             }
-            if (std.mem.endsWith(u8, word, "BDC")) marks += 1;
+            if (std.mem.endsWith(u8, word, "BDC") or std.mem.eql(u8, word, "BMC")) marks += 1;
             if (std.mem.eql(u8, word, "EMC")) marks = try std.math.sub(usize, marks, 1);
             // (`nan`, `inf`, an exponent: no number of a PDF.)
             if (std.ascii.isDigit(word[0]) or word[0] == '-') for (word) |c| try testing.expect(std.ascii.isDigit(c) or c == '.' or c == '-');
@@ -244,6 +244,32 @@ test "a text is there as it is read: one letter for two characters, two letters 
         defer made.deinit(allocator);
         try testing.expectEqual(4, made.glyph_count);
     };
+}
+
+test "a text that goes to the left is written from its left end, and says so" {
+    const allocator = testing.allocator;
+    for ([_]bool{ false, true }) |is_visual| {
+        var b: dl.Builder = .init(allocator);
+        defer b.deinit();
+        const font = try b.font(.{ .data = glyphs.sample }, &.{});
+        // Alef and bet, the second to the left of the first: in the order of the text, or as they stand.
+        var letters = [_]dl.Builder.Glyph{ .{ .id = 1, .x = 40, .y = 30, .text = 0 }, .{ .id = 2, .x = 20, .y = 30, .text = 2 } };
+        if (is_visual) std.mem.reverse(dl.Builder.Glyph, &letters);
+        try b.add(.glyphs, .{ .font = font, .size = 20, .paint = .of(.black), .glyphs = try b.glyphsOf(&letters), .text = try b.textOf("\u{5D0}\u{5D1}") });
+        var owned = try b.finish(.{ .x = 100, .y = 100 });
+        defer owned.deinit();
+        const bytes = try written(allocator, &.{owned.list}, .{});
+        defer allocator.free(bytes);
+        var read: Read = try .of(allocator, bytes);
+        defer read.deinit();
+        const said = for (read.objects) |*object| {
+            const stream = object.stream orelse continue;
+            if (std.mem.find(u8, stream, "/ReversedChars BMC\n1 0 0 -1 20 30 Tm\n[<0001>") != null) break true;
+        } else false;
+        try testing.expect(said);
+        // The left one is bet.
+        for (read.objects) |*object| if (object.stream) |stream| if (std.mem.find(u8, stream, "begincmap") != null) try testing.expect(std.mem.find(u8, stream, "<0001><05D1>") != null);
+    }
 }
 
 test "a font that is damaged, or none, leaves a document without its letters" {

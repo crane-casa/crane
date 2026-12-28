@@ -2183,6 +2183,7 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             };
         };
         if (options.print_to_pdf) |path| if (page == &pages[0]) {
+            if (!crashed) browser_mod.page_print.settle(browser, tab) catch {};
             if (!crashed) browser_mod.page_picture.settle(browser, tab) catch {};
             browser_mod.page_print.writeTraversable(browser, tab, path, allocator, .{ .has_backgrounds = true }) catch |err| {
                 try err_out.print("{s}: --print-to-pdf={s}: {t}\n", .{ program, path, err });

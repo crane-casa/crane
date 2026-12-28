@@ -278,6 +278,22 @@ const Said = struct {
     }
 };
 
+/// Whether the letters of a run stand from right to left, in the order of their text.
+fn goesLeft(places: []const dl.Point, starts: []const u32) bool {
+    var balance: i64 = 0;
+    for (places[1..], places[0 .. places.len - 1], starts[1..], starts[0 .. starts.len - 1]) |place, before, start, was| {
+        if (place.x == before.x or start == was) continue;
+        balance += if ((place.x < before.x) != (start < was)) -1 else 1;
+    }
+    return balance < 0;
+}
+
+fn reversed(arena: Allocator, table: anytype) Allocator.Error![]const std.meta.Elem(@TypeOf(table)) {
+    const out = try arena.dupe(std.meta.Elem(@TypeOf(table)), table);
+    std.mem.reverse(std.meta.Elem(@TypeOf(table)), out);
+    return out;
+}
+
 /// Draws the letters of `run`; or has them there for who looks for them, and shows none (`Player.is_unseen`).
 pub fn draw(self: *Player, run: *const dl.GlyphRun) Error!void {
     if (run.size <= 0 or run.glyphs.len == 0) return;
@@ -292,10 +308,16 @@ pub fn draw(self: *Player, run: *const dl.GlyphRun) Error!void {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const ids = dl.some(list.tables.glyph_ids, run.glyphs);
-    const places = dl.some(list.tables.glyph_places, run.glyphs);
-    const starts = dl.some(list.tables.glyph_text, run.glyphs);
+    var ids = dl.some(list.tables.glyph_ids, run.glyphs);
+    var places = dl.some(list.tables.glyph_places, run.glyphs);
+    var starts = dl.some(list.tables.glyph_text, run.glyphs);
     const text = list.textOf(run.text);
+    const goes_left = goesLeft(places, starts);
+    if (goes_left and places[0].x > places[places.len - 1].x) {
+        ids = try reversed(arena, ids);
+        places = try reversed(arena, places);
+        starts = try reversed(arena, starts);
+    }
     const said: Said = try .of(arena, starts, @intCast(text.len));
 
     const m = self.now.matrix;
@@ -303,6 +325,8 @@ pub fn draw(self: *Player, run: *const dl.GlyphRun) Error!void {
     var is: Box = .{ .left = std.math.inf(f64), .top = std.math.inf(f64), .right = -std.math.inf(f64), .bottom = -std.math.inf(f64) };
     var out: Text = .init(arena);
     var line: Line = .{ .out = &out, .font = font, .run = run, .matrix = m, .grid = doc.grid() };
+    // A text that is read from right to left is written from left to right, as most readers take it to be (PDFium, pypdf), and says so (14.8.2.5.3, "reverse-order show strings").
+    if (goes_left) try out.add("/ReversedChars BMC\n");
     var i: usize = 0;
     while (i < ids.len) {
         const start = starts[i];
@@ -327,6 +351,7 @@ pub fn draw(self: *Player, run: *const dl.GlyphRun) Error!void {
         i = end;
     }
     try line.close();
+    if (goes_left) try out.add("EMC\n");
 
     // (Letters that nobody can see where they are, cut off or scrolled away, nobody finds there either.)
     if (!is.larger(1 / doc.grid().per).meets(self.now.clip)) return;
