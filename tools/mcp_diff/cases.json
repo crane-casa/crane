@@ -8322,6 +8322,32 @@
   ],
   "expected": [
     {
+      "case": "flags: --no-page-id-routing",
+      "call": 1,
+      "reason": "evaluate_script has a timeout of Crane's own, for the whole evaluation (GitHub #708), which chrome-devtools-mcp 1.13.0 has not. (The last of these lines is the end of a property: one more, and a comma.)",
+      "drop_line_prefixes": [
+        "   \"timeout\": {",
+        "    \"description\": \"Maximum time in milliseconds for the whole evaluation",
+        "    \"type\": \"integer\",",
+        "    \"minimum\": -9007199254740991,",
+        "    \"maximum\": 9007199254740991",
+        "   }"
+      ]
+    },
+    {
+      "case": "structured: flags: --no-page-id-routing",
+      "call": 1,
+      "reason": "evaluate_script has a timeout of Crane's own, for the whole evaluation (GitHub #708), which chrome-devtools-mcp 1.13.0 has not. (The last of these lines is the end of a property: one more, and a comma.)",
+      "drop_line_prefixes": [
+        "   \"timeout\": {",
+        "    \"description\": \"Maximum time in milliseconds for the whole evaluation",
+        "    \"type\": \"integer\",",
+        "    \"minimum\": -9007199254740991,",
+        "    \"maximum\": 9007199254740991",
+        "   }"
+      ]
+    },
+    {
       "case": "network: list, filter, details",
       "call": 5,
       "reason": "Request headers: Chrome sends its UA client hints (sec-ch-ua*, Chromium only) and its own user-agent; Crane's user-agent ends in its product token Crane/<major>.<minor> (ruling 2026-11-21); the order of requestWillBeSent's headers is Blink's hash order. The response headers' order is a CDP finding (Chrome's Headers are a sorted dictionary) for Crane's Network domain.",
