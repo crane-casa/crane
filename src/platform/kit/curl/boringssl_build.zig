@@ -70,7 +70,9 @@ const crypto_alone = [_][]const u8{
     "crypto/fipsmodule/bcm.cc", // A unit already: it includes the whole FIPS module.
     "crypto/bio/fd.cc", // _POSIX_C_SOURCE
     "crypto/bio/file.cc", // _FILE_OFFSET_BITS
+    "crypto/bio/socket.cc",
     "crypto/bio/socket_helper.cc", // _POSIX_C_SOURCE
+    "crypto/cipher/e_rc2.cc", // l2c, which an internal header has too, for the other order of the bytes
     "crypto/err/err.cc", // _BORINGSSL_PROHIBIT_OPENSSL_MALLOC
     "crypto/rand/fork_detect.cc", // _GNU_SOURCE
     "crypto/rand/getentropy.cc", // _GNU_SOURCE
@@ -81,6 +83,7 @@ const crypto_alone = [_][]const u8{
     "crypto/dsa/dsa_asn1.cc",
     "crypto/ecdsa/ecdsa_asn1.cc",
     "crypto/evp/p_mlkem.cc",
+    "crypto/md5/md5.cc", // G, R0, R1 and R2, which md4.cc has too
     "crypto/pkcs8/pkcs8_x509.cc",
     "crypto/trust_token/voprf.cc",
 };

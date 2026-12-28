@@ -518,8 +518,10 @@ pub fn hasUnits(mode: std.builtin.OptimizeMode) bool {
 /// `alone` are the files that stand in no unit. A new version of the library may
 /// bring one more of either kind, and the build says which:
 ///
-/// - It gives a name of its own (a static function, a macro) to another thing than a
+/// - It gives a name of its own (a static function, a structure) to another thing than a
 ///   file of the library that comes before it: its compile fails.
+/// - It gives a macro another meaning, or a header does that it alone reads. The files
+///   after it would have the new one, so the compile of a unit fails there.
 /// - It says to the headers what it wants of them, by a macro before the first one. In a
 ///   unit they have been read by then, and the file gets something else without a word:
 ///   `check` fails.
@@ -558,6 +560,7 @@ pub fn inUnits(library: *std.Build.Step.Compile, check: *std.Build.Step.Run, alo
         own.* = files.*;
         own.root = written.getDirectory();
         own.files = names;
+        own.flags = std.mem.concat(b.allocator, []const u8, &.{ files.flags, &.{"-Werror=macro-redefined"} }) catch @panic("OOM");
         object.* = .{ .c_source_files = own };
         module.addIncludePath(files.root);
         if (parted.rest.len > 0) others.append(b.allocator, .{ .root = files.root, .files = parted.rest, .flags = files.flags, .language = files.language }) catch @panic("OOM");
@@ -573,12 +576,14 @@ const unit_size = 16;
 const Unit = struct { files: []const []const u8, extension: []const u8 };
 
 /// `files` in units of up to `most`, in their order, and what stands in none:
-/// `alone`, and what is neither C nor C++ (assembly).
+/// `alone`, and what is neither C nor C++ (assembly). Such a file leaves its place in
+/// its unit empty, so that all others stay with those that they compile with.
 fn unitsOf(gpa: std.mem.Allocator, files: []const []const u8, alone: []const []const u8, most: usize) std.mem.Allocator.Error!struct { units: []const Unit, rest: []const []const u8 } {
     var units: std.ArrayList(Unit) = .empty;
     var rest: std.ArrayList([]const u8) = .empty;
     var in_unit: std.ArrayList([]const u8) = .empty;
-    for (files) |file| {
+    var place: usize = 0;
+    for (files, 0..) |file, number| {
         const extension = std.fs.path.extension(file);
         const is_c = std.mem.eql(u8, extension, ".c") or std.mem.eql(u8, extension, ".cc") or std.mem.eql(u8, extension, ".cpp");
         const stands_alone = for (alone) |one| {
@@ -589,8 +594,9 @@ fn unitsOf(gpa: std.mem.Allocator, files: []const []const u8, alone: []const []c
             continue;
         }
         // One unit is in one language.
-        if (in_unit.items.len == most or (in_unit.items.len > 0 and !std.mem.eql(u8, extension, units.items[units.items.len - 1].extension)))
+        if (in_unit.items.len > 0 and (number / most != place or !std.mem.eql(u8, extension, units.items[units.items.len - 1].extension)))
             units.items[units.items.len - 1].files = try in_unit.toOwnedSlice(gpa);
+        place = number / most;
         if (in_unit.items.len == 0) try units.append(gpa, .{ .files = &.{}, .extension = extension });
         try in_unit.append(gpa, file);
     }
@@ -1085,15 +1091,19 @@ test "the C files of a Debug build are compiled in units, and those of an optimi
 test "a library's C files are compiled in units, in their order, and those that cannot stand with others by themselves" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    const parted = try unitsOf(arena.allocator(), &.{ "a.c", "b.c", "asm/x.S", "c.c", "d.cc", "e.cc", "f.cc", "g.cc" }, &.{ "b.c", "e.cc" }, 2);
-    try testing.expectEqual(3, parted.units.len);
+    const files = [_][]const u8{ "a.c", "b.c", "c.c", "d.cc", "e.cc", "asm/x.S", "f.cc", "g.cc", "h.cc", "i.c", "j.cc" };
+    const parted = try unitsOf(arena.allocator(), &files, &.{ "b.c", "f.cc" }, 3);
+    try testing.expectEqual(5, parted.units.len);
+    // The place of b.c stays empty, and d.cc stands with those that it stood with.
     try expectFiles(&.{ "a.c", "c.c" }, parted.units[0].files);
     try testing.expectEqualStrings(".c", parted.units[0].extension);
-    // A unit is in one language.
-    try expectFiles(&.{ "d.cc", "f.cc" }, parted.units[1].files);
+    try expectFiles(&.{ "d.cc", "e.cc" }, parted.units[1].files);
     try testing.expectEqualStrings(".cc", parted.units[1].extension);
-    try expectFiles(&.{"g.cc"}, parted.units[2].files);
-    try expectFiles(&.{ "b.c", "asm/x.S", "e.cc" }, parted.rest);
+    try expectFiles(&.{ "g.cc", "h.cc" }, parted.units[2].files);
+    // A unit is in one language.
+    try expectFiles(&.{"i.c"}, parted.units[3].files);
+    try expectFiles(&.{"j.cc"}, parted.units[4].files);
+    try expectFiles(&.{ "b.c", "asm/x.S", "f.cc" }, parted.rest);
 
     const none = try unitsOf(arena.allocator(), &.{"asm/x.S"}, &.{}, 2);
     try testing.expectEqual(0, none.units.len);

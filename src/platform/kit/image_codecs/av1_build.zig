@@ -45,7 +45,9 @@ pub fn build(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .files = part[1],
             .flags = if (part[2]) |depth| std.mem.concat(b.allocator, []const u8, &.{ flags.items, &.{depth} }) catch @panic("OOM") else flags.items,
         });
-        kit_build.inUnits(lib, units, &.{});
+        // On macOS cpu.c reads a header of the system that has an ALIGN of its own. On
+        // x86-64 mc_tmpl.c and ipred_tmpl.c have a decl_fn each.
+        kit_build.inUnits(lib, units, &.{ "cpu.c", "mc_tmpl.c" });
         if (whole) |first| first.root_module.linkLibrary(lib) else {
             whole = lib;
             if (x86) module.addCSourceFiles(.{ .root = upstream.path("src"), .files = &.{"x86/cpu.c"}, .flags = flags.items });
