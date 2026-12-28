@@ -3244,10 +3244,21 @@ pub const PrintSheet = extern struct {
     gap: f64,
     /// How much larger the sheets may be than they are for a page that is wider: all of it is printed so much smaller then.
     most: f64 = 1,
+    /// How high that of the first sheet is, where that is another height; 0: it is as high as the others.
+    first: f64 = 0,
 
     /// `times` as large.
     pub fn larger(self: PrintSheet, times: f64) PrintSheet {
-        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times };
+        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times, .first = self.first * times };
+    }
+
+    pub fn heightOf(self: *const PrintSheet, n: u32) f64 {
+        return if (n == 0 and self.first > 0) self.first else self.height;
+    }
+
+    /// From the top of one to that of the next.
+    pub fn step(self: *const PrintSheet) f64 {
+        return @max(self.height, self.first) + self.gap;
     }
 };
 

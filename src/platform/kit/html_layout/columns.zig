@@ -1146,6 +1146,14 @@ pub const Filling = struct {
     fn rowOf(self: *Filling, row: u32, first: u32, last: u32, from: f64, at: struct { y: f64, above: f64 }, ends: f64, contents: *const Contents) Allocator.Error!Row {
         const runner = &self.runner;
         const count = self.list.flows.items[0].breaks.items.len;
+        // (The first sheet of paper may have more room than the others, or less.)
+        if (self.list.is_paper and self.tree.sheets.?.first > 0) {
+            const sheets = self.tree.sheets.?;
+            const folds = try self.list.scratch.dupe(f64, &.{ sheets.first, sheets.height });
+            runner.folds, runner.per_fold = .{ folds, 1 };
+            _ = try self.fillRow(row, first, last, sheets.first, from, count);
+            return .{ .height = sheets.first, .used = self.used, .folds = folds, .most = sheets.height };
+        }
         // What it comes to in columns without an end: one, and one more for each break that is
         // asked for. (The margins at the end count, and do not go on in another column.)
         const measured = try self.fillRow(row, first, last, inf, from, count);

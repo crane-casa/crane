@@ -1224,7 +1224,7 @@ pub const Layout = struct {
         const seen = self.layoutOf(document) orelse return error.OutOfMemory;
         if (seen.in_pass) return .{};
         const allocator = self.allocator;
-        var its: sheets.Sheets = .{ .width = sheet.width, .height = sheet.height, .gap = sheet.gap, .allocator = allocator };
+        var its: sheets.Sheets = .{ .width = sheet.width, .height = sheet.height, .gap = sheet.gap, .first = sheet.first, .allocator = allocator };
         defer its.deinit();
         const doc = try allocator.create(DocumentLayout);
         defer allocator.destroy(doc);
@@ -1250,7 +1250,7 @@ pub const Layout = struct {
             const width = its.reach(&doc.tree) / sheet.width;
             if (out.times != 1 or !(sheet.most > 1) or width <= 1 + 1e-6) break;
             out.times = @min(width, sheet.most);
-            its.width, its.height, its.gap = .{ sheet.width * out.times, sheet.height * out.times, sheet.gap * out.times };
+            its.width, its.height, its.gap, its.first = .{ sheet.width * out.times, sheet.height * out.times, sheet.gap * out.times, sheet.first * out.times };
             doc.revision = null;
         }
         seen.in_pass = false;
