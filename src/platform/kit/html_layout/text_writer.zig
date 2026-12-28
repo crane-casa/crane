@@ -9,6 +9,7 @@ const invariant = @import("invariant");
 const sorting = @import("sorting");
 const page_text = @import("page_text.zig");
 const text_metrics = @import("text_metrics.zig");
+const page_fonts = @import("page_fonts.zig");
 const upright = @import("upright.zig");
 const capitals = @import("capitals.zig");
 const emoji = @import("emoji.zig");
@@ -352,8 +353,8 @@ pub const Writer = struct {
                 owner = .of(font.face, capital);
                 size *= capitals.scale;
             };
-            if (owner == .installed and owner.installed.square) {
-                try all.append(self.scratch, .{ .font = null, .size = font.size, .x = first.x, .y = first.y, .character = first.character, .shown = first.shown, .line = line, .along = first.x, .level = first.y, .spaces = first.spaces });
+            if (owner == .installed and owner.installed.face.square) {
+                try all.append(self.scratch, .{ .font = null, .size = font.size * owner.scale(), .x = first.x, .y = first.y, .character = first.character, .shown = first.shown, .line = line, .along = first.x, .level = first.y, .spaces = first.spaces });
                 if (middle) |own| own.turn(&all.items[all.items.len - 1]);
                 continue;
             }
@@ -379,7 +380,7 @@ pub const Writer = struct {
             if (glyphs.joining.isJoining(character) and !glyphs.joining.isTransparent(character) and font.face.how != .upright) if (try self.shapeOf(its.font, row, i - 1, glyph)) |shape| {
                 // It begins where the one ends that it is joined to: the line knows how wide a run of them is, and where each begins in that by its width alone.
                 const file = &its.font.file;
-                const drawn = size * if (owner == .page) owner.page.scale else 1;
+                const drawn = size * owner.scale();
                 const begins = joined_at orelse if (first.goes_left) first.x + file.advanceOf(glyph) * drawn else first.x;
                 const wide = file.advanceOf(shape.glyph) * drawn;
                 x = if (first.goes_left) begins - wide else begins;
@@ -405,8 +406,7 @@ pub const Writer = struct {
                 }
                 i += joined.count - 1;
             };
-            const scale: f64 = if (owner == .page) owner.page.scale else 1;
-            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * scale, .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y, .spaces = first.spaces +| blanks };
+            var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = glyph, .size = size * owner.scale(), .x = x, .y = first.y, .character = first.character, .shown = shown, .line = line, .along = x, .level = first.y, .spaces = first.spaces +| blanks };
             if (owner == .page and its.font.file.has_colours) placed.palette = paletteOf(look, owner.page);
             blanks = 0;
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
@@ -841,13 +841,21 @@ pub const Writer = struct {
     /// In which font a character is shown that is measured in `face`: one of the page's, or a built-in face of text_metrics.zig.
     const Owner = union(enum) {
         page: *const platform.LayoutFace,
-        installed: *const text_metrics.Face,
+        installed: page_fonts.Font.Installed,
 
         fn of(face: *const text_metrics.Face, character: u21) Owner {
-            const fonts = face.page orelse return .{ .installed = face.base orelse face };
+            const fonts = face.page orelse return .{ .installed = .{ .face = face.base orelse face } };
             return switch (fonts.fontOf(character)) {
                 .page => |own| .{ .page = own },
                 .installed => |installed| .{ .installed = installed },
+            };
+        }
+
+        /// How large its letters are drawn beside the font size.
+        fn scale(self: Owner) f32 {
+            return switch (self) {
+                .page => |face| face.scale,
+                .installed => |its| its.scale,
             };
         }
     };
@@ -866,7 +874,8 @@ pub const Writer = struct {
                 // (page_fonts.zig `fill`.)
                 return .{ .{ .font = its, .drawing = drawing }, if (glyph == 0 and character == 0x2011) its.file.glyphOf(0x2010) else glyph };
             },
-            .installed => |face| {
+            .installed => |installed| {
+                const face = installed.face;
                 // (Nobody sees a space, which a font may have as a letter without a line, or not at all: that of ideographs is in no font here.)
                 if (text_metrics.coveredBy(face, character) == null) return null;
                 var drawing = BuiltIn.of(face, style);

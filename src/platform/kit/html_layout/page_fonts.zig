@@ -22,7 +22,17 @@ const units_per_em = text_metrics.units_per_em;
 /// A font of the list.
 pub const Font = union(enum) {
     page: *const platform.LayoutFace,
-    installed: *const Face,
+    installed: Installed,
+
+    /// `scale`: how large its letters are drawn beside the font size (`LayoutFace.scale`).
+    pub const Installed = struct { face: *const Face, scale: f32 = 1 };
+
+    pub fn scale(self: Font) f32 {
+        return switch (self) {
+            .page => |face| face.scale,
+            .installed => |its| its.scale,
+        };
+    }
 };
 
 /// The characters `number * 256` and on.
@@ -54,6 +64,8 @@ pub const PageFonts = struct {
     has_words: bool = false,
     /// The face with its letters shown in another way, once that was asked for.
     shown_faces: std.EnumArray(Face.How, ?*const Face) = .initFill(null),
+    /// The same fonts where each is as large as `font-size-adjust` has it, by what that measures them, once that was asked for.
+    adjusted: std.EnumArray(platform.LayoutFontMeasure, ?*PageFonts) = .initFill(null),
 
     pub fn shown(self: *PageFonts, how: Face.How) Allocator.Error!*const Face {
         if (self.shown_faces.get(how)) |known| return known;
@@ -72,22 +84,28 @@ pub const PageFonts = struct {
     /// The face of the fonts of `style`, which has some of the page's own; null without memory for it.
     pub fn faceOf(fonts: *LayoutFonts, style: *const platform.LayoutStyle) ?*const Face {
         if (fonts.made == null) {
-            const self = make(fonts, style) catch return null;
+            const self = make(fonts, style, null) catch return null;
             fonts.made = self;
             fonts.free_made = free;
         }
-        const self: *const PageFonts = @ptrCast(@alignCast(fonts.made.?));
+        const self: *PageFonts = @ptrCast(@alignCast(fonts.made.?));
+        if (style.font_size_adjust >= 0) {
+            const own = self.adjusted.getPtr(style.font_size_adjust_by);
+            if (own.* == null) own.* = make(fonts, style, style.font_size_adjust_by) catch return &self.face;
+            return &own.*.?.face;
+        }
         return &self.face;
     }
 
     fn free(made: *anyopaque) void {
         const self: *PageFonts = @ptrCast(@alignCast(made));
+        for (&self.adjusted.values) |own| if (own) |its| free(its);
         const allocator = self.allocator;
         self.arena.deinit();
         allocator.destroy(self);
     }
 
-    fn make(fonts: *LayoutFonts, style: *const platform.LayoutStyle) Allocator.Error!*PageFonts {
+    fn make(fonts: *LayoutFonts, style: *const platform.LayoutStyle, adjusted: ?platform.LayoutFontMeasure) Allocator.Error!*PageFonts {
         const allocator = fonts.allocator;
         const self = try allocator.create(PageFonts);
         errdefer allocator.destroy(self);
@@ -100,11 +118,11 @@ pub const PageFonts = struct {
         var names = std.mem.splitScalar(u8, style.family(), ',');
         var behind: u8 = 0;
         for (fonts.faces) |*face| {
-            while (behind < face.behind) : (behind += 1) if (text_metrics.named(names.next() orelse break)) |installed| try list.append(arena, .{ .installed = installed.face(cut) });
+            while (behind < face.behind) : (behind += 1) if (text_metrics.named(names.next() orelse break)) |installed| try list.append(arena, .{ .installed = .{ .face = installed.face(cut) } });
             if (list.items.len == nobody - 1) break;
             try list.append(arena, .{ .page = face });
         }
-        try list.append(arena, .{ .installed = text_metrics.faceFor(names.rest(), style.font_generic, cut) });
+        try list.append(arena, .{ .installed = .{ .face = text_metrics.faceFor(names.rest(), style.font_generic, cut) } });
         self.list = list.items;
         for (fonts.faces) |*face| if (face.advances.ligatures.words.len != 0 and (face.ligatures or face.advances.ligatures.are_required)) {
             self.has_words = true;
@@ -113,6 +131,14 @@ pub const PageFonts = struct {
             if (font == .installed or font.page.isFor(' ')) break i;
         } else invariant.fail(@src(), "the list ends with an installed font");
         self.primary = @intCast(primary);
+        // CSS Fonts 5 3.4: "each font" has the size in which its own measure is what the property says: `Font.size` is that of the primary one.
+        if (adjusted) |by| {
+            const wanted = measured(list.items[primary], by);
+            for (list.items, 0..) |*font, i| {
+                const times = wanted / measured(font.*, by);
+                if (i != primary and std.math.isFinite(times)) font.* = try inSize(arena, font.*, times);
+            }
+        }
         self.face = faceWithLines(list.items[primary]);
         self.face.page = self;
         self.face.square = false;
@@ -127,10 +153,47 @@ pub const PageFonts = struct {
         return self;
     }
 
+    /// What `font-size-adjust` measures `font` by, in 1/2048 em.
+    fn measured(font: Font, by: platform.LayoutFontMeasure) f32 {
+        return switch (font) {
+            .installed => |its| @floatCast(its.face.measure(by)),
+            .page => |face| switch (by) {
+                .ex_height => face.x_height * units_per_em,
+                .cap_height => face.cap_height * units_per_em,
+                .ch_width => @floatFromInt(scaled(face.scale, face.advances.of('0') orelse units_per_em / 2)),
+                .ic_width, .ic_height => units_per_em,
+            },
+        };
+    }
+
+    /// `font` with all of it so many times as large.
+    fn inSize(arena: Allocator, font: Font, times: f32) Allocator.Error!Font {
+        switch (font) {
+            .installed => |its| return .{ .installed = .{ .face = its.face, .scale = its.scale * times } },
+            .page => |face| {
+                const own = try arena.create(platform.LayoutFace);
+                own.* = face.*;
+                inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "alphabetic" }) |length| @field(own, length) *= times;
+                inline for (.{ "hanging", "ideographic", "ideographic_over", "ideographic_ink_over", "ideographic_ink_under", "mathematical" }) |length| if (@field(own, length)) |*its| {
+                    its.* *= times;
+                };
+                return .{ .page = own };
+            },
+        }
+    }
+
     /// The face of one font of a list, with what its lines are made of, and no letters where it is one of the page's own.
     fn faceWithLines(font: Font) Face {
         return switch (font) {
-            .installed => |installed| installed.*,
+            .installed => |installed| its: {
+                var out = installed.face.*;
+                if (installed.scale == 1) break :its out;
+                inline for (.{ "ascent", "descent", "line_gap", "x_height", "cap_height", "alphabetic", "average" }) |length| @field(out, length) *= installed.scale;
+                inline for (.{ "hanging", "ideographic", "ideographic_over", "ideographic_ink_over", "ideographic_ink_under", "mathematical", "widest" }) |length| if (@field(out, length)) |*own| {
+                    own.* *= installed.scale;
+                };
+                break :its out;
+            },
             .page => |face| .{
                 .ascent = inUnits(face.ascent),
                 .descent = inUnits(face.descent),
@@ -216,15 +279,16 @@ pub const PageFonts = struct {
                         follow.set(second);
                         between_[second] = pair.units;
                     };
-                    if (face.scale != 1) for (&between_, 0..) |*one, second| if (follow.isSet(second)) {
-                        one.* = scaledBetween(face, one.*);
-                    };
                 },
                 .installed => |installed| for (0x20..0x7F) |second| {
-                    between_[second] = installed.kerning.between(@intCast(begins), @intCast(second));
+                    between_[second] = installed.face.kerning.between(@intCast(begins), @intCast(second));
                     if (between_[second] != 0) follow.set(second);
                 },
             }
+            const scale = self.list[owner].scale();
+            if (scale != 1) for (&between_, 0..) |*one, second| if (follow.isSet(second)) {
+                one.* = scaledBetween(scale, one.*);
+            };
             var row: [2]u64 = @splat(0);
             var each = follow.iterator(.{});
             while (each.next()) |follows| {
@@ -247,9 +311,9 @@ pub const PageFonts = struct {
     /// The advance of `character`, in 1/2048 em.
     pub fn unitsOf(self: *PageFonts, character: u21) u16 {
         const last = self.list[self.list.len - 1].installed;
-        const page = self.pageOf(@intCast(character >> 8)) catch return text_metrics.unitsOf(last, character);
+        const page = self.pageOf(@intCast(character >> 8)) catch return text_metrics.unitsOf(last.face, character);
         const own = &page.units[character & 0xFF];
-        if (own.* == Page.later) own.* = @min(text_metrics.unitsOf(last, character), Page.later - 1);
+        if (own.* == Page.later) own.* = @min(scaled(last.scale, text_metrics.unitsOf(last.face, character)), Page.later - 1);
         return own.*;
     }
 
@@ -275,19 +339,15 @@ pub const PageFonts = struct {
         const ligatures = &face.advances.ligatures;
         if (ligatures.words.len == 0 or !face.ligatures and !ligatures.are_required) return null;
         for (word) |letter| if (letter >= 0x80 or first.owners[letter] != owner) return null;
-        return scaled(face, ligatures.ofWord(word) orelse return null);
+        return scaled(face.scale, ligatures.ofWord(word) orelse return null);
     }
 
     fn ofOne(self: *const PageFonts, owner: u8, other: u8, first: u21, second: u21) i16 {
         if (owner != other or owner == nobody) return 0;
-        return switch (self.list[owner]) {
-            .installed => |installed| installed.kerning.between(first, second),
-            .page => |face| of: {
-                const as_one = if (face.ligatures) face.advances.ligatures.between(first, second) else null;
-                const units = as_one orelse face.advances.pairs.between(first, second);
-                break :of if (face.scale == 1) units else scaledBetween(face, units);
-            },
-        };
+        return scaledBetween(self.list[owner].scale(), switch (self.list[owner]) {
+            .installed => |installed| installed.face.kerning.between(first, second),
+            .page => |face| (if (face.ligatures) face.advances.ligatures.between(first, second) else null) orelse face.advances.pairs.between(first, second),
+        });
     }
 
     /// How much wider the text is for `second`, which is joined to `first` in the font of both (glyphs/joining.zig `wider`).
@@ -296,10 +356,10 @@ pub const PageFonts = struct {
         const other = self.pageOf(@intCast(second >> 8)) catch return 0;
         const owner = page.owners[first & 0xFF];
         if (owner == nobody or owner != other.owners[second & 0xFF]) return 0;
-        return switch (self.list[owner]) {
-            .installed => |installed| installed.joined(is_joined, first, second),
-            .page => |face| scaledBetween(face, joining.wider(face.advances.joins.letters, &face.advances.joins.lam_alef, is_joined, first, second)),
-        };
+        return scaledBetween(self.list[owner].scale(), switch (self.list[owner]) {
+            .installed => |installed| installed.face.joined(is_joined, first, second),
+            .page => |face| joining.wider(face.advances.joins.letters, &face.advances.joins.lam_alef, is_joined, first, second),
+        });
     }
 
     /// In which font of the page's own the characters `all` of an emoji are shown, which are more than one.
@@ -339,12 +399,12 @@ pub const PageFonts = struct {
 
     /// The advance of `character` in `face`, one of the list's, in 1/2048 em.
     pub fn unitsIn(face: *const platform.LayoutFace, character: u21) u16 {
-        return scaled(face, face.advances.of(character) orelse 0);
+        return scaled(face.scale, face.advances.of(character) orelse 0);
     }
 
     /// The installed font that the list ends with.
     pub fn ending(self: *const PageFonts) *const Face {
-        return self.list[self.list.len - 1].installed;
+        return self.list[self.list.len - 1].installed.face;
     }
 
     /// The font that `character` is shown in: the last one of the list where none has it.
@@ -385,16 +445,16 @@ pub const PageFonts = struct {
                     if (page.owners[at] != nobody) continue;
                     const units = face.advances.of(@intCast(character)) orelse continue;
                     page.owners[at] = @intCast(owner);
-                    page.units[at] = scaled(face, units);
+                    page.units[at] = scaled(face.scale, units);
                 }
             },
             .installed => |installed| for (&page.owners, &page.units, first..) |*its, *units, character| {
                 if (its.* != nobody) continue;
                 // The last one shows what nobody has.
-                const is_its = text_metrics.hasCharacter(installed, @intCast(character));
+                const is_its = text_metrics.hasCharacter(installed.face, @intCast(character));
                 if (owner != self.list.len - 1 and !is_its) continue;
                 its.* = @intCast(owner);
-                units.* = if (is_its) text_metrics.unitsOf(installed, @intCast(character)) else Page.later;
+                units.* = if (is_its) scaled(installed.scale, text_metrics.unitsOf(installed.face, @intCast(character))) else Page.later;
             },
         };
         // What nobody sees and what stands over the letter before it advances nothing, whatever its glyph is wide (HarfBuzz zeroes both), and a space that does not
@@ -420,13 +480,14 @@ fn inUnits(length: f64) f64 {
     return std.math.clamp(length * units_per_em, 0, 65535);
 }
 
-fn scaledBetween(face: *const platform.LayoutFace, units: i16) i16 {
-    return @intFromFloat(@round(std.math.clamp(@as(f32, @floatFromInt(units)) * face.scale, -32768, 32767)));
+fn scaledBetween(scale: f32, units: i16) i16 {
+    if (scale == 1) return units;
+    return @intFromFloat(@round(std.math.clamp(@as(f32, @floatFromInt(units)) * scale, -32768, 32767)));
 }
 
-fn scaled(face: *const platform.LayoutFace, units: u16) u16 {
-    if (face.scale == 1) return units;
-    return @intFromFloat(@round(std.math.clamp(@as(f32, @floatFromInt(units)) * face.scale, 0, Page.later - 1)));
+fn scaled(scale: f32, units: u16) u16 {
+    if (scale == 1) return units;
+    return @intFromFloat(@round(std.math.clamp(@as(f32, @floatFromInt(units)) * scale, 0, Page.later - 1)));
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +612,28 @@ test "a page's font is drawn larger by size-adjust, and says how high its lines 
     try testing.expectEqual(0, font.between('V', 'A'));
     try testing.expectEqual(0, font.advance('\u{301}'));
     try testing.expectEqual(font.advance(' '), font.advance('\u{A0}'));
+}
+
+test "font-size-adjust has each font of the list as large as its own measure asks, an installed one too" {
+    const Font_ = text_metrics.Font;
+    var fonts: TestFonts = undefined;
+    // (The small letters of the first, whose the space is, are twice as high as those of the second.)
+    fonts.init(&.{ .{ .units = 1000, .to = 'a' }, .{ .units = 1000, .from = 'b', .to = 'c' } });
+    defer fonts.deinit();
+    fonts.faces[0].x_height = 0.5;
+    fonts.faces[1].x_height = 0.25;
+    var style = fonts.style("");
+    try testing.expectEqual(1000, Font_.of(&style).advance('b'));
+    const installed = Font_.of(&style).advance('d');
+    style.font_size_adjust = 0.5;
+    const font: Font_ = .of(&style);
+    try testing.expectEqual(2048, font.size);
+    try testing.expectEqual(1000, font.advance('a'));
+    try testing.expectEqual(2000, font.advance('b'));
+    const sans: Font_ = .of(&.{ .font_size = 2048, .font_generic = .sans_serif, .font_size_adjust = 0.5 });
+    try testing.expectApproxEqAbs(installed * sans.size / 2048, font.advance('d'), 1);
+    style.font_size_adjust = -1;
+    try testing.expectEqual(1000, Font_.of(&style).advance('b'));
 }
 
 test "letters that a font shows as one glyph are as wide as that, a pair of them and a whole word" {

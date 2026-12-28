@@ -155,6 +155,16 @@ pub const Face = struct {
         }
     };
 
+    /// What `font-size-adjust` measures it by, in 1/2048 em.
+    pub fn measure(self: *const Face, by: platform.LayoutFontMeasure) f64 {
+        return switch (by) {
+            .ex_height => self.x_height,
+            .cap_height => self.cap_height,
+            .ch_width => @floatFromInt(self.advances['0' - 0x20]),
+            .ic_width, .ic_height => units_per_em,
+        };
+    }
+
     /// How much wider a text is for `second`, which is joined to `first` in it: each of the two is another shape than by itself (Arabic). `is_joined`: `first` is so to the letter before it.
     // inline: the letters of most texts are read past it one by one, and one comparison says that a letter is none of Arabic.
     pub inline fn joined(self: *const Face, is_joined: bool, first: u21, second: u21) i16 {
@@ -333,13 +343,7 @@ pub const Font = struct {
     /// have no measure of 水: it is an em, as for the unit `ic` (CSS Values 4 6.1.1). The size is one that an f32 has, as the figure of the font is that
     /// `from-font` was made of (platform.FontMetrics): so that is the size that the font has without it.
     noinline fn adjusted(style: *const platform.LayoutStyle, face: *const Face) f64 {
-        const own: f64 = switch (style.font_size_adjust_by) {
-            .ex_height => face.x_height,
-            .cap_height => face.cap_height,
-            .ch_width => @floatFromInt(face.advances['0' - 0x20]),
-            .ic_width, .ic_height => units_per_em,
-        };
-        return @as(f32, @floatCast(@min(style.font_size * style.font_size_adjust * units_per_em / own, platform.max_layout_length)));
+        return @as(f32, @floatCast(@min(style.font_size * style.font_size_adjust * units_per_em / face.measure(style.font_size_adjust_by), platform.max_layout_length)));
     }
 
     /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
@@ -1020,7 +1024,7 @@ pub fn oneFor(face: *const Face, first: u21, second: u21) ?u21 {
         const plain = fonts.fontOf(first);
         return switch (own) {
             .page => |its| if (plain != .page or plain.page == its) one else null,
-            .installed => |its| if (plain != .page and hasOne(its, one)) one else null,
+            .installed => |its| if (plain != .page and hasOne(its.face, one)) one else null,
         };
     }
     return if (hasOne(face.base orelse face, one)) one else null;

@@ -1055,7 +1055,10 @@ pub const Filling = struct {
             above += margin + box.height;
             const here: Place = .{ .row = column_units.across, .column = self.at_fold, .y = y + margin };
             self.runner.places[last] = here;
-            if (here.y + box.height > self.roomIn(self.at_fold) + column_units.tiny) try self.partAcross(last, y > 0) else y = here.y + box.height;
+            // (What is in it may go over its end, and has its breaks too: beside what is below the box, which begins where that ends.)
+            const link = units[last].link;
+            const height = if (link == column_units.no_unit) box.height else @max(box.height, self.list.reachOf(link));
+            if (here.y + height > self.roomIn(self.at_fold) + column_units.tiny) try self.partAcross(last, height, y > 0) else y = here.y + box.height;
             if (self.isParted(last)) {
                 y = self.runner.ends[last].y;
                 self.at_fold = self.runner.ends[last].column;
@@ -1089,12 +1092,12 @@ pub const Filling = struct {
     }
 
     /// Unit `i`, a box that stands across the columns and has no room in the one of the container around this one that it begins in, goes on in the next
-    /// ones of that, or begins there. `has_above`: something is above it.
-    fn partAcross(self: *Filling, i: u32, has_above: bool) Allocator.Error!void {
+    /// ones of that, or begins there. `height`: with what is in it. `has_above`: something is above it.
+    fn partAcross(self: *Filling, i: u32, height: f64, has_above: bool) Allocator.Error!void {
         const runner = &self.runner;
         const unit = &self.list.units.items[i];
         const here = runner.places[i];
-        const rooms = try self.roomsFor(here.column, unit.size());
+        const rooms = try self.roomsFor(here.column, height);
         const flow = &self.list.flows.items[unit.link];
         self.list.units.items[flow.first].appeal = if (has_above) .perfect else .last_resort;
         const stuck = runner.stuck.items.len;

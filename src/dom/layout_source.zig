@@ -1655,14 +1655,14 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
     if (resolved.pseudo == .backdrop) out.top_layer = true;
     if (resolved.pseudo == .marker) {
-        // The spaces of a marker in a line, `white-space: pre` by the browser's sheet (marker.css), and those that the item's own text begins
-        // with are one: by the rule alone `<li> text` would have two. CSS Lists 3 says of its rule that it has not "quite the right behavior",
-        // and that what follows is to be dropped (3.1.1; https://github.com/w3c/csswg-drafts/issues/4448 and 4891). So it is in Chrome.
-        if (out.white_space_collapse == .preserve) out.white_space_collapse = .collapse;
         // The marker of an inline list item is in its line wherever it is said to be (3.5).
         if (state) |s| if (s.cached) |*cached| if (generated_text.isInside(cached.style)) {
             out.list_style_position = .inside;
         };
+        // The spaces of a marker in a line, `white-space: pre` by the browser's sheet (marker.css), and those that the item's own text begins
+        // with are one: by the rule alone `<li> text` would have two. CSS Lists 3 says of its rule that it has not "quite the right behavior",
+        // and that what follows is to be dropped (3.1.1; https://github.com/w3c/csswg-drafts/issues/4448 and 4891). So it is in Chrome.
+        if (out.list_style_position == .inside and out.white_space_collapse == .preserve) out.white_space_collapse = .collapse;
         markerRoom(held.style, source.pictures.items.len != 0, out);
         // Of a marker it says that there is none to be seen: its letters take part in the height of the line that it stands beside.
         out.list_style_none = source.pictures.items.len == 0 and !saysSomething(held.style);

@@ -424,6 +424,19 @@ pub const List = struct {
         return &self.flows.items[low];
     }
 
+    /// How far down flow `id` goes from its top, and what goes over the end of a box in it.
+    pub fn reachOf(self: *const List, id: u32) f64 {
+        const flow = &self.flows.items[id];
+        var out = flow.top;
+        for (self.units.items[flow.first..flow.last]) |*unit| {
+            out = @max(out, unit.bottom);
+            if (unit.kind == .beside) for (self.flows.items[unit.link..][0..unit.count], unit.link..) |*inner, inner_id| {
+                out = @max(out, inner.top + self.reachOf(@intCast(inner_id)));
+            };
+        }
+        return out - flow.top;
+    }
+
     /// How much of the top of a sheet is taken by the headers of the tables that unit `i` is in, if it is behind these.
     pub fn headroom(self: *const List, i: u32) f64 {
         return self.taken(i, .above);

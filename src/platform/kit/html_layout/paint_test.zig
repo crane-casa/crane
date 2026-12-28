@@ -137,6 +137,25 @@ test "boxes are painted in the order of CSS 2 Appendix E" {
     try p.expectOrder(&.{ under, body, block, float, line, auto, over });
 }
 
+test "what is animated on an element makes a stacking context of its box, and no layout hears of it" {
+    var p: Painted = try .init();
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    const held = try tree.element(body, "div", sized(test_tree.block(), 10, 10));
+    const inside = try tree.element(held, "div", placed(sized(test_tree.block(), 10, 10), 1));
+    const after = try tree.element(body, "div", placed(sized(test_tree.block(), 10, 10), 0));
+    try p.expectOrder(&.{ held, after, inside });
+    try tree.animated.append(tree.allocator, held);
+    try p.expectOrder(&.{ held, inside, after });
+    // (More of them than there is room for at first, some twice, and one without a box.)
+    for (0..20) |_| try tree.animated.append(tree.allocator, after);
+    try tree.animated.append(tree.allocator, 9999);
+    try p.expectOrder(&.{ held, inside, after });
+    tree.animated.clearRetainingCapacity();
+    try p.expectOrder(&.{ held, after, inside });
+}
+
 test "nothing is seen of an inline box around a block in it, however high the line of that is (CSS 2 9.2.1.1)" {
     var p: Painted = try .init();
     defer p.deinit();
