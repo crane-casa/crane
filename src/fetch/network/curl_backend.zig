@@ -77,7 +77,7 @@ fn initLocked() !void {
 
 /// A request's header lines as curl reads them, two lists of `curl_slist`, in one block of memory. `curl_slist_append` takes two blocks for a line, and goes
 /// through all lines before it.
-const HeaderLines = struct {
+const SentLines = struct {
     block: []align(@alignOf(curl.curl_slist)) u8 = &.{},
     /// Where the next record goes, from the block's start, and the next text, behind all records.
     record: usize = 0,
@@ -89,7 +89,7 @@ const HeaderLines = struct {
     };
 
     /// `more` short lines beside those of `headers`.
-    fn makeRoom(self: *HeaderLines, allocator: Allocator, headers: []const NetworkRequest.Header, more: usize) Allocator.Error!void {
+    fn makeRoom(self: *SentLines, allocator: Allocator, headers: []const NetworkRequest.Header, more: usize) Allocator.Error!void {
         invariant.assert(self.block.len == 0, @src());
         self.text = (headers.len + more) * @sizeOf(curl.curl_slist);
         var size = self.text + more * "Content-Length:\x00".len;
@@ -97,7 +97,7 @@ const HeaderLines = struct {
         self.block = try allocator.alignedAlloc(u8, .of(curl.curl_slist), size);
     }
 
-    fn add(self: *HeaderLines, list: *List, parts: []const []const u8) void {
+    fn add(self: *SentLines, list: *List, parts: []const []const u8) void {
         const line = self.block.ptr + self.text;
         for (parts) |part| {
             @memcpy(self.block[self.text..][0..part.len], part);
@@ -112,7 +112,7 @@ const HeaderLines = struct {
         list.last = node;
     }
 
-    fn deinit(self: *HeaderLines, allocator: Allocator) void {
+    fn deinit(self: *SentLines, allocator: Allocator) void {
         allocator.free(self.block);
         self.* = .{};
     }
@@ -365,7 +365,7 @@ pub const LibcurlBackend = struct {
         url_z: ?[:0]u8 = null,
         method_z: ?[:0]u8 = null,
         /// `header_list` and `proxy_header_list` are in it.
-        header_lines: HeaderLines = .{},
+        header_lines: SentLines = .{},
         header_list: ?*curl.curl_slist = null,
         /// What the proxy alone is told (kit_curl.options.setProxyHeaders).
         proxy_header_list: ?*curl.curl_slist = null,
@@ -617,7 +617,7 @@ pub const LibcurlBackend = struct {
         }
 
         // Headers. curl reads the list for as long as the transfer lasts: it is
-        // the context's (`HeaderLines`), and goes with it.
+        // the context's (`SentLines`), and goes with it.
         //
         // The request's header list is the whole of what is sent: libcurl
         // adds headers of its own to a request with a body - a Content-Type
@@ -657,8 +657,8 @@ pub const LibcurlBackend = struct {
         const lines = &ctx.header_lines;
         // (And the four that keep curl from adding its own.)
         try lines.makeRoom(ctx.allocator, request.headers, 4);
-        var list: HeaderLines.List = .{ .first = &ctx.header_list };
-        var proxy_list: HeaderLines.List = .{ .first = &ctx.proxy_header_list };
+        var list: SentLines.List = .{ .first = &ctx.header_list };
+        var proxy_list: SentLines.List = .{ .first = &ctx.proxy_header_list };
         for (request.headers) |header| {
             if (std.ascii.eqlIgnoreCase(header.name, "proxy-authorization")) {
                 lines.add(&proxy_list, &.{ header.name, ": ", header.value });
