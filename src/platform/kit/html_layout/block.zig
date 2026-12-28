@@ -1377,7 +1377,7 @@ pub const Midway = struct {
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
             content_width = if (box.flags.shrink) ofContents(sizes orelse (try widthsAs(ctx, known)).with(framed[0]), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
             // (Where its lines go down they were held by that, and made this width: turned.zig `widths`.)
-            if (style.width.kind != .stretch and tree.turnedIn(index) == box_tree.none) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
+            if (style.width.kind != .stretch and !crossesLines(style)) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         // (It is as wide as its columns need, or as its rows do, whatever width it has.)
@@ -1801,7 +1801,7 @@ pub const Midway = struct {
 };
 
 /// Whether the contents of a block container of that style may begin below its top (`belowTop`). (Its table moves those of a cell: table.zig.)
-fn alignsContents(style: *const LayoutStyle) bool {
+pub fn alignsContents(style: *const LayoutStyle) bool {
     return style.align_content.position != .normal and !isCell(style);
 }
 
@@ -2630,7 +2630,7 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     const style = box.style;
     const border = box.border();
     const pad = style_mod.paddings(style, available.width);
-    const frame = pad[left] + pad[right] + border[left] + border[right];
+    const frame = pad[left] + pad[right] + border[left] + border[right] + if (ctx.tree.has_turned) turned.percentSides(ctx.tree, child, available.width)[0] else 0;
     const extra_h = style_mod.sizingExtra(style, pad, border, true);
     const extra_v = style_mod.sizingExtra(style, pad, border, false);
     if (box.replaced != .no) {
@@ -2645,7 +2645,7 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     }
     const height: ?f64 = if (style_mod.contentSize(style, style.height, available.height, extra_v)) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
-    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
+    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or crossesLines(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
     const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else 0;
     return frame + within(style, width, available.width, extra_h, sizes, width);
@@ -3239,14 +3239,15 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
         if (style_mod.contentSize(style, style.width, null, extra)) |w| {
             inner = evenly(w);
         } else if (by_ratio) |w| {
-            inner = evenly(if (hasRatioMinimum(style)) @max(w, inner.min) else w);
+            // (One whose lines go down is no wider for its contents where it says a width in percent: Chrome 160 and Firefox 162.)
+            inner = evenly(if (hasRatioMinimum(style) and !(style.width.has_percent and crossesLines(style))) @max(w, inner.min) else w);
         } else {
             switch (style.width.kind) {
                 .min_content => inner.max = inner.min,
                 .max_content => inner.min = inner.max,
                 else => {},
             }
-            if (ctx.tree.turnedIn(index) == box_tree.none) inner = bothByRatio(style, inner, basis, extra, extra_v);
+            if (!crossesLines(style)) inner = bothByRatio(style, inner, basis, extra, extra_v);
         }
         const held: ?Intrinsic = if (isTable(style))
             tableByRatio(style, sizes.?.*, style_mod.contentSize(style, style.width, null, extra) != null, if (by_ratio != null) definiteHeight(ctx, index) else null, basis, extra, extra_v)
@@ -3735,9 +3736,14 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const leaves_width = cb.width - (inset_left orelse 0) - (inset_right orelse 0);
     const leaves_height = cb.height - (inset_top orelse 0) - (inset_bottom orelse 0);
     // (`stretch` does so whatever the ratio says, on each axis: Chrome, and WPT css-align/abspos/stretch-intrinsic-size-htb-htb.html.)
-    const fills_width = across and on_x.isFilledBy(tree, index) and style.width.kind == .auto and
+    var fills_width = across and on_x.isFilledBy(tree, index) and style.width.kind == .auto and
         (style.aspect_ratio <= 0 or on_x.fills == .all or style_mod.isAuto(style, style.height, cb.height));
-    const by_ratio = style.aspect_ratio > 0 and on_y.fills != .all and (fills_width or !style_mod.isAuto(style, style.width, cb.width));
+    var fills_height = down and on_y.isFilledBy(tree, index) and style.height.kind == .auto;
+    if (style.aspect_ratio <= 0) {} else if (crossesLines(style)) {
+        // (The ratio goes from how long its lines are, and those go down.)
+        fills_height = fills_height and (on_y.fills == .all or style_mod.isAuto(style, style.width, cb.width));
+        fills_width = across and on_x.isFilledBy(tree, index) and style.width.kind == .auto and (on_x.fills == .all or !(fills_height or !style_mod.isAuto(style, style.height, cb.height)));
+    } else fills_height = fills_height and (on_y.fills == .all or !(fills_width or !style_mod.isAuto(style, style.width, cb.width)));
     const from_static = inset_left == null and inset_right == null;
     // (In the middle of a flex container as much as there is to both sides.)
     const before_static = static_x - cb.x;
@@ -3759,7 +3765,6 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     }
     // (Nor of what a height is stretched to, or lines go down in.)
     if (style_mod.stretchesDown(style) or crossesLines(style)) box.flags.needs_layout = true;
-    const fills_height = down and on_y.isFilledBy(tree, index) and !by_ratio and style.height.kind == .auto;
     // (Nor whether its insets make a size at all.)
     const filled: box_tree.Static.Filled = .{ .across = fills_width, .down = fills_height };
     if (filled != static.filled) {

@@ -1233,8 +1233,8 @@ const Grid = struct {
         const own = if (s == 0) &style.width else &style.height;
         switch (own.kind) {
             .length => if (!own.has_percent) return outer,
-            // (A height that is called so is an automatic one, CSS Sizing 3 3.2.)
-            .min_content, .max_content, .fit_content => if (s == 0) return outer,
+            // (Across its lines a size that is called so is an automatic one, CSS Sizing 3 3.2.)
+            .min_content, .max_content, .fit_content => if ((s == 0) != block.crossesLines(style)) return outer,
             else => {},
         }
         const min = if (s == 0) &style.min_width else &style.min_height;
@@ -1286,8 +1286,10 @@ const Grid = struct {
         // One whose lines go down takes as much as these want there, as any does across. (A part of a row that is by what is in it is no height yet: CSS Sizing 3 5.2.1.)
         const lines = try turned.linesOf(self.ctx, item.box) orelse return;
         const beside = outer - measured.height + pad[top] + pad[bottom] + style.border[top] + style.border[bottom];
-        const least = beside + style_mod.clamp(style, lines.min, style.min_height, style.max_height, null, extra);
-        item.takes[1] = .{ .least = self.leastOf(item, 1, least, around, extra), .min = least, .max = beside + style_mod.clamp(style, lines.max, style.min_height, style.max_height, null, extra) };
+        // (No size that a table says makes its columns narrower than what is in them.)
+        const needs = if (block.holdsTable(self.ctx.tree, item.box)) lines.min else 0;
+        const least = beside + @max(needs, style_mod.clamp(style, lines.min, style.min_height, style.max_height, null, extra));
+        item.takes[1] = .{ .least = self.leastOf(item, 1, least, around, extra), .min = least, .max = beside + @max(needs, style_mod.clamp(style, lines.max, style.min_height, style.max_height, null, extra)) };
     }
 
     /// 12.3: the track sizing algorithm, for the tracks of side `s` as `trackOf` has them.
