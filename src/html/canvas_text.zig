@@ -74,16 +74,17 @@ fn measure(context: *Instance, state: *Context2D, text: []const u8) !Metrics {
         // 2.
         const shown = try withSpaces(allocator, text);
         defer if (shown.ptr != text.ptr) allocator.free(shown);
-        // 3 and 8. (4-6: no language has figures of its own here.)
-        const style = try dom.canvas_2d.textStyle(state, fontsOf(context), shown);
+        // 3, 7 and 8. (4-6: no language has figures of its own here.)
+        const is_turned = isRightToLeft(context, state);
+        const style = try dom.canvas_2d.textStyle(state, fontsOf(context), shown, if (is_turned) .rtl else .ltr);
         const measured = platform.textInk(browser, style, shown) orelse return .{};
         // 10. "The anchor point": how far it is from where the text begins, and how high over the alphabetic baseline.
-        const anchor = anchorOf(context, state).of(style.font_size, &measured);
+        const anchor = anchorOf(state, is_turned).of(style.font_size, &measured);
         const x = anchor.x;
         const y = anchor.y;
         const em_descent = style.font_size - measured.em_ascent;
         // 4.12.5.1.12: each figure is from the anchor point, and none of them is a zero of the other sign.
-        const ink = if (style.fonts != null) try dom.canvas_drawing.inkOf(allocator, browser, style, shown) orelse measured.ink else measured.ink;
+        const ink = if (style.fonts != null or is_turned or hasOther(shown)) try dom.canvas_drawing.inkOf(allocator, browser, style, shown) orelse measured.ink else measured.ink;
         return .{
             .width = measured.width,
             .actualBoundingBoxLeft = x - ink.x,
@@ -101,14 +102,21 @@ fn measure(context: *Instance, state: *Context2D, text: []const u8) !Metrics {
     }
 }
 
-fn anchorOf(context: *Instance, state: *const Context2D) dom.canvas_drawing.Anchor {
+/// Whether `text` may have letters that the built-in fonts have none for, or that do not stand in its own order: those from the Hebrew ones on.
+fn hasOther(text: []const u8) bool {
+    return for (text) |byte| {
+        if (byte >= 0xD6) break true;
+    } else false;
+}
+
+fn anchorOf(state: *const Context2D, is_turned: bool) dom.canvas_drawing.Anchor {
     return .{
         .across = switch (state.drawing.text_align) {
             ._left_ => .left,
             ._right_ => .right,
             ._center_ => .center,
-            ._start_ => if (isRightToLeft(context, state)) .right else .left,
-            ._end_ => if (isRightToLeft(context, state)) .left else .right,
+            ._start_ => if (is_turned) .right else .left,
+            ._end_ => if (is_turned) .left else .right,
         },
         .down = state.drawing.text_baseline,
     };
@@ -126,9 +134,10 @@ pub fn drawText(context: *Instance, state: *Context2D, kind: dom.canvas_2d.Style
     const shown = try withSpaces(allocator, text);
     defer if (shown.ptr != text.ptr) allocator.free(shown);
     if (shown.len == 0) return;
-    _ = try dom.canvas_2d.textStyle(state, fontsOf(context), shown);
+    const is_turned = isRightToLeft(context, state);
+    _ = try dom.canvas_2d.textStyle(state, fontsOf(context), shown, if (is_turned) .rtl else .ltr);
     // 3-4.
-    return dom.canvas_2d.drawText(state, kind, .{ .browser = browser, .shown = shown, .x = x, .y = y, .max_width = max_width, .anchor = anchorOf(context, state) });
+    return dom.canvas_2d.drawText(state, kind, .{ .browser = browser, .shown = shown, .x = x, .y = y, .max_width = max_width, .anchor = anchorOf(state, is_turned) });
 }
 
 /// The fonts that the text may have beside the installed ones ("font style source object", 4.12.5.1.4): of the canvas's document, or of the window or the worker

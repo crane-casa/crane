@@ -1019,7 +1019,7 @@ pub const Writer = struct {
         own.white_space_collapse = .preserve;
         own.text_wrap_mode = .nowrap;
         const font: text_metrics.Font = .of(&own);
-        var letters: page_text.Drawn = try .written(text, &own, 0, 0, self.scratch);
+        var letters: page_text.Drawn = try .writtenBothWays(text, &own, 0, 0, own.direction == .rtl, self.scratch);
         const ink: Ink = if (outline > 0) .{ .fill = .of(.{ .alpha = 0 }), .stroke = paint, .stroke_width = outline } else .{ .fill = paint };
         try self.drawLetters(try self.placeLetters(&letters, &font, &own, &.{}), &ink, .{});
     }
