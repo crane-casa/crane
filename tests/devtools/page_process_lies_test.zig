@@ -205,6 +205,8 @@ const everything =
     \\  xhr() { const x = new XMLHttpRequest(); x.open('GET', '/data', false); x.send(); return x.responseText },
     \\  worker() { const w = new Worker('/worker.js'); w.onmessage = () => w.terminate(); w.postMessage('go') },
     \\  shared() { const w = new SharedWorker('/shared.js'); const c = new MessageChannel(); w.port.onmessage = () => 1; w.port.postMessage('a', [c.port2]); c.port1.onmessage = () => c.port1.close(); c.port1.postMessage('b') },
+    \\  async serviceWorker() { const all = navigator.serviceWorker, one = await all.register('/sw.js'); all.onmessage = () => 1; await all.ready; await (await fetch('/by-worker')).text(); fetch('/by-worker', { method: 'POST', body: 'b'.repeat(1000) });
+    \\    all.controller?.postMessage('hello'); one.update().catch(() => {}); await all.getRegistrations(); if (Math.random() < 0.1) one.unregister() },
     \\  async permissions() { await navigator.permissions.query({ name: 'geolocation' }); Notification.requestPermission() },
     \\  popup() { const w = window.open('/frame', 'popup'); if (w) { w.postMessage('hello', '*'); setTimeout(() => w.close(), 20) } },
     \\  save() { const a = document.createElement('a'); a.href = '/file'; a.download = 'file'; a.click() },
@@ -221,6 +223,7 @@ const site_pages = [_]events.Page{
     .{ "/data", "some data", "Content-Type: text/plain\r\nSet-Cookie: s=1\r\nCache-Control: max-age=60\r\n" },
     .{ "/file", "a file", "Content-Type: application/octet-stream\r\nContent-Disposition: attachment\r\n" },
     .{ "/worker.js", "onmessage = async () => { await (await fetch('/data')).text(); postMessage(1) }", "Content-Type: text/javascript\r\n" },
+    .{ "/sw.js", "oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim()); onfetch = (e) => { if (e.request.url.includes('/by-worker')) e.respondWith(new Response('worker')) }; onmessage = async (e) => { e.source.postMessage('back'); for (const one of await clients.matchAll({ includeUncontrolled: true })) one.postMessage('all') }", "Content-Type: text/javascript\r\n" },
     .{ "/shared.js", "onconnect = (e) => { const port = e.ports[0]; port.onmessage = (m) => { port.postMessage('c'); m.ports[0]?.postMessage('d') } }", "Content-Type: text/javascript\r\n" },
 };
 
