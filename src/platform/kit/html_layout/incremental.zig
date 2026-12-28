@@ -1540,7 +1540,8 @@ const Pass = struct {
         const tree = self.tree;
         const box = tree.get(tree.insideOf(index));
         const content = self.reader.text(tree.get(index).node);
-        const has_box = content.len > 0 and !((box.part().isTabular() or box.isItemContainer()) and isWhite(content));
+        // (Nothing is made of what is in one that skips its contents.)
+        const has_box = content.len > 0 and !self.tree.skips(tree.nodeStyle(index)) and !((box.part().isTabular() or box.isItemContainer()) and isWhite(content));
         const text = tree.textIn(index);
         if (has_box != (text != null)) return .came_or_went;
         const there = text orelse return .as_before;

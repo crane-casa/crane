@@ -167,3 +167,13 @@ globalThis.foreignSeen = () => {
   }
   at.remove(); return said.join(', ');
 };
+
+/** How wide a box is by the text of its ::after, which has `content-visibility: hidden`, for one display after the other. */
+function pseudosSeen() {
+  document.body.innerHTML = "<style>p { float: left; margin: 0; font: 20px/20px monospace } p::after { content: 'aaaa'; content-visibility: hidden; display: var(--d) }</style><p></p>";
+  const box = document.querySelector("p");
+  return ["inline", "block", "inline-block", "table", "flex", "table-cell", "inline"].map((display) => {
+    box.style.setProperty("--d", display);
+    return `${display} ${box.getBoundingClientRect().width.toFixed(0)}`;
+  }).join(", ");
+}

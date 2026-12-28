@@ -1769,7 +1769,11 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     out.preserves_3d = effects.preserves_3d and out.overflow_x == .visible and out.overflow_y == .visible and !out.paint_containment;
     out.hides_back = effects.hides_back;
     out.clip_path = effects.clips;
-    if (out.content_visibility_hidden and resolved.pseudo == .none and !content_visibility.applies(resolved.node, held.style.display())) skipsNothing(out);
+    if (out.content_visibility_hidden) {
+        const display = held.style.display();
+        // (Of a pseudo-element it is in its display alone whether size containment can apply to it, CSS Containment 2 4.)
+        if (!(if (resolved.pseudo == .none) content_visibility.applies(resolved.node, display) else display.canSizeContain(false))) skipsNothing(out);
+    }
     if (resolved.pseudo != .none) return true;
     switch (ownDisplay(resolved.node)) {
         .its_styles => {},
