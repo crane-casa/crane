@@ -293,6 +293,8 @@ const Making = struct {
         self.margins.document.set(document);
         dom.refcount.takeOverCreatorReference(root);
         try dom.style.setPaper(document, .{ .width = paper.size[0], .height = paper.size[1] }, page);
+        // (It is laid out more than once, and what the layout keeps of its texts hears of each change.)
+        _ = dom.refcount.watchLayout(document);
 
         var at = dom.descendant_elements.elementAfter(root, root);
         while (at) |node| : (at = dom.descendant_elements.elementAfter(node, root)) {

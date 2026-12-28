@@ -171,12 +171,12 @@ test "a header and a footer are on each sheet, with what a client writes there" 
         const pdf = try file(page, .{
             .displayHeaderFooter = true,
             .headerTemplate = "<img style='height:20px' src='" ++ pixel ++ "'>",
-            .footerTemplate = "<div style='-webkit-print-color-adjust:exact;width:20px;height:20px;background:url(" ++ pixel ++ ")'></div><img src='https://header.example/not-asked-for.png'>",
+            .footerTemplate = "<div style='-webkit-print-color-adjust:exact;width:20px;height:20px;background:url(data:image/gif;base64,R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==)'></div><img src='https://header.example/not-asked-for.png'>",
             .pageRanges = "1",
         });
         defer testing.allocator.free(pdf);
-        // (Two, each with how much is seen of it, which is a picture of its own.)
-        try testing.expectEqual(4, count(pdf, "/Subtype/Image"));
+        // (How much is seen of the first is a picture of its own.)
+        try testing.expectEqual(3, count(pdf, "/Subtype/Image"));
     }
     {
         // Who writes none has the date and the title, the address and the number, as in Chrome.
