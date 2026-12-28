@@ -7562,9 +7562,14 @@ pub fn childrenInheritFromPseudo(node: *NodeBase) bool {
 
 /// The pseudo-element of `element` that is between it and children of it in the flat tree of a browser, and whose style those inherit: a drop-down select's ::picker(select), and a details
 /// element's ::details-content where a rule of the page is for that. (It has the style of the element otherwise, as far as they inherit any of it.)
-fn holderName(element: *runtime.Instance) ?[]const u8 {
-    if (selectKind(element) == .drop_down) return "picker";
-    if (element.stateAs(interfaces.HTMLDetailsElement.State) == null) return null;
+// inline: each read and each update of an element asks it, and two comparisons answer for nearly all of them.
+inline fn holderName(element: *runtime.Instance) ?[]const u8 {
+    if (element.vtable != &interfaces.HTMLSelectElement.vtable and element.vtable != &interfaces.HTMLDetailsElement.vtable) return null;
+    return nameOfHolder(element);
+}
+
+noinline fn nameOfHolder(element: *runtime.Instance) ?[]const u8 {
+    if (element.vtable == &interfaces.HTMLSelectElement.vtable) return if (selectKind(element) == .drop_down) "picker" else null;
     const state = element_style.existingOf(element) orelse return null;
     return if ((state.cached orelse return null).generated.details_content) "details-content" else null;
 }
@@ -11799,15 +11804,10 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase, untold: bool) !bool 
 }
 
 /// The serials that the children of element `node` may hold: its style's, and that of what is between it and them (`holderName`).
-// inline: an update asks it of each element that it comes to, before it and behind it, and two comparisons say of nearly all that nothing is between.
+// inline: an update asks it of each element that it comes to, before it and behind it.
 inline fn serialsOf(node: *NodeBase) [2]u32 {
     const own = cachedSerialOf(node);
     const element = instanceOf(node) orelse return .{ own, 0 };
-    if (element.vtable != &interfaces.HTMLSelectElement.vtable and element.vtable != &interfaces.HTMLDetailsElement.vtable) return .{ own, 0 };
-    return serialsAround(element, own);
-}
-
-noinline fn serialsAround(element: *runtime.Instance, own: u32) [2]u32 {
     const name = holderName(element) orelse return .{ own, 0 };
     // (A select that nobody has styled yet has no state.)
     const holder = (element_style.existingOf(element) orelse return .{ own, 0 }).pseudoCached(name) orelse return .{ own, 0 };
