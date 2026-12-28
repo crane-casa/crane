@@ -6432,6 +6432,8 @@ test "random pages that lines of another way had wrong once (GitHub #1431)" {
     try expectTurned(0xaf49ba9e0e122e06, 33, .{ .horizontal_tb, .vertical_lr }, .of(.vertical_lr));
     // Where the edge of a control in `vertical-lr` is that a baseline is made of, whether any box of the page has turned contents or not.
     try fuzzRoundWith(0x7225ea1c69b18368, 30, .{ .marks = false, .changes = 40 });
+    // A list box in a cell whose height a length says: along its rows it scrolls, and only where these go down does it take no room there.
+    try expectTurned(0x99afbf667cbab930, 45, .{ .horizontal_tb, .sideways_rl }, .of(.sideways_lr));
     // How far lines go of which something is trimmed.
     try fuzzRoundWith(0x7adf088503dcaa7c, 51, .{ .marks = false, .changes = 40 });
 }
