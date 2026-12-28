@@ -283,7 +283,7 @@ pub const Placing = struct {
         var paragraph: usize = 0;
         defer if (self.first) |first| first.set(self.ctx.tree, false);
         for (self.lines, 0..) |*own, i| {
-            if (self.first) |first| first.set(self.ctx.tree, i == 0);
+            if (self.first) |first| first.setFor(self.ctx.tree, i);
             while (paragraph + 1 < paragraphs.len and paragraphs[paragraph].end <= own.start) paragraph += 1;
             try self.line(i, if (paragraphs.len == 0) 0 else paragraphs[paragraph].level);
         }

@@ -886,6 +886,7 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
             const goes_on = try breaker.breakTo(there.pieces.items, &at);
             const made = breaker.lines.items;
             if (!goes_on or made.len == 0 or !made[made.len - 1].emptied) break;
+            first.line = made.len;
         }
         breaker.most = std.math.maxInt(usize);
     }
@@ -1263,24 +1264,26 @@ const Breaker = struct {
 
     /// The styles are those of line `at`.
     fn styledAs(self: *const Breaker, at: usize) void {
-        if (self.first) |first| first.set(self.ctx.tree, at == 0);
+        if (self.first) |first| first.setFor(self.ctx.tree, at);
     }
 
     /// Where the letters of the first line are, once they have their places.
     noinline fn areaOfFirst(self: *const Breaker, pieces: []const Piece) platform.Rect {
-        if (self.lines.items.len == 0) return .{};
-        const line = &self.lines.items[0];
+        const at = self.first.?.line;
+        if (self.lines.items.len <= at) return .{};
+        const line = &self.lines.items[at];
         if (!line.visible or line.block) return .{};
         var from = std.math.inf(f64);
         var to = -from;
         for (pieces[line.start..line.end]) |*piece| {
-            if (piece.skipped or piece.kind == .out_of_flow) continue;
+            // (What has no width has no place either on a line that runs both ways.)
+            if (piece.skipped or piece.kind == .out_of_flow or piece.kind == .forced_break or piece.width == 0) continue;
             from = @min(from, piece.x);
-            to = @max(to, piece.x + if (piece.kind == .forced_break) 0 else piece.width);
+            to = @max(to, piece.x + piece.width);
         }
         if (to <= from) return .{};
-        self.styledAs(0);
-        defer self.styledAs(1);
+        self.styledAs(at);
+        defer self.first.?.set(self.ctx.tree, false);
         const font: Font = .of(self.ctx.tree.get(self.index).style);
         return .{ .x = from, .y = line.top + line.baseline - font.ascent(), .width = to - from, .height = font.ascent() + font.descent() };
     }
@@ -1302,12 +1305,12 @@ const Breaker = struct {
             for (try tree.setLineTops(self.ctx.allocator, index, lines.len), lines) |*own, *line| own.* = line.top;
             try keepFragments(self.ctx, self.allocator, placing.spans.items, lines, cut, self.first);
         } else {
-            defer self.styledAs(1);
+            defer if (self.first) |first| first.set(self.ctx.tree, false);
             for (lines, 0..) |*line, i| {
                 self.styledAs(i);
                 try place(self.ctx, index, self.width, pieces, line, in_flow);
             }
-            self.styledAs(1);
+            if (self.first) |first| first.set(self.ctx.tree, false);
             // The text of a control is asked for its lines, and for nothing else.
             if (self.ctx.lines_of_text) |out| try keepLines(&self.ctx.tree.given_text.?, pieces, lines, out) else {
                 try keepFragments(self.ctx, self.allocator, try spansOf(tree, self.allocator, pieces, lines), lines, cut, self.first);
@@ -2670,8 +2673,8 @@ fn keepFragments(ctx: *block.Context, scratch: Allocator, spans: []Span, lines: 
         var shown: ?usize = null;
         var on_first: usize = 0;
         for (own) |sp| {
-            if (first_of_block) |kept| kept.set(tree, sp.line == 0);
-            defer if (sp.line == 0) {
+            if (first_of_block) |kept| kept.setFor(tree, sp.line);
+            defer if (first_of_block) |kept| if (sp.line <= kept.line) {
                 on_first = rects.items.len;
             };
             if (sp.line >= cut and shown == null) shown = rects.items.len;

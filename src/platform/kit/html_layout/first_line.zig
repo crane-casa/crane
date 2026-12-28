@@ -35,6 +35,8 @@ pub const Kept = struct {
     boxes: std.ArrayList(Styled) = .empty,
     count: usize = 0,
     is_on: bool = false,
+    /// Which of the block's lines it is: one that a float has emptied is none, and the first one is behind it.
+    line: usize = 0,
     /// Where the line is, as high as its letters, from the content box.
     area: platform.Rect = .{},
 
@@ -53,10 +55,16 @@ pub const Kept = struct {
         for (self.boxes.items[0..self.count]) |*one| std.mem.swap(*const LayoutStyle, &tree.get(one.box).style, &one.style);
     }
 
+    /// The boxes have the styles that they have on line `at` of the block.
+    pub fn setFor(self: *Kept, tree: *Tree, at: usize) void {
+        self.set(tree, at <= self.line);
+    }
+
     /// The block is laid out: any of them may be on the line.
     pub fn begin(self: *Kept, tree: *Tree) void {
         for (self.boxes.items) |*one| _ = tree.under.swapRemove(one.box);
         self.count = self.boxes.items.len;
+        self.line = 0;
         self.area = .{};
     }
 

@@ -1463,7 +1463,9 @@ pub const Contents = struct {
         pictured: bool = false,
         /// A rule may give a ::marker another text than its item's, or letters of another size (`declaresLetters`).
         marker_letters: bool = false,
-        _: u30 = 0,
+        /// A rule is for a ::first-letter or a ::first-line, whose font may be another than its text has.
+        first_text: bool = false,
+        _: u29 = 0,
 
         pub fn both(a: Facts, b: Facts) Facts {
             return @bitCast(@as(u64, @bitCast(a)) | @as(u64, @bitCast(b)));
@@ -1488,6 +1490,7 @@ pub const Contents = struct {
             .of_part = self.generatedBy(self.buckets.part.items, .any),
             .pictured = self.pictured().count() != 0,
             .marker_letters = self.givesMarkersLetters(),
+            .first_text = self.stylesPseudo("first-letter") or self.stylesPseudo("first-line"),
         };
         self.known_facts = known;
         return known;

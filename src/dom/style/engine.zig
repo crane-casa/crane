@@ -2319,6 +2319,14 @@ pub const StyleEngine = struct {
         return false;
     }
 
+    /// Whether a rule of the document's sheets is for a ::first-letter or a ::first-line.
+    fn stylesFirstText(self: *const StyleEngine) bool {
+        const active = if (self.active) |*a| a else return false;
+        for (active.sheets.items) |*s| if (s.facts.first_text) return true;
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.first_text) return true;
+        return false;
+    }
+
     /// Whether a rule of the document's sheets is for the highlight pseudo-element `name`.
     fn stylesPseudo(self: *const StyleEngine, name: []const u8) bool {
         const active = if (self.active) |*a| a else return false;
@@ -6606,8 +6614,14 @@ pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *cons
     try collectMatched(&res, element, node, state, pseudo, &reads);
     if (pseudo != null and res.matched.items.len == 0) return null;
     var providers: Providers = .of(&res, element, node, pseudo);
-    const made = try css.cascade.cascade(contextOf(&res, &providers, element, pseudo, parent, false), res.matched.items);
+    const ctx = contextOf(&res, &providers, element, pseudo, parent, false);
+    const made = try css.cascade.cascade(ctx, res.matched.items);
     defer made.release();
+    // What runs on the element runs there too.
+    if (animationComponent(&res, element, pseudo) != 0) if (try resolveAnimated(&res, element, pseudo, ctx, made)) |moved| {
+        defer moved.release();
+        return held_style.hold(element.ctx, moved);
+    };
     return held_style.hold(element.ctx, made);
 }
 
@@ -11802,6 +11816,29 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
+}
+
+/// An element around a text that a rule may give a ::first-letter or a ::first-line, which the text may be on.
+pub const FirstText = struct { element: *runtime.Instance, node: *NodeBase, has: element_style.Generated };
+
+/// The nearest one around `node`, a text or the last one that was found; null where there is no other.
+pub fn firstTextAbove(node: *NodeBase) ?FirstText {
+    if (node.node_type == NodeBase.TEXT_NODE) {
+        const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
+        const engine = hooks.engineOf(document) orelse return null;
+        if (!engine.stylesFirstText()) return null;
+    }
+    var slotted = false;
+    var at = flatParent(node, &slotted);
+    while (true) {
+        const above = switch (at) {
+            .element => |element| element,
+            .root, .none => return null,
+        };
+        const element = instanceOf(above) orelse return null;
+        if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return .{ .element = element, .node = above, .has = cached.generated };
+        at = flatParent(above, &slotted);
+    }
 }
 
 /// Q62's control probe: only a rendered control's displayed text and

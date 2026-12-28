@@ -2701,7 +2701,19 @@ const UsedFonts = struct {
             if (text.len == 0) return;
             const held = (try @import("engine.zig").fontStyleForText(selection, node)) orelse return;
             defer held.release();
-            return self.selectText(held.style, text);
+            try self.selectText(held.style, text);
+            // And the fonts of the first letter and of the first line that it may be on.
+            var above = node;
+            while (@import("engine.zig").firstTextAbove(above)) |found| {
+                above = found.node;
+                for ([_][]const u8{ "first-letter", "first-line" }) |pseudo| if (found.has.has(pseudo)) {
+                    ResourceSelection.noteRead(selection);
+                    const its = (try @import("engine.zig").computedStyle(found.element, pseudo)) orelse continue;
+                    defer its.release();
+                    try self.selectText(its.style, text);
+                };
+            }
+            return;
         }
         if (node.node_type != NodeBase.ELEMENT_NODE) return;
         try self.selectControl(selection, instance);
