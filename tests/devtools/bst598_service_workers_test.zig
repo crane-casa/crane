@@ -419,3 +419,29 @@ test "the pages and the workers of all processes measure their times from one mo
     try testing.expectEqualStrings("0.5", try two.mine.evaluate("new Promise((done) => { new SharedWorker('/says.js').port.onmessage = (e) => done(String(e.data)); })"));
     try testing.expectEqualStrings("0.5", try two.mine.evaluate("navigator.serviceWorker.register('/says.js').then(" ++ activated ++ ").then((r) => new Promise((done) => { const channel = new MessageChannel(); channel.port1.onmessage = (e) => done(String(e.data)); r.active.postMessage('', [channel.port2]); }))"));
 }
+
+/// It says what became of what it imports.
+const imports =
+    \\let how; try { importScripts('/refused/more.js'); how = 'imported'; } catch (error) { how = error.name; }
+    \\oninstall = () => skipWaiting();
+    \\onactivate = (e) => e.waitUntil(clients.claim());
+    \\onmessage = (e) => e.ports[0].postMessage(how);
+;
+
+test "what a client keeps one page away from no service worker of the browser context is fetched from, nor imports, until the client lets go" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&.{ .{ "/imports.js", imports, script }, .{ "/refused/more.js", "", script }, .{ "/refused/worker.js", worker, script } });
+    defer two.stop();
+    const one, const other = .{ &two.mine, &two.other };
+    // As Puppeteer's `blocklist` says it. The rules of a page's process are its own clients'; these requests are the browser's and a third process's.
+    _ = try one.call("Network.emulateNetworkConditionsByRule", "{\"matchedNetworkConditions\":[{\"urlPattern\":\"*://*:*/refused/*\",\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}]}");
+    const refused = "navigator.serviceWorker.register('/refused/worker.js').then(() => 'registered', (error) => error.name)";
+    for ([_]*Page{ one, other }) |page| try testing.expectEqualStrings("TypeError", try page.evaluate(refused));
+    const imported = "navigator.serviceWorker.register('/imports.js').then(" ++ activated ++ ").then((r) => new Promise((done) => { const channel = new MessageChannel(); channel.port1.onmessage = (e) => done(e.data); r.active.postMessage('', [channel.port2]); }))";
+    try testing.expectEqualStrings("NetworkError", try other.evaluate(imported));
+    try testing.expectEqual(null, std.mem.indexOf(u8, try two.site.takeAsked(two.arena_state.allocator()), "/refused/"));
+    // Its session's end is that of its rules, as `Network.disable` is.
+    _ = try one.call("Network.disable", "{}");
+    try testing.expectEqualStrings("registered", try other.evaluate(refused));
+}
