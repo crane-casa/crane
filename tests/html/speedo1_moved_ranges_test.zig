@@ -60,6 +60,57 @@ test "a command that joins two paragraphs writes to no range beside them" {
     try helpers.onFreshThread(othersAreLeftAlone);
 }
 
+/// Every command of the draft that changes a page, and what a key does: each has two paragraphs with a selection from the first into
+/// the second, or its caret at the start of the second.
+const commands = [_][]const u8{
+    "bold",          "italic",        "underline",    "strikethrough",       "subscript",       "superscript",     "backColor yellow",    "hiliteColor yellow", "foreColor red",
+    "fontName Ahem", "fontSize 5",    "createLink x", "unlink",              "removeFormat",    "formatBlock h2",  "indent",              "outdent",            "insertOrderedList",
+    "insertText x",  "justifyCenter", "justifyRight", "insertUnorderedList", "insertParagraph", "insertLineBreak", "insertHTML <i>x</i>", "insertImage x",      "insertHorizontalRule",
+    "delete",        "forwardDelete", "undo",         "redo",                "justifyFull",     "justifyLeft",     "selectAll",
+};
+
+fn everyCommand() !void {
+    const page = try Page.open();
+    defer page.close();
+    try expect(page,
+        \\document.body.innerHTML = '<p id=beside>beside</p><div id=host contenteditable></div>';
+        \\globalThis.kept = Array.from({ length: 1000 }, (_, i) => { const r = document.createRange(); r.setStart(i % 2 ? document.body : beside.firstChild, i % 3); return r; });
+        \\host.focus();
+        \\globalThis.ready = (caret) => {
+        \\  host.innerHTML = '<p>one <b>foo</b> <i>two</i></p><p><span style="color:red">bar</span> three</p><p>baz</p>';
+        \\  const [first, second] = host.childNodes;
+        \\  if (caret) getSelection().collapse(second.firstChild.firstChild, 0); else getSelection().setBaseAndExtent(first.childNodes[1].firstChild, 1, second.lastChild, 3);
+        \\};
+        \\globalThis.does = (line) => { const at = line.indexOf(' '); return String(document.execCommand(at < 0 ? line : line.slice(0, at), false, at < 0 ? undefined : line.slice(at + 1))); };
+        \\'made'
+    , "made");
+    var wrong: usize = 0;
+    for ([_]bool{ true, false }) |caret| {
+        for (commands ++ [_][]const u8{ "modify character", "modify word", "modify line", "modify paragraph" }) |line| {
+            var source: [160]u8 = undefined;
+            page.run(try std.fmt.bufPrint(&source, "ready({})", .{caret})) catch |err| return err;
+            var counts: dom.work_counts.Counts = .{};
+            const counting = dom.work_counts.overrideForTest(&counts);
+            defer counting.restore();
+            if (std.mem.startsWith(u8, line, "modify ")) {
+                try page.run(try std.fmt.bufPrint(&source, "getSelection().modify('extend', 'forward', '{s}')", .{line["modify ".len..]}));
+            } else {
+                try page.run(try std.fmt.bufPrint(&source, "does('{s}')", .{line}));
+            }
+            std.log.info("{s}{s}: {d} passes over the ranges, {d} written again", .{ line, if (caret) " at a caret" else "", counts.live_visits / 1000, counts.ranges_rewritten });
+            if (counts.ranges_rewritten < 500) continue;
+            std.debug.print("{s}{s} wrote the ends of {d} ranges again\n", .{ line, if (caret) " at a caret" else "", counts.ranges_rewritten });
+            wrong += 1;
+        }
+    }
+    if (wrong != 0) return error.OtherRangesRewritten;
+    try expect(page, "String(kept.every((r, i) => r.startContainer === (i % 2 ? document.body : beside.firstChild) && r.startOffset === i % 3))", "true");
+}
+
+test "no editing command, nor Selection.modify(), writes to a range beside what it changes" {
+    try helpers.onFreshThread(everyCommand);
+}
+
 const random_moves =
     \\let state = 1;
     \\const rand = (n) => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return (state >>> 8) % n; };
