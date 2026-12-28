@@ -81,8 +81,21 @@ pub const Reader = struct {
     pub fn style(self: Reader, node: LayoutNode, out: *platform.LayoutStyle) bool {
         out.* = .{};
         if (!self.source.style(self.source.context, node, out)) return false;
+        if (out.display.box == .contents) self.standsAlone(node, out);
         @import("text_metrics.zig").settleFamilies(out);
         return true;
+    }
+
+    /// What a ::before or an ::after with `display: contents` writes stands in its element, and it has no box itself: here it is one on a line of which nothing is seen.
+    noinline fn standsAlone(self: Reader, node: LayoutNode, out: *platform.LayoutStyle) void {
+        const own = self.kind(node);
+        if (own != .before and own != .after) return;
+        const was = out.*;
+        out.* = @import("box_tree.zig").anonymousStyle(&was);
+        out.display = was.display;
+        out.display.outer = .inline_;
+        out.pictures = was.pictures;
+        out.picture_count = was.picture_count;
     }
 
     /// The style of the ::first-letter of `block` in `around`, and its node (LayoutSource.letterStyle); null for one without.

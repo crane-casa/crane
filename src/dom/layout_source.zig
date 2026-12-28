@@ -2444,7 +2444,8 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
     } else if (details_contents.isDetails(node)) {
         out.details = true;
         out.details_own = hasContentStyle(element, node);
-        out.details_open = details_contents.isShown(node);
+        // (With a style of its own that says whether it is shown.)
+        out.details_open = out.details_own or details_contents.isShown(node);
     }
     out.line_break_ideographic = breaksByLanguage(computed) and isIdeographic(node);
     return out;

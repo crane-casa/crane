@@ -4112,16 +4112,9 @@ pub const Builder = struct {
                             met.* = .{ .style = try self.placed(style), .kind = kind };
                             return .contents;
                         }
-                        // What a pseudo-element writes stands in the element, and it has no box itself: it is one on a line that nothing is seen of.
+                        // (`Reader.standsAlone`.)
                         if (kind == .before or kind == .after) {
-                            var value = anonymousStyle(style);
-                            value.display = style.display;
-                            value.display.outer = .inline_;
-                            value.pictures = style.pictures;
-                            value.picture_count = style.picture_count;
-                            const kept = try self.tree.styles.intern(self.allocator, &value);
-                            self.tree.styles.release(self.allocator, style);
-                            met.* = .{ .style = kept, .kind = kind };
+                            met.* = .{ .style = style, .kind = kind };
                             return .box;
                         }
                         self.tree.styles.release(self.allocator, style);

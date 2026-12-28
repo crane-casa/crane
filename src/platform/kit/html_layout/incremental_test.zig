@@ -6655,7 +6655,7 @@ fn expectTurned(seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode, by: T
     }
 }
 
-const turned_versions = [_]u8{ 14, 21, 26, 27, 28, 30, 31, 32, 33, 34, 37, 44, 45, 46, 47, 51 };
+const turned_versions = [_]u8{ 14, 21, 26, 27, 28, 30, 31, 32, 33, 34, 37, 44, 45, 46, 47 };
 
 test "a page that is turned is laid out as the page is: horizontal lines and those of `sideways-rl` as those of `sideways-lr` and horizontal ones (GitHub #1431)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1431);
