@@ -1040,6 +1040,9 @@ pub const StyleEngine = struct {
         /// does, and not held against what the full way makes. A test's
         /// (the same one).
         takes_known: if (builtin.mode == .debug) bool else void = if (builtin.mode == .debug) false else {},
+        /// Debug builds: each style that is made again is so for a test, which had them forgotten: nothing has changed since, so none of
+        /// it is a style change event, whatever is outstanding (`styleChangeEvent`).
+        nothing_changed: if (builtin.mode == .debug) bool else void = if (builtin.mode == .debug) false else {},
         /// Debug builds: the elements that took the answers an earlier
         /// element's match recorded (`replayMatched`) while this Rare
         /// exists - void in every other build. A test reads it
@@ -5799,7 +5802,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                     res.ancestor_walk = engine.readWalk(prepared.dom_version, true);
                 };
             };
-            const event = styleChangeEvent(if (state.cached) |*c| c else null, res.key, is_focused_now, parent_base_serial, parent_volatile);
+            const event = styleChangeEvent(engine, if (state.cached) |*c| c else null, res.key, is_focused_now, parent_base_serial, parent_volatile);
             res.notes = is_candidate;
             const resolved = try @call(in_line, resolveOne, .{ &res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, StyleChange{
                 .event = event,
@@ -6478,7 +6481,7 @@ const Known = struct {
         if (rare.kept_match) |kept| if (kept.node == node) {
             kept.node = null;
         };
-        const event = styleChangeEvent(old, prepared.key, false, above.parent_base_serial, false);
+        const event = styleChangeEvent(engine, old, prepared.key, false, above.parent_base_serial, false);
         var serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(prepared.document.ctx));
         var base_serial = if (event != null) serial else before.base_serial;
         // (`readStyleIn` has the same three: its children read the same, they alone hear of it, or all that is below has another number above it. None of the elements
@@ -6572,7 +6575,7 @@ const Known = struct {
         noteKnown(engine);
         const own = &state.cached.?;
         const before = state.pseudoCached(name).?.cached;
-        const event = styleChangeEvent(&before, prepared.key, false, own.base_serial, false);
+        const event = styleChangeEvent(prepared.engine, &before, prepared.key, false, own.base_serial, false);
         const serial: u32 = @truncate(animations.effect_stack.nextStyleSerial(prepared.document.ctx));
         if (outcome.parent_non_inherited) own.child_explicit_inheritance = true;
         const laid_out = prepared.isLaidOut();
@@ -7297,7 +7300,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     // transitions end (CSS Animations 2 2.1) as the pseudo-element goes.
     const exists = !view_transition_tree.isViewTransitionPseudoElement(p) or view_transition_tree.originatesPseudoElement(element, p);
     const previous: ?*const element_style.Cached = if (state.pseudoCached(p)) |cached| &cached.cached else null;
-    const event = styleChangeEvent(previous, res.key, false, own.base_serial, own.@"volatile");
+    const event = styleChangeEvent(res.engine, previous, res.key, false, own.base_serial, own.@"volatile");
     // What is asked of it after the resolution, during which the list it is
     // in can grow.
     const had: ?struct { style: *const ComputedStyle, base_serial: u32, rendered: element_style.Rendered } = if (previous) |c| .{ .style = c.style, .base_serial = c.base_serial, .rendered = c.rendered } else null;
@@ -7582,8 +7585,9 @@ const StyleChange = struct {
 /// event (CSS Transitions 1 section 3): its inputs moved - the key, this
 /// element's own focus, a parent's non-animation style change, or a volatile
 /// style's per-element state - rather than only its animations.
-fn styleChangeEvent(cached: ?*const element_style.Cached, key: Key, is_focused_now: bool, parent_base_serial: u32, parent_volatile: bool) ?StyleChange.Event {
+fn styleChangeEvent(engine: *const StyleEngine, cached: ?*const element_style.Cached, key: Key, is_focused_now: bool, parent_base_serial: u32, parent_volatile: bool) ?StyleChange.Event {
     const c = cached orelse return .{ .before = null };
+    if (builtin.mode == .debug) if (engine.rare) |rare| if (rare.nothing_changed) return null;
     if (!c.validFor(key, is_focused_now) or c.parent_base_serial != parent_base_serial or c.@"volatile" or parent_volatile) return .{ .before = c.beforeChange() };
     return null;
 }
@@ -9822,15 +9826,14 @@ fn describeReplayed(res: *const Resolution, node: *NodeBase, taken: []const Matc
 }
 
 /// Debug builds: the full match of an element that took recorded answers
-/// finds the same declarations in the same order and no generated pseudo-element
-/// that they lack, reads no state that they do not depend on - and leaves no
+/// finds the same declarations in the same order and the same generated
+/// pseudo-elements, reads no state that they do not depend on - and leaves no
 /// structure or :has() mark the taken answers did not.
 ///
 /// They may depend on more. A walk has its filter of the names above an element
 /// from the rule on at which it pays, for one element of a path and not for
 /// one before it, so the one that recorded them may have been asked for its
-/// focus by a rule for what is below a class that nothing above it has, or have a
-/// ::before that such a rule of a scope may make. The
+/// focus by a rule for what is below a class that nothing above it has. The
 /// full match has each of the names themselves, whatever the filter says.
 fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *const selector_matching.StateReads) Error!void {
     const taken = res.matched;
@@ -9860,8 +9863,7 @@ fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
         describeReplayed(res, node, taken.items);
         @panic("a shared match took other declarations than the full match");
     }
-    // (A rule of a scope is one that may match, unless it names what nothing above has: `generatedIn`.)
-    if (generated.with(res.generated) != generated) @panic("a shared match left out a generated pseudo-element that the full match finds");
+    if (res.generated != generated) @panic("a shared match found other generated pseudo-elements than the full match");
     if (!std.meta.eql(animated, .{ res.smil_entry, res.smil_computed })) @panic("a shared match took another animation's declarations than the full match");
     if (full.any_focus and !reads.any_focus or full.any_hover and !reads.any_hover or full.any_active and !reads.any_active or
         full.any_target and !reads.any_target or full.@"volatile" and !reads.@"volatile") @panic("a shared match does not depend on a state that the full match read");
@@ -10335,8 +10337,9 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
         const name = rule.pseudo orelse continue;
-        // (Nor is it a rule for another element of the path, which has the same above it.)
-        if (above.lacks(res, matcher, element, rule, name)) continue;
+        // (Nor is it a rule for another element of the path, which has the same above it. One of a scope is taken as matching for each of them, whatever it names: the
+        // names above are only looked at from some rule on, and what the first element of a path finds here is what the others take.)
+        if (rule.scope == null and above.lacks(res, matcher, element, rule, name)) continue;
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
