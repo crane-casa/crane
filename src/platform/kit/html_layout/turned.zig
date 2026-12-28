@@ -308,7 +308,12 @@ fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
 /// `longEnough` of the table in box `index`, whose lines go down where those of `index` go across.
 pub noinline fn tableLine(ctx: *block.Context, index: Index, said: f64) Allocator.Error!f64 {
     const own = ctx.tree.turnedIn(index);
-    return if (own == box_tree.none) said else longEnough(ctx, own, said);
+    if (own == box_tree.none) return said;
+    // (Asked as one of no known width, whoever asked it last.)
+    const offered = (try ctx.tree.keepItem(ctx.allocator, own)).offered;
+    ctx.tree.itemOf(own).?.offered = .{ .by_contents = true };
+    defer ctx.tree.itemOf(own).?.offered = offered;
+    return longEnough(ctx, own, said);
 }
 
 /// `line`, how long those of turned box `own` are to be, held by what the least and the largest height of `index` around it say by its contents: along the lines each of `min-content`,

@@ -6489,6 +6489,10 @@ test "a fuzz round that once differed (version 53): a vertical box with a ratio 
     try fuzzRoundWith(0xf2c3499d31e630fa, 53, .{ .marks = true, .changes = 40 });
 }
 
+test "a fuzz round that once ended the layout (version 53): a vertical table with a ratio that is as high as something says was asked for its lines before it had a record (GitHub #1431)" {
+    try fuzzRoundWith(0xbe2ec9ac07e8d0c7, 53, .{ .marks = false, .changes = 3 });
+}
+
 test "a fuzz round that once differed (version 53): the line of a vertical item of a grid was asked in another height than its width (GitHub #1431)" {
     try fuzzRoundWith(0xf31beadb409ada, 53, .{ .marks = false, .changes = 3 });
 }
