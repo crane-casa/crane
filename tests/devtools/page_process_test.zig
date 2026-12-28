@@ -1284,7 +1284,10 @@ test "V8's optimizing compiler makes code for a page's hot functions in the thir
     for ([_]bool{ false, true }) |processes| {
         const profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
         defer profile.release();
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = if (processes) .{ .keeps_one_ready = true } else null, .default_profile = profile });
+        const host: ?*browser.BrowserHost = if (processes) null else try .start(allocator, .{ .profile = profile });
+        defer if (host) |its| its.stop();
+        if (host) |its| _ = try its.createTab(.{});
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .page_processes = if (processes) .{ .keeps_one_ready = true } else null, .default_profile = profile });
         defer server.stop();
         var path_buffer: [96]u8 = undefined;
         const client = try cdp.Client.openWebSocket(allocator, server.port, try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()}), null);

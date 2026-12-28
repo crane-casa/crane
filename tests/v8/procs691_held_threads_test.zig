@@ -118,6 +118,8 @@ test "an engine that gets no thread collects, and compiles what it must, on its 
     const waiting: give_up.Deadline = .default();
     while (!ffi.v8_test_CompileSyncPoint_WaitUntilBlocked(compile, 50)) {
         _ = engine.runEngineTasks(page.agent);
+        // (V8's compilers come one after the other: what the first has made is used as the function runs again, and so gets hot for the next.)
+        try page.expect("ran", "for (let k = 0; k < 1000; k++) hot(1000); 'ran'");
         try waiting.check("a compile on a thread of its own");
     }
 }
