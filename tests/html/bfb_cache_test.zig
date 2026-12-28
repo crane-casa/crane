@@ -14,6 +14,7 @@
 const std = @import("std");
 const testing = std.testing;
 const give_up = @import("give_up");
+const loop_settle = @import("loop_settle.zig");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -341,6 +342,21 @@ test "the cache keeps at most its size, the oldest leaving first" {
     try fixture.turn(20);
     try testing.expectEqual(@as(usize, 2), fixture.cached());
     try testing.expect(!realm_a.hasEngine());
+}
+
+test "a page kept ahead leaves the cache as the page before it adds an entry and stays" {
+    const fixture = try Fixture.start(.{});
+    defer fixture.stop();
+    const bc = try fixture.openPopup("/a.html");
+    try fixture.goTo(bc, "location.href = '/b.html'", "/b.html");
+    const realm_b = activeRealm(bc).?;
+    try fixture.goTo(bc, "history.back()", "/a.html");
+    try testing.expectEqual(@as(usize, 1), fixture.cached());
+    // B's entry goes with the forward history: nothing leads to its page any more.
+    try fixture.goTo(bc, "history.pushState(1, '')", "/a.html");
+    try loop_settle.settle(fixture.browser);
+    try testing.expectEqual(@as(usize, 0), fixture.cached());
+    try testing.expect(!realm_b.hasEngine());
 }
 
 test "a page leaves the cache after its time to live, and a traversal back fetches it again" {
