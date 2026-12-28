@@ -375,25 +375,58 @@ test "the sweep: every accessor of a constructible object, read with its wraps f
     var said: std.ArrayListUnmanaged(u8) = .empty;
     defer said.deinit(testing.allocator);
     var members: usize = 0;
-    var lines = std.mem.tokenizeScalar(u8, list, '\n');
+    // The accessors of one fixture at once, each of an object of its own: what is left behind by any of them is left behind by all. Only
+    // then is each asked by itself, for its name (four full collections for each of the 1,500 were a sixth of this directory's instructions,
+    // GitHub #2043).
+    var rest: []const u8 = list;
+    while (rest.len != 0) {
+        const colon = std.mem.indexOfScalar(u8, rest, ':') orelse break;
+        const fixture = rest[0 .. colon + 1];
+        var end: usize = 0;
+        while (end < rest.len and std.mem.startsWith(u8, rest[end..], fixture)) end = if (std.mem.indexOfScalarPos(u8, rest, end, '\n')) |line_end| line_end + 1 else rest.len;
+        const entries = std.mem.trimEnd(u8, rest[0..end], "\n");
+        rest = rest[end..];
+        const accessors = std.mem.countScalar(u8, entries, '\n') + 1;
+        members += accessors;
+        const make_all = try std.fmt.allocPrint(testing.allocator, "globalThis.fx = Array.from({{ length: {d} }}, () => fixtures[{s}]()); 'made'", .{ accessors, fixture[0..colon] });
+        defer testing.allocator.free(make_all);
+        const read_all = try std.fmt.allocPrint(testing.allocator, "`{s}`.split('\\n').forEach((entry, i) => {{ try {{ void fx[i][entry.slice(entry.lastIndexOf('.') + 1)]; }} catch (e) {{}} }}); 'read'", .{entries});
+        defer testing.allocator.free(read_all);
+        const left = try leftBehind(page, scope, make_all, read_all);
+        if (left != 0 or std.mem.endsWith(u8, entries, known_together)) try nameThem(page, scope, entries, left, &leaking, &said);
+    }
+    std.debug.print("sweep: {d} accessors read with their wraps failing; {d} left objects owned by nothing{s}{s}\n", .{ members, leaking, if (leaking == 0) "" else ":", said.items });
+    try testing.expect(members > 1000);
+    try testing.expectEqual(@as(usize, 0), leaking);
+}
+
+/// The one fixture whose accessors leave something behind when they are read one after the other while memory is out, and nothing when one of
+/// them is read: a second port that cannot be wrapped is owned by nobody (GitHub #2092). The day it leaves nothing it fails here, to go.
+const known_together = "MessageChannel.port2";
+
+/// Asks each accessor of `entries`, which left `together` behind, by itself.
+fn nameThem(page: Page, scope: *runtime.BrowserScope, entries: []const u8, together: usize, leaking: *usize, said: *std.ArrayListUnmanaged(u8)) !void {
+    const leaking_before = leaking.*;
+    var lines = std.mem.tokenizeScalar(u8, entries, '\n');
     while (lines.next()) |entry| {
         const colon = std.mem.indexOfScalar(u8, entry, ':') orelse continue;
         const key = entry[colon + 1 ..];
         const dot = std.mem.lastIndexOfScalar(u8, key, '.') orelse continue;
-        members += 1;
         const make = try std.fmt.allocPrint(testing.allocator, "globalThis.fx = fixtures[{s}](); 'made'", .{entry[0..colon]});
         defer testing.allocator.free(make);
         const read = try std.fmt.allocPrint(testing.allocator, "(() => {{ try {{ void fx['{s}']; }} catch (e) {{}} return 'read'; }})()", .{key[dot + 1 ..]});
         defer testing.allocator.free(read);
         const left = try leftBehind(page, scope, make, read);
         if (left == 0) continue;
-        leaking += 1;
+        leaking.* += 1;
         std.debug.print("sweep: {s} left {d} platform object(s) owned by nothing ({s})\n", .{ key, left, keptChildShape(left) });
         try said.print(testing.allocator, " {s} left {d};", .{ key, left });
     }
-    std.debug.print("sweep: {d} accessors read with their wraps failing; {d} left objects owned by nothing{s}{s}\n", .{ members, leaking, if (leaking == 0) "" else ":", said.items });
-    try testing.expect(members > 1000);
-    try testing.expectEqual(@as(usize, 0), leaking);
+    if (leaking.* != leaking_before) return;
+    // Together they left something, and none of them by itself.
+    if (std.mem.endsWith(u8, entries, known_together) and together != 0) return;
+    leaking.* += 1;
+    try said.print(testing.allocator, " those of fixture {s} left {d} together;", .{ entries[0 .. std.mem.indexOfScalar(u8, entries, ':') orelse 0], together });
 }
 
 test "the binding frees a fresh result only when nothing else may own it: a pending-activity keep or a wrapper leaves it" {
