@@ -234,14 +234,16 @@ fn expectStops(comptime transport: enum { socket, shut_socket, pipe, pipe_of_soc
         if (std.mem.eql(u8, cdp.stringAt(info, "type").?, "page")) target = cdp.stringAt(info, "targetId").?;
     }
     var client: Client = try .over(arena, if (pipes) |p| try p.client(allocator) else try cdp.Client.openWebSocket(allocator, server.port, path, null), target);
+    // A browser context that goes with the client's connection.
+    const its = try client.getOf("", "Target.createBrowserContext", "{\"disposeOnDetach\":true}", "result.browserContextId");
     for (0..2) |_| try client.tell("Runtime.evaluate", std.fmt.comptimePrint("{{\"expression\":\"self.made = (self.made || 0) + 1; 'x'.repeat({d})\"}}", .{large}));
     var other: Client = try .over(arena, reads, target);
     const making: give_up.Deadline = .default();
     while (!std.mem.eql(u8, "2", other.get("Runtime.evaluate", "{\"expression\":\"String(self.made)\"}", "result.result.value") catch "none")) try making.check("two answers");
     if (transport == .shut_socket) {
         try client.socket.transport.socket.shutdown(testing.io, .send);
-        // (Meanwhile the server hears of it.)
-        try testing.expectEqualStrings("2", try other.get("Runtime.evaluate", "{\"expression\":\"String(self.made)\"}", "result.result.value"));
+        const hearing: give_up.Deadline = .default();
+        while (std.mem.indexOf(u8, try other.getOf("", "Target.getBrowserContexts", "{}", "result.browserContextIds"), its) != null) try hearing.check("the server to hear of it");
     }
 
     var stopped: std.atomic.Value(bool) = .init(false);

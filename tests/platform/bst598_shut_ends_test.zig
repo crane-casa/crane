@@ -1,5 +1,5 @@
 //! A client's connection is over in both directions as soon as this side says so (platform.devtoolsShutdown), whatever the client has done with its own
-//! side before. (A page's channel: page_process_test.zig.)
+//! side before.
 
 const std = @import("std");
 const testing = std.testing;
