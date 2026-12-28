@@ -10,6 +10,7 @@ const Glyf = @import("glyf.zig").Table;
 const Cff = @import("cff.zig").Table;
 const variations = @import("variations.zig");
 const ligatures = @import("ligatures.zig");
+const morx = @import("morx.zig");
 const substitutes = @import("substitutes.zig");
 pub const Feature = substitutes.Feature;
 const Map = @import("characters.zig").Map;
@@ -36,6 +37,8 @@ pub const Font = struct {
     place: variations.Place = .{},
     /// Its letters are in colours: small pictures, or layers of others.
     has_colours: bool = false,
+    /// How far below where the font says it the pictures of its letters stand, in em: macOS has its emoji an eighth lower (measured at 160 and 320 px in Safari 27.3), of which no table says a word.
+    sinks: f32 = 0,
     /// What that does to the widths, where a table says it.
     widths: ?struct { store: variations.Store, map: variations.Map } = null,
 
@@ -75,6 +78,7 @@ pub const Font = struct {
         for (colour_tables) |tag| if (tableOf(data, face, tag)) |_| {
             self.has_colours = true;
         } else |_| {};
+        if (self.has_colours and (@import("facts.zig").isNamed(data, which, "AppleColorEmoji") or @import("facts.zig").isNamed(data, which, ".AppleColorEmojiUI"))) self.sinks = 0.125;
         self.shapes = if (tableOf(data, face, "glyf")) |glyf| .{ .glyf = .{
             .glyf = glyf,
             .loca = try tableOf(data, face, "loca"),
@@ -143,6 +147,11 @@ pub const Font = struct {
     pub fn ligatureOf(self: *const Font, letters: []const u16) ?ligatures.Ligature {
         const found = self.ligatures.begins(letters) orelse return null;
         return if (found.glyph < self.glyph_count) found else null;
+    }
+
+    /// The letters that `letters` are shown by in a font of Apple's (morx.zig), into the front of them: how many they are. All of them in another font.
+    pub fn joined(self: *const Font, letters: []u16) usize {
+        return if (self.table("morx")) |table_| morx.applied(table_, letters) else |_| letters.len;
     }
 
     /// Whether it is a variable font with this axis.

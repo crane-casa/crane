@@ -90,7 +90,14 @@ pub fn isInColours(all: []const u21) bool {
 /// The one letter that `font` has for all of these; null where it has none.
 pub fn glyphOf(font: *const glyphs.Font, all: []const u21) ?u16 {
     // (A font may have a letter for the selector and join that too, or none.)
-    return joined(font, all, true) orelse joined(font, all, false);
+    return joined(font, all, true) orelse joined(font, all, false) orelse joinedByApple(font, all);
+}
+
+fn joinedByApple(font: *const glyphs.Font, all: []const u21) ?u16 {
+    var room: [Sequence.most]u16 = undefined;
+    for (all, room[0..all.len]) |cp, *glyph| glyph.* = font.glyphOf(cp);
+    const count = font.joined(room[0..all.len]);
+    return if (count == 1 and room[0] != 0) room[0] else null;
 }
 
 fn joined(font: *const glyphs.Font, all: []const u21, with_selectors: bool) ?u16 {

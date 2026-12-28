@@ -9,6 +9,7 @@
 //! | cff.zig | those of PostScript |
 //! | coloured.zig | letters in colours: small pictures, and layers of others |
 //! | ligatures.zig | one letter for several |
+//! | morx.zig | the same as Apple's own fonts have it |
 //! | substitutes.zig | one letter for another, where a style asks for it |
 //! | variations.zig | where a variable font stands, and what that adds to its numbers |
 //! | outline.zig | an outline, and how a bolder and a slanted one is made of it |
@@ -42,6 +43,7 @@ test {
     _ = @import("facts.zig");
     _ = @import("joining.zig");
     _ = @import("marks.zig");
+    _ = @import("morx.zig");
     _ = @import("coverage.zig");
     _ = @import("masks.zig");
     _ = @import("fitting.zig");

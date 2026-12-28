@@ -47,7 +47,11 @@ pub const Layers = struct {
 pub fn pictureOf(font: *const Font, glyph: u16, size: f32) ?Picture {
     if (!font.has_colours or glyph >= font.glyph_count) return null;
     if (font.table("CBLC")) |places| if (font.table("CBDT")) |data| return inBitmaps(places, data, glyph, size) catch null else |_| {} else |_| {}
-    if (font.table("sbix")) |strikes| return inStrikes(strikes, glyph, font.glyph_count, size) catch null else |_| {}
+    if (font.table("sbix")) |strikes| {
+        var own = (inStrikes(strikes, glyph, font.glyph_count, size) catch null) orelse return null;
+        own.top -= font.sinks;
+        return own;
+    } else |_| {}
     return null;
 }
 

@@ -384,3 +384,40 @@ pub fn layers(arena: Allocator) ![2]Table {
     try cpal.int(u32, &.{ 0, 2 });
     return .{ .{ "COLR", colr.all.items }, .{ "CPAL", cpal.all.items } };
 }
+
+/// `morx`: letters 5 and 6 are letter 13, and letter 4 is taken away.
+pub fn machine(arena: Allocator) ![]const u8 {
+    var plain: Bytes = .{ .arena = arena };
+    // A lookup table of single letters.
+    try plain.int(u16, &.{ 6, 4, 1, 4, 0, 0, 4, 0xFFFF });
+    var own: Bytes = .{ .arena = arena };
+    // Six classes: the four that are none of a letter's own, letter 5, letter 6; three states, the last of them behind letter 5.
+    const classes = 28;
+    const states = classes + 10;
+    const entries = states + 2 * 3 * 6;
+    const actions = entries + 4 * 6;
+    const components = actions + 8;
+    try own.int(u32, &.{ 6, classes, states, entries, actions, components, components + 14 });
+    try own.int(u16, &.{ 8, 5, 2, 4, 5 });
+    // Which entry each class has in each state: 1 takes letter 5, 3 takes letter 6 behind it, and what is taken away is passed over by 2.
+    try own.int(u16, &.{ 0, 0, 0, 0, 1, 0 });
+    try own.int(u16, &.{ 0, 0, 0, 0, 1, 0 });
+    try own.int(u16, &.{ 0, 0, 2, 0, 1, 3 });
+    try own.int(u16, &.{ 0, 0, 0, 2, 0x8000, 0, 2, 0, 0, 0, 0xA000, 0 });
+    // From the last one back: letter 6 has number 1, and letter 5 is where the one for both stands.
+    try own.int(u32, &.{ 0, 0x80000000 });
+    try own.int(u16, &.{ 0, 0, 0, 0, 0, 0, 1 });
+    try own.int(u16, &.{ 0, 13 });
+    var out: Bytes = .{ .arena = arena };
+    try out.int(u16, &.{ 3, 0 });
+    try out.int(u32, &.{1});
+    const parts = [_]struct { u32, []const u8 }{ .{ 4, plain.all.items }, .{ 2, own.all.items } };
+    var length: u32 = 16;
+    for (parts) |part| length += 12 + @as(u32, @intCast(part[1].len));
+    try out.int(u32, &.{ 1, length, 0, parts.len });
+    for (parts) |part| {
+        try out.int(u32, &.{ @intCast(12 + part[1].len), part[0], 1 });
+        try out.put(part[1]);
+    }
+    return out.all.items;
+}
