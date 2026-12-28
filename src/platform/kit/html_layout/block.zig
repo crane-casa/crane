@@ -1209,7 +1209,7 @@ pub fn readsHeight(ctx: *const Context, index: Index) void {
         // what such an item is offered: the height of an area is known after it was measured.)
         if (around.kind == .anonymous_block or around.kind == .inline_box) continue;
         // Quirks Mode 3.5: a `height` goes past a block that has none of its own.
-        if (ctx.quirks != .quirks or !style.height.has_percent or !passesQuirkHeight(around)) return;
+        if (ctx.quirks != .quirks or !style.height.has_percent or !passesQuirkHeight(ctx.tree, around)) return;
         if (around.style.height.kind == .length and !around.style.height.has_percent) return;
     }
 }
@@ -1388,7 +1388,7 @@ pub const Midway = struct {
         // what the box is in.)
         const ignored = box.kind == .anonymous_block;
         const around: [2]?f64 = .{ available.width, available.height };
-        const known: Known = if (ignored) .{ .box = index, .around = around, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = around, .height = known_height, .quirk_height = known_height orelse if (ctx.quirks == .quirks and passesQuirkHeight(box)) passedHeight(tree, index, available.quirk_height, margins, frame_v) else null };
+        const known: Known = if (ignored) .{ .box = index, .around = around, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = around, .height = known_height, .quirk_height = known_height orelse if (ctx.quirks == .quirks and passesQuirkHeight(tree, box)) passedHeight(tree, index, available.quirk_height, margins, frame_v) else null };
         const holds_table = holdsTable(tree, index);
         const sizes: ?Intrinsic = if (holds_table)
             try widthsAs(ctx, known)
@@ -1404,15 +1404,16 @@ pub const Midway = struct {
             // What its container makes of its sizes, or its insets; where that is one of
             // them the other is by its ratio.
             const width: ?f64 = if (given_width) |w| @max(0, w - frame_h) else if (stretched != null) style_mod.clamp(style, fill, style.min_width, style.max_width, cb_width, extra_h) else null;
+            const height_around = heightOfCell(tree, box) orelse available.height;
             // (In quirks mode a percentage of a height further up is one that is given.)
-            const further_up: ?f64 = if (available.height == null and height_basis != null) known_height else null;
-            const height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (placed_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else further_up;
+            const further_up: ?f64 = if (height_around == null and height_basis != null) known_height else null;
+            const height: ?f64 = if (given_height) |h| @max(0, h - frame_v) else if (placed_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_around, extra_v) else further_up;
             const size = if (style != box.style)
-                sizeAsStretched(box, style, own, .{ cb_width, available.height }, .{ extra_h, extra_v }, fill, .{ width, height })
+                sizeAsStretched(box, style, own, .{ cb_width, height_around }, .{ extra_h, extra_v }, fill, .{ width, height })
             else if (width == null and height == null)
-                replaced.contentSize(box, own, cb_width, available.height, extra_h, extra_v, fill)
+                replaced.contentSize(box, own, cb_width, height_around, extra_h, extra_v, fill)
             else
-                replaced.sizeOfItem(box, own, cb_width, available.height, extra_h, extra_v, width, height, fill);
+                replaced.sizeOfItem(box, own, cb_width, height_around, extra_h, extra_v, width, height, fill);
             content_width = size[0];
             replaced_height = size[1];
         } else if (given_width) |w| {
@@ -1913,6 +1914,20 @@ noinline fn stretchedStyle(ctx: *Context, index: Index, available: *const Availa
     return out;
 }
 
+/// What a percentage of the height of replaced box `box` is of where a length says how high the cell is that it is in: that length, however high the cell gets by what is beside it, so that the
+/// picture makes its row as high as it is in the end. (No text says so: Chrome 160, Firefox 162 and Safari 27.3; WPT css-tables/percent-height-replaced-in-percent-cell-002.html to -004.html.) Null for any other.
+fn heightOfCell(tree: *const Tree, box: *const Box) ?f64 {
+    if (!box.style.height.has_percent and !box.style.min_height.has_percent and !box.style.max_height.has_percent) return null;
+    var at = box.parent;
+    while (at != box_tree.none and (tree.get(at).kind == .anonymous_block or tree.get(at).kind == .inline_box)) at = tree.get(at).parent;
+    if (at == box_tree.none or tree.get(at).part() != .cell or box.out_of_flow.isPositioned()) return null;
+    const style = tree.get(at).style;
+    if (style.height.has_percent) return null;
+    const frame = Frame.of(style, 0);
+    const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse return null;
+    return style_mod.clamp(style, own, style.min_height, style.max_height, null, frame.extra);
+}
+
 /// The size of replaced box `box` as if its style were `style` (`stretchedStyle`).
 noinline fn sizeAsStretched(box: *const Box, style: *const LayoutStyle, natural: ?platform.NaturalSize, basis: struct { f64, ?f64 }, extra: [2]f64, fill: f64, given: [2]?f64) [2]f64 {
     var as = box.*;
@@ -2053,9 +2068,11 @@ fn percentHeightBasis(ctx: *const Context, box: *const Box, available: Available
 
 /// Whether Quirks Mode 3.5's walk goes on past auto-height `box`: a block
 /// container (not replaced, flow or flow-root inside) that is not
-/// absolutely positioned and not a table cell.
-fn passesQuirkHeight(box: *const Box) bool {
+/// absolutely positioned and not a table cell. Nor one right in a cell, of which the text says nothing: what is in it has no
+/// percentage of the cell's height (Chrome 160, Firefox 162 and Safari 27.3).
+fn passesQuirkHeight(tree: *const Tree, box: *const Box) bool {
     if (box.replaced != .no) return false;
+    if (box.parent != box_tree.none and tree.get(box.parent).part() == .cell) return false;
     if (box.out_of_flow.isPositioned()) return false;
     if (box.style.display.box == .internal) return false;
     return box.style.display.inner == .flow or box.style.display.inner == .flow_root;
@@ -3014,7 +3031,7 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
             const frame = Frame.of(style, 0);
             const own = style_mod.contentSize(style, style.height, null, frame.extra) orelse {
                 // Quirks Mode 3.5: a percentage goes past a block with none.
-                if ((passes or count != 0) and ctx.quirks == .quirks and passesQuirkHeight(box)) {
+                if ((passes or count != 0) and ctx.quirks == .quirks and passesQuirkHeight(tree, box)) {
                     if (box.html_role != .root and box.html_role != .body) continue;
                     if (count == inside.len) break null;
                     inside[count] = at;
@@ -3210,7 +3227,7 @@ noinline fn intrinsicOfItself(ctx: *Context, index: Index, out: *Intrinsic) Allo
         const pad = style_mod.paddings(style, 0);
         const extra_h = style_mod.sizingExtra(style, pad, style.border, true);
         const extra_v = style_mod.sizingExtra(style, pad, style.border, false);
-        const around = if (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) definiteHeight(ctx, box.parent) else null;
+        const around = if (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) heightOfCell(ctx.tree, box) orelse definiteHeight(ctx, box.parent) else null;
         // (One that is stretched has its width of that, and in quirks mode one of a
         // percentage of a height further up has it of that.)
         const further_up = if (around == null and ctx.quirks == .quirks and style.height.has_percent) heightIn(ctx, box.parent) else null;

@@ -3226,11 +3226,13 @@ pub const BoxToPaint = extern struct {
         /// The lines in the gaps of a grid, a flex or a multi-column container (`column-rule` and `row-rule`, CSS Gap Decorations 1). `box` is its content box, where that is scrolled to now.
         rules = 9,
         /// What of a part of a table is to be seen: nothing is written, and the answer is `background` for one that has a background, and `hides` for a cell that shows nothing where nothing is in it
-        /// (`empty-cells`).
+        /// (`empty-cells`). From bit `ranks` on four bits for each side: how strong the style of its border is where two that are as wide meet, 0 for none, 1 for `inset` and 8 for `double` (CSS Tables 3
+        /// 3.7.1.2).
         look = 10,
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;
+        pub const ranks = 8;
     };
 };
 

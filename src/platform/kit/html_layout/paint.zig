@@ -105,15 +105,14 @@ pub const Painter = struct {
         const order = try self.byDepth(given);
         const root = self.tree.root;
         _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
-        const last = try self.lastCells(order);
+        var ends = try self.tableEnds(order);
         try self.lastWithin(order);
         for (order, 0..) |index, at| {
             if (self.parted.items.len != 0) try self.partsBefore(index, at);
             try self.replacedBefore(index);
             try self.outlinesBefore(index);
             try self.one(index);
-            // The borders that two cells share are over the backgrounds of both, and under what is in them.
-            if (last.get(at)) |table| try self.tableEdges(table);
+            while (ends.len != 0 and ends[0].place == at) : (ends = ends[1..]) try self.tableEdges(ends[0].table);
         }
         if (self.parted.items.len != 0) try self.partsBefore(null, order.len);
         try self.replacedBefore(null);
@@ -251,31 +250,59 @@ pub const Painter = struct {
         return at;
     }
 
-    /// The tables whose borders collapse (table_borders.zig), each by the place in `order` of the last of its cells.
-    fn lastCells(self: *Painter, order: []const Index) Allocator.Error!std.AutoHashMapUnmanaged(usize, Index) {
-        var out: std.AutoHashMapUnmanaged(usize, Index) = .empty;
+    const TableEnd = struct { place: usize, table: Index, depth: u32 };
+
+    /// The tables whose borders collapse (table_borders.zig), by the place in `order` behind which these are painted: the last box of a block in each, for they are over the backgrounds and the borders
+    /// of all of those, and under what floats in it and is on its lines (no text says so: Chrome 160, Firefox 162 and Safari 27.3). Of two that end there the inner one is first.
+    fn tableEnds(self: *Painter, order: []const Index) Allocator.Error![]const TableEnd {
         const tree = self.tree;
-        if (tree.collapsing.count() == 0) return out;
-        var last: std.AutoHashMapUnmanaged(Index, usize) = .empty;
-        for (order, 0..) |index, at| if (tree.get(index).part() == .cell) {
-            const table = tree.tableOf(index) orelse continue;
-            if (tree.collapsing.contains(table)) try last.put(self.scratch(), table, at);
-        };
-        var it = last.iterator();
-        while (it.next()) |entry| try out.put(self.scratch(), entry.value_ptr.*, entry.key_ptr.*);
+        if (tree.collapsing.count() == 0) return &.{};
+        var ends: std.AutoArrayHashMapUnmanaged(Index, TableEnd) = .empty;
+        for (order, 0..) |index, place| {
+            const box = tree.get(index);
+            if (box.kind == .text or box.isInlineLevel() and !box.flags.block_line) continue;
+            var at = index;
+            while (at != box_tree.none) : (at = tree.get(at).parent) {
+                if (tree.collapsing.contains(at)) try ends.put(self.scratch(), at, .{ .place = place, .table = at, .depth = 0 });
+                if (hit_test.isInOnePlace(tree, at) or hit_test.layerOf(tree, at) != null) break;
+            }
+        }
+        const out = ends.values();
+        for (out) |*end| {
+            var at = tree.get(end.table).parent;
+            while (at != box_tree.none) : (at = tree.get(at).parent) end.depth += 1;
+        }
+        sorting.stable(TableEnd, out, {}, struct {
+            fn isBefore(_: void, a: TableEnd, b: TableEnd) bool {
+                return if (a.place != b.place) a.place < b.place else a.depth > b.depth;
+            }
+        }.isBefore);
         return out;
     }
 
     fn tableEdges(self: *Painter, table: Index) Error!void {
         const Places = struct {
-            painter: *const Painter,
+            painter: *Painter,
+            space: Turn,
 
             pub fn of(places: @This(), index: Index) Allocator.Error!Rect {
                 return places.painter.seenPlaceOf(index);
             }
+
+            /// How strong the style of each border of box `index` is, by the sides of the table's lines.
+            pub fn ranksOf(places: @This(), index: Index) Allocator.Error![4]u8 {
+                const painter = places.painter;
+                const nowhere: Rect = .{};
+                const said = painter.ask(index, .look, nowhere, .{ .whole = nowhere }) catch return error.OutOfMemory;
+                var out: [4]u8 = undefined;
+                for (&out, 0..) |*rank, side| rank.* = @intCast(said >> @intCast(platform.BoxToPaint.Part.ranks + 4 * side) & 15);
+                return places.space.sidesIn(u8, out);
+            }
         };
+        // (They are the table's: a cell that is hidden has them, and a hidden table has none, as in Chrome 160 and Firefox 162.)
+        if (self.tree.get(table).style.visibility != .visible) return;
         const space = self.linesIn(table);
-        for (try table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self })) |*strip| {
+        for (try table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self, .space = space })) |*strip| {
             const box = self.tree.get(strip.box);
             const node = if (box.html_role == .turned) self.tree.get(box.parent).node else box.node;
             if (node.id == 0) continue;

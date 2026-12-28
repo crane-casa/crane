@@ -54,8 +54,8 @@ fn resolve(tree: *Tree, allocator: Allocator, scratch: Allocator, index: Index) 
     const across = tracks.count;
     for (grid.rows, 0..) |*row, at| if (row.box != box_tree.none) edges.add(.{ .row = at, .column = 0, .rows = 1, .columns = across }, tree.nodeStyle(row.box));
     for (grid.groups) |*group| if (group.box != box_tree.none) edges.add(.{ .row = group.first, .column = 0, .rows = group.count, .columns = across }, tree.nodeStyle(group.box));
-    addColumns(tree, index, &edges, &tracks, .column);
-    addColumns(tree, index, &edges, &tracks, .column_group);
+    try addColumns(tree, index, &edges, &tracks, .column, null);
+    try addColumns(tree, index, &edges, &tracks, .column_group, null);
     edges.add(.{ .row = 0, .column = 0, .rows = grid.rows.len, .columns = across }, tree.nodeStyle(index));
 
     var user: User = .{ .tree = tree, .allocator = allocator, .scratch = scratch };
@@ -85,7 +85,7 @@ fn forget(tree: *Tree, allocator: Allocator, scratch: Allocator, changed: *std.A
 
 /// What the columns of table `index` say, those that are `part`: "COL borders have precedence over COLGROUP borders" where they are as wide, which is no matter
 /// here, and both are of all rows.
-fn addColumns(tree: *const Tree, index: Index, edges: *Edges, tracks: *const Tracks, part: box_tree.Part) void {
+fn addColumns(tree: *const Tree, index: Index, edges: *Edges, tracks: *const Tracks, part: box_tree.Part, places: anytype) Allocator.Error!void {
     var at: usize = 0;
     var it = tree.children(index);
     while (it.next()) |child| {
@@ -96,13 +96,13 @@ fn addColumns(tree: *const Tree, index: Index, edges: *Edges, tracks: *const Tra
         while (inner.next()) |column| {
             const count = tree.spanOf(column).columns;
             // (One `col` over many columns is as many, each with its borders.)
-            edges.box = column;
+            try edges.of(column, places);
             if (part == .column) edges.addEach(tracks, at, count, tree.nodeStyle(column));
             at += count;
         }
         if (at == from) at += tree.spanOf(child).columns;
         if (own != part) continue;
-        edges.box = child;
+        try edges.of(child, places);
         if (part == .column) edges.addEach(tracks, from, at - from, tree.nodeStyle(child)) else edges.addColumns(tracks, from, at - from, tree.nodeStyle(child));
     }
 }
@@ -112,8 +112,8 @@ pub const Strip = struct { box: Index, side: u8, rect: platform.Rect };
 
 /// The borders of table `index`, whose borders collapse, each once: from `places`, the border boxes of its cells, which meet in the middle of them. In `scratch`.
 ///
-/// Whose a border is: the widest one's, and of two that are as wide the one's that comes first of a cell, a row, a group of them, a column, a group of these and the table (3.7.1.2). The text
-/// asks the style of the two before that ("double, solid, dashed, dotted, ridge, outset, groove, inset"). APPROXIMATION: that is not asked here.
+/// Whose a border is: the widest one's, of two that are as wide the one's whose style is the first of "double, solid, dashed, dotted, ridge, outset, groove, inset" (`places.ranksOf`), and of two of
+/// one style the one's that comes first of a cell, a row, a group of them, a column, a group of these and the table (3.7.1.2).
 pub fn strips(tree: *Tree, allocator: Allocator, scratch: Allocator, index: Index, places: anytype) Allocator.Error![]const Strip {
     const grid = try table.gridOf(tree, allocator, scratch, index);
     const tracks: Tracks = try .of(tree, scratch, index, &grid);
@@ -128,7 +128,7 @@ pub fn strips(tree: *Tree, allocator: Allocator, scratch: Allocator, index: Inde
     @memset(ys, nan);
     for (grid.rows, 0..) |*row, at| for (grid.cells[row.first..][0..row.count]) |*cell| {
         const area = tracks.under(cell, at);
-        edges.box = cell.box;
+        try edges.of(cell.box, places);
         edges.add(area, tree.nodeStyle(cell.box));
         edges.leaveInside(area);
         const place = try places.of(cell.box);
@@ -138,18 +138,22 @@ pub fn strips(tree: *Tree, allocator: Allocator, scratch: Allocator, index: Inde
         ys[area.row] = place.y;
         ys[@min(grid.rows.len, area.row + area.rows)] = place.y + place.height;
     };
+    // (No cell may begin in a row, where all that it has are of rows above it.)
+    for (grid.rows, 0..) |*row, at| if (row.box != box_tree.none and std.math.isNan(ys[at])) {
+        ys[at] = (try places.of(row.box)).y;
+    };
     const across = tracks.count;
     for (grid.rows, 0..) |*row, at| if (row.box != box_tree.none) {
-        edges.box = row.box;
+        try edges.of(row.box, places);
         edges.add(.{ .row = at, .column = 0, .rows = 1, .columns = across }, tree.nodeStyle(row.box));
     };
     for (grid.groups) |*group| if (group.box != box_tree.none) {
-        edges.box = group.box;
+        try edges.of(group.box, places);
         edges.add(.{ .row = group.first, .column = 0, .rows = group.count, .columns = across }, tree.nodeStyle(group.box));
     };
-    addColumns(tree, index, &edges, &tracks, .column);
-    addColumns(tree, index, &edges, &tracks, .column_group);
-    edges.box = index;
+    try addColumns(tree, index, &edges, &tracks, .column, places);
+    try addColumns(tree, index, &edges, &tracks, .column_group, places);
+    try edges.of(index, places);
     edges.add(.{ .row = 0, .column = 0, .rows = grid.rows.len, .columns = across }, tree.nodeStyle(index));
 
     var out: std.ArrayList(Strip) = .empty;
@@ -162,17 +166,21 @@ pub fn strips(tree: *Tree, allocator: Allocator, scratch: Allocator, index: Inde
     for (0..grid.rows.len + 1) |row| for (0..across) |column| {
         const high = Edges.seen(edges.above(row, column).*);
         const owner = edges.owners.?[0][row * across + column];
-        if (high <= 0 or owner.box == box_tree.none or std.math.isNan(ys[row]) or std.math.isNan(xs[column]) or std.math.isNan(xs[column + 1])) continue;
+        if (high <= 0 or owner.box == box_tree.none or std.math.isNan(ys[row]) or std.math.isNan(xs[column])) continue;
+        // (Columns that no cell begins behind are one here. APPROXIMATION: what a `col` among them says of its own is not seen.)
+        var next = column + 1;
+        while (next < across and std.math.isNan(xs[next])) next += 1;
+        if (std.math.isNan(xs[next])) continue;
         // Up to the outer edge of the borders that it meets, so that no corner is left out.
         var ends: [2]f64 = undefined;
-        for (&ends, [2]usize{ column, column + 1 }) |*end, at| {
+        for (&ends, [2]usize{ column, next }) |*end, at| {
             var most: f64 = 0;
             if (row != 0) most = @max(most, Edges.seen(edges.before(row - 1, at).*));
             if (row != grid.rows.len) most = @max(most, Edges.seen(edges.before(row, at).*));
             end.* = most / 2;
         }
-        const from = @min(xs[column], xs[column + 1]) - if (edges.rtl) ends[1] else ends[0];
-        const until = @max(xs[column], xs[column + 1]) + if (edges.rtl) ends[0] else ends[1];
+        const from = @min(xs[column], xs[next]) - if (edges.rtl) ends[1] else ends[0];
+        const until = @max(xs[column], xs[next]) + if (edges.rtl) ends[0] else ends[1];
         try out.append(scratch, .{ .box = owner.box, .side = owner.side, .rect = .{ .x = from, .y = ys[row] - high / 2, .width = until - from, .height = high } });
     };
     return out.items;
@@ -248,8 +256,16 @@ const Edges = struct {
     /// Whose border each of them is, for who draws them (`strips`): the box that is added is `box`.
     owners: ?[2][]Owner = null,
     box: Index = box_tree.none,
+    /// How strong the style of each side of `box` is, by the page's sides.
+    ranks: [4]u8 = @splat(0),
 
-    const Owner = struct { box: Index = box_tree.none, side: u8 = 0 };
+    const Owner = struct { box: Index = box_tree.none, side: u8 = 0, rank: u8 = 0 };
+
+    /// What is added from here on is box `index`'s.
+    fn of(self: *Edges, index: Index, places: anytype) Allocator.Error!void {
+        self.box = index;
+        if (@TypeOf(places) != @TypeOf(null)) self.ranks = try places.ranksOf(index);
+    }
 
     /// Wider than any: `hidden`, which "takes precedence over all other conflicting borders" (3.7.1.1).
     const hidden = std.math.inf(f64);
@@ -281,13 +297,14 @@ const Edges = struct {
     }
 
     fn join(self: *Edges, edge: *f64, width: f64, side: usize) void {
-        if (std.math.isNan(edge.*) or width <= edge.*) return;
+        if (std.math.isNan(edge.*) or width < edge.*) return;
+        const is_wider = width > edge.*;
         edge.* = width;
         const owners = self.owners orelse return;
-        const own: Owner = .{ .box = self.box, .side = @intCast(side) };
         const at = @intFromPtr(edge);
         const first = @intFromPtr(self.across.ptr);
-        if (at >= first and at < first + self.across.len * @sizeOf(f64)) owners[0][(at - first) / @sizeOf(f64)] = own else owners[1][(at - @intFromPtr(self.down.ptr)) / @sizeOf(f64)] = own;
+        const owner = if (at >= first and at < first + self.across.len * @sizeOf(f64)) &owners[0][(at - first) / @sizeOf(f64)] else &owners[1][(at - @intFromPtr(self.down.ptr)) / @sizeOf(f64)];
+        if (is_wider or self.ranks[side] > owner.rank and owner.box != box_tree.none) owner.* = .{ .box = self.box, .side = @intCast(side), .rank = self.ranks[side] };
     }
 
     /// The box of `style` is around `area`.

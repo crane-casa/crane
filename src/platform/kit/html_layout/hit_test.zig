@@ -223,6 +223,12 @@ fn holdsItems(container: *const Box) bool {
     return container.isFlexContainer() or (container.style.display.inner == .grid and container.isFrame() and container.replaced == .no and container.html_role != .input_button);
 }
 
+/// Whether all of the flow in box `index` is painted at the place of that (`inOnePlace`).
+pub fn isInOnePlace(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
+    return box.out_of_flow.isFloat() or box.kind == .atomic_inline or isItem(tree, box);
+}
+
 /// Whether `box` is one: painted as an inline-block is, and by its `z-index` though it
 /// is not positioned (CSS Flexbox 1 5.4, CSS Grid 1 17). (An absolutely positioned one
 /// is none.)

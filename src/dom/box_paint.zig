@@ -424,7 +424,22 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         .look => {
             const Part = platform.BoxToPaint.Part;
             const has_background = box_picture.color.used(style, .background_color).alpha > 0 or style.get(.background_image) != .keyword;
-            return @intCast(@as(i32, if (has_background) Part.background else 0) | @as(i32, if (style.keyword(.empty_cells) == .hide) Part.hides else 0));
+            var said: u32 = @as(u32, if (has_background) Part.background else 0) | @as(u32, if (style.keyword(.empty_cells) == .hide) Part.hides else 0);
+            for ([_]Longhand{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }, 0..) |side, at| {
+                const rank: u32 = switch (style.keyword(side)) {
+                    .double => 8,
+                    .solid => 7,
+                    .dashed => 6,
+                    .dotted => 5,
+                    .ridge => 4,
+                    .outset => 3,
+                    .groove => 2,
+                    .inset => 1,
+                    else => 0,
+                };
+                said |= rank << @intCast(Part.ranks + 4 * at);
+            }
+            return said;
         },
         .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
         .marker => try besideItem(asked, &it),
