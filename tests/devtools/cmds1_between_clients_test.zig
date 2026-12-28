@@ -12,6 +12,7 @@ const Turns = mcp.client.Client.Turns;
 const Harness = @import("mcp1_harness.zig").Harness;
 const FirstPage = @import("cmds1_first_page_site.zig");
 const give_up = @import("give_up");
+const page_events = @import("page_events.zig");
 
 const Meanwhile = struct {
     h: *Harness,
@@ -306,4 +307,25 @@ test "navigate_page names the dialog that the next page opens, behind the questi
     errdefer std.debug.print("{s}\n", .{said.text});
     for ([_][]const u8{ "Accepted a beforeunload dialog.", "# Open dialog\nalert: hello." }) |text| try testing.expect(std.mem.indexOf(u8, said.text, text) != null);
     try expect(&h, "handle_dialog", "{\"pageId\":1,\"action\":\"accept\"}", "Successfully accepted the dialog");
+}
+
+test "back says that its time is over where the page does not say in it where it has been" {
+    const site = try page_events.Site.start(testing.allocator, &.{ .{ "/a", "<!doctype html><title>a</title>", "" }, .{ "/b", "<!doctype html><title>b</title>", "" }, .{ "/slow", "", "" } });
+    defer site.stop();
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    const arena = h.arena.allocator();
+    for ([_][]const u8{ "a", "b" }) |name| try expect(&h, "navigate_page", try std.fmt.allocPrint(arena, "{{\"pageId\":1,\"url\":\"http://127.0.0.1:{d}/{s}\"}}", .{ site.listener.port(), name }), "Successfully navigated");
+    // Its thread stands in a script that waits for the server.
+    site.hold("/slow");
+    defer site.letGo();
+    try h.evaluateBetweenCalls("setTimeout(() => { const request = new XMLHttpRequest(); request.open('GET', '/slow', false); request.send() }), 1");
+    try testing.expect(site.awaitHeld());
+    const limit = give_up.assertedTimeout(300, "the tool's own limit is what the answer has to name");
+    const said = try h.tool("navigate_page", try std.fmt.allocPrint(arena, "{{\"pageId\":1,\"type\":\"back\",\"timeout\":{d}}}", .{limit}));
+    errdefer std.debug.print("{s}\n", .{said.text});
+    try testing.expect(std.mem.startsWith(u8, said.text, "Unable to navigate back in the selected page: Navigation timeout of 300 ms exceeded."));
+    site.letGo();
+    try expect(&h, "navigate_page", "{\"pageId\":1,\"type\":\"back\"}", "Successfully navigated back");
 }
