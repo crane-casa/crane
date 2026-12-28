@@ -112,10 +112,12 @@ const window_agent_hooks: engine.HostHooks = blk: {
 /// oom418-1]). Record only, from inside the engine's collection on the
 /// Browser's thread: the AgentHost's flag. The Browser's loop reads it as the
 /// killed script unwinds into it - after the task and before any wait - and
-/// ends; its host then ends the Browser (`crashed`).
+/// ends; its host then ends the Browser (`crashed`). In a process of its own
+/// it ends with that, here and now (BrowserConfig.exit_when_crashed).
 fn windowAgentExceededMemoryLimit(hook_host: ?*anyopaque, _: *engine.Agent) void {
     const agent_host: *@import("html").agent_host.AgentHost = @ptrCast(@alignCast(hook_host orelse return));
     agent_host.noteMemoryLimitExceeded();
+    if (agent_host.exit_when_crashed) |status| platform.endProcess(status);
 }
 
 /// Browser configuration options
@@ -256,6 +258,10 @@ pub const BrowserConfig = struct {
     /// worker's), never the process (GH #418). Null, the default: the
     /// engine's own ceiling, which it sizes from the machine's memory.
     js_memory_limit: ?usize = null,
+    /// The Browser has the process to itself (a page's own, GitHub #691): where
+    /// its window agent's script reaches its memory limit the process ends at
+    /// once, with this status.
+    exit_when_crashed: ?u8 = null,
     /// Whether the Browser's realms expose the testing APIs - the TestUtils
     /// Standard's TestUtils namespace, TestUtils.gc() (GitHub #601). Off by
     /// default: the Standard's section 3 lets them be enabled only "in
@@ -707,6 +713,7 @@ pub const Browser = struct {
 
         const agent_host = try memory.create(@import("html").agent_host.AgentHost);
         agent_host.* = @import("html").agent_host.AgentHost.init(memory);
+        agent_host.exit_when_crashed = config.exit_when_crashed;
         errdefer {
             agent_host.deinit();
             memory.destroy(agent_host);

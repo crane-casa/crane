@@ -60,6 +60,8 @@ pub const Options = struct {
     /// Whether the process has connections of its own: a page's process asks its browser's for
     /// all that goes over the network, and starts none of what those need.
     has_network: bool = true,
+    /// It is a page's process, or one of a site's workers: engine.EngineOptions.agents_end_together.
+    agents_end_together: bool = false,
 };
 
 pub const Error = error{
@@ -156,13 +158,13 @@ pub const Process = struct {
             process_start.end();
             return error.PlatformStartFailed;
         };
-        var start: EngineStart = .{};
+        var start: EngineStart = .{ .options = .{ .agents_end_together = options.agents_end_together } };
         if (options.runs_pages) {
             startEngine(&start, options.snapshot_path) catch |err| {
                 process_start.end();
                 return err;
             };
-            if (!start.taken) engine.initializeEngine(.{}) catch {
+            if (!start.taken) engine.initializeEngine(start.options) catch {
                 process_start.end();
                 return error.EngineStartFailed;
             };
@@ -301,6 +303,8 @@ pub fn hasStreamingOpaqueResponseParser() bool {
 /// The engine, started with the snapshot of the first candidate it takes
 /// (engine.initializeEngine refuses a blob this build cannot restore).
 const EngineStart = struct {
+    /// All but the snapshot.
+    options: engine.EngineOptions = .{},
     /// The engine started from a snapshot.
     taken: bool = false,
     /// A taken FILE's bytes, OWNED by Process.allocator; null for the
@@ -311,20 +315,27 @@ const EngineStart = struct {
     /// the engine takes it.
     fn offerFile(self: *EngineStart, path: []const u8) bool {
         const bytes = readSnapshot(Process.allocator, path) orelse return false;
-        engine.initializeEngine(.{ .snapshot = bytes }) catch {
+        self.initializeWith(bytes) catch {
             Process.allocator.free(bytes);
             return false;
         };
-        self.* = .{ .taken = true, .owned = bytes };
+        self.taken = true;
+        self.owned = bytes;
         return true;
     }
 
     /// Start the engine with the snapshot built into the program, BORROWED
     /// for the process's life: static data, never freed.
     fn offerEmbedded(self: *EngineStart, bytes: []const u8) bool {
-        engine.initializeEngine(.{ .snapshot = bytes }) catch return false;
-        self.* = .{ .taken = true };
+        self.initializeWith(bytes) catch return false;
+        self.taken = true;
         return true;
+    }
+
+    fn initializeWith(self: *const EngineStart, bytes: []const u8) engine.Error!void {
+        var options = self.options;
+        options.snapshot = bytes;
+        return engine.initializeEngine(options);
     }
 };
 

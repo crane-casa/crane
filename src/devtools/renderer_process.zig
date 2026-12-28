@@ -80,7 +80,7 @@ pub const LogSink = struct {
 pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const stream = try platform.inheritedPageChannel();
     // The engine and the hooks, before anybody has said which page it will be.
-    _ = try browser.Process.init(.{ .has_network = false });
+    _ = try browser.Process.init(.{ .has_network = false, .agents_end_together = true });
     try live(allocator, stream, true, hooks);
     platform.endProcess(0);
 }
@@ -203,6 +203,7 @@ const RendererProcess = struct {
         @import("html").window.browsing_context.startContextIdsAt(first_id);
         var config = settings.config();
         config.away = self.away;
+        if (self.own_process) config.exit_when_crashed = crashed_exit;
         self.host = try host_bridge.BrowserHost.start(self.allocator, config);
     }
 

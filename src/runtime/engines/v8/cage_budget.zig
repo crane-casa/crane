@@ -334,6 +334,9 @@ pub const Budget = struct {
     /// wanted, and no ceiling has been given back since (`reclaimed`): full
     /// collections reclaim.
     short: std.atomic.Value(bool) = .init(false),
+    /// engine.EngineOptions.agents_end_together: how much an agent that does not
+    /// hear of its end may still have (memory_limit.mostRaises).
+    agents_end_together: std.atomic.Value(bool) = .init(false),
     /// Test builds: agents checked in the middle of their end, and how many
     /// of them a nudge would still have reached (memory_limit.uninstall).
     ending_checks: std.atomic.Value(usize) = .init(0),
