@@ -394,6 +394,12 @@ pub const Box = struct {
         return @bitCast(std.hash.Wyhash.hash(0, text));
     }
 
+    /// Whether such a box, or one of a row's label, was made of `text`, and its lines are. (The bits of the two hashes, not their values: a hash compared as a float
+    /// could be NaN.)
+    pub fn saysText(self: *const Box, text: []const u8) bool {
+        return @as(u64, @bitCast(self.cache.width)) == @as(u64, @bitCast(textHash(text)));
+    }
+
     /// Whether its element's children have no box: it is replaced, or a button,
     /// an option or a picture whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
@@ -941,6 +947,23 @@ pub const RoomBeside = struct {
     const nan = std.math.nan(f64);
 };
 
+/// How high a box came out in a room between floats, which leave it less so far down.
+pub const TooHigh = struct {
+    height: f64,
+    /// `Tree.pass` when it did, or `heard`.
+    pass: u64,
+
+    /// Another layout says so that this one is held to (root.zig `hearTooHigh`).
+    pub const heard = std.math.maxInt(u64);
+
+    pub const Key = struct {
+        /// Its element: the box may be made again in the same pass.
+        node: u64,
+        /// How wide the room is, as bits.
+        width: u64,
+    };
+};
+
 /// A document's boxes. Its lists are the Browser's general allocator's, not
 /// an arena's: an arena keeps every buffer a growing list outgrows, and the
 /// tree is updated in place for as long as the document lives ([ruling
@@ -1024,6 +1047,14 @@ pub const Tree = struct {
     /// The room between floats of each box that was laid out in one (block.zig
     /// `besideFloats`; `Flags.beside_floats`): it is laid out again when that is another one.
     rooms: std.AutoArrayHashMapUnmanaged(Index, RoomBeside) = .empty,
+    /// The rooms beside floats that a box was too high for (block.zig `offeredLess`), in a document with size containers: what is in one is of its size, and may be low
+    /// again in the room that it has then, so that there would be room for it in the first one once more. No box is offered such a room again as long as the pass goes on, nor
+    /// after it until something in the box is another one (`tooHighFor`; GitHub #2074).
+    /// (Of a style that is another one and comes to the same in the room that the box has now, `1cqw` for `10cqw` where that is 0 wide, the layout hears nothing: the box stays
+    /// where it is then, though it would have room in the first one. So it is in Chrome 160.)
+    too_high: std.AutoArrayHashMapUnmanaged(TooHigh.Key, TooHigh) = .empty,
+    /// The pass that is running: `DocumentLayout.epoch`.
+    pass: u64 = 0,
     /// The boxes whose first line, or whose last one, a box around them has end with its letters (`Flags.beside_floats` of each): laid out again where that asks
     /// for something else, or for nothing.
     trimmed: std.AutoArrayHashMapUnmanaged(Index, Trims) = .empty,
@@ -1173,6 +1204,7 @@ pub const Tree = struct {
         self.content_shifts.deinit(allocator);
         self.legend_rooms.deinit(allocator);
         self.rooms.deinit(allocator);
+        self.too_high.deinit(allocator);
         self.trimmed.deinit(allocator);
         self.line_areas.deinit(allocator);
         self.suppressed.deinit(allocator);
@@ -2177,6 +2209,34 @@ pub const Tree = struct {
     /// `rooms` of `index`; null for a box that stands beside no float.
     pub fn setRoom(self: *Tree, allocator: Allocator, index: Index, room: ?RoomBeside) Allocator.Error!void {
         if (room) |one| try self.rooms.put(allocator, index, one) else _ = self.rooms.swapRemove(index);
+    }
+
+    /// Box `index` came out `height` high in a room between floats that is `width` wide, too high for it.
+    pub fn setTooHigh(self: *Tree, allocator: Allocator, index: Index, width: f64, height: f64) Allocator.Error!void {
+        const box = self.get(index);
+        if (self.containers == 0 or box.node.id == 0) return;
+        try self.too_high.put(allocator, .{ .node = box.node.id, .width = @bitCast(width) }, .{ .height = height, .pass = self.pass });
+    }
+
+    /// How high it was there, where that is still true (`too_high`).
+    pub fn tooHighFor(self: *Tree, index: Index, width: f64) ?f64 {
+        if (self.too_high.count() == 0) return null;
+        const box = self.get(index);
+        const key: TooHigh.Key = .{ .node = box.node.id, .width = @bitCast(width) };
+        const kept = self.too_high.get(key) orelse return null;
+        if (kept.pass == self.pass or kept.pass == TooHigh.heard or (box.flags.laid_out and !box.flags.needs_layout)) return kept.height;
+        _ = self.too_high.swapRemove(key);
+        return null;
+    }
+
+    /// A pass begins, of the `whole` document or of what was reported.
+    pub fn forgetTooHigh(self: *Tree, whole: bool) void {
+        var i = self.too_high.count();
+        while (i > 0) {
+            i -= 1;
+            if (self.too_high.values()[i].pass == TooHigh.heard) continue;
+            if (whole or self.of(.{ .id = self.too_high.keys()[i].node }) == null) self.too_high.swapRemoveAt(i);
+        }
     }
 
     /// `trimmed` of `index`: nothing for any other box.
@@ -3559,11 +3619,14 @@ pub const Builder = struct {
     fn naturalOf(self: *Builder, node: LayoutNode, replaced: Replaced) Allocator.Error!platform.NaturalSize {
         return switch (replaced) {
             .image, .video, .image_input, .svg => self.reader.naturalSize(node),
-            .canvas => .{
-                .has_width = true,
-                .has_height = true,
-                .width = try self.integer(node, "width") orelse 300,
-                .height = try self.integer(node, "height") orelse 150,
+            .canvas => natural: {
+                const own = self.reader.naturalSize(node);
+                break :natural if (own.has_width) own else .{
+                    .has_width = true,
+                    .has_height = true,
+                    .width = try self.integer(node, "width") orelse 300,
+                    .height = try self.integer(node, "height") orelse 150,
+                };
             },
             .text_input => .{ .width = try self.number(node, "size", 20) },
             // Which of them it is.
@@ -3586,11 +3649,15 @@ pub const Builder = struct {
     /// absent or invalid.
     fn integer(self: *Builder, node: LayoutNode, name: []const u8) Allocator.Error!?f64 {
         const raw = (try self.reader.attribute(node, name)) orelse return null;
-        const value = std.mem.trimStart(u8, raw, " \t\n\r\x0c");
+        var value = std.mem.trimStart(u8, raw, " \t\n\r\x0c");
+        // "(The "+" is ignored, but it is not conforming.)" And of the numbers with the other sign 0 alone is not less than 0.
+        const is_minus = std.mem.startsWith(u8, value, "-");
+        if (is_minus or std.mem.startsWith(u8, value, "+")) value = value[1..];
         var end: usize = 0;
         while (end < value.len and std.ascii.isDigit(value[end])) end += 1;
         if (end == 0) return null;
-        return @floatFromInt(std.fmt.parseInt(u32, value[0..end], 10) catch return null);
+        const parsed = std.fmt.parseInt(u32, value[0..end], 10) catch return null;
+        return if (is_minus and parsed != 0) null else @floatFromInt(parsed);
     }
 
     /// CSS 2 9.2.1.1's anonymous block boxes through the subtree of `index`.
@@ -3866,6 +3933,22 @@ pub fn shownOf(tree: *const Tree, reader: source_mod.Reader, index: Index) text_
     if (tree.get(around).style.picture_count == 0) return text;
     const first, const last = betweenPictures(tree, around, index);
     return text.part(first, last);
+}
+
+/// The same for the lines that are made of it now. Where the text is written nowhere in the document and is another one than the box was made of, the layout hears of
+/// it later in the pass, and it may be the old one again by then: so the box is of neither (`Box.textHash`), and is laid out once more when it is asked about. (A size
+/// container in another one is as wide as that at first, and then as wide as a rule says that asks for the other's size: what is in it is written for the one width
+/// and for the other in one pass.)
+pub fn shownForLines(tree: *const Tree, reader: source_mod.Reader, index: Index) text_metrics.Text {
+    const box = tree.get(index);
+    if (tree.given_text != null or box.node.id != 0 or box.node_kind != .text) return shownOf(tree, reader, index);
+    const around = boxWithText(tree, index) orelse return .{};
+    // (Beside pictures it has a part of what is written.)
+    const in_parts = tree.get(around).style.picture_count != 0;
+    if (in_parts and !box.saysText(reader.text(tree.get(around).node))) box.cache.width = std.math.nan(f64);
+    const text = shownOf(tree, reader, index);
+    if (!in_parts and !box.saysText(text.own)) box.cache.width = std.math.nan(f64);
+    return text;
 }
 
 /// The box whose node has the text that box `index` has: itself, or the nearest one around it that has a node.

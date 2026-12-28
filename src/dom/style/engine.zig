@@ -5851,14 +5851,15 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                         if (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, is_root)) {
                             serial = old.serial;
                             child_explicit_inheritance = old.child_explicit_inheritance;
-                            // Its own values moved (a style change event): the base
-                            // serial advances, as it does at every change - only the
-                            // serial its children compare stays. The same style
-                            // keeps both.
-                            if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
+                            // Both numbers are for its children, and they keep their styles: a
+                            // change that is none for them is not outstanding either. They would
+                            // take the next frame of an animation above for it, and begin
+                            // transitions there.
+                            base_serial = old.base_serial;
                         }
                     } else if (childrenHear(engine, document, e, entry.node, old.style, resolved.style, is_root, !told_alone)) {
                         serial = old.serial;
+                        base_serial = old.base_serial;
                         child_explicit_inheritance = old.child_explicit_inheritance;
                         children_heard = true;
                     }
@@ -6503,9 +6504,10 @@ const Known = struct {
         if (keepsSerial(old, &prepared.key, above.parent_serial)) {
             if (outcome.same_below) {
                 serial = before.serial;
-                if (outcome.same_itself) base_serial = before.base_serial;
+                base_serial = before.base_serial;
             } else if (childrenHear(engine, prepared.document, element, node, before.style, outcome.style, false, by != .update)) {
                 serial = before.serial;
+                base_serial = before.base_serial;
                 children_heard = true;
             }
         }
@@ -6607,6 +6609,7 @@ const Known = struct {
             .rendered = outcome.rendered,
         });
         if (outcome.layout_same) state.layout.restorePseudo(name, layout_was) else if (laid_out and by != .layout) @import("../layout_source.zig").changed(element, .style);
+        if (laid_out and before.rendered != .no and outcome.rendered == .no) state.layout.own = true;
         if (outcome.is_moved) @import("../layout_source.zig").changed(element, .transform);
         if (engine.resourceState()) |resources| resources.styleMade(element, true, before.style, outcome.style, before.rendered != outcome.rendered, false);
     }
@@ -6640,7 +6643,7 @@ const Known = struct {
                     made = selector_matching.StyleMatcher.in(root, reads, has_cache) orelse return .{ .unfit = true };
                     break :make &made.?;
                 };
-                const holds = matcher.isIn(node, step.rule.own_states) and matcher.matchesCandidate(node, step.rule.complex, name);
+                const holds = mayMake(matcher, node, step.rule, name);
                 said.note(holds);
                 if (!holds) continue;
             }
@@ -6759,7 +6762,6 @@ noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reade
         .layout_same = layout_same,
         .is_moved = is_moved,
         .same_below = same_below and same_customs,
-        .same_itself = cached.style == resolved.style or cached.style.nonInheritedEqual(resolved.style),
         .customs_moved = same_below and !same_customs,
     });
 }
@@ -7370,6 +7372,8 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .rendered = resolved.rendered,
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
+    // (One that went is no child of the element's when the layout reads those, which it may do for another reason: that is the element's to say, `LayoutRead.listed`.)
+    if (laid_out and had != null and had.?.rendered != .no and resolved.rendered == .no) state.layout.own = true;
     if (laid_out and !layout_same and had != null) if (res.counts) |counts| try counts.wentBy(element, false);
     if (is_moved) @import("../layout_source.zig").changed(element, .transform);
     return &state.pseudoCached(p).?.cached;
@@ -9733,7 +9737,7 @@ noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.
         if (step.retest) {
             replay.noteRetest();
             const matcher = replay.matcherOf() orelse return;
-            const holds = matcher.isIn(node, step.rule.own_states) and matcher.matchesCandidate(node, step.rule.complex, name);
+            const holds = mayMake(matcher, node, step.rule, name);
             if (res.notes) replay.said.note(holds);
             if (!holds) continue;
         }
@@ -10359,19 +10363,25 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
-            if (recording and (std.mem.eql(u8, name, "marker") or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
+            if (recording and (std.mem.eql(u8, name, "marker") or sheet_mod.declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null or @as(u8, @bitCast(rule.own_states)) != 0);
             continue;
         }
         // ::before and ::after only from a rule that declares `content`.
         if (!std.mem.eql(u8, name, "marker") and !sheet_mod.declaresContent(try rule.declarations(contents))) continue;
         if (recording) matcher.matcher.state_reads.?.beyond_path = false;
-        const holds = matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
+        const holds = mayMake(matcher, node, rule, name);
         if (recording) {
             const retest = matcher.matcher.state_reads.?.beyond_path;
             if (holds or retest) try noteGeneratedStep(res, rule, retest);
         }
         if (holds) found.* = found.with(.of(name));
     }
+}
+
+/// Whether `rule`, one for the pseudo-element `name`, may be one of `node`'s: asked alike of the element whose rules are written down for its path and of each that takes them.
+/// A rule of a scope is taken for one, in the states that it says: outside of the scope its selector says something else.
+fn mayMake(matcher: *selector_matching.StyleMatcher, node: *NodeBase, rule: *const RuleData, name: []const u8) callconv(hot) bool {
+    return matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
 }
 
 fn noteGeneratedStep(res: *Resolution, rule: *const RuleData, retest: bool) Error!void {

@@ -10,6 +10,7 @@
 //! (Copyright 2025 Google LLC, Apache-2.0; THIRD_PARTY_NOTICES.md).
 
 const std = @import("std");
+const json_reader = @import("../../json_reader.zig");
 const Allocator = std.mem.Allocator;
 const registry = @import("../tools.zig");
 const Context = registry.Context;
@@ -142,7 +143,7 @@ fn detailed(ctx: *Context, page: *Page, message: *console.Message) !struct { tex
     var stack_text: ?[]const u8 = null;
     var arg_texts: std.ArrayList([]const u8) = .empty;
     if (message.uncaught) {
-        const details = try std.json.parseFromSliceLeaky(std.json.Value, arena, message.detail_json, .{});
+        const details = try json_reader.parse(arena, message.detail_json);
         const symbolized = try fromDetails(ctx, page, details.object, 0);
         text = symbolized.message;
         if (symbolized.stack_json) |s| {
@@ -150,7 +151,7 @@ fn detailed(ctx: *Context, page: *Page, message: *console.Message) !struct { tex
             if (formatted.len != 0) stack_text = formatted;
         }
     } else {
-        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, message.detail_json, .{});
+        const parsed = try json_reader.parse(arena, message.detail_json);
         var resolved: std.ArrayList([]const u8) = .empty;
         if (parsed == .array) for (parsed.array.items, 0..) |arg, i| {
             const value = resolveArg(ctx, page, arg) catch |err| switch (err) {
@@ -251,7 +252,7 @@ fn messageStack(ctx: *Context, page: *Page, message: *console.Message) !?Message
         if (message.stack_json.len == 0) return null;
         return .{ .stack_json = message.stack_json, .cause_lines = &.{} };
     }
-    const details = try std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, message.detail_json, .{});
+    const details = try json_reader.parse(ctx.arena, message.detail_json);
     const symbolized = try fromDetails(ctx, page, details.object, 0);
     const stack = symbolized.stack_json orelse return null;
     return .{ .stack_json = stack, .cause_lines = try causeLines(ctx, page, symbolized.cause) };
@@ -389,7 +390,7 @@ fn ensureStackSourceMaps(ctx: *Context, page: *Page, stack_json: []const u8) !vo
     if (stack_json.len == 0) return;
     const state = &page.logpoints;
     _ = state.pollLoads();
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, stack_json, .{}) catch return;
+    const parsed = json_reader.parse(ctx.arena, stack_json) catch return;
     if (parsed != .object) return;
 
     var need_wait = false;
@@ -440,7 +441,7 @@ fn findScriptIndex(state: *const lp.State, script_id: []const u8, url: []const u
 
 fn stackLinesResolved(arena: Allocator, state: *const lp.State, stack_json: []const u8, lines: *std.ArrayList([]const u8)) !void {
     if (stack_json.len == 0) return;
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, stack_json, .{}) catch return;
+    const parsed = json_reader.parse(arena, stack_json) catch return;
     if (parsed != .object) return;
     var fragment: ?std.json.ObjectMap = parsed.object;
     var first = true;

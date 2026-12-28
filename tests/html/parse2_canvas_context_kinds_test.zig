@@ -14,7 +14,7 @@ fn kinds() !void {
         \\    let got; try { got = run(); } catch (error) { got = error.name; }
         \\    if (got !== want) failures.push(what + ' is ' + String(got) + ', not ' + String(want));
         \\  };
-        \\  const missing = ['webgl', 'experimental-webgl', 'webgl2', 'bitmaprenderer', 'webgpu'];
+        \\  const missing = ['webgl', 'experimental-webgl', 'webgl2', 'webgpu'];
         \\  const unknown = ['', '2D', '2d ', 'webgl3', 'webkit-3d', 'constructor', 'toString'];
         \\  for (const kind of [...missing, ...unknown]) {
         \\    const canvas = document.createElement('canvas');
@@ -27,7 +27,7 @@ fn kinds() !void {
         \\    same('2d again after ' + kind, () => canvas.getContext('2d'), context);
         \\  }
         \\  // The kind of an OffscreenCanvas is an enumeration: a kind that Crane has not is null there too, an unknown one a TypeError.
-        \\  for (const kind of ['webgl', 'webgl2', 'bitmaprenderer', 'webgpu']) {
+        \\  for (const kind of ['webgl', 'webgl2', 'webgpu']) {
         \\    const canvas = new OffscreenCanvas(2, 2);
         \\    same('offscreen, ' + kind, () => canvas.getContext(kind), null);
         \\    const context = canvas.getContext('2d');

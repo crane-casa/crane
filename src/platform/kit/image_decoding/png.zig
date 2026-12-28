@@ -8,8 +8,9 @@
 //!   the five filter types (9.2-9.4), tRNS (11.3.1.1);
 //! - the static image only: of an APNG, the default image (the IDAT data);
 //!   acTL, fcTL and fdAT are ancillary and skipped;
-//! - no colour management: gAMA, cHRM, sRGB, iCCP, cICP, mDCV, cLLI and sBIT
-//!   are skipped, and samples are delivered as stored (decision 19);
+//! - samples are delivered as stored; `said` finds what the file says of
+//!   their colours, cICP or iCCP (GitHub #2011), for kit/image_colors. gAMA,
+//!   cHRM, mDCV, cLLI and sBIT are skipped;
 //! - 16-bit samples rescaled to 8 by 13.12's "most accurate" equation,
 //!   floor(v * 255 / 65535 + 0.5), after tRNS is compared exactly (13.12);
 //!   sub-8-bit greys by the same equation (v * 255 / (2^depth - 1));
@@ -43,6 +44,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const platform = @import("platform");
 const inflate = @import("kit_inflate");
+const image_colors = @import("kit_image_colors");
 const hot = invariant.hot;
 
 const ImageError = platform.ImageError;
@@ -131,6 +133,36 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
 pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!platform.ImageMetadata {
     return decodeDatastream(.header, .failing, bytes, limits);
 }
+
+/// What the file says of its colours (4.3): cICP before iCCP, and that before what says that they are sRGB's. The chunks stand before the image data (5.6); of one with a
+/// bad CRC nothing is read.
+pub fn said(arena: std.mem.Allocator, file: []const u8) error{OutOfMemory}!image_colors.Said {
+    var profile: ?[]const u8 = null;
+    var at: usize = signature.len;
+    while (at + 12 <= file.len) {
+        const length = std.mem.readInt(u32, file[at..][0..4], .big);
+        const kind = file[at + 4 ..][0..4];
+        if (file.len - at - 12 < length or std.mem.eql(u8, kind, "IDAT")) break;
+        const data = file[at + 8 ..][0..length];
+        at += 12 + @as(usize, length);
+        const is_codes = std.mem.eql(u8, kind, "cICP");
+        if (!is_codes and !std.mem.eql(u8, kind, "iCCP")) continue;
+        if (inflate.crc32(&.{ kind, data }) != std.mem.readInt(u32, file[at - 4 ..][0..4], .big)) continue;
+        // 11.3.2.6: the colours of a PNG are RGB (0) in the full range (1).
+        if (is_codes and data.len == 4 and data[2] == 0 and data[3] == 1) return .{ .cicp = .{ .primaries = data[0], .transfer = data[1] } };
+        if (!is_codes and profile == null) profile = data;
+    }
+    // 11.3.2.3: a name, how it is packed (0: deflate), and the profile. As much of it as those have that this reads.
+    const packed_ = profile orelse return .nothing;
+    const name = std.mem.indexOfScalar(u8, packed_[0..@min(packed_.len, 80)], 0) orelse return .nothing;
+    if (packed_.len < name + 2 or packed_[name + 1] != 0) return .nothing;
+    const room = try arena.alloc(u8, most_of_profile);
+    const read = inflate.zlib(room, packed_[name + 2 ..]);
+    return if (read.end == .invalid) .nothing else .{ .icc = room[0..read.len] };
+}
+
+/// The curves and the primaries of a profile stand in its first few thousand bytes.
+const most_of_profile = 1 << 18;
 
 /// The data of the IDAT chunks, one after the other (10.1): of a single one
 /// where they are, of several in a copy.
