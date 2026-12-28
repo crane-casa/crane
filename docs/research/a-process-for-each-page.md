@@ -95,6 +95,21 @@ Medians of five starts, small pages, each of a site of its own, all processes of
 
 "Copied" is what the trial is to show: it is worked out from the contents of the waiting process's memory.
 
+**On macOS** a process of its own costs more than on Linux: 8.5 MB for a small page, of which the engine's heap has 2.2, Crane's and the engine's own blocks 2.5, and what Apple's libraries write as they start 1. It was 12 before the constants stopped being written at each start (GitHub #1219) and before such a process had one pool of blocks for all processors (`MallocSpaceEfficient`). Footprint of all processes, medians, small pages, each of a site of its own:
+
+| | Crane, one process | Crane, a process each | Chrome 160 | Firefox 162 | Safari 27.3 |
+|---|---|---|---|---|---|
+| one page, MB | 14 | 25 | 245 | 724 | 88 |
+| ten pages, MB | 51 | 101 | 450 | 1,000 | 320 |
+| 100 pages, MB | 170 | 863 | 2,373 | 4,338 | 2,617 |
+| the next tab with 100 there, ms | 6 | 12 | 18 | 35 | 55 |
+| 1,000 pages on a Mac of 16 GB, MB | 732 | 8,585 | 19,537 | not tried | not tried |
+| the next tab with 1,000 there, ms | 8 | 19 | 162 | | |
+| swapped by then, MB | 0 | 0 | 927 | | |
+| one crash of 1,000 pages takes | all | one | one | those of its site | one |
+
+(16 GB: a Mac of 24 with 8 of them held. Firefox's pages of one site share four processes, so 100 pages of one site have 1,012 MB there.) The system ended none of the 1,000 pages, Crane's nor Chrome's: macOS compresses memory and then swaps, and ends programs once it has no room for that. One of Chrome's that had rested took 2.5 s to answer, Crane's a millisecond. With at most 32 processes 100 pages of Crane's have 362 MB, and with at most 16, 236.
+
 ## The pieces
 
 A to D are who works on it; pieces of different letters go on beside each other. Pieces 1 to 7 are in one tree and land together.
