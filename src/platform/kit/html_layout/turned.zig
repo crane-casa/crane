@@ -110,6 +110,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.Asked
         tree.itemOf(own).?.offered = given;
         _ = try block.layoutBlockLevel(ctx, own, was, .normal);
     }
+    // (What is stale in it is so in what is around it: `Tree.invalidateOverflow` stops at the first one that is.)
+    if (!tree.get(own).flags.overflow_valid) tree.invalidateOverflow(index);
     return block.evenly(width);
 }
 

@@ -1051,7 +1051,7 @@ pub const Layout = struct {
                     if (doc.tree.contents.get(at.id)) |entry| if (entry.skips) break :skipped true;
                     continue;
                 }).style;
-                break :skipped around.content_visibility_hidden or (around.details and !around.details_open);
+                break :skipped around.content_visibility_hidden or (around.details and !around.details_open) or (around.details_own and doc.tree.skipsHolder(doc.tree.of(at).?));
             }
         };
         if (!skipped) return null;

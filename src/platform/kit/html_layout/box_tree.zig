@@ -1565,6 +1565,13 @@ pub const Tree = struct {
         return style.content_visibility_hidden and !self.lays_out_skipped;
     }
 
+    /// Whether nobody sees what is in ::details-content of `index`, a details element that has a style for that. (APPROXIMATION: of an element with a box.)
+    pub fn skipsHolder(self: *const Tree, index: Index) bool {
+        var at = self.get(self.insideOf(index)).last_child;
+        while (at != none) : (at = self.get(at).prev_sibling) if (self.get(at).node_kind == .details_content) return self.get(at).style.content_visibility_hidden;
+        return false;
+    }
+
     /// Whether `index` is in contents that a box around it skips.
     pub fn isSkipped(self: *const Tree, index: Index) bool {
         if (!self.lays_out_skipped) return false;
