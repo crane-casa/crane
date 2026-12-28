@@ -596,6 +596,27 @@ test "a home that goes fails the fetches that it was to answer, and a page that 
     try all.page.init(&all.browser);
 }
 
+test "a browser context goes while a fetch of its waits for a worker whose process never comes" {
+    // Its worker is on its way there, or is not yet: the Manager's thread goes on for as long as the Manager does.
+    for ([_]bool{ true, false }) |is_on_its_way| {
+        var all: All = undefined;
+        try all.start();
+        _ = try controlled(&all.browser, &all.page, &all.home);
+        all.home.end();
+        const request = try get("/asked");
+        defer request.deinit();
+        const call = try ask(&all.page, request);
+        defer call.release();
+        const waiting: give_up.Deadline = .default();
+        if (is_on_its_way) while (all.browser.asked.load(.acquire) == 0) try waiting.check("a home to be asked for");
+        try all.page.settle();
+        all.page.end();
+        all.other.end();
+        all.browser.deinit();
+        try testing.expect(call.take() == null);
+    }
+}
+
 test "a process that speaks of what is not its own is no page's" {
     var all: All = undefined;
     try all.start();
