@@ -1527,9 +1527,9 @@ fn noteAttributesRead(resolved: Resolved) void {
 /// of a box is divided by it again (html.layout_reads).
 fn zoomOf(resolved: Resolved, style_values: *const ComputedStyle) f64 {
     if (!style_values.flags.zoomed) return 1;
-    if (resolved.nodeBase()) |node| if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
-        rare.zoom_laid_out = true;
-    } else |_| {};
+    if (resolved.nodeBase()) |node| if (node.documentBase()) |document| {
+        document.documentBits().zoom_laid_out = true;
+    };
     return @import("zoom.zig").ofStyle(resolved.node, style_values, resolved.pseudo != .none);
 }
 

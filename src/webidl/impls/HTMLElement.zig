@@ -450,7 +450,7 @@ pub fn get_offsetLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    return offsetSize(instance, .width);
+    return offsetSize(instance, dom.instance_bridge.getNodeBase(instance) orelse return 0, .width);
 }
 
 /// Getter for offsetHeight (CSSOM View 7): as offsetWidth.
@@ -458,7 +458,7 @@ pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    return offsetSize(instance, .height);
+    return offsetSize(instance, dom.instance_bridge.getNodeBase(instance) orelse return 0, .height);
 }
 
 fn offsetParentOf(instance: *runtime.Instance) ?*runtime.Instance {
@@ -509,10 +509,10 @@ fn placeOf(instance: *runtime.Instance) Place {
 }
 
 /// A size of the border box, the renderer's; 0 with no box. It alone: no
-/// position or offsetParent (GitHub #585).
-fn offsetSize(instance: *runtime.Instance, comptime size: enum { width, height }) i32 {
-    const box = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return rounded(@field(box.offset, @tagName(size)) / dom.zoom.used(instance));
+/// position or offsetParent (GitHub #585). `node` is the element's.
+fn offsetSize(instance: *runtime.Instance, node: *const dom.NodeBase, comptime size: enum { width, height }) i32 {
+    const box = @import("html").layout_reads.boxSizeOf(instance, node) orelse return 0;
+    return rounded(@field(box.offset, @tagName(size)) / dom.zoom.usedOf(instance, node));
 }
 
 // The same as direct members (codegen/direct_members.zig).
@@ -531,11 +531,11 @@ pub fn direct_offsetLeft(element: *const dom.NodeBase) error{AskGeneric}!i32 {
 }
 
 pub fn direct_offsetWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
-    return offsetSize(try measured(element), .width);
+    return offsetSize(try measured(element), element, .width);
 }
 
 pub fn direct_offsetHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
-    return offsetSize(try measured(element), .height);
+    return offsetSize(try measured(element), element, .height);
 }
 
 /// A CSS px value as a long: rounded to the nearest, as Blink's

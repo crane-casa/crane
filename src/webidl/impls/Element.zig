@@ -1493,7 +1493,7 @@ fn clientLength(instance: *runtime.Instance, node: *const dom.NodeBase, comptime
         if (length == .x or length == .y or !isNextToDocument(node)) return 0;
         return lengthOfWindow(instance, node, if (length == .width) .width else .height, .client);
     };
-    return roundedLength(@field(size.client, @tagName(length)) / dom.zoom.used(instance));
+    return roundedLength(@field(size.client, @tagName(length)) / dom.zoom.usedOf(instance, node));
 }
 
 /// A length of the element's scrolling area, the renderer's; 0 with no box.
@@ -1502,7 +1502,7 @@ fn scrollLength(instance: *runtime.Instance, node: *const dom.NodeBase, comptime
         if (!isNextToDocument(node)) return 0;
         return lengthOfWindow(instance, node, if (length == .width) .width else .height, .scroll);
     };
-    return roundedLength(@field(box, "scroll_" ++ @tagName(length)) / dom.zoom.used(instance));
+    return roundedLength(@field(box, "scroll_" ++ @tagName(length)) / dom.zoom.usedOf(instance, node));
 }
 
 /// What an element without a box says where it stands for the window: the root element, or in quirks
