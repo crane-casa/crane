@@ -44,7 +44,6 @@ fn stepsFault(list: *const List, filter: *const root.Filter) ?[]const u8 {
                 if (!(n[2] >= 0 and n[2] < n[0] and n[3] >= 0 and n[3] < n[1])) return "a kernel without a middle";
             },
             .image => if (!(n[0] >= 0 and n[0] < @as(f32, @floatFromInt(list.images.len))) or n[3] < 0 or n[4] < 0) return "a picture that is not there",
-            .pattern => if (!(n[0] >= 0 and n[0] < @as(f32, @floatFromInt(t.patterns.len))) or @floor(n[0]) != n[0]) return "a pattern that is not there",
             .tile => if (n[2] < 0 or n[3] < 0) return "a tile that is none",
             else => {},
         }
@@ -156,14 +155,6 @@ fn commandsFault(list: *const List, range: Range, patterns: usize, level: u32) ?
                     const paint = &table[command.index].paint;
                     if (paint.kind == .pattern and (paint.index >= patterns or t.patterns[paint.index].level >= level)) return "a pattern that uses itself";
                 }
-                // (So may the filters that something is seen through.)
-                if (comptime op == .layer) for ([_]Range{ table[command.index].filters, table[command.index].backdrop_filters }) |filters| {
-                    for (root.some(t.filters, filters)) |*filter| if (filter.kind == .steps) for (root.some(t.steps, filter.steps)) |*step| {
-                        if (step.op != .pattern) continue;
-                        const index: u32 = @intFromFloat(step.numbers[0]);
-                        if (index >= patterns or t.patterns[index].level >= level) return "a pattern that uses itself";
-                    };
-                };
             },
         }
     }
