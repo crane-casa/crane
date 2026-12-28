@@ -222,8 +222,8 @@ const Rect = @FieldType(@FieldType(Shape, "data"), "rect");
 /// corner radii (an omitted radius is zero).
 fn mixInsets(allocator: Allocator, a: Rect, b: Rect, m: Mix) Allocator.Error!?Rect {
     if (a.kind != .inset or b.kind != .inset) return null;
-    const qa = linearQuad(a) orelse return null;
-    const qb = linearQuad(b) orelse return null;
+    const qa = linearQuad(a) orelse return mixInsetValues(allocator, a, b, m);
+    const qb = linearQuad(b) orelse return mixInsetValues(allocator, a, b, m);
     var q: [4]Linear = undefined;
     for (&q, qa, qb) |*out, x, y| out.* = .{
         .percentage = x.percentage * m.ka + y.percentage * m.kb,
@@ -231,24 +231,59 @@ fn mixInsets(allocator: Allocator, a: Rect, b: Rect, m: Mix) Allocator.Error!?Re
         .has_percent = x.has_percent or y.has_percent,
         .has_px = x.has_px or y.has_px,
     };
-    var radii: ?components.Radius = null;
-    if (a.radii != null or b.radii != null) {
-        const zero: components.Radius = @splat(@splat(Value.px(0)));
-        const ra = a.radii orelse zero;
-        const rb = b.radii orelse zero;
-        var out: components.Radius = undefined;
-        var made: usize = 0;
-        var done = false;
-        defer if (!done) for (0..made) |i| out[i / 4][i % 4].release();
-        while (made < 8) : (made += 1) {
-            const x = ra[made / 4][made % 4];
-            const y = rb[made / 4][made % 4];
-            out[made / 4][made % 4] = interpolation.nonNegative((try interpolation.mixLengthPercentage(allocator, x, m.ka, y, m.kb)) orelse return null);
-        }
-        done = true;
-        radii = out;
+    return .{ .kind = .inset, .coordinates = .{ .computed = q }, .radii = if (a.radii == null and b.radii == null) null else try mixInsetRadii(allocator, a, b, m) orelse return null };
+}
+
+/// `mixInsets` where an offset is a sum: what rect() and xywh() compute to is, `calc(100% - 80px)`.
+fn mixInsetValues(allocator: Allocator, a: Rect, b: Rect, m: Mix) Allocator.Error!?Rect {
+    var q: components.Quad = undefined;
+    var made: usize = 0;
+    var done = false;
+    defer if (!done) for (q[0..made]) |value| value.release();
+    while (made < 4) : (made += 1) {
+        const x = (try offsetOf(allocator, a, made)) orelse return null;
+        defer x.release();
+        const y = (try offsetOf(allocator, b, made)) orelse return null;
+        defer y.release();
+        q[made] = (try interpolation.mixLengthPercentage(allocator, x, m.ka, y, m.kb)) orelse return null;
     }
-    return .{ .kind = .inset, .coordinates = .{ .computed = q }, .radii = radii };
+    const radii = if (a.radii == null and b.radii == null) null else try mixInsetRadii(allocator, a, b, m) orelse return null;
+    done = true;
+    return .{ .kind = .inset, .coordinates = .{ .computed_values = q }, .radii = radii };
+}
+
+/// OWNED: offset `i` of a computed inset.
+fn offsetOf(allocator: Allocator, rect: Rect, i: usize) Allocator.Error!?Value {
+    switch (rect.coordinates) {
+        .computed_values => |q| {
+            q[i].retain();
+            return q[i];
+        },
+        .computed => |q| {
+            const px: Value = .{ .length = .px(q[i].px) };
+            const part: Value = .{ .length = .percent(q[i].percentage) };
+            if (!q[i].has_percent) return px;
+            return if (q[i].px == 0) part else try interpolation.mixLengthPercentage(allocator, part, 1, px, 1);
+        },
+        .specified => return null,
+    }
+}
+
+fn mixInsetRadii(allocator: Allocator, a: Rect, b: Rect, m: Mix) Allocator.Error!?components.Radius {
+    const zero: components.Radius = @splat(@splat(Value.px(0)));
+    const ra = a.radii orelse zero;
+    const rb = b.radii orelse zero;
+    var out: components.Radius = undefined;
+    var made: usize = 0;
+    var done = false;
+    defer if (!done) for (0..made) |i| out[i / 4][i % 4].release();
+    while (made < 8) : (made += 1) {
+        const x = ra[made / 4][made % 4];
+        const y = rb[made / 4][made % 4];
+        out[made / 4][made % 4] = interpolation.nonNegative((try interpolation.mixLengthPercentage(allocator, x, m.ka, y, m.kb)) orelse return null);
+    }
+    done = true;
+    return out;
 }
 
 /// A computed inset's four offsets as px + percentage sums; null for one
