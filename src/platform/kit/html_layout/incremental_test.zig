@@ -367,7 +367,7 @@ fn dumpContentEnds(tree: *root.box_tree.Tree) void {
 /// What else `style` says, but for initial values.
 fn dumpRest(style: *const LayoutStyle) void {
     const initial: LayoutStyle = .{};
-    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "justify_content", "align_items", "align_content", "row_gap", "column_gap", "align_self", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows" }) |name| {
+    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "align_items", "align_content", "row_gap", "column_gap", "align_self", "justify_self", "justify_items", "justify_content", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows" }) |name| {
         const value = @field(style, name);
         // (A width of columns that is `auto` is no number, which is equal to none.)
         if (!std.meta.eql(value, @field(initial, name)) and (@TypeOf(value) != f64 or value == value)) switch (@TypeOf(value)) {
@@ -6486,6 +6486,29 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
         if (node.namespace == .svg) node.style.display = .{ .box = .none };
     }
     try chooseModes(&f.tree, rand, TestTree.document.id, modes[0], modes);
+    chooseEdges(&f.tree, TestTree.document.id, .{});
+}
+
+/// An item whose lines do not lie along those of the others that it shares a baseline with has that made of one of its edges, and which one that is the page says and not its lines (block.zig
+/// `standOf`, flex.zig `baselineOf`): it asks for something else here.
+fn chooseEdges(tree: *TestTree, id: u64, around: LayoutStyle) void {
+    for (tree.at(id).children.items) |child| {
+        const style = &tree.at(child).style;
+        for ([_]*platform.LayoutAlign{ &style.justify_items, &style.align_items }, [_]bool{ true, style.display.inner == .flex and isColumn(style) }) |own, is_across| if (is_across) withoutBaseline(own);
+        if (Turn.of(style.writing_mode).crosses == Turn.of(around.writing_mode).crosses) {
+            withoutBaseline(&style.justify_self);
+            if (around.display.inner == .flex and isColumn(&around)) withoutBaseline(&style.align_self);
+        }
+        chooseEdges(tree, child, if (style.display.box == .contents) around else style.*);
+    }
+}
+
+fn isColumn(style: *const LayoutStyle) bool {
+    return style.flex_direction == .column or style.flex_direction == .column_reverse;
+}
+
+fn withoutBaseline(own: *platform.LayoutAlign) void {
+    if (own.position == .baseline or own.position == .last_baseline) own.position = .start;
 }
 
 /// What is in `id` has the lines of that, or some others.
