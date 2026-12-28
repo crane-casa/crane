@@ -1,7 +1,7 @@
 //! Page.printToPDF (GitHub #717): the page on paper as a PDF file. PrintHandler of Chrome 160, whose words and limits these are, each asked of it; Firefox 162 and Safari 27.3 have no such protocol, and
 //! print with their own defaults (WebDriver's Print Page, 17.3).
 //!
-//! What the page loads only where it comes near the window is loaded first, as Chrome does, and the answer waits for that. A document has no tags yet, whatever `generateTaggedPDF` says.
+//! What the page loads only where it comes near the window is loaded first, as Chrome does, and the answer waits for that, and for the frame that the page has coming. A document has no tags yet, whatever `generateTaggedPDF` says.
 
 const std = @import("std");
 const invariant = @import("invariant");
@@ -56,7 +56,7 @@ pub fn printToPDF(session: *PageSession, params: P.printToPDF.Params, reply: Rep
     const browser = session.browser orelse return session.fail("Printing is not available");
     const request = try read(session, params);
     const as_stream = (params.transferMode orelse .ReturnAsBase64) == .ReturnAsStream;
-    if (page_print.loadAll(browser, session.tab)) wait: {
+    if (page_print.loadAll(browser, session.tab) or page_print.hasFrameComing(browser, session.tab)) wait: {
         const allocator = session.allocator;
         const prints = &session.states.Page.prints;
         try prints.ensureUnusedCapacity(allocator, 1);

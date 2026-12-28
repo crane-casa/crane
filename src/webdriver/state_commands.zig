@@ -102,18 +102,64 @@ fn wholeNumber(value: std.json.Value, least: f64, out: *?i32) bool {
 // 17: screen capture
 // ============================================================================
 
-/// Take Screenshot (17.1) of what the window shows, and Take Element Screenshot (17.2) of what is in the box of `element`: a PNG file in base64.
+/// Take Screenshot (17.1) of what the window shows, and Take Element Screenshot (17.2) of what is in the box of `element`: a PNG file in base64. "When the user agent is next to run the animation frame
+/// callbacks": where a frame is coming, the picture is that frame's.
 pub fn screenshot(remote: *RemoteEnd, element: ?*Instance, completion: Completion) void {
     // Step 1: the current top-level browsing context no longer open: no such window.
     const top = remote.openContextById(remote.top orelse return remote_end.failWith(completion, no_such_window)) orelse
         return remote_end.failWith(completion, no_such_window);
     const allocator = remote.allocator;
-    var request: browser_mod.page_picture.Request = .{};
     if (element) |node| {
         // 17.2 step 5: "Scroll into view the element."
         if (interfaces.Element.call_scrollIntoView(node, .notPassed())) |result| {
             (engine.Owned{ .value = result }).release();
         } else |_| {}
+    }
+    const wait = allocator.create(PictureWait) catch return remote_end.failWith(completion, out_of_memory);
+    wait.* = .{ .remote = remote, .completion = completion, .top = top.id, .element = if (element) |node| .to(node) else null, .coming = null };
+    remote.picture_waits.append(allocator, wait) catch {
+        allocator.destroy(wait);
+        return remote_end.failWith(completion, out_of_memory);
+    };
+    wait.coming = browser_mod.page_picture.Coming.of(remote.browser, top.id, allocator, wait, PictureWait.over) catch null;
+    if (wait.coming == null) PictureWait.over(wait);
+}
+
+/// A screenshot that waits for the page's next frame.
+pub const PictureWait = struct {
+    remote: *RemoteEnd,
+    completion: Completion,
+    top: u64,
+    element: ?dom.same_object.Link,
+    coming: ?*browser_mod.page_picture.Coming,
+
+    fn over(context: *anyopaque) void {
+        const self: *PictureWait = @ptrCast(@alignCast(context));
+        const remote, const completion, const top, const element = .{ self.remote, self.completion, self.top, self.element };
+        self.end();
+        if (element) |link| if (!link.isLive()) return remote_end.failWith(completion, .{ .code = .stale_element_reference, .message = "the element is no longer there" });
+        takePicture(remote, top, if (element) |link| link.instance else null, completion);
+    }
+
+    /// The remote end ends: the wait stops, answered.
+    pub fn cancel(self: *PictureWait) void {
+        const completion = self.completion;
+        if (self.coming) |coming| coming.drop();
+        self.end();
+        remote_end.failWith(completion, .{ .code = .unknown_error, .message = "the session ended" });
+    }
+
+    fn end(self: *PictureWait) void {
+        const waits = &self.remote.picture_waits;
+        _ = waits.swapRemove(std.mem.indexOfScalar(*PictureWait, waits.items, self).?);
+        self.remote.allocator.destroy(self);
+    }
+};
+
+fn takePicture(remote: *RemoteEnd, top: u64, element: ?*Instance, completion: Completion) void {
+    const allocator = remote.allocator;
+    var request: browser_mod.page_picture.Request = .{};
+    if (element) |node| {
         // Steps 6 and 7: "element rect", as much of it as the window shows.
         const rects = html.layout_reads.clientRects(node, allocator) catch return remote_end.failWith(completion, out_of_memory);
         defer allocator.free(rects);
@@ -121,7 +167,7 @@ pub fn screenshot(remote: *RemoteEnd, element: ?*Instance, completion: Completio
         if (rects.len == 0 or !(rect.width > 0 and rect.height > 0)) return remote_end.failWith(completion, .{ .code = .unable_to_capture_screen, .message = "the element has no box" });
         request.area = .{ .x = rect.x, .y = rect.y, .width = rect.width, .height = rect.height };
     }
-    const file = browser_mod.page_picture.ofTraversable(remote.browser, top.id, allocator, request) catch |err|
+    const file = browser_mod.page_picture.ofTraversable(remote.browser, top, allocator, request) catch |err|
         return remote_end.failWith(completion, if (err == error.OutOfMemory) out_of_memory else .{ .code = .unable_to_capture_screen, .message = "the page cannot be drawn" });
     defer allocator.free(file);
     const encoder = std.base64.standard.Encoder;

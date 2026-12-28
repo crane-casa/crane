@@ -41,6 +41,7 @@ const ids = @import("../ids.zig");
 const document_watch = @import("document_watch.zig");
 const DownloadStore = @import("html").downloads.Store;
 const printing = @import("printing.zig");
+const browser_page_picture = @import("browser").page_picture;
 const P = protocol.Page;
 
 const log = std.log.scoped(.devtools);
@@ -58,6 +59,8 @@ pub const State = struct {
     /// Page.navigate calls waiting for their navigation to be ready to
     /// commit (or to end).
     pending: std.ArrayListUnmanaged(Pending) = .empty,
+    /// Page.captureScreenshot calls that wait for the page's next frame.
+    pictures: std.ArrayListUnmanaged(*PictureWait) = .empty,
     /// Page.printToPDF calls that wait for what the page loads for them.
     prints: printing.Waiting = .empty,
     /// While this session's Page.navigate runs: same-document navigations
@@ -314,6 +317,12 @@ pub fn sessionEnded(session: *PageSession) void {
     s.started.deinit(session.allocator);
     for (s.pending.items) |pending| pending.reply.drop();
     s.pending.deinit(session.allocator);
+    for (s.pictures.items) |wait| {
+        wait.coming.drop();
+        wait.reply.drop();
+        session.allocator.destroy(wait);
+    }
+    s.pictures.deinit(session.allocator);
     printing.sessionEnded(session, &s.prints);
     for (s.deferred.items) |d| session.allocator.free(d.url);
     s.deferred.deinit(session.allocator);
@@ -1086,10 +1095,54 @@ const screenshot_quality = 80;
 /// - A clip with a scale of 0 or less is refused; Chrome never answers.
 ///
 /// `fromSurface` and `optimizeForSpeed` change nothing: there is one surface, and one way to make a file.
-pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Params) !P.captureScreenshot.Result {
+///
+/// Where the page has a frame coming, the picture is that frame's.
+pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Params, reply: Reply(P.captureScreenshot)) !void {
+    const allocator = session.allocator;
+    if (session.browser) |browser| wait: {
+        const waiting = &session.states.Page.pictures;
+        try waiting.ensureUnusedCapacity(allocator, 1);
+        const wait = try allocator.create(PictureWait);
+        errdefer allocator.destroy(wait);
+        // (Nothing in them is the message's: numbers and names alone.)
+        wait.* = .{ .session = session, .reply = reply, .params = params, .coming = undefined };
+        wait.coming = try browser_page_picture.Coming.of(browser, session.tab, allocator, wait, PictureWait.over) orelse {
+            allocator.destroy(wait);
+            break :wait;
+        };
+        return waiting.appendAssumeCapacity(wait);
+    }
+    const data = try pictureOf(session, params);
+    defer allocator.free(data);
+    reply.ok(.{ .data = data });
+}
+
+/// A Page.captureScreenshot that waits for the page's next frame.
+const PictureWait = struct {
+    session: *PageSession,
+    reply: Reply(P.captureScreenshot),
+    params: P.captureScreenshot.Params,
+    coming: *browser_page_picture.Coming,
+
+    fn over(context: *anyopaque) void {
+        const wait: *PictureWait = @ptrCast(@alignCast(context));
+        const session = wait.session;
+        const waiting = &session.states.Page.pictures;
+        _ = waiting.swapRemove(std.mem.indexOfScalar(*PictureWait, waiting.items, wait).?);
+        defer session.allocator.destroy(wait);
+        const data = pictureOf(session, wait.params) catch |err| return switch (err) {
+            error.Protocol => wait.reply.fail(@fromBackingInt(session.failure.code), session.failure.message()),
+            else => wait.reply.fail(.server_error, @errorName(err)),
+        };
+        defer session.allocator.free(data);
+        wait.reply.ok(.{ .data = data });
+    }
+};
+
+/// The picture as text, OWNED by the session's allocator.
+fn pictureOf(session: *PageSession, params: P.captureScreenshot.Params) ![]const u8 {
     const unable = "Unable to capture screenshot";
     const browser = session.browser orelse return session.fail(unable);
-    const arena = session.arena orelse return error.OutOfMemory;
     const document = @import("dom.zig").topDocument(session) orelse return session.fail(unable);
     const m = metricsOf(document);
     const seen = visualViewport(session, .{ .width = m.width, .height = m.height, .scale = 1 });
@@ -1122,7 +1175,7 @@ pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Para
         .blue = @as(f32, @floatFromInt(std.math.clamp(color.b, 0, 255))) / 255,
         .alpha = @floatCast(std.math.clamp(color.a orelse 1, 0, 1)),
     } else .white;
-    const file = @import("browser").page_picture.ofTraversable(browser, session.tab, session.allocator, .{
+    const file = browser_page_picture.ofTraversable(browser, session.tab, session.allocator, .{
         .area = area,
         .scale = scale,
         .background = background,
@@ -1143,7 +1196,7 @@ pub fn captureScreenshot(session: *PageSession, params: P.captureScreenshot.Para
     };
     defer session.allocator.free(file);
     const encoder = std.base64.standard.Encoder;
-    return .{ .data = encoder.encode(try arena.alloc(u8, encoder.calcSize(file.len)), file) };
+    return encoder.encode(try session.allocator.alloc(u8, encoder.calcSize(file.len)), file);
 }
 
 /// The page on paper (printing.zig).

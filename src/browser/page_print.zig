@@ -8,6 +8,7 @@ const interfaces = @import("interfaces");
 const pdf = @import("pdf");
 const platform = @import("platform");
 const raster = @import("raster");
+const rendering = @import("rendering.zig");
 const Browser = @import("Browser.zig").Browser;
 
 const Allocator = std.mem.Allocator;
@@ -64,6 +65,12 @@ pub const Request = struct {
 pub fn loadAll(browser: *Browser, id: u64) bool {
     const window = browser.traversableWindow(id) orelse return false;
     return html.page_print.loadAll(interfaces.Window.get_document(window) catch return false);
+}
+
+/// Whether the page has a frame coming, in which it may do something still (page_picture.zig `Coming`).
+pub fn hasFrameComing(browser: *Browser, id: u64) bool {
+    const window = browser.traversableWindow(id) orelse return false;
+    return rendering.renderingExpectedOf(interfaces.Window.get_document(window) catch return false);
 }
 
 /// Whether nothing is on its way to the page or to a frame of it.

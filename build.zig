@@ -5332,6 +5332,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "dom", .module = testing_graph.dom },
             .{ .name = "interfaces", .module = testing_graph.interfaces },
             .{ .name = "html", .module = testing_graph.html },
+            .{ .name = "platform", .module = testing_graph.platform },
         };
         addTestFilesFromDir(b, test_step, "tests/webdriver", target, &webdriver_test_imports, true, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add webdriver test files: {}\n", .{err});
