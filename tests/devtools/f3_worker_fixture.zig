@@ -30,6 +30,8 @@ pub const Fixture = struct {
     client: ?*cdp.Client,
     /// The page target's session. OWNED.
     page_session: []u8,
+    /// One for `evaluate` alone, made where a test has ended the page's and that is another process's. OWNED.
+    own_session: []u8 = &.{},
     /// The page target's id (its main frame's): a dedicated worker's
     /// parentId and parentFrameId.
     page_id_buffer: [32]u8 = undefined,
@@ -171,6 +173,7 @@ pub const Fixture = struct {
 
     pub fn close(self: *Fixture) void {
         self.allocator.free(self.page_session);
+        self.allocator.free(self.own_session);
         self.stopServer();
         if (self.own_host) |host| host.stop();
         if (self.profile) |profile| profile.release();
@@ -200,7 +203,16 @@ pub const Fixture = struct {
         }
         const params = try std.fmt.allocPrint(self.allocator, "{{\"expression\":{f},\"awaitPromise\":true,\"returnByValue\":true}}", .{std.json.fmt(source, .{})});
         defer self.allocator.free(params);
-        const answer = try self.call("Runtime.evaluate", params, self.page_session);
+        var answer = try self.call("Runtime.evaluate", params, if (self.own_session.len != 0) self.own_session else self.page_session);
+        if (cdp.at(answer.value, "error.code")) |code| if (code.integer == -32001) {
+            answer.deinit();
+            var id: [32]u8 = undefined;
+            var url_buffer: [96]u8 = undefined;
+            self.allocator.free(self.own_session);
+            self.own_session = &.{};
+            self.own_session = try attachPage(self.allocator, self.client.?, try self.site.url(&url_buffer, "/page.html"), &id);
+            answer = try self.call("Runtime.evaluate", params, self.own_session);
+        };
         defer answer.deinit();
         const its_type = cdp.stringAt(answer.value, "result.result.type") orelse "undefined";
         const value = cdp.at(answer.value, "result.result.value") orelse return std.fmt.allocPrint(self.allocator, "{{\"type\":\"{s}\"}}", .{its_type});

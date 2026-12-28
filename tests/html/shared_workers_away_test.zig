@@ -78,6 +78,10 @@ const Process = struct {
         try switch (said) {
             .connect => |its| self.text.print(allocator, "{d} asks as {d} for {s}, ", .{ its.client, its.number, its.what.url }),
             .owner => |its| self.text.print(allocator, "owner {d} of {d} is {t}, ", .{ its.owner, its.client, its.state }),
+            .given => |its| self.text.print(allocator, "tab {d} has {s}, ", .{ its.tab, switch (its.what) {
+                .region => |region| region.time_zone orelse "the machine's time zone",
+                .off_line => |off_line| if (off_line) "no network" else "the network",
+            } }),
             .client_gone => |client| self.text.print(allocator, "{d} has gone, ", .{client}),
             .outcome => |its| self.text.print(allocator, "{d} {t}, ", .{ its.number, its.outcome }),
             .violation, .evict => self.text.appendSlice(allocator, "something else, "),
@@ -158,6 +162,9 @@ test "a site has one home, however many pages ask; each answer reaches the page 
     try other.expect("8 started, ");
     try other.say(.{ .owner = .{ .owner = 1, .state = .stored } });
     try home.expect("owner 1 of 2 is stored, ");
+    try other.say(.{ .given = .{ .tab = 5, .what = .{ .region = .{ .time_zone = "Asia/Tokyo", .locale = null } } } });
+    try other.say(.{ .given = .{ .tab = 5, .what = .{ .off_line = true } } });
+    try home.expect("tab 5 has Asia/Tokyo, tab 5 has no network, ");
     // One of the two is still on its way as far as the home knows: it goes on.
     try home.say(.{ .idle = 1 });
     try maker.expect("+4 ");

@@ -374,6 +374,8 @@ pub const Fixture = struct {
     names: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
 
     pub fn start(self: *Fixture, config: browser_mod.BrowserConfig, pages: []const Page) !void {
+        // (What the pages of several processes share is their Profile's.)
+        if (self.inProcesses() and !self.shares) return error.SkipZigTest;
         const allocator = self.gpa.allocator();
         self.arena_state = .init(allocator);
         errdefer self.arena_state.deinit();
