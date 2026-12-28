@@ -7371,6 +7371,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "cookiestore", .module = testing_graph.cookiestore },
             .{ .name = "permissions", .module = testing_graph.permissions },
+            .{ .name = "service_worker", .module = testing_graph.service_worker },
             .{ .name = "credentials", .module = testing_graph.credentials },
             // The runner's testdriver local end drives the shipped remote end.
             .{ .name = "webdriver", .module = testing_graph.webdriver },
