@@ -212,6 +212,16 @@ pub fn firstOnPage(tree: *const Tree, index: Index) Rect {
 /// answers for offset width and height - the border box's - and its client
 /// box, with nothing else `metrics` reads.
 pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
+    // (A script asks for them in loops, and nearly no page has a space that lies otherwise than the page does.)
+    if (tree.has_turned) return turnedSizes(tree, frame, index);
+    const box = tree.get(index);
+    return .{
+        .offset = .{ .width = box.width, .height = box.height },
+        .client = if (standsForWindow(tree, frame, index)) .{ .width = frame.viewport.width, .height = frame.viewport.height } else clientBox(tree, index),
+    };
+}
+
+noinline fn turnedSizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
     const box = tree.get(index);
     const size: platform.Size = .{ .width = box.width, .height = box.height };
     const space = tree.spaceOf(index);
