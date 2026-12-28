@@ -1746,10 +1746,17 @@ pub const Server = struct {
             const session = q.session orelse continue;
             const page = session.page orelse continue;
             if (q.raw) |raw| {
-                // Its answer is awaited on the half's link (`rendererCrashed`).
-                const id = self.messageId(raw);
-                if (id) |i| _ = page.link.expect(i);
-                browser_side.MessageTask.post(side, page, raw) catch if (id) |i| pageIsGone(session, i) else dispatch.sendError(session.link, null, @backingInt(json_rpc.Code.server_error), "Target closed", null);
+                var arena_state = std.heap.ArenaAllocator.init(self.allocator);
+                defer arena_state.deinit();
+                const parsed = json_rpc.parse(arena_state.allocator(), raw) catch null;
+                const command = if (parsed) |*its| (if (its.* == .command) &its.command else null) else null;
+                const its = command orelse {
+                    dispatch.sendError(session.link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
+                    continue;
+                };
+                // From here on as one that comes now (`handleMessage`).
+                if (startsNavigation(its.method) and !pending.again) self.watchNavigate(target);
+                giveToPage(session, page, its, raw, pending.again);
             } else {
                 browser_side.AttachTask.post(side, page) catch {
                     page.discard();
@@ -2918,18 +2925,27 @@ pub const Server = struct {
             };
             return;
         }
+        giveToPage(session, page, &command, raw, false);
+    }
+
+    /// `raw`, whose `command` `session`'s page answers, goes to its Browser's
+    /// thread, which has its tab. `is_last`: a navigation that brings back a
+    /// crashed tab, and is not carried out once more where that crashes too.
+    fn giveToPage(session: *targets.Session, page: *PageSession, command: *const json_rpc.Command, raw: []const u8, is_last: bool) void {
+        const side = session.target.?.context.side;
+        const navigates = startsNavigation(command.method);
         // Its answer is awaited on the half's link: a crash of the page
         // leaves it waiting for the tab's reload, as Chrome's pending
         // messages wait (`rendererCrashed`; GH #420).
-        if (startsNavigation(command.method)) page.link.expectNavigation(command.id, raw) else _ = page.link.expect(command.id);
+        if (navigates and !is_last) page.link.expectNavigation(command.id, raw) else _ = page.link.expect(command.id);
         // A navigation the browser starts goes between tasks (GH #220):
         // Chrome's browser process answers these without the renderer.
-        const posted = if (startsNavigation(command.method))
-            browser_side.MessageTask.postUrgent(target.context.side, page, raw)
-        else if (goesBesideDialogs(&command))
-            browser_side.MessageTask.postBesideDialogs(target.context.side, page, raw)
+        const posted = if (navigates)
+            browser_side.MessageTask.postUrgent(side, page, raw)
+        else if (goesBesideDialogs(command))
+            browser_side.MessageTask.postBesideDialogs(side, page, raw)
         else
-            browser_side.MessageTask.post(target.context.side, page, raw);
+            browser_side.MessageTask.post(side, page, raw);
         posted catch pageIsGone(session, command.id);
     }
 
