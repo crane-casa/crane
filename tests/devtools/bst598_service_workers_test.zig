@@ -445,3 +445,37 @@ test "what a client keeps one page away from no service worker of the browser co
     _ = try one.call("Network.disable", "{}");
     try testing.expectEqualStrings("registered", try other.evaluate(refused));
 }
+
+/// It answers nothing that is asked to wait, and says that it was asked.
+const waits =
+    \\oninstall = () => skipWaiting();
+    \\onactivate = (e) => e.waitUntil(clients.claim());
+    \\const said = new BroadcastChannel('said');
+    \\onfetch = (e) => { if (new URL(e.request.url).search === '?waits') { e.respondWith(new Promise(() => {})); said.postMessage(e.request.method); } };
+;
+
+test "what a page asked for as the process of its service worker is killed is the network's, a page that loads too, and is the worker's again" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&.{.{ "/waits.js", waits, script }});
+    defer two.stop();
+    const one = &two.mine;
+    _ = try one.evaluate("navigator.serviceWorker.register('/waits.js').then(" ++ activated ++ ").then(() => 'activated')");
+    const hears = "globalThis.heard = new Promise((done) => { const said = new BroadcastChannel('said'); said.onmessage = (e) => { said.close(); done(e.data); }; }); ";
+    const title = ".then((r) => r.text()).then((text) => /<title>(.*?)</.exec(text)[1], (error) => error.name)";
+    for ([_][3][]const u8{
+        .{ "answer = fetch('/plain?waits')" ++ title, "GET", "plain" },
+        // (Whether the worker sent it by itself, nobody can say.)
+        .{ "answer = fetch('/plain?waits', { method: 'POST' })" ++ title, "POST", "TypeError" },
+        .{ "answer = new Promise((done) => { const frame = document.createElement('iframe'); frame.src = '/next?waits'; frame.onload = () => done(frame.contentDocument.title + ' ' + new URL(frame.contentWindow.navigator.serviceWorker.controller.scriptURL).pathname); document.body.append(frame); })", "GET", "next /waits.js" },
+    }) |case| {
+        const asks, const method, const answer = case;
+        errdefer std.debug.print("{s}\n", .{asks});
+        _ = try one.evaluate(try two.format("{s}globalThis.{s}; 'asked'", .{ hears, asks }));
+        try testing.expectEqualStrings(method, try one.evaluate("heard"));
+        const process = (try home(&two)).?;
+        platform.killPageProcess(process);
+        try testing.expectEqualStrings(answer, try one.evaluate("answer"));
+        try untilHomeIsNot(&two, process);
+    }
+}
