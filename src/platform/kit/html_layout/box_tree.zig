@@ -301,8 +301,10 @@ pub const TextRun = struct {
     first: u32 = 0,
     last: u32 = 0,
     level: u8 = 0,
-    /// How much wider its spaces are than in its font (inline.zig `Line.spread`): a line that is justified has these too.
+    /// How much more room is behind its spaces, and where else it has a place for that, than in its font (inline.zig `Line.spread`): a line that is justified has these too. `spreads_last`: behind its
+    /// last letter as well, for something else is there on the line.
     spread: f32 = 0,
+    spreads_last: bool = false,
 };
 
 /// More of `Flags`, which has no room left.
@@ -4521,6 +4523,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.word_break = parent.word_break;
     style.ruby_under = parent.ruby_under;
     style.ruby_align = parent.ruby_align;
+    style.text_justify = parent.text_justify;
     style.line_break = parent.line_break;
     style.line_break_ideographic = parent.line_break_ideographic;
     style.hyphens = parent.hyphens;

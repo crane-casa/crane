@@ -33,6 +33,15 @@ fn stand() !void {
         \\put(drawn('object-view-box: inset(10px 20px 10px 30px)'));
         \\put(drawn('object-view-box: xywh(10px 0 50% 100%); width: 100px'));
         \\put(drawn('object-view-box: inset(0 50%)'));
+        \\// A justified line has as much more room behind each ideograph as behind another, and none behind its last one (CSS Text 3 6.4); between letters where `text-justify` says so.
+        \\const places = (style, text, ...which) => {
+        \\  document.body.innerHTML = `<div id=a style="width: 95px; text-align: justify; ${style}">${text}</div>`;
+        \\  const range = document.createRange();
+        \\  said.push(which.map((i) => { range.setStart(a.firstChild, i); range.setEnd(a.firstChild, i + 1); const r = range.getBoundingClientRect(); return [r.x, r.y, r.width].join(); }).join(' '));
+        \\};
+        \\places('', '\u6587\u5B57'.repeat(6), 0, 8, 9);
+        \\places('text-justify: inter-word', '\u6587\u5B57'.repeat(6), 0, 8, 9);
+        \\places('text-justify: inter-character', 'XXX XXXXX XXXX', 0, 3, 8, 10);
     );
     const said = try page.evaluate("said.join('\\n')");
     defer testing.allocator.free(said);
@@ -48,6 +57,9 @@ fn stand() !void {
         \\a=0,0,50,40 40
         \\a=0,0,100,120 120
         \\a=0,0,100,60 60
+        \\0,5,10.625 85,5,10 0,25,10
+        \\0,5,10 80,5,10 0,25,10
+        \\0,5,10.625 31.875,5,10.625 85,5,10 0,25,10
     , said);
 }
 

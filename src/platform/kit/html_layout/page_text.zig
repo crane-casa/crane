@@ -1051,6 +1051,7 @@ const Made = struct {
             .baseline = Font.of(self.style).ascent(),
             .level = run.level,
             .spread = run.spread,
+            .spreads_last = run.spreads_last,
             .under = self.under,
         });
     }
@@ -1521,6 +1522,7 @@ fn lettersOf(line: *const Line, style: *const LayoutStyle, text: Text) Letters {
     letters.most = line.right;
     letters.hyphen = line.hyphen;
     letters.spread = line.spread;
+    letters.spreads_last = line.spreads_last;
     // (A tab is a part of its line by itself: inline.zig `spansOf`.)
     if (line.last - line.first == 1) letters.tab = .{ .wide = line.right - line.left - line.hyphen };
     // One that collapses is on no line.

@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const justified = @import("justified.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const LayoutStyle = platform.LayoutStyle;
@@ -25,8 +26,11 @@ pub const Letters = struct {
     /// How wide the hyphen is that the line ends with, behind its last letter: a
     /// soft one, which is of the letter before it and has no width itself.
     hyphen: f64 = 0,
-    /// How much wider each space is than in the font, on a line that is justified (inline.zig `Line.spread`).
+    /// How much more room is behind each space than in the font, and where else there is a place for that (justified.zig), on a line that is justified (inline.zig `Line.spread`); and whether the last
+    /// letter has it (box_tree.TextRun).
     spread: f64 = 0,
+    spreads_last: bool = false,
+    justifies: justified.How = .auto,
     /// How wide a tab is: as in `measure`, where nothing says it.
     tab: union(enum) {
         spaces,
@@ -40,7 +44,7 @@ pub const Letters = struct {
     after_space: bool = true,
 
     pub fn of(style: *const LayoutStyle, text: Text, from: usize, to: usize, x: f64) Letters {
-        return .{ .font = .of(style), .collapses = collapsesSpaces(style), .text = text, .at = from, .end = to, .x = x };
+        return .{ .font = .of(style), .collapses = collapsesSpaces(style), .text = text, .at = from, .end = to, .x = x, .justifies = style.text_justify };
     }
 
     pub const Letter = struct { from: usize, left: f64, right: f64 };
@@ -84,11 +88,14 @@ pub const Letters = struct {
                 .stops => |stops| stops.tabs.widthAt(self.x - stops.from),
             };
             if (self.collapses) while (after < own.len and isSpace(own[after])) : (after += 1) {};
-            return self.font.width(" ") + self.font.between(' ', self.letterAt(after)) + self.spread;
+            return self.font.width(" ") + self.font.between(' ', self.letterAt(after)) + if (self.justifies == .none) 0 else self.spread;
         }
         // (Marks on it take no room.)
         const shown = self.text.shownFor(from, len);
-        return self.font.width(shown) + self.font.between(text_metrics.lastLetter(shown), self.letterAt(after));
+        const last = text_metrics.lastLetter(shown);
+        const width = self.font.width(shown) + self.font.between(last, self.letterAt(after));
+        if (self.spread == 0 or shown.len == 0) return width;
+        return if (if (after >= self.end) self.spreads_last else justified.isPlace(self.justifies, last, self.letterAt(after))) width + self.spread else width;
     }
 
     /// The first letter that is shown for what is at `at` in the text; 0 where there is none, or a break.

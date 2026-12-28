@@ -468,7 +468,7 @@ pub const Placing = struct {
             switch (piece.kind) {
                 .word, .space => {
                     const turned = leaf.level & 1 == 1;
-                    const run: box_tree.TextRun = .{ .first = piece.from, .last = piece.from + piece.len, .level = leaf.level, .spread = @floatCast(self.lines[at].spread) };
+                    const run: box_tree.TextRun = .{ .first = piece.from, .last = piece.from + piece.len, .level = leaf.level, .spread = @floatCast(self.lines[at].spread), .spreads_last = piece.may_stretch };
                     // The hyphen that the line ends with is behind the letters, on the side that they run to; it is no letter of the text.
                     const hyphen: f64 = if (own.hyphenated == leaf.piece) piece.hyphen else 0;
                     const letters = x + if (turned) hyphen else 0;
@@ -476,6 +476,7 @@ pub const Placing = struct {
                     if (last != null and !piece.tab and last.?.box == piece.box and last.?.run.level == leaf.level) {
                         last.?.x1 = x + piece.width - if (turned) 0 else hyphen;
                         last.?.run.first = @min(last.?.run.first, run.first);
+                        if (run.last > last.?.run.last) last.?.run.spreads_last = run.spreads_last;
                         last.?.run.last = @max(last.?.run.last, run.last);
                         self.found.items[text.?].logical = @min(self.found.items[text.?].logical, 2 * logical);
                     } else {

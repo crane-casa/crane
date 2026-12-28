@@ -38,6 +38,7 @@ const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const line_order = @import("line_order.zig");
 const line_breaks = @import("line_breaks.zig");
+const justified = @import("justified.zig");
 const ruby = @import("ruby.zig");
 const columns = @import("columns.zig");
 const first_line = @import("first_line.zig");
@@ -87,7 +88,7 @@ pub const Piece = struct {
     /// Of the start of a box that has its edges on each line (LayoutStyle.frames_each_piece): how wide the one at its end is, for which a line that ends in the box has to have room; of its end that
     /// much less than nothing (`Breaker.breakTo`).
     hyphen: f32 = 0,
-    /// Behind it, where a line might end as well, is a place for more room (`Breaker.spreadOut`).
+    /// Behind it, where a line might end as well, is a place for more room (`Breaker.spreadOut`); or it got some behind its last letter (`Breaker.justify`).
     may_stretch: bool = false,
     /// A letter of a word that is too long for a line, or the last one of an
     /// element that the word goes on from: a line that has no better place
@@ -994,8 +995,9 @@ pub const TextLine = struct {
     /// Its letters run from right to left where this is odd (box_tree.TextRun): the
     /// first one is at `right`, and the hyphen at `left`.
     level: bidi.Level = 0,
-    /// How much wider its spaces are than in the font (`Line.spread`).
+    /// How much wider its spaces are than in the font (`Line.spread`), and other places in it; behind its last letter there is none.
     spread: f64 = 0,
+    spreads_last: bool = false,
     /// It is on a first line where the text is in another style, and may be shown as another one (first_line.zig).
     under: ?*const Under = null,
 
@@ -1668,7 +1670,10 @@ const Breaker = struct {
 
     /// The lines from `before` on, made anew: those from number `from` on have so much less room. `widths`: of all pieces as they were.
     fn again(self: *Breaker, pieces: []Piece, widths: []const f64, before: *const Before, from: usize, narrow: f64) Allocator.Error!void {
-        for (pieces[before.at..], widths[before.at..]) |*p, width| p.width = width;
+        for (pieces[before.at..], widths[before.at..]) |*p, width| {
+            p.width = width;
+            p.may_stretch = false;
+        }
         self.lines.items.len = before.line;
         self.open.clearRetainingCapacity();
         try self.open.appendSlice(self.allocator, before.open);
@@ -2228,31 +2233,73 @@ const Breaker = struct {
         if (!wrapped) line.width = @min(right_end, @max(right_edge, right_end - behind));
     }
 
-    /// CSS Text 3 6.4 `text-align: justify`: what room is left on a line that the text goes on behind goes to the spaces between its words, as much to each; on the last one, and
-    /// on one before a line break, where `text-align-last` says so. So it is in the three browsers.
-    ///
-    /// APPROXIMATION: a no-break space gets nothing, which in the browsers is a space here too, nor does what is between two ideographs.
+    /// CSS Text 3 6.4 `text-align: justify`: what room is left on a line that the text goes on behind goes to the spaces between its words and to its ideographs (justified.zig), as much to each; on the
+    /// last one, and on one before a line break, where `text-align-last` says so. So it is in the three browsers.
     fn justify(self: *const Breaker, line: *Line, on_line: []Piece, from: f64) void {
         if (self.ctx.tree.get(self.index).style.spreads) return self.spreadOut(line, on_line, from);
         if (alignmentOf(self.ctx.tree.get(self.index).style, line.ends) != .justify) return;
         const room = line.left + line.room - line.width;
         if (room <= grain) return;
+        self.shareOut(line, on_line, from, room);
+    }
+
+    noinline fn shareOut(self: *const Breaker, line: *Line, on_line: []Piece, from: f64, room: f64) void {
         var last = on_line.len;
         while (last != 0) : (last -= 1) switch (on_line[last - 1].kind) {
             .word, .atomic => break,
             else => {},
         };
-        var count: f64 = 0;
-        for (on_line[0..last]) |*p| if (p.kind == .space and !p.skipped and !p.separator) {
-            count += 1;
-        };
+        const own = on_line[0..last];
+        // How many places each has: in a pass before its width is another one.
+        var letters: Collector.Letters = .{};
+        var count: u32 = 0;
+        for (0..own.len) |i| count += self.placesIn(&letters, own, i);
         if (count == 0) return;
-        line.spread = room / count;
-        for (on_line[0..last]) |*p| if (p.kind == .space and !p.skipped and !p.separator) {
-            p.width += line.spread;
-        };
+        line.spread = room / @as(f64, @floatFromInt(count));
+        for (own, 0..) |*p, i| {
+            const places = self.placesIn(&letters, own, i);
+            if (places != 0) p.width += line.spread * @as(f64, @floatFromInt(places));
+        }
         _ = measure(on_line, from);
         line.width = line.left + line.room;
+    }
+
+    /// In how many places piece `i` of `on_line` has room to give: between its letters, and behind it (`Piece.may_stretch` then).
+    fn placesIn(self: *const Breaker, letters: *Collector.Letters, on_line: []Piece, i: usize) u32 {
+        const p = &on_line[i];
+        if (p.skipped or p.kind != .space and p.kind != .word and p.kind != .atomic) return 0;
+        const tree = self.ctx.tree;
+        const how = tree.get(p.box).style.text_justify;
+        if (how == .none) return 0;
+        if (p.kind == .space) return @intFromBool(!p.separator);
+        var before: u21 = justified.object;
+        var out: u32 = 0;
+        if (p.kind == .word) {
+            const text = letters.shown(self.ctx, p);
+            var at: usize = 0;
+            before = 0;
+            while (at < text.len) {
+                const letter = text[at..][0..text_metrics.letterLength(text[at..])];
+                const first, const last = text_metrics.ends(letter);
+                if (before != 0) out += @intFromBool(justified.isPlace(how, before, first));
+                before = last;
+                at += letter.len;
+            }
+        }
+        // What is next on the line.
+        const next: u21 = for (on_line[i + 1 ..]) |*other| {
+            switch (other.kind) {
+                .word => {
+                    const text = letters.shown(self.ctx, other);
+                    if (text.len != 0) break text_metrics.ends(text)[0];
+                },
+                .space => if (!other.skipped) break ' ',
+                .atomic => break justified.object,
+                else => {},
+            }
+        } else return out;
+        p.may_stretch = justified.isPlace(how, before, next);
+        return out + @intFromBool(p.may_stretch);
     }
 
     /// CSS Ruby 1 4.3 `ruby-align`: what room is left goes between the letters where the text may be justified, as much to each; under `space-around` half as much goes to its two ends, where it is in the
@@ -2742,9 +2789,12 @@ fn spansOf(tree: *const Tree, scratch: Allocator, pieces: []const Piece, lines: 
                         if (text_span != null and spans.items[text_span.?].box == p.box) {
                             const own = &spans.items[text_span.?];
                             own.x1 = @max(own.x1, x1 - hyphen);
-                            if (keeps_runs) own.run.last = last;
+                            if (keeps_runs) {
+                                own.run.last = last;
+                                own.run.spreads_last = p.may_stretch and line.spread != 0;
+                            }
                         } else {
-                            try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen, .run = if (keeps_runs) .{ .first = p.from, .last = last, .spread = @floatCast(line.spread) } else .{} });
+                            try spans.append(scratch, .{ .box = p.box, .line = li, .x0 = p.x, .x1 = x1 - hyphen, .run = if (keeps_runs) .{ .first = p.from, .last = last, .spread = @floatCast(line.spread), .spreads_last = p.may_stretch and line.spread != 0 } else .{} });
                             text_span = spans.items.len - 1;
                         }
                         if (p.tab or line.apart) text_span = null;
