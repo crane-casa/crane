@@ -846,6 +846,8 @@ pub const Item = struct {
         available_height: f64 = nan,
         height: f64 = nan,
         definite: bool = false,
+        /// It was laid out for good, as where that line is asks; the question: whether that is asked (`Flex.isByItsLine`).
+        placed: bool = false,
         /// Which of its lines it was asked for.
         asked: AskedBaseline = .first,
         width: f64 = nan,
@@ -854,7 +856,7 @@ pub const Item = struct {
 
         /// Whether it answers what `question` asks, which has no width in it.
         pub fn isOf(self: *const Across, question: *const Across) bool {
-            return self.height == question.height and self.definite == question.definite and self.asked == question.asked and self.available_width == question.available_width and same(self.available_height, question.available_height);
+            return self.height == question.height and self.definite == question.definite and self.asked == question.asked and (self.placed or !question.placed) and self.available_width == question.available_width and same(self.available_height, question.available_height);
         }
     };
 

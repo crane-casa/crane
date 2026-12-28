@@ -721,6 +721,7 @@ const Flex = struct {
                 self.ctx.measuring = self.measuring;
             },
             .across => {
+                const placed = !self.ctx.measuring;
                 self.ctx.measuring = self.measuring;
                 const tree = self.ctx.tree;
                 const record = tree.itemOf(item.box).?;
@@ -734,6 +735,7 @@ const Flex = struct {
                     .available_height = self.offer.height orelse nan,
                     .height = record.offered.height,
                     .definite = record.offered.definite,
+                    .placed = placed,
                     .asked = self.offer.baseline,
                     .width = item.cross,
                     .baseline = tree.baselineOf(item.box),
@@ -1381,7 +1383,7 @@ const Flex = struct {
         if (item.asks and self.ctx.tree.get(item.box).replaced == .no and !self.isWideByHeight(item)) return false;
         const record = self.ctx.tree.itemOf(item.box).?;
         const offered = self.givenTo(item, nan);
-        const question: box_tree.Item.Across = .{ .available_width = self.offer.width, .available_height = self.offer.height orelse nan, .height = offered.height, .definite = offered.definite, .asked = self.baselineAsked(item) };
+        const question: box_tree.Item.Across = .{ .available_width = self.offer.width, .available_height = self.offer.height orelse nan, .height = offered.height, .definite = offered.definite, .placed = self.isByItsLine(item), .asked = self.baselineAsked(item) };
         if (record.across.isOf(&question) or self.ctx.tree.recallAcross(item.box, &question)) {
             item.cross = record.across.width;
             item.across = .known;
@@ -1392,8 +1394,8 @@ const Flex = struct {
         record.offered = offered;
         self.offer.baseline = self.baselineAsked(item);
         self.measuring = self.ctx.measuring;
-        // What is stretched then is laid out again.
-        self.ctx.measuring = self.measuring or item.stretches;
+        // What is stretched then is laid out again; what is aligned by a line in it is laid out for good, as in `toMeasure`.
+        self.ctx.measuring = !question.placed and (self.measuring or item.stretches);
         return true;
     }
 
