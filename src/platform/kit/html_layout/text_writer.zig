@@ -11,6 +11,7 @@ const page_text = @import("page_text.zig");
 const text_metrics = @import("text_metrics.zig");
 const upright = @import("upright.zig");
 const capitals = @import("capitals.zig");
+const machine_fonts = @import("machine_fonts.zig");
 const TextLine = @import("inline.zig").TextLine;
 
 const dl = platform.display_list;
@@ -31,6 +32,11 @@ pub const Writer = struct {
     /// Those that have the same letters are one, by their masks' key.
     fonts_by_key: std.AutoArrayHashMapUnmanaged(u64, *const Font) = .empty,
     built_in: [glyphs.builtin.count]?Font = @splat(null),
+    /// Those of the machine, by the letter and what its text is like; null for one that none has.
+    of_machine: std.AutoHashMapUnmanaged(u64, ?*const Font) = .empty,
+    /// The text that is written now, and what it is taken for where nobody says its language (`languageByLetters`).
+    shown: []const u8 = "",
+    guess: []const u8 = "zh-Hans",
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
@@ -45,6 +51,9 @@ pub const Writer = struct {
         drawing: Drawing,
         /// A page's font may have something to see for U+0020.
         shows_spaces: bool = false,
+        /// Of one of the machine's: what it is by itself.
+        weight: u16 = 400,
+        leans: bool = false,
     };
 
     /// `text` with its lines and its shadows, as `look` has it.
@@ -217,6 +226,7 @@ pub const Writer = struct {
         var all: std.ArrayList(Placed) = .empty;
         var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
         var line: usize = 0;
+        self.shown = text.text.shown;
         if (font.face.page != null) switch (Owner.of(font.face, ' ')) {
             .page => |own| text.shows_spaces = if (try self.pageFont(own)) |its| its.shows_spaces else false,
             .installed => {},
@@ -579,11 +589,77 @@ pub const Writer = struct {
                     const glyph = its.file.glyphOf(character);
                     if (glyph != 0) return .{ .{ .font = its, .drawing = .{ .index = its.index, .slant = drawing.slant, .embolden = drawing.embolden } }, glyph };
                 }
+                if (try self.machineFont(face, style, look, character)) |found| return found;
                 // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
                 const its = try self.builtInFont(.dejavu_sans);
                 return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
             },
         }
+    }
+
+    /// The letter for `character` in a font of the machine, the one that a text in `face` was measured in where that is wide as it likes (machine_fonts.zig); null where there is none.
+    noinline fn machineFont(self: *Writer, face: *const text_metrics.Face, style: *const platform.LayoutStyle, look: *const platform.TextLook, character: u21) Error!?struct { Glyph, u16 } {
+        var request = machine_fonts.requestOf(face, character);
+        request.leans = style.font_italic;
+        request.language = if (look.language.len != 0) look.language else .from(self.languageByLetters());
+        // (The letters of a page are few beside those that it has of them.)
+        var hash: std.hash.Wyhash = .init(character);
+        hash.update(request.language.slice());
+        hash.update(&.{ @intFromBool(face.is_bold), @intFromBool(face.has_serifs), @intFromBool(request.leans) });
+        const known = try self.of_machine.getOrPut(self.scratch, hash.final());
+        if (!known.found_existing) known.value_ptr.* = null;
+        const its = known.value_ptr.* orelse its: {
+            if (known.found_existing) return null;
+            const own = (try self.openMachineFont(&request)) orelse return null;
+            known.value_ptr.* = own;
+            break :its own;
+        };
+        const glyph = its.file.glyphOf(character);
+        if (glyph == 0) return null;
+        return .{ .{ .font = its, .drawing = .{
+            .index = its.index,
+            .slant = if (request.leans and look.may_lean and !its.leans) BuiltIn.lean else 0,
+            .embolden = if (face.is_bold and look.may_embolden and its.weight < 600) BuiltIn.bolder else 0,
+        } }, glyph };
+    }
+
+    fn openMachineFont(self: *Writer, request: *const platform.FallbackRequest) Error!?*const Font {
+        var answer: platform.FallbackFont = .{};
+        if (!machine_fonts.find(request, &answer)) return null;
+        const same = try self.fonts_by_key.getOrPut(self.scratch, answer.key +% answer.which *% 0x9E3779B97F4A7C15);
+        if (same.found_existing) return same.value_ptr.*;
+        errdefer _ = self.fonts_by_key.swapRemove(same.key_ptr.*);
+        const file = glyphs.Font.open(self.scratch, answer.data.slice(), answer.which, &.{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => {
+                _ = self.fonts_by_key.swapRemove(same.key_ptr.*);
+                return null;
+            },
+        };
+        const font = try self.scratch.create(Font);
+        const index = try self.to.font(.{ .data = answer.data.slice(), .face = answer.which, .key = answer.key }, &.{});
+        font.* = .{ .index = index, .file = file, .drawing = .{ .index = index }, .weight = answer.weight, .leans = answer.leans };
+        self.fonts_by_key.getPtr(answer.key +% answer.which *% 0x9E3779B97F4A7C15).?.* = font;
+        return font;
+    }
+
+    /// The language that a text without one is taken for, by its letters: kana are Japanese and Hangul is Korean. What has ideographs alone is as the last text was that had one of those, and
+    /// Chinese before that.
+    fn languageByLetters(self: *Writer) []const u8 {
+        var at: usize = 0;
+        while (at < self.shown.len) switch (text_metrics.decoded(self.shown, &at)) {
+            0x3040...0x30FF, 0x31F0...0x31FF => {
+                self.guess = "ja";
+                break;
+            },
+            0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7FF => {
+                self.guess = "ko";
+                break;
+            },
+            else => {},
+        };
+        self.shown = "";
+        return self.guess;
     }
 
     /// A font of the list, and what is done to its letters.
@@ -599,8 +675,6 @@ pub const Writer = struct {
             const own: glyphs.builtin.Face = for (installed) |pair| {
                 if (pair[0] == face) break pair[1];
             } else .serif;
-            // 14 degrees (CSS Fonts 4 2.4: "a default oblique angle").
-            const lean = 0.25;
             // (The two for code have no bold ones here, and neither they nor DejaVu's have any that lean.)
             const leans = switch (own) {
                 .serif_italic, .serif_bold_italic, .sans_italic, .sans_bold_italic => true,
@@ -612,6 +686,9 @@ pub const Writer = struct {
                 .embolden = if (text_metrics.Cut.isBold(style.font_weight) and (own == .mono or own == .dejavu_sans_mono)) bolder else 0,
             };
         }
+
+        /// 14 degrees (CSS Fonts 4 2.4: "a default oblique angle").
+        const lean = 0.25;
 
         /// How much wider a letter is made on each side, in em: Skia's outline is a 24th of it wider in all at the size of a text.
         const bolder = 1.0 / 48.0;

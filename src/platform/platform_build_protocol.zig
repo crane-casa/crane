@@ -418,6 +418,7 @@ pub const capability_names = [_][]const u8{
     "image_decoding",
     "image_encoding",
     "font_decoding",
+    "font_fallback",
     "brotli",
     "deflate_decoding",
     "persistent_storage",

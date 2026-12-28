@@ -16,6 +16,7 @@
 //! | builtin.zig | the fonts for a page that brings none |
 
 pub const Font = @import("font.zig").Font;
+pub const facts = @import("facts.zig");
 pub const Look = @import("outline.zig").Look;
 pub const Outline = @import("outline.zig").Outline;
 pub const Ligature = @import("ligatures.zig").Ligature;
@@ -31,6 +32,7 @@ pub const sample = @import("display_list").samples.font.data;
 test {
     _ = @import("outline.zig");
     _ = @import("characters.zig");
+    _ = @import("facts.zig");
     _ = @import("coverage.zig");
     _ = @import("masks.zig");
     _ = @import("fitting.zig");

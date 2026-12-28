@@ -100,6 +100,8 @@ The exit status is 1 when any page failed to load.
 
 `--screenshot[=<file>]` writes a picture of what the window shows, once the page is ready: a PNG, or a JPEG or a WebP where the file's name ends in `.jpg`, `.jpeg` or `.webp`; `screenshot.png` where no file is named. The window's size is `--window-size=<width>,<height>` or `--viewport=<width>x<height>`. Of several URLs the first has its picture. It goes with the dumps or alone. For a whole page, an element or a part, ask a running Crane: `Page.captureScreenshot` over DevTools, `take_screenshot` over MCP.
 
+A page is drawn with its own fonts and with those that are built into Crane, which stand for Arial, Times, Courier and the others of their measures. Only a character that none of these has - Chinese, Japanese, Korean, Hindi, Thai and most other scripts - is drawn in a font of the machine: on macOS the one that the system names, on Linux one from `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.fonts` and `~/.local/share/fonts` (a container has none until a package such as `fonts-noto-cjk` is installed). What no font has is an empty frame. `--no-system-fonts` asks no font of the machine, for a picture that is the same everywhere.
+
 ### When and how
 
 | Switch | |

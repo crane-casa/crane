@@ -229,6 +229,8 @@ pub const protocol = struct {
         // kit/sfnt, with fontconfig loaded at run time for installed faces
         // (fonts.zig). Without fontconfig there are none; web fonts load.
         if (font_decoding) c.font_decoding = .native;
+        // kit/font_files.
+        if (font_decoding) c.font_fallback = .native;
         // HTML's PDF viewer supported (the user, 2026-11-14: on in Crane's
         // default platforms, as in Chrome, Firefox and Safari): a PDF in a
         // navigable is the inline PDF viewer document Crane makes; drawing it
@@ -257,7 +259,10 @@ pub const protocol = struct {
     pub const createBrowserPlatform = State.create;
     pub const destroyBrowserPlatform = State.destroy;
     pub const initializeBeforeThreadCreation = posix.initializeBeforeThreadCreation;
-    pub const initializePlatform = posix.initializePlatform;
+    pub fn initializePlatform(options: *const platform.PlatformOptions) platform.Error!void {
+        if (font_decoding) fonts.setFallback(!options.without_font_fallback);
+        return posix.initializePlatform(options);
+    }
     pub const deinitializePlatform = posix.deinitializePlatform;
     pub const endProcess = posix.endProcess;
     pub const defaultDataDirectory = posix.defaultDataDirectory;
@@ -432,6 +437,7 @@ pub const protocol = struct {
     pub const installedFontFace = fonts.installedFontFace;
     pub const localFontFace = fonts.localFontFace;
     pub const systemFont = fonts.systemFont;
+    pub const fallbackFont = fonts.fallbackFont;
     pub const mediaDecodingInfo = headless.mediaDecodingInfo;
     pub const openCodec = headless.openCodec;
     pub const codecInput = headless.codecInput;

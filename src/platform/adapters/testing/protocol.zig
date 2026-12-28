@@ -587,6 +587,8 @@ pub const protocol = struct {
         // kit/sfnt (decision 20): web fonts in Zig, and fixed default,
         // installed and system faces, so no answer depends on the machine.
         c.font_decoding = .native;
+        // It is asked, and has none, so that no answer depends on the machine.
+        c.font_fallback = .emulated;
         // layout: Crane never computes a box itself (D3, the user 2026-11-09
         // 22:21 UTC: geometry is a read on the compiled-in platform's
         // renderer) - kit/html_layout's below.
@@ -1038,6 +1040,7 @@ pub const protocol = struct {
     pub const installedFontFace = fonts.installedFontFace;
     pub const localFontFace = fonts.localFontFace;
     pub const systemFont = fonts.systemFont;
+    pub const fallbackFont = fonts.fallbackFont;
     pub const mediaDecodingInfo = headless.mediaDecodingInfo;
     pub const openCodec = headless.openCodec;
     pub const codecInput = headless.codecInput;

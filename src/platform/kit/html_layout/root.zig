@@ -156,6 +156,9 @@ pub const DocumentLayout = struct {
     /// as the source was told last (protocol 6.9 containerSized). A layout of the
     /// whole document keeps them.
     containers: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
+    /// Those of them that were laid out in the open pass, which the source knows the sizes of. A document that is made as a whole once more in that pass, as one with a ::first-letter is for each
+    /// change, reads what is in them at once: else it would wait for the same sizes, be told of, and be made again.
+    said: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// What moves its transformed boxes (`tree.moves`).
     moves: moved.Moves = .{},
     /// A layout pass of this document is running (`ensure`): one never
@@ -229,6 +232,7 @@ pub const DocumentLayout = struct {
         self.reports.deinit(allocator);
         self.postponed.deinit(allocator);
         self.containers.deinit(allocator);
+        self.said.deinit(allocator);
         self.moves.deinit(allocator);
         self.scratch.deinit();
         self.contexts.deinit();
@@ -762,6 +766,8 @@ pub const Layout = struct {
             doc.contexts.trim(8 * 1024);
         }
         doc.tree.defers = src.containerSized != null;
+        doc.said.clearRetainingCapacity();
+        doc.tree.said = &doc.said;
         // The whole document: its first layout, a document-wide change, more
         // reports than are worth reading, or the tree's version moved with no
         // report (a change went unreported: the net).
@@ -868,6 +874,7 @@ pub const Layout = struct {
                 continue;
             }
             const size = contentSize(box);
+            try doc.said.put(self.allocator, node.id, {});
             const known = try doc.containers.getOrPut(self.allocator, node.id);
             if (known.found_existing and known.value_ptr.width == size.width and known.value_ptr.height == size.height) continue;
             known.value_ptr.* = size;
@@ -1666,4 +1673,5 @@ test {
     _ = @import("first_letter.zig");
     _ = @import("first_letter_test.zig");
     _ = @import("first_line_test.zig");
+    _ = @import("machine_fonts.zig");
 }

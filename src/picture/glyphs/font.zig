@@ -209,13 +209,13 @@ pub const Font = struct {
 };
 
 /// Where the table directory of a face begins.
-fn faceOf(data: []const u8, which: u32) bytes.Error!usize {
+pub fn faceOf(data: []const u8, which: u32) bytes.Error!usize {
     if (!std.mem.eql(u8, try bytes.some(data, 0, 4), "ttcf")) return if (which == 0) 0 else error.BadFont;
     if (which >= try bytes.u32At(data, 8)) return error.BadFont;
     return try bytes.u32At(data, 12 + 4 * @as(usize, which));
 }
 
-fn tableOf(data: []const u8, face: usize, tag: *const [4]u8) bytes.Error![]const u8 {
+pub fn tableOf(data: []const u8, face: usize, tag: *const [4]u8) bytes.Error![]const u8 {
     for (0..try bytes.u16At(data, face +| 4)) |i| {
         const record = try bytes.some(data, face + 12 + 16 * i, 16);
         if (std.mem.eql(u8, record[0..4], tag)) return bytes.some(data, try bytes.u32At(record, 8), try bytes.u32At(record, 12));

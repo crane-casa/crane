@@ -37,6 +37,7 @@ const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
 const capitals = @import("capitals.zig");
 const line_breaks = @import("line_breaks.zig");
+const machine_fonts = @import("machine_fonts.zig");
 const PageFonts = @import("page_fonts.zig").PageFonts;
 
 pub const units_per_em: f64 = 2048;
@@ -71,6 +72,9 @@ pub const Face = struct {
     ink: ?*const font_ink.Ink = null,
     /// Every glyph is 1 em wide (Ahem).
     square: bool = false,
+    /// Which of the machine's fonts stands in for it, where it has not got a character (machine_fonts.zig).
+    has_serifs: bool = false,
+    is_bold: bool = false,
     /// The advances of the letters and the digits of ASCII, by their bytes, and 0 for any other byte (`Reading.addWord`).
     letters: [256]u16 = @splat(0),
     /// It is of several fonts, some of them the page's own: whose the characters past U+00FF are, that says.
@@ -819,14 +823,16 @@ pub fn hasCharacter(face: *const Face, cp: u21) bool {
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
     if (face.base) |base| return Face.unitsShown(base, face.how, cp);
     if (face.page) |page| return page.unitsOf(cp);
-    // Ideographs, kana and the syllables of Korean: no table has one, and each is an em wide.
-    if (cp >= 0x2E80 and cp <= 0xA4CF or cp >= 0xAC00 and cp <= 0xD7A3) return 2048;
+    // Ideographs and kana: no table has one, and each is an em wide.
+    if (cp >= 0x2E80 and cp <= 0xA4CF) return 2048;
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
     if (font_advances.of(face.past, face.instead, cp)) |units| return units;
     if (isZeroWidth(cp)) return 0;
-    if (face.square) return 2048;
     if (cp >= 0x20 and cp <= 0xFF) return face.advances[cp - 0x20];
-    if (isWide(cp)) return 2048;
+    // (What is an em wide in all fonts, nobody asks of the machine's; the syllables of Korean are a little less in most, and the signs of emoji more.)
+    const is_wide = isWide(cp);
+    if (!is_wide or cp >= 0xAC00 and cp <= 0xD7A3 or cp >= 0x1F000 and cp <= 0x1FFFF) if (machine_fonts.unitsOf(face, cp)) |units| return units;
+    if (is_wide) return 2048;
     // Anything else: the face's lowercase 'n', a typical letter.
     return face.advances['n' - 0x20];
 }
@@ -1055,6 +1061,7 @@ pub const ahem: Face = .of(.{
 });
 
 pub const liberation_serif: Face = .of(.{
+    .has_serifs = true,
     .ink = &font_ink.liberation_serif,
     .ascent = 1825,
     .descent = 443,
@@ -1085,6 +1092,8 @@ pub const liberation_serif: Face = .of(.{
 });
 
 pub const liberation_serif_bold: Face = .of(.{
+    .has_serifs = true,
+    .is_bold = true,
     .ink = &font_ink.liberation_serif_bold,
     .ascent = 1825,
     .descent = 443,
@@ -1115,6 +1124,7 @@ pub const liberation_serif_bold: Face = .of(.{
 });
 
 pub const liberation_serif_italic: Face = .of(.{
+    .has_serifs = true,
     .ink = &font_ink.liberation_serif_italic,
     .ascent = 1825,
     .descent = 443,
@@ -1145,6 +1155,8 @@ pub const liberation_serif_italic: Face = .of(.{
 });
 
 pub const liberation_serif_bold_italic: Face = .of(.{
+    .has_serifs = true,
+    .is_bold = true,
     .ink = &font_ink.liberation_serif_bold_italic,
     .ascent = 1825,
     .descent = 443,
@@ -1205,6 +1217,7 @@ pub const liberation_sans: Face = .of(.{
 });
 
 pub const liberation_sans_bold: Face = .of(.{
+    .is_bold = true,
     .ink = &font_ink.liberation_sans_bold,
     .ascent = 1854,
     .descent = 434,
@@ -1265,6 +1278,7 @@ pub const liberation_sans_italic: Face = .of(.{
 });
 
 pub const liberation_sans_bold_italic: Face = .of(.{
+    .is_bold = true,
     .ink = &font_ink.liberation_sans_bold_italic,
     .ascent = 1854,
     .descent = 434,
@@ -1324,6 +1338,7 @@ pub const liberation_mono: Face = .of(.{
 });
 
 pub const dejavu_serif: Face = .of(.{
+    .has_serifs = true,
     .ink = &font_ink.dejavu_serif,
     .ascent = 1901,
     .descent = 483,
@@ -1354,6 +1369,8 @@ pub const dejavu_serif: Face = .of(.{
 });
 
 pub const dejavu_serif_bold: Face = .of(.{
+    .has_serifs = true,
+    .is_bold = true,
     .ink = &font_ink.dejavu_serif_bold,
     .ascent = 1923,
     .descent = 483,
@@ -1414,6 +1431,7 @@ pub const dejavu_sans: Face = .of(.{
 });
 
 pub const dejavu_sans_bold: Face = .of(.{
+    .is_bold = true,
     .ink = &font_ink.dejavu_sans_bold,
     .ascent = 1901,
     .descent = 483,

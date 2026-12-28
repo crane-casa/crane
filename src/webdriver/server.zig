@@ -32,6 +32,8 @@ pub const Config = struct {
     /// which passes its product's webdriver_args on this command line, as
     /// Chromium's passes --js-flags=--expose-gc to Chrome.
     enable_test_utils: bool = false,
+    /// `--no-system-fonts`: as `crane` has it (browser process.zig Options.system_fonts), for tests whose pictures are compared.
+    system_fonts: bool = true,
 
     /// What `parse` makes of a command line.
     pub const Parsed = union(enum) {
@@ -66,6 +68,8 @@ pub const Config = struct {
                 // Verbose mode: would need build-time configuration in Zig 0.15+
             } else if (std.mem.eql(u8, arg, "--enable-test-utils")) {
                 config.enable_test_utils = true;
+            } else if (std.mem.eql(u8, arg, "--no-system-fonts")) {
+                config.system_fonts = false;
             } else if (std.mem.eql(u8, arg, "--help")) {
                 return .help;
             } else return .{ .unknown = arg };
@@ -86,6 +90,7 @@ pub const Config = struct {
         \\                         Expose the TestUtils namespace (TestUtils.gc()) in
         \\                         every session's windows and workers, for running
         \\                         tests; off by default
+        \\      --no-system-fonts  Draw with the page's fonts and Crane's own only
         \\      --help             Show this help message
         \\
         \\Examples:

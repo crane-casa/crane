@@ -472,6 +472,11 @@ pub fn installedFontFace(allocator: std.mem.Allocator, family: Str, request: pla
     return error.NotSupported;
 }
 
+pub fn fallbackFont(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+    _ = .{ request, out };
+    return false;
+}
+
 pub fn localFontFace(allocator: std.mem.Allocator, face_name: Str) platform.FontError!?platform.DecodedFont {
     _ = .{ allocator, face_name };
     return error.NotSupported;

@@ -192,3 +192,9 @@ pub fn systemFont(allocator: std.mem.Allocator, keyword: platform.SystemFontKeyw
         .strings = .from(strings),
     };
 }
+
+/// None, whatever the machine has: no answer of a test hangs on it.
+pub fn fallbackFont(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+    _ = .{ request, out };
+    return false;
+}

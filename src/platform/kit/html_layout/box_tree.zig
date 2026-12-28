@@ -1114,6 +1114,8 @@ pub const Tree = struct {
     /// those that were laid out, or went, since the source was told last.
     waiting: std.ArrayList(LayoutNode) = .empty,
     sized: std.ArrayList(LayoutNode) = .empty,
+    /// The containers that the open pass has told the source of: what is in one of them waits for nothing when the document is made as a whole again (`DocumentLayout.said`). `clear` keeps it.
+    said: ?*const std.AutoHashMapUnmanaged(u64, void) = null,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
     /// The body whose overflow is the viewport's, if one's was when the document was laid
@@ -1811,6 +1813,7 @@ pub const Tree = struct {
         try self.sized.ensureTotalCapacity(allocator, self.sized.items.len + self.containers + 1);
         self.containers += 1;
         if (!self.defers or empty) return;
+        if (self.said) |said| if (said.contains(self.get(index).node.id)) return;
         try self.waiting.append(allocator, self.get(index).node);
         self.get(index).more.waits = true;
     }

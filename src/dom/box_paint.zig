@@ -930,6 +930,7 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
         .all => .all,
         else => .letters,
     };
+    if (bridge.getNodeBase(element)) |node| out.language = .from(@import("selector_matching.zig").languageOf(node));
     out.may_embolden = style.keyword(.font_synthesis_weight) != .none;
     out.may_lean = style.keyword(.font_synthesis_style) != .none;
     out.emphasis = emphasisOf(style.get(.text_emphasis_style));

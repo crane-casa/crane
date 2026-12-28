@@ -862,7 +862,8 @@ pub fn executeTests(
     // starts from (tools/crane.zig, main; browser process.zig `own_snapshot`,
     // GitHub #211): a frozen or moved runner carries it, and nothing is
     // searched for beside it or in the working directory (GitHub #105).
-    var process = try @import("browser").Process.init(.{});
+    // (The same letters are as wide on every machine that runs the tests.)
+    var process = try @import("browser").Process.init(.{ .system_fonts = false });
     defer process.deinit();
 
     // Create BrowserAdapter for tests. Following Chromium's approach:

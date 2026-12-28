@@ -384,6 +384,9 @@ pub const Capabilities = struct {
     /// fallbacks - and the system font keywords take CSS Fonts 4 2.7's
     /// initial values.
     font_decoding: Support,
+    /// A character that neither the page's own fonts nor the renderer's have is shown as an empty frame ("indicate by some means that a character is not being displayed", CSS Fonts 4 5.2 step 8),
+    /// and is as wide as a letter usually is.
+    font_fallback: Support,
     /// NotSupportedError.
     webcodecs: Support,
     media_capabilities: Support,
@@ -520,7 +523,8 @@ fn gateAny(comptime any: []const Capability, comptime operation: []const u8) voi
 
 /// What the process asks of `initializePlatform`.
 pub const PlatformOptions = extern struct {
-    reserved: u8 = 0,
+    /// The fonts of the machine are not asked (`fallbackFont` has none): a page has the same picture and the same widths on every machine.
+    without_font_fallback: bool = false,
 };
 
 /// The storage engine a platform uses by default (6.6).
@@ -3299,6 +3303,8 @@ pub const TextLook = extern struct {
     cut_end: Str = .empty,
     clamp_end: Str = .empty,
     part_count: u32 = 0,
+    /// The language of the text (BCP 47), empty where nothing says it: which of the machine's fonts has its ideographs (`FallbackRequest.language`).
+    language: Str = .empty,
     /// Its parts that are seen in another look, each somewhere else (CSS Pseudo 4 3, "highlight pseudo-elements"): what is selected, and what a script highlights.
     parts: ?[*]const TextPart = null,
 
@@ -5036,6 +5042,47 @@ pub const SystemFont = extern struct {
 pub inline fn systemFont(allocator: std.mem.Allocator, keyword: SystemFontKeyword, language: Str) FontError!SystemFont {
     comptime gate(.font_decoding, "systemFont");
     return impl.systemFont(allocator, keyword, language);
+}
+
+// ----------------------------------------------------------------------------
+// The installed font fallback [font_fallback] (GitHub #2048)
+// ----------------------------------------------------------------------------
+
+/// A character that no other font has, and what its text is like.
+pub const FallbackRequest = extern struct {
+    character: u32,
+    /// The language of the text (BCP 47), empty where nothing says it: an ideograph has another shape in each of China, Japan, Korea and Taiwan. BORROWED for the call.
+    language: Str = .empty,
+    /// 1 to 1000.
+    weight: u16 = 400,
+    /// The letters around it have feet, as those of Times do.
+    has_serifs: bool = false,
+    /// ... and lean.
+    leans: bool = false,
+};
+
+/// A font of the machine, as an OpenType file whose letters the renderer can draw: with outlines, none of pictures.
+pub const FallbackFont = extern struct {
+    /// The file, mapped and not read. It stands for as long as the process runs.
+    data: Bytes = .{},
+    /// Which font of a collection.
+    which: u32 = 0,
+    /// The file's own, and of no other, as `FontFile.key`.
+    key: u64 = 0,
+    /// How far the character takes the line on, in em: the text is measured by this before anybody has drawn a letter of it.
+    advance: f32 = 0,
+    /// What the font is, which may not be what was asked for.
+    weight: u16 = 400,
+    leans: bool = false,
+};
+
+/// CSS Fonts 4 5.2 step 7: "the user agent performs an installed font fallback procedure to find the best match for the character to be rendered". It is asked only for a character that neither the
+/// page's own fonts nor the renderer's have: what a family is called by its measures (Arial, Times) is the renderer's, so that the widths of a page do not hang on the machine wherever it can draw
+/// the page itself. False where the machine has no usable font of the character, and where `PlatformOptions.without_font_fallback` said so. The answer to one question is the same for as long as the
+/// process runs. Synchronous, any thread. Guard font_fallback first.
+pub inline fn fallbackFont(request: *const FallbackRequest, out: *FallbackFont) bool {
+    comptime gate(.font_fallback, "fallbackFont");
+    return impl.fallbackFont(request, out);
 }
 
 /// A Media Capabilities decoding configuration.
