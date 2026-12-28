@@ -9,6 +9,7 @@
 //!   and its return are said to every home that its process has asked.
 //! - How the worker's start ends is said once to each SharedWorker that waits for it.
 //! - A page's process that ends takes its Documents out of the owner sets.
+//! - What a client gives a tab for its workers as they run - a time zone, a locale, no network - is said to every home that its process has asked.
 //!
 //! The browser's process passes this on and reads no more of it than whom it is for.
 //!
@@ -32,6 +33,7 @@ const End = dom.port_channels.End;
 const OutsideSettings = @import("outside_settings.zig").OutsideSettings;
 const SharedWorkerManager = @import("shared_worker_manager.zig").SharedWorkerManager;
 const WorkerProcesses = @import("worker_processes.zig").WorkerProcesses;
+const WorkerRegistry = @import("worker_registry.zig").WorkerRegistry;
 const OwnerWorker = worker_host.OwnerWorker;
 const workers = html_core.workers;
 
@@ -63,6 +65,20 @@ pub const Outcome = enum {
     ended,
 };
 
+/// `WorkerRegistry.Given`, for the workers of `tab`.
+const Given = struct {
+    tab: u64,
+    what: union(enum) { region: struct { time_zone: ?[]const u8, locale: ?[]const u8 }, off_line: bool },
+
+    fn value(self: *const Given) WorkerRegistry.Given {
+        return switch (self.what) {
+            // (A name that is too long names none.)
+            .region => |*region| .{ .region = .{ .time_zone = if (region.time_zone) |name| .of(name) else null, .locale = if (region.locale) |name| .of(name) else null } },
+            .off_line => |off_line| .{ .off_line = off_line },
+        };
+    }
+};
+
 const Violation = struct {
     policy: fetch.internal.WirePolicy,
     effective_directive: []const u8,
@@ -75,6 +91,7 @@ pub const FromProcess = union(enum) {
     /// A page's: `number` is its own for the SharedWorker.
     connect: struct { site: []const u8, number: u64, what: Connect },
     owner: struct { owner: u64, state: SharedWorkerManager.OwnerState },
+    given: Given,
     /// A home's.
     outcome: struct { client: u64, number: u64, outcome: Outcome },
     violation: struct { client: u64, number: u64, violation: Violation },
@@ -88,6 +105,7 @@ pub const ToProcess = union(enum) {
     /// To a home. `client`: the process that asks.
     connect: struct { client: u64, number: u64, what: Connect },
     owner: struct { client: u64, owner: u64, state: SharedWorkerManager.OwnerState },
+    given: Given,
     client_gone: u64,
     /// To a page's.
     outcome: struct { number: u64, outcome: Outcome },
@@ -227,6 +245,11 @@ pub const SharedWorkerRelay = struct {
                 defer processes.unlock();
                 for (self.asked.keys()) |number| if (processes.homes.get(number)) |home| self.tellHome(home, .{ .owner = .{ .client = self.number, .owner = its.owner, .state = its.state } }, null);
             },
+            .given => |its| {
+                processes.lock();
+                defer processes.unlock();
+                for (self.asked.keys()) |number| if (processes.homes.get(number)) |home| self.tellHome(home, .{ .given = its }, null);
+            },
             .outcome => |its| {
                 processes.lock();
                 defer processes.unlock();
@@ -336,7 +359,7 @@ pub const SharedWorkerChannel = struct {
 
     /// `manager` is of the Browser of this process from now on, whose loop has `sink` and `timers`. Before there is a page.
     pub fn serve(self: *SharedWorkerChannel, manager: *SharedWorkerManager, scope: *runtime.BrowserScope, sink: *runtime.TaskSink, timers: ?runtime.TimerInterface) void {
-        manager.away = .{ .context = self, .connect = connect, .owner = ownerIs };
+        manager.away = .{ .context = self, .connect = connect, .owner = ownerIs, .give = give };
         self.manager = manager;
         self.scope = scope;
         self.timers = timers;
@@ -422,6 +445,15 @@ pub const SharedWorkerChannel = struct {
         _ = self.channel.tell(.workers, FromProcess, .{ .owner = .{ .owner = owner, .state = state } });
     }
 
+    /// (`SharedWorkerManager.Away.give`.)
+    fn give(context: *anyopaque, tab: u64, given: WorkerRegistry.Given) void {
+        const self: *SharedWorkerChannel = @ptrCast(@alignCast(context));
+        _ = self.channel.tell(.workers, FromProcess, .{ .given = .{ .tab = tab, .what = switch (given) {
+            .region => |*region| .{ .region = .{ .time_zone = if (region.time_zone) |*name| name.slice() else null, .locale = if (region.locale) |*name| name.slice() else null } },
+            .off_line => |off_line| .{ .off_line = off_line },
+        } } });
+    }
+
     // ------------------------------------------------------------------
     // Hearing: the channel's thread
     // ------------------------------------------------------------------
@@ -453,8 +485,11 @@ pub const SharedWorkerChannel = struct {
                     .location = its.violation.location,
                 });
             },
-            .connect, .owner, .client_gone, .evict => {
+            .connect, .owner, .given, .client_gone, .evict => {
                 const sink = self.sink.load(.acquire) orelse return error.Malformed;
+                // Those that run have it now, ahead of what their page posts to them next; and as a task again, behind
+                // those whose `connect` waits there.
+                if (said == .given) self.giveHere(&said.given);
                 try AskedTask.post(self, sink, message.bytes, if (said == .connect) try self.ports.unpackPort(said.connect.what.port) else null);
             },
         }
@@ -514,6 +549,7 @@ pub const SharedWorkerChannel = struct {
                     away.connectHere(arena.allocator(), its.client, its.number, &its.what, end.?);
                 },
                 .owner => |its| away.ownerElsewhere(.{ .client = its.client, .owner = its.owner }, its.state),
+                .given => |*its| away.giveHere(its),
                 .client_gone => |client| {
                     var i = away.away_owners.count();
                     while (i > 0) {
@@ -561,6 +597,11 @@ pub const SharedWorkerChannel = struct {
         };
         defer ask.discardEnd();
         if (!ask.connect(self.manager.?)) saidOf(self, client, number, .start_failed);
+    }
+
+    /// Any thread.
+    fn giveHere(self: *SharedWorkerChannel, given: *const Given) void {
+        if (self.scope.?.existing(WorkerRegistry)) |registry| registry.give(given.tab, given.value());
     }
 
     /// The page of a Document of this process has a worker elsewhere that is given up with it.
