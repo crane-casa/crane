@@ -140,6 +140,8 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     .{ "<div style='width: 60px; height: 60px; background: #ff0000; box-shadow: inset 20px 0 #0000ff, 70px 0 #00ff00'></div>", "", &.{ .{ 10, 30, 0x0000FF }, .{ 40, 30, 0xFF0000 }, .{ 65, 30, 0xFFFFFF }, .{ 100, 30, 0x00FF00 } } },
     // The mark of a letter that stands upright on a line that goes down is to the right of that.
     .{ "<div style='writing-mode: vertical-rl; text-orientation: upright; position: absolute; left: 0; top: 0; font: 40px/80px monospace; color: transparent; text-emphasis: \"\u{2588}\" #ff0000'>A</div>", "", &.{ .{ 75, 23, 0xFF0000 }, .{ 40, 23, 0xFFFFFF }, .{ 20, 23, 0xFFFFFF } } },
+    // A gradient that is all of the content of a pseudo-element.
+    .{ "<style>div::before { content: linear-gradient(#ff0000, #ff0000); display: block; width: 60px; height: 40px; padding: 10px; background: #0000ff }</style><div></div>", "", &.{ .{ 5, 30, 0x0000FF }, .{ 40, 30, 0xFF0000 }, .{ 75, 30, 0x0000FF } } },
     // The back of a box, and which of two is nearer.
     .{ "<div style='width: 60px; height: 60px; background: #ff0000; transform: rotateY(180deg); backface-visibility: hidden'></div>", "", &.{.{ 30, 30, 0xFFFFFF }} },
     .{ "<div style='width: 60px; height: 60px; transform-style: preserve-3d'><div style='position: absolute; width: 60px; height: 60px; background: #ff0000; transform: translateZ(10px)'></div><div style='position: absolute; width: 60px; height: 60px; background: #0000ff'></div></div>", "", &.{.{ 30, 30, 0xFF0000 }} },

@@ -533,7 +533,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             // (A background of the page's own is seen, as the rule of the browser's sheet for a chosen option is under it in Chrome 160 and Firefox 162.)
             if (isChosenRow(asked) and box_picture.color.used(style, .background_color).alpha == 0) try asked.to.add(.fill_rect, .{ .rect = it.box.border, .paint = .of(.hex(if (style.flags.used_color_scheme == .dark) 0x545454 else 0xCECECE)) });
             // (One that is written, or a picture, the layout has in the box.)
-            if (is_marker) try control_paint.marker(&it, true, style.keyword(.direction) == .rtl);
+            if (is_marker) try control_paint.marker(&it, true, style.keyword(.direction) == .rtl) else if (asked.pseudo != null) try filling(&it);
             // (Two sheets: the box's letters go on the second.)
             if (asked.prints(style) and try it.throughLetters()) return 2;
         },
@@ -821,6 +821,22 @@ pub fn shapeImage(asked: *const Asked, style: *const ComputedStyle) Error!void {
     const it = asked.styled(style);
     const image = try box_picture.Image.of(&it, style.get(.shape_outside)) orelse return;
     return image.draw(&it, rectOf(asked.what.box));
+}
+
+/// The gradient or the colour that is all of the `content` of a pseudo-element: it has no size, moves nothing (generated_pictures.zig `ofContent`), and fills the box as large as that is, in Chrome 160,
+/// Firefox 162 and Safari 27.3 alike.
+fn filling(it: *const box_picture.Asked) Error!void {
+    const value = it.style.get(.content);
+    if (value != .content) return;
+    const content = value.content;
+    const items = if (content.alternate) |alternate| content.items[0..alternate] else content.items;
+    if (items.len != 1 or items[0].kind != .image) return;
+    const image = try box_picture.Image.of(it, items[0].image orelse return) orelse return;
+    if (image == .picture) return;
+    const box = &it.box;
+    const at: [4]f64 = .{ box.borders[3] + box.paddings[3], box.borders[0] + box.paddings[0], box.borders[1] + box.paddings[1], box.borders[2] + box.paddings[2] };
+    const rect: platform.Rect = .{ .x = box.border.x + at[0], .y = box.border.y + at[1], .width = box.border.width - at[0] - at[2], .height = box.border.height - at[1] - at[3] };
+    if (rect.width > 0 and rect.height > 0) try image.draw(it, rectOf(rect));
 }
 
 /// One of the pictures in what a pseudo-element's `content` has, or a marker's (dom.layout_source `picturesIn`, which counts them so).
