@@ -37,6 +37,7 @@ const host_bridge = @import("../host_bridge.zig");
 const frames = @import("../frames.zig");
 const contexts = @import("../contexts.zig");
 const ids = @import("../ids.zig");
+const document_watch = @import("document_watch.zig");
 const DownloadStore = @import("html").downloads.Store;
 const P = protocol.Page;
 
@@ -157,7 +158,8 @@ fn onHostEvent(context: *anyopaque, event: *const @import("browser").host_events
 /// ([ruling cmds1-42], GitHub #1686). Chrome 160 says true in every case, and a
 /// page of its headless mode does stand still.
 fn dialogOpening(session: *PageSession, opening: *const @import("browser").host_events.DialogOpening) void {
-    if (!state(session).enabled or opening.tab != session.tab or isUnheard(session)) return;
+    if (!state(session).enabled or isUnheard(session)) return;
+    if (opening.tab != session.tab) return heldByAnother(session, opening.tab);
     const frame_id = session.frameId(opening.navigable);
     session.emit(P.javascriptDialogOpening, .{
         .url = opening.url,
@@ -191,13 +193,22 @@ fn isUnheard(session: *PageSession) bool {
 
 /// The dialog closed, whoever answered: Page.javascriptDialogClosed.
 fn dialogClosed(session: *PageSession, closed: *const @import("browser").host_events.DialogClosed) void {
-    if (!state(session).enabled or closed.tab != session.tab or isUnheard(session)) return;
+    if (!state(session).enabled or isUnheard(session)) return;
+    if (closed.tab != session.tab) return heldByAnother(session, null);
     const frame_id = session.frameId(closed.navigable);
     session.emit(P.javascriptDialogClosed, .{
         .frameId = frame_id.slice(),
         .result = closed.accepted,
         .userInput = closed.user_input,
     });
+}
+
+/// The dialog of another tab on this thread, `by`, holds the session's page up as well; null: no more. A client of the protocol has no word
+/// for that, and hears of the other tab's dialog there.
+fn heldByAnother(session: *PageSession, by: ?u64) void {
+    if (!session.link.is_local) return;
+    const id = if (by) |tab| session.frameId(tab) else null;
+    session.emit(document_watch.Held, .{ .by = if (id) |*its| its.slice() else null });
 }
 
 /// Script reached a frame of the tab still on its initial about:blank: its
@@ -482,7 +493,10 @@ pub fn onBrowserMilestoneTold(side: *BrowserSide, milestone: *const frames.Miles
         // Its document's load may be over already: the interception is what
         // the navigable loads now.
         .same_document => |same| if (same.kind == .intercept) side.loading.navigables.put(side.allocator, navigable, {}) catch {},
-        .stopped_loading, .navigable_destroyed => side.loading.end(navigable),
+        .stopped_loading, .navigable_destroyed => {
+            side.loading.end(navigable);
+            for (side.sessions.items) |session| if (session.tab == navigable) document_watch.stoppedLoading(session);
+        },
         else => {},
     }
 }
@@ -521,7 +535,7 @@ pub const Loading = struct {
     }
 };
 
-fn isLoading(session: *const PageSession, navigable: u64) bool {
+pub fn isLoading(session: *const PageSession, navigable: u64) bool {
     const side = session.side orelse return false;
     return side.loading.navigables.contains(navigable);
 }

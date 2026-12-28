@@ -34,6 +34,7 @@ const PageSession = @import("../page_session.zig").PageSession;
 const json_rpc = @import("../json_rpc.zig");
 const dispatch_mod = @import("../dispatch.zig");
 const dom_domain = @import("dom.zig");
+const page_domain = @import("page.zig");
 
 const document_dump = html.document_dump;
 /// The domain's other method, and its event (GitHub #1494).
@@ -56,11 +57,12 @@ pub const served_method = "Crane._craneServedMarkdown";
 
 pub fn dispatchRaw(session: *PageSession, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
     if (!session.link.is_local) return false;
-    const Which = enum { dump, served, watch, webdriver };
-    const which: Which = if (std.mem.eql(u8, command.method, crane_webdriver.method)) .webdriver else if (std.mem.eql(u8, command.method, document_watch.method)) .watch else if (std.mem.eql(u8, command.method, method)) .dump else if (std.mem.eql(u8, command.method, served_method)) .served else return false;
+    const Which = enum { dump, served, watch, tell_loaded, webdriver };
+    const which: Which = if (std.mem.eql(u8, command.method, crane_webdriver.method)) .webdriver else if (std.mem.eql(u8, command.method, document_watch.method)) .watch else if (std.mem.eql(u8, command.method, document_watch.tell_loaded)) .tell_loaded else if (std.mem.eql(u8, command.method, method)) .dump else if (std.mem.eql(u8, command.method, served_method)) .served else return false;
     const result = (switch (which) {
         .webdriver => if (crane_webdriver.command(session, command.id, command.params)) return true else |err| @as(anyerror![]const u8, err),
         .watch => watchDocument(session, command.params),
+        .tell_loaded => tellLoaded(session),
         .dump => dumpDocument(session, arena, command.params),
         .served => servedMarkdown(session, arena),
     }) catch |err| {
@@ -107,6 +109,13 @@ fn intParam(params: std.json.Value, key: []const u8) ?i64 {
 fn enumParam(session: *PageSession, comptime E: type, params: std.json.Value, key: []const u8, default: E) !E {
     const name = stringParam(params, key) orelse return default;
     return std.meta.stringToEnum(E, name) orelse return session.fail("Invalid parameters");
+}
+
+/// `Crane._craneTellLoaded`.
+fn tellLoaded(session: *PageSession) []const u8 {
+    const loads = page_domain.isLoading(session, session.tab);
+    session.states.Crane.watch.tells_loaded = loads;
+    return if (loads) "{\"loading\":true}" else "{\"loading\":false}";
 }
 
 /// `Crane._craneWatchDocument`.

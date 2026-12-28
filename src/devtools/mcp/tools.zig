@@ -35,6 +35,9 @@ pub const Tool = struct {
     /// The response shows the page's dialog (definePageTool's setPage);
     /// evaluate_script resolves its page without it.
     set_page: bool = true,
+    /// It needs nothing of the page that is there: it does not wait for one
+    /// that is still on its way as the client comes (pages.awaitStart).
+    before_load: bool = false,
     /// verifyFilesSchema: the parameters that name the server's files,
     /// checked against the path policy before the page is resolved.
     files: []const FileParam = &.{},
@@ -283,6 +286,31 @@ pub const Context = struct {
     /// answers as the message alone; a tool's own error is the response with
     /// "Error: <message>" last.
     plain: bool = false,
+
+    /// The page that is this call's alone (`use`).
+    used: ?*Page = null,
+
+    /// `page` is this call's alone from here on: a tool of another client's that works on it goes first. (One client's come one
+    /// after the other. A tool that `waits` takes no page.) It may be closed by then.
+    pub fn use(self: *Context, page: *Page) !void {
+        if (self.used == page) return;
+        self.letGo();
+        page.held += 1;
+        errdefer page.held -= 1;
+        while (page.in_use) {
+            if (self.request.cancelled) return error.Cancelled;
+            try self.session.pause(std.math.maxInt(u64));
+        }
+        page.in_use = true;
+        self.used = page;
+    }
+
+    fn letGo(self: *Context) void {
+        const page = self.used orelse return;
+        self.used = null;
+        page.in_use = false;
+        page.held -= 1;
+    }
 
     /// End the tool with an error the response reports ("Error: ...").
     pub fn fail(self: *Context, comptime format: []const u8, args: anytype) error{ToolFailed} {
@@ -575,8 +603,10 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     const tool = find(name) orelse return null;
     if (!offered(tool, session.listOptions())) return null;
     session.dropClosed();
+    const work = try session.beginWork();
+    defer session.endWork(work);
     // Whatever came since the last call is recorded first.
-    _ = try session.client.pump(0);
+    try session.client.hear();
     try session.initPages();
     // Whether the tool only looks: its definition's readOnlyHint.
     var looks = false;
@@ -595,6 +625,7 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         .javascript_evaluation = session.javascript_evaluation,
         .file_navigations = session.file_navigations,
     } };
+    defer ctx.letGo();
     var response: Response = .init(arena);
     response.is_own = tool.crane;
     response.always_structured = tool.always_structured;
@@ -627,25 +658,46 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
         };
         resolved.held += 1;
         page = resolved;
+        if (!tool.waits) {
+            try ctx.use(resolved);
+            if (resolved.closed) {
+                response.error_message = "No page found";
+                return try response.finish(session);
+            }
+        }
         // What a wait_for_event after this one counts begins here.
         if (!looks) resolved.happenings.mark();
-        // McpPage.init: focused-page emulation, then the DevTools universe.
         // Not of a crashed page, which answers none of it.
         if (!resolved.crashed) {
-            try pages.emulateFocus(&ctx, resolved);
-            try logpoints.initUniverse(session, resolved);
-            // Of a page that goes meanwhile, the tool's own first command says so.
-            logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err != error.PageCrashed and err != error.PageClosed) return err;
+            if (!tool.before_load) if (try pages.awaitStart(session, arena, resolved, timeoutArg(arguments.object))) |message| {
+                response.error_message = message;
+                return try response.finish(session);
+            };
+            // One that waits has the page to itself for that: another tool that has it has done it, or does.
+            if (ctx.used == resolved or !resolved.in_use) {
+                try ctx.use(resolved);
+                defer if (tool.waits) ctx.letGo();
+                try prepare(&ctx, resolved);
+            }
         }
         if (tool.set_page) response.page = resolved;
         response.routed_page = resolved;
-        if (tool.blocked_by_dialog) if (resolved.dialog) |d| {
-            response.error_message = try std.fmt.allocPrint(arena, "A dialog is open ({s}: {s}).", .{ d.type, d.message });
+        if (tool.blocked_by_dialog) if (try resolved.dialogText(arena)) |text| {
+            response.error_message = text;
+            // Another page's is not to be guessed: the answer says how it is handled.
+            if (resolved.dialog == null) response.page = resolved;
             return try response.finish(session);
         };
     }
     const crashes = if (page) |resolved| resolved.crashes else 0;
     tool.run(&ctx, arguments.object, page, &response) catch |err| switch (err) {
+        // It opened one that the tool does not answer: whoever called has to.
+        error.DialogOpen => if (page) |resolved| {
+            response.page = resolved;
+            response.error_message = try resolved.dialogText(arena) orelse "A dialog was open.";
+        } else {
+            response.error_message = "A dialog is open: handle_dialog answers it.";
+        },
         error.ToolFailed, error.PageCrashed, error.PageClosed => {
             // Whatever the tool made of it, the crash or the end is why.
             const crashed = err == error.PageCrashed or (page != null and page.?.crashed);
@@ -662,7 +714,8 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     if (page) |resolved| if (resolved.crashed and resolved.crashes != crashes and response.error_message == null) {
         response.error_message = try pageCrashed(arena, resolved);
     };
-    if (page) |resolved| if (!resolved.closed and !resolved.crashed) {
+    if (page) |resolved| if (!resolved.closed and !resolved.crashed and (ctx.used == resolved or !resolved.in_use)) {
+        try ctx.use(resolved);
         logpoint_tools.syncSourceMaps(&ctx, resolved) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
     };
     // McpResponse.handle's #handleThirdPartyDeveloperTools: the category
@@ -682,6 +735,15 @@ pub fn call(context: *anyopaque, arena: Allocator, name: []const u8, arguments: 
     try session.initPages();
     if (tool.tells_downloads) response.downloads = try session.downloads.news(arena, offered(find("list_downloads").?, session.listOptions()));
     return try response.finish(session);
+}
+
+/// McpPage.init: focused-page emulation, then the DevTools universe. The page is
+/// this call's alone.
+fn prepare(ctx: *Context, page: *Page) !void {
+    try pages.emulateFocus(ctx, page);
+    try logpoints.initUniverse(ctx.session, page);
+    // Of a page that goes meanwhile, the tool's own first command says so.
+    logpoint_tools.syncSourceMaps(ctx, page) catch |err| if (err != error.PageCrashed and err != error.PageClosed and err != error.DialogOpen) return err;
 }
 
 /// validateToolFiles (chrome-devtools-mcp v1.13.0 src/ToolHandler.ts): each

@@ -39,6 +39,8 @@ Any client that reads the common `mcpServers` JSON:
 { "mcpServers": { "crane": { "command": "/Users/<you>/.local/bin/crane", "args": ["--mcp"] } } }
 ```
 
+An address after `--mcp` is the first page: `crane --mcp https://app.example/`. The server answers its client at once; a tool that comes before that page has loaded waits for it, as `navigate_page` waits for the one that it goes to (10 seconds, or the tool's own `timeout`). `navigate_page` itself waits for nothing and goes elsewhere.
+
 ### Watching what the agent does
 
 Add `--remote-debugging-port=9222` to the arguments (`"args": ["--mcp", "--remote-debugging-port=9222"]`). MCP and CDP then share one browser, so the pages the agent opens are listed in Chrome's `chrome://inspect` (which looks at `localhost:9222` by default; `http://127.0.0.1:9222/json/list` lists them too), and Chrome's DevTools attaches to the page the agent is driving.
@@ -59,6 +61,7 @@ The daemon (`crane` without `--mcp`) serves MCP at `http://127.0.0.1:9223/mcp` b
 
 Crane attaches to the browser's pages when the first client comes, and lets go of them when the last one has gone: when it has ended its session, or has asked for nothing for 30 minutes. While nobody uses it over MCP, a browser is what it is with `--mcp-port=off`. (Not with `--blockedUrlPattern` or `--allowedUrlPattern`: those hold from the start on.) A page has the same number for the next client.
 
+- **Each client's tools run beside the others'.** A tool waits for one of another client's only where both work on the same page. One client's tools run one after the other, in the order in which it called them.
 - **A client that comes to a page that is already open** finds what the page has written to its console, and its requests from then on. To see all of them, reload the page.
 - **What a page does while its client is silent** is read as it happens and kept for the next call: the last 10,000 messages and 1,000 requests of each of the last three documents, and 16 MB of either. A list says how many older ones are gone. The bodies of the answers are kept beside them, up to 200 MB for each page.
 

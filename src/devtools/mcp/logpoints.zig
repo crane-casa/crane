@@ -702,7 +702,7 @@ pub const State = struct {
             }
             if (!pending) return .complete;
             if (platform.monotonicMillis() >= deadline) return .timed_out;
-            _ = try session.client.pump(10 * std.time.ns_per_ms);
+            try session.pause(std.math.maxInt(u64));
         }
     }
 
@@ -1027,7 +1027,7 @@ pub fn formatList(arena: Allocator, records: []const *Logpoint) ![]const u8 {
 pub fn initUniverse(session: *Session, page: *Page) !void {
     page.logpoints.source_maps = session.source_maps;
     page.logpoints.url_policy = &session.url_policy;
-    if (page.debugger_session_id != null or page.closed or page.dialog != null) return;
+    if (page.debugger_session_id != null or page.closed or page.standsIn() != null or page.start == .loads) return;
     var params_buffer: [256]u8 = undefined;
     const params = std.fmt.bufPrint(&params_buffer, "{{\"targetId\":{f},\"flatten\":true}}", .{std.json.fmt(page.target_id, .{})}) catch return;
     var r = session.client.call("Target.attachToTarget", params, "", session_mod.command_timeout_ms) catch |err| switch (err) {

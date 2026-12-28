@@ -23,6 +23,7 @@ const outbound = @import("outbound.zig");
 const host_bridge = @import("host_bridge.zig");
 const page_domains = @import("domains/page_domains.zig");
 const held_commands = @import("held_commands.zig");
+const document_watch = @import("domains/document_watch.zig");
 const emulation_domain = @import("domains/emulation.zig");
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 const dom = @import("dom");
@@ -350,6 +351,7 @@ pub const PageSession = struct {
     fn holds(self: *PageSession, command: *const json_rpc.Command, arena: Allocator, raw: []const u8) bool {
         const method = command.method;
         const mode = self.holdMode() orelse return false;
+        if (std.mem.eql(u8, method, document_watch.tell_loaded)) return false;
         if (!held_commands.holds(mode, method)) return false;
         if (held_commands.decodedInBrowser(method) and !dispatch_mod.paramsDecode(page_domains.Handlers, arena, command)) return false;
         // A device metrics override that changes nothing Chrome's browser
