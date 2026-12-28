@@ -72,7 +72,8 @@ fn endsAlone(way: Way) !void {
     try two.othersGoOn(&.{});
 
     // Nor has the machine: whatever it did, it never had the 4 GB that V8 takes where nobody ends it. (The most that any process had which this one has
-    // waited for: the expression below has more than 2.)
+    // waited for: the expression below has more than 2. The thread checker has several times as much beside it.)
+    if (builtin.sanitize_thread) return;
     const most: u64 = @intCast(std.posix.getrusage(std.posix.rusage.CHILDREN).maxrss);
     try testing.expectEqual(0, (if (builtin.os.tag.isDarwin()) most else most * 1024) >> 32);
 }
