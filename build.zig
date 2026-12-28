@@ -9355,6 +9355,17 @@ pub fn build(b: *std.Build) void {
     // that the compiler gives it. The programs must print the same.
     const llvm_parts_check = b.step("check-llvm-parts", "Compile one program as ever and with LLVM in processes of its own: the same object byte for byte, and the same output from four parts");
     lints_step.dependOn(llvm_parts_check);
+    // What a compiler that stays makes of an edit (-Dstay), beside one that begins from nothing.
+    const stays = b.addRunArtifact(llvm_parts_exe);
+    stays.setName("a compiler that stays makes what one from nothing does");
+    stays.addArg("stays");
+    _ = stays.addPrefixedOutputDirectoryArg("--in=", "stays");
+    stays.addArg("--");
+    stays.addDirectoryArg2(.zig_exe, .{ .make_absolute = true });
+    stays.addDirectoryArg2(.zig_lib, .{ .make_absolute = true });
+    stays.addDirectoryArg2(.{ .relative = .{ .base = .global_cache } }, .{ .make_absolute = true });
+    stays.expectExitCode(0);
+    llvm_parts_check.dependOn(&stays.step);
     for ([_]struct { said: []const u8, strip: bool, sanitize_thread: ?bool = null }{
         .{ .said = "", .strip = true },
         .{ .said = " with debug information", .strip = false },

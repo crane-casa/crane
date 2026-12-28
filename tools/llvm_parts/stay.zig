@@ -90,6 +90,14 @@ fn send(io: Io, stream: Io.net.Stream, request: Request) bool {
     return true;
 }
 
+/// Asks the one at `socket` to end.
+pub fn finish(io: Io, socket: []const u8) void {
+    const address = Io.net.UnixAddress.init(socket) catch return;
+    const stream = address.connect(io) catch return drop(io, socket) catch {};
+    _ = send(io, stream, .end);
+    stream.close(io);
+}
+
 fn drop(io: Io, path: []const u8) !void {
     Io.Dir.cwd().deleteFile(io, path) catch |err| if (err != error.FileNotFound) return err;
 }
@@ -221,15 +229,7 @@ fn makeRoom(arena: Allocator, io: Io, socket: []const u8) !void {
         }
     }.before);
     if (others.items.len < most) return;
-    for (others.items[most - 1 ..]) |other| {
-        const address = Io.net.UnixAddress.init(other.path) catch continue;
-        const stream = address.connect(io) catch {
-            try drop(io, other.path);
-            continue;
-        };
-        _ = send(io, stream, .end);
-        stream.close(io);
-    }
+    for (others.items[most - 1 ..]) |other| finish(io, other.path);
 }
 
 test availableIn {
