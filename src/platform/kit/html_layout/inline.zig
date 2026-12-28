@@ -3524,6 +3524,8 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     // before it (`Breaker.endOfBoxes`), as in Chrome and Firefox. (Behind a hyphen or an image each has the edges with the next word.)
     var before_space: ?f64 = null;
     var begun: usize = 0;
+    // (The edges of boxes that have them on each line are in `run` from there on, and in what is before the space.)
+    var framed: f64 = 0;
     var floats: FloatsOfLine = .{};
     const keeps_pictures = keepsPictures(collector.ctx, index);
     const own = collector.ctx.tree.get(index).style;
@@ -3571,6 +3573,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                     if (before != frames or before_space == null) before_space = before;
                     begun = 0;
                     run = frames;
+                    framed = frames;
                     run_space = 0;
                 } else {
                     run += width;
@@ -3614,9 +3617,10 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 } else if (before_space) |before| {
                     if (p.kind == .open) begun += 1 else begun -|= 1;
                     if (begun == 0) {
-                        before_space = before + run;
-                        out.min = @max(out.min, before + run);
+                        before_space = before + run - framed;
+                        out.min = @max(out.min, before + run - framed);
                         run = frames;
+                        framed = frames;
                     }
                 }
                 if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {

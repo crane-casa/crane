@@ -23,6 +23,7 @@ fn stand() !void {
         \\// A run-in begins the block behind it; one with a block in it is a block itself (CSS 2.1 of 2009, 9.2.3).
         \\put('<div id=a style="display: run-in">AA</div><div id=b>BB</div>');
         \\put('<div id=a style="display: run-in"><div>AA</div></div><div id=b>BB</div>');
+        \\put('<div id=a style="display: run-in">AA<div style="display: run-in"></div></div><div id=b>BB</div>');
         \\// The middle of small letters is on the middle of the large ones beside them (CSS Inline 3 3.2).
         \\put('<div style="font-size: 20px">X<span id=a style="font-size: 10px; alignment-baseline: central">X</span></div>');
         \\// A cloned decoration is on each line, and in each column (CSS Fragmentation 3 5.4).
@@ -52,6 +53,7 @@ fn stand() !void {
         \\a=0,0,100,30 b=110,0,100,10 c=0,40,210,20 60
         \\a=0,0,30,20 b=0,30,10,20 c=20,30,40,20 50
         \\a=0,5,20,10 b=0,0,210,20 20
+        \\a=0,0,210,20 b=0,20,210,20 40
         \\a=0,0,210,20 b=0,20,210,20 40
         \\a=20,5,10,10 20
         \\a=0,5,45,10+0,25,95,10 40

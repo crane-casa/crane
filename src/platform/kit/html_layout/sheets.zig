@@ -150,7 +150,7 @@ pub const Copies = struct {
             if (has_tall) if (sheets.tall.get(at)) |tall| {
                 out = .{ .box = at, .count = tall.more + 1, .tall = tall };
             };
-            if (has_headers) if (sheets.headers.get(at)) |all| if (all.items.len != 0) {
+            if (has_headers) if (sheets.headers.get(at)) |all| if (all.items.len != 0 and tree.isHeldIn(index, at)) {
                 out = .{ .box = at, .count = @intCast(all.items.len + 1), .down = all.items };
             };
         }

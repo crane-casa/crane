@@ -2506,7 +2506,7 @@ pub const Drawing = struct {
             // `clipMatrix` says the same of a use element.
             const at: Point = if (self.kindOf(node) == .use) try self.placeIn(node) else .{ .x = 0, .y = 0 };
             break :of .{ .x = at.x, .y = at.y, .width = size[0], .height = size[1] };
-        } else ((try self.bounds(node, .identity, .{ .stroke = shape.box == .stroke_box or shape.box == .border_box })) orelse return .nonzero).rect();
+        } else ((try self.bounds(node, .identity, .{ .stroke = shape.box == null or shape.box == .stroke_box or shape.box == .border_box })) orelse return .nonzero).rect();
         return try clip_shapes.outline(self.allocator, shape, .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, path);
     }
 
@@ -2690,7 +2690,13 @@ pub const Drawing = struct {
         const vertices = try canvas_path.verticesOf(self.allocator, path.commands.items);
         defer self.allocator.free(vertices);
         var around: Around = .{ .drawing = self, .node = node };
-        const width = try self.strokeLength(style.get(.stroke_width), .{ .diagonal = &around });
+        var width = try self.strokeLength(style.get(.stroke_width), .{ .diagonal = &around });
+        // (As wide on the page as it says, whatever is around it, and so is what goes by it.)
+        if (style.keyword(.vector_effect) == .non_scaling_stroke) {
+            const m = try self.matrixOf(node, .page);
+            const by = @sqrt(@abs(m.a * m.d - m.b * m.c));
+            if (by > 0) width /= by;
+        }
         var out: std.ArrayList(PlacedMarker) = .empty;
         errdefer out.deinit(self.allocator);
         for (vertices, 0..) |vertex, i| {

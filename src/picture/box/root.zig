@@ -97,6 +97,8 @@ pub const Asked = struct {
     is_root: bool = false,
     /// Its borders are drawn apart (`edge`).
     has_edges: bool = false,
+    /// Its outer shadows are drawn apart (`shadow`).
+    shadow_apart: bool = false,
     /// Where its borders are not seen: behind a legend.
     gap: dl.Rect = .{},
     /// It is no box, but an element in an SVG drawing.
@@ -110,7 +112,7 @@ pub const Asked = struct {
     pub fn decorations(self: *const Asked, background: bool) Error!void {
         const is_cut = try self.box.cut(self.to);
         const own = try shapes.Shapes.of(self);
-        try shadows.outer(self, &own);
+        if (!self.shadow_apart) try shadows.outer(self, &own);
         if (self.is_native and controls.hasOwnFrame(self)) {
             try controls.frame(self, self.is_disabled);
         } else {
@@ -129,6 +131,14 @@ pub const Asked = struct {
             try borders.box(self, &own);
             if (has_gap) try self.to.pop();
         }
+        if (is_cut) try self.to.pop();
+    }
+
+    /// Its outer shadows alone.
+    pub fn shadow(self: *const Asked) Error!void {
+        const is_cut = try self.box.cut(self.to);
+        const own = try shapes.Shapes.of(self);
+        try shadows.outer(self, &own);
         if (is_cut) try self.to.pop();
     }
 

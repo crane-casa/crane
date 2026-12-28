@@ -80,21 +80,28 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
         };
     } else Encoded.create(allocator, body.getBytes(), mime) catch return null;
     defer encoded.release();
+    const is_ours = isOurs(response);
+    encoded.is_foreign = !is_ours;
     return Image.create(allocator, .{
         .width = size.width,
         .height = size.height,
         .sizeless = size.sizeless,
         .ratio = size.ratio,
         .lacks = size.lacks,
-        .is_sideways = size.is_sideways,
+        .is_sideways = size.is_sideways and is_ours,
         .seen = .{ size.seen_width, size.seen_height },
-        .cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect,
+        .cors_same_origin = is_ours,
         .encoded = encoded,
         // HTML decode() step 2.3: "decoding does not need to be performed
         // for this image (for example because it is a vector graphic)".
         .vector = isVector(mime),
         .memory = &runtime.BrowserScope.ofInstance(element).dom_memory,
     }) catch null;
+}
+
+/// Whether the page may read what is in `response`.
+fn isOurs(response: *const fetch.internal.InternalResponse) bool {
+    return response.response_type != .@"opaque" and response.response_type != .opaqueredirect;
 }
 
 /// The type of the image that `response` brought, as MIME Sniffing determines it, OWNED, and what the platform reads in its header; null where it
@@ -152,8 +159,9 @@ pub const Size = struct {
 
 /// How large the image is that `response` brought (`decodeResponse`); null where there is none.
 pub fn sizeOfResponse(response: *const fetch.internal.InternalResponse, allocator: Allocator) ?Size {
-    const mime, const metadata = readHeader(response, allocator) orelse return null;
+    const mime, var metadata = readHeader(response, allocator) orelse return null;
     defer allocator.free(mime);
+    if (!isOurs(response)) metadata.is_sideways = false;
     return .{ .metadata = metadata, .vector = isVector(mime) };
 }
 
@@ -161,7 +169,9 @@ pub fn sizeOfResponse(response: *const fetch.internal.InternalResponse, allocato
 pub fn encodedOf(response: *const fetch.internal.InternalResponse, allocator: Allocator) ?*Encoded {
     const mime, _ = readHeader(response, allocator) orelse return null;
     defer allocator.free(mime);
-    return Encoded.create(allocator, response.body.?.getBytes(), mime) catch null;
+    const encoded = Encoded.create(allocator, response.body.?.getBytes(), mime) catch return null;
+    encoded.is_foreign = !isOurs(response);
+    return encoded;
 }
 
 fn isVector(mime: []const u8) bool {
@@ -186,6 +196,8 @@ pub const Encoded = struct {
     mime: []u8,
     /// When it came, by the process's clock in ms: an animated picture is played from then on.
     came_at: u64,
+    /// From another origin, which has not said that the page may read it: `image-orientation: none` is not for it, for a page may not learn how the file is turned (no text says so; Chrome 160, Firefox 162 and Safari 27.3 have it so).
+    is_foreign: bool = false,
 
     /// With copies of `bytes` and `mime`.
     pub fn create(allocator: Allocator, bytes: []const u8, mime: []const u8) Allocator.Error!*Encoded {
@@ -234,14 +246,14 @@ pub const Encoded = struct {
         var limits = image_limits;
         limits.colors = colors;
         limits.time = time;
-        limits.is_turned = !as_stored;
+        limits.is_turned = !as_stored or self.is_foreign;
         return platform.decodeImage(allocator, platform.Str.from(self.mime), platform.Bytes.from(self.bytes), limits);
     }
 
     /// Whether somebody may see something else than the first frame, turned as the file says.
     pub fn isSeenOtherwise(self: *const Encoded, as_stored: bool) bool {
         const said = platform.decodeImageMetadata(platform.Str.from(self.mime), platform.Bytes.from(self.bytes), image_limits) catch return false;
-        return said.moves or as_stored and said.is_turned;
+        return said.moves or as_stored and said.is_turned and !self.is_foreign;
     }
 };
 

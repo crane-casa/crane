@@ -420,7 +420,7 @@ pub const Asked = struct {
         box.window = rectOf(what.viewport);
         if (what.scrolled.width > 0) box.scrolled = rectOf(what.scrolled);
         if (what.cells.width > 0) box.cells = rectOf(what.cells);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .zoom = number(self.zoom), .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture, .choose = chooseImage }, .filters = .{ .context = self, .find = findFilter }, .masks = .{ .context = self, .find = findMask, .draw = drawMask } };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .shadow_apart = what.shadow_apart, .zoom = number(self.zoom), .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture, .choose = chooseImage }, .filters = .{ .context = self, .find = findFilter }, .masks = .{ .context = self, .find = findMask, .draw = drawMask } };
     }
 
     fn chooseImage(context: ?*anyopaque, set: *const css.image_values.Set) ?*const css.image_values.Candidate {
@@ -541,12 +541,14 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             // (Two sheets: the box's letters go on the second.)
             if (asked.prints(style) and try it.throughLetters()) return 2;
         },
+        .shadow => try it.shadow(),
         .outline => try it.outline(),
         .has_outline => return @intFromBool(style.keyword(.outline_style) != .none),
         .look => {
             const Part = platform.BoxToPaint.Part;
             const has_background = box_picture.color.used(style, .background_color).alpha > 0 or style.get(.background_image) != .keyword;
-            var said: u32 = @as(u32, if (has_background) Part.background else 0) | @as(u32, if (style.keyword(.empty_cells) == .hide) Part.hides else 0);
+            const has_shadow = style.get(.box_shadow) == .box_shadow;
+            var said: u32 = @as(u32, if (has_background) Part.background else 0) | @as(u32, if (has_shadow) Part.shadows else 0) | @as(u32, if (style.keyword(.empty_cells) == .hide) Part.hides else 0);
             for ([_]Longhand{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }, 0..) |side, at| {
                 const rank: u32 = switch (style.keyword(side)) {
                     .double => 8,

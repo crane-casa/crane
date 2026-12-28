@@ -11,6 +11,7 @@ const canvas_path = @import("canvas_path.zig");
 const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
 const image_sources = @import("image_sources.zig");
+const interfaces = @import("interfaces");
 const layout_source = @import("layout_source.zig");
 const path_length = @import("path_length.zig");
 const selector_matching = @import("selector_matching.zig");
@@ -21,6 +22,7 @@ const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_text = @import("svg_text.zig");
 const svg_use_shadow = @import("svg_use_shadow.zig");
+const svg_fragments = @import("svg_fragments.zig");
 const svg_values = @import("svg_values.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 
@@ -49,11 +51,23 @@ pub const Painter = struct {
     patterns: u32 = 0,
     /// It is in a marker, whose own markers are none.
     in_marker: bool = false,
+    /// The opacity of the elements in a text that its letters are in now (`lettersOf`).
+    seen_through: f64 = 1,
+    /// The clipPath elements that the walk is in.
+    clips: std.ArrayList(*NodeBase) = .empty,
     /// What is drawn is a clip path's: its shapes are black, and have no strokes.
     as_clip: bool = false,
 
-    /// One element that others are in.
-    const Around = struct { level: Drawing.Level, opened: u32, is_masked: bool = false };
+    /// Where the coordinates are that what comes now is in: those of the whole, by all that was opened (`move`).
+    moved: Matrix = .identity,
+    /// What `context-fill` and `context-stroke` are of.
+    context: ?*const Context = null,
+
+    /// One element that others are in, and what there was before it was opened.
+    const Around = struct { level: Drawing.Level, opened: u32, is_masked: bool = false, moved: Matrix = .identity, context: ?*const Context = null };
+
+    /// "The context element" (SVG 2 13.2): for what a marker shows the shape that has the marker, and for what a `use` shows that. Its own paint may be one of `outer`'s.
+    const Context = struct { node: *NodeBase, outer: ?*const Context, moved: Matrix };
 
     /// All of the drawing, where its content box is.
     pub fn paint(self: *Painter) Error!void {
@@ -63,10 +77,21 @@ pub const Painter = struct {
         if (place.width <= 0 or place.height <= 0 or !drawing.showsAnything(drawing.svg)) return;
         const clip = try drawing.clipOf(drawing.svg, place);
         if (clip) |own| try to.add(.clip_rect, .{ .shape = .{ .rect = listed(own) } });
-        try self.move(Matrix.identity.translate(place.x, place.y).multiply(try drawing.own(drawing.svg, .svg)));
+        try self.move(Matrix.identity.translate(place.x, place.y).multiply(try magnified(drawing.svg)).multiply(try drawing.own(drawing.svg, .svg)));
         try self.inside(drawing.svg, .svg);
         try to.pop();
         if (clip != null) try to.pop();
+    }
+
+    /// "The document's magnification and panning transform" (5.13.2), `currentScale` and `currentTranslate`, of a page that is a drawing. (Chrome 160 and Safari 27.3 take the second for one in HTML too.)
+    fn magnified(svg: *NodeBase) Error!Matrix {
+        if (svg.parent_node == null or svg.parent_node.?.node_type != NodeBase.DOCUMENT_NODE) return .identity;
+        const element = svg.instance();
+        const scale = interfaces.SVGSVGElement.get_currentScale(element) catch 1;
+        const point = interfaces.SVGSVGElement.get_currentTranslate(element) catch return error.OutOfMemory;
+        const x = interfaces.SVGPoint.get_x(point) catch 0;
+        const y = interfaces.SVGPoint.get_y(point) catch 0;
+        return Matrix.identity.translate(x, y).scale(scale, scale);
     }
 
     /// What is in `node`, each one in its order.
@@ -88,7 +113,7 @@ pub const Painter = struct {
         const drawing = self.drawing;
         const to = self.to;
         var levels: std.ArrayList(Around) = .empty;
-        try levels.append(self.scratch, .{ .level = .{ .node = outermost, .kind = outermost_kind, .matrix = .identity }, .opened = 0 });
+        try levels.append(self.scratch, .{ .level = .{ .node = outermost, .kind = outermost_kind, .matrix = .identity }, .opened = 0, .moved = self.moved, .context = self.context });
         while (levels.items.len != 0) {
             const top = &levels.items[levels.items.len - 1];
             const next = if (levels.items.len == 1 and only != null) one: {
@@ -99,6 +124,7 @@ pub const Painter = struct {
                 const done = levels.pop().?;
                 if (done.is_masked) try self.cutByMask(done.level.node);
                 for (0..done.opened) |_| try to.pop();
+                self.moved, self.context = .{ done.moved, done.context };
                 continue;
             };
             const kind = drawing.kindOf(child);
@@ -110,6 +136,7 @@ pub const Painter = struct {
             // (What a filter puts there is seen of nothing that has no shape.)
             if (held.style.get(.filter) == .filter and try self.isNothing(child, kind)) continue;
             var opened: u32 = 0;
+            const moved = self.moved;
             if (!own.isIdentity()) {
                 try self.move(own);
                 opened += 1;
@@ -122,13 +149,22 @@ pub const Painter = struct {
             if (kind.hasChildren() and (kind != .svg or drawing.showsAnything(child))) {
                 // (A list has no more than so many in one another, and nobody sees what is deeper.)
                 if (levels.items.len < 512) {
-                    try levels.append(self.scratch, .{ .level = .{ .node = child, .kind = kind, .matrix = .identity }, .opened = opened, .is_masked = is_masked });
+                    try levels.append(self.scratch, .{ .level = .{ .node = child, .kind = kind, .matrix = .identity }, .opened = opened, .is_masked = is_masked, .moved = moved, .context = self.context });
+                    if (kind == .use) try self.enter(child);
                     continue;
                 }
             } else if (!kind.hasChildren() and (held.style.keyword(.visibility) == .visible or kind == .text)) try self.shape(child, kind, held.style);
             if (is_masked) try self.cutByMask(child);
             for (0..opened) |_| try to.pop();
+            self.moved = moved;
         }
+    }
+
+    /// `node` is the context element of what comes.
+    fn enter(self: *Painter, node: *NodeBase) Error!void {
+        const context = try self.scratch.create(Context);
+        context.* = .{ .node = node, .outer = self.context, .moved = self.moved };
+        self.context = context;
     }
 
     /// Whether `node` is a shape that is not rendered: "a computed value of zero for either dimension disables rendering of the element" (SVG 2 10), and so does a path or a row of points without any.
@@ -142,6 +178,7 @@ pub const Painter = struct {
     }
 
     fn move(self: *Painter, m: Matrix) Error!void {
+        self.moved = self.moved.multiply(m);
         try self.to.add(.transform, .{ .a = number(m.a), .b = number(m.b), .c = number(m.c), .d = number(m.d), .e = number(m.e), .f = number(m.f) });
     }
 
@@ -310,6 +347,8 @@ pub const Painter = struct {
         if (by_box) area = .{ .x = box.x + area.x * box.width, .y = box.y + area.y * box.height, .width = area.width * box.width, .height = area.height * box.height };
         if (!(area.width > 0 and area.height > 0)) return;
         try to.add(.clip_rect, .{ .shape = .{ .rect = listed(area) } });
+        const moved = self.moved;
+        defer self.moved = moved;
         if (contents_by_box) try self.move(Matrix.identity.translate(box.x, box.y).scale(box.width, box.height));
         self.patterns += 1;
         defer self.patterns -= 1;
@@ -322,6 +361,7 @@ pub const Painter = struct {
     pub fn sheetOfClip(self: *Painter, node: *NodeBase, value: css.style_values.Value) ?*NodeBase {
         if (value == .keyword or value == .shape) return null;
         const clip = Drawing.referenced(node, value, .clip_path) orelse return null;
+        if (self.isIn(clip)) return null;
         return if (self.isManifold(clip) catch false) clip else null;
     }
 
@@ -329,11 +369,23 @@ pub const Painter = struct {
         const drawing = self.drawing;
         if (try self.isClipped(clip)) return true;
         var child = clip.firstChild();
+        var count: usize = 0;
+        var has_holes = false;
         while (child) |one| : (child = one.next_sibling) {
             const drawn = (try drawing.clipChild(one)) orelse continue;
             if (drawing.kindOf(drawn) == .text or try self.isClipped(one) or one != drawn and try self.isClipped(drawn)) return true;
+            const held = (try drawing.styleOf(drawn)) orelse continue;
+            defer held.release();
+            count += 1;
+            has_holes = has_holes or held.style.keyword(.clip_rule) == .evenodd;
         }
-        return false;
+        // (Each has its own rule, and the hole of one is where another one is.)
+        return has_holes and count > 1;
+    }
+
+    /// Whether the walk is in the clipPath element `clip` already: "a reference to ... itself ... is an error" (Masking 1 6), and that one is as if it were not there.
+    fn isIn(self: *const Painter, clip: *NodeBase) bool {
+        return std.mem.indexOfScalar(*NodeBase, self.clips.items, clip) != null;
     }
 
     fn isClipped(self: *Painter, node: *NodeBase) Error!bool {
@@ -362,8 +414,9 @@ pub const Painter = struct {
     fn clipContents(self: *Painter, clip: *NodeBase, clipped: Drawing.Clipped, depth: u8) Error!void {
         const drawing = self.drawing;
         const to = self.to;
-        // (One may name itself: "an error", which leaves nothing.)
         if (depth == 8) return;
+        try self.clips.append(self.scratch, clip);
+        defer _ = self.clips.pop();
         const matrix = (try drawing.clipMatrix(clipped, clip)) orelse return;
         const own = (try drawing.styleOf(clip)) orelse return;
         defer own.release();
@@ -422,11 +475,10 @@ pub const Painter = struct {
     }
 
     /// A clip by the clipPath element that `value` names (CSS Masking 1 6), as one path: false where it names none. (`sheetOfClip` is for those that are more.)
-    ///
-    /// APPROXIMATION: its children are one outline together, so two that overlap with `clip-rule: evenodd` leave a hole. (Most have one child.)
     pub fn clipElement(self: *Painter, node: *NodeBase, value: css.style_values.Value, clipped: Drawing.Clipped) Error!bool {
         const drawing = self.drawing;
         const clip = Drawing.referenced(node, value, .clip_path) orelse return false;
+        if (self.isIn(clip)) return false;
         var all: canvas_path.Path = .{};
         defer all.deinit(self.scratch);
         var rule: dl.FillRule = .nonzero;
@@ -478,7 +530,13 @@ pub const Painter = struct {
         defer drawing.allocator.free(all);
         self.in_marker = true;
         defer self.in_marker = false;
+        const before = .{ self.moved, self.context };
+        defer self.moved, self.context = before;
+        if (all.len != 0) try self.enter(node);
         for (all) |*marker| {
+            // (8.6: a `viewBox` with a width or a height of zero.)
+            if (!drawing.showsAnything(marker.element)) continue;
+            self.moved = before[0];
             try self.move(marker.placed);
             const clip = try drawing.clipOf(marker.element, .{ .width = marker.size[0], .height = marker.size[1] });
             if (clip) |own| try self.to.add(.clip_rect, .{ .shape = .{ .rect = listed(own) } });
@@ -538,11 +596,26 @@ pub const Painter = struct {
         }
     }
 
+    /// How much is seen of what is in `element`, one of a text's, by the `opacity` of that and of those around it in the text. (APPROXIMATION: each letter is so by itself, and its edge apart from its
+    /// inside, where a group is one picture.)
+    fn opacityIn(self: *Painter, element: *NodeBase) Error!f64 {
+        var out: f64 = 1;
+        var at = element;
+        while (self.drawing.kindOf(at) != .text) : (at = svg_fragments.elementAbove(at) orelse return out) {
+            const held = (try self.drawing.styleOf(at)) orelse continue;
+            defer held.release();
+            out *= std.math.clamp(try box_picture.lengths.number(self.scratch, held.style.get(.opacity)) orelse 1, 0, 1);
+        }
+        return out;
+    }
+
     fn lettersOf(self: *Painter, writer: *const platform.LetterWriter, text: *const svg_text.Text, run: *const svg_text.Text.Run, first: usize, end: usize) Error!void {
         const held = (try self.drawing.styleOf(run.element)) orelse return;
         defer held.release();
         const style = held.style;
         if (style.keyword(.visibility) != .visible) return;
+        self.seen_through = if (self.as_clip) 1 else try self.opacityIn(run.element);
+        defer self.seen_through = 1;
         var ink: platform.LetterWriter.Ink = .{ .fill = try self.paintOf(run.element, style, .fill, .fill_opacity) orelse .of(dl.Color.black.withAlpha(0)), .stroke_first = strokeIsFirst(style) };
         if (try self.paintOf(run.element, style, .stroke, .stroke_opacity)) |with| if (try self.drawing.lineOf(run.element, style)) |line| {
             ink.stroke = with;
@@ -660,17 +733,26 @@ pub const Painter = struct {
     /// What `fill` or `stroke` paint with (13.2); null: with nothing.
     fn paintOf(self: *Painter, node: *NodeBase, style: *const ComputedStyle, comptime which: Longhand, comptime opacity: Longhand) Error!?dl.Paint {
         if (self.as_clip) return if (which == .fill) .of(.black) else null;
-        const value = style.get(which);
         const given = try box_picture.lengths.number(self.scratch, style.get(opacity)) orelse 1;
-        const alpha: f32 = @floatCast(std.math.clamp(given, 0, 1));
-        if (alpha == 0) return null;
+        const alpha: f32 = @floatCast(std.math.clamp(given, 0, 1) * self.seen_through);
+        return if (alpha == 0) null else self.paintWith(node, style, which, alpha, .identity);
+    }
+
+    /// The same without the opacity that it says itself. `space`: the coordinates of `node`, in those that what is painted has.
+    fn paintWith(self: *Painter, node: *NodeBase, style: *const ComputedStyle, which: Longhand, alpha: f32, space: Matrix) Error!?dl.Paint {
+        const value = style.get(which);
         switch (value) {
-            .keyword => |keyword| if (keyword == .none) return null,
+            .keyword => |keyword| switch (keyword) {
+                .none => return null,
+                .context_fill, .context_stroke => return self.paintOfContext(if (keyword == .context_fill) .fill else .stroke, alpha),
+                else => {},
+            },
             .paint, .text => {
-                if (Drawing.referenced(node, if (value == .paint) value.paint.url else value, .paint)) |element| {
-                    if (try self.server(node, element, alpha)) |its| return its;
-                    return null;
-                }
+                if (Drawing.referenced(node, if (value == .paint) value.paint.url else value, .paint)) |element| switch (try self.server(node, element, alpha, space)) {
+                    .paint => |paint_| return paint_,
+                    .nothing => return null,
+                    .invalid => {},
+                };
                 const fallback = (if (value == .paint) value.paint.fallback else null) orelse return null;
                 if (fallback != .color) return null;
                 const own = try box_picture.color.within(self.scratch, style, fallback.color);
@@ -682,26 +764,42 @@ pub const Painter = struct {
         return if (own.alpha == 0) null else .of(own.withAlpha(own.alpha * alpha));
     }
 
+    /// "The same paint as" the fill or the stroke of the context element: a gradient or a pattern has "the same coordinate space" as there, so that it goes on through all of the markers of a
+    /// shape. Nothing where there is none.
+    fn paintOfContext(self: *Painter, which: Longhand, alpha: f32) Error!?dl.Paint {
+        const context = self.context orelse return null;
+        const back = self.moved.invert() orelse return null;
+        const held = (try self.drawing.styleOf(context.node)) orelse return null;
+        defer held.release();
+        self.context = context.outer;
+        defer self.context = context;
+        return self.paintWith(context.node, held.style, which, alpha, back.multiply(context.moved));
+    }
+
+    /// What a paint server comes to: `invalid` where the colour behind it in the property is taken, "if the paint server is not valid" (13.2). So Chrome 160 and Safari 27.3 take it for a pattern
+    /// with nothing in it or no size, for a box without one and for a matrix that has no inverse; Firefox 162 not for the last of these. A gradient with no stops is `none` in all three (14.2.4).
+    const Served = union(enum) { paint: dl.Paint, nothing, invalid };
+
     /// A gradient of the drawing for what `node` has (14.2), or a pattern.
-    fn server(self: *Painter, node: *NodeBase, element: *NodeBase, alpha: f32) Error!?dl.Paint {
+    fn server(self: *Painter, node: *NodeBase, element: *NodeBase, alpha: f32, space: Matrix) Error!Served {
         const drawing = self.drawing;
-        const name = (element_data.ofNode(element) orelse return null).name;
-        if (name.is(.svg, "pattern")) return self.pattern(node, element, alpha);
+        const name = (element_data.ofNode(element) orelse return .invalid).name;
+        if (name.is(.svg, "pattern")) return self.pattern(node, element, alpha, space);
         const is_linear = name.is(.svg, "linearGradient");
-        if (!is_linear and !name.is(.svg, "radialGradient")) return null;
+        if (!is_linear and !name.is(.svg, "radialGradient")) return .invalid;
         const chain = try self.templates(element);
         // 14.2.4: "this element has no defined gradient stops, and the referenced element does".
         const stops = try self.stopsOf(chain);
-        if (stops.len == 0) return null;
+        if (stops.len == 0) return .nothing;
         const last = stops[stops.len - 1].color;
-        if (stops.len == 1) return .of(last.withAlpha(last.alpha * alpha));
+        const alone_: Served = .{ .paint = .of(last.withAlpha(last.alpha * alpha)) };
         const by_box = !std.mem.eql(u8, textIn(chain, "gradientUnits") orelse "", "userSpaceOnUse");
         var matrix: Matrix = .identity;
         var size: [2]f64 = .{ 1, 1 };
         if (by_box) {
-            const box = ((try drawing.bounds(node, .identity, .{})) orelse return null).rect();
+            const box = ((try drawing.bounds(node, .identity, .{})) orelse return .invalid).rect();
             // 8.11: "when the geometry of the applicable element has no width or no height ... the given effect ... will be ignored".
-            if (!(box.width > 0 and box.height > 0)) return null;
+            if (!(box.width > 0 and box.height > 0)) return .invalid;
             matrix = Matrix.identity.translate(box.x, box.y).scale(box.width, box.height);
         } else size = try drawing.viewportAround(node);
         // (`gradientTransform` is how such an element writes its CSS `transform`: CSS Transforms 1 6.)
@@ -712,6 +810,9 @@ pub const Painter = struct {
             matrix = try drawing.withOwnTransform(one, matrix, size);
             break;
         }
+        if (matrix.invert() == null) return .invalid;
+        if (stops.len == 1) return alone_;
+        matrix = space.multiply(matrix);
         const spread = textIn(chain, "spreadMethod") orelse "";
         const how: dl.Spread = if (std.mem.eql(u8, spread, "repeat")) .repeat else if (std.mem.eql(u8, spread, "reflect")) .reflect else .pad;
         const m: dl.Matrix = .{ .a = number(matrix.a), .b = number(matrix.b), .c = number(matrix.c), .d = number(matrix.d), .e = number(matrix.e), .f = number(matrix.f) };
@@ -722,45 +823,47 @@ pub const Painter = struct {
             const x2 = try self.lengthIn(chain, "x2", by_box, size[0], 1);
             const y2 = try self.lengthIn(chain, "y2", by_box, size[1], 0);
             // "If x1 = x2 and y1 = y2, then the area to be painted will be painted as a single color using the color and opacity of the last gradient stop."
-            if (x1 == x2 and y1 == y2) return .of(last.withAlpha(last.alpha * alpha));
-            return try self.to.gradient(.{ .kind = .linear, .spread = how, .from = .{ .x = number(x1), .y = number(y1) }, .to = .{ .x = number(x2), .y = number(y2) }, .premultiplied = .no, .matrix = m }, stops, alpha);
+            if (x1 == x2 and y1 == y2) return alone_;
+            return .{ .paint = try self.to.gradient(.{ .kind = .linear, .spread = how, .from = .{ .x = number(x1), .y = number(y1) }, .to = .{ .x = number(x2), .y = number(y2) }, .premultiplied = .no, .matrix = m }, stops, alpha) };
         }
         const cx = try self.lengthIn(chain, "cx", by_box, size[0], 0.5);
         const cy = try self.lengthIn(chain, "cy", by_box, size[1], 0.5);
         const r = try self.lengthIn(chain, "r", by_box, diagonal, 0.5);
         // "A value of zero will cause the area to be painted as a single color using the color and opacity of the last gradient stop."
-        if (!(r > 0)) return .of(last.withAlpha(last.alpha * alpha));
+        if (!(r > 0)) return alone_;
         // "If attribute fx is not specified, fx will coincide with the presentational value of cx".
         const fx = if (textIn(chain, "fx") != null) try self.lengthIn(chain, "fx", by_box, size[0], 0) else cx;
         const fy = if (textIn(chain, "fy") != null) try self.lengthIn(chain, "fy", by_box, size[1], 0) else cy;
         const fr = try self.lengthIn(chain, "fr", by_box, diagonal, 0);
-        return try self.to.gradient(.{
+        // (Two circles that are one have the first colour in them and the last one around: Chrome, Firefox and Safari. A canvas paints nothing then.)
+        const is_one = fx == cx and fy == cy and fr == r;
+        return .{ .paint = try self.to.gradient(.{
             .kind = .radial,
             .spread = how,
             .from = .{ .x = number(fx), .y = number(fy) },
             .to = .{ .x = number(cx), .y = number(cy) },
-            .from_radius = number(@max(0, fr)),
+            .from_radius = number(@max(0, fr) * @as(f64, if (is_one) 1 - 1e-5 else 1)),
             .to_radius = number(r),
             .premultiplied = .no,
             .matrix = m,
-        }, stops, alpha);
+        }, stops, alpha) };
     }
 
     /// A `pattern` (14.3): its contents as a tile, of the first of its chain that has any.
-    fn pattern(self: *Painter, node: *NodeBase, element: *NodeBase, alpha: f32) Error!?dl.Paint {
+    fn pattern(self: *Painter, node: *NodeBase, element: *NodeBase, alpha: f32, space: Matrix) Error!Served {
         const drawing = self.drawing;
-        if (self.patterns >= dl.max_pattern_level) return null;
+        if (self.patterns >= dl.max_pattern_level) return .nothing;
         const chain = try self.templates(element);
         const holder = for (chain) |one| {
             if (one.firstElementChild() != null) break one;
-        } else return null;
+        } else return .invalid;
         const by_box = !std.mem.eql(u8, textIn(chain, "patternUnits") orelse "", "userSpaceOnUse");
         const contents_by_box = std.mem.eql(u8, textIn(chain, "patternContentUnits") orelse "", "objectBoundingBox");
         const size = try drawing.viewportAround(node);
         var box: Rect = .{};
         if (by_box or contents_by_box) {
-            box = ((try drawing.bounds(node, .identity, .{})) orelse return null).rect();
-            if (!(box.width > 0 and box.height > 0)) return null;
+            box = ((try drawing.bounds(node, .identity, .{})) orelse return .invalid).rect();
+            if (!(box.width > 0 and box.height > 0)) return .invalid;
         }
         var tile: Rect = .{
             .x = try self.lengthIn(chain, "x", by_box, size[0], 0),
@@ -770,7 +873,12 @@ pub const Painter = struct {
         };
         if (by_box) tile = .{ .x = box.x + tile.x * box.width, .y = box.y + tile.y * box.height, .width = tile.width * box.width, .height = tile.height * box.height };
         // "A value of zero disables rendering of the element (i.e., no paint is applied)."
-        if (!(tile.width > 0 and tile.height > 0)) return null;
+        if (!(tile.width > 0 and tile.height > 0)) return .invalid;
+        // (So does one of zero in its `viewBox`, 8.6.)
+        for (chain) |one| if (svg_reflection.text(one.instance(), "viewBox", .animated) != null) {
+            if (!drawing.showsAnything(one)) return .invalid;
+            break;
+        };
         var matrix: Matrix = .identity;
         for (chain) |one| {
             const held = (try drawing.styleOf(one)) orelse continue;
@@ -779,10 +887,15 @@ pub const Painter = struct {
             matrix = try drawing.withOwnTransform(one, matrix, size);
             break;
         }
+        if (matrix.invert() == null) return .invalid;
+        matrix = space.multiply(matrix);
         const to = self.to;
         try to.beginPattern();
         self.patterns += 1;
         defer self.patterns -= 1;
+        const before = .{ self.moved, self.context };
+        defer self.moved, self.context = before;
+        self.context = null;
         // Its contents have their 0, 0 where the tile begins (Chrome 160, Firefox 162 and Safari 27.3; the text has them where the page's is for `userSpaceOnUse`),
         // in the units of the `viewBox` where one of the chain has it, which goes before `patternContentUnits`.
         var own = Matrix.identity.translate(tile.x, tile.y);
@@ -794,11 +907,11 @@ pub const Painter = struct {
         try self.move(own);
         try self.inside(holder, .container);
         try to.pop();
-        return try to.endPattern(.{
+        return .{ .paint = try to.endPattern(.{
             .tile = listed(tile),
             .step = .{ .x = number(tile.width), .y = number(tile.height) },
             .matrix = .{ .a = number(matrix.a), .b = number(matrix.b), .c = number(matrix.c), .d = number(matrix.d), .e = number(matrix.e), .f = number(matrix.f) },
-        }, alpha);
+        }, alpha) };
     }
 
     /// `element`, and what its `href` names, and so on: who has what the ones before it do not say (14.2.1).
@@ -825,7 +938,8 @@ pub const Painter = struct {
             const text = svg_reflection.text(one.instance(), name, .animated) orelse continue;
             const length = svg_values.parseLength(text) orelse break;
             if (length.unit == .percentage) return length.value / 100 * (if (by_box) 1 else whole);
-            return if (by_box) length.value else svg_lengths.toUserUnits64(length, .{ .element = one.instance() });
+            // (By the box too: an inch is 96 boxes wide.)
+            return svg_lengths.toUserUnits64(length, .{ .element = one.instance() });
         }
         return initial * whole;
     }
