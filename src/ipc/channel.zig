@@ -747,14 +747,17 @@ const TooLong = struct {
     /// Nothing is written to it, and nothing read: it takes no memory.
     bytes: []u8,
 
+    // page-allocator: a test's 256 MB of pages that nobody touches; any other allocator writes to them where the build checks.
+    const pages = std.heap.page_allocator;
+
     fn init() !TooLong {
-        // (Not `alloc`, which writes to all of it where the build checks.)
-        const bytes = std.heap.page_allocator.rawAlloc(max_frame + 1, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+        // (Not `alloc`, which writes to all of it as well.)
+        const bytes = pages.rawAlloc(max_frame + 1, .@"1", @returnAddress()) orelse return error.OutOfMemory;
         return .{ .bytes = bytes[0 .. max_frame + 1] };
     }
 
     fn deinit(self: *TooLong) void {
-        std.heap.page_allocator.rawFree(self.bytes, .@"1", @returnAddress());
+        pages.rawFree(self.bytes, .@"1", @returnAddress());
     }
 
     fn hear(context: *anyopaque, channel: *Channel, message: Message) wire.Error!void {
