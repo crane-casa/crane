@@ -144,6 +144,8 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     .{ "<div style='writing-mode: vertical-rl; text-orientation: upright; position: absolute; left: 0; top: 0; font: 40px/80px monospace; color: transparent; text-emphasis: \"\u{2588}\" #ff0000'>A</div>", "", &.{ .{ 75, 23, 0xFF0000 }, .{ 40, 23, 0xFFFFFF }, .{ 20, 23, 0xFFFFFF } } },
     // A gradient that is all of the content of a pseudo-element.
     .{ "<style>div::before { content: linear-gradient(#ff0000, #ff0000); display: block; width: 60px; height: 40px; padding: 10px; background: #0000ff }</style><div></div>", "", &.{ .{ 5, 30, 0x0000FF }, .{ 40, 30, 0xFF0000 }, .{ 75, 30, 0x0000FF } } },
+    // The line under a text is under none of the small text over it.
+    .{ "<div style='font: 40px/80px monospace; color: transparent; text-decoration: underline #ff0000 6px; text-decoration-skip-ink: none'><ruby>AA<rt style='font-size: 20px; line-height: 20px'>AAAA</rt></ruby></div>", "", &.{ .{ 20, 25, 0xFFFFFF }, .{ 20, 65, 0xFF0000 } } },
     // The back of a box, and which of two is nearer.
     .{ "<div style='width: 60px; height: 60px; background: #ff0000; transform: rotateY(180deg); backface-visibility: hidden'></div>", "", &.{.{ 30, 30, 0xFFFFFF }} },
     .{ "<div style='width: 60px; height: 60px; transform-style: preserve-3d'><div style='position: absolute; width: 60px; height: 60px; background: #ff0000; transform: translateZ(10px)'></div><div style='position: absolute; width: 60px; height: 60px; background: #0000ff'></div></div>", "", &.{.{ 30, 30, 0xFF0000 }} },

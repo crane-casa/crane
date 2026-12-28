@@ -16,7 +16,8 @@ pub fn isPlace(how: How, a: u21, b: u21) bool {
         .inter_word => isSpace(a),
         .auto => isSpace(a) or isIdeograph(a) or isIdeograph(b),
         // (Letters that are joined stay so: "UAs may … break cursive scripts only as their rules allow".)
-        .inter_character => !(joining.isJoining(a) and joining.joins(a, b)),
+        // (Nor is there any between two pictures, which are no characters: Chrome 160 and Firefox 162.)
+        .inter_character => !(joining.isJoining(a) and joining.joins(a, b)) and !(a == object and b == object),
     };
 }
 
