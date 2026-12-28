@@ -27,7 +27,7 @@
 //!
 //! Exit status: 1 when the program does not compile, with the compiler's own words.
 //!
-//!   llvm_parts --stay=<directory> --program=<file> --sum=<file> --inputs=<file> [--data=<name>=<file>]... [--shared=...] [--own=...] -- <zig> <build-exe|test> <argument>...
+//!   llvm_parts --stay=<directory> --program=<file> --sum=<file> [--data=<name>=<file>]... [--shared=...] [--own=...] -- <zig> <build-exe|test> <argument>...
 //!
 //! The same for a target whose machine code the compiler makes itself: the one that stays links the
 //! program too, and puts a change into the program that it made before (patched.zig).
@@ -144,10 +144,9 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (programs.items.len == 1 and parts.items.len == 0) {
-        if (stay_in == null or inputs_path == null or sums.items.len != 1 or argv.items.len < 2) fail("usage: llvm_parts --stay=<directory> --program=<file> --sum=<file> --inputs=<file> -- <zig> <build-exe|test> <argument>...", .{});
+        if (stay_in == null or sums.items.len != 1 or argv.items.len < 2) fail("usage: llvm_parts --stay=<directory> --program=<file> --sum=<file> -- <zig> <build-exe|test> <argument>...", .{});
         try addModules(arena, io, &argv, &shared, &own);
-        const inputs = try patched.make(arena, io, .{ .given = argv.items, .directory = stay_in.?, .data = data.items, .out = programs.items[0], .sum = sums.items[0] });
-        return Io.Dir.cwd().writeFile(io, .{ .sub_path = inputs_path.?, .data = try rule(arena, inputs) });
+        return patched.make(arena, io, .{ .given = argv.items, .directory = stay_in.?, .data = data.items, .out = programs.items[0], .sum = sums.items[0] });
     }
     if (parts.items.len == 0 or sums.items.len != parts.items.len or argv.items.len < 2) fail("usage: llvm_parts --inputs=<file> (--part=<file> --sum=<file>)... -- <zig> <build-exe|test> <argument>...", .{});
 

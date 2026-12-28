@@ -1042,7 +1042,7 @@ pub const Splitter = struct {
                 try records.ofType(self.entry.items, self);
             },
             .group => {
-                try self.read(&self.groups, id);
+                try self.readGroup(id);
                 try records.ofGroup(self.entry.items, self);
             },
             .list => {
@@ -1109,6 +1109,12 @@ pub const Splitter = struct {
         if (id >= table.at.items.len) return error.Malformed;
         self.reader.at = table.at.items[@intCast(id)];
         try table.abbreviations.read(&self.reader, self.reader.bits(table.in.?.width), self.arena, &self.entry);
+    }
+
+    /// The same for a set of attributes.
+    pub fn readGroup(self: *Splitter, id: u64) Error!void {
+        try self.read(&self.groups, id);
+        try records.withoutMarks(&self.entry);
     }
 
     /// The same for a type. A name of its own stands before it.
@@ -1288,7 +1294,7 @@ pub const Splitter = struct {
                 const in = self.groups.in.?;
                 const inner_head = try enterBlock(w, width, in.block, in.width);
                 for (self.mine.groups.taken.items, 0..) |id, i| {
-                    try self.read(&self.groups, id);
+                    try self.readGroup(id);
                     self.entry.items[1] = i;
                     try records.ofGroup(self.entry.items, InTable{ .splitter = self });
                     try record(w, in.width, self.entry.items);

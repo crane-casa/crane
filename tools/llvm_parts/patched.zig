@@ -39,8 +39,8 @@ pub const Asked = struct {
 
 const asks = [_][]const u8{ "-fno-llvm", "-fno-lld", "-fnew-linker", "-fincremental", "--listen=-" };
 
-/// Makes the program, and gives the files that it was made of.
-pub fn make(arena: Allocator, io: Io, asked: Asked) ![]const []const u8 {
+/// Makes the program.
+pub fn make(arena: Allocator, io: Io, asked: Asked) !void {
     const given = asked.given;
     const here = try std.process.currentPathAlloc(io, arena);
     const place: stay.Place = try .of(arena, asked.directory, try main.nameOf(arena, io, here, try std.mem.concat(arena, []const u8, &.{ given, try namesOfData(arena, asked.data) })));
@@ -57,7 +57,6 @@ pub fn make(arena: Allocator, io: Io, asked: Asked) ![]const []const u8 {
     Io.Dir.cwd().deleteFile(io, asked.out) catch |err| if (err != error.FileNotFound) return err;
     try Io.Dir.cwd().hardLink(made, .cwd(), asked.out, io, .{});
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = asked.sum, .data = &try sumOfFiles(arena, io, said.inputs) });
-    return said.inputs;
 }
 
 fn namesOfData(arena: Allocator, data: []const []const u8) ![]const []const u8 {

@@ -4,8 +4,13 @@
 //!
 //! It asks this program for both, as the build does: once with `--stay` and once without,
 //! each of the latter with a cache of its own.
+//!
+//! Where the compiler makes the machine code of a Debug program itself, the one that stays patches
+//! the program too (patched.zig). There the program is run after each edit, and one that was made
+//! from nothing: both have to say the same.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -74,6 +79,7 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
     try Io.Dir.cwd().createDirPath(io, work);
     const stay_in = try std.fs.path.join(arena, &.{ work, "stay" });
     defer end(arena, io, stay_in) catch {};
+    const patches = builtin.cpu.arch == .x86_64 and builtin.object_format == .elf;
     var before: [parts][]const u8 = @splat("");
     for (edits, 0..) |edit, number| {
         try write(arena, io, work, "main.zig", edit.main);
@@ -82,6 +88,12 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         const fresh = try ask(arena, io, tool, work, argv, try std.fmt.allocPrint(arena, "fresh-{d}", .{number}), null);
         for ([_]?[parts][]const u8{ stayed, fresh }, [_][]const u8{ "the compiler that stays", "one from nothing" }) |sums, who| {
             if ((sums == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" {s} {s}", .{ edit.said, who, if (edit.wrong) "found no error" else "found an error" });
+        }
+        if (patches) {
+            const patched = try says(arena, io, tool, work, argv, try std.fmt.allocPrint(arena, "patched-{d}", .{number}), stay_in);
+            const whole = try says(arena, io, tool, work, argv, try std.fmt.allocPrint(arena, "whole-{d}", .{number}), null);
+            if ((patched == null) != edit.wrong or (whole == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" the program is there where it should not be, or is not", .{edit.said});
+            if (!edit.wrong and !std.mem.eql(u8, patched.?, whole.?)) return try std.fmt.allocPrint(arena, "after \"{s}\" the program that was patched says \"{s}\", and one from nothing \"{s}\"", .{ edit.said, patched.?, whole.? });
         }
         if (edit.wrong) continue;
         var others: usize = 0;
@@ -126,6 +138,31 @@ fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []con
     var sums: [parts][]const u8 = undefined;
     for (&sums, 0..) |*sum, i| sum.* = try Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}/part{d}.sum", .{ out, i }), arena, .limited(1024));
     return sums;
+}
+
+/// What the program says when it runs: with `stay_in` the one that is patched, else one that the
+/// compiler makes from nothing. Null when it did not compile.
+fn says(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8) !?[]const u8 {
+    const out = try std.fs.path.join(arena, &.{ work, name });
+    defer Io.Dir.cwd().deleteTree(io, out) catch {};
+    try Io.Dir.cwd().createDirPath(io, out);
+    const program = try std.fs.path.join(arena, &.{ out, "program" });
+    var command: std.ArrayList([]const u8) = .empty;
+    if (stay_in) |where| try command.appendSlice(arena, &.{
+        tool,
+        try std.mem.concat(arena, u8, &.{ "--stay=", where }),
+        try std.mem.concat(arena, u8, &.{ "--program=", program }),
+        try std.fmt.allocPrint(arena, "--sum={s}/sum", .{out}),
+        "--",
+    });
+    const cache = try std.fs.path.join(arena, &.{ if (stay_in != null) work else out, "cache" });
+    try command.appendSlice(arena, &.{ argv[0], "build-exe", "-Odebug", try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), "--name", "patched", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
+    if (stay_in == null) try command.append(arena, try std.mem.concat(arena, u8, &.{ "-femit-bin=", program }));
+    const made = try std.process.run(arena, io, .{ .argv = command.items });
+    if (made.term != .exited) return error.ToolEnded;
+    if (made.term.exited != 0) return null;
+    const ran = try std.process.run(arena, io, .{ .argv = &.{program} });
+    return try std.fmt.allocPrint(arena, "{s}{s}{f}", .{ ran.stdout, ran.stderr, ran.term });
 }
 
 /// Ends the compiler that stays.

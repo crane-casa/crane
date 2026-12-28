@@ -1393,13 +1393,14 @@ fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
         if (step.cast(std.Build.Step.Run)) |run| for (run.argv.items) |*argument| {
             if (argument.* != .artifact) continue;
-            const program = argument.artifact.artifact;
+            const asked = argument.artifact;
+            const program = asked.artifact;
             const own = patched.get(program) orelse continue;
             argument.* = .{ .decorated_directory = .{
-                .prefix = argument.artifact.prefix,
+                .prefix = asked.prefix,
                 .lazy_path = own.directory,
-                .suffix = b.fmt("/{s}{s}", .{ own.name, argument.artifact.suffix }),
-                .make_absolute = argument.artifact.make_absolute,
+                .suffix = b.fmt("/{s}{s}", .{ own.name, asked.suffix }),
+                .make_absolute = asked.make_absolute,
             } };
             if (run.producer == program) run.producer = null;
             if (std.mem.indexOfScalar(*std.Build.Step, step.dependencies.items, &program.step)) |at| _ = step.dependencies.orderedRemove(at);
