@@ -455,7 +455,7 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
     // Items that go down its columns make as many of those as its rows make necessary, which
     // may be as many as its height has room for.
     const height = if (repeats(box, 1)) block.definiteHeight(ctx, index) else null;
-    const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (isByRoom(box, 1)) block.definiteHeight(ctx, box.parent) else null };
+    const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (isByRoom(box, 1) or isByRatio(box)) block.definiteHeight(ctx, box.parent) else null };
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
     const grid = try Grid.begin(ctx, index, scratch, .{ null, height }, around, .first, .least);
@@ -482,6 +482,12 @@ fn repeats(box: *const Box, s: usize) bool {
 pub fn isByRoom(box: *const Box, s: usize) bool {
     const style = box.style;
     return !style_mod.holdsWidth(style) and (if (s == 0) style.min_width.has_percent or style.max_width.has_percent else style.min_height.has_percent or style.max_height.has_percent) and repeats(box, s);
+}
+
+/// Whether how many columns grid container `box` has is of a part of the height that it is in, by its ratio (`Grid.timesIn`).
+fn isByRatio(box: *const Box) bool {
+    const style = box.style;
+    return style.aspect_ratio > 0 and (style.min_height.has_percent or style.max_height.has_percent) and repeats(box, 0);
 }
 
 /// Whether `index` is an item that is as high as its area where nothing else says how high
@@ -858,7 +864,7 @@ pub const Grid = struct {
         }
         // "(If the subgrid has no items there) its margin, border and padding at each edge are taken into account all the same."
         for ([2]u32{ 0, count - 1 }, edges, 0..) |at, edge, k| {
-            const more = if (count == 1) edges[0] + edges[1] else edge + half;
+            const more = if (count == 1) edges[0] + edges[1] else edge;
             if (more <= 0 or (count == 1 and k == 1)) continue;
             try told.append(self.allocator, .{ .first = at, .last = at + 1, .takes = .{ .least = more, .min = more, .max = more } });
         }
@@ -1350,8 +1356,15 @@ pub const Grid = struct {
         // possible positive integer that does not cause the grid to overflow the content box";
         // else for a definite minimum size "the smallest possible positive integer that
         // fulfills that minimum requirement".
-        const least = style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, self.around[s], extra);
-        const most = side.size orelse if (style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, self.around[s], extra)) |length| @max(length, least orelse 0) else null;
+        var least = style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, self.around[s], extra);
+        var largest = style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, self.around[s], extra);
+        // (A least or a largest height is one of the width too, by the ratio of the two: CSS Sizing 4 4.4.)
+        if (s == 0 and style.aspect_ratio > 0) {
+            const extra_v = style_mod.sizingExtra(style, pad, box.border(), false);
+            if (style_mod.contentSize(style, style.min_height, self.around[1], extra_v)) |height| least = @max(least orelse 0, block.ratioWidth(style, height, extra, extra_v));
+            if (style_mod.contentSize(style, style.max_height, self.around[1], extra_v)) |height| largest = @min(largest orelse inf, block.ratioWidth(style, height, extra, extra_v));
+        }
+        const most = side.size orelse if (largest) |length| @max(length, least orelse 0) else null;
         const room = most orelse least orelse return 1;
         // (One gap less than tracks.)
         const times = (room + side.gap - others) / each;
@@ -1629,7 +1642,8 @@ pub const Grid = struct {
         for (side.tracks[item.first[s]..item.last[s]]) |*track| {
             if (track.isContentSized()) return true;
             // 12.7: with no size to fill, an `fr` is as large as the items need.
-            if (track.max == .flexible and side.size == null) return true;
+            // (How large the grid around is a subgrid cannot tell by its own size.)
+            if (track.max == .flexible and (side.size == null or side.given)) return true;
         }
         return false;
     }
