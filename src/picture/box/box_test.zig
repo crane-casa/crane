@@ -427,7 +427,7 @@ test "the look of controls that the page leaves to the browser" {
     try root.controls.checkbox(&at(style, &to, scratch, 0, 0, 13, 13), .{});
     try root.controls.checkbox(&at(style, &to, scratch, 20, 0, 13, 13), .{ .is_checked = true });
     try root.controls.radio(&at(style, &to, scratch, 40, 0, 13, 13), .{ .is_checked = true });
-    try root.controls.slider(&at(style, &to, scratch, 0, 20, 100, 16), 0.5, .{});
+    try root.controls.slider(&at(style, &to, scratch, 0, 20, 100, 16), 0.5, &.{0.25}, .{});
     try root.controls.progress(&at(style, &to, scratch, 0, 40, 100, 16), 0.25);
     try root.controls.bullet(&at(style, &to, scratch, 90, 0, 0, 18), .disc, false, false);
     var list = try to.finish(.{ .x = 100, .y = 60 });
@@ -437,6 +437,8 @@ test "the look of controls that the page leaves to the browser" {
     try seen.expect(6, 6, white);
     try seen.expect(6, 0, 0x767676);
     try seen.expect(22, 11, 0x0075FF);
+    try seen.expect(29, 33, 0x767676);
+    try seen.expect(31, 33, white);
     try seen.expectNear(25, 8, white, 90);
     try seen.expect(46, 6, 0x0075FF);
     try seen.expect(42, 6, white);

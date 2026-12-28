@@ -78,7 +78,8 @@ pub fn contents(it: *const box_picture.Asked, element: *Instance, kind: Kind) Er
             const now = interfaces.HTMLInputElement.get_valueAsNumber(element) catch 50;
             const least = numberOf(element, "min") orelse 0;
             const most = numberOf(element, "max") orelse 100;
-            try controls.slider(it, if (most > least) (now - least) / (most - least) else 0, .{ .is_disabled = state.is_disabled });
+            const ticks = if (it.is_native and most > least) try ticksOf(it.scratch, element, least, most) else &.{};
+            try controls.slider(it, if (most > least) (now - least) / (most - least) else 0, ticks, .{ .is_disabled = state.is_disabled });
         },
         .progress => {
             const position = interfaces.HTMLProgressElement.get_position(element) catch -1;
@@ -95,6 +96,33 @@ pub fn contents(it: *const box_picture.Asked, element: *Instance, kind: Kind) Er
         .area => if (it.style.keyword(.resize) != .none) try controls.grip(it),
         else => {},
     }
+}
+
+/// How far along a slider the values are that its `list` suggests (HTML 4.10.5.1.13 has one in its example; Chrome, Firefox and Safari have them all).
+fn ticksOf(scratch: Allocator, element: *Instance, least: f64, most: f64) Error![]const f64 {
+    if (a11y.attribute(element, "list") == null) return &.{};
+    const list = (interfaces.HTMLInputElement.get_list(element) catch return &.{}) orelse return &.{};
+    const all = bridge.getNodeBase(list) orelse return &.{};
+    var ticks: std.ArrayList(f64) = .empty;
+    var at = all.firstChild();
+    while (at) |node| {
+        at = node.firstChild() orelse node.next_sibling orelse up: {
+            var around = node.parent_node;
+            while (around) |outer| : (around = outer.parent_node) {
+                if (outer == all) break :up null;
+                if (outer.next_sibling) |sibling| break :up sibling;
+            }
+            break :up null;
+        };
+        const option = bridge.getInstanceTyped(Instance, node) orelse continue;
+        const data = element_data.of(option) orelse continue;
+        if (!data.name.is(.html, "option") or isDisabled(option)) continue;
+        var value = interfaces.HTMLOptionElement.get_value(option) catch continue;
+        defer value.deinit(option.ctx.allocator);
+        const number = std.fmt.parseFloat(f64, value.asSlice()) catch continue;
+        if (number >= least and number <= most) try ticks.append(scratch, (number - least) / (most - least));
+    }
+    return ticks.items;
 }
 
 fn isListBox(element: *Instance) bool {

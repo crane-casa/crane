@@ -169,8 +169,8 @@ const Way = struct {
     }
 };
 
-/// A slider that is so far along, 0 to 1. Of one whose look the page has taken over the thumb alone is there, which has one of its own (Chrome, Safari; Firefox draws a bar too).
-pub fn slider(asked: *const Asked, given: f64, state: State) Error!void {
+/// A slider that is so far along, 0 to 1, with a mark below its bar for each of `ticks`. Of one whose look the page has taken over the thumb alone is there, which has one of its own (Chrome, Safari; Firefox draws a bar too).
+pub fn slider(asked: *const Asked, given: f64, ticks: []const f64, state: State) Error!void {
     const area = (try shapes.Shapes.of(asked)).content.rect;
     if (area.width <= 0 or area.height <= 0) return;
     const palette: Palette = .of(asked, state.is_disabled);
@@ -187,6 +187,7 @@ pub fn slider(asked: *const Asked, given: f64, state: State) Error!void {
         try shapes.fill(asked.to, all, .of(palette.track));
         try ring(asked, all, 1, palette.line.withAlpha(0.6));
         try shapes.fill(asked.to, .{ .rect = way.part(area, 0, across, along + thumb / 2, track), .radii = @splat(.{ .x = half, .y = half }) }, .of(palette.accent));
+        for (ticks) |tick| try asked.to.add(.fill_rect, .{ .rect = way.part(area, @round(@as(f32, @floatCast(tick * (long - thumb))) + thumb / 2 - 0.5), across + track + 1, 1, 4), .paint = .of(palette.line) });
     }
     try shapes.fill(asked.to, .{ .rect = way.part(area, along, (wide - thumb) / 2, thumb, thumb), .radii = @splat(.{ .x = thumb / 2, .y = thumb / 2 }) }, .of(palette.accent));
 }
@@ -259,7 +260,7 @@ pub fn arrow(asked: *const Asked, is_rtl: bool, is_disabled: bool) Error!void {
 
 /// The two lines in the corner of a box that a page's reader may make larger (`resize`).
 pub fn grip(asked: *const Asked) Error!void {
-    const area = (try shapes.Shapes.of(asked)).padding.rect;
+    const area = shapes.onPixels((try shapes.Shapes.of(asked)).padding.rect, asked.zoom);
     if (area.width < 16 or area.height < 16) return;
     const x = area.x + area.width - 2;
     const y = area.y + area.height - 2;

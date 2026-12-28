@@ -1487,7 +1487,12 @@ pub const Painter = struct {
     }
 
     fn addMatrix(self: *Painter, matrix: *const [16]f64) Error!void {
-        const m = moved.seenOf(matrix);
+        var m = moved.seenOf(matrix);
+        // (Turned there and back again, a box is not turned: the last digits say otherwise, and it would have blurred edges for that.)
+        const most = @max(@abs(m[0]), @abs(m[1]), @abs(m[3]), @abs(m[4]));
+        for ([_]usize{ 0, 1, 3, 4 }) |i| if (@abs(m[i]) < most * 1e-9) {
+            m[i] = 0;
+        };
         if (m[6] == 0 and m[7] == 0 and m[8] == 1) return self.to.add(.transform, .{ .a = number(m[0]), .b = number(m[3]), .c = number(m[1]), .d = number(m[4]), .e = number(m[2]), .f = number(m[5]) });
         var out: dl.Projection = undefined;
         for (&out.m, m) |*to, n| to.* = number(n);
@@ -1720,19 +1725,19 @@ pub const Painter = struct {
         var lines: page_text.Drawn = .{ .text = shown.text, .style = shown.style, .lines = shown.lines };
         const space = self.linesOfControl(index);
         try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
-        var ends: ?page_text.Drawn = null;
-        if (look.cut_end.len != 0 and shown.lines.len == 1) {
+        var ends: std.ArrayList(page_text.Drawn) = .empty;
+        if (look.cut_end.len != 0) {
             const seen = seenFrom(space, inside);
             const padding = space.sidesIn(f64, self.paddingsOf(index));
             const words = look.cut_end.slice();
-            const line = try self.scratch().dupe(page_text.Line, shown.lines);
-            if (page_text.cutLine(&line[0], shown.text, shown.style, words, seen.x + padding[3], seen.x + seen.width - padding[1])) |x| {
-                lines.lines = line;
-                ends = try .writtenBothWays(words, shown.style, x, line[0].top + line[0].baseline, shown.style.direction == .rtl, self.scratch());
-            }
+            const own = try self.scratch().dupe(page_text.Line, shown.lines);
+            lines.lines = own;
+            for (own) |*line| if (page_text.cutLine(line, shown.text, shown.style, words, seen.x + padding[3], seen.x + seen.width - padding[1])) |x| {
+                try ends.append(self.scratch(), try .writtenBothWays(words, shown.style, x, line.top + line.baseline, shown.style.direction == .rtl, self.scratch()));
+            };
         }
         try self.writeAlong(space, &lines, &font, shown.style, look);
-        if (ends) |*end| try self.writeAlong(space, end, &font, shown.style, look);
+        for (ends.items) |*end| try self.writeAlong(space, end, &font, shown.style, look);
         return self.to.pop();
     }
 

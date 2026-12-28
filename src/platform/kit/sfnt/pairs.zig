@@ -48,15 +48,18 @@ const Script = enum {
     latin,
     greek,
     cyrillic,
+    /// Hiragana's and katakana's.
+    kana,
     common,
 
-    const all = [_]Script{ .latin, .greek, .cyrillic };
+    const all = [_]Script{ .latin, .greek, .cyrillic, .kana };
 
     fn of(character: u16) Script {
         return switch (character) {
             0x0370...0x03FF, 0x1F00...0x1FFF => .greek,
             0x0400...0x052F, 0x1C80...0x1C8F, 0x2DE0...0x2DFF => .cyrillic,
             'A'...'Z', 'a'...'z', 0xAA, 0xBA, 0xC0...0xD6, 0xD8...0xF6, 0xF8...0x02B8, 0x1D00...0x1EFF, 0x2C60...0x2C7F => .latin,
+            0x3041...0x3096, 0x309D...0x309F, 0x30A1...0x30FA, 0x30FD...0x30FF, 0x31F0...0x31FF => .kana,
             else => .common,
         };
     }
@@ -66,6 +69,7 @@ const Script = enum {
             .latin, .common => tag("latn"),
             .greek => tag("grek"),
             .cyrillic => tag("cyrl"),
+            .kana => tag("kana"),
         };
     }
 };
@@ -384,7 +388,9 @@ const Reader = struct {
             any = any or of_script.get(script).items.len != 0;
         }
         if (!any) return false;
-        const same = std.mem.eql(u16, of_script.get(.latin).items, of_script.get(.greek).items) and std.mem.eql(u16, of_script.get(.latin).items, of_script.get(.cyrillic).items);
+        const same = for (Script.all) |script| {
+            if (!std.mem.eql(u16, of_script.get(.latin).items, of_script.get(script).items)) break false;
+        } else true;
 
         const rules_of = try self.room.alloc(Rules, self.characters.len);
         @memset(rules_of, .{});
