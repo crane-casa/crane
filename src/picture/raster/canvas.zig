@@ -324,7 +324,7 @@ pub const Canvas = struct {
     // Sheets.
 
     /// No sheet has more pixels than that.
-    const most_of_sheet = 1 << 26;
+    const most_of_sheet = 1 << 25;
 
     /// What comes is drawn on a sheet of its own, until the `restore` that goes with this. The filters are borrowed until then.
     pub fn beginLayer(self: *Canvas, how: *const sheets.How) Allocator.Error!void {

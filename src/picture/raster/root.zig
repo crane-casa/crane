@@ -62,6 +62,17 @@ const most_of_masks = 4 << 20;
 pub fn draw(allocator: Allocator, list: *const dl.List, area: Area) Allocator.Error![]u8 {
     var bands: Bands = try .init(allocator, list, area, area.height);
     defer bands.deinit();
+    if (bands.rows != area.height) {
+        const out = try allocator.alloc(u8, @as(usize, area.width) * area.height * 4);
+        errdefer allocator.free(out);
+        var at: usize = 0;
+        while (true) {
+            const some = try bands.next();
+            if (some.len == 0) return out;
+            @memcpy(out[at..][0..some.len], some);
+            at += some.len;
+        }
+    }
     const all = try bands.next();
     if (all.len != bands.bytes.len) return allocator.dupe(u8, all);
     bands.bytes = &.{};
@@ -85,11 +96,15 @@ pub const Bands = struct {
     masks: glyphs.Masks,
     player: ?Player = null,
 
+    /// How many pixels are drawn at once where a filter is: it takes some 16 bytes for each, a few times over.
+    const most_with_filters = 1 << 22;
+
     /// `rows` at a time, or all at once where a sheet of the list has a filter that looks around itself (a blur): each band would draw as much around it again, and
-    /// round its sums another way.
+    /// round its sums another way. But one that is larger than most windows is not worth the memory, and has bands all the same.
     pub fn init(allocator: Allocator, list: *const dl.List, area: Area, rows: u32) Allocator.Error!Bands {
         const reach = try reachOf(allocator, list, area.scale);
-        const at_once = if (reach.behind != 0 or reach.own != 0) area.height else @min(rows, area.height);
+        const enough: u32 = @intCast(@max(64, most_with_filters / @max(1, area.width)));
+        const at_once = @min(area.height, if (reach.behind != 0 or reach.own != 0) enough else if (reach.has_filters) @min(rows, enough) else rows);
         const bytes = try allocator.alloc(u8, (area.width + 2 * reach.behind) * (at_once + 2 * reach.behind) * 4);
         return .{ .allocator = allocator, .list = list, .area = area, .margin = reach.behind, .has_backdrops = reach.has_backdrops, .rows = at_once, .bytes = bytes, .masks = .init(allocator, most_of_masks) };
     }
@@ -140,7 +155,7 @@ fn around(list: *const dl.List, filters: []const dl.Filter, matrix: *const Matri
 }
 
 /// How far around the picture its backdrop filters look, and around itself the filters of a sheet, in pixels: nowhere with most lists.
-fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Error!struct { behind: usize = 0, own: usize = 0, has_backdrops: bool = false } {
+fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Error!struct { behind: usize = 0, own: usize = 0, has_backdrops: bool = false, has_filters: bool = false } {
     const t = &list.tables;
     for (t.layer) |*layer| {
         if (layer.backdrop_filters.len != 0 or layer.filters.len != 0) break;
@@ -170,7 +185,7 @@ fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Err
             else => {},
         }
     }
-    return .{ .behind = @intCast(@min(behind, 512)), .own = @intCast(its_own), .has_backdrops = has_backdrops };
+    return .{ .behind = @intCast(@min(behind, 512)), .own = @intCast(its_own), .has_backdrops = has_backdrops, .has_filters = true };
 }
 
 test {

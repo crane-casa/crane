@@ -13,7 +13,19 @@ const markup = "<!doctype html><html lang=en><title>A page</title><style>body{ma
     "<body><h1 id=one>First</h1><p id=screen>on a screen</p><p id=print>on paper</p><a href='#two'>to the second</a> <a href='https://example.com/'>out</a>" ++
     "<h1 id=two style='break-before:page'>Second</h1><p style='break-before:page'>third</p>" ++
     "<script>said=[];for(const t of ['beforeprint','afterprint'])addEventListener(t,()=>said.push(t+matchMedia('print').matches));matchMedia('print').onchange=e=>said.push('change'+e.matches)</script>";
-const pages = [_]events.Page{.{ "/page", markup, "" }};
+/// Boxes in the margins (CSS Paged Media 3 5): on every page, on the first alone, on left ones and on right ones.
+const reported = "<!doctype html><title>A report</title><style>html{color:#060}@page{margin:1in;@top-left{content:'Report'}@top-right{content:counter(page) '/' counter(pages,lower-roman)}" ++
+    "@bottom-center{content:'Page ' counter(page);color:#666}@left-middle{content:none}}@page:first{@top-left{content:none}@bottom-center{content:'Cover'}}@page:left{@bottom-left{content:'verso'}}" ++
+    "@page:right{@bottom-right{content:'\"r\" & <b>'}}@page:left:first{@top-center{content:'never'}}</style><p>one<p style='break-before:page'>two<p style='break-before:page'>three";
+/// Twenty lines of an inch each, nine to a sheet, and a first sheet with less room: a letter's.
+const letter = "<!doctype html><style>@page{margin:1in}@page:first{margin-top:5in}body,p{margin:0}p{height:1in}</style>" ++ lines: {
+    var out: []const u8 = "";
+    for (0..20) |_| out = out ++ "<p>x";
+    break :lines out;
+};
+/// A cover that fills its sheet, and a page behind it.
+const cover = "<!doctype html><style>@page{margin:1in}@page:first{margin:0}body{margin:0}div{height:100px;background:red;-webkit-print-color-adjust:exact}</style><div>cover</div><div style='break-before:page'>page</div>";
+const pages = [_]events.Page{ .{ "/page", markup, "" }, .{ "/report", reported, "" }, .{ "/letter", letter, "" }, .{ "/cover", cover, "" } };
 
 fn start(fx: *events.Fixture) !Tab {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
@@ -74,16 +86,20 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
 const Texts = struct {
     arena: std.heap.ArenaAllocator,
     pages: []const []const u8,
+    /// How each is drawn.
+    streams: []const []const u8,
 
     fn of(bytes: []const u8) !Texts {
-        var self: Texts = .{ .arena = .init(testing.allocator), .pages = &.{} };
+        var self: Texts = .{ .arena = .init(testing.allocator), .pages = &.{}, .streams = &.{} };
         errdefer self.arena.deinit();
         const arena = self.arena.allocator();
         var out: std.ArrayList([]const u8) = .empty;
+        var streams: std.ArrayList([]const u8) = .empty;
         var rest = bytes;
         while (std.mem.find(u8, rest, "/Type/Page/")) |at| : (rest = rest[at + 1 ..]) {
             const end = std.mem.findPos(u8, rest, at, "\nendobj\n").?;
             const stream = try streamOf(arena, bytes, try numberAfter(rest[at..end], "/Contents "));
+            try streams.append(arena, stream);
             var text: std.ArrayList(u8) = .empty;
             var font: []const u8 = "";
             var lines = std.mem.splitScalar(u8, stream, '\n');
@@ -112,6 +128,7 @@ const Texts = struct {
             try out.append(arena, text.items);
         }
         self.pages = out.items;
+        self.streams = streams.items;
         return self;
     }
 
@@ -167,12 +184,12 @@ test "a header and a footer are on each sheet, with what a client writes there" 
         const pdf = try file(page, .{
             .displayHeaderFooter = true,
             .headerTemplate = "<img style='height:20px' src='" ++ pixel ++ "'>",
-            .footerTemplate = "<div style='-webkit-print-color-adjust:exact;width:20px;height:20px;background:url(" ++ pixel ++ ")'></div><img src='https://header.example/not-asked-for.png'>",
+            .footerTemplate = "<div style='-webkit-print-color-adjust:exact;width:20px;height:20px;background:url(data:image/gif;base64,R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==)'></div><img src='https://header.example/not-asked-for.png'>",
             .pageRanges = "1",
         });
         defer testing.allocator.free(pdf);
-        // (Two, each with how much is seen of it, which is a picture of its own.)
-        try testing.expectEqual(4, count(pdf, "/Subtype/Image"));
+        // (How much is seen of the first is a picture of its own.)
+        try testing.expectEqual(3, count(pdf, "/Subtype/Image"));
     }
     {
         // Who writes none has the date and the title, the address and the number, as in Chrome.
@@ -195,6 +212,60 @@ test "a header and a footer are on each sheet, with what a client writes there" 
         var texts: Texts = try .of(pdf);
         defer texts.deinit();
         try testing.expectEqualStrings("third\n", texts.pages[0]);
+    }
+}
+
+test "the boxes that a page has in its margins are printed, with the number of each page" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.go("/report");
+    const expected = [_][]const u8{
+        "one\n1/iii\nCover\n\"r\" & <b>\n",
+        "two\nReport\n2/iii\nverso\nPage 2\n",
+        "three\nReport\n3/iii\nPage 3\n\"r\" & <b>\n",
+    };
+    {
+        const pdf = try file(page, .{});
+        defer testing.allocator.free(pdf);
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        try testing.expectEqual(expected.len, texts.pages.len);
+        for (expected, texts.pages) |own, text| try testing.expectEqualStrings(own, text);
+    }
+    {
+        // Beside a header that a client asks for.
+        const pdf = try file(page, .{ .displayHeaderFooter = true, .headerTemplate = "<b>H</b>", .footerTemplate = " ", .pageRanges = "2" });
+        defer testing.allocator.free(pdf);
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        try testing.expectEqualStrings("two\nH\nReport\n2/iii\nverso\nPage 2\n", texts.pages[0]);
+    }
+}
+
+test "the first sheet has the margins that the page gives it" {
+    var fx: events.Fixture = .{};
+    const page = try start(&fx);
+    defer fx.stop();
+    try page.go("/letter");
+    {
+        const pdf = try file(page, .{});
+        defer testing.allocator.free(pdf);
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        try testing.expectEqual(3, texts.pages.len);
+        for ([_]usize{ 5, 9, 6 }, texts.pages) |lines, text| try testing.expectEqual(lines, count(text, "x\n"));
+    }
+    try page.go("/cover");
+    {
+        const pdf = try file(page, .{});
+        defer testing.allocator.free(pdf);
+        var texts: Texts = try .of(pdf);
+        defer texts.deinit();
+        try testing.expectEqual(2, texts.pages.len);
+        try testing.expect(std.mem.find(u8, texts.streams[0], "0 0 816 100 re") != null);
+        try testing.expect(std.mem.find(u8, texts.streams[1], "96 96 624 100 re") != null);
+        try testing.expectEqualStrings("cover\n", texts.pages[0]);
     }
 }
 

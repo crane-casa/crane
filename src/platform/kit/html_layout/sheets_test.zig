@@ -60,19 +60,21 @@ const Printed = struct {
         var builder: platform.display_list.Builder = .init(testing.allocator);
         defer builder.deinit();
         const made = try page.layout.printList(TestTree.document, on, &builder);
-        var list = try builder.finish(.{ .x = 200, .y = @floatFromInt(120 * made.count) });
+        var list = try builder.finish(.{ .x = 200, .y = @floatCast(on.step() * @as(f64, @floatFromInt(made.count))) });
         defer list.deinit();
         try platform.display_list.check(&list.list);
-        var walk: Walk = .{ .list = &list.list, .out = out, .names = page.names.items };
+        var walk: Walk = .{ .list = &list.list, .out = out, .names = page.names.items, .step = @floatCast(on.step()) };
         try walk.all();
         try out.print("{d}", .{made.count});
         if (made.times != 1) try out.print(" x{d}", .{made.times});
+        if (made.is_first_apart) try out.writeAll(" apart");
     }
 
     const Walk = struct {
         list: *const platform.display_list.List,
         out: *std.Io.Writer,
         names: []const test_page.Page.Named,
+        step: f32,
 
         fn all(self: *Walk) !void {
             const dl = platform.display_list;
@@ -102,8 +104,8 @@ const Printed = struct {
                     const seen = inBoth(clips[deep], moved(own.rect, by[deep]));
                     if (seen.width <= 0 or seen.height <= 0) continue;
                     const n: usize = @intFromFloat(@round(own.paint.color.blue * 255));
-                    const on = @floor(seen.y / 120);
-                    try self.out.print("{s}={d}:{d},{d},{d},{d} ", .{ self.names[n].name, on, seen.x, seen.y - 120 * on, seen.width, seen.height });
+                    const on = @floor(seen.y / self.step);
+                    try self.out.print("{s}={d}:{d},{d},{d},{d} ", .{ self.names[n].name, on, seen.x, seen.y - self.step * on, seen.width, seen.height });
                 },
                 else => {},
             };
@@ -145,7 +147,7 @@ test "what has no room on a sheet goes on on the next one" {
 }
 
 test "a break of pages is asked for on paper, and one of columns is not" {
-    try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"height:10px;break-before:page\"></div><div t=c style=\"height:10px;break-before:column\"></div><div t=d style=\"height:10px;break-before:always\"></div>", "a=0:0,0,200,10 b=1:0,0,200,10 c=1:0,10,200,10 d=2:0,0,200,10 3");
+    try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"height:10px;break-before:page\"></div><div t=c style=\"height:10px;break-before:column\"></div><div t=d style=\"height:10px;break-before:always\"></div>", "a=0:0,0,200,10 b=1:0,0,200,10 c=1:0,10,200,10 d=2:0,0,200,10 3 apart");
     try expect("<div t=a style=\"height:60px\"></div><div t=b style=\"height:60px;break-inside:avoid-page\"></div><div t=c style=\"height:60px;break-inside:avoid-column\"></div>", "a=0:0,0,200,60 b=1:0,0,200,60 c=1:0,60,200,40 c=2:0,0,200,20 3");
 }
 
@@ -198,6 +200,20 @@ test "a page that is wider than the paper is on larger sheets, if it may be" {
     var on = sheet;
     on.most = 2;
     try expectOn(on, page, "a=0:0,0,300,10 b=0:0,10,300,120 1 x1.5");
+}
+
+test "the first sheet has more room than the others, or less" {
+    var on = sheet;
+    on.first = 60;
+    const page = "<div t=a style=\"height:30px\"></div><div t=b style=\"height:150px\"></div>";
+    try expectOn(on, page, "a=0:0,0,200,30 b=0:0,30,200,30 b=1:0,0,200,100 b=2:0,0,200,20 3");
+    // What is parted by nobody goes on where it was left off.
+    const tall = "<div t=a style=\"display:inline-block;vertical-align:top;width:10px;height:170px\"></div><div t=f style=\"position:fixed;top:5px;width:10px;height:10px\"></div>";
+    try expectOn(on, tall, "a=0:0,0,10,60 a=1:0,0,10,100 a=2:0,0,10,10 f=0:0,5,10,10 f=1:0,5,10,10 f=2:0,5,10,10 3");
+    on.first = 150;
+    try expectOn(on, page, "a=0:0,0,200,30 b=0:0,30,200,120 b=1:0,0,200,30 2");
+    try expectOn(on, tall, "a=0:0,0,10,150 a=1:0,0,10,20 f=0:0,5,10,10 f=1:0,5,10,10 2");
+    try expectOn(on, "<div t=a style=\"height:120px;break-inside:avoid\"></div><div t=b style=\"height:40px;break-inside:avoid\"></div>", "a=0:0,0,200,120 b=1:0,0,200,40 2");
 }
 
 test "a scroll container is parted" {

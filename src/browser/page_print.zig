@@ -113,11 +113,8 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
-    const step = printed.sheet.height + printed.sheet.gap;
-    const by = printed.times;
     const width, const height = printed.size;
-    const left, const top = printed.corner;
-    var margins: ?html.print_margins.Margins = if (request.margins_have) |templates| try html.print_margins.make(document, templates, printed.paper(), allocator) else null;
+    var margins: ?html.print_margins.Margins = if (request.margins_have != null or printed.boxes.contexts.len != 0) try html.print_margins.make(document, request.margins_have, &printed.boxes, printed.paper(), request.has_backgrounds, allocator) else null;
     defer if (margins) |*own| own.deinit();
     var pictures: std.ArrayList(html.page_picture.Picture) = .empty;
     defer {
@@ -131,14 +128,15 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
         if (!request.wants(@intCast(n))) continue;
         place.* = @intCast(pages.items.len);
         // All of the paper, for what sticks out of what is printed on; but nothing of the sheet above, or of the one below.
-        const above = @min(top * by, printed.sheet.gap / 2);
-        const below = @min((height - top) * by - printed.sheet.height, printed.sheet.gap / 2);
-        const from = @as(f64, @floatFromInt(n)) * step;
+        const at = printed.placeOf(@intCast(n));
+        const by = at.times;
+        const above = @min(at.top * by, at.gap / 2);
+        const below = @min((height - at.top) * by - at.height, at.gap / 2);
         const parts = try arena.create([2]pdf.Part);
         parts[0] = .{
-            .list = &printed.picture.list.list,
-            .area = .of(@floatCast(-left * by), @floatCast(from - above), @floatCast(width * by), @floatCast(above + printed.sheet.height + @max(0, below))),
-            .y = @floatCast(top - above / by),
+            .list = at.list,
+            .area = .of(@floatCast(-at.left * by), @floatCast(at.y - above), @floatCast(width * by), @floatCast(above + at.height + @max(0, below))),
+            .y = @floatCast(at.top - above / by),
             .scale = @floatCast(1 / by),
         };
         // What is in the margins is over the page, where the two meet, as in Chrome.
@@ -160,9 +158,10 @@ pub fn ofTraversable(browser: *Browser, id: u64, allocator: Allocator, request: 
 
     var headings: std.ArrayList(pdf.Heading) = .empty;
     if (request.has_outline) for (printed.marks.headings.items) |*heading| {
-        const n = std.math.clamp(@floor(heading.at.y / step), 0, @as(f64, @floatFromInt(places.len - 1)));
-        const page = places[@intFromFloat(n)] orelse continue;
-        try headings.append(arena, .{ .text = heading.text, .level = heading.level, .page = page, .y = @floatCast((heading.at.y - n * step) / by + top) });
+        const n: u32 = @intFromFloat(std.math.clamp(@floor(heading.at.y / printed.sheet.step()), 0, @as(f64, @floatFromInt(places.len - 1))));
+        const page = places[n] orelse continue;
+        const at = printed.placeOf(n);
+        try headings.append(arena, .{ .text = heading.text, .level = heading.level, .page = page, .y = @floatCast((heading.at.y - @as(f64, @floatFromInt(n)) * printed.sheet.step()) / printed.times + at.top) });
     };
     var title = interfaces.Document.get_title(document) catch return error.OutOfMemory;
     defer title.deinit(document.ctx.allocator);

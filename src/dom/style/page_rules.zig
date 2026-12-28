@@ -2,8 +2,8 @@
 //!
 //! Asked while the document's media are those of paper (html.page_print), so that a rule in `@media print` holds.
 //!
-//! APPROXIMATIONS: the rules without a page selector alone are read (4.2: `:first`, `:left`, `:right`, `:blank` and named pages, which Chrome 160 knows, and Firefox 161 all but `:blank`; Safari
-//! 27.3 reads the margins of a rule and no size), and no page-margin boxes (5: Chrome 160 alone). A length that is a `calc()` or a `var()` is as if it were not there.
+//! APPROXIMATIONS: named pages and `:blank` (4.2) are of none here: Chrome 160 knows both, Firefox 161 names alone, Safari 27.3 neither. All sheets have one size, that of the third (Safari 27.3
+//! reads the margins of a rule and no size). A length that is a `calc()` or a `var()` is as if it were not there. The page-margin boxes (5) Chrome 160 alone has.
 
 const std = @import("std");
 const css = @import("css");
@@ -37,21 +37,164 @@ pub const Paper = struct {
     }
 };
 
-pub fn paperOf(document: *runtime.Instance) engine_mod.Error!Paper {
-    const Reading = struct {
-        out: Paper = .{},
-        important: bool,
+/// Which of the sixteen places in the margins a box has (5).
+pub const Place = enum {
+    top_left_corner,
+    top_left,
+    top_center,
+    top_right,
+    top_right_corner,
+    right_top,
+    right_middle,
+    right_bottom,
+    bottom_right_corner,
+    bottom_right,
+    bottom_center,
+    bottom_left,
+    bottom_left_corner,
+    left_bottom,
+    left_middle,
+    left_top,
 
-        fn visit(self: *@This(), rule: *style_rules.Rule) engine_mod.Error!void {
-            if (rule.prelude.len == 0) try read(rule, self.important, &self.out);
+    fn of(name: []const u8) ?Place {
+        var buffer: [32]u8 = undefined;
+        if (name.len > buffer.len) return null;
+        const own = buffer[0..name.len];
+        for (own, name) |*to, c| to.* = if (c == '-') '_' else c;
+        return std.meta.stringToEnum(Place, own);
+    }
+};
+
+/// Which pages a rule is for (4.2).
+pub const Selector = struct {
+    first: u8 = 0,
+    left: u8 = 0,
+    right: u8 = 0,
+    /// It names a kind of page, or empty ones: there is none here.
+    is_of_none: bool = false,
+
+    /// `text`, one of a list as css.page_values has written it.
+    fn of(text: []const u8) Selector {
+        var out: Selector = .{ .is_of_none = text.len != 0 and text[0] != ':' };
+        var words = std.mem.tokenizeScalar(u8, text, ':');
+        while (words.next()) |word| {
+            if (std.mem.eql(u8, word, "first")) out.first +|= 1 else if (std.mem.eql(u8, word, "left")) out.left +|= 1 else if (std.mem.eql(u8, word, "right")) out.right +|= 1 else out.is_of_none = true;
+        }
+        return out;
+    }
+
+    pub fn has(self: Selector, number: u32, is_right: bool) bool {
+        return !self.is_of_none and (self.first == 0 or number == 1) and (self.left == 0 or !is_right) and (self.right == 0 or is_right);
+    }
+
+    /// 4.4.
+    fn specificity(self: Selector) u32 {
+        return @as(u32, self.first) << 8 | (self.left +| self.right);
+    }
+};
+
+/// What one rule says of the boxes in the margins of the pages that it is for.
+pub const Context = struct {
+    selector: Selector,
+    /// What it says of the page, which its boxes inherit.
+    text: []const u8,
+    boxes: []const Box,
+
+    pub const Box = struct {
+        place: Place,
+        text: []const u8,
+        content: Said = .{},
+        vertical_align: Said = .{},
+    };
+
+    pub const Said = struct {
+        text: []const u8 = "",
+        is_important: bool = false,
+
+        /// `next` is said behind this, by a rule that is no less specific.
+        pub fn then(self: *Said, next: Said) void {
+            if (next.text.len != 0 and (next.is_important or !self.is_important)) self.* = next;
         }
     };
+};
+
+/// The rules that say something of the boxes in the margins, the one that is right in the end last (4.4), in `keep`. None, where no page has such a box.
+pub fn contextsOf(document: *runtime.Instance, keep: std.mem.Allocator) engine_mod.Error![]const Context {
+    const Reading = struct {
+        keep: std.mem.Allocator,
+        out: std.ArrayList(Context) = .empty,
+        has_boxes: bool = false,
+
+        fn visit(self: *@This(), rule: *style_rules.Rule) engine_mod.Error!void {
+            const page = &rule.data.page;
+            var boxes: std.ArrayList(Context.Box) = .empty;
+            for (page.children.items) |child| {
+                const margin = &child.data.margin;
+                var box: Context.Box = .{ .place = Place.of(margin.name) orelse continue, .text = try self.all(&margin.block) };
+                inline for (.{ &box.content, &box.vertical_align }, .{ "content", "vertical-align" }) |said, name| said.* = .{ .text = try self.one(&margin.block, name), .is_important = margin.block.getPropertyPriority(name) };
+                self.has_boxes = self.has_boxes or box.content.text.len != 0;
+                try boxes.append(self.keep, box);
+            }
+            const text = try self.all(&page.descriptors.block);
+            if (boxes.items.len == 0 and text.len == 0) return;
+            var selectors = std.mem.splitSequence(u8, rule.prelude, ", ");
+            while (selectors.next()) |selector| try self.out.append(self.keep, .{ .selector = .of(selector), .text = text, .boxes = boxes.items });
+        }
+
+        fn all(self: *@This(), block: *const css.declarations.DeclarationBlock) error{OutOfMemory}![]const u8 {
+            var text: std.ArrayList(u8) = .empty;
+            defer text.deinit(block.allocator);
+            try block.serialize(&text);
+            return self.keep.dupe(u8, text.items);
+        }
+
+        fn one(self: *@This(), block: *const css.declarations.DeclarationBlock, name: []const u8) error{OutOfMemory}![]const u8 {
+            var text: std.ArrayList(u8) = .empty;
+            defer text.deinit(block.allocator);
+            try block.getPropertyValue(name, &text);
+            return self.keep.dupe(u8, text.items);
+        }
+
+        fn isBefore(_: void, a: Context, b: Context) bool {
+            return a.selector.specificity() < b.selector.specificity();
+        }
+    };
+    var reading: Reading = .{ .keep = keep };
+    try engine_mod.visitPageRules(document, &reading, Reading.visit);
+    if (!reading.has_boxes) return &.{};
+    @import("sorting").stable(Context, reading.out.items, {}, Reading.isBefore);
+    return reading.out.items;
+}
+
+/// Of the first sheet, of the second and all behind it with an even number, and of the third and those: the three that can differ. `begins_right`: the first is a right one.
+pub fn papersOf(document: *runtime.Instance, begins_right: bool, scratch: std.mem.Allocator) engine_mod.Error![3]Paper {
+    const One = struct {
+        selector: Selector,
+        rule: *style_rules.Rule,
+
+        fn isBefore(_: void, a: @This(), b: @This()) bool {
+            return a.selector.specificity() < b.selector.specificity();
+        }
+    };
+    const Reading = struct {
+        scratch: std.mem.Allocator,
+        all: std.ArrayList(One) = .empty,
+
+        fn visit(self: *@This(), rule: *style_rules.Rule) engine_mod.Error!void {
+            var selectors = std.mem.splitSequence(u8, rule.prelude, ", ");
+            while (selectors.next()) |selector| try self.all.append(self.scratch, .{ .selector = .of(selector), .rule = rule });
+        }
+    };
+    var reading: Reading = .{ .scratch = scratch };
+    defer reading.all.deinit(scratch);
+    try engine_mod.visitPageRules(document, &reading, Reading.visit);
+    @import("sorting").stable(One, reading.all.items, {}, One.isBefore);
+    var out: [3]Paper = @splat(.{});
     // (What is important is said last, in the same order.)
-    var reading: Reading = .{ .important = false };
-    try engine_mod.visitPageRules(document, &reading, Reading.visit);
-    reading.important = true;
-    try engine_mod.visitPageRules(document, &reading, Reading.visit);
-    return reading.out;
+    for (&out, 1..) |*paper, number| for ([_]bool{ false, true }) |important| for (reading.all.items) |*one| {
+        if (one.selector.has(@intCast(number), (number % 2 == 1) == begins_right)) try read(one.rule, important, paper);
+    };
+    return out;
 }
 
 fn read(rule: *style_rules.Rule, important: bool, out: *Paper) error{OutOfMemory}!void {
@@ -135,4 +278,18 @@ test "a page's size and margins" {
     var paper = sizeOf("100px 200px").?;
     paper.margins = .{ lengthOf("10%"), lengthOf("10%"), null, lengthOf("1in") };
     try testing.expectEqual([4]f64{ 20, 10, 3, 96 }, paper.on(816, 1056, .{ 1, 2, 3, 4 })[1]);
+}
+
+test "which pages a rule is for, and which of two is right" {
+    const testing = std.testing;
+    try testing.expect(Selector.of("").has(1, true) and Selector.of("").has(8, false));
+    const cover: Selector = .of(":first");
+    try testing.expect(cover.has(1, true) and !cover.has(2, false));
+    const both: Selector = .of(":first:left");
+    // (The first page of a document in Arabic is a left one.)
+    try testing.expect(both.has(1, false) and !both.has(1, true));
+    try testing.expect(!Selector.of("cover").has(1, true) and !Selector.of(":blank").has(2, false) and !Selector.of("cover:first").has(1, true));
+    try testing.expect(cover.specificity() > Selector.of(":left:left").specificity() and both.specificity() > cover.specificity() and Selector.of(":right").specificity() > Selector.of("").specificity());
+    try testing.expectEqual(Place.top_left_corner, Place.of("top-left-corner").?);
+    try testing.expectEqual(null, Place.of("top"));
 }

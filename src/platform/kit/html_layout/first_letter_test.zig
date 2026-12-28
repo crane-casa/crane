@@ -14,6 +14,7 @@ test "the first letter of a block has a box of its own, with the punctuation aro
         .{ .what = "behind a float", .page = "<div letter=\"font-size:20px\"><div t=a style=\"float:left;width:30px;height:5px\">x</div>Ab</div>", .browser = "letter=30,0,20,20 | a=0,0,30,5" },
         .{ .what = "none in an inline block", .page = "<div letter=\"font-size:20px\"><span t=a style=\"display:inline-block\">x</span>Ab</div>", .browser = "letter=0,0,0,0 | a=0,0,10,10" },
         .{ .what = "none where a line break is first", .page = "<div t=a letter=\"font-size:20px\"><br>Ab</div>", .browser = "a=0,0,400,20 | letter=0,0,0,0" },
+        .{ .what = "one that floats in a block that has another", .page = "<div letter=\"font-size:10px\"><div t=a letter=\"font-size:20px;float:left\">éb c</div></div>", .browser = "letter=0,0,0,0 | a=0,0,400,10 | letter=0,0,20,20" },
         .{ .what = "the rest wraps by itself", .page = "<div t=a letter=\"font-size:20px\" style=\"width:45px\">Ab cd</div>", .browser = "a=0,0,45,30 | letter=0,0,20,20" },
     });
 }

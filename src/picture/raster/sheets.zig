@@ -200,7 +200,7 @@ pub fn neededFor(list: ?*const dl.List, filters: []const dl.Filter, matrix: *con
     var i = filters.len;
     while (i > 0) {
         i -= 1;
-        box = neededForOne(list, &filters[i], matrix, box);
+        box = neededForOne(list, &filters[i], matrix, box).near(out);
     }
     return box;
 }
@@ -243,17 +243,21 @@ pub const Plane = struct {
         while (y < both.bottom) : (y += 1) @memcpy(out.row(y, both.left, both.right), self.row(y, both.left, both.right));
         return out;
     }
+
+    /// It is `other` from here on, which has the same allocator.
+    fn become(self: *Plane, allocator: Allocator, other: Plane) void {
+        allocator.free(self.data);
+        self.* = other;
+    }
 };
 
 /// What `filters`, one after the other, make of a sheet: those pixels in `out` that they put something on, all of them there. They are the caller's.
 pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, out: Box, drawer: ?Drawer) Allocator.Error!Sheet {
-    var arena: std.heap.ArenaAllocator = .init(allocator);
-    defer arena.deinit();
-    const scratch = arena.allocator();
     const scales = matrix.scales();
     const some = sheet.used().within(neededFor(list, filters, matrix, out));
     sheet.ready(some);
-    var now: Plane = try .init(scratch, usedOf(sheet, some));
+    var now: Plane = try .init(allocator, usedOf(sheet, some));
+    defer allocator.free(now.data);
     {
         var y = now.box.top;
         while (y < now.box.bottom) : (y += 1) for (now.row(y, now.box.left, now.box.right), sheet.row(y, now.box.left, now.box.right)) |*to, pixel| {
@@ -269,12 +273,12 @@ pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet
                 const across = sigmaOf(n[0], scales.x);
                 const down = sigmaOf(n[1], scales.y);
                 const reach = [2]i32{ blurs.reachOf(across), blurs.reachOf(down) };
-                now = try now.on(scratch, now.box.wider(reach[0], reach[1]).within(needed.wider(reach[0], reach[1])));
+                now.become(allocator, try now.on(allocator, now.box.wider(reach[0], reach[1]).within(needed.wider(reach[0], reach[1]).near(needed))));
                 try blurs.blur(Exact, allocator, now.data, now.box.width(), now.box.height(), across, down);
             },
             .color_matrix => {
                 // One that makes a colour of nothing does so everywhere.
-                if (n[19] > 0) now = try now.on(scratch, needed);
+                if (n[19] > 0) now.become(allocator, try now.on(allocator, needed));
                 for (now.data) |*color| color.* = colored(n, color.*);
             },
             .drop_shadow => {
@@ -283,7 +287,7 @@ pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet
                 const by = offsetOf(one, matrix);
                 const wide = blurs.reachOf(across);
                 const high = blurs.reachOf(down);
-                const box = now.box.moved(by[0], by[1]).wider(wide, high).within(needed.wider(wide, high));
+                const box = now.box.moved(by[0], by[1]).wider(wide, high).within(needed.wider(wide, high).near(needed));
                 const dark = pixels.multiplied(.{ .red = n[4], .green = n[5], .blue = n[6], .alpha = n[7] });
                 const amounts = try allocator.alloc(f32, box.width() * box.height());
                 defer allocator.free(amounts);
@@ -295,7 +299,7 @@ pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet
                     for (own, now.row(y - by[1], there.left - by[0], there.right - by[0])) |*to, color| to.* = color[3];
                 }
                 try blurs.blur(f32, allocator, amounts, box.width(), box.height(), across, down);
-                now = try now.on(scratch, now.box.with(box).within(needed));
+                now.become(allocator, try now.on(allocator, now.box.with(box).within(needed)));
                 const seen = box.within(now.box);
                 y = seen.top;
                 while (y < seen.bottom) : (y += 1) {
@@ -303,7 +307,7 @@ pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet
                     for (now.row(y, seen.left, seen.right), own) |*to, amount| to.* += dark * @as(Exact, @splat(amount * (1 - to.*[3])));
                 }
             },
-            .steps => now = try steps.run(scratch, list orelse continue, one, matrix, &now, needed, drawer),
+            .steps => now.become(allocator, try steps.run(allocator, list orelse continue, one, matrix, &now, needed, drawer)),
             _ => {},
         }
     }
