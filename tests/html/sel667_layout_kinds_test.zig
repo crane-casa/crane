@@ -28,6 +28,11 @@ fn stand() !void {
         \\// A cloned decoration is on each line, and in each column (CSS Fragmentation 3 5.4).
         \\put('<div style="width: 100px"><span id=a style="box-decoration-break: clone; padding: 0 10px 0 5px">XXX XXXXX XX</span></div>');
         \\put('<div style="columns: 2; column-gap: 0; column-fill: auto; width: 100px; height: 100px"><div id=a style="padding: 5px 0; border: solid; border-width: 10px 0; -webkit-box-decoration-break: clone"><div id=b style="height: 140px"></div></div></div>');
+        \\// A picture is as large as the part of it that `object-view-box` says (CSS Images 5 3.1), and all of it for one that has no area.
+        \\const drawn = (more) => `<canvas id=a width=100 height=60 style="display: block; ${more}"></canvas>`;
+        \\put(drawn('object-view-box: inset(10px 20px 10px 30px)'));
+        \\put(drawn('object-view-box: xywh(10px 0 50% 100%); width: 100px'));
+        \\put(drawn('object-view-box: inset(0 50%)'));
     );
     const said = try page.evaluate("said.join('\\n')");
     defer testing.allocator.free(said);
@@ -40,6 +45,9 @@ fn stand() !void {
         \\a=20,5,10,10 20
         \\a=0,5,45,10+0,25,95,10 40
         \\a=0,0,50,100+50,0,50,100 b=0,15,50,70+50,15,50,70 100
+        \\a=0,0,50,40 40
+        \\a=0,0,100,120 120
+        \\a=0,0,100,60 60
     , said);
 }
 

@@ -2509,6 +2509,8 @@ pub const LayoutStyle = extern struct {
     text_box: LayoutTextBox = .{},
     /// Of a float: another number for another shape that lines go around (LayoutSource.floatShape). 0: its margin box.
     float_shape: u32 = 0,
+    /// Another number for another `object-view-box` (CSS Images 5 3.1), which LayoutSource.naturalSize goes by; 0 for none.
+    object_view: u32 = 0,
     /// How many lines of its block formatting context a line-clamp container shows
     /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
     /// one that names no number, 0 for a box that is none.

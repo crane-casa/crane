@@ -163,11 +163,19 @@ pub const Asked = struct {
     }
 
     /// What stands in a replaced element: `image` in its content box, as `object-fit` and `object-position` have it (Images 3 5.5, 5.6), and what is outside of that is cut off.
-    pub fn object(self: *const Asked, image: Image) Error!void {
+    ///
+    /// `view`: the part of it that is seen as all of it (`object-view-box`, Images 5 3.1), of its natural size: that part has the place that all of it would have, and what is beside it in the
+    /// picture is beside it there.
+    pub fn object(self: *const Asked, image: Image, view: ?dl.Rect) Error!void {
         const own = try shapes.Shapes.of(self);
         const area = own.content.rect;
         if (area.width <= 0 or area.height <= 0) return;
-        const place = try self.placeOfObject(area, image.natural());
+        const natural = image.natural();
+        const place = if (view) |part| all: {
+            const at = try self.placeOfObject(area, .{ .width = part.width, .height = part.height, .ratio = part.width / part.height });
+            const scale = [2]f32{ at.width / part.width, at.height / part.height };
+            break :all dl.Rect{ .x = at.x - part.x * scale[0], .y = at.y - part.y * scale[1], .width = @as(f32, @floatCast(natural.width.?)) * scale[0], .height = @as(f32, @floatCast(natural.height.?)) * scale[1] };
+        } else try self.placeOfObject(area, natural);
         // (`overflow: clip` is the browser's own rule for such elements: CSS Overflow 4 3.1.)
         const is_cut = own.content.isRound() or self.style.keyword(.overflow_x) != .visible and (place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
         if (is_cut) try own.content.clip(self.to);

@@ -24,6 +24,12 @@ pub fn outline(allocator: Allocator, shape: *const Shape, box: Box, path: *canva
     return outlineFrom(allocator, shape, box, null, path);
 }
 
+/// Which part of something so large the rectangle `shape` is (inset(), rect() and xywh()), a computed one; null for a shape of another kind.
+pub fn partOf(allocator: Allocator, shape: *const Shape, width: f64, height: f64) ?Box {
+    const lengths: Lengths = .{ .allocator = allocator, .whole = .{ width, height } };
+    return lengths.inside(shape);
+}
+
 /// `outline`, where a round one that says no place of its own is about `middle`, from the corner of the box.
 pub fn outlineFrom(allocator: Allocator, shape: *const Shape, box: Box, middle: ?Point, path: *canvas_path.Path) Allocator.Error!canvas_path.FillRule {
     const lengths: Lengths = .{ .allocator = allocator, .whole = .{ box.width, box.height } };
@@ -31,22 +37,12 @@ pub fn outlineFrom(allocator: Allocator, shape: *const Shape, box: Box, middle: 
     switch (shape.data) {
         .box => try build.rect(0, 0, box.width, box.height),
         .rect => |r| {
-            // Computed, each of the three is an inset (3.1).
-            var inset: [4]f64 = undefined;
-            switch (r.coordinates) {
-                .computed => |q| for (&inset, q, 0..) |*side, linear, i| {
-                    side.* = linear.px + linear.percentage / 100 * lengths.whole[1 - i % 2];
-                },
-                .specified, .computed_values => |q| for (&inset, q, 0..) |*side, value, i| {
-                    side.* = lengths.along(value, 1 - i % 2);
-                },
-            }
-            const width = @max(box.width - inset[1] - inset[3], 0);
-            const height = @max(box.height - inset[0] - inset[2], 0);
-            const round = r.radii orelse return rectangle(build, inset[3], inset[0], width, height);
+            const at = lengths.inside(shape).?;
+            const width, const height = .{ at.width, at.height };
+            const round = r.radii orelse return rectangle(build, at.x, at.y, width, height);
             var radii: [4]Point = undefined;
             for (&radii, round[0], round[1]) |*radius, across, down| radius.* = .{ .x = @max(0, lengths.along(across, 0)), .y = @max(0, lengths.along(down, 1)) };
-            try build.roundRect(inset[3], inset[0], width, height, &radii);
+            try build.roundRect(at.x, at.y, width, height, &radii);
         },
         .round => |r| {
             const at = if (r.position) |position| lengths.position(position) else middle orelse Point{ .x = box.width / 2, .y = box.height / 2 };
@@ -108,6 +104,22 @@ fn ruleOf(evenodd: bool) canvas_path.FillRule {
 const Lengths = struct {
     allocator: Allocator,
     whole: [2]f64,
+
+    /// The rectangle that `shape` is, from the corner of its reference box.
+    fn inside(self: Lengths, shape: *const Shape) ?Box {
+        if (shape.data != .rect) return null;
+        // Computed, each of the three is an inset (3.1).
+        var inset: [4]f64 = undefined;
+        switch (shape.data.rect.coordinates) {
+            .computed => |q| for (&inset, q, 0..) |*side, linear, i| {
+                side.* = linear.px + linear.percentage / 100 * self.whole[1 - i % 2];
+            },
+            .specified, .computed_values => |q| for (&inset, q, 0..) |*side, value, i| {
+                side.* = self.along(value, 1 - i % 2);
+            },
+        }
+        return .{ .x = inset[3], .y = inset[0], .width = @max(self.whole[0] - inset[1] - inset[3], 0), .height = @max(self.whole[1] - inset[0] - inset[2], 0) };
+    }
 
     /// Across (0) or down (1).
     fn along(self: *const Lengths, value: Value, axis: usize) f64 {

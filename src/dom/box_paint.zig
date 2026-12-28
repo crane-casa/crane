@@ -527,7 +527,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
             for (item.resource_urls) |*url| if (try Asked.findPicture(@constCast(asked), url, asked.to)) |picture| break :found .{ .picture = picture };
             break :found null;
         };
-        if (shown) |image| return it.object(image);
+        if (shown) |image| return show(asked, &it, image);
     }
     const data = element_data.of(asked.node) orelse return;
     if (data.name.is(.svg, "svg")) return drawing(asked);
@@ -548,7 +548,7 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
         const natural = (image_sources.imageSize(asked.node) orelse return).natural();
         const file = try asked.picturing.drawingFile(encoded, documentOf(asked.node) orelse return) orelse return;
         var it = asked.styled(style);
-        return it.object(.{ .picture = .{
+        return show(asked, &it, .{ .picture = .{
             .width = if (natural.has_width) natural.width else null,
             .height = if (natural.has_height) natural.height else null,
             .ratio = if (natural.ratio > 0) natural.ratio else null,
@@ -563,7 +563,14 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
         break :natural .{ .width = if (own.has_width) own.width else null, .height = if (own.has_height) own.height else null, .ratio = if (own.ratio > 0) own.ratio else null };
     } else .{ .width = @floatFromInt(usability.good.width), .height = @floatFromInt(usability.good.height) };
     var it = asked.styled(style);
-    return it.object(.{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
+    return show(asked, &it, .{ .picture = .{ .width = natural.width, .height = natural.height, .ratio = natural.ratio, .what = .{ .pixels = .{ .image = image, .width = usability.good.width, .height = usability.good.height } } } });
+}
+
+/// `image` is what is in the element's content box, or the part of it that `object-view-box` says.
+fn show(asked: *const Asked, it: *const box_picture.Asked, image: box_picture.Image) Error!void {
+    const natural = image.natural();
+    const part = if (natural.width != null and natural.height != null) layout_source.viewOf(asked.node, it.style, natural.width.?, natural.height.?) else null;
+    return it.object(image, if (part) |own| .{ .x = @floatCast(own.x), .y = @floatCast(own.y), .width = @floatCast(own.width), .height = @floatCast(own.height) } else null);
 }
 
 /// A picture that is kept as its file alone: the poster of a video, and what an image button shows.
@@ -571,7 +578,7 @@ fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const a
     const encoded = image.encoded orelse return;
     const natural = image_sources.Picture.of(image).natural();
     var it = asked.styled(style);
-    return it.object(.{ .picture = .{
+    return show(asked, &it, .{ .picture = .{
         .width = if (natural.has_width) natural.width else null,
         .height = if (natural.has_height) natural.height else null,
         .ratio = if (natural.ratio > 0) natural.ratio else null,
@@ -653,11 +660,11 @@ fn embeddedDrawing(asked: *const Asked, style: *const ComputedStyle, document: *
     if (area.width <= 0 or area.height <= 0) return true;
     const own: box_picture.Natural = .{ .width = if (natural.has_width) natural.width else null, .height = if (natural.has_height) natural.height else null, .ratio = if (natural.ratio > 0) natural.ratio else null };
     const place = try it.placeOfObject(area, own);
-    if (std.meta.eql(place, area) and (own.width orelse area.width) == area.width and (own.height orelse area.height) == area.height) return false;
+    if (it.style.keyword(.object_view_box) == .none and std.meta.eql(place, area) and (own.width orelse area.width) == area.width and (own.height orelse area.height) == area.height) return false;
     var file: Picturing.DrawingFile = .{ .file = null, .owner = asked.node, .is_read = true };
     file.document.set(document);
     defer file.document.release();
-    try it.object(.{ .picture = .{ .width = own.width, .height = own.height, .ratio = own.ratio, .what = .{ .drawing = &file } } });
+    try show(asked, &it, .{ .picture = .{ .width = own.width, .height = own.height, .ratio = own.ratio, .what = .{ .drawing = &file } } });
     return true;
 }
 

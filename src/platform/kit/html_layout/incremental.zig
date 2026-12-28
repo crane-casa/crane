@@ -1850,6 +1850,8 @@ const Pass = struct {
         if (old.text_box.trims_start != new.text_box.trims_start or old.text_box.trims_end != new.text_box.trims_end) return true;
         // (What is laid out again for it is beside it.)
         if (old.float_shape != new.float_shape) return true;
+        // (How large its picture is by itself is read when the box is made.)
+        if (old.object_view != new.object_view) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;
         // What the fixed boxes in it are placed in (box_tree.OutOfFlow).
         if (old.layout_containment != new.layout_containment or old.paint_containment != new.paint_containment) return true;
