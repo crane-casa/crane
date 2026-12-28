@@ -27,6 +27,7 @@
 
 const std = @import("std");
 const bitstream = @import("bitstream.zig");
+const split = @import("split.zig");
 const Allocator = std.mem.Allocator;
 
 /// A part, and which of the file's entries those of its tables are.
@@ -521,6 +522,13 @@ pub const Checker = struct {
         @memset(self.had, 0);
         self.defined_by = try arena.alloc(usize, self.named.items.len);
         @memset(self.defined_by, 0);
+    }
+
+    /// Takes `number` as a part that was compared before and is the same: what it defines is said by
+    /// whoever knows the part of each value. A constant without a name is in each part that names
+    /// it, and may be in this one.
+    pub fn takeKnown(self: *Checker, number: u32, splitter: *const split.Splitter) void {
+        for (splitter.named.items, self.defined) |n, *times| times.* += @intFromBool(n.part == number or n.part == split.everywhere);
     }
 
     /// Takes what the parts that `other` compared define.

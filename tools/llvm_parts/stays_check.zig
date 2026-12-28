@@ -84,10 +84,10 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
     for (edits, 0..) |edit, number| {
         try write(arena, io, work, "main.zig", edit.main);
         try write(arena, io, work, "other.zig", edit.other);
-        const stayed = try ask(arena, io, tool, work, argv, try std.fmt.allocPrint(arena, "stayed-{d}", .{number}), stay_in);
-        const fresh = try ask(arena, io, tool, work, argv, try std.fmt.allocPrint(arena, "fresh-{d}", .{number}), null);
-        for ([_]?[parts][]const u8{ stayed, fresh }, [_][]const u8{ "the compiler that stays", "one from nothing" }) |sums, who| {
-            if ((sums == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" {s} {s}", .{ edit.said, who, if (edit.wrong) "found no error" else "found an error" });
+        const stayed = try ask(arena, io, tool, work, argv, try std.fmt.allocPrint(arena, "stayed-{d}", .{number}), stay_in, edit.wrong);
+        const fresh = try ask(arena, io, tool, work, argv, try std.fmt.allocPrint(arena, "fresh-{d}", .{number}), null, edit.wrong);
+        for ([_]?Made{ stayed, fresh }, [_][]const u8{ "the compiler that stays", "one from nothing" }) |made, who| {
+            if ((made == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" {s} {s}", .{ edit.said, who, if (edit.wrong) "found no error" else "found an error" });
         }
         if (patches) {
             const patched = try says(arena, io, tool, work, argv, try std.fmt.allocPrint(arena, "patched-{d}", .{number}), stay_in);
@@ -97,12 +97,14 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         }
         if (edit.wrong) continue;
         var others: usize = 0;
-        for (stayed.?, fresh.?, &before, 0..) |a, b, *last, part| {
+        for (stayed.?.sums, fresh.?.sums, &before, 0..) |a, b, *last, part| {
             if (!std.mem.eql(u8, a, b)) return try std.fmt.allocPrint(arena, "after \"{s}\" part {d} of the compiler that stays is not that of one from nothing", .{ edit.said, part });
             if (!std.mem.eql(u8, a, last.*)) others += 1;
             last.* = a;
         }
         if (others > edit.changed) return try std.fmt.allocPrint(arena, "after \"{s}\" {d} of {d} parts are others, and at most {d} should be", .{ edit.said, others, parts, edit.changed });
+        // A part that says what it said before is neither made nor compared again (known.zig).
+        if (stayed.?.made != others) return try std.fmt.allocPrint(arena, "after \"{s}\" {d} parts were made again, and {d} are others", .{ edit.said, stayed.?.made, others });
         std.debug.print("llvm_parts: {s}: {d} of {d} parts for LLVM\n", .{ edit.said, others, parts });
     }
     return null;
@@ -116,8 +118,11 @@ fn write(arena: Allocator, io: Io, work: []const u8, name: []const u8, text: []c
     try Io.Dir.rename(.cwd(), beside, .cwd(), path, io);
 }
 
-/// The parts' sums; null when the program did not compile.
-fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8) !?[parts][]const u8 {
+/// The parts' sums, and how many of them were written now.
+const Made = struct { sums: [parts][]const u8, made: usize };
+
+/// Null when the program did not compile. Says why, unless it is `wrong`.
+fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8, wrong: bool) !?Made {
     const out = try std.fs.path.join(arena, &.{ work, name });
     defer Io.Dir.cwd().deleteTree(io, out) catch {};
     try Io.Dir.cwd().createDirPath(io, out);
@@ -132,12 +137,22 @@ fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []con
     // The one that stays is known by its arguments, so they are the same each time.
     const cache = try std.fs.path.join(arena, &.{ if (stay_in != null) work else out, "cache" });
     try command.appendSlice(arena, &.{ "--", argv[0], "build-exe", "-fstrip", "-Odebug", try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), "--name", "stays", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
+    // A file of now, by the clock of the file system.
+    const now = try std.fs.path.join(arena, &.{ out, "now" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = now, .data = "" });
+    const before = (try Io.Dir.cwd().statFile(io, now, .{})).mtime.nanoseconds;
     const ran = try std.process.run(arena, io, .{ .argv = command.items });
     if (ran.term != .exited) return error.ToolEnded;
-    if (ran.term.exited != 0) return null;
-    var sums: [parts][]const u8 = undefined;
-    for (&sums, 0..) |*sum, i| sum.* = try Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}/part{d}.sum", .{ out, i }), arena, .limited(1024));
-    return sums;
+    if (ran.term.exited != 0) {
+        if (!wrong) std.debug.print("{s}", .{ran.stderr});
+        return null;
+    }
+    var made: Made = .{ .sums = undefined, .made = 0 };
+    for (&made.sums, 0..) |*sum, i| {
+        sum.* = try Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}/part{d}.sum", .{ out, i }), arena, .limited(1024));
+        made.made += @intFromBool((try Io.Dir.cwd().statFile(io, try std.fmt.allocPrint(arena, "{s}/part{d}.bc", .{ out, i }), .{})).mtime.nanoseconds >= before);
+    }
+    return made;
 }
 
 /// What the program says when it runs: with `stay_in` the one that is patched, else one that the

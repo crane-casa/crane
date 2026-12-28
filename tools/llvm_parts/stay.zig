@@ -37,6 +37,8 @@ pub const Request = enum(u8) { update = 'u', end = 'e' };
 
 /// Where one that stays is found, and what it needs.
 pub const Place = struct {
+    /// All that lies there of it begins so.
+    base: []const u8,
     socket: []const u8,
     /// The compiler's file, before any of LLVM's passes.
     whole: []const u8,
@@ -46,6 +48,7 @@ pub const Place = struct {
         // The system takes a hundred letters.
         const base = try std.fs.path.join(arena, &.{ directory, name[0..@min(name.len, 16)] });
         return .{
+            .base = base,
             .socket = try std.mem.concat(arena, u8, &.{ base, ".socket" }),
             .whole = try std.mem.concat(arena, u8, &.{ base, ".bc" }),
             .arguments = try std.mem.concat(arena, u8, &.{ base, ".arguments" }),

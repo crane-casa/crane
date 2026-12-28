@@ -68,6 +68,8 @@ const reports = @import("reports.zig");
 const program = @import("program.zig");
 const stay = @import("stay.zig");
 const patched = @import("patched.zig");
+const Sums = @import("sums.zig").Sums;
+const Known = @import("known.zig").Known;
 const Server = std.zig.Server;
 const Client = std.zig.Client;
 
@@ -187,13 +189,15 @@ pub fn main(init: std.process.Init) !void {
     const worth: u32 = @intCast(@min(parts.items.len, @max(1, text.len / least)));
     if (worth > 1) {
         var splitter = split.Splitter.init(arena, padded, worth) catch |err| fail(refused, .{err});
+        // What it made of the file that the same compiler gave before.
+        var known: ?Known = if (stayed) |answer| try .read(arena, io, answer.base, try sumOfTool(arena, io), worth) else null;
         var checker: check.Checker = .init(std.heap.smp_allocator, padded, try splitter.namesOfAll(), splitter.alike);
         if (try checker.read()) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
         // Each thread makes a part and compares it, and then the next one that nobody has.
         var makers: [most_threads]PartMaker = undefined;
         const beside = makers[0..@min(worth, @max(1, std.Thread.getCpuCount() catch 1), most_threads)];
         var next: std.atomic.Value(u32) = .init(0);
-        for (beside) |*maker| maker.* = .{ .io = io, .splitter = &splitter, .checker = &checker, .next = &next, .paths = parts.items[0..worth], .sums = sums.items[0..worth] };
+        for (beside) |*maker| maker.* = .{ .io = io, .splitter = &splitter, .checker = &checker, .known = if (known) |*k| k else null, .next = &next, .paths = parts.items[0..worth], .sums = sums.items[0..worth] };
         for (beside[1..]) |*maker| maker.thread = try .spawn(.{}, PartMaker.run, .{maker});
         beside[0].run();
         for (beside) |*maker| {
@@ -201,14 +205,18 @@ pub fn main(init: std.process.Init) !void {
             checker.join(&maker.own);
         }
         if (checker.end()) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
+        if (known) |*k| {
+            try k.write(io);
+            try k.forget(io, false);
+        }
     } else {
         // One part is the file as it is: nothing of it is used from elsewhere, and the
         // program is the same byte for byte as the compiler's own.
-        try writePart(io, parts.items[0], sums.items[0], text);
+        _ = try writePart(io, parts.items[0], sums.items[0], text);
     }
     if (worth < parts.items.len) {
         const nothing = try split.nothing(arena, text);
-        for (parts.items[worth..], sums.items[worth..]) |path, sum| try writePart(io, path, sum, nothing);
+        for (parts.items[worth..], sums.items[worth..]) |path, sum| _ = try writePart(io, path, sum, nothing);
     }
     if (stayed == null) try Io.Dir.cwd().deleteFile(io, whole);
     if (inputs_path) |path| try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try rule(arena, inputs) });
@@ -232,6 +240,8 @@ const PartMaker = struct {
     /// What was learnt of the file, once for all of them.
     splitter: *const split.Splitter,
     checker: *const check.Checker,
+    /// Each part has its own place in it.
+    known: ?*Known,
     next: *std.atomic.Value(u32),
     paths: []const []const u8,
     sums: []const []const u8,
@@ -250,19 +260,38 @@ const PartMaker = struct {
         // Each part takes the memory of the one before.
         splitter.out.gpa = gpa;
         try self.own.beside(self.checker, gpa);
+        var sums: ?Sums = if (self.known != null) try .init(&splitter, arena_state.allocator()) else null;
         while (true) {
             const number = self.next.fetchAdd(1, .monotonic);
             if (number >= self.paths.len) return;
+            const says = if (sums) |*of| try of.ofPart(number) else 0;
+            if (says != 0) if (try self.known.?.give(self.io, number, says, self.paths[number])) |sum| {
+                try Io.Dir.cwd().writeFile(self.io, .{ .sub_path = self.sums[number], .data = sum });
+                self.own.takeKnown(number, &splitter);
+                continue;
+            };
             const part = try splitter.part(number);
             if (try self.own.compare(number, part)) |fault| fail(no_part, .{ fault.part, fault.what, fault.at });
-            try writePart(self.io, self.paths[number], self.sums[number], part.text);
+            const sum = try writePart(self.io, self.paths[number], self.sums[number], part.text);
+            if (says != 0) try self.known.?.take(self.io, number, says, sum, self.paths[number]);
         }
     }
 };
 
-fn writePart(io: Io, path: []const u8, sum_path: []const u8, text: []const u8) !void {
+fn writePart(io: Io, path: []const u8, sum_path: []const u8, text: []const u8) ![32]u8 {
+    // It may be there from before, under a second name that stays (known.zig).
+    Io.Dir.cwd().deleteFile(io, path) catch |err| if (err != error.FileNotFound) return err;
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text });
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = sum_path, .data = &sumOf(text) });
+    const sum = sumOf(text);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = sum_path, .data = &sum });
+    return sum;
+}
+
+/// Of this program itself, as the file system knows it.
+fn sumOfTool(arena: Allocator, io: Io) ![32]u8 {
+    const path = try std.process.executablePathAlloc(io, arena);
+    const stat = try Io.Dir.cwd().statFile(io, path, .{});
+    return sumOf(try std.fmt.allocPrint(arena, "{s} {d} {d}", .{ path, stat.size, stat.mtime.nanoseconds }));
 }
 
 /// As the build system knows its files.
@@ -475,7 +504,8 @@ pub fn hear(arena: Allocator, io: Io, reader: *Io.Reader, given: []const []const
     return said;
 }
 
-const Stayed = struct { inputs: []const []const u8, text: []const u8 };
+/// `base`: where this program keeps what it knows of that compiler's file.
+const Stayed = struct { inputs: []const []const u8, text: []const u8, base: []const u8 };
 
 /// The same from the compiler that stays in `directory` for just these arguments; null when there
 /// is none and none can be had, or when it ended on the way.
@@ -494,7 +524,7 @@ fn analyseByOneThatStays(arena: Allocator, io: Io, given: []const []const u8, di
         std.debug.print("llvm_parts: the compiler that stayed has ended; the program is analysed from nothing\n", .{});
         return null;
     }
-    return .{ .inputs = said.inputs, .text = try readPadded(arena, io, place.whole) };
+    return .{ .inputs = said.inputs, .text = try readPadded(arena, io, place.whole), .base = place.base };
 }
 
 /// The same command with a cache of its own, empty but for what the compiler keeps of
@@ -565,6 +595,8 @@ test {
     _ = reports;
     _ = stay;
     _ = patched;
+    _ = @import("sums.zig");
+    _ = @import("known.zig");
 }
 
 const testing = std.testing;
