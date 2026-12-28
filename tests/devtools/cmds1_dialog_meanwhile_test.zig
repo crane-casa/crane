@@ -87,3 +87,44 @@ test "a page that opens a dialog as it loads is navigated to, and the answer nam
         try answer(&h);
     }
 }
+
+test "a dialog of another page on the same thread ends a tool as the page's own does, and the answer names that page" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    const arena = h.arena.allocator();
+    const opened = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { w = open('about:blank'); w.document.write('<title>its own</title>there'); return 1 }\"}");
+    errdefer std.debug.print("{s}\n", .{opened.text});
+    try testing.expect(std.mem.indexOf(u8, opened.text, "## Opened pages\n2: ") != null);
+    // The page that has opened the other one stands in that one's dialog, and that one in its.
+    for ([_]struct { asks: u8, held: u8, by: []const u8 }{
+        .{ .asks = 2, .held = 1, .by = "w.setTimeout(\"alert('meanwhile')\", 100)" },
+        .{ .asks = 1, .held = 2, .by = "setTimeout(() => alert('meanwhile'), 100)" },
+    }) |one| for ([_][2][]const u8{
+        // The first is at work when the dialog opens.
+        .{ "wait_for", "\"text\":[\"never there\"]," ++ limit },
+        .{ "take_snapshot", "" },
+        .{ "evaluate_script", "\"function\":\"() => 1\"" },
+        .{ "get_page_markdown", "" },
+        .{ "navigate_page", "\"type\":\"reload\"," ++ limit },
+        .{ "press_key", "\"key\":\"Tab\"" },
+        .{ "emulate", "\"colorScheme\":\"dark\"" },
+    }, 0..) |call, i| {
+        errdefer std.debug.print("page {d}: {s} {s}\n", .{ one.held, call[0], call[1] });
+        if (i == 0) try h.evaluateBetweenCalls(one.by);
+        const said = try h.tool(call[0], try std.fmt.allocPrint(arena, "{{\"pageId\":{d}{s}{s}}}", .{ one.held, if (call[1].len != 0) "," else "", call[1] }));
+        errdefer std.debug.print("{s}\n", .{said.text});
+        try testing.expect(said.is_error and std.mem.indexOf(u8, said.text, try std.fmt.allocPrint(arena, "A dialog is open on page {d} (" ++ dialog ++ ")", .{one.asks})) != null);
+        const way = try std.fmt.allocPrint(arena, "# Open dialog on page {d}\n" ++ dialog ++ ".\nCall handle_dialog with pageId {d} to handle it before continuing.", .{ one.asks, one.asks });
+        // (evaluate_script says the first alone, of a dialog of its own page's too.)
+        try testing.expect(std.mem.indexOf(u8, said.text, way) != null or std.mem.eql(u8, call[0], "evaluate_script"));
+        if (i != 6) continue;
+        // Its dialog is not this page's to answer, and once it is answered, this one is there again.
+        const refused = try h.tool("handle_dialog", try std.fmt.allocPrint(arena, "{{\"pageId\":{d},\"action\":\"accept\"}}", .{one.held}));
+        try testing.expect(refused.is_error and std.mem.indexOf(u8, refused.text, way) != null);
+        const answered = try h.tool("handle_dialog", try std.fmt.allocPrint(arena, "{{\"pageId\":{d},\"action\":\"accept\"}}", .{one.asks}));
+        try testing.expect(!answered.is_error);
+        const after = try h.tool("evaluate_script", try std.fmt.allocPrint(arena, "{{\"pageId\":{d},\"function\":\"() => 6 * 7\"}}", .{one.held}));
+        try testing.expect(std.mem.indexOf(u8, after.text, "42") != null);
+    };
+}
