@@ -16,7 +16,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const joint_history = @import("html").navigation.joint_history;
+/// (Public for the tests.)
+pub const joint_history = @import("html").navigation.joint_history;
 const viewport = @import("browser").viewport;
 const wire = @import("ipc").wire;
 const sorting = @import("sorting");
