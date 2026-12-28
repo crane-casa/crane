@@ -1283,6 +1283,8 @@ pub const Tree = struct {
         self.invalidatePaintOrder(allocator);
         self.control = null;
         self.root = none;
+        // (A page whose root element has no box is laid out with nothing, and may go round once more.)
+        self.viewport_body = none;
     }
 
     pub fn get(self: *const Tree, index: Index) *Box {
