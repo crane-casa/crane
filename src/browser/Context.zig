@@ -1874,10 +1874,6 @@ pub const Context = struct {
     // Singleton instances for cleanup
     window_instance: ?*runtime.Instance = null,
     document_instance: ?*runtime.Instance = null,
-    navigator_instance: ?*runtime.Instance = null,
-    location_instance: ?*runtime.Instance = null,
-    history_instance: ?*runtime.Instance = null,
-    performance_instance: ?*runtime.Instance = null,
     /// How many documents the page's navigations have committed
     /// (`traversableCommitted`): an embedder's load waits for it to move.
     commits: u64 = 0,
@@ -2056,23 +2052,20 @@ pub const Context = struct {
     }
 
     fn registerBrowserGlobals(self: *Context, realm: runtime.Context) !void {
-        const window = self.window_instance orelse return error.NotInitialized;
-        const global: runtime.JSValue = .{ .instance = window };
-
         switch (self.context_type) {
-            .window => try self.registerWindowGlobals(realm, global),
+            .window => try self.registerWindowGlobals(),
         }
 
         // Register common globals (setTimeout, fetch, console, etc.)
         try registerCommonGlobals(realm);
     }
 
-    /// The Window's singletons - Document, Navigator, Location, Performance -
-    /// linked to it, each kept by the Window itself (registerWindowSingletons).
-    /// History is made by Window.get_history on first use, linked to the
-    /// window's browsing context, whose traversable keeps the session history
-    /// (HTML 7.2.5).
-    fn registerWindowGlobals(self: *Context, realm: runtime.Context, global: runtime.JSValue) !void {
+    /// The page's traversable and its initial document. What else a Window has
+    /// one of - Navigator, Location, Performance, History - is made by the
+    /// Window's own getter when something first asks for it, in its realm, and
+    /// kept by an edge from the Window's global object, as LocalDOMWindow::Trace
+    /// visits them (Window.zig), on this window as on every frame's.
+    fn registerWindowGlobals(self: *Context) !void {
         // HTML "create a new top-level traversable": the record that keeps
         // the page's browsing context, session history and WindowProxy
         // record from now on, across every Window its loads make - and its
@@ -2094,45 +2087,6 @@ pub const Context = struct {
         }) orelse return error.ContextCreateFailed;
         const document: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveDocument() orelse return error.ContextCreateFailed));
         self.showInitialDocument(document);
-        try self.registerWindowSingletons(realm, global);
-    }
-
-    /// What a Window of the page has from its realm's creation: its
-    /// Navigator, Location (HTML 7.2.1: made with the Window, in its realm)
-    /// and Performance - each made by the Window's own getter, so in its
-    /// realm, and kept by an edge from the Window's global object, as
-    /// LocalDOMWindow::Trace visits them (Window.zig) - and the HTMLDocument
-    /// alias of Document. Nothing of the page holds them besides: the
-    /// `__internal` object they were also stored on, which no browser has,
-    /// is gone (GitHub #146).
-    fn registerWindowSingletons(self: *Context, realm: runtime.Context, global: runtime.JSValue) !void {
-        const win = self.window_instance orelse return error.NotInitialized;
-
-        const nav_instance = interfaces.Window.get_navigator(win) catch |err| {
-            log.debug("the navigator was not made: {}", .{err});
-            return;
-        };
-        self.navigator_instance = nav_instance;
-
-        const loc_instance = interfaces.Window.get_location(win) catch |err| {
-            log.debug("the location was not made: {}", .{err});
-            return;
-        };
-        self.location_instance = loc_instance;
-
-        const perf_instance = interfaces.Window.get_performance(win) catch |err| {
-            log.debug("the performance object was not made: {}", .{err});
-            return;
-        };
-        self.performance_instance = perf_instance;
-
-        const document_interface = engine.getProperty(realm, global, "Document") catch return;
-        defer document_interface.release();
-        engine.defineOwnProperty(realm, global, "HTMLDocument", document_interface.value, .{
-            .writable = true,
-            .enumerable = false,
-            .configurable = true,
-        }) catch |err| log.debug("HTMLDocument was not defined: {}", .{err});
     }
 
     /// The page's initial about:blank `document` (HTML "create a new
@@ -2259,10 +2213,6 @@ pub const Context = struct {
         const record = realm.getRealm() orelse return;
         const window: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
         self.window_instance = window;
-        self.navigator_instance = interfaces.Window.get_navigator(window) catch null;
-        self.location_instance = interfaces.Window.get_location(window) catch null;
-        self.performance_instance = interfaces.Window.get_performance(window) catch null;
-        self.history_instance = null;
         self.showDocument(@ptrCast(@alignCast(document_ptr)));
     }
 
@@ -2469,13 +2419,6 @@ pub const Context = struct {
         // The inbox other threads post the realm's tasks to.
         realm.task_sink = self.task_sink;
         self.document_instance = null;
-        self.navigator_instance = null;
-        self.location_instance = null;
-        self.history_instance = null;
-        self.performance_instance = null;
-        // What a Window of the page has from its realm's creation, then the
-        // window operations.
-        if (self.window_instance) |window| try self.registerWindowSingletons(realm, .{ .instance = window });
         try registerCommonGlobals(realm);
         if (self.traversable) |record| dom_mod.top_level_traversables.attachRealm(record, realm);
         // The popups the old Window opened are not its: their Browser keeps
@@ -2500,11 +2443,6 @@ pub const Context = struct {
         const new_url = try self.allocator.dupe(u8, url);
         self.allocator.free(self.url);
         self.url = new_url;
-
-        // Note: Location object URL is set during context initialization
-        // and via JavaScript. Direct impl access would require Location.setHref
-        // which isn't currently exposed. For now, the URL is tracked in Context.url.
-        _ = self.location_instance;
     }
 
     /// Evaluate `script` - host code: the harness, WebDriver, the REPL - for
@@ -2578,10 +2516,6 @@ pub const Context = struct {
         // realm's end cleans up its wrapper cache, which frees each instance;
         // deinit'ing them here as well is a double free.
         self.document_instance = null;
-        self.navigator_instance = null;
-        self.location_instance = null;
-        self.history_instance = null;
-        self.performance_instance = null;
 
         // The end of the page's realm (engine.destroyWindowRealm): its
         // Window, document and frames torn down, its WindowProxy detached,
