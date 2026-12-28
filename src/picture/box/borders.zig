@@ -122,10 +122,12 @@ pub fn outline(of_piece: *const Asked) Error!void {
     if (style == .none) return;
     const width = try lengths.of(asked.scratch, asked.style.get(.outline_width), 0) orelse 0;
     const offset = try lengths.of(asked.scratch, asked.style.get(.outline_offset), 0) orelse 0;
-    const side: Side = .{ .width = width, .style = if (style == .auto) .solid else style, .color = colors.used(asked.style, .outline_color) };
-    if (!side.isSeen()) return;
+    const color = colors.used(asked.style, .outline_color);
     const own = try shapes.Shapes.of(asked);
-    if (style == .auto) return ring(asked, outlineOf(own.border, offset, 0), asked.style.get(.outline_color));
+    // (Whatever width the page says, none too: Chrome 160 and Firefox 162.)
+    if (style == .auto) return if (color.alpha == 0) {} else ring(asked, outlineOf(own.border, offset, 0), asked.style.get(.outline_color));
+    const side: Side = .{ .width = width, .style = style, .color = color };
+    if (!side.isSeen()) return;
     try paint(asked.to, outlineOf(own.border, offset, width), &@splat(side));
 }
 
