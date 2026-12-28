@@ -127,3 +127,50 @@ test "a dialog of another page on the same thread ends a tool as the page's own 
         try testing.expect(std.mem.indexOf(u8, after.text, "42") != null);
     };
 }
+
+/// The first page's dialog is open.
+fn standing(h: *Harness) !void {
+    const open = try h.tool("wait_for_event", "{\"pageId\":1," ++ limit ++ ",\"events\":[{\"type\":\"dialog\"}]}");
+    try names(open.text);
+}
+
+test "a page that is asked for beside another page's open dialog is not made, and the answer names the dialog at once" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    try soon(&h, 0);
+    try standing(&h);
+    // Its thread is the one that stands: nobody told of the dialog there, and the tool waited for the new page until its time was up.
+    const blank = "\"url\":\"data:text/html,<title>new</title>\"," ++ limit;
+    const refused = try h.tool("new_page", "{" ++ blank ++ "}");
+    errdefer std.debug.print("{s}\n", .{refused.text});
+    try testing.expect(refused.is_error);
+    try testing.expect(std.mem.indexOf(u8, refused.text, "A dialog is open on page 1 (" ++ dialog ++ "). Call handle_dialog with pageId 1 to handle it, and then new_page again.") != null);
+    const left = try h.tool("list_pages", "{}");
+    errdefer std.debug.print("{s}\n", .{left.text});
+    try testing.expect(std.mem.indexOf(u8, left.text, "1: about:blank [selected]") != null and std.mem.indexOf(u8, left.text, "\n2: ") == null);
+    // A browser context of its own has a thread of its own.
+    const apart = try h.tool("new_page", "{\"isolatedContext\":\"apart\"," ++ blank ++ "}");
+    errdefer std.debug.print("{s}\n", .{apart.text});
+    try testing.expect(!apart.is_error and std.mem.indexOf(u8, apart.text, "[selected]") != null);
+    try answer(&h);
+    const made = try h.tool("new_page", "{" ++ blank ++ "}");
+    errdefer std.debug.print("{s}\n", .{made.text});
+    try testing.expect(!made.is_error);
+}
+
+test "a page that is opened by one that says something right after is known to stand with it" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    // The thread goes from the one to the other without a turn for what a client sends.
+    try h.evaluateBetweenCalls("setTimeout(() => { open('about:blank'); alert('meanwhile') }, 0)");
+    try standing(&h);
+    const said = try h.tool("take_snapshot", "{\"pageId\":2}");
+    errdefer std.debug.print("{s}\n", .{said.text});
+    try testing.expect(said.is_error and std.mem.indexOf(u8, said.text, "A dialog is open on page 1 (" ++ dialog ++ ")") != null);
+    try answer(&h);
+    const after = try h.tool("evaluate_script", "{\"pageId\":2,\"function\":\"() => 6 * 7\"}");
+    errdefer std.debug.print("{s}\n", .{after.text});
+    try testing.expect(std.mem.indexOf(u8, after.text, "42") != null);
+}
