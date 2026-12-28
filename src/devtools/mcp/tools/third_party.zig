@@ -9,6 +9,7 @@
 //! `Runtime.callFunctionOn`, `DOM.describeNode`, and `snapshot_tools.capture`.
 
 const std = @import("std");
+const json_reader = @import("../../json_reader.zig");
 const Allocator = std.mem.Allocator;
 const registry = @import("../tools.zig");
 const Context = registry.Context;
@@ -111,7 +112,7 @@ fn executeThirdPartyDeveloperTool(ctx: *Context, args: std.json.ObjectMap, page:
         if (try json_error.parseError(ctx.arena, raw_params)) |message| {
             return ctx.failPlain("Input validation error: Invalid arguments for tool execute_3p_developer_tool: params: {s}", .{message});
         }
-        const parsed = std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, raw_params, .{}) catch |err| switch (err) {
+        const parsed = json_reader.parse(ctx.arena, raw_params) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // A stated deviation: JSON.parse accepts a lone surrogate's \u
             // escape, which std.json refuses (RFC 8259 leaves it open). The
@@ -196,7 +197,7 @@ fn executeThirdPartyDeveloperTool(ctx: *Context, args: std.json.ObjectMap, page:
         try response.line("Tool returned no result.", .{});
         return;
     }
-    const exec_out = std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, raw_out, .{}) catch {
+    const exec_out = json_reader.parse(ctx.arena, raw_out) catch {
         try response.line("Tool returned no result.", .{});
         return;
     };
@@ -238,7 +239,7 @@ fn executeThirdPartyDeveloperTool(ctx: *Context, args: std.json.ObjectMap, page:
         return;
     }
     const serialized = str(exec_out.object.get("result"));
-    var parsed_result = std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, serialized, .{}) catch {
+    var parsed_result = json_reader.parse(ctx.arena, serialized) catch {
         try response.line("{s}", .{serialized});
         return;
     };
