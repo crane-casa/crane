@@ -3,6 +3,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const test_tree = @import("test_tree.zig");
+const page_text = @import("page_text.zig");
 const Fixture = @import("incremental_test.zig").Fixture;
 
 const testing = std.testing;
