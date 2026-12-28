@@ -575,6 +575,35 @@ pub fn waitsForReload(method: []const u8) bool {
     return !answeredInBrowser(method) and !answered_after_crash.has(method);
 }
 
+/// Whether a command to a page waits while the page stands in a dialog. What the server does itself does not, nor what the page's
+/// session answers from what it keeps (server.zig `handleMessage`, `goesBesideDialogs`; browser_target.zig `WindowTask`).
+pub fn waitsForDialog(method: []const u8) bool {
+    if (std.mem.startsWith(u8, method, "Browser.")) return std.mem.eql(u8, method, "Browser.setContentsSize") or std.mem.eql(u8, method, "Browser.setWindowBounds");
+    for ([_][]const u8{ "Target.", "IO." }) |domain| if (std.mem.startsWith(u8, method, domain)) return false;
+    return !beside_a_dialog.has(method);
+}
+
+const beside_a_dialog = setOf(&.{
+    "Fetch.continueRequest",
+    "Fetch.continueResponse",
+    "Fetch.continueWithAuth",
+    "Fetch.failRequest",
+    "Fetch.fulfillRequest",
+    "Fetch.getResponseBody",
+    "Memory.simulatePressureNotification",
+    "Page.addScriptToEvaluateOnNewDocument",
+    "Page.getNavigationHistory",
+    "Page.handleJavaScriptDialog",
+    "Page.navigate",
+    "Page.navigateToHistoryEntry",
+    "Page.reload",
+    "Page.removeScriptToEvaluateOnNewDocument",
+    "Runtime.terminateExecution",
+    "Storage.clearCookies",
+    "Storage.getCookies",
+    "Storage.setCookies",
+});
+
 /// What the server answers for a crashed tab though Chrome's browser hands it
 /// to a live one's renderer: device metrics, set on the tab all the same.
 /// (Page.reload, which makes the tab again, the browser answers.)

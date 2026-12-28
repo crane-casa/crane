@@ -1051,9 +1051,9 @@ pub const Session = struct {
     fn fateOf(context: *anyopaque, session_id: []const u8) client_mod.Fate {
         const self: *const Session = @ptrCast(@alignCast(context));
         for (self.pages.items) |page| {
-            if (!page.crashed and !page.closed) continue;
+            if (!page.crashed and !page.closed and page.dialog == null) continue;
             const its = std.mem.eql(u8, page.session_id, session_id) or if (page.debugger_session_id) |universe| std.mem.eql(u8, universe, session_id) else false;
-            if (its) return if (page.closed) .closed else .crashed;
+            if (its) return if (page.closed) .closed else if (page.crashed) .crashed else .stands;
         }
         return .open;
     }
