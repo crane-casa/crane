@@ -19,6 +19,15 @@ Design of December 27, 2026, brought up to date the same evening ([#691](https:/
 
 Safari's cut is the first one here: it holds a crash in with no proxy for a window that is in another process. The browser's process keeps the network because its messages are the same if it moves out later.
 
+**How many there are:** one for each tab, until all of them would take a quarter of the memory (a container's, where it allows less) or half of the processes that the system allows; from then on a new tab joins the process with the fewest (`RendererPool.processLimitOf`; Chrome's `--renderer-process-limit` sets another number). Two tabs of different browser contexts never share one. A lower number would save memory and lose what the processes are for: with at most 32 of them for 100 pages, one crash takes three or four pages, and pages of several sites lie in one process, which Chrome and Firefox never let them.
+
+| | a process for each | shared |
+|---|---|---|
+| Chrome 160 | page, and each site in it | from 82 processes on, by pages of one site |
+| Firefox 162 | site | by all pages of the site: four processes for each |
+| Safari 27.3 | page | by a page and what it opened |
+| Crane | tab, with what it opened | from a quarter of the memory on, by the pages of one browser context |
+
 ## How they speak
 
 One stream socket pair for each process, cut into the messages of numbered services (`src/ipc`): what a page says first is heard first, a cookie before the request that needs it. (Firefox's IPDL and WebKit's `IPC::Connection` have one stream too; Chrome's Mojo has a pipe for each interface and ties together those whose order matters.) A message is a Zig type, written and read by its own shape at compile time; both ends are one program. **A page may wait for the browser; the browser never waits for a page.**
