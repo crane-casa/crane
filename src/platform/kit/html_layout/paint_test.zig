@@ -415,3 +415,56 @@ test "a page is laid out by nobody while it is painted" {
         try testing.expectEqual(5, list.list.commandsOf(list.list.main).len);
     }
 }
+
+/// A page whose source has room for one text alone, as it has for what it makes itself: each is written over the one before it.
+const Lent = struct {
+    p: Painted,
+    room: [8]u8 = undefined,
+
+    fn text(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.Str {
+        const p: *Painted = @alignCast(@fieldParentPtr("tree", @as(*TestTree, @ptrCast(@alignCast(context)))));
+        const self: *Lent = @alignCast(@fieldParentPtr("p", p));
+        const own = p.tree.at(node.id).text;
+        @memset(&self.room, 0xFF);
+        @memcpy(self.room[0..own.len], own);
+        return .from(self.room[0..own.len]);
+    }
+
+    fn look(_: ?*anyopaque, _: LayoutNode, out: *platform.TextLook) callconv(.c) bool {
+        out.cut_end = .from("\u{2026}");
+        return true;
+    }
+};
+
+test "the letters of a text are its own, where all the texts of its line are asked for how much of them is seen" {
+    var lent: Lent = .{ .p = try .init() };
+    const p = &lent.p;
+    defer p.deinit();
+    const tree = &p.tree;
+    _, const body = try test_tree.page(tree);
+    var clips = sized(test_tree.block(), 400, 20);
+    clips.overflow_x = .hidden;
+    clips.overflow_y = .hidden;
+    clips.text_wrap_mode = .nowrap;
+    // (Ahem's squares are no letters of the list.)
+    clips.font_family_len = 0;
+    var inside = test_tree.inlineBox();
+    inside.font_family_len = 0;
+    inside.text_wrap_mode = .nowrap;
+    const box = try tree.element(body, "div", clips);
+    _ = try tree.text(box, "\u{201C}ab");
+    _ = try tree.text(try tree.element(box, "span", inside), "cdefg");
+    var source = tree.source();
+    source.paint = Painted.paint;
+    source.text = Lent.text;
+    source.textLook = Lent.look;
+    p.layout.setSource(source);
+    var builder: platform.display_list.Builder = .init(testing.allocator);
+    defer builder.deinit();
+    try testing.expect(try p.layout.displayList(TestTree.document, .{ .width = 800, .height = 600 }, &builder));
+    var list = try builder.finish(.{ .x = 800, .y = 600 });
+    defer list.deinit();
+    const wanted = [_][]const u8{ "\u{201C}ab", "cdefg" };
+    try testing.expectEqual(wanted.len, list.list.tables.glyphs.len);
+    for (wanted, list.list.tables.glyphs) |want, *run| try testing.expectEqualStrings(want, list.list.textOf(run.text));
+}
