@@ -841,8 +841,10 @@ pub const Grid = struct {
         const is_turned = self.isTurned(item.box, s);
         for (own, 0..) |*track, i| {
             const from = if (i == 0) 0 else track.at - own[0].at + half - edges[0];
-            // (By its own size, to the last digit, as `areaOf`: each of three cards has it at another place.)
-            const size = if (count == 1) content else @max(0, track.base - (if (i == 0) edges[0] else half) - (if (i + 1 == count) edges[1] else half));
+            // (By its own size, to the last digit, as `areaOf`: each of three cards has it at another place. Where the gaps are larger than the tracks it is less than
+            // nothing, so that an item over all of them ends with the last of the grid around: Chrome 160 and Safari 27.3. Firefox 162 has each at nothing, and the
+            // item over the edge by what is missing.)
+            const size = if (count == 1) content else track.base - (if (i == 0) edges[0] else half) - (if (i + 1 == count) edges[1] else half);
             places[if (is_turned) count - 1 - i else i] = .{ if (is_turned) content - from - size else from, size };
         }
         self.ctx.allocator.free(it.places);

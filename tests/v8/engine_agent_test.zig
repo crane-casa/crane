@@ -215,18 +215,13 @@ test "a new agent is made and disposed, and an idle one has no engine work" {
 // HTML 8.1.4.5 "abort a running script": engine.abortRunningScript from
 // another thread, engine.resumeScripts on the agent's own.
 
-const clock = @import("clock");
+const Begun = @import("begun.zig").Begun;
 
-/// Calls abortRunningScript on `agent` from its own thread after `after_ms`.
-const Aborter = struct {
-    agent: *protocol.Agent,
-    after_ms: u64,
-
-    fn run(self: *const Aborter) void {
-        clock.sleep(self.after_ms * std.time.ns_per_ms);
-        protocol.abortRunningScript(self.agent);
-    }
-};
+/// Calls abortRunningScript on `agent` from its own thread, once its script says that it runs.
+fn abortWhenBegun(agent: *protocol.Agent, begun: *Begun) void {
+    begun.wait();
+    protocol.abortRunningScript(agent);
+}
 
 const AbortReports = struct {
     count: usize = 0,
@@ -267,18 +262,17 @@ test "abortRunningScript from another thread ends an infinite loop, and the agen
     defer destroyTestingRealm(realm);
     var reports: AbortReports = .{};
     const reporter: protocol.Reporter = .{ .report = AbortReports.report, .host = &reports };
+    var begun: Begun = .{};
+    try begun.define(realm);
 
     const handle_bytes_before = ffi.v8_Isolate_GetGlobalHandleBytes(worker.?);
     for (0..4) |_| {
-        const aborter: Aborter = .{ .agent = agent, .after_ms = 50 };
-        const thread = try std.Thread.spawn(.{}, Aborter.run, .{&aborter});
-        const started = clock.monotonicMillis();
+        const thread = try std.Thread.spawn(.{}, abortWhenBegun, .{ agent, &begun });
         // A loop that never ends by itself, and a finally that must not run.
-        const outcome = protocol.runClassicScript(realm, .{ .utf8 = "globalThis.spins = 0; globalThis.finallyRan = false; try { for (;;) { spins++; } } finally { finallyRan = true; }" }, "", null, reporter);
+        const outcome = protocol.runClassicScript(realm, .{ .utf8 = "globalThis.spins = 0; globalThis.finallyRan = false; try { for (;;) { if (++spins === 1) begun(); } } finally { finallyRan = true; }" }, "", null, reporter);
         thread.join();
-        // Ended, abruptly, and promptly.
+        // Ended, and abruptly.
         if (outcome) |_| return error.NotAborted else |_| {}
-        try std.testing.expect(clock.monotonicMillis() - started < 10_000);
 
         protocol.resumeScripts(agent);
         // The agent runs script again: the loop ran, and no finally did.

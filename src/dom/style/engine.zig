@@ -7499,7 +7499,7 @@ pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *cons
     const made = try css.cascade.cascade(ctx, res.matched.items);
     defer made.release();
     // What runs on the element runs there too.
-    if (animationComponent(&res, element, pseudo) != 0) if (try resolveAnimated(&res, element, pseudo, ctx, made)) |moved| {
+    if (animationComponent(&res, element, pseudo) != 0) if (try resolveAnimated(&res, element, animations.effect_stack.effectsOf(element) orelse &.{}, pseudo, ctx, made)) |moved| {
         defer moved.release();
         return held_style.hold(element.ctx, moved);
     };
@@ -7562,9 +7562,14 @@ pub fn childrenInheritFromPseudo(node: *NodeBase) bool {
 
 /// The pseudo-element of `element` that is between it and children of it in the flat tree of a browser, and whose style those inherit: a drop-down select's ::picker(select), and a details
 /// element's ::details-content where a rule of the page is for that. (It has the style of the element otherwise, as far as they inherit any of it.)
-fn holderName(element: *runtime.Instance) ?[]const u8 {
-    if (selectKind(element) == .drop_down) return "picker";
-    if (element.stateAs(interfaces.HTMLDetailsElement.State) == null) return null;
+// inline: each read and each update of an element asks it, and two comparisons answer for nearly all of them.
+inline fn holderName(element: *runtime.Instance) ?[]const u8 {
+    if (element.vtable != &interfaces.HTMLSelectElement.vtable and element.vtable != &interfaces.HTMLDetailsElement.vtable) return null;
+    return nameOfHolder(element);
+}
+
+noinline fn nameOfHolder(element: *runtime.Instance) ?[]const u8 {
+    if (element.vtable == &interfaces.HTMLSelectElement.vtable) return if (selectKind(element) == .drop_down) "picker" else null;
     const state = element_style.existingOf(element) orelse return null;
     return if ((state.cached orelse return null).generated.details_content) "details-content" else null;
 }
@@ -7955,8 +7960,9 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     if (effects and base.custom_reads != .all) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
-        const animated = animations.effect_stack.animated(element, pseudo);
-        if (try resolveAnimated(res, element, pseudo, ctx, base)) |style| {
+        const stack = animations.effect_stack.effectsOf(element) orelse &.{};
+        const animated = animations.effect_stack.animated(stack, pseudo);
+        if (try resolveAnimated(res, element, stack, pseudo, ctx, base)) |style| {
             // A keyframe's length: the effects stand as they are.
             if (res.unsized) {
                 style.destroy();
@@ -7999,7 +8005,7 @@ fn shownByEffects(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
     if (builtin.mode == .debug) if (res.engine.rare) |rare| {
         rare.displays_moved += 1;
     };
-    const style = (try resolveAnimated(res, element, pseudo, ctx, base)) orelse return false;
+    const style = (try resolveAnimated(res, element, animations.effect_stack.effectsOf(element) orelse &.{}, pseudo, ctx, base)) orelse return false;
     defer style.destroy();
     if (res.unsized) return error.Unsized;
     return style.display().box != .none;
@@ -8537,12 +8543,12 @@ fn sizeOf(res: *Resolution, container: *runtime.Instance) ?*container_sizes.Reco
 /// element composite into a block of their own at the transitions level,
 /// above every important declaration but the user agent's (CSS Transitions 2 4.2;
 /// Blink's active_interpolations_for_transitions beside those for animations).
-fn resolveAnimated(res: *Resolution, element: *runtime.Instance, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
+fn resolveAnimated(res: *Resolution, element: *runtime.Instance, effects: []const animations.effect_stack.Link, pseudo: ?[]const u8, ctx: css.cascade.Context, base: *const ComputedStyle) Error!?*ComputedStyle {
     var above: AboveCascade = .{ .ctx = ctx, .matched = res.matched.items, .inherits = &res.parent_non_inherited };
     const cascader: animations.effect_stack.Cascader = .{ .context = &above, .cascadeAbove = AboveCascade.run };
-    var animation_block = try animations.effect_stack.animatedBlock(res.allocator, element, pseudo, base, cascader, .animations);
+    var animation_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .animations);
     defer if (animation_block) |*b| b.deinit();
-    var transition_block = try animations.effect_stack.animatedBlock(res.allocator, element, pseudo, base, cascader, .transitions);
+    var transition_block = try animations.effect_stack.animatedBlock(res.allocator, element, effects, pseudo, base, cascader, .transitions);
     defer if (transition_block) |*b| b.deinit();
     if (animation_block == null and transition_block == null) return null;
     const restore = res.matched.items.len;
@@ -10535,7 +10541,7 @@ const SpecificityOverride = enum { zero };
 /// A shadow tree's rules that can match its host: those filed with no key
 /// (a featureless host has no id, class or type to file them under).
 fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, host: *runtime.Instance, contents: *const Contents, pseudo: ?[]const u8, base: css.cascade.Source, active_sheet: *const ActiveSheet) Error!void {
-    const candidates = if (pseudo != null) contents.buckets.pseudo.items else contents.buckets.universal.items;
+    const candidates = if (pseudo) |name| contents.pseudoRules(name) else contents.buckets.universal.items;
     // The sheet applies to the host's shadow tree: its implicit scope is
     // found there (the host, featureless), not in the host's own tree.
     var subject: ScopeRoot = undefined;
@@ -11799,7 +11805,8 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase, untold: bool) !bool 
 }
 
 /// The serials that the children of element `node` may hold: its style's, and that of what is between it and them (`holderName`).
-fn serialsOf(node: *NodeBase) [2]u32 {
+// inline: an update asks it of each element that it comes to, before it and behind it.
+inline fn serialsOf(node: *NodeBase) [2]u32 {
     const own = cachedSerialOf(node);
     const element = instanceOf(node) orelse return .{ own, 0 };
     const name = holderName(element) orelse return .{ own, 0 };
@@ -12162,7 +12169,12 @@ const UpdateWalk = struct {
         const list_item = own.style.display().list_item;
         for ([_]restyle_memo.Key.Part{ .marker, .before, .after }) |part| {
             const name = @tagName(part);
-            if (!own.generated.has(name)) continue;
+            if (!switch (part) {
+                .marker => own.generated.marker,
+                .before => own.generated.before,
+                .after => own.generated.after,
+                else => unreachable,
+            }) continue;
             if (state.pseudoCached(name) == null and (!self.generated.? or part == .marker and !list_item)) continue;
             if (Known.ofPseudo(&reader.prepared.?, element, state, part, known.place.path)) |outcome| {
                 try Known.takePseudo(&outcome, &reader.prepared.?, node, element, state, part, .update);

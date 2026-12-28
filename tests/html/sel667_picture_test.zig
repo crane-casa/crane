@@ -106,6 +106,25 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<div style='font: 40px/40px monospace; width: 60px'><span style='background: #ff0000; clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%)'>&nbsp;&nbsp; &nbsp;&nbsp;</span></div>", &.{ .{ 20, 20, 0xFF0000 }, .{ 20, 70, 0xFFFFFF } } },
     // A picture that may stand out of its box is not cut off by its round corners.
     .{ "<img style='display: block; width: 30px; height: 60px; object-fit: none; object-position: 0 0; overflow: visible; border-radius: 50%' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2260%22><rect width=%2260%22 height=%2260%22 fill=%22red%22/></svg>'>", &.{ .{ 2, 2, 0xFF0000 }, .{ 50, 50, 0xFF0000 } } },
+    // The canvas of a page in the dark color scheme, whose background is seen through; and that of a frame that is shown in another one than its page.
+    .{ "<style>html { color-scheme: dark } body { background: #ff000080 }</style>", &.{.{ 100, 100, 0x890909 }} },
+    .{ "<style>iframe { display: block; border: 0; width: 60px; height: 40px }</style><iframe srcdoc='<style>html { color-scheme: dark }</style>'></iframe><iframe srcdoc='<style>html { color-scheme: dark }</style>' style='color-scheme: dark'></iframe>", &.{ .{ 30, 20, 0x121212 }, .{ 100, 20, 0xFFFFFF }, .{ 30, 60, 0xFFFFFF } } },
+    // A box that clips, beyond the edge of the canvas, and is brought back by a transform.
+    .{ "<div style='margin-left: -300px; width: 100px; height: 50px; overflow: hidden; transform: translateX(300px)'><div style='width: 200px; height: 200px; background: #ff0000'></div></div>", &.{ .{ 90, 25, 0xFF0000 }, .{ 110, 25, 0xFFFFFF }, .{ 90, 60, 0xFFFFFF } } },
+    // The line under a Japanese text that goes down is on its right; and one that is a fourth of a line shorter at each end.
+    .{ "<div lang=ja style='writing-mode: vertical-rl; position: absolute; left: 0; top: 0; font: 40px/80px monospace; text-decoration: underline 10px #ff0000; text-decoration-skip-ink: none'>&nbsp;&nbsp;</div>", &.{ .{ 66, 20, 0xFF0000 }, .{ 14, 20, 0xFFFFFF } } },
+    .{ "<div style='writing-mode: vertical-rl; position: absolute; left: 0; top: 0; font: 40px/80px monospace; text-decoration: underline 10px #ff0000; text-decoration-skip-ink: none'>&nbsp;&nbsp;</div>", &.{ .{ 66, 20, 0xFFFFFF }, .{ 14, 20, 0xFF0000 } } },
+    .{ "<p style='margin: 0; width: 160px; font: 40px/50px monospace; text-decoration: underline 10px #ff0000; text-decoration-inset: 25%'>&nbsp;&nbsp;&nbsp;&nbsp;</p>", &.{ .{ 15, 49, 0xFFFFFF }, .{ 40, 49, 0xFF0000 }, .{ 80, 49, 0xFFFFFF } } },
+    // The rule between columns goes as far down as the container goes in the column around it.
+    .{ "<div style='columns: 2; column-gap: 0; column-fill: auto; width: 200px; height: 60px'><div style='columns: 2; column-gap: 20px; column-rule: 20px solid #ff0000'><div style='height: 160px'></div></div></div>", &.{ .{ 50, 55, 0xFF0000 }, .{ 50, 65, 0xFFFFFF }, .{ 150, 15, 0xFF0000 }, .{ 150, 25, 0xFFFFFF } } },
+    // A style sheet that is asked for where something is supported.
+    .{ "<style>@import url(\"data:text/css,div{background:%23ff0000}\") supports(display: grid); @import url(\"data:text/css,div{background:%230000ff}\") supports(display: nonsense);</style><div style='width: 60px; height: 60px'></div>", &.{.{ 30, 30, 0xFF0000 }} },
+    // The marker of a list item that is a ::before has a style of its own.
+    .{ "<style>p { margin: 0 0 0 60px; font: 40px/40px monospace } p::before { content: '\u{A0}'; display: list-item; background: #00ff00 } p::before::marker { content: '\u{2588}'; color: #ff0000 }</style><p></p>", &.{ .{ 45, 20, 0xFF0000 }, .{ 100, 20, 0x00FF00 } } },
+    // The line under a text is as many whole pixels thick as there are in a tenth of its size.
+    .{ "<p style='margin: 0; font: 18px/60px serif; text-decoration: underline #ff0000'>&nbsp;&nbsp;</p><p style='margin: 0; font: 48px/60px serif; text-decoration: underline #ff0000'>&nbsp;&nbsp;</p>", &.{ .{ 3, 36, 0xFFFFFF }, .{ 3, 37, 0xFF0000 }, .{ 3, 38, 0xFFFFFF }, .{ 3, 108, 0xFFFFFF }, .{ 3, 109, 0xFF0000 }, .{ 3, 112, 0xFF0000 }, .{ 3, 113, 0xFFFFFF } } },
+    // Each piece of a box in several columns is moved by itself, about its own middle or edge (WPT css-break/transform-018).
+    .{ "<div style='columns: 4; column-gap: 0; column-fill: auto; width: 160px; height: 50px; padding-top: 50px'><div style='height: 20px'></div><div style='transform: scaleY(2); transform-origin: bottom; height: 150px; background: #00ff00'></div></div>", &.{ .{ 20, 35, 0xFFFFFF }, .{ 20, 45, 0x00FF00 }, .{ 20, 99, 0x00FF00 }, .{ 60, 5, 0x00FF00 }, .{ 100, 99, 0x00FF00 }, .{ 140, 25, 0xFFFFFF }, .{ 140, 35, 0x00FF00 }, .{ 140, 69, 0x00FF00 }, .{ 140, 71, 0xFFFFFF } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
     .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };

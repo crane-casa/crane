@@ -2714,8 +2714,8 @@ const Breaker = struct {
     /// collapsed. So a row with an image and nothing else is as high as the image.
     ///
     /// As in the browsers (whatwg/quirks#38), a list item's own lines have their strut;
-    /// and a line that has nothing but a line break, or a `<wbr>`, is as high as the box
-    /// that this is in says. Blink counts a side on the line where it is, not on each that
+    /// and a line that has nothing but a line break, or a `<wbr>`, is as high as that is
+    /// by itself. Blink counts a side on the line where it is, not on each that
     /// the box is on (inline_layout_algorithm.cc, HandleOpenTag); the specification, Gecko
     /// (nsLineLayout::VerticalAlignFrames) and WebKit (InlineQuirks) ask the box.
     noinline fn countQuirky(self: *const Breaker, on_line: []const Piece) Allocator.Error!Extent {
@@ -2726,7 +2726,7 @@ const Breaker = struct {
         for (self.open.items) |b| if (hasSides(tree.get(b))) try self.countBox(&extent, b);
         // Texts of one box stand one behind the other mostly.
         var last: Index = box_tree.none;
-        var break_in: Index = box_tree.none;
+        var break_at: Index = box_tree.none;
         var alone = true;
         for (on_line) |*p| {
             if (p.skipped) continue;
@@ -2743,13 +2743,23 @@ const Breaker = struct {
                     try self.countBox(&extent, p.box);
                 },
                 .atomic => alone = false,
-                .forced_break, .word_break => if (break_in == box_tree.none) {
-                    break_in = tree.get(p.box).parent;
+                .forced_break, .word_break => if (break_at == box_tree.none) {
+                    break_at = p.box;
                 },
                 .close, .out_of_flow, .block => {},
             }
         }
-        if (alone and break_in != box_tree.none) try self.countText(&extent, break_in);
+        if (!alone or break_at == box_tree.none) return extent;
+        // (As its own style has it: `br { line-height: 5px }` makes such a line 5px high in Chrome 160 and Safari 27.3, WPT css/css-inline/br-line-height-shrink-quirks.html.)
+        const holder = tree.get(break_at).parent;
+        const style = tree.get(break_at).style;
+        if (style == tree.get(holder).style or std.meta.eql(style.line_height, tree.get(holder).style.line_height)) {
+            try self.countText(&extent, holder);
+        } else {
+            const m = metricsOf(style, .of(style));
+            const own = metricsOf(tree.get(holder).style, .of(tree.get(holder).style));
+            try extent.add(self.allocator, tree, holder, if (tree.get(holder).kind == .inline_box) alignOf(tree, holder, own.above, own.below) else .{}, m.above, m.below);
+        }
         return extent;
     }
 

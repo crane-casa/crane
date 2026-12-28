@@ -15,6 +15,7 @@ const canvas_path = @import("canvas_path.zig");
 const clip_shapes = @import("clip_shapes.zig");
 const control_paint = @import("control_paint.zig");
 const descendant_elements = @import("descendant_elements.zig");
+const document_lifecycle = @import("document_lifecycle.zig");
 const element_data = @import("element_data.zig");
 const highlight_paint = @import("highlight_paint.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
@@ -58,6 +59,9 @@ pub const Picturing = struct {
     browser: ?*platform.BrowserPlatform = null,
     /// The document that a frame shows; null for none.
     documentIn: *const fn (container: *Instance) ?*Instance,
+    /// The document that the picture is of, and what the canvas of it is: null where it is what whoever wants the picture has under it (`pageCanvas`).
+    document: ?*Instance = null,
+    canvas: ?dl.Color = null,
     /// How deep the page that is being painted is in others.
     depth: u32 = 0,
     /// The pictures that are in the list already.
@@ -666,6 +670,7 @@ fn canvas(asked: *const Asked, style: *const ComputedStyle) Error!void {
     var it = asked.styled(style);
     it.box.border = it.box.whole;
     const all = rectOf(asked.what.box);
+    if (documentOf(asked.node) == asked.picturing.document) asked.picturing.canvas = pageCanvas(style);
     if (bodyForCanvas(asked.source, asked.node, style)) |body| {
         const held = (try asked.source.readStyleOf(body, null)) orelse return;
         defer held.release();
@@ -674,6 +679,13 @@ fn canvas(asked: *const Asked, style: *const ComputedStyle) Error!void {
         return it.canvas(all);
     }
     if (asked.prints(style)) try it.canvas(all);
+}
+
+/// What is under a page whose root has `style`: "On the root element, the element color scheme additionally must affect the surface color of the canvas" (CSS Color Adjustment 1 2.4); null where it
+/// is white, or what is asked for in its place. (Chrome 160 has the system color `Canvas` there, as here; Firefox 162 and Safari 27.3 a dark gray of their own.)
+fn pageCanvas(style: *const ComputedStyle) ?dl.Color {
+    if (style.flags.used_color_scheme != .dark and !style.flags.forced_colors_active) return null;
+    return systemColor(style, .canvas);
 }
 
 fn isRootElement(element: *Instance) bool {
@@ -914,9 +926,21 @@ fn page(asked: *const Asked, style: *const ComputedStyle, document: *Instance) E
     defer asked.picturing.depth -= 1;
     try inner.clip(asked.to);
     try asked.to.add(.transform, .translation(inner.rect.x, inner.rect.y));
+    if (try canvasInFrame(style, document)) |color| try asked.to.add(.fill_rect, .{ .rect = .of(0, 0, inner.rect.width, inner.rect.height), .paint = .of(color) });
     _ = platform.displayList(browser, layout_source.nodeId(document), .{ .width = inner.rect.width, .height = inner.rect.height }, asked.to) catch return error.OutOfMemory;
     try asked.to.pop();
     try asked.to.pop();
+}
+
+/// "If the element color scheme of the element and the element color scheme of the embedded document's root element do not match, then the UA must use an opaque canvas of the Canvas color appropriate
+/// to the embedded document's root element's element color scheme instead of a transparent canvas" (CSS Color Adjustment 1 2.4). A frame that nothing was loaded into has none
+/// (WPT css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-background-about-blank.tentative.html).
+fn canvasInFrame(style: *const ComputedStyle, document: *Instance) Error!?dl.Color {
+    if (document_lifecycle.isInitialAboutBlank(document)) return null;
+    const root = (bridge.getNodeBase(document) orelse return null).firstElementChild() orelse return null;
+    const held = (style_engine.computedStyle(root.registeredInstance() orelse return null, null) catch return error.OutOfMemory) orelse return null;
+    defer held.release();
+    return if (held.style.flags.used_color_scheme == style.flags.used_color_scheme) null else systemColor(held.style, .canvas);
 }
 
 /// What brings `place` to whole pixels, as the box of any other picture is; null where it is on them. An icon of lines a pixel thick is as sharp then in the middle of a line of

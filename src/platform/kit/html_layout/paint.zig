@@ -73,7 +73,7 @@ pub const Painter = struct {
     /// Writes the letters, on the same list.
     text: text_writer.Writer,
     cuts: page_text.Cuts,
-    /// On paper: which of them is painted now, of what is seen on several sheets (sheets.zig).
+    /// Which of them is painted now, of what is painted more than once (sheets.zig `Copies`).
     copy: ?sheets_mod.Copies.One = null,
     /// The letters that come cut out what is under them (`cutOut`): all are in one ink, those at the end of a line that is cut off too.
     is_mask: bool = false,
@@ -111,7 +111,7 @@ pub const Painter = struct {
             clip,
             /// It is a group of rows that is painted again elsewhere (`repeat`).
             again,
-            /// What is seen on several sheets of paper, on the one that is number `box`.
+            /// What is seen on several sheets of paper, or in several columns, on the one that is number `box`.
             sheet,
         };
 
@@ -149,9 +149,12 @@ pub const Painter = struct {
             var ends = try self.tableEnds(order);
             try self.lastWithin(order);
             const repeats = try self.repeatEnds(order);
+            const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = null };
+            const has_copies = self.tree.any_moved and self.tree.pieces.count() != 0;
             var at: usize = 0;
             while (at < order.len) {
-                const end = try self.byRows(order, at, &ends);
+                const many = if (has_copies) copies.of(order[at]) else null;
+                const end = if (many) |*several| try self.eachOf(&copies, several, order, at, &ends) else try self.byRows(order, at, &ends);
                 for (repeats) |*one_| if (one_.last >= at and one_.last < end) try self.repeat(order[one_.first .. one_.last + 1], one_.box);
                 at = end;
             }
@@ -279,38 +282,43 @@ pub const Painter = struct {
         const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
         var at: usize = 0;
         while (at < order.len) {
-            const many = copies.of(order[at]) orelse {
+            if (copies.of(order[at])) |many| {
+                at = try self.eachOf(&copies, &many, order, at, ends);
+            } else {
                 try self.oneOf(order, at, ends);
                 at += 1;
-                continue;
-            };
-            var end = at + 1;
-            while (end < order.len) : (end += 1) if (copies.of(order[end])) |other| {
-                if (other.box != many.box) break;
-            } else break;
-            if (self.parted.items.len != 0) try self.partsBefore(order[at], at);
-            try self.replacedBefore(order[at]);
-            try self.markersBefore(order[at]);
-            try self.outlinesBefore(order[at]);
-            // (What waits for its turn behind all of these is on no sheet more than once.)
-            const waiting = .{ self.parted, self.replaced_blocks, self.markers, self.outlines };
-            defer self.parted, self.replaced_blocks, self.markers, self.outlines = waiting;
-            self.parted, self.replaced_blocks, self.markers, self.outlines = .{ .empty, .empty, .empty, .empty };
-            defer self.copy = null;
-            const of_all = ends.*;
-            for (0..many.count) |n| {
-                ends.* = of_all;
-                self.copy = copies.one(many, @intCast(n));
-                for (at..end) |k| try self.oneOf(order, k, ends);
-                if (n != 0 and many.down != null) try self.edgesOfHeader(many.box);
-                if (self.parted.items.len != 0) try self.partsBefore(null, order.len);
-                try self.replacedBefore(null);
-                try self.markersBefore(null);
-                try self.outlinesBefore(null);
-                try self.close(0);
             }
-            at = end;
         }
+    }
+
+    /// The boxes of `many`, which begin at `at` in `order`, each time that they are painted: where they end there.
+    noinline fn eachOf(self: *Painter, copies: *const sheets_mod.Copies, many: *const sheets_mod.Copies.Many, order: []const Index, at: usize, ends: *[]const TableEnd) Error!usize {
+        var end = at + 1;
+        while (end < order.len) : (end += 1) if (copies.of(order[end])) |other| {
+            if (other.box != many.box) break;
+        } else break;
+        if (self.parted.items.len != 0) try self.partsBefore(order[at], at);
+        try self.replacedBefore(order[at]);
+        try self.markersBefore(order[at]);
+        try self.outlinesBefore(order[at]);
+        // (What waits for its turn behind all of these is there once.)
+        const waiting = .{ self.parted, self.replaced_blocks, self.markers, self.outlines };
+        defer self.parted, self.replaced_blocks, self.markers, self.outlines = waiting;
+        self.parted, self.replaced_blocks, self.markers, self.outlines = .{ .empty, .empty, .empty, .empty };
+        defer self.copy = null;
+        const of_all = ends.*;
+        for (0..many.count) |n| {
+            ends.* = of_all;
+            self.copy = copies.one(many.*, @intCast(n));
+            for (at..end) |k| try self.oneOf(order, k, ends);
+            if (n != 0 and many.down != null) try self.edgesOfHeader(many.box);
+            if (self.parted.items.len != 0) try self.partsBefore(null, order.len);
+            try self.replacedBefore(null);
+            try self.markersBefore(null);
+            try self.outlinesBefore(null);
+            try self.close(0);
+        }
+        return end;
     }
 
     /// Compositing 1 3.2: "Everything in CSS that creates a stacking context must be considered an 'isolated' group", and the page's is one. It is a sheet of its own only where something in it is
@@ -1346,14 +1354,16 @@ pub const Painter = struct {
         while (around.pop()) |outer| {
             const box = tree.get(outer);
             // (What is around that is moved is where it is, and holds what is moved.)
+            var is_piece = false;
             if (self.copy) |*copy| if (copy.box == outer) {
                 try out.appendSlice(allocator, loose.items);
                 loose.clearRetainingCapacity();
                 try out.append(allocator, .{ .kind = .sheet, .box = copy.n });
+                is_piece = copy.in_pieces;
             };
             // (A text has the style of its element, which is around it.)
             if (box.kind == .text) continue;
-            if (tree.any_moved and self.matrices().around(outer, .own) != null) {
+            if (tree.any_moved and !is_piece and self.matrices().around(outer, .own) != null) {
                 try out.appendSlice(allocator, loose.items);
                 loose.clearRetainingCapacity();
                 // (The matrix of one in the space of the box around it has that one's in it.)
@@ -1430,9 +1440,34 @@ pub const Painter = struct {
     }
 
     fn addSheet(self: *Painter, copy: *const sheets_mod.Copies.One) Error!u32 {
+        if (copy.in_pieces) return self.addPiece(copy.box, copy.n);
         if (copy.area) |area| try self.to.add(.clip_rect, .{ .shape = .{ .rect = .of(number(area.x), number(area.y), number(area.width), number(area.height)) } });
         try self.to.add(.transform, .{ .e = number(copy.by.x), .f = number(copy.by.y) });
         return if (copy.area == null) 1 else 2;
+    }
+
+    /// What is of box `index` in the column of its piece `n`, seen through that piece's matrix.
+    ///
+    /// APPROXIMATION: that is all between the middles of the gaps beside the piece. So what stands out of its column into the next one is cut off there.
+    noinline fn addPiece(self: *Painter, index: Index, n: usize) Error!u32 {
+        if (self.matrices().ofPiece(index, n)) |matrix| try self.addMatrix(&matrix) else try self.to.add(.transform, .{});
+        const places = try fragments.placesOf(self.tree, self.frame, index, self.scratch());
+        const own = places[n];
+        const hair = 1e-6;
+        var from: platform.Point = .{ .x = -far, .y = -far };
+        var to: platform.Point = .{ .x = far, .y = far };
+        for (places, 0..) |*other, m| {
+            if (m == n) continue;
+            if (other.x + other.width <= own.x + hair) {
+                from.x = @max(from.x, (other.x + other.width + own.x) / 2);
+            } else if (own.x + own.width <= other.x + hair) {
+                to.x = @min(to.x, (own.x + own.width + other.x) / 2);
+            } else if (other.y + other.height <= own.y + hair) {
+                from.y = @max(from.y, (other.y + other.height + own.y) / 2);
+            } else if (own.y + own.height <= other.y + hair) to.y = @min(to.y, (own.y + own.height + other.y) / 2);
+        }
+        try self.to.add(.clip_rect, .{ .shape = .{ .rect = .of(number(from.x), number(from.y), number(to.x - from.x), number(to.y - from.y)) } });
+        return 2;
     }
 
     fn addMatrix(self: *Painter, matrix: *const [16]f64) Error!void {
@@ -1782,8 +1817,7 @@ pub const Painter = struct {
             };
             // (Of one that is on several lines each piece of the text is as long as the piece of it.)
             if (!line.clones and (line.inset_percent[0] != 0 or line.inset_percent[1] != 0)) {
-                var length: f64 = 0;
-                for (tree.fragmentsOf(tree.get(owner))) |*piece| length += piece.width;
+                const length = self.decorated(owner);
                 for (&line.inset, &line.inset_percent) |*to, *percent| {
                     to.* += percent.* * length / 100;
                     percent.* = 0;
@@ -1793,6 +1827,32 @@ pub const Painter = struct {
                 line.inset[i] = 0;
                 line.inset_percent[i] = 0;
             };
+        }
+    }
+
+    /// How long the lines of box `owner` are together: of a block, those of the texts in it that they are at.
+    noinline fn decorated(self: *const Painter, owner: Index) f64 {
+        const tree = self.tree;
+        var length: f64 = 0;
+        for (tree.fragmentsOf(tree.get(owner))) |*piece| length += piece.width;
+        if (tree.get(owner).kind == .inline_box) return length;
+        var at = owner;
+        while (true) {
+            const box = tree.get(at);
+            const goes_in = at == owner or box.kind == .inline_box or box.inFlow() and box.isBlockLevel();
+            if (box.kind == .text) for (tree.shownFragments(at)) |*piece| {
+                length += piece.width;
+            };
+            if (goes_in and box.first_child != box_tree.none) {
+                at = box.first_child;
+                continue;
+            }
+            while (tree.get(at).next_sibling == box_tree.none) {
+                if (at == owner) return length;
+                at = tree.get(at).parent;
+            }
+            if (at == owner) return length;
+            at = tree.get(at).next_sibling;
         }
     }
 

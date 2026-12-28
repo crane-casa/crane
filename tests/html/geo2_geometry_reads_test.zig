@@ -83,3 +83,9 @@ test "elementFromPoint and elementsFromPoint hit the topmost box, and the root w
     try page.expect("document.elementFromPoint(600, 500).localName", "html");
     try page.expect("document.elementFromPoint(-1, 5)", "null");
 }
+
+test "getBoundingClientRect: boxes of one height are as high as one another to the last digit, wherever they stand" {
+    const page = try Page.open(page_html);
+    defer page.close();
+    try page.expect("document.body.innerHTML = '<p style=\"margin: 0 0 100.68px; width: 33.3px; height: 50.84px\"></p>'.repeat(5); String(new Set([...document.querySelectorAll('p')].map((p) => p.getBoundingClientRect()).map((r) => r.width + ' ' + r.height)).size)", "1");
+}

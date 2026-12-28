@@ -903,16 +903,22 @@ pub const List = struct {
     /// Whether a box in box `index` stands across the columns.
     fn holdsAcross(self: *const List, index: Index) bool {
         if (self.insideOf(index) == .lines) {
-            for (self.tree.line_boxes.get(index) orelse &.{}) |*line| if (line.block != box_tree.none and self.isAcross(line.block)) return true;
+            for (self.tree.line_boxes.get(index) orelse &.{}) |*line| if (line.block != box_tree.none and self.isOrHoldsAcross(line.block)) return true;
             return false;
         }
         var it = self.tree.children(index);
-        while (it.next()) |child| {
-            const box = self.tree.get(child);
-            if (box.kind != .block and box.kind != .anonymous_block) continue;
-            if (self.isAcross(child) or (!box.style.column_span and (self.insideOf(child) == .blocks or self.insideOf(child) == .lines) and self.holdsAcross(child))) return true;
-        }
+        while (it.next()) |child| if (self.isOrHoldsAcross(child)) return true;
         return false;
+    }
+
+    fn isOrHoldsAcross(self: *const List, index: Index) bool {
+        const box = self.tree.get(index);
+        if (box.kind != .block and box.kind != .anonymous_block) return false;
+        if (box.style.column_span) return self.isAcross(index);
+        return switch (self.insideOf(index)) {
+            .blocks, .lines => self.holdsAcross(index),
+            else => false,
+        };
     }
 
     /// The caption that table `index` begins or ends with, if one does.

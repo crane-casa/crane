@@ -3934,11 +3934,14 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         .middle => 2 * @min(before_down, cb.height - before_down),
         .last => before_down,
     };
-    const room = if (!from_static) leaves_width else @max(0, switch (stands.x_edge) {
+    const beside = if (!from_static) leaves_width else @max(0, switch (stands.x_edge) {
         .first => cb.width - before_static,
         .middle => 2 * @min(before_static, cb.width - before_static),
         .last => before_static,
     });
+    // (A table that stands out of what holds it has no more room for it than there is in that: Chrome 160 and Safari 27.3, css/css-tables/absolute-tables-008.tentative.html. CSS Tables 3 says nothing
+    // of it, and Firefox 162 has it as wide as any other box there.)
+    const room = if (box.part() == .table) @min(beside, cb.width) else beside;
     if (from_static and room != static.room) {
         // The layout cache does not know of it.
         tree.positioned.getPtr(index).?.room = room;

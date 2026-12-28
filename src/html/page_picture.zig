@@ -19,10 +19,17 @@ const Allocator = std.mem.Allocator;
 pub const Picture = struct {
     list: platform.display_list.Owned,
     keep: std.heap.ArenaAllocator,
+    /// What a page in a dark color scheme has under it.
+    canvas: ?platform.display_list.Color = null,
 
     pub fn deinit(self: *Picture) void {
         self.list.deinit();
         self.keep.deinit();
+    }
+
+    /// `asked`, or the page's own canvas in its place. (Whoever wants nothing under a page, for a picture that is to be laid on something, has nothing there.)
+    fn under(self: *const Picture, asked: platform.display_list.Color) platform.display_list.Color {
+        return if (asked.alpha == 1) self.canvas orelse asked else asked;
     }
 };
 
@@ -55,7 +62,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     const id = dom.layout_source.nodeId(document);
     var keep: std.heap.ArenaAllocator = .init(allocator);
     errdefer keep.deinit();
-    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf };
+    var picturing: dom.box_paint.Picturing = .{ .keep = keep.allocator(), .drawing_host = &layout_reads.drawing_host, .browser = browser, .documentIn = &focus.contentDocumentOf, .document = document };
     var marks: dom.print_marks.Marks = .{ .keep = keep.allocator(), .has_backgrounds = false };
     if (asked == .paper) {
         marks.has_backgrounds = asked.paper.has_backgrounds;
@@ -99,7 +106,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
         .paper => |paper| .{ .width = paper.sheet.width * printed.times, .height = (paper.sheet.height + paper.sheet.gap) * printed.times * @as(f64, @floatFromInt(printed.count)) },
     };
     const list = to.finish(.{ .x = @floatCast(size.width), .y = @floatCast(size.height) }) catch return error.OutOfMemory;
-    return .{ .{ .list = list, .keep = keep }, printed, marks };
+    return .{ .{ .list = list, .keep = keep, .canvas = if (asked == .paper) null else picturing.canvas }, printed, marks };
 }
 
 /// Whether a window shows `document` and a renderer lays it out, which it has done then, with the styles of all its boxes: they have a reader of their own, and those of a picture
@@ -116,7 +123,7 @@ pub fn isShown(document: *runtime.Instance) bool {
 /// `background` is under all of it.
 pub fn pixels(picture: *const Picture, area: platform.Rect, scale: f64, background: platform.display_list.Color, allocator: Allocator) (Allocator.Error || error{TooLarge})![]u8 {
     if (@as(u64, widthOf(area.width, scale)) * widthOf(area.height, scale) > most_pixels) return error.TooLarge;
-    return raster.draw(allocator, &picture.list.list, .{ .width = widthOf(area.width, scale), .height = widthOf(area.height, scale), .scale = scale, .x = area.x, .y = area.y, .background = background });
+    return raster.draw(allocator, &picture.list.list, .{ .width = widthOf(area.width, scale), .height = widthOf(area.height, scale), .scale = scale, .x = area.x, .y = area.y, .background = picture.under(background) });
 }
 
 /// `pixels` as they are asked for, from the top (platform.RowSource): of a long page there is no more at once than of one window.
@@ -135,7 +142,7 @@ pub const Rows = struct {
         const height = widthOf(area.height, scale);
         if (@as(u64, width) * height > most_pixels) return error.TooLarge;
         return .{
-            .bands = try .init(allocator, &picture.list.list, .{ .width = width, .height = height, .scale = scale, .x = area.x, .y = area.y, .background = background }, @max(1, at_once / 4 / width)),
+            .bands = try .init(allocator, &picture.list.list, .{ .width = width, .height = height, .scale = scale, .x = area.x, .y = area.y, .background = picture.under(background) }, @max(1, at_once / 4 / width)),
             .width = width,
             .height = height,
             .is_opaque = background.alpha == 1,

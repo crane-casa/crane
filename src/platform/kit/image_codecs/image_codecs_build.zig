@@ -15,12 +15,12 @@ pub const words = [_][]const u8{ "jpeg", "webp", "dav1d", "nasm", "expat", "nano
 /// assembler: its vector code is Zig (jpeg_kernels.zig, through
 /// jpeg_vectors.c), on every target, iOS too. What the processor has is asked
 /// for each picture, and no global keeps it.
-pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
+pub fn buildImageCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, units: *std.Build.Step.Run, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
     const jpeg = b.lazyDependency("jpeg", .{}) orelse return null;
     const nanosvg = b.lazyDependency("nanosvg", .{}) orelse return null;
     const expat = b.lazyDependency("expat", .{}) orelse return null;
-    const webp = buildWebp(b, target, optimize, sanitize_c, prepare) orelse return null;
-    const av1 = av1_build.build(b, target, optimize, sanitize_c, prepare) orelse return null;
+    const webp = buildWebp(b, target, optimize, sanitize_c, units, prepare) orelse return null;
+    const av1 = av1_build.build(b, target, optimize, sanitize_c, units, prepare) orelse return null;
     const headers = b.addWriteFiles();
     _ = headers.add("jconfig.h",
         \\#define JPEG_LIB_VERSION 62
@@ -250,7 +250,7 @@ const jpeg_sources = [_][]const u8{
 /// nobody asks for left out. Its memory is the decode's (codec_memory.h). Its
 /// asserts are for whoever changes it, so an optimized build has none, as every
 /// release of it; the checks for undefined behaviour stand in every mode.
-fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
+fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, units: *std.Build.Step.Run, prepare: ?kit_build.PrepareC) ?*std.Build.Step.Compile {
     const upstream = b.lazyDependency("webp", .{}) orelse return null;
     const x86 = target.result.cpu.arch == .x86_64;
     const Part = struct { name: []const u8, feature: ?std.Target.x86.Feature = null, files: []const []const u8 };
@@ -280,6 +280,7 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         // (sharpyuv's sources say `webp/types.h`.)
         lib.root_module.addIncludePath(upstream.path("src"));
         lib.root_module.addCSourceFiles(.{ .root = upstream.path("src"), .files = part.files, .flags = flags.items });
+        kit_build.inUnits(lib, units, &webp_alone);
         if (prepare) |p| p.module(lib.root_module);
         if (whole) |first| first.root_module.linkLibrary(lib) else whole = lib;
     }
@@ -289,17 +290,16 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     return lib;
 }
 
-/// libwebp's src/dec, src/demux, src/dsp, src/enc, src/utils and sharpyuv
-/// Makefile.am, for the processors that Crane is built for; a file for another
-/// one is empty.
-const webp_sources = [_][]const u8{
-    "../sharpyuv/sharpyuv.c",
-    "../sharpyuv/sharpyuv_cpu.c",
-    "../sharpyuv/sharpyuv_csp.c",
-    "../sharpyuv/sharpyuv_dsp.c",
-    "../sharpyuv/sharpyuv_gamma.c",
-    "../sharpyuv/sharpyuv_neon.c",
-    "../sharpyuv/sharpyuv_sse2.c",
+/// Those in no unit (kit_build.zig `inUnits`): each of the first three has functions, or a structure, of the same name as a file before it, and what only an encoder has shares names with
+/// the decoder's files and with one another.
+const webp_alone = [_][]const u8{ "demux/demux.c", "dsp/filters_neon.c", "dsp/filters_sse2.c", "dsp/enc_sse41.c", "dsp/lossless_enc_sse41.c", "dsp/lossless_enc_avx2.c" } ++ webp_encoder;
+
+/// libwebp's src/dec, src/demux, src/dsp (libwebpdspdecode) and src/utils
+/// Makefile.am, what a decoder is, and what an encoder has beside that; a file
+/// for another processor is empty.
+const webp_sources = webp_decoder ++ webp_encoder;
+
+const webp_decoder = [_][]const u8{
     "dec/alpha_dec.c",
     "dec/buffer_dec.c",
     "dec/frame_dec.c",
@@ -314,37 +314,57 @@ const webp_sources = [_][]const u8{
     "dsp/alpha_processing.c",
     "dsp/alpha_processing_neon.c",
     "dsp/alpha_processing_sse2.c",
-    "dsp/cost.c",
-    "dsp/cost_neon.c",
-    "dsp/cost_sse2.c",
     "dsp/cpu.c",
     "dsp/dec.c",
     "dsp/dec_clip_tables.c",
     "dsp/dec_neon.c",
     "dsp/dec_sse2.c",
-    "dsp/enc.c",
-    "dsp/enc_neon.c",
-    "dsp/enc_sse2.c",
     "dsp/filters.c",
     "dsp/filters_neon.c",
     "dsp/filters_sse2.c",
     "dsp/lossless.c",
-    "dsp/lossless_enc.c",
-    "dsp/lossless_enc_neon.c",
-    "dsp/lossless_enc_sse2.c",
     "dsp/lossless_neon.c",
     "dsp/lossless_sse2.c",
     "dsp/rescaler.c",
     "dsp/rescaler_neon.c",
     "dsp/rescaler_sse2.c",
-    "dsp/ssim.c",
-    "dsp/ssim_sse2.c",
     "dsp/upsampling.c",
     "dsp/upsampling_neon.c",
     "dsp/upsampling_sse2.c",
     "dsp/yuv.c",
     "dsp/yuv_neon.c",
     "dsp/yuv_sse2.c",
+    "utils/bit_reader_utils.c",
+    "utils/color_cache_utils.c",
+    "utils/filters_utils.c",
+    "utils/huffman_utils.c",
+    "utils/palette.c",
+    "utils/quant_levels_dec_utils.c",
+    "utils/random_utils.c",
+    "utils/rescaler_utils.c",
+    "utils/thread_utils.c",
+};
+
+/// src/enc, the rest of src/dsp and sharpyuv.
+const webp_encoder = [_][]const u8{
+    "../sharpyuv/sharpyuv.c",
+    "../sharpyuv/sharpyuv_cpu.c",
+    "../sharpyuv/sharpyuv_csp.c",
+    "../sharpyuv/sharpyuv_dsp.c",
+    "../sharpyuv/sharpyuv_gamma.c",
+    "../sharpyuv/sharpyuv_neon.c",
+    "../sharpyuv/sharpyuv_sse2.c",
+    "dsp/cost.c",
+    "dsp/cost_neon.c",
+    "dsp/cost_sse2.c",
+    "dsp/enc.c",
+    "dsp/enc_neon.c",
+    "dsp/enc_sse2.c",
+    "dsp/lossless_enc.c",
+    "dsp/lossless_enc_neon.c",
+    "dsp/lossless_enc_sse2.c",
+    "dsp/ssim.c",
+    "dsp/ssim_sse2.c",
     "enc/alpha_enc.c",
     "enc/analysis_enc.c",
     "enc/backward_references_cost_enc.c",
@@ -368,16 +388,7 @@ const webp_sources = [_][]const u8{
     "enc/tree_enc.c",
     "enc/vp8l_enc.c",
     "enc/webp_enc.c",
-    "utils/bit_reader_utils.c",
     "utils/bit_writer_utils.c",
-    "utils/color_cache_utils.c",
-    "utils/filters_utils.c",
     "utils/huffman_encode_utils.c",
-    "utils/huffman_utils.c",
-    "utils/palette.c",
-    "utils/quant_levels_dec_utils.c",
     "utils/quant_levels_utils.c",
-    "utils/random_utils.c",
-    "utils/rescaler_utils.c",
-    "utils/thread_utils.c",
 };

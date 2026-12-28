@@ -593,7 +593,11 @@ pub const CustomProperties = struct {
 
     pub fn release(self: *CustomProperties) void {
         self.refs -= 1;
-        if (self.refs != 0) return;
+        if (self.refs == 0) self.end();
+    }
+
+    // noinline: most releases leave another holder, and ended in line the function saves every register for each of them.
+    noinline fn end(self: *CustomProperties) void {
         self.allocator.free(self.indexed());
         releaseEntries(self.allocator, self.entries);
         if (self.parent) |p| p.release();

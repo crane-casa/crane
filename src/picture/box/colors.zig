@@ -47,16 +47,22 @@ pub fn over(color: dl.Color, ground: dl.Color) dl.Color {
 /// for the groove, ridge, inset and outset keywords depends on the element's border color properties, but UAs may choose their own algorithm to calculate the actual
 /// colors used").
 ///
-/// Blink takes 0.33 from the strongest part of the colour for the dark one, and gives as much to the light one where the two would hardly differ
-/// (box_border_painter.cc `CalculateBorderStyleColor`, color.cc `Dark`, `Light`; BSD), WebKit half as it is for the dark ones alone (`BorderPainter::calculateBorderStyleColor`),
-/// Gecko goes by how bright the colour is (nsStyleUtil `GetSpecial3DColors`). The first is taken, and for a colour that is nearly black WebKit's: such a one has no darker one, and both sides
-/// are lighter than it says, the one as much again as the other (0x54 and 0xA8 for black; 0x4C and 0xB2 in Firefox 162).
+/// As Chrome 160 and Safari 27.3 have them, which are one another's in each of the ten colours that they were asked for: the dark side has 0.33 less of the strongest part of the
+/// colour, and the light one as much more, for one that is not nearly white. What is nearly black has no darker one: both sides are lighter than it says, the one as much again as the
+/// other. (WebKit's `BorderPainter::calculateBorderStyleColor` and `Color::darkened`, BSD, read for the rule. Firefox 162 has the colour itself on the light side and two thirds of it on the
+/// dark one, where a dark gray is hardly seen to be raised.)
 pub fn shaded(color: dl.Color) struct { dark: dl.Color, light: dl.Color } {
+    if (distance(color, .black) <= distance(.hex(0x202020), .black)) return .{ .dark = lighter(color), .light = lighter(lighter(color)) };
     const most = @max(color.red, color.green, color.blue);
-    if (most < 0.125) return .{ .dark = lighter(color), .light = lighter(lighter(color)) };
-    const dark = scaled(color, @max(0, (most - 0.33) / most));
-    const light = if (contrast(color, dark) >= 1.75) color else lighter(color);
-    return .{ .dark = dark, .light = light };
+    return .{
+        .dark = scaled(color, @max(0, (most - 0.33) / most)),
+        .light = if (distance(color, .white) <= distance(.hex(0xEBEBEB), .white)) color else lighter(color),
+    };
+}
+
+fn distance(a: dl.Color, b: dl.Color) f32 {
+    const by: [3]f32 = .{ a.red - b.red, a.green - b.green, a.blue - b.blue };
+    return by[0] * by[0] + by[1] * by[1] + by[2] * by[2];
 }
 
 fn lighter(color: dl.Color) dl.Color {
@@ -66,20 +72,4 @@ fn lighter(color: dl.Color) dl.Color {
 
 fn scaled(color: dl.Color, by: f32) dl.Color {
     return .{ .red = color.red * by, .green = color.green * by, .blue = color.blue * by, .alpha = color.alpha };
-}
-
-/// The contrast ratio of WCAG 2.
-fn contrast(a: dl.Color, b: dl.Color) f32 {
-    const x = luminance(a);
-    const y = luminance(b);
-    return (@max(x, y) + 0.05) / (@min(x, y) + 0.05);
-}
-
-fn luminance(color: dl.Color) f32 {
-    var all: f32 = 0;
-    for ([3]f32{ color.red, color.green, color.blue }, [3]f32{ 0.2126, 0.7152, 0.0722 }) |part, share| {
-        const c = std.math.clamp(part, 0, 1);
-        all += share * (if (c <= 0.04045) c / 12.92 else std.math.pow(f32, (c + 0.055) / 1.055, 2.4));
-    }
-    return all;
 }

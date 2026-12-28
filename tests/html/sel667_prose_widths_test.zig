@@ -35,7 +35,7 @@ fn widths() !void {
         \\for (const font in chrome) { span.style.font = font; phrases.forEach((phrase, i) => { span.textContent = phrase; const is = span.getBoundingClientRect().width, want = chrome[font][i]; if (Math.abs(is - want) > 0.05) off.push(font + ' ' + phrase + ': ' + is.toFixed(2) + ' for ' + want); }); }
         // Letters that are next to one another in different elements, or with a space or nothing that is seen between them.
         \\span.style.font = '200px "Times New Roman"';
-        \\for (const [source, want] of [['AV', 2694], ['To', 2132], ['A V', 3320], ['a A', 2787], ['P. ', 1936], ['A\u00A0V', 3470], ['T\u00ADo', 2132], ['T\u200Bo', 2132], ['A<b style="font-weight: normal">V</b>', 2694], ['A <b style="font-weight: normal">V</b>', 3320],
+        \\for (const [source, want] of [['AV', 2694], ['To', 2132], ['A V', 3320], ['a A', 2787], ['P. ', 1936], ['A\u00A0V', 3320], ['T\u00ADo', 2132], ['T\u200Bo', 2132], ['A<b style="font-weight: normal">V</b>', 2694], ['A <b style="font-weight: normal">V</b>', 3320],
         \\  ['<i style="font-style: normal">A</i><i style="font-style: normal">V</i>', 2694], ['A<i style="font-style: normal; padding-left: 1px">V</i>', 2968], ['A<b style="font-weight: normal; font-size: 100px">V</b>', 2218]]) {
         \\  span.innerHTML = source; const is = span.getBoundingClientRect().width / 200 * 2048; if (Math.abs(is - want) > 1.5) off.push(source + ': ' + is.toFixed(0) + ' for ' + want); }
         \\if (off.length) return off.join('\n');

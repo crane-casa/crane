@@ -691,9 +691,9 @@ pub const Writer = struct {
         const all = look.lines orelse return;
         for (all[0..look.line_count]) |*line| {
             if ((line.where == .through) != through or line.color.alpha == 0) continue;
-            // 2.4: "auto: the user agent chooses an appropriate thickness". A tenth of the letters' size is Blink's (`TextDecorationInfo::ComputeThickness`) and WebKit's
-            // (`computeUnderlineOffset`, a sixteenth more or less); Gecko asks the font, which says much the same for most.
-            const usual = @max(1, @floor(@max(1, line.font_size / 10) + 0.25));
+            // 2.4: "auto: the user agent chooses an appropriate thickness". Whole pixels of a tenth of the letters' size, as in Chrome 160: 1 for 18 px, 2 for 28, 4 for 48. Safari 27.3
+            // has a sixteenth and what there is more (2, 2 and 3), and Firefox 162 what the font says (1, 1 and 2).
+            const usual = @max(1, @floor(line.font_size / 10 + 1e-6));
             const by_font = if (line.place_by_font or line.thickness_by_font) underlineOf(placed) else null;
             const thick = if (line.thickness_by_font and by_font != null) @max(1, by_font.?[1] * line.font_size) else if (std.math.isNan(line.thickness)) usual else @max(1, line.thickness);
             const ascent = if (std.math.isNan(line.ascent)) font.ascent() else line.ascent;
@@ -710,8 +710,8 @@ pub const Writer = struct {
                 if (until <= from) continue;
                 const baseline = row.top + row.baseline + line.below;
                 const top = @round(if (line.is_across) (if (line.where == .under) baseline - ascent - thick - (if (std.math.isNan(line.offset)) 0 else line.offset) else baseline + descent) else switch (line.where) {
-                    // As far below the baseline as half of it is thick, and a pixel at least. (A line that goes by its middle has none that it could be near to.)
-                    .under => if (line.place_by_font and by_font != null) baseline + by_font.?[0] * line.font_size + if (std.math.isNan(line.offset)) 0 else line.offset else baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
+                    // As far below the baseline as half of it is thick, with what whole pixels leave of it, and a pixel at least. (A line that goes by its middle has none that it could be near to.)
+                    .under => if (line.place_by_font and by_font != null) baseline + by_font.?[0] * line.font_size + if (std.math.isNan(line.offset)) 0 else line.offset else baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil((if (std.math.isNan(line.thickness) and !line.thickness_by_font) line.font_size / 10 else thick) / 2)) else line.offset,
                     // (One that is thicker than usual grows upwards.)
                     .over => baseline - ascent - @max(0, thick - usual) - if (line.style == .double) thick else 0,
                     .through => baseline - (if (font.central) 0 else ascent / 3) - thick / 2,
