@@ -325,7 +325,8 @@ pub const Fixture = struct {
             const width = if (!root.style.holdsWidth(box.style)) 0 else @max(0, size.width - border[1] - border[3] - box.padding[1] - box.padding[3]);
             const height = if (!root.style.holdsHeight(box.style)) 0 else @max(0, size.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
             const told = tree.spaceOf(index).back().size(self.tree.told.get(node) orelse .{ .width = -1, .height = -1 });
-            if (@abs(told.width - width) < 1e-6 and @abs(told.height - height) < 1e-6) continue;
+            if (@abs(told.width - width) < 1.0 / 64.0 + 1e-6 and @abs(told.height - height) < 1.0 / 64.0 + 1e-6) continue;
+            if (self.doc().unsettled) continue;
             self.dump(TestTree.document.id, 0);
             std.debug.print("BOXES\n", .{});
             dumpBoxes(tree, tree.root, 0);
@@ -3245,6 +3246,52 @@ test "a size container that is too high for its room beside a float for what is 
     try testing.expectEqual([3]f64{ 258, 100, 542 }, [3]f64{ now.x, now.y, now.width });
     try testing.expectApproxEqAbs(@as(f64, 54.2), now.height, 1e-9);
     try testing.expectEqual(@as(u64, 3), f.tree.times_told);
+}
+
+test "a size container that is as wide as its cell, whose line goes by what is a part of that width, comes to an end (GitHub #1431)" {
+    // (The cell's lines go down, and so what is on one makes the cell wider: by a part of the container's width, which is that of the cell. Firefox 162 goes round so
+    // too; Chrome 160 has the cell as wide as it was with nothing said of the container.)
+    var inline_block = test_tree.block();
+    inline_block.display = .{ .outer = .inline_, .inner = .flow_root };
+    for ([_]f64{ 60, 97 }) |percent| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = test_tree.block();
+        style.display.inner = .table;
+        const table = try f.tree.element(body, "div", style);
+        style = test_tree.block();
+        style.display = .{ .box = .internal, .internal = .table_cell };
+        style.writing_mode = .sideways_rl;
+        const cell = try f.tree.element(table, "div", style);
+        style = sizeContainer(null);
+        style.display = .{ .outer = .inline_, .inner = .flex };
+        style.size_containment = .size;
+        style.contained = false;
+        style.writing_mode = .sideways_rl;
+        style.flex_direction = .column;
+        style.align_items = .{ .position = .flex_end };
+        style.width = .{ .kind = .stretch };
+        style.height = LayoutLength.fixed(60);
+        const container = try f.tree.element(cell, "div", style);
+        _ = try ofContainer(&f, container, percent, inline_block);
+        // As much as 100 px of this one are on the other side of the line's baseline.
+        style = sized(test_tree.block(), 100, 10);
+        style.display = .{ .outer = .inline_, .inner = .flow_root };
+        style.writing_mode = .sideways_rl;
+        _ = try f.tree.text(try f.tree.element(cell, "span", style), "X");
+        try f.start();
+        try f.expectWhole();
+        // Each round adds so much of what the one before did. By 60 % that is less than the browsers tell apart after some; by 97 % the pass is at its limit first, and
+        // what is in the container goes by the size that was said last, in the whole layout too.
+        const now = try f.rect(container);
+        const settles = percent == 60;
+        try testing.expectEqual(!settles, f.doc().unsettled);
+        if (settles) try testing.expectApproxEqAbs(@as(f64, 230), now.width, 1.0 / 32.0) else try testing.expect(now.width > 1000 and now.width < 92.0 / 0.03);
+        try testing.expect(f.tree.times_told < 24);
+        f.inserted(cell, try f.tree.element(cell, "span", inline_block));
+        try f.expectWhole();
+    }
 }
 
 test "what moves into a new element of its level, in a document with a size container, has there what was said of what is in it before (GitHub #1366)" {

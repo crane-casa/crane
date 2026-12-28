@@ -154,6 +154,8 @@ pub const DocumentLayout = struct {
     /// as the source was told last (protocol 6.9 containerSized). A layout of the
     /// whole document keeps them.
     containers: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
+    /// The last pass was at the limit of its rounds, and a container is not as large as the source was told (`tooMany`).
+    unsettled: bool = false,
     /// What moves its transformed boxes (`tree.moves`).
     moves: moved.Moves = .{},
     /// A layout pass of this document is running (`ensure`): one never
@@ -743,6 +745,7 @@ pub const Layout = struct {
         doc.epoch = self.nextNumber();
         doc.tree.pass = doc.epoch;
         doc.moved_in_pass = false;
+        doc.unsettled = false;
         doc.moves.clear();
         sticky.unstick(&doc.tree);
         if (doc.tree.has_columns) columns.gather(&doc.tree);
@@ -838,9 +841,9 @@ pub const Layout = struct {
     /// Whether the pass of `doc` has had more `rounds` than it can need, each
     /// of which settles one more container: the next lays the document out with
     /// what is in the containers, whose sizes stay as they are, and is the last.
-    /// Nothing that a container holds changes the size that is asked for
-    /// (`size_containment`), but where a box beside a float is narrower for being higher, and that is asked for once (box_tree.Tree.too_high): no page is known that
-    /// comes here.
+    /// Nothing that a container holds changes the size that is asked for (`size_containment`), but what is around it may be another one for that, and have it be larger:
+    /// where a box beside a float is narrower for being higher, which is asked for once (box_tree.Tree.too_high); and where one is as large as the cell that it is in,
+    /// whose line goes by that of a text in the container that is a part of its size. Each round comes nearer to an end then, which may be far.
     fn tooMany(doc: *const DocumentLayout, rounds: usize) bool {
         return rounds > 16 + 2 * doc.containers.count();
     }
@@ -867,7 +870,16 @@ pub const Layout = struct {
             }
             const size = contentSize(box);
             const known = try doc.containers.getOrPut(self.allocator, node.id);
-            if (known.found_existing and known.value_ptr.width == size.width and known.value_ptr.height == size.height) continue;
+            if (known.found_existing) {
+                const was = known.value_ptr;
+                // (No size is told finer than the browsers have one: Chrome 160 and Safari 27.3 count in 64ths of a px, Firefox 162 in 60ths.)
+                if (@abs(was.width - size.width) < 1.0 / 64.0 and @abs(was.height - size.height) < 1.0 / 64.0) continue;
+                // After the last round nothing is laid out by it any more: what is in there goes by the size that it has.
+                if (!tree.defers) {
+                    doc.unsettled = true;
+                    continue;
+                }
+            }
             known.value_ptr.* = size;
             tell(src.context, document, node, true, size.width, size.height);
         }
