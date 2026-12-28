@@ -174,6 +174,10 @@ const Args = struct {
     /// build.zig's -Dstrip-tests): a failure says that its trace has no line
     /// numbers, and how to get them (`stripped_note`).
     stripped: bool = false,
+    /// A compiler that stays has put changes into the executable (`--patched`,
+    /// build.zig's -Dstay): a failure says that the lines of its trace may be
+    /// others (`patched_note`).
+    patched: bool = false,
 
     fn parse(arena: std.mem.Allocator, args: []const []const u8) !Args {
         var a: Args = .{};
@@ -248,6 +252,8 @@ const Args = struct {
                 a.report_only = true;
             } else if (std.mem.eql(u8, arg, "--stripped")) {
                 a.stripped = true;
+            } else if (std.mem.eql(u8, arg, "--patched")) {
+                a.patched = true;
             } else if (value(arg, "--verify=")) |v| {
                 try verify.append(arena, v);
             } else if (value(arg, "--verify-batched=")) |v| {
@@ -422,6 +428,8 @@ const usage =
     \\                    never with another group's: each suite of one executable keeps its batching
     \\                    (repeatable; the longest prefix wins; the rest take --batch)
     \\  --stripped        the executable has no debug information (build.zig's -Dstrip-tests): a failure says so
+    \\  --patched         a compiler that stays has put changes into it (build.zig's -Dstay): a failure says that
+    \\                    the line numbers of its trace may be others
     \\  --plain=PREFIX    with --many-browsers: the tests whose names start with PREFIX run without the
     \\                    busy Browser (a suite that links no V8 as an executable of its own; repeatable)
     \\
@@ -429,6 +437,9 @@ const usage =
 
 /// What a failure in a stripped executable prints after its replay line.
 const stripped_note = "  no names and no line numbers: built without debug information. `zig build test-launch -j2 -Dtest-file=<the test's file> -Dstrip-tests=false` has them, and takes longer\n";
+
+/// The same for one that a compiler that stays has patched.
+const patched_note = "  the program was patched (-Dstay): the names of the functions in a trace are right, its line numbers may be others. Without -Dstay they are right, and it takes longer\n";
 
 test "args: options, defaults, and errors" {
     // An arena: a repeatable option's list (--filter) is the arena's.
@@ -476,6 +487,15 @@ test "args: --stripped, an executable built without debug information; a run kno
     try std.testing.expect(!(try Args.parse(arena, &.{"x"})).stripped);
     // A Debug build has none by default where LLVM makes its code: the option is named.
     try std.testing.expect(std.mem.indexOf(u8, stripped_note, "-Dstrip-tests=false") != null);
+}
+
+test "args: --patched, an executable that a compiler that stays has changed (GitHub #2036)" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expect((try Args.parse(arena, &.{ "x", "--patched" })).patched);
+    try std.testing.expect(!(try Args.parse(arena, &.{"x"})).patched);
+    try std.testing.expect(std.mem.indexOf(u8, patched_note, "-Dstay") != null);
 }
 
 test "args: --child-env repeats, each NAME=VALUE split at its first '='; no '=' or no name is refused" {
@@ -1018,7 +1038,7 @@ pub fn main(init: std.process.Init) !void {
             "test_launcher: {s}{s}: {s}seed 0x{x}, batch {d}: PASS {d} SKIP {d} FAIL {d} ORDER-DEPENDENT {d} FLAKY {d} NOT-RUN {d} LAUNCHER-ERROR {d}; wall {d:.1} s, child CPU {d:.1} s, {d} processes, peak child RSS {d} MB\n",
             .{ name, variants, note.written(), seed, args.batch, c.pass, c.skip, c.fail, c.order_dependent, c.flaky, c.not_run, c.launcher_error, fmtSeconds(wall_ns), cpu_s, run.processes.load(.monotonic), rss_mb },
         );
-        if (c.bad() != 0) try out.print("  replay: {s}\n{s}", .{ replay, if (args.stripped) stripped_note else "" });
+        if (c.bad() != 0) try out.print("  replay: {s}\n{s}", .{ replay, if (args.stripped) stripped_note else if (args.patched) patched_note else "" });
         if (exit_failures != 0) try out.print("  {d} test processes exited non-zero after exit\n", .{exit_failures});
         if (stray_pipes != 0) try out.print("  closed {d} pipe ends inherited from a racing spawn of the build runner (spawn.zig)\n", .{stray_pipes});
     } else try out.print(

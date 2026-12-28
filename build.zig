@@ -1391,7 +1391,11 @@ fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
     while (stack.pop()) |step| {
         if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
-        if (step.cast(std.Build.Step.Run)) |run| for (run.argv.items) |*argument| {
+        const run = step.cast(std.Build.Step.Run) orelse {
+            stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+            continue;
+        };
+        for (run.argv.items) |*argument| {
             if (argument.* != .artifact) continue;
             const asked = argument.artifact;
             const program = asked.artifact;
@@ -1405,9 +1409,10 @@ fn patchPrograms(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build
             if (run.producer == program) run.producer = null;
             if (std.mem.indexOfScalar(*std.Build.Step, step.dependencies.items, &program.step)) |at| _ = step.dependencies.orderedRemove(at);
             run.addFileInput(own.sum);
-        };
+        }
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
     }
+    for (launch.test_exes.items, launch.test_runs.items) |program, run| if (patched.contains(program)) run.addArg("--patched");
 }
 
 /// Has LLVM make every Debug program and library that has no debug information. The
