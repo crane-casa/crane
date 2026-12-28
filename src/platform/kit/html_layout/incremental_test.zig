@@ -6351,6 +6351,14 @@ test "a fuzz round that once differed (version 52): how long the lines of a vert
     try fuzzRoundWith(0xc4f6800c79bb3da6, 52, .{ .marks = true, .changes = 40 });
 }
 
+test "a fuzz round that once differed (version 34): what a vertical box had said in a room that nobody knew was forgotten once it was asked in one that is known, and a box around it that scrolls now was not heard (GitHub #1431)" {
+    try fuzzRoundWith(0xf2cc909ecb974f51, 34, .{});
+}
+
+test "a fuzz round that once differed (version 47): the vertical item of a column whose lines want to be longer than before was as high as it was, and the column did not hear of it (GitHub #1431)" {
+    try fuzzRoundWith(0xd8fcb20ae2251d68, 47, .{ .marks = true, .changes = 3 });
+}
+
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1432);
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 34, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
