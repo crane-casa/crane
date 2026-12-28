@@ -2285,7 +2285,7 @@ fn connectionTimingInfo(request: *const InternalRequest, network_response: *cons
 /// Build a NetworkRequest from an InternalRequest, with `added` after its own
 /// headers - their values owned, and the NetworkRequest's once this returns
 /// (on error, still the caller's).
-fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: []const NetworkRequest.Header) !NetworkRequest {
+pub fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: []const NetworkRequest.Header) !NetworkRequest {
     // URL credentials belong to Fetch's Authorization step, never curl.
     const stripped_url = try withoutUserinfo(allocator, request.currentUrl());
     errdefer if (stripped_url) |url| allocator.free(url);
@@ -2336,7 +2336,7 @@ fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, added: [
     for (added, 0..) |header, i| headers[next + i] = header;
     // Chrome's wire order (queue 247): only the request handed to the
     // network moves; the header list keeps Fetch's.
-    try network.wire_order.order(allocator, NetworkRequest.Header, headers, .{
+    try network.wire_order.orderKnown(if (request.network) |context| &context.wire_orders else null, allocator, NetworkRequest.Header, headers, .{
         .initiator = wireInitiator(request),
         .list_len = next,
         .accept_by_fetch = request.accept_by_fetch,

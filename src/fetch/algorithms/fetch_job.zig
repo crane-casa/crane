@@ -2448,12 +2448,16 @@ pub const FetchJob = struct {
             // Crane's response does not carry (response.redirect_taint,
             // above).
             if (!opaque_response and navigation_status_visible) {
-                if (@import("../internal/mime.zig").extractMimeType(self.allocator, &response.header_list) catch null) |mime_type| {
+                const mime = @import("../internal/mime.zig");
+                const mimesniff = @import("mimesniff");
+                if (mime.plainEssence(&response.header_list)) |essence| {
+                    facts.content_type = self.allocator.dupe(u8, mimesniff.minimizeEssence(essence)) catch null;
+                } else if (mime.extractMimeType(self.allocator, &response.header_list) catch null) |mime_type| {
                     var parsed = mime_type;
                     defer parsed.deinit();
-                    facts.content_type = @import("mimesniff").minimizeSupportedMimeType(self.allocator, &parsed) catch null;
-                    if (facts.content_type) |c| facts.body_info.content_type = c;
+                    facts.content_type = mimesniff.minimizeSupportedMimeType(self.allocator, &parsed) catch null;
                 }
+                if (facts.content_type) |c| facts.body_info.content_type = c;
             }
         } else {
             // A navigation whose response is redirect-tainted: no response

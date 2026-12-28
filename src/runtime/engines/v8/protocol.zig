@@ -625,7 +625,7 @@ fn forbidScriptInAgentHold(agent: *Agent) void {
     if (holds.count != 0) @panic("script inside a teardown hold (engine.holdTeardowns)");
 }
 
-pub fn runClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, reporter: engine.Reporter) Error!void {
+pub fn runClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, reporter: engine.Reporter) Error!void {
     return runClassicScriptWithOptions(realm, source, url, .{ .host_defined = host_defined }, reporter);
 }
 
@@ -634,17 +634,17 @@ pub fn runClassicScriptWithOptions(realm: Context, source: engine.ScriptSource, 
     return protocol_scripts.runClassicScriptWithOptions(realm, source, url, options, reporter);
 }
 
-pub fn runClassicScriptRethrowingErrors(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, muted_errors: bool) Error!void {
+pub fn runClassicScriptRethrowingErrors(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, muted_errors: bool) Error!void {
     forbidScriptInHold(realm);
     return protocol_scripts.runClassicScriptRethrowingErrors(realm, source, url, host_defined, muted_errors);
 }
 
-pub fn evaluateClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, reporter: engine.Reporter) Error!Owned {
+pub fn evaluateClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, reporter: engine.Reporter) Error!Owned {
     forbidScriptInHold(realm);
     return protocol_scripts.evaluateClassicScript(realm, source, url, host_defined, reporter);
 }
 
-pub fn evaluateClassicScriptToString(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, allocator: Allocator, reporter: engine.Reporter) Error![]u8 {
+pub fn evaluateClassicScriptToString(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, allocator: Allocator, reporter: engine.Reporter) Error![]u8 {
     forbidScriptInHold(realm);
     return protocol_scripts.evaluateClassicScriptToString(realm, source, url, host_defined, allocator, reporter);
 }
@@ -706,6 +706,7 @@ pub fn functionDefinitionLocation(realm: Context, function: JSValue, allocator: 
 }
 
 pub const parseModule = protocol_modules.parseModule;
+pub const parseStreamedModule = protocol_modules.parseStreamedModule;
 pub const parseJSONModule = protocol_modules.parseJSONModule;
 pub const createDefaultExportSyntheticModule = protocol_modules.createDefaultExportSyntheticModule;
 pub const moduleRequests = protocol_modules.moduleRequests;
@@ -1227,6 +1228,7 @@ pub fn newDOMException(realm: Context, exception_name: []const u8, message: []co
 pub fn createPromise(realm: Context) Error!engine.PromiseCapability {
     const entered = try enter(realm);
     defer entered.leave();
+    protocol_agents.countReadPath(entered.isolate, "promises_made");
     const state = v8_engine.v8CreatePromise(@ptrCast(entered.context()), protocol_agents.allocatorOf(entered.isolate)) catch |err| return protocolError(err);
     // The capability owns the promise's Global; capabilityPromise reads it
     // from the state, which every copy of the capability shares.
@@ -1701,6 +1703,10 @@ pub fn structuredDeserializeWithTransfer(realm: Context, serialized: []const u8,
     return structuredDeserializeWithOptions(realm, serialized, .{ .array_buffers = array_buffers, .transferred = transferred });
 }
 
+pub fn clonePlainData(realm: Context, value: JSValue) Error!?Owned {
+    return owned((structured_serialization.clonePlainData(realm, value) catch |err| return protocolError(err)) orelse return null);
+}
+
 pub fn structuredDeserializeWithOptions(realm: Context, serialized: []const u8, options: engine.StructuredDeserializeOptions) Error!Owned {
     return owned(structured_serialization.structuredDeserializeWithOptions(realm, serialized, options) catch |err| return protocolError(err));
 }
@@ -2172,10 +2178,12 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "script_traces_shared", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 1)) else 0 },
         .{ .name = "script_traces_alive", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 2)) else 0 },
         .{ .name = "throws_with_no_message", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 3)) else 0 },
+        .{ .name = "plain_clones", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_PlainClones(isolate)) else 0 },
         .{ .name = "plain_pairs_read", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_PlainPairsRead(isolate)) else 0 },
         .{ .name = "dictionary_shapes_learned", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryShapesLearned(isolate)) else 0 },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
         .{ .name = "held_at_once", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().held_at_once) },
+        .{ .name = "scripts_compiled_before", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().scripts_compiled_before) },
         .{ .name = "kept_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_reads) },
         .{ .name = "kept_objects_made", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_objects_made) },
         .{ .name = "number_objects_bound", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().number_objects_bound) },

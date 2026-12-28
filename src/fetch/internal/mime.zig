@@ -110,6 +110,27 @@ pub fn extractMimeEssence(allocator: std.mem.Allocator, headers: *const HeaderLi
     return try essenceBytes(allocator, extracted);
 }
 
+/// The same where the header list says it as nearly all do, `text/html; charset=utf-8`: in one Content-Type, whose type and subtype are lowercase tokens and which
+/// has nothing in it that begins another value or a quoted one. BORROWED from the list. Null where the algorithm has to be asked, failure among them.
+pub fn plainEssence(headers: *const HeaderList) ?[]const u8 {
+    var found: ?[]const u8 = null;
+    for (headers.iterator()) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "content-type")) continue;
+        if (found != null) return null;
+        found = header.value;
+    }
+    const value = found orelse return null;
+    if (std.mem.indexOfAny(u8, value, ",\"") != null) return null;
+    const essence = value[0 .. std.mem.indexOfScalar(u8, value, ';') orelse value.len];
+    var slashes: usize = 0;
+    for (essence) |c| switch (c) {
+        'a'...'z', '0'...'9', '-', '.', '+' => {},
+        '/' => slashes += 1,
+        else => return null,
+    };
+    return if (slashes == 1 and essence[0] != '/' and essence[essence.len - 1] != '/') essence else null;
+}
+
 /// Whether `essence` - lowercase, as `extractMimeEssence` gives it - is a
 /// JavaScript MIME type essence match: what "fetch a single module script"
 /// and nosniff require of a script's response.

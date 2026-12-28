@@ -21,7 +21,7 @@
 //!   letters have steps of their own;
 //! - credentials;
 //! - a host with a byte that is not a lower-case letter, a digit, "-" or "."; one with a label that begins with "xn--"; one whose last
-//!   label begins with a digit, for it may be an IPv4 address; an empty one;
+//!   label begins with a digit, for it may be an IPv4 address, unless it is one as the serializer writes it, "127.0.0.1"; an empty one;
 //! - a port of more than five digits or of a number above 65,535;
 //! - more segments than fit its list;
 //! - text that is not UTF-8, and a query on a page of another encoding that has more than ASCII, or a byte that shifts ISO-2022-JP;
@@ -303,6 +303,8 @@ const Reading = struct {
     domain: usize,
     domain_end: usize,
     authority_end: usize,
+    /// The authority's host, where it is an IPv4 address; its text is as the serializer writes it.
+    address: ?u32,
     port: ?u16,
 
     /// Whether the input has a path. Its segments are `before`, what the base URL's path begins with as it is written, and then the first
@@ -409,18 +411,10 @@ const Reading = struct {
     /// the serializer writes all of it so.
     fn readAuthority(self: *Reading, at: usize, default_port: u16, utf8: bool, as_written: Of) ?Of {
         const input = self.input;
-        var end = at;
         var label = at;
-        while (end < input.len) : (end += 1) {
-            const byte = input[end];
-            if (classes[byte].label) continue;
-            if (byte != '.') break;
-            if (isEncodedLabel(input[label..end])) return null;
-            // A "." last of all begins no label.
-            if (end + 1 < input.len and (classes[input[end + 1]].label or input[end + 1] == '.')) label = end + 1;
-        }
+        var end = nameEnd(input, at, &label) orelse return null;
         // "If domain ends in a number": the last label, an IPv4 number, begins with a digit in each of its notations.
-        if (end == at or isEncodedLabel(input[label..end]) or classes[input[label]].digit) return null;
+        self.address = if (classes[input[label]].digit) (writtenAddress(input[at..end]) orelse return null) else null;
         self.domain = at;
         self.domain_end = end;
         self.port = null;
@@ -593,7 +587,7 @@ const Reading = struct {
                 .query = @intCast(past + self.query),
                 .fragment = @intCast(past + self.fragment),
             },
-            .host = if (of == .opaque_path) null else .{ .domain = "" },
+            .host = if (of == .opaque_path) null else if (self.address) |address| .{ .ipv4 = address } else .{ .domain = "" },
             .port = self.port,
             .has_opaque_path = of == .opaque_path,
             .has_query = self.has_query,
@@ -622,6 +616,7 @@ const Reading = struct {
         return out.join(memory, if (of == .base) .{ .url = base.? } else .{ .authority = .{
             .scheme = self.scheme,
             .domain = self.input[self.domain..self.domain_end],
+            .address = self.address,
             .port = self.port,
         } }, rest, encodes);
     }
@@ -640,6 +635,61 @@ fn opaqueRun(text: []const u8) usize {
     }
     while (at < text.len and text[at] >= ' ' and text[at] <= '~' and text[at] != '?' and text[at] != '#') at += 1;
     return at;
+}
+
+/// Where the host ends that begins at `at` of `input`, the name of a domain in its ASCII form or an IPv4 address, and where its last label begins. Null
+/// where there is none, or it has a label that has to be decoded.
+fn nameEnd(input: []const u8, at: usize, label: *usize) callconv(invariant.hot) ?usize {
+    var end = at;
+    while (end < input.len) : (end += 1) {
+        const byte = input[end];
+        if (classes[byte].label) continue;
+        if (byte != '.') break;
+        if (isEncodedLabel(input[label.*..end])) return null;
+        // A "." last of all begins no label.
+        if (end + 1 < input.len and (classes[input[end + 1]].label or input[end + 1] == '.')) label.* = end + 1;
+    }
+    return if (end == at or isEncodedLabel(input[label.*..end])) null else end;
+}
+
+/// The serialization of the origin of the http(s) or ws(s) URL that `given` is, where `given` begins with it, as a URL does that was serialized before:
+/// what is behind an authority, no parse of such a URL fails for. Null where only a parse tells.
+pub fn writtenOrigin(given: []const u8) ?[]const u8 {
+    const scheme: usize = if (std.mem.startsWith(u8, given, "http")) @as(usize, 4) + @intFromBool(given.len > 4 and given[4] == 's') else if (std.mem.startsWith(u8, given, "ws")) @as(usize, 2) + @intFromBool(given.len > 2 and given[2] == 's') else return null;
+    if (!std.mem.startsWith(u8, given[scheme..], "://")) return null;
+    const host = scheme + 3;
+    var label = host;
+    var end = nameEnd(given, host, &label) orelse return null;
+    if (classes[given[label]].digit and writtenAddress(given[host..end]) == null) return null;
+    if (end < given.len and given[end] == ':') {
+        const digits = end + 1;
+        end = digits;
+        while (end < given.len and classes[given[end]].digit and end - digits < 6) end += 1;
+        const port = given[digits..end];
+        // An empty one, one with a "0" before it and a default one are written otherwise; and more than 65,535 is none.
+        if (port.len == 0 or port[0] == '0' or defaultPort(given[0..scheme]) == (std.fmt.parseInt(u16, port, 10) catch return null)) return null;
+    }
+    if (end < given.len and given[end] != '/' and given[end] != '?' and given[end] != '#') return null;
+    return given[0..end];
+}
+
+/// The address that `host` is as the IPv4 serializer writes one, or null: four numbers up to 255, in decimal, with no "0" before one. (A URL
+/// on the machine itself has such a host, those of a development server and of most benchmarks.)
+fn writtenAddress(host: []const u8) ?u32 {
+    var address: u32 = 0;
+    var at: usize = 0;
+    for (0..4) |part| {
+        if (part != 0) {
+            if (at == host.len or host[at] != '.') return null;
+            at += 1;
+        }
+        const first = at;
+        var number: u32 = 0;
+        while (at < host.len and classes[host[at]].digit and at - first < 3) : (at += 1) number = number * 10 + (host[at] - '0');
+        if (at == first or number > 255 or host[first] == '0' and at - first != 1) return null;
+        address = address << 8 | number;
+    }
+    return if (at == host.len) address else null;
 }
 
 inline fn isEncodedLabel(label: []const u8) bool {

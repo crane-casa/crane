@@ -250,6 +250,8 @@ test "import() in a large script resolves against the script" {
 }
 
 extern fn crane_test_hold_script_streams(agent: *anyopaque, hold: ?*const runtime.task_sink.Hold) void;
+/// How many texts the process's threads parse at a time.
+extern fn crane_test_script_stream_slots() usize;
 /// How many parses the agent keeps: those that run, and those that somebody has still to take or to let go.
 extern fn crane_test_live_script_streams(agent: *anyopaque) usize;
 
@@ -398,7 +400,7 @@ const Waiting = struct {
 test "a script that the speculative parser fetched is parsed before the parser comes to it, once" {
     const script = try libraryThen(60_000, "ran('large');");
     defer testing.allocator.free(script);
-    const Case = struct { what: []const u8, behind: []const u8, held: bool = false, begun: u32 = 1, says: []const u8 = "first,large,after" };
+    const Case = struct { what: []const u8, before: []const u8 = "", behind: []const u8, held: bool = false, begun: u32 = 1, says: []const u8 = "first,large,after" };
     const cases = [_]Case{
         .{ .what = "the parser waits for it when it comes", .behind = "<script src='/large.js'></script>" },
         .{ .what = "it is another origin's", .behind = "<script src='http://other.test/large.js'></script>" },
@@ -407,10 +409,13 @@ test "a script that the speculative parser fetched is parsed before the parser c
         .{ .what = "nobody waits for it", .behind = "<script src='/large.js' async></script>", .says = "first,after,large" },
         .{ .what = "nor has its parse ended", .behind = "<script src='/large.js' async></script>", .held = true, .says = "first,after,large" },
         .{ .what = "two of them", .behind = "<script src='/large.js'></script><script src='/large2.js'></script>", .begun = 2, .says = "first,large,large,after" },
+        .{ .what = "a link preloads it, which the parser has come to", .before = "<link rel=preload as=script href='/large.js'>", .behind = "<script src='/large.js'></script>" },
+        .{ .what = "a link preloads it, which the speculative parser finds", .behind = "<link rel=preload as=script href='/large.js'><script src='/large.js'></script>" },
+        .{ .what = "a link preloads another origin's, asked for as its script is", .before = "<link rel=preload as=script href='http://other.test/large.js' crossorigin>", .behind = "<script src='http://other.test/large.js' crossorigin></script>" },
     };
     for (cases) |case| {
         errdefer std.debug.print("{s}\n", .{case.what});
-        const inner = try std.fmt.allocPrint(testing.allocator, "<!doctype html><body><script>globalThis.seen = []; globalThis.ran = (what) => seen.push(what);</script><script src='/first.js'></script>{s}<script>seen.push('after');</script>", .{case.behind});
+        const inner = try std.fmt.allocPrint(testing.allocator, "<!doctype html>{s}<body><script>globalThis.seen = []; globalThis.ran = (what) => seen.push(what);</script><script src='/first.js'></script>{s}<script>seen.push('after');</script>", .{ case.before, case.behind });
         defer testing.allocator.free(inner);
         const routes = [_]http.Route{
             .{ .path = "/first.js", .body = "ran('first');", .held = true },
@@ -454,10 +459,85 @@ test "a script that the speculative parser fetched is parsed before the parser c
     }
 }
 
+test "a script that is preloaded once the page has been parsed is not parsed before somebody has a script element for it" {
+    const script = try libraryThen(60_000, "ran('large');");
+    defer testing.allocator.free(script);
+    const routes = [_]http.Route{.{ .path = "/large.js", .body = script }};
+    const page = try Page.open(testing.allocator, &routes, listening);
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    var gate: Gate = .{};
+    gate.close(page.browser);
+    defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+    defer gate.open();
+    const context = page.browser.current_context orelse return error.NoPage;
+    // Nothing would say when to let go of one that never comes.
+    try context.runScript("const link = document.createElement('link'); link.rel = 'preload'; link.as = 'script'; link.href = '/large.js'; link.onload = () => seen.push('preloaded'); document.head.append(link);");
+    try loop_settle.settle(page.browser);
+    try testing.expectEqual(@as(u32, 0), gate.reached.load(.acquire));
+    gate.open();
+    try context.runScript("const script = document.createElement('script'); script.src = '/large.js'; document.head.append(script);");
+    try loop_settle.settle(page.browser);
+    try testing.expectEqual(@as(u32, 1), gate.reached.load(.acquire));
+    const said = try page.said();
+    defer testing.allocator.free(said);
+    try testing.expect(std.mem.endsWith(u8, said, "preloaded\nlarge /large.js complete"));
+}
+
+/// A frame whose script `text`, in windows-1252, another thread parses: once its element has come, or `ahead` of that, while the parser waits for a script before it.
+fn loadInWindows1252(text: []const u8, ahead: bool) !void {
+    const routes = [_]http.Route{
+        .{ .path = "/first.js", .body = "ran('first');", .held = true },
+        .{ .path = "/large.js", .body = text, .content_type = "text/javascript; charset=windows-1252" },
+        .{ .path = "/ahead.html", .body = "<!doctype html><script>globalThis.ran = (what) => parent.seen.push(what);</script><script src='/first.js'></script><script src='/large.js'></script>", .content_type = "text/html" },
+        .{ .path = "/after.html", .body = "<!doctype html><script>globalThis.ran = (what) => parent.seen.push(what);</script><script src='/large.js' async></script>", .content_type = "text/html" },
+    };
+    const page = try Page.open(testing.allocator, &routes, listening);
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    var gate: Gate = .{};
+    gate.close(page.browser);
+    defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+    defer gate.open();
+    const waiting: Waiting = .{ .page = page, .gate = &gate };
+    try page.browser.current_context.?.runScript(if (ahead) "const f = document.createElement('iframe'); f.src = '/ahead.html'; document.body.append(f);" else "const f = document.createElement('iframe'); f.src = '/after.html'; document.body.append(f);");
+    try waiting.turnUntilHandedOver(1);
+    try waiting.turnUntilEnded();
+    try waiting.goOn();
+    const said = try page.said();
+    defer testing.allocator.free(said);
+    try testing.expect(std.mem.indexOf(u8, said, "large \u{e9}") != null);
+    try testing.expectEqual(@as(u32, 1), gate.reached.load(.acquire));
+}
+
+fn decodeWindows1252(text: []const u8) !void {
+    const encoding_sniffing = @import("html_core").parser.encoding_sniffing;
+    testing.allocator.free(try encoding_sniffing.decode(testing.allocator, text, encoding_sniffing.windows_1252));
+}
+
+test "a script that is parsed ahead of its element is decoded once" {
+    const size = 1 << 20;
+    const text = try testing.allocator.alloc(u8, size);
+    defer testing.allocator.free(text);
+    @memset(text, 0xe9);
+    text[0..2].* = "/*".*;
+    const end = "*/ran('large \xe9');";
+    @memcpy(text[size - end.len ..], end);
+
+    const decode = try instruction_count.ofThisThread(decodeWindows1252, .{text});
+    const at_its_element = try instruction_count.ofThisThread(loadInWindows1252, .{ text, false });
+    const ahead = try instruction_count.ofThisThread(loadInWindows1252, .{ text, true });
+    std.debug.print("a page with 1 MB of script in windows-1252: {d} K instructions of its thread when it is parsed once its element has come, {d} K when before; to decode it takes {d} K\n", .{ at_its_element / 1000, ahead / 1000, decode / 1000 });
+    try testing.expect(ahead < at_its_element + decode / 2);
+}
+
 test "of more scripts than may be parsed at a time each has its turn, before the parser comes to it" {
     const script = try libraryThen(60_000, "ran('large');");
     defer testing.allocator.free(script);
-    const count = 10;
+    // (Sixteen at most: V8's platform has no more threads.)
+    const count = 24;
+    const at_a_time = crane_test_script_stream_slots();
+    try testing.expect(at_a_time >= 4 and at_a_time < count);
     var routes: [count + 2]http.Route = undefined;
     var paths: [count][16]u8 = undefined;
     var behind: std.ArrayList(u8) = .empty;
@@ -478,8 +558,8 @@ test "of more scripts than may be parsed at a time each has its turn, before the
     defer gate.open();
     const waiting: Waiting = .{ .page = page, .gate = &gate };
     try page.browser.current_context.?.runScript("const f = document.createElement('iframe'); f.src = '/frame.html'; document.body.append(f);");
-    // Four run at a time in a process. All the others are there too, but for the script that the parser waits for.
-    try waiting.turnUntilHandedOver(4);
+    // As many run as there may be in a process. All the others are there too, but for the script that the parser waits for.
+    try waiting.turnUntilHandedOver(@intCast(at_a_time));
     const fetching: give_up.Deadline = .default();
     while (page.browser.event_loop.?.fetches.?.inFlight() > 1) {
         if (!fetching.on("the scripts")) return error.TestUnexpectedResult;
@@ -491,9 +571,46 @@ test "of more scripts than may be parsed at a time each has its turn, before the
     try waiting.goOn();
     const said = try waiting.said("frames[0].seen.join()");
     defer testing.allocator.free(said);
-    try testing.expectEqualStrings("first,large,large,large,large,large,large,large,large,large,large", said);
+    try testing.expectStringStartsWith(said, "first,large,");
+    try testing.expectEqual(@as(usize, count), std.mem.count(u8, said, ",large"));
     try testing.expectEqual(@as(u32, count), gate.reached.load(.acquire));
     try waiting.turnUntilNoneIsKept();
+}
+
+test "large modules that come together are parsed at a time, as many as the process has threads for" {
+    // A page's modules are there within a few milliseconds of each other, and no more than four of them were parsed by other threads: the page's own parsed the rest.
+    const count = 10;
+    const at_a_time = crane_test_script_stream_slots();
+    if (at_a_time < count) {
+        std.debug.print("SKIPPED: this machine has threads for {d} parses alone\n", .{at_a_time});
+        return error.SkipZigTest;
+    }
+    const module = try libraryThen(60_000, "seen.push('module');");
+    defer testing.allocator.free(module);
+    var routes: [count + 1]http.Route = undefined;
+    var paths: [count][16]u8 = undefined;
+    var importing: std.ArrayList(u8) = .empty;
+    defer importing.deinit(testing.allocator);
+    for (&paths, routes[0..count], 0..) |*path, *route, index| {
+        route.* = .{ .path = try std.fmt.bufPrint(path, "/large{d}.js", .{index}), .body = module };
+        try importing.print(testing.allocator, "import '{s}';", .{route.path});
+    }
+    routes[count] = .{ .path = "/all.js", .body = importing.items };
+    const page = try Page.open(testing.allocator, &routes, listening);
+    defer page.close();
+    try loop_settle.settle(page.browser);
+    var gate: Gate = .{};
+    gate.close(page.browser);
+    defer crane_test_hold_script_streams(page.browser.getAgent().?, null);
+    defer gate.open();
+    try page.browser.current_context.?.runScript("seen.length = 0; import('/all.js').then(() => seen.push('all'));");
+    try gate.turnUntilReached(page.browser, count);
+    gate.open();
+    try loop_settle.settle(page.browser);
+    const said = try page.said();
+    defer testing.allocator.free(said);
+    try testing.expectEqual(@as(usize, count), std.mem.count(u8, said, "module\n"));
+    try testing.expectStringEndsWith(said, "module\nall");
 }
 
 test "what was parsed for a script that never comes, or that comes otherwise, is let go of" {
@@ -506,7 +623,8 @@ test "what was parsed for a script that never comes, or that comes otherwise, is
         .{ .what = "it never comes", .first = "document.write('<plaintext>');", .says = "", .begun = 1 },
         .{ .what = "it comes in another encoding", .first = "document.write('<plaintext>'); " ++ add ++ "s.charset = 'windows-1252'; document.head.append(s);", .says = "large \u{c3}\u{a9}", .begun = 2 },
         .{ .what = "with an integrity that it has not", .first = "document.write('<plaintext>'); " ++ add ++ "s.integrity = 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; document.head.append(s);", .says = "", .begun = 1 },
-        .{ .what = "as a module", .first = "document.write('<plaintext>'); " ++ add ++ "s.type = 'module'; document.head.append(s);", .says = "large \u{e9}", .begun = 1 },
+        // A module's text is parsed as one, by another thread too (sites2_module_parse_test.zig).
+        .{ .what = "as a module", .first = "document.write('<plaintext>'); " ++ add ++ "s.type = 'module'; document.head.append(s);", .says = "large \u{e9}", .begun = 2 },
         .{ .what = "the frame goes", .first = "frameElement.remove();", .says = "gone", .begun = 1 },
         .{ .what = "the document is opened again", .first = "ran('first');", .above = "const d = frames[0].document; d.open(); d.write('<p>x</p>'); d.close();", .says = "", .begun = 1 },
     };

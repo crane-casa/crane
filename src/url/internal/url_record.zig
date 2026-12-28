@@ -112,7 +112,8 @@ pub const Pieces = struct {
 };
 
 /// The beginning of a special url with a domain and no credentials.
-pub const Authority = struct { scheme: []const u8, domain: []const u8, port: ?u16 };
+/// `address`: the IPv4 address that `domain` is the text of, if it is one's.
+pub const Authority = struct { scheme: []const u8, domain: []const u8, address: ?u32 = null, port: ?u16 };
 
 /// Where a text stands: each place has a percent-encode set of its own.
 pub const Place = enum { segment, query, fragment };
@@ -355,7 +356,7 @@ pub const URLRecord = struct {
             .text = text,
             .at = at,
             .host = switch (beginning) {
-                .authority => .{ .domain = name },
+                .authority => |authority| if (authority.address) |address| .{ .ipv4 = address } else .{ .domain = name },
                 .url => |url| hostIn(url.host, name),
             },
             .port = switch (beginning) {

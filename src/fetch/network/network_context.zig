@@ -173,6 +173,8 @@ pub const NetworkContext = struct {
     /// 0) - every request bypasses it.
     http_cache: ?*HttpCache = null,
     auth_entries: auth.AuthEntries,
+    /// The orders that its requests' headers go in. Locks itself.
+    wire_orders: @import("wire_order.zig").Memo = .{},
     /// What DevTools clients keep its pages away from, for the requests that are
     /// no page's. Locks itself.
     rules_in_force: RulesInForce = .{},
@@ -1085,6 +1087,7 @@ pub const NetworkContext = struct {
         if (self.network_thread_failed) return null;
         self.network_thread = NetworkThread.create(self.allocator, .{
             .kept_connections = self.keeping.connections,
+            .early_wait_ns = self.keeping.early_wait_ns,
             .tidier = .{ .context = self, .due_ns = &self.tidy_due_ns, .tidy = tidy },
         }) catch |err| {
             log.warn("no network thread ({s}): the Browser's transfers fail", .{@errorName(err)});
@@ -1270,6 +1273,9 @@ pub const Keeping = struct {
     /// How long after a transfer's end, or after the last look, the network
     /// thread looks over them, at the soonest (`NetworkContext.tidy`).
     look_ns: u64 = 5 * std.time.ns_per_s,
+    /// How long a request waits at most for a connection to its site that is being made ahead of it, before it makes its own (`NetworkThread.awaitEarly`):
+    /// as long as Chromium has one wait for a session of HTTP/2 (`NetworkThread.session_wait_ns`).
+    early_wait_ns: u64 = 300 * std.time.ns_per_ms,
 };
 
 /// How long a pool with no transfer is kept: curl's own age past which an

@@ -2779,65 +2779,51 @@ pub const StyleEngine = struct {
     /// The sheets in `was` and not `now` (removed), in `now` and not `was`
     /// (added), the rules that came, went or were written to in one that is in
     /// both (`edited`) and, in the document tree, the kept sheets whose cascade
-    /// order may have moved (a reorder), appended to `changed`; false when the
+    /// order moved (`moved`), appended to `changed`; false when the
     /// change reaches every style: a sheet in both that is another in more than
     /// such rules or, in the document tree (`document_tree`), whose layer order
     /// changed, or an added or removed sheet with a global rule. A removed sheet's
     /// contents are read only while its record still has them (a sheet edited
     /// since was rebuilt).
+    ///
+    /// A style element that a script takes out and puts in again has another sheet
+    /// after that, of the same text: it is the old one here (`meansSame`). A page
+    /// whose components bring their styles moves all its server's style elements
+    /// into its head as it starts, and all of its styles were made anew for that
+    /// (GitHub #2032).
     fn sheetDiff(self: *StyleEngine, was: []const ActiveSheet, now: []const ActiveSheet, changed: *std.ArrayList(*const Contents), document_tree: bool, edited: *EditedRules) bool {
         // Nearly always one sheet came, went or was edited among many that are as
         // they were: those before it and behind it are not looked for in each other.
         // (One that is among them too, listed twice, is one more in what is left.)
         var first: usize = 0;
-        while (first < was.len and first < now.len and sameSheet(&was[first], &now[first])) first += 1;
+        while (first < was.len and first < now.len and meansSame(&was[first], &now[first])) first += 1;
         var last: usize = 0;
-        while (last < was.len - first and last < now.len - first and sameSheet(&was[was.len - 1 - last], &now[now.len - 1 - last])) last += 1;
+        while (last < was.len - first and last < now.len - first and meansSame(&was[was.len - 1 - last], &now[now.len - 1 - last])) last += 1;
         const old = was[first .. was.len - last];
         const new = now[first .. now.len - last];
         // In the document tree no sheet is listed twice (adoptedStyleSheets
         // may list one more than once): otherwise the cascade order of rules
         // no added or removed sheet holds changed.
-        if (document_tree) {
-            if (hasDuplicateSheet(old) or hasDuplicateSheet(new)) return false;
-            var before_it: ?usize = null;
-            const reordered = for (new) |*after| {
-                const index = sheetIndex(old, after.record) orelse continue;
-                if (before_it) |previous_index| if (index < previous_index) break true;
-                before_it = index;
-            } else false;
-            // GitHub #659: sheets in both builds in another order. Only the
-            // rules of the sheets between the common prefix and the common
-            // suffix can have changed their cascade order against another's
-            // - a sheet outside them kept its place against every other - so
-            // those sheets' rules' subjects are invalidated, as an added or
-            // removed sheet's are, and the generation stays: Blink's
-            // CompareActiveStyleSheets invalidates "every old rule set
-            // between the common prefix and the common suffix" when the
-            // common entries may have been reordered
-            // (CommonEntriesMayHaveBeenReordered; chromium dbf0f52bb825
-            // core/css/active_style_sheets.cc). A sheet there with a global
-            // rule still reaches every style (`localRules`). Its contents
-            // and layer order are checked below, as every kept sheet's.
-            if (reordered) {
-                var prefix: usize = 0;
-                while (prefix < old.len and prefix < new.len and old[prefix].record == new[prefix].record) prefix += 1;
-                var suffix: usize = 0;
-                while (suffix < old.len - prefix and suffix < new.len - prefix and
-                    old[old.len - 1 - suffix].record == new[new.len - 1 - suffix].record) suffix += 1;
-                for (old[prefix .. old.len - suffix]) |*before| {
-                    // One that was edited has no old contents to ask any more.
-                    if (before.record.contents_version != before.contents_version) return false;
-                    // A sheet that left is the removed sheets' (below).
-                    if (sheetIn(new, before.record) == null) continue;
-                    if (!localRules(before.contents)) return false;
-                    changed.append(self.allocator, before.contents) catch return false;
-                }
-            }
-        }
-        for (old) |*before| {
+        if (document_tree and (hasDuplicateSheet(old) or hasDuplicateSheet(new))) return false;
+        // Which of `old` each of `new` is.
+        const none = std.math.maxInt(u32);
+        const is_old = self.allocator.alloc(u32, new.len) catch return false;
+        defer self.allocator.free(is_old);
+        @memset(is_old, none);
+        for (new, is_old) |*after, *which| if (sheetIndex(old, after.record)) |index| {
+            which.* = @intCast(index);
+        };
+        for (old, 0..) |*before, index| {
             const after = sheetIn(new, before.record) orelse {
                 if (before.record.contents_version != before.contents_version) return false;
+                // Another of the same text and with the same place among the layers, which none of the old ones is.
+                const another = for (new, is_old) |*one, *which| {
+                    if (which.* == none and meansSame(before, one)) break which;
+                } else null;
+                if (another) |which| {
+                    which.* = @intCast(index);
+                    continue;
+                }
                 if (!localRules(before.contents)) return false;
                 changed.append(self.allocator, before.contents) catch return false;
                 continue;
@@ -2848,12 +2834,73 @@ pub const StyleEngine = struct {
             }
             if (document_tree and (!std.mem.eql(u16, after.layer_order, before.layer_order) or after.import_layer != before.import_layer)) return false;
         }
-        for (new) |*after| {
-            if (sheetIn(old, after.record) != null) continue;
+        for (new, is_old) |*after, which| {
+            if (which != none) continue;
+            if (!localRules(after.contents)) return false;
+            changed.append(self.allocator, after.contents) catch return false;
+        }
+        // (Of one that stands there twice no place is the one that it had.)
+        const all = !document_tree and !sameRow(old, new) and (hasDuplicateSheet(old) or hasDuplicateSheet(new));
+        return self.moved(new, is_old, all, changed);
+    }
+
+    /// The sheets that have another place among the others than they had, to `changed`: `is_old` says of each of `new` which of the old ones it is, and `maxInt` of
+    /// one that is none. `all`: each has.
+    ///
+    /// GitHub #659: the rules of two sheets change their order against each other
+    /// where the sheets do, and an element's style changes with that only where it
+    /// matches rules of both. So of each two that did it is enough to look at the
+    /// subjects of one. Those that are left out are the longest row of sheets - by
+    /// their rules - that stand in the order that they had: of each two that do not,
+    /// one is not in it. Blink's CompareActiveStyleSheets invalidates "every old rule
+    /// set between the common prefix and the common suffix" where common entries may
+    /// have been reordered (CommonEntriesMayHaveBeenReordered; chromium dbf0f52bb825
+    /// core/css/active_style_sheets.cc), a sheet that is made anew for a moved
+    /// style element among them; so do WebKit (Style::Scope::analyzeStyleSheetChange,
+    /// style/StyleScope.cpp) with every style, and Gecko (StylesheetSet, servo/
+    /// components/style/stylesheet_set.rs) with the sheet that left and came. A
+    /// sheet there with a global rule still reaches every style (`localRules`).
+    fn moved(self: *StyleEngine, new: []const ActiveSheet, is_old: []const u32, all: bool, changed: *std.ArrayList(*const Contents)) bool {
+        const none = std.math.maxInt(u32);
+        var before_it: ?u32 = null;
+        const reordered = all or for (is_old) |which| {
+            if (which == none) continue;
+            if (before_it) |previous| if (which < previous) break true;
+            before_it = which;
+        } else false;
+        if (!reordered) return true;
+        // The row that ends with each: its weight, and the one before it.
+        const Row = struct { weight: usize, previous: u32, stays: bool = false };
+        const rows = self.allocator.alloc(Row, is_old.len) catch return false;
+        defer self.allocator.free(rows);
+        var heaviest: u32 = none;
+        for (is_old, new, rows, 0..) |which, *after, *row, i| {
+            row.* = .{ .weight = 0, .previous = none };
+            if (which == none) continue;
+            for (is_old[0..i], rows[0..i], 0..) |earlier, *behind, at| {
+                if (earlier == none or earlier > which or behind.weight <= row.weight) continue;
+                row.weight = behind.weight;
+                row.previous = @intCast(at);
+            }
+            row.weight += 1 + after.contents.rules.items.len;
+            if (heaviest == none or row.weight > rows[heaviest].weight) heaviest = @intCast(i);
+        }
+        while (!all and heaviest != none) : (heaviest = rows[heaviest].previous) rows[heaviest].stays = true;
+        for (is_old, new, rows) |which, *after, row| {
+            if (which == none or row.stays) continue;
+            // (Of one that was edited, what it has now: what it had and has no more is in `changed`, and may be freed here.)
             if (!localRules(after.contents)) return false;
             changed.append(self.allocator, after.contents) catch return false;
         }
         return true;
+    }
+
+    /// Whether the rules of `now` are those of `was`, in the same layers: the same sheet as it was, or another of the same text (`text_sheets`), which
+    /// reads the same rules. (`was`'s are there still, where its sheet has not been written to since: so no others have their address.)
+    fn meansSame(was: *const ActiveSheet, now: *const ActiveSheet) bool {
+        if (sameSheet(was, now)) return true;
+        return was.contents == now.contents and was.record.contents_version == was.contents_version and
+            was.import_layer == now.import_layer and std.mem.eql(u16, was.layer_order, now.layer_order);
     }
 
     /// Whether an added or removed sheet's rules reach no style beyond what
@@ -2886,6 +2933,12 @@ pub const StyleEngine = struct {
             next = index + 1;
             if (after.import_layer != old[index].import_layer or !std.mem.eql(u16, after.layer_order, old[index].layer_order)) return false;
         }
+        return true;
+    }
+
+    fn sameRow(a: []const ActiveSheet, b: []const ActiveSheet) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |*x, *y| if (x.record != y.record) return false;
         return true;
     }
 
@@ -5679,20 +5732,29 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // child reads (`sameForChildren`), not only when it is the same:
             // Blink's kNonInherited difference leaves the children alone. Other
             // custom properties are taken down to the styles that do not read
-            // them, and the ones that do are marked (`carryCustoms`).
+            // them, and the ones that do are marked (`carryCustoms`). And where a
+            // child does read another value, the children alone are marked
+            // (`childrenHear`), each of which is asked the same then.
             var child_explicit_inheritance = false;
+            var children_heard = false;
             if (keep_eligible) if (state.cached) |*old| {
-                if (old.base == null and resolved.base == null and old.rendered == resolved.rendered and
-                    !resolved.transitions_changed and component == old.animations and sameForChildren(old.style, resolved.style, old.child_explicit_inheritance) and
-                    (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, has_root and i == lineage.items.len - 1)))
-                {
-                    serial = old.serial;
-                    child_explicit_inheritance = old.child_explicit_inheritance;
-                    // Its own values moved (a style change event): the base
-                    // serial advances, as it does at every change - only the
-                    // serial its children compare stays. The same style
-                    // keeps both.
-                    if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
+                if (old.base == null and resolved.base == null and old.rendered == resolved.rendered and !resolved.transitions_changed and component == old.animations) {
+                    const is_root = has_root and i == lineage.items.len - 1;
+                    if (sameForChildren(old.style, resolved.style, old.child_explicit_inheritance)) {
+                        if (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, is_root)) {
+                            serial = old.serial;
+                            child_explicit_inheritance = old.child_explicit_inheritance;
+                            // Its own values moved (a style change event): the base
+                            // serial advances, as it does at every change - only the
+                            // serial its children compare stays. The same style
+                            // keeps both.
+                            if (old.style == resolved.style or old.style.nonInheritedEqual(resolved.style)) base_serial = old.base_serial;
+                        }
+                    } else if (childrenHear(&res, e, entry.node, old.style, resolved.style, is_root)) {
+                        serial = old.serial;
+                        child_explicit_inheritance = old.child_explicit_inheritance;
+                        children_heard = true;
+                    }
                 }
             };
             // GitHub #547: a laid-out document's layout reads the children's
@@ -5702,7 +5764,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // the rules alone, and nobody else comes to it - but in an update,
             // which tells of each (`told_alone`, GitHub #1086).
             const laid_out = @import("../refcount.zig").layoutWatched(res.document);
-            const reaches_layout = laid_out and serial != serial_before;
+            const reaches_layout = laid_out and (serial != serial_before or children_heard);
             const told_alone = res.in_walk and i == 0 and pseudo == null;
             // GitHub #637: whether a value the layout reads moved, decided
             // here, where the old and the new style are both at hand - Blink's
@@ -5728,15 +5790,13 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             const layout_was = state.layout;
             if (laid_out and !layout_same) noteCounted(engine, entry.node, if (state.cached) |*old| old.style else null, resolved.style, if (state.cached) |*old| was_shown != (resolved.rendered != .no) or old.generated != res.generated else false);
             // The images and fonts that it uses are looked for at the next
-            // rendering turn, unless it is the style that it was, to itself and
-            // to what inherits from it. Contents that it skipped and shows now
-            // are shown whatever their own styles are.
-            // (Nobody makes the style of a ::first-line anew because another rule
-            // is for it: where a sheet gives such a pseudo-element a picture, its
-            // element's own style, made again, is all that says so.)
-            if (engine.resourceState()) |resources| if (resources.interested() and (resources.pictured.count() != 0 or serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
-                const shown = resources.font_interested and if (state.cached) |*old| contentsSkipped(e, old.style) and !contentsSkipped(e, resolved.style) else false;
-                resources.touch(e, shown);
+            // rendering turn, where they may be others than its last ones.
+            // Contents that it skipped and shows now are shown whatever their
+            // own styles are.
+            if (engine.resourceState()) |resources| if (resources.interested()) {
+                const old = if (state.cached) |*old| old else null;
+                const below = resources.font_interested and if (old) |was| contentsSkipped(e, was.style) and !contentsSkipped(e, resolved.style) else false;
+                resources.styleMade(e, false, if (old) |was| was.style else null, resolved.style, if (old) |was| was.rendered != resolved.rendered or was.generated != res.generated else true, below);
             };
             const deps: element_style.SingletonDeps = .{
                 .any_focus = reads.any_focus,
@@ -6258,6 +6318,29 @@ fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: b
     return true;
 }
 
+/// `element`'s style comes out as `style`, of which a child may read another value than
+/// of `old`, and all that is below it matches as it did (GitHub #1929): its children in
+/// the flat tree are resolved again, and what is below one of them only where that one
+/// comes out as another for its own children. The padding of a body, of which one child
+/// says `inherit`, had the whole page resolved again. (So Blink's StyleRecalcChange goes
+/// from an element to its children, and on from there by what each of them comes to.)
+/// False where something further below reads its values itself.
+fn childrenHear(res: *Resolution, element: *runtime.Instance, node: *NodeBase, old: *const ComputedStyle, style: *ComputedStyle, is_root: bool) bool {
+    // Lengths in `rem` and the page's color scheme are made of the root element's.
+    if (is_root and !(old.inheritedEqual(style) and old.flags == style.flags)) return false;
+    // An @container query asks the nearest container that has a name, or a kind; and
+    // one for a style asks any element, whose values its own lengths are made of.
+    if (isQueryContainer(old) or isQueryContainer(style)) return false;
+    const features = (res.engine.invalidationFeatures() catch null) orelse return false;
+    if (features.asks_styles) return false;
+    // A highlight's style inherits from those of all the elements above.
+    if (res.engine.rare) |rare| if (rare.highlights_read) return false;
+    // Its options inherit from its picker.
+    if (selectKind(element) == .drop_down) return false;
+    if (!sameCustoms(old, style)) return false;
+    return invalidation.markChildren(node, instance_bridge.getNodeBase(res.document) orelse return false);
+}
+
 /// Whether `new`, an element's style resolved again, has the inherited custom
 /// properties that `old`, its last one, has. It then has them in the record that
 /// the styles below hold, if it can: what is compared by address stays the same.
@@ -6472,6 +6555,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(had.?.style, resolved.style);
     const layout_was = state.layout;
     if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
+    if (res.engine.resourceState()) |resources| resources.styleMade(element, true, if (had) |prev| prev.style else null, resolved.style, if (had) |prev| prev.rendered != resolved.rendered else true, false);
     try state.setPseudoCached(p, .{
         .style = resolved.style,
         .base = resolved.base,
@@ -6487,7 +6571,6 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
     if (is_moved) @import("../layout_source.zig").changed(element, .transform);
-    if (res.engine.resourceState()) |resources| if (resources.interested()) resources.touch(element, false);
     return &state.pseudoCached(p).?.cached;
 }
 
@@ -11062,6 +11145,28 @@ const UpdateWalk = struct {
     }
 };
 
+/// `element`, whose `display` an effect may move, has the style of now: where it is not displayed, what runs below it ends, as an
+/// update of the styles has it end (`UpdateWalk.hideBelow`). None comes to an element for the time of an animation, which no change of
+/// the document says (animated_resources.zig `look`).
+pub fn endBelowHidden(element: *runtime.Instance) Allocator.Error!void {
+    const node = instance_bridge.getNodeBase(element) orelse return;
+    const state = element_style.existingOf(element) orelse return;
+    const cached = if (state.cached) |*cached| cached else return;
+    if (cached.rendered != .no) {
+        state.walk.below_hidden = false;
+        return;
+    }
+    if (state.walk.below_hidden) return;
+    var walk: UpdateWalk = .{ .allocator = element.ctx.getAllocator(), .generated = generatedPseudoRules(node) };
+    defer walk.deinit();
+    walk.hideBelow(node) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // The next update does it.
+        error.Unsized => return,
+    };
+    state.walk.below_hidden = true;
+}
+
 /// `node`, an element of a document, is in no flat tree, so it has no style, nor has what is below it: the styles that they had go,
 /// and are made anew when they are in one again, and the animations and the transitions that those made end, as for an element that
 /// leaves the document. (Blink's HTMLSlotElement::ApplyRecalcSideEffects calls Node::RemovedFromFlatTree for a slot's fallback, which
@@ -11564,6 +11669,8 @@ pub const ResourceSelection = struct {
     /// fontStyleForText's check: whether a node or a DOM ancestor of it is a
     /// textarea.
     in_textarea: std.AutoHashMapUnmanaged(*NodeBase, bool) = .empty,
+    /// The last element that `showsTexts` said yes of: its texts are next.
+    shows_texts: ?*NodeBase = null,
     /// One walk's nodes, before its answer is known.
     chain: std.ArrayListUnmanaged(*NodeBase) = .empty,
     /// The styles the selection read: each resolution and each cached style
@@ -11725,10 +11832,19 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
         .root, .none => return null,
     };
     // (What is rendered has nothing above it that is not: `isCssImageResourceOriginIn` holds for it too.)
-    if (!try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
+    const known = if (selection) |s| s.shows_texts != null and s.shows_texts == instance_bridge.getNodeBase(parent) else false;
+    if (!known and !try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
+}
+
+/// Whether the element `node` is where `fontStyleForText` finds a style for a text: rendered in the flat tree, for all that the frames
+/// around its document are.
+pub fn showsTexts(selection: ?*ResourceSelection, node: *NodeBase) Error!bool {
+    const shows = try renderedInFlatTree(selection, instanceOf(node) orelse return false, .{ .delegates = true, .in_document = true });
+    if (selection) |s| s.shows_texts = if (shows) node else null;
+    return shows;
 }
 
 /// Q62's control probe: only a rendered control's displayed text and
@@ -11832,8 +11948,8 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
         for (list) |ref| designations.slotMoved(base, slot, ref.get() orelse continue);
     };
     if (engine.resourceState()) |resources| {
-        resources.touch(instance, false);
-        resources.invalidate();
+        resources.slotChanged(slot);
+        for ([_][]const slot_helpers.NodeRef{ old, new }) |list| for (list) |ref| resources.placed(ref.get() orelse continue);
     }
     // The nodes whose slot changed, and the slot (invalidation.
     // slotAssignmentChanged): Blink's SlotAssignment::RecalcAssignment marks
@@ -11870,16 +11986,14 @@ pub const SlotChange = struct {
     /// `document`: the node document of `slot`. Null where it has no style engine.
     pub fn begin(slot: *NodeBase, document: *NodeBase) ?SlotChange {
         const engine = invalidation.engineOfNode(document) orelse return null;
-        if (engine.resourceState()) |resources| {
-            if (slot.registeredInstance()) |instance| resources.touch(instance, false);
-            resources.invalidate();
-        }
+        if (engine.resourceState()) |resources| resources.slotChanged(slot);
         const auto = element_data.mayHaveNamed(slot, &dir_attribute) and isAutoDirection(instanceOf(slot) orelse return null);
         return .{ .engine = engine, .document = document, .slot = slot, .whole = auto or !invalidation.slotChanged(slot, document) };
     }
 
     pub fn moved(self: *SlotChange, node: *NodeBase) void {
         designations.slotMoved(self.document, self.slot, node);
+        if (self.engine.resourceState()) |resources| resources.placed(node);
         if (!self.whole and !invalidation.slottedMoved(node, self.document)) self.whole = true;
     }
 

@@ -87,10 +87,12 @@
         },
         // libcurl - HTTP client library for Fetch network requests. Crane's
         // fork, crane-casa/curl branch
-        // crane/8.18.0-boringssl1-net2-h2-spin1-dns1-done1-want1-again1-kept1
-        // (its c2730e5b closes what a share has kept for too long,
-        // curl_share_trim: GitHub #1681; what becomes of a request whose
-        // connection ends: its a6820c3a does not
+        // crane/8.18.0-boringssl1-net2-h2-spin1-dns1-done1-want1-again1-kept1-early1-text1
+        // (its e1dd47c7 writes a request into its buffer by whole strings; its
+        // 66004ae5 makes a connection ahead of its request,
+        // CURL_CONNECT_ONLY_POOL: GitHub #1984; its c2730e5b closes what a
+        // share has kept for too long, curl_share_trim: GitHub #1681; what
+        // becomes of a request whose connection ends: its a6820c3a does not
         // take an HTTP/2 connection that the server has closed for a live one,
         // 7bbf8755 marks the request and not the connection as sent again, and
         // 0bbb264b asks before that, CURLOPT_RESENDFUNCTION: GitHub #1669; its
@@ -121,8 +123,8 @@
         // CURLOPT_HTTP1_CONNECTION_IN_PLACE; queue 248-H2). Drafted for
         // upstream curl (THIRD_PARTY_NOTICES.md).
         .curl = .{
-            .url = "git+https://github.com/crane-casa/curl#c2730e5bbf73fffd1a7263bf14a2420c9b7e7793",
-            .hash = "curl-8.18.0-mFDAWH-IYAAvOF4kS3myqYQIR-PywPXbzJkvq3Ha6yWT",
+            .url = "git+https://github.com/crane-casa/curl#e1dd47c73e11946adbb43de480cf85c544de72d6",
+            .hash = "curl-8.18.0-mFDAWESRYABbjMN3WRtrTEjYu_ep2ODGVBmPzdktn0bz",
             .lazy = true, // Only fetch when fetch module is used
         },
         // mbedTLS - TLS for libcurl, and WebCrypto's PSA/RSA/NIST-KW: the

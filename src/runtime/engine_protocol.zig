@@ -982,6 +982,20 @@ pub const HostHooks = struct {
     /// agent the host keeps no clusters for): no realm of the agent names an
     /// agent cluster, and nothing is checked.
     agentClusterOf: ?*const fn (host: ?*anyopaque, realm: Context) u64 = null,
+    /// The partition of `realm`'s scripts: an engine that keeps what a text compiled to, for the next script of the same text
+    /// (`ScriptHostDefined`), hands it to a script of another realm only where the two realms' partitions are the same bytes.
+    /// So a page cannot learn what another site's page has run from how long its own copy takes to compile. Asked before each
+    /// compile - a script's, a module's, an event handler's - on the agent's thread, and BORROWED until the host runs again.
+    /// Runs no script. Null, and "": no partition that the host can name, and the realm shares with nobody, nor do its scripts
+    /// among themselves; not installed: so it is for every realm of the agent.
+    ///
+    /// A host's answer is the origin and the top-level site together. No standard says it, since no standard has such a cache.
+    /// Gecko's key is the partitioned principal, which is both (dom/script/SharedScriptCache.cpp ScriptHashKey::KeyEquals, in a
+    /// process of one site); Blink has no key and keeps V8's cache apart by its processes, one for a site, whichever site is at
+    /// the top; JavaScriptCore's has the host name of the script's own URL (parser/SourceCodeKey.h), and nothing of the page,
+    /// in a process that a page shares with its frames of other sites. Crane has all of a Browser's tabs in one agent, so it
+    /// needs a key, and Gecko's says the most.
+    scriptPartition: ?*const fn (host: ?*anyopaque, realm: Context) ?[]const u8 = null,
     /// HTML 3.2.3 "HTML element constructors" [html_constructor]: the
     /// overridden constructor steps of an [HTMLConstructor] interface (its
     /// generated `Meta.html_constructor`), split across the seam - two host
@@ -1220,14 +1234,21 @@ pub const StringCompilation = struct {
 /// HostEnsureCanCompileStrings's answer.
 pub const StringCompilationVerdict = enum { allowed, blocked };
 
-/// HostLoadImportedModule's referrer: the [[HostDefined]] of the script or
+/// What the host defines of a script or a module for the import()s in it - the part of its [[HostDefined]] that
+/// HostLoadImportedModule reads of a referencing script: the base URL and the fetch options. Bytes that the engine keeps with
+/// the script, as long as anything the script made can run, and reads nothing in. Two scripts of one agent with the same text,
+/// URL, position, muted-errors flag and bytes may be one compiled script, whichever documents of one partition they are of
+/// (`HostHooks.scriptPartition`; GitHub #1973): so they say what an import() asks, and never who asks, such as an address.
+/// Blink's are its ReferrerScriptInfo's fields.
+pub const ScriptHostDefined = []const u8;
+
+/// HostLoadImportedModule's referrer: what the host defined of the script or
 /// module whose `import()` this is, or none.
 pub const ImportReferrer = union(enum) {
-    /// A module record's `host_defined` (parseModule).
-    module: *anyopaque,
     /// A classic script's `host_defined` (runClassicScript,
-    /// evaluateClassicScript*): the host resolves against its base URL.
-    script: *anyopaque,
+    /// evaluateClassicScript*) or a module's `referrer` (parseModule), BORROWED for the call: the host resolves against the
+    /// base URL it names.
+    script: ScriptHostDefined,
     /// [[ScriptOrModule]] is null (an event handler, eval, a timer's string
     /// handler): the host uses the current settings object's API base URL.
     realm,
@@ -2805,25 +2826,24 @@ pub inline fn inspectorStackTrace(agent: *Agent, max_frames: u32, allocator: std
 // ============================================================================
 
 /// HTML "run a classic script": what it throws is reported, then script is
-/// cleaned up after. `host_defined` is the host's classic script (the
-/// referrer an `import()` from it names), BORROWED for as long as the script
-/// can run - pending `import()`s included; null for none.
+/// cleaned up after. `host_defined` is what an `import()` from the script
+/// names as its referrer, BORROWED for the call; null for none.
 ///
 /// A script the host's abort ended (HTML 8.1.4.5: "abort the script without
 /// an exception") is not reported: ScriptAborted, as is every classic-script
 /// operation's, a killed agent's refusal included (GitHub #612). V8 and
 /// Blink report no termination either (Isolate::ReportPendingMessages;
 /// v8_initializer.cc MessageHandlerInMainThread).
-pub inline fn runClassicScript(realm: Context, source: ScriptSource, url: []const u8, host_defined: ?*anyopaque, reporter: Reporter) Error!void {
+pub inline fn runClassicScript(realm: Context, source: ScriptSource, url: []const u8, host_defined: ?ScriptHostDefined, reporter: Reporter) Error!void {
     runtime.native_holds.assertNone(realm.agent, "runClassicScript");
     return impl.runClassicScript(realm, source, url, host_defined, reporter);
 }
 
 /// The classic script's host record and muted-errors flag (HTML 8.1.4.1).
-/// The record is borrowed as for runClassicScript; the flag is copied into
+/// The first is borrowed as for runClassicScript; the flag is copied into
 /// the script and applies to later calls into its functions too.
 pub const ClassicScriptOptions = struct {
-    host_defined: ?*anyopaque = null,
+    host_defined: ?ScriptHostDefined = null,
     muted_errors: bool = false,
     /// HTML "run a classic script" step 3 - Long Animation Frames "record
     /// classic script execution start time" - which comes after "create a
@@ -2866,7 +2886,7 @@ pub inline fn runClassicScriptWithOptions(realm: Context, source: ScriptSource, 
 ///   engine clears the exception and the call fails with MutedScriptError;
 ///   the host throws the NetworkError.
 /// `host_defined` is as runClassicScript's.
-pub inline fn runClassicScriptRethrowingErrors(realm: Context, source: ScriptSource, url: []const u8, host_defined: ?*anyopaque, muted_errors: bool) Error!void {
+pub inline fn runClassicScriptRethrowingErrors(realm: Context, source: ScriptSource, url: []const u8, host_defined: ?ScriptHostDefined, muted_errors: bool) Error!void {
     runtime.native_holds.assertNone(realm.agent, "runClassicScriptRethrowingErrors");
     return impl.runClassicScriptRethrowingErrors(realm, source, url, host_defined, muted_errors);
 }
@@ -2874,7 +2894,7 @@ pub inline fn runClassicScriptRethrowingErrors(realm: Context, source: ScriptSou
 /// A classic script's completion value - for host scripts (the harness,
 /// WebDriver, the REPL) and HTML "evaluate a javascript: URL". What it throws
 /// is reported, and the call fails with ExceptionReported. OWNED.
-pub inline fn evaluateClassicScript(realm: Context, source: ScriptSource, url: []const u8, host_defined: ?*anyopaque, reporter: Reporter) Error!Owned {
+pub inline fn evaluateClassicScript(realm: Context, source: ScriptSource, url: []const u8, host_defined: ?ScriptHostDefined, reporter: Reporter) Error!Owned {
     runtime.native_holds.assertNone(realm.agent, "evaluateClassicScript");
     return impl.evaluateClassicScript(realm, source, url, host_defined, reporter);
 }
@@ -2882,7 +2902,7 @@ pub inline fn evaluateClassicScript(realm: Context, source: ScriptSource, url: [
 /// As evaluateClassicScript, the completion value then ECMAScript
 /// ToString'd: OWNED, allocated with `allocator`. What the script or ToString
 /// throws is reported, and the call fails.
-pub inline fn evaluateClassicScriptToString(realm: Context, source: ScriptSource, url: []const u8, host_defined: ?*anyopaque, allocator: std.mem.Allocator, reporter: Reporter) Error![]u8 {
+pub inline fn evaluateClassicScriptToString(realm: Context, source: ScriptSource, url: []const u8, host_defined: ?ScriptHostDefined, allocator: std.mem.Allocator, reporter: Reporter) Error![]u8 {
     runtime.native_holds.assertNone(realm.agent, "evaluateClassicScriptToString");
     return impl.evaluateClassicScriptToString(realm, source, url, host_defined, allocator, reporter);
 }
@@ -3085,13 +3105,30 @@ pub inline fn functionDefinitionLocation(realm: Context, function: JSValue, allo
     return impl.functionDefinitionLocation(realm, function, allocator);
 }
 
+/// A JavaScript module's [[HostDefined]].
+pub const ModuleHostDefined = struct {
+    /// The host's module script, handed back for import.meta (HostHooks.importMetaUrl) as long as the record is the host's.
+    module: *anyopaque,
+    /// What an `import()` in the module names as its referrer, BORROWED for the call.
+    referrer: ScriptHostDefined,
+};
+
 /// ECMAScript ParseModule. `start` is where `source` starts in its resource
 /// (an inline module script's text in its document; `.{}` for a module of
-/// its own), as `SourcePosition` says. `host_defined` is the host's, handed
-/// back to its hooks.
-pub inline fn parseModule(realm: Context, source: []const u8, start: SourcePosition, url: []const u8, host_defined: ?*anyopaque) Error!ParseResult {
+/// its own), as `SourcePosition` says.
+pub inline fn parseModule(realm: Context, source: []const u8, start: SourcePosition, url: []const u8, host_defined: ?ModuleHostDefined) Error!ParseResult {
     comptime gate(.module_scripts, "parseModule");
     return impl.parseModule(realm, source, start, url, host_defined);
+}
+
+/// `parseModule` of a resource whose text, `source`, another thread has parsed
+/// as a module's (`scriptStreamBegin`): it is exactly what was pushed. The
+/// record is made from that parse where it has ended, and from `source` where
+/// it was rejected or has not. The stream stays its owner's, who releases it
+/// after the call.
+pub inline fn parseStreamedModule(realm: Context, source: []const u8, stream: *ScriptStream, url: []const u8, host_defined: ?ModuleHostDefined) Error!ParseResult {
+    comptime gate(.module_scripts, "parseStreamedModule");
+    return impl.parseStreamedModule(realm, source, stream, url, host_defined);
 }
 
 /// HTML "create a JSON module script": ParseJSONModule.
@@ -3104,7 +3141,7 @@ pub inline fn parseJSONModule(realm: Context, source: []const u8, url: []const u
 /// Module Record whose only export, "default", is `value` (BORROWED) once
 /// it is evaluated - what HTML "create a CSS module script" step 6 makes of
 /// the constructed CSSStyleSheet. `url` names the module (its resource
-/// name); `host_defined` is the host's, as for parseModule. The record is
+/// name); `host_defined` is the host's module script, as ModuleHostDefined.module. The record is
 /// OWNED (releaseModuleRecord).
 pub inline fn createDefaultExportSyntheticModule(realm: Context, value: JSValue, url: []const u8, host_defined: ?*anyopaque) Error!*ModuleRecord {
     comptime gate(.module_scripts, "createDefaultExportSyntheticModule");
@@ -4187,8 +4224,8 @@ pub inline fn parseTextAsScript(agent: *Agent, source_text: []const u8) error{ N
 /// text's end. OWNED by the caller from `scriptStreamBegin` until
 /// `scriptStreamRelease`.
 ///
-/// And the parse of a script that is going to run (`ScriptSource.parsed`): the
-/// agent's thread then only finishes it, however large it is. V8: 5 M
+/// And the parse of a script that is going to run (`ScriptSource.parsed`, and
+/// `parseStreamedModule`): the agent's thread then only finishes it, however large it is. V8: 5 M
 /// instructions for 42 scripts of 5.9 MB, against 653 M compiled here.
 ///
 /// Threading: every operation on the agent's thread. The parse itself runs
@@ -4204,6 +4241,9 @@ pub inline fn parseTextAsScript(agent: *Agent, source_text: []const u8) error{ N
 /// still running and waits for it, a bounded wait; a stream its owner holds
 /// past that is a shell, rejected, that only `scriptStreamRelease` frees.
 pub const ScriptStream = opaque {};
+
+/// What a text is parsed as: ParseText's goal symbol.
+pub const ScriptStreamKind = enum { script, module };
 
 pub const ScriptStreamState = enum(u8) {
     /// It waits for text, or is still parsing what it has.
@@ -4226,14 +4266,14 @@ pub const ScriptStreamEnded = struct {
     steps: *const fn (context: *anyopaque) void,
 };
 
-/// Start a streaming parse of a classic Script for `agent`, and tell `ended`
-/// when it has stopped; null for an owner that asks (`scriptStreamState`).
+/// Start a streaming parse of a classic Script, or of a Module, for `agent`,
+/// and tell `ended` when it has stopped; null for an owner that asks (`scriptStreamState`).
 /// Busy: the process runs as many as it allows (four) - ask again later.
 /// NotSupported where the adapter has none (JavaScriptCore with no engine
 /// linked, QuickJS, the test adapter): the caller parses the whole text with
 /// `parseTextAsScript`, or where it runs.
-pub inline fn scriptStreamBegin(agent: *Agent, ended: ?ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*ScriptStream {
-    return impl.scriptStreamBegin(agent, ended);
+pub inline fn scriptStreamBegin(agent: *Agent, kind: ScriptStreamKind, ended: ?ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*ScriptStream {
+    return impl.scriptStreamBegin(agent, kind, ended);
 }
 
 /// More text: UTF-8 in whole code points, copied. Never blocks. A stream that
@@ -5037,6 +5077,14 @@ pub inline fn structuredDeserialize(realm: Context, bytes: []const u8) Error!Own
 /// result's `platform_objects`, by index. OWNED (`allocator`).
 pub inline fn structuredSerializeWithTransfer(realm: Context, value: JSValue, transfer_list: []const JSValue, check: TransferableCheck, check_data: ?*anyopaque, allocator: std.mem.Allocator) Error!SerializedWithTransfer {
     return impl.structuredSerializeWithTransfer(realm, value, transfer_list, check, check_data, allocator);
+}
+
+/// What StructuredDeserialize gives in `realm` of what StructuredSerialize makes of `value` there, one after the other with nothing between and no transfer list
+/// (HTML 2.7.10 structuredClone), where the engine can make it of the value itself: plain data through and through - objects and arrays of the realm's own with
+/// nothing but data in them, texts, numbers, dates, and platform objects whose record needs nothing of the engine's. OWNED. Null for any other value, with nothing
+/// done that script can see and nothing thrown: it goes through its record. No script runs. An adapter may answer null for all.
+pub inline fn clonePlainData(realm: Context, value: JSValue) Error!?Owned {
+    return impl.clonePlainData(realm, value);
 }
 
 /// StructuredDeserializeWithTransfer into `realm` (targetRealm): its

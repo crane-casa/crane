@@ -164,6 +164,11 @@ pub const Process = struct {
         return .{ .snapshot = start.owned };
     }
 
+    /// The process opens an https page before long: what its platform trusts is read from now on, on another thread (fetch/network/trust_ahead.zig).
+    pub fn expectSecureConnection(_: *Process) void {
+        @import("fetch").network.trust_ahead.begin();
+    }
+
     /// End the process, after its last Browser: the engine forgets the
     /// snapshot, which is freed. V8 keeps its platform until exit.
     pub fn deinit(self: *Process) void {
@@ -240,7 +245,7 @@ fn parseTextAsScript(agent: *anyopaque, source_text: []const u8) error{ NotSuppo
 
 fn scriptStreamBegin(agent: *anyopaque) error{ NotSupported, Busy, OutOfMemory }!*anyopaque {
     // Fetch asks: its request is still open, and looks at each turn.
-    return @ptrCast(try engine.scriptStreamBegin(@ptrCast(agent), null));
+    return @ptrCast(try engine.scriptStreamBegin(@ptrCast(agent), .script, null));
 }
 
 fn scriptStreamPush(_: *anyopaque, stream: *anyopaque, utf8: []const u8) error{OutOfMemory}!void {

@@ -190,6 +190,9 @@ pub const ReadPathCounts = struct {
     /// its global (`document`, `window`, `self`, `frames`): run only for a
     /// call of the getter itself, never for a property read.
     window_cached_getter_calls: u64 = 0,
+    /// The promises that specifications' steps had made with what settles them (protocol.createPromise): one that no page can have is none that is needed
+    /// (tests/v8/sites2_pipe_promises_test.zig).
+    promises_made: u64 = 0,
     /// GitHub #659, #948: the sequence conversions
     /// (protocol_conversions.createSequence; direct_members.answerOfList)
     /// that read an Array by index because its iteration is the default one,
@@ -271,6 +274,8 @@ pub const ReadPathCounts = struct {
     /// GitHub #764: the reads of a kept attribute answered with the object its
     /// node has, and the objects made for one (held_objects.returnedKept).
     kept_reads: DebugCount = debug_zero,
+    /// GitHub #1973: the scripts and modules whose text, URL, place and referrer V8 had compiled before, for whichever document.
+    scripts_compiled_before: DebugCount = debug_zero,
     kept_objects_made: DebugCount = debug_zero,
     /// Objects of numbers that became the wrapper of an instance (number_objects.zig `become`).
     number_objects_bound: DebugCount = debug_zero,
@@ -1077,6 +1082,15 @@ pub fn agentClusterOf(isolate: *ffi.Isolate, realm: Context) u64 {
     return call(record.host, realm);
 }
 
+/// HostHooks.scriptPartition for `realm` of the agent whose isolate this is: whose scripts one of the realm's may share a compiled
+/// form with, BORROWED until the host runs again. "" - nobody's - where the host names none, for an agent without the hook, and for
+/// an isolate createAgent did not make.
+pub fn scriptPartitionOf(isolate: *ffi.Isolate, realm: Context) []const u8 {
+    const record = callbackRecordOf(isolate) orelse return "";
+    const call = record.hooks.scriptPartition orelse return "";
+    return call(record.host, realm) orelse "";
+}
+
 /// HostHooks.recordTimingInfoForUserCallback of the agent whose isolate this
 /// is (Long Animation Frames 4.1): `function` is the callback about to run,
 /// BORROWED for the call, in its associated realm `relevant` (null - a realm
@@ -1208,6 +1222,7 @@ const TestHooks = struct {
             @export(&holdScriptStreams, .{ .name = "crane_test_hold_script_streams" });
             @export(&holdScriptStreamEnds, .{ .name = "crane_test_hold_script_stream_ends" });
             @export(&liveScriptStreams, .{ .name = "crane_test_live_script_streams" });
+            @export(&scriptStreamSlots, .{ .name = "crane_test_script_stream_slots" });
         }
     }
 
@@ -1228,6 +1243,11 @@ const TestHooks = struct {
     fn liveScriptStreams(agent: *anyopaque) callconv(.c) usize {
         const record = recordOf(@ptrCast(@alignCast(agent))) orelse return 0;
         return record.script_streams.count;
+    }
+
+    /// How many texts that are all there the process's threads parse at a time.
+    fn scriptStreamSlots() callconv(.c) usize {
+        return @intCast(ffi.v8_ScriptStream_SlotsOfWhole());
     }
 
     fn dropNothing(_: ?*anyopaque) callconv(.c) void {}

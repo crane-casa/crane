@@ -85,6 +85,11 @@ pub const InternalPromise = struct {
         self.dropWaiting();
     }
 
+    /// Whether `deinit` has nothing to do: no steps wait, and it keeps no result.
+    pub fn holdsNothing(self: *const InternalPromise) bool {
+        return self.first == null and self.result == null;
+    }
+
     /// "Set the slot to a new promise": this one again, pending. What waited
     /// on the promise it was has been settled, or is dropped.
     pub fn renew(self: *InternalPromise) void {
@@ -261,6 +266,11 @@ pub const InternalPromise = struct {
 
         pub fn init(realm: Context, object: *Instance, steps: *const Steps) Reaction {
             return .{ .steps = steps, .object = object, .generation = SlabAllocator.generationOf(object), .realm = realm };
+        }
+
+        /// The steps wait for something that is no slot of an object's, and that has settled now: with `reason` (BORROWED) where it was rejected.
+        pub fn settled(self: *Reaction, reason: ?JSValue) void {
+            self.queue(if (reason) |r| .{ .reason = r } else null);
         }
 
         /// The microtask of a settled promise's reaction.

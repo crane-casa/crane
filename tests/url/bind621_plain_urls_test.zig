@@ -50,6 +50,10 @@ const whole = [_][2][]const u8{
     .{ "ftp://a.b:21#x", "ftp://a.b/#x" },
     .{ "https://localhost:/x", "https://localhost/x" },
     .{ "https://a..b./", "https://a..b./" },
+    // An IPv4 address as the serializer writes one: a program on the machine itself, a development server above all.
+    .{ "http://127.0.0.1:8000/a?b#c", "http://127.0.0.1:8000/a?b#c" },
+    .{ "https://1.2.3.4", "https://1.2.3.4/" },
+    .{ "http://0.10.255.200:80/x", "http://0.10.255.200/x" },
     .{ "https://a-b.test/a/./b/../c/..", "https://a-b.test/a/" },
     .{ "https://a.test/%2e/%2E%2e/.%2E/x", "https://a.test/x" },
     .{ "https://a.test/..", "https://a.test/" },
@@ -105,7 +109,8 @@ const references = [_][2][]const u8{
 const left = [_][]const u8{
     "https://a.te\tst/",      "https://a.test/a\nb",      "https://a.test/?a\rb",   "HTTPS://a.test/",      "Data:,x",
     "https://A.test/",        "https:a.test/",            "https:/a.test/",         "https:///a.test/",     "https:\\\\a.test/",
-    "https://",               "https://?x",               "https://user@a.test/",   "https://a.test:1:2/",  "https://1.2.3.4/",
+    "https://",               "https://?x",               "https://user@a.test/",   "https://a.test:1:2/",  "https://1.2.3.4./",
+    "https://1.2.3/",         "https://1.2.3.256/",       "https://1.2.3.04/",      "https://1.2.3.4.5/",   "https://1..3.4/",
     "https://0x7f.1/",        "https://a.1/",             "https://a.0x/",          "https://a.4x./",       "https://[::1]/",
     "https://xn--bcher-kva/", "https://a.xn--bcher-kva/", "https://b\u{fc}cher/",   "https://a%2eb/",       "https://a_b/",
     "https://a.test:65536/",  "https://a.test:x/",        "https://a.test:000080/", "file:///a",            "foo:/a",
@@ -183,7 +188,7 @@ const Bases = struct {
 
 const Words = []const []const u8;
 const beginnings: Words = &.{ "https://", "https://", "https://", "http://", "ws://", "wss://", "ftp://", "file://", "HTTPS://", "https:", "https:/", "https:///", "//", "//", "/", "./", "../", "", "", "", " https://", "foo://", "foo:", "data:", "javascript:", "Data:", "http:\\\\" };
-const hosts: Words = &.{ "example.test", "a.b", "a", "a.b.", "a..b", "a-b.c-d", "-", ".", "..", "xn--a", "a.xn--bcher-kva", "xn--", "xn-a", "1.2.3.4", "1", "1.", "a.1", "a.1.", "1.a", "0x1", "a.0x1", "A.b", "a%41", "[::1]", "[1:2::3]", "b\u{fc}cher", "a_b", "a b", "a@b", "a:b@c", "", "a.b\t" };
+const hosts: Words = &.{ "example.test", "a.b", "a", "a.b.", "a..b", "a-b.c-d", "-", ".", "..", "xn--a", "a.xn--bcher-kva", "xn--", "xn-a", "1.2.3.4", "127.0.0.1", "0.0.0.0", "1.2.3.256", "1.2.3.1000", "01.2.3.4", "1.2.3.4.", "1.2.3", "1.2.3.4.5", "1.2..4", "a.2.3.4", "1.2.3.0x4", "1", "1.", "a.1", "a.1.", "1.a", "0x1", "a.0x1", "A.b", "a%41", "[::1]", "[1:2::3]", "b\u{fc}cher", "a_b", "a b", "a@b", "a:b@c", "", "a.b\t" };
 const ports: Words = &.{ "", "", "", "", ":", ":80", ":443", ":21", ":8080", ":0", ":00080", ":000080", ":65535", ":65536", ":99999", ":8a", ":8:8", ": 8" };
 const segments: Words = &.{ "a", "b", "abc.html", "", ".", "..", "...", "%2e", "%2E%2e", ".%2e", "%2", "%", "%zz", "a b", "\u{e9}", "a:b", "C:", "C|", "a;b=c", "~!$&'()*+,", "{", "`", "^", "|", "\"", "<", "\\", "a\\b", "a\nb", "\x7f", "\x1f" };
 const queries: Words = &.{ "", "", "", "?", "?a=b", "?a=b&c=d", "?a'b", "?a b", "?\u{e9}", "?a?b/c", "?%", "?{|}^`", "?<", "?a\\b", "?\x7f" };

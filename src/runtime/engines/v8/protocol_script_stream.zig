@@ -7,8 +7,9 @@
 //! syntax error as soon as its parser reaches one.
 //!
 //! And the parse of a script that is going to run, off the thread that runs
-//! it (engine.ScriptSource.parsed; GitHub #1369): `takeEnded` hands the
-//! finished parse to the compile.
+//! it (engine.ScriptSource.parsed; GitHub #1369), or of a module
+//! (engine.parseStreamedModule): `takeEnded` hands the finished parse to
+//! the compile.
 //!
 //! Each stream is V8's streaming task (v8_wrapper.cpp CraneScriptStream) run
 //! on a platform thread of its own (platform.spawnThread), which blocks in
@@ -22,10 +23,12 @@
 //! a released stream can be reaped and its slot is free.
 //!
 //! Bounds ([ruling orb1-18]):
-//! - Threads: a stream holds one of the process's four slots
-//!   (v8_wrapper.cpp kScriptStreamSlots) from its begin until its parse
-//!   stops; a fifth begin is Busy, and Fetch's check waits for a slot or
-//!   parses the whole body at its end. Never one thread per response. The
+//! - Threads: a stream holds one of the process's slots (v8_wrapper.cpp
+//!   scriptStreamSlots) from its begin until its parse stops: four for
+//!   Fetch's checks, and for a text that is all there (`Stream.ended`) as
+//!   many as V8 has worker threads. One more is Busy, and Fetch's check
+//!   waits for a slot or parses the whole body at its end. Never one thread
+//!   per response. The
 //!   thread is joined when the stream is freed, not when its parse is seen to
 //!   have stopped: a thread takes some tenths of a millisecond to end, in
 //!   which the page would wait for nothing.
@@ -287,7 +290,7 @@ pub const EndReport = struct {
 };
 
 /// engine.scriptStreamBegin.
-pub fn scriptStreamBegin(agent: *engine.Agent, ended: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
+pub fn scriptStreamBegin(agent: *engine.Agent, kind: engine.ScriptStreamKind, ended: ?engine.ScriptStreamEnded) error{ NotSupported, Busy, OutOfMemory }!*engine.ScriptStream {
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
     const record = protocol_agents.recordOf(isolate) orelse return error.NotSupported;
     const list = &record.script_streams;
@@ -300,7 +303,7 @@ pub fn scriptStreamBegin(agent: *engine.Agent, ended: ?engine.ScriptStreamEnded)
     if (entered) ffi.v8_Isolate_Enter(isolate);
     defer if (entered) ffi.v8_Isolate_Exit(isolate);
     var status: c_int = 0;
-    const native = ffi.v8_ScriptStream_New(isolate, ended != null, &status) orelse return switch (status) {
+    const native = ffi.v8_ScriptStream_New(isolate, ended != null, kind == .module, &status) orelse return switch (status) {
         -1 => error.Busy,
         else => error.OutOfMemory,
     };
@@ -355,7 +358,7 @@ pub fn scriptStreamFinish(agent: *engine.Agent, handle: *engine.ScriptStream, so
     };
 }
 
-/// V8's side of a parse that has read its text to the end, for the one script that V8 makes of it; null for any other: one that stopped at an error, or has not
+/// V8's side of a parse that has read its text to the end, for the one script or module that V8 makes of it; null for any other: one that stopped at an error, or has not
 /// stopped, one that a script was made of already, and a shell.
 pub fn takeEnded(handle: *engine.ScriptStream) ?*ffi.ScriptStream {
     const stream = Stream.of(handle);

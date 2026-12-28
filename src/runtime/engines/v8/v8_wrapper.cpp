@@ -231,7 +231,7 @@ struct PlatformStart {
     /// its process runs with.
     int64_t flag_writes = 0;
     /// How many streaming parses (engine.scriptStream*, lane orb1) hold one
-    /// of the process's kScriptStreamSlots: claimed by v8_ScriptStream_New,
+    /// of the process's slots (scriptStreamSlots): claimed by v8_ScriptStream_New,
     /// given back by the parse's own thread when the parse has stopped
     /// (v8_ScriptStream_Run) - so at most that many parses run ([ruling
     /// orb1-18]), beside threads that have only their end left.
@@ -1620,10 +1620,22 @@ V8ErrorInfo* v8_Exception_GetErrorInfo(Global<Context>* context, Global<Value>* 
 // These "_Safe" variants wrap V8 operations with TryCatch to capture exception
 // details when operations fail. This enables proper error reporting in Zig.
 
+/// What the host says of a script or a module that is compiled (ffi.zig
+/// ScriptHostDefined): what an import() in it names as its referrer, whose
+/// scripts it may share a compiled form with, and its muted errors.
+struct V8ScriptHostDefined {
+    const char* referrer;
+    size_t referrer_len;
+    const char* partition;
+    size_t partition_len;
+    bool muted_errors;
+};
+
 /// Result structure for safe script compilation
 struct V8ScriptCompileResult {
     Global<Script>* script;      // nullptr if compilation failed
     V8ErrorInfo* error;          // nullptr if compilation succeeded
+    bool compiled_before;        // V8 had the text compiled (compileClassicScript)
 };
 
 /// Result structure for safe script execution
@@ -1642,6 +1654,7 @@ struct V8FunctionCallResult {
 struct V8ModuleCompileResult {
     Global<Module>* module;      // nullptr if compilation failed
     V8ErrorInfo* error;          // nullptr if compilation succeeded
+    bool compiled_before;        // as V8ScriptCompileResult's
 };
 
 /// Result structure for safe module evaluation
@@ -2420,6 +2433,16 @@ Global<Value>* v8_ArrayBuffer_Allocate(size_t byte_length) {
     Local<ArrayBuffer> ab;
     if (!ArrayBuffer::MaybeNew(isolate, byte_length).ToLocal(&ab)) return nullptr;
     return trackHandle(new Global<Value>(isolate, ab));
+}
+
+/// A new ArrayBuffer with a copy of `length` bytes, for which no zeros are written before. nullptr where there is no memory for it.
+Global<Value>* v8_ArrayBuffer_OfBytes(const uint8_t* bytes, size_t length) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<ArrayBuffer> buffer;
+    if (!ArrayBuffer::MaybeNew(isolate, length, BackingStoreInitializationMode::kUninitialized).ToLocal(&buffer)) return nullptr;
+    if (length != 0) memcpy(buffer->Data(), bytes, length);
+    return trackHandle(new Global<Value>(isolate, buffer));
 }
 
 /// Streams § 8.3 CanTransferArrayBuffer(O), for an ArrayBuffer `buffer`.
@@ -6750,6 +6773,19 @@ struct IsolateData {
     /// The objects and arrays read as pairs of texts in one go (readPairs,
     /// iteratesAsMade; v8_Debug_PlainPairsRead, for tests; COUNT_FOR_TESTS).
     uint64_t plain_pairs_read = 0;
+    /// The clones made of plain data where it is (v8_Value_ClonePlainData; v8_Debug_PlainClones, for tests; COUNT_FOR_TESTS), and whether what they ask of maps is there
+    /// (readsCloneFacts).
+    uint64_t plain_clones = 0;
+    MapFacts clone_facts = MapFacts::kNotAsked;
+    /// What an array has where it has nothing, compressed: one object of V8's own that no collection moves. Known with `clone_facts`.
+    uint32_t hole = 0;
+    /// The Object.prototype and the Array.prototype of the realm whose plain data was cloned last, compressed, as they were since `collection` (PlainClone).
+    struct {
+        uint32_t context = 0;
+        uint32_t object = 0;
+        uint32_t array = 0;
+        uint32_t collection = 0;
+    } cloned_in;
     /// The maps of the platform objects that were gone over last (iteratesAsMade).
     static constexpr size_t kIterationReads = 2;
     IterationReads iteration_reads[kIterationReads];
@@ -16542,6 +16578,9 @@ struct MapFacts {
     }
     uint32_t ownNames() const { return (bits >> 10) & 0x3FF; }
     bool inDictionary() const { return bits & (1u << 21); }
+    /// Whether another object may have it: its objects take new members (is_extensible, bit 27), it is no prototype's, which each has for itself (bit 20),
+    /// and none that V8 gives its objects another for (is_deprecated, bit 24). `readsCloneFacts` asks V8.
+    bool isForClones() const { return (bits & (1u << 27 | 1u << 24 | 1u << 20)) == 1u << 27; }
 };
 
 V8_INLINE static internal::Address taggedAddress(Local<Value> value) {
@@ -16589,6 +16628,11 @@ struct PropertyFacts {
     bool isField() const { return (bits & (1u << 0 | 1u << 5)) == 0; }
     /// Whether a `for` over the object meets it.
     bool isEnumerable() const { return (bits & (1u << 3)) == 0; }
+    /// Whether it may be written, and whether it may be taken away too (READ_ONLY and DONT_DELETE, the first and the third of the three), and whether its field has a
+    /// box of its object's own, which a write writes into (RepresentationField, bits 6 to 8: kDouble). `readsCloneFacts` asks V8.
+    bool isWritable() const { return (bits & (1u << 2)) == 0; }
+    bool isFree() const { return (bits & (1u << 2 | 1u << 4)) == 0; }
+    bool isDouble() const { return ((bits >> 6) & 7) == 2; }
     /// Where the field is, of a property that is one.
     FieldPlace place() const {
         const uint16_t word = static_cast<uint16_t>((bits >> 9) & 0x7FF);
@@ -16674,6 +16718,9 @@ V8_INLINE static uint32_t elementsOf(internal::Address object) {
 static constexpr int kPackedSmis = 0;
 static constexpr int kPacked = 2;
 static constexpr int kHoley = 3;
+/// PACKED_DOUBLE_ELEMENTS and HOLEY_DOUBLE_ELEMENTS, whose items are numbers side by side. The kinds above are of arrays that do not take every write.
+static constexpr int kPackedDoubles = 4;
+static constexpr int kHoleyDoubles = 5;
 V8_INLINE static int elementsKindOf(internal::Address object) {
     return internal::Internals::ReadRawField<uint8_t>(mapOf(object), internal::Internals::kMapInstanceTypeOffset + 3) >> 2;
 }
@@ -17364,6 +17411,36 @@ static int readPairs(Isolate* isolate, Local<Value> value, char* text, uint32_t 
     return count;
 }
 
+/// The texts that `value`, a plain array of them, is for a sequence, each the `name` of one of `texts`: how many, or kNotPlain, with nothing done that
+/// anybody can tell.
+static int readTexts(Isolate* isolate, Local<Value> value, char* text, uint32_t size, PairRead* texts, uint32_t most) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !value->IsArray()) return kNotPlain;
+    Local<Context> context = isolate->GetCurrentContext();
+    Local<Array> list = value.As<Array>();
+    if (!iteratesByDefault(isolate, list) || !readsMapFacts(isolate, context, record)) return kNotPlain;
+    const uint32_t count = list->Length();
+    if (count > most || (count != 0 && elementsKindOf(taggedAddress(list)) > kHoley)) return kNotPlain;
+    TextRoom room{text, size};
+    for (uint32_t i = 0; i < count; i++) {
+        if (!room.take(isolate, elementAt(taggedAddress(list), i), &texts[i].name, &texts[i].name_length)) return kNotPlain;
+    }
+#if CRANE_FOR_TESTS
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    for (uint32_t i = 0; i < count; i++) {
+        Local<Value> item;
+        Local<String> said;
+        if (!list->Get(context, i).ToLocal(&item) || !item->ToString(context).ToLocal(&said)) return static_cast<int>(count);  // The agent is ending.
+        const String::Utf8Value wanted(isolate, said);
+        if (wanted.length() == static_cast<size_t>(texts[i].name_length) && memcmp(*wanted, text + texts[i].name, texts[i].name_length) == 0) continue;
+        fprintf(stderr, "v8_wrapper: the texts read of an array in one go are not those that it has\n");
+        abort();
+    }
+    record->plain_pairs_read++;
+#endif
+    return static_cast<int>(count);
+}
+
 /// WebIDL 3.2.18 step 4 (ffi.v8_Dictionary_Read): `dictionary`'s members from
 /// `first` on, each step 4.1.4.1's "? Get(jsDict, key)" and, in the same step,
 /// the ECMAScript operation a boolean or a number begins its conversion with -
@@ -17494,6 +17571,359 @@ int v8_FunctionCallbackInfo_ReadPairs(const FunctionCallbackInfo<Value>* info, i
 int v8_Value_ReadPairs(Isolate* isolate, const Global<Value>* value, char* text, uint32_t size, PairRead* pairs, uint32_t most, bool* listed) {
     HandleScope scope(isolate);
     return readPairs(isolate, value->Get(isolate), text, size, pairs, most, listed);
+}
+/// Argument `index` of the call `info`, a plain array of texts of ASCII (`new Blob(['a', 'b'])`; "PAIRS OF TEXTS"): how many, or kNotPlain,
+/// with nothing done that anybody can tell. Each is the `name` of one of `texts`.
+int v8_FunctionCallbackInfo_ReadTexts(const FunctionCallbackInfo<Value>* info, int index, char* text, uint32_t size, PairRead* texts, uint32_t most) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    return readTexts(isolate, (*info)[index], text, size, texts, most);
+}
+
+// ---- PLAIN DATA, CLONED WHERE IT IS (GitHub #2044) ----
+//
+// `structuredClone(value)` is StructuredSerialize and StructuredDeserialize one after
+// the other, in one realm (HTML 2.7.10). The record between them is nobody's: V8 wrote
+// it as bytes and read them back, some 2,000 instructions for each object of the state
+// of an app. Where the value is plain data through and through, the clone is made of
+// the value itself. What a page can tell of the result is the same: which members an
+// object has and in what order, that each may be written and taken away, which places of
+// an array have nothing in them, and that what is in two places of the value, or inside
+// itself, is so in the clone. Texts and numbers are values, which nobody can tell from
+// copies.
+//
+// It takes two walks over the value, in one order.
+// - The first only looks, at the objects as they lie in memory (`look`): it allocates
+//   nothing, so nothing moves meanwhile and an object is known by its address. It says of
+//   each object how it is to be cloned, and of each place that has one which it is.
+// - The second makes them (`make`), by V8's own calls. Nothing of a page's runs in it, so
+//   the value is what the first walk saw, wherever a collection has put it.
+// An object whose map says that it is plain is cloned with its map (Object::Clone), and
+// so has the shape that the page's code knows; then the objects in it are put into the clone.
+// (V8's clone of an object that has a number with a fraction in a field of its own has
+// the same box for it, which a later write goes to. Such an object is made member by
+// member, and so is one that is frozen, sealed or takes no members, whose clone does.)
+//
+// WHAT SWITCHES IT OFF, for the whole value, which then goes through bytes:
+// - an object that is none of these: one whose prototype is the realm's Object.prototype
+//   and that has no accessor, no member that is not enumerable, no symbol, no private
+//   name and no member by index; an Array of the realm's own with nothing but its items,
+//   which are not frozen; a Date; a platform object that has a clone without the engine
+//   (`PlatformClone`);
+// - more objects, more places for them, or objects deeper in each other than the limits
+//   below.
+//
+// Chrome (SerializedScriptValue), Firefox (StructuredCloneHolder) and Safari
+// (CloneSerializer) write bytes and read them.
+
+/// The clone of a platform object: ffi.zig's PlatformClone mirrors it. `make` answers a
+/// wrapper that is the wrapper cache's, BORROWED, or null: it has none this way. It runs
+/// no script.
+struct PlatformClone {
+    void* data;
+    const Global<Value>* (*make)(void* data, const Global<Value>* object);
+};
+
+extern "C++" {
+class PlainClone {
+public:
+    static constexpr uint32_t kMostObjects = 1024;
+    static constexpr uint32_t kMostPlaces = 8192;
+    static constexpr int kMostDepth = 64;
+
+    PlainClone(Isolate* isolate, Local<Context> context, IsolateData* record, const PlatformClone* platform)
+        : isolate_(isolate), context_(context), record_(record), platform_(platform) {
+        const auto addressOf = [](Local<Data> of) { return static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*of)); };
+        auto& known = record->cloned_in;
+        if (known.context == addressOf(context) && known.collection == record->collection_serial) [[likely]] return;
+        Local<Value> objects = Object::New(isolate)->GetPrototype();
+        Local<Value> arrays = keptArrayPrototype(isolate, context);
+        // (Where they are now, that both are there.)
+        known = {addressOf(context), addressOf(objects), addressOf(arrays), record->collection_serial};
+    }
+
+    /// The clone of `value`, or an empty handle: it is no plain data.
+    MaybeLocal<Value> of(Local<Value> value) {
+        bool object = false;
+        if (!lookIn(taggedAddress(value), 0, &object)) return {};
+        return object ? make(value) : MaybeLocal<Value>(value);
+    }
+
+private:
+    /// How an object is cloned.
+    enum How : uint8_t {
+        kWithMap,   ///< With its map: an object, or an Array.
+        kByMember,  ///< Member by member.
+        kDate,
+        kPlatform,
+        kHasObjects = 0x80,  ///< Beside one of the first two: there are objects in it.
+    };
+
+    /// A list whose first items need no memory of their own.
+    template <typename T, uint32_t kHere>
+    struct List {
+        T here[kHere];
+        std::vector<T> more;
+        uint32_t count = 0;
+
+        void push(T item) {
+            if (count < kHere) {
+                here[count] = item;
+            } else {
+                more.push_back(item);
+            }
+            count++;
+        }
+        T& operator[](uint32_t i) { return i < kHere ? here[i] : more[i - kHere]; }
+    };
+
+    /// Which object is at each address, while nothing moves.
+    struct Seen {
+        struct Entry {
+            uint32_t address;  // Compressed; 0: a free one.
+            uint32_t object;
+        };
+        static constexpr uint32_t kHere = 32;
+        Entry here[kHere] = {};
+        std::vector<Entry> larger;
+        Entry* entries = here;
+        uint32_t size = kHere;
+        uint32_t count = 0;
+
+        /// The object at `address`: `next` when it is a new one, which it has from here.
+        uint32_t find(uint32_t address, uint32_t next) {
+            uint32_t at = placeOf(address, size);
+            for (; entries[at].address != 0; at = (at + 1) & (size - 1)) {
+                if (entries[at].address == address) return entries[at].object;
+            }
+            entries[at] = {address, next};
+            if (++count * 2 > size) grow();
+            return next;
+        }
+
+    private:
+        static uint32_t placeOf(uint32_t address, uint32_t size) { return (address * 0x9E3779B1u >> 8) & (size - 1); }
+
+        void grow() {
+            const uint32_t wide = size * 4;
+            std::vector<Entry> grown(wide);
+            for (uint32_t i = 0; i < size; i++) {
+                if (entries[i].address == 0) continue;
+                uint32_t at = placeOf(entries[i].address, wide);
+                while (grown[at].address != 0) at = (at + 1) & (wide - 1);
+                grown[at] = entries[i];
+            }
+            larger = std::move(grown);
+            entries = larger.data();
+            size = wide;
+        }
+    };
+
+    /// Whether what a place has is a value, which is in the clone as it is. An object is
+    /// none, nor is a Symbol, which has no clone.
+    bool isValue(internal::Address value) const {
+        if (!internal::Internals::HasHeapObjectTag(value)) return true;
+        const int type = internal::Internals::GetInstanceType(value);
+        if (type < internal::Internals::kFirstNonstringType || type == internal::Internals::kOddballType) return true;
+        if (type == internal::Internals::kJSObjectType) return false;
+        return static_cast<uint32_t>(value) == record_->hole || lookAt(&value)->IsNumber() || lookAt(&value)->IsBigInt();
+    }
+
+    /// Look at what a place has. False: the value has no clone this way. `*object`: it is an object.
+    bool lookIn(internal::Address value, int depth, bool* object) {
+        if (isValue(value)) return true;
+        *object = true;
+        return look(value, depth);
+    }
+
+    bool look(internal::Address object, int depth) {
+        if (++places_ > kMostPlaces) return false;
+        const uint32_t next = how_.count;
+        const uint32_t which = seen_.find(static_cast<uint32_t>(object), next);
+        order_.push(static_cast<uint16_t>(which));
+        if (which != next) return true;
+        if (next == kMostObjects || depth == kMostDepth) return false;
+        how_.push(kWithMap);
+        const int type = internal::Internals::GetInstanceType(object);
+        uint8_t how;
+        bool objects = false;
+        if (type == internal::Internals::kJSObjectType) {
+            const internal::Address map = mapOf(object);
+            const MapFacts facts = MapFacts::of(map);
+            if (facts.inDictionary() || static_cast<uint32_t>(prototypeOf(map)) != record_->cloned_in.object || elementsOf(object) != record_->no_elements) return false;
+            how = facts.isForClones() ? kWithMap : kByMember;
+            const uint32_t count = facts.ownNames();
+            for (uint32_t i = 0; i < count; i++) {
+                const OwnProperty property = OwnProperty::at(map, i);
+                if (!property.isPlain() || internal::Internals::GetInstanceType(property.name) >= internal::Internals::kFirstNonstringType) return false;
+                if (property.facts.isDouble() || !property.facts.isFree()) how = kByMember;
+                if (!property.facts.isDouble() && !lookIn(fieldOf(object, property.place()), depth + 1, &objects)) return false;
+            }
+        } else if (type >= internal::Internals::kFirstJSApiObjectType && type <= internal::Internals::kLastJSApiObjectType) {
+            how = kPlatform;
+        } else if (lookAt(&object)->IsArray()) {
+            const internal::Address map = mapOf(object);
+            const MapFacts facts = MapFacts::of(map);
+            const int kind = elementsKindOf(object);
+            // (The one property of its own is its length.)
+            if (kind > kHoleyDoubles || facts.inDictionary() || facts.ownNames() != 1 || !facts.isForClones() || static_cast<uint32_t>(prototypeOf(map)) != record_->cloned_in.array || !OwnProperty::at(map, 0).facts.isWritable()) return false;
+            how = kWithMap;
+            if (kind == kPacked || kind == kHoley) {
+                const uint32_t length = lookAt(&object).As<Array>()->Length();
+                if (length > kMostPlaces - places_) return false;
+                places_ += length;
+                for (uint32_t i = 0; i < length; i++) {
+                    if (!lookIn(elementAt(object, i), depth + 1, &objects)) return false;
+                }
+            }
+        } else if (lookAt(&object)->IsDate()) {
+            how = kDate;
+        } else {
+            return false;
+        }
+        how_[which] = static_cast<uint8_t>(how | (objects ? kHasObjects : 0));
+        return true;
+    }
+
+    /// The clone of `value`, the next object in the order of the first walk. Empty: a
+    /// platform object has none, or V8 gave none (its agent is ending).
+    MaybeLocal<Value> make(Local<Value> value) {
+        const uint32_t which = order_[made_places_++];
+        if (which < made_.count) return made_[which];
+        const bool has_objects = (how_[which] & kHasObjects) != 0;
+        const uint8_t how = how_[which] & static_cast<uint8_t>(~kHasObjects);
+        if (how == kPlatform) {
+            // A handle's word, lent for the call.
+            const void* word = *value;
+            const Global<Value>* theirs = platform_->make(platform_->data, reinterpret_cast<const Global<Value>*>(&word));
+            if (!theirs) return {};
+            made_.push(theirs->Get(isolate_));
+            return made_[which];
+        }
+        if (how == kDate) {
+            Local<Value> date;
+            if (!Date::New(context_, value.As<Date>()->ValueOf()).ToLocal(&date)) return {};
+            made_.push(date);
+            return date;
+        }
+        Local<Object> object = value.As<Object>();
+        Local<Object> clone = how == kWithMap ? object->Clone(isolate_) : Object::New(isolate_);
+        made_.push(clone);
+        // (Below, what lies where is asked again after everything that allocates.)
+        if (object->IsArray()) {
+            const uint32_t length = has_objects ? object.As<Array>()->Length() : 0;
+            for (uint32_t i = 0; i < length; i++) {
+                const internal::Address item = elementAt(taggedAddress(object), i);
+                if (isValue(item)) continue;
+                Local<Value> theirs;
+                if (!make((Local<Value>::New)(isolate_, lookAt(&item))).ToLocal(&theirs) || !clone->CreateDataProperty(context_, i, theirs).FromMaybe(false)) return {};
+            }
+            return clone;
+        }
+        if (how == kWithMap && !has_objects) return clone;
+        const uint32_t count = MapFacts::of(mapOf(taggedAddress(object))).ownNames();
+        for (uint32_t i = 0; i < count; i++) {
+            const OwnProperty property = OwnProperty::at(mapOf(taggedAddress(object)), i);
+            const internal::Address field = fieldOf(taggedAddress(object), property.place());
+            const bool is_double = property.facts.isDouble();
+            const bool is_value = is_double || isValue(field);
+            if (is_value && how == kWithMap) continue;
+            Local<Name> name = (Local<Value>::New)(isolate_, lookAt(&property.name)).As<Name>();
+            Local<Value> theirs;
+            if (is_double) {
+                theirs = Number::New(isolate_, lookAt(&field).As<Number>()->Value());
+            } else {
+                theirs = (Local<Value>::New)(isolate_, lookAt(&field));
+                if (!is_value && !make(theirs).ToLocal(&theirs)) return {};
+            }
+            if (!clone->CreateDataProperty(context_, name, theirs).FromMaybe(false)) return {};
+        }
+        return clone;
+    }
+
+    Isolate* const isolate_;
+    const Local<Context> context_;
+    IsolateData* const record_;
+    const PlatformClone* const platform_;
+    Seen seen_;
+    /// How each object is cloned, in the order in which the first walk came to them.
+    List<uint8_t, 32> how_;
+    /// Which object each place has that has one, in the order of both walks.
+    List<uint16_t, 48> order_;
+    uint32_t places_ = 0;
+    uint32_t made_places_ = 0;
+    List<Local<Value>, 32> made_;
+};
+}
+
+/// Whether MapFacts and PropertyFacts say of this V8's objects what a clone asks them,
+/// tried once an isolate on objects whose facts are known: one with a number that has a
+/// fraction, that one frozen, one that is a prototype, and arrays.
+static bool readsCloneFacts(Isolate* isolate, Local<Context> context, IsolateData* record) {
+    using Answer = IsolateData::MapFacts;
+    if (record->clone_facts != Answer::kNotAsked) [[likely]] return record->clone_facts == Answer::kRead;
+    const auto parsed = [&](const char* text) {
+        Local<String> source;
+        Local<Value> value;
+        return String::NewFromUtf8(isolate, text).ToLocal(&source) && JSON::Parse(context, source).ToLocal(&value) ? value : Local<Value>();
+    };
+    const auto mapFactsOf = [](Local<Value> object) { return MapFacts::of(mapOf(taggedAddress(object))); };
+    const auto property = [](Local<Value> object, uint32_t i) { return OwnProperty::at(mapOf(taggedAddress(object)), i).facts; };
+    const Local<Value> object = parsed("{\"a\":1.5,\"b\":{},\"c\":\"d\"}"), above = parsed("{\"a\":1}"), doubles = parsed("[1.5,2.5]"), frozen = parsed("[\"a\"]"), stuck = parsed("[\"a\"]");
+    if (object.IsEmpty() || above.IsEmpty() || doubles.IsEmpty() || frozen.IsEmpty() || stuck.IsEmpty()) return false;
+    // A bit each, so that a report says which.
+    uint32_t wrong = 0;
+    auto ask = [&wrong, at = 0](bool holds) mutable { wrong |= (holds ? 0u : 1u) << at++; };
+    ask(mapFactsOf(object).isForClones() && mapFactsOf(above).isForClones() && mapFactsOf(frozen).isForClones());
+    ask(property(object, 0).isDouble() && !property(object, 1).isDouble() && !property(object, 2).isDouble());
+    ask(property(object, 0).isFree() && property(object, 2).isFree() && property(stuck, 0).isWritable());
+    ask(elementsKindOf(taggedAddress(doubles)) == kPackedDoubles);
+    PropertyDescriptor length(Integer::New(isolate, 1), false);
+    if (!object.As<Object>()->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false) || !frozen.As<Object>()->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false) ||
+        !stuck.As<Object>()->DefineProperty(context, String::NewFromUtf8Literal(isolate, "length"), length).FromMaybe(false)) return false;
+    Object::New(isolate, above, nullptr, nullptr, 0);
+    ask(!mapFactsOf(object).isForClones());
+    ask(mapFactsOf(object).inDictionary() || (!property(object, 2).isFree() && !property(object, 2).isWritable()));
+    ask(!mapFactsOf(above).isForClones());
+    ask(elementsKindOf(taggedAddress(frozen)) > kHoleyDoubles);
+    ask(mapFactsOf(stuck).inDictionary() || !property(stuck, 0).isWritable());
+    const bool right = wrong == 0;
+    record->clone_facts = right ? Answer::kRead : Answer::kElsewhere;
+    record->hole = static_cast<uint32_t>(elementAt(taggedAddress(Array::New(isolate, 1)), 0));
+    // Elsewhere, a value is cloned through bytes, which is right too.
+#if CRANE_FOR_TESTS
+    if (!right) {
+        fprintf(stderr, "v8_wrapper: what a clone asks of a map is not where MapFacts and PropertyFacts read it (%x)\n", wrong);
+        abort();
+    }
+#endif
+    return right;
+}
+
+/// The clone of `value` that structuredClone gives in the current context, where it is
+/// plain data ("PLAIN DATA, CLONED WHERE IT IS"): OWNED. Null for any other value, with
+/// nothing done that anybody can tell and nothing thrown.
+Global<Value>* v8_Value_ClonePlainData(Isolate* isolate, const Global<Value>* value, const PlatformClone* platform) {
+    HandleScope scope(isolate);
+    IsolateData* record = isolateData(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    if (!record || context.IsEmpty() || !readsMapFacts(isolate, context, record)) return nullptr;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    TryCatch try_catch(isolate);
+    if (!readsCloneFacts(isolate, context, record)) return nullptr;
+    PlainClone clone(isolate, context, record, platform);
+    Local<Value> made;
+    if (!clone.of(value->Get(isolate)).ToLocal(&made)) return nullptr;
+#if CRANE_FOR_TESTS
+    record->plain_clones++;
+#endif
+    return trackHandle(new Global<Value>(isolate, made));
+}
+
+/// The clones this isolate made so (IsolateData.plain_clones).
+uint64_t v8_Debug_PlainClones(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->plain_clones : 0;
 }
 
 /// The objects and arrays this isolate read so (IsolateData.plain_pairs_read).
@@ -27117,7 +27547,8 @@ struct ArrayBufferTransferData {
 ///
 /// `read` reads one back from `deserializer` with the v8_ValueDeserializer_*
 /// primitives (sub-deserializations with ReadValue) and returns its wrapper
-/// as a Global the caller disposes; or nullptr with an exception pending.
+/// as a Global that is the binding's, and is looked at before anything else
+/// runs; or nullptr with an exception pending.
 ///
 /// `refuse` throws the "DataCloneError" DOMException for what V8 itself cannot
 /// clone, with `length` bytes of UTF-8 for its message: the binding makes it,
@@ -27565,7 +27996,6 @@ class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate 
             return MaybeLocal<Object>();
         }
         Local<Value> value = made->Get(isolate);
-        v8_Global_Dispose(made);
         if (value.IsEmpty() || !value->IsObject()) {
             throwDeserializationError(isolate, String::NewFromUtf8Literal(isolate, "A platform object could not be deserialized."));
             return MaybeLocal<Object>();
@@ -28417,6 +28847,8 @@ bool v8_Isolate_HasJavaScriptOnStack(Isolate* isolate) {
     return StackTrace::CurrentStackTrace(isolate, 1, StackTrace::kExposeFramesAcrossSecurityOrigins)->GetFrameCount() > 0;
 }
 
+static Local<Data> protocolHostDefinedOptions(Isolate* isolate, const V8ScriptHostDefined* defined);
+
 /// An event handler content attribute's function (HTML "getting the current
 /// value of the event handler" step 3.9): named `name`, with the parameters
 /// `parameter_names` (event; evt for SVG; the five of a Window's onerror), its
@@ -28434,9 +28866,9 @@ bool v8_Isolate_HasJavaScriptOnStack(Isolate* isolate) {
 /// `resource_name` (null: none) - the document's URL - so what it throws and
 /// a violation inside it report the document's URL and line, as Blink's
 /// JSEventHandlerForContentAttribute compiles with the handler's
-/// TextPosition. No host-defined options: the function has no
-/// [[ScriptOrModule]], and an import() in it names no referrer
-/// (ProtocolHostImportModuleDynamically reads only those).
+/// TextPosition. `defined` has no referrer: the function has no
+/// [[ScriptOrModule]], and an import() in it names none
+/// (ProtocolHostImportModuleDynamically reads only that).
 ///
 /// Returns the function (Global<Value>*, caller owns), or nullptr with
 /// `*out_error` set (v8_FreeErrorInfo; its `exception` is the SyntaxError)
@@ -28455,6 +28887,7 @@ Global<Value>* v8_CompileEventHandlerWithParameters(
     int resource_name_len,
     int line_offset,
     int column_offset,
+    const V8ScriptHostDefined* defined,
     V8ErrorInfo** out_error
 ) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -28497,7 +28930,7 @@ Global<Value>* v8_CompileEventHandlerWithParameters(
         if (!String::NewFromUtf8(isolate, resource_name, NewStringType::kNormal, resource_name_len).ToLocal(&named)) return nullptr;
         origin_name = named;
     }
-    ScriptOrigin origin(origin_name, line_offset, column_offset);
+    ScriptOrigin origin(origin_name, line_offset, column_offset, false, -1, Local<Value>(), false, false, false, protocolHostDefinedOptions(isolate, defined));
     ScriptCompiler::Source source(source_text, origin);
     Local<Function> function;
     if (!ScriptCompiler::CompileFunction(
@@ -28521,14 +28954,37 @@ Global<Value>* v8_CompileEventHandlerWithParameters(
 }
 
 /// A script or module's ScriptOrigin host-defined options for the engine
-/// protocol: [kind, host_defined, muted_errors], the host's pointer as a Number (exact: a
-/// user-space address is below 2^53). `kind` is 0 for a classic script, 1
-/// for a module - what HostLoadImportedModule's referrer is.
-static Local<PrimitiveArray> protocolHostDefinedOptions(Isolate* isolate, int kind, void* host_defined, bool muted_errors = false) {
+/// protocol: [referrer, muted_errors, partition] - what the host defined of
+/// the script for the import()s in it (engine.ScriptHostDefined) as a string
+/// of one character a byte, and whose scripts it may share a compiled form
+/// with (engine.HostHooks.scriptPartition).
+///
+/// V8 compares them, element by element with StrictEquals, before it takes a
+/// text's compiled form for another script (src/objects/compilation-cache-
+/// table.cc ScriptCacheKey::MatchesScript): so they say the same for the same
+/// script in two documents. They had the address of the host's record, and no
+/// document ever found what another had compiled (GitHub #1973). Blink's say
+/// as much of the script as the first two (bindings/core/v8/
+/// referrer_script_info.cc ToV8HostDefinedOptions).
+///
+/// The third is why nobody learns from how long a compile takes what another
+/// site has run: V8 has one such table for an isolate, and all tabs of a
+/// Browser are in one. With no partition it is a symbol of this script's own,
+/// which no other script's equals.
+static Local<Data> protocolHostDefinedOptions(Isolate* isolate, const V8ScriptHostDefined* defined) {
+    const auto text = [isolate](const char* bytes, size_t len, NewStringType type) {
+        Local<String> made;
+        return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), type, static_cast<int>(len)).ToLocal(&made) ? made : Local<String>();
+    };
+    Local<String> referrer = text(defined->referrer, defined->referrer_len, NewStringType::kNormal);
+    if (referrer.IsEmpty()) referrer = String::Empty(isolate);
     Local<PrimitiveArray> options = PrimitiveArray::New(isolate, 3);
-    options->Set(isolate, 0, Integer::New(isolate, kind));
-    options->Set(isolate, 1, Number::New(isolate, static_cast<double>(reinterpret_cast<uintptr_t>(host_defined))));
-    options->Set(isolate, 2, Boolean::New(isolate, muted_errors));
+    options->Set(isolate, 0, referrer);
+    options->Set(isolate, 1, Boolean::New(isolate, defined->muted_errors));
+    // (Internalized: the scripts of a partition have one string between them.)
+    Local<String> partition;
+    if (defined->partition_len > 0) partition = text(defined->partition, defined->partition_len, NewStringType::kInternalized);
+    options->Set(isolate, 2, partition.IsEmpty() ? Symbol::New(isolate).As<Primitive>() : partition.As<Primitive>());
     return options;
 }
 
@@ -28540,23 +28996,21 @@ bool v8_Isolate_CurrentScriptHasMutedErrors(Isolate* isolate) {
     Local<Data> options;
     if (!isolate->GetCurrentHostDefinedOptions().ToLocal(&options) || !options->IsFixedArray()) return false;
     Local<PrimitiveArray> array = Local<PrimitiveArray>::Cast(options);
-    if (array->Length() < 3) return false;
-    Local<Primitive> kind = array->Get(isolate, 0);
-    return kind->IsInt32() && kind.As<Int32>()->Value() == 0 &&
-           array->Get(isolate, 2)->IsTrue();
+    // (A module's errors are never muted.)
+    return array->Length() == 3 && array->Get(isolate, 1)->IsTrue();
 }
 
 struct CraneScriptStream;
 static ScriptCompiler::StreamedSource* streamedSourceOf(CraneScriptStream* stream);
 static V8ScriptCompileResult* compileClassicScript(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
-                                                   int line_offset, int column_offset, void* host_defined, bool muted_errors, CraneScriptStream* stream);
+                                                   int line_offset, int column_offset, const V8ScriptHostDefined* defined, CraneScriptStream* stream);
 
 /// Compile a classic script with a ScriptOrigin naming `resource_name` (null:
 /// the empty string), at `line_offset` / `column_offset` in it (0-based: an
 /// inline script's start in its document, the engine protocol's
 /// SourcePosition less one; the column offset applies to the first line
-/// only), and carrying `host_defined` (null: none) - so that an import()
-/// from it names its host script as the referrer. As
+/// only), and carrying what the host defined of it, `defined` - whose
+/// referrer an import() from it names. As
 /// v8_Script_CompileWithOrigin_Safe otherwise.
 V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     Global<Context>* context,
@@ -28564,10 +29018,9 @@ V8ScriptCompileResult* v8_Script_CompileWithHostDefined_Safe(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined,
-    bool muted_errors
+    const V8ScriptHostDefined* defined
 ) {
-    return compileClassicScript(context, source, resource_name, line_offset, column_offset, host_defined, muted_errors, nullptr);
+    return compileClassicScript(context, source, resource_name, line_offset, column_offset, defined, nullptr);
 }
 
 /// v8_Script_CompileWithHostDefined_Safe of a text that `stream` has parsed to
@@ -28576,11 +29029,10 @@ V8ScriptCompileResult* v8_Script_CompileStreamed_Safe(
     Global<Context>* context,
     Global<String>* source,
     Global<String>* resource_name,
-    void* host_defined,
-    bool muted_errors,
+    const V8ScriptHostDefined* defined,
     CraneScriptStream* stream
 ) {
-    return compileClassicScript(context, source, resource_name, 0, 0, host_defined, muted_errors, stream);
+    return compileClassicScript(context, source, resource_name, 0, 0, defined, stream);
 }
 
 } // extern "C"
@@ -28592,8 +29044,7 @@ static V8ScriptCompileResult* compileClassicScript(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined,
-    bool muted_errors,
+    const V8ScriptHostDefined* defined,
     CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -28607,9 +29058,10 @@ static V8ScriptCompileResult* compileClassicScript(
     V8ScriptCompileResult* result = new V8ScriptCompileResult();
     result->script = nullptr;
     result->error = nullptr;
+    result->compiled_before = false;
 
-    Local<Data> host_defined_options;
-    if (host_defined || muted_errors) host_defined_options = protocolHostDefinedOptions(isolate, 0, host_defined, muted_errors);
+    const bool muted_errors = defined->muted_errors;
+    Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // A classic script's origin as Blink's ClassicScript::CreateScriptOrigin
     // makes it (third_party/blink/renderer/core/script/classic_script.cc;
     // BSD-3 - reproduced, not copied): shared cross-origin unless its errors
@@ -28621,9 +29073,17 @@ static V8ScriptCompileResult* compileClassicScript(
     ScriptOrigin origin(local_resource_name, line_offset, column_offset, !muted_errors, -1, Local<Value>(), muted_errors, false, false, host_defined_options);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Script> maybe_script = stream
-        ? ScriptCompiler::Compile(local_context, streamedSourceOf(stream), local_source, origin)
-        : Script::Compile(local_context, local_source, &origin);
+    MaybeLocal<Script> maybe_script;
+    ScriptCompiler::InMemoryCacheResult memory;
+    if (stream) {
+        maybe_script = ScriptCompiler::Compile(local_context, streamedSourceOf(stream), local_source, origin);
+        memory = streamedSourceOf(stream)->compilation_details().in_memory_cache_result;
+    } else {
+        ScriptCompiler::Source script_source(local_source, origin);
+        maybe_script = ScriptCompiler::Compile(local_context, &script_source);
+        memory = script_source.GetCompilationDetails().in_memory_cache_result;
+    }
+    result->compiled_before = memory == ScriptCompiler::InMemoryCacheResult::kHit;
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -28662,8 +29122,7 @@ int v8_Script_RunRethrowingErrors(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined,
-    bool muted_errors
+    const V8ScriptHostDefined* defined
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -28673,8 +29132,8 @@ int v8_Script_RunRethrowingErrors(
     Local<String> local_source = source->Get(isolate);
     Local<Value> local_resource_name = resource_name ? resource_name->Get(isolate).As<Value>() : String::Empty(isolate).As<Value>();
 
-    Local<Data> host_defined_options;
-    if (host_defined || muted_errors) host_defined_options = protocolHostDefinedOptions(isolate, 0, host_defined, muted_errors);
+    const bool muted_errors = defined->muted_errors;
+    Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // A classic script's origin as Blink's ClassicScript::CreateScriptOrigin
     // makes it (third_party/blink/renderer/core/script/classic_script.cc;
     // BSD-3 - reproduced, not copied): shared cross-origin unless its errors
@@ -29060,26 +29519,28 @@ void v8_Isolate_ClearProtocolPromiseRejectCallback(Isolate* isolate) {
 
 // ---- modules through the engine protocol ----
 
-/// The host's pointer in host-defined options protocolHostDefinedOptions
-/// made: `*kind` 0 for a classic script, 1 for a module; -1 (and null) for
-/// options it did not make - an event handler's, eval's, another path's.
-static void protocolReadHostDefined(Isolate* isolate, Local<Data> options, int* kind, void** host_defined) {
-    *kind = -1;
-    *host_defined = nullptr;
-    if (options.IsEmpty() || !options->IsFixedArray()) return;
+/// The host's bytes in the options protocolHostDefinedOptions made: false for
+/// none - an event handler has none - and for options it did not make.
+static bool protocolReadReferrer(Isolate* isolate, Local<Data> options, std::string* referrer) {
+    if (options.IsEmpty() || !options->IsFixedArray()) return false;
     Local<PrimitiveArray> array = Local<PrimitiveArray>::Cast(options);
-    if (array->Length() < 2) return;
-    Local<Primitive> k = array->Get(isolate, 0);
-    Local<Primitive> p = array->Get(isolate, 1);
-    if (!k->IsInt32() || !p->IsNumber()) return;
-    *kind = k.As<Int32>()->Value();
-    *host_defined = reinterpret_cast<void*>(static_cast<uintptr_t>(p.As<Number>()->Value()));
+    if (array->Length() != 3) return false;
+    Local<Primitive> first = array->Get(isolate, 0);
+    if (!first->IsString()) return false;
+    Local<String> text = first.As<String>();
+    if (text->Length() == 0) return false;
+    referrer->resize(static_cast<size_t>(text->Length()));
+    text->WriteOneByte(isolate, 0, static_cast<uint32_t>(referrer->size()), reinterpret_cast<uint8_t*>(referrer->data()));
+    return true;
 }
+
+static V8ModuleCompileResult* compileModule(Global<Context>* context, Global<String>* source, Global<String>* resource_name,
+                                            int line_offset, int column_offset, const V8ScriptHostDefined* defined, CraneScriptStream* stream);
 
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name`, puts it at `line_offset` / `column_offset` (0-based,
 /// as v8_Script_CompileWithHostDefined_Safe's: an inline module script's
-/// start in its document) and carries `host_defined` as a module's (kind 1),
+/// start in its document) and carries `defined` as a script does,
 /// in `context`. Free with v8_FreeModuleCompileResult; its module is OWNED.
 V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     Global<Context>* context,
@@ -29087,7 +29548,32 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     Global<String>* resource_name,
     int line_offset,
     int column_offset,
-    void* host_defined
+    const V8ScriptHostDefined* defined
+) {
+    return compileModule(context, source, resource_name, line_offset, column_offset, defined, nullptr);
+}
+
+/// v8_Module_CompileWithHostDefined_Safe of a text that `stream` has parsed to
+/// its end as a module's (v8_ScriptStream_State 2), once: `source` is that text.
+V8ModuleCompileResult* v8_Module_CompileStreamed_Safe(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    const V8ScriptHostDefined* defined,
+    CraneScriptStream* stream
+) {
+    return compileModule(context, source, resource_name, 0, 0, defined, stream);
+}
+
+/// The two above: made here from `source`, or from the parse that `stream` has of it.
+static V8ModuleCompileResult* compileModule(
+    Global<Context>* context,
+    Global<String>* source,
+    Global<String>* resource_name,
+    int line_offset,
+    int column_offset,
+    const V8ScriptHostDefined* defined,
+    CraneScriptStream* stream
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -29099,16 +29585,25 @@ V8ModuleCompileResult* v8_Module_CompileWithHostDefined_Safe(
     V8ModuleCompileResult* result = new V8ModuleCompileResult();
     result->module = nullptr;
     result->error = nullptr;
+    result->compiled_before = false;
 
-    Local<Data> host_defined_options;
-    if (host_defined) host_defined_options = protocolHostDefinedOptions(isolate, 1, host_defined);
+    Local<Data> host_defined_options = protocolHostDefinedOptions(isolate, defined);
     // Shared cross-origin, as Blink's JSModuleScript::CreateScriptOrigin
     // (module scripts are CORS: their errors are never muted).
     ScriptOrigin origin(local_name, line_offset, column_offset, true, -1, Local<Value>(), false, false, true, host_defined_options);
-    ScriptCompiler::Source script_source(local_source, origin);
 
     TryCatch try_catch(isolate);
-    MaybeLocal<Module> maybe_module = ScriptCompiler::CompileModule(isolate, &script_source);
+    MaybeLocal<Module> maybe_module;
+    ScriptCompiler::InMemoryCacheResult memory;
+    if (stream) {
+        maybe_module = ScriptCompiler::CompileModule(local_context, streamedSourceOf(stream), local_source, origin);
+        memory = streamedSourceOf(stream)->compilation_details().in_memory_cache_result;
+    } else {
+        ScriptCompiler::Source script_source(local_source, origin);
+        maybe_module = ScriptCompiler::CompileModule(isolate, &script_source);
+        memory = script_source.GetCompilationDetails().in_memory_cache_result;
+    }
+    result->compiled_before = memory == ScriptCompiler::InMemoryCacheResult::kHit;
     if (try_catch.HasCaught()) {
         result->error = extractException(isolate, &try_catch);
         return result;
@@ -29341,8 +29836,8 @@ done:
 typedef void (*ProtocolDynamicImportDispatch)(
     Isolate* isolate,
     Global<Context>* context,
-    int referrer_kind,
-    void* referrer,
+    const char* referrer,
+    size_t referrer_len,
     const char* specifier,
     int specifier_len,
     const char* type_attribute,
@@ -29384,9 +29879,8 @@ static MaybeLocal<Promise> ProtocolHostImportModuleDynamically(
         (void)resolver->Reject(context, Exception::TypeError(String::NewFromUtf8Literal(isolate, "import() is not supported here")));
         return handle_scope.Escape(resolver->GetPromise());
     }
-    int kind = -1;
-    void* referrer = nullptr;
-    protocolReadHostDefined(isolate, host_defined_options, &kind, &referrer);
+    std::string referrer;
+    const bool has_referrer = protocolReadReferrer(isolate, host_defined_options, &referrer);
     String::Utf8Value specifier_utf8(isolate, specifier);
     // A dynamic import's attributes are (key, value) pairs.
     bool has_unsupported_key = false;
@@ -29407,8 +29901,8 @@ static MaybeLocal<Promise> ProtocolHostImportModuleDynamically(
     dispatch(
         isolate,
         new Global<Context>(isolate, context),
-        kind,
-        referrer,
+        has_referrer ? referrer.data() : nullptr,
+        referrer.size(),
         *specifier_utf8 ? *specifier_utf8 : "",
         specifier_utf8.length(),
         type_attribute,
@@ -34470,8 +34964,15 @@ class CraneScriptSourceStream final : public ScriptCompiler::ExternalSourceStrea
     CraneScriptStream* owner_;
 };
 
-/// At most this many streaming parses in the process ([ruling orb1-18]).
+/// At most this many streaming parses in the process ([ruling orb1-18]) for those who ask while a body arrives, which may never end.
 static constexpr int kScriptStreamSlots = 4;
+/// And for a text that is all there, a page's script ([ruling sites2-28]): as many as V8 has threads for work of its own, one fewer than the machine's processors and 16 at most.
+/// A page's modules come together, 26 large ones on github.com's, and with four slots the page's thread parsed two thirds of their text itself (GitHub #2029).
+/// Blink runs each on a thread of its pool, whose size is V8's too (bindings/core/v8/script_streamer.cc); Gecko on its pool of helpers, one for each
+/// processor (js/src/vm/HelperThreads.cpp); WebKit parses on the page's thread.
+static int scriptStreamSlots(bool whole) {
+    return whole ? std::max(kScriptStreamSlots, g_platform.platform->NumberOfWorkerThreads()) : kScriptStreamSlots;
+}
 /// The most text that the process's parses hold copies of together, but for a stream whose owner has no other way (Fetch's check): V8 owns what it is
 /// handed and keeps it until the parse stops, and whoever runs the script needs the text after that, so a parse takes its text twice while it runs.
 static constexpr size_t kScriptStreamBytes = 16 * 1024 * 1024;
@@ -34537,14 +35038,14 @@ static void forgetText(CraneScriptStream* stream) {
 
 extern "C" {
 
-/// A streaming parse of a classic Script in `isolate` (entered), its task
-/// made and not yet run; `bounded`: under kScriptStreamBytes with the others.
-/// `*status`: 1 made; -1 busy (kScriptStreamSlots
-/// parses hold the process's slots); -2 out of memory.
-CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* status) {
+/// A streaming parse of a classic Script, or of a Module (`module`), in
+/// `isolate` (entered), its task made and not yet run; `bounded`: under kScriptStreamBytes with the others.
+/// `*status`: 1 made; -1 busy (the process's slots are held, scriptStreamSlots); -2 out of memory.
+CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, bool module, int* status) {
+    const int slots = scriptStreamSlots(bounded);
     int used = g_platform.script_streams.load(std::memory_order_relaxed);
     do {
-        if (used >= kScriptStreamSlots) {
+        if (used >= slots) {
             *status = -1;
             return nullptr;
         }
@@ -34560,7 +35061,7 @@ CraneScriptStream* v8_ScriptStream_New(Isolate* isolate, bool bounded, int* stat
         std::make_unique<CraneScriptSourceStream>(stream), ScriptCompiler::StreamedSource::UTF8);
     {
         HandleScope handle_scope(isolate);
-        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), ScriptType::kClassic));
+        stream->task.reset(ScriptCompiler::StartStreaming(isolate, stream->source.get(), module ? ScriptType::kModule : ScriptType::kClassic));
     }
     if (!stream->task) {
         stream->source.reset();
@@ -34695,6 +35196,11 @@ size_t v8_ScriptStream_BytesHeld() {
 /// How many of the process's slots streaming parses hold (tests).
 int v8_ScriptStream_SlotsInUse() {
     return g_platform.script_streams.load(std::memory_order_acquire);
+}
+
+/// How many there are for a text that is all there (tests).
+int v8_ScriptStream_SlotsOfWhole() {
+    return scriptStreamSlots(true);
 }
 
 } // extern "C"
@@ -35050,6 +35556,20 @@ public:
 
     // ---- V8InspectorClient ----
 
+    /// A session is about to enable the Runtime domain (V8RuntimeAgentImpl::enable, its only caller). From here on V8 asks for the line of each
+    /// Error that is made, and for that of every function on the stack (Isolate::CaptureAndSetErrorStack, while
+    /// capture_stack_trace_for_uncaught_exceptions_), and it compiles functions with no table of their positions, to save the memory: the first
+    /// Error in one has it parsed a second time, whole (SharedFunctionInfo::EnsureSourcePositionsAvailable). Pages make many: 7.5 of 100 of what
+    /// the page's thread did until `load` on 43 recorded pages. So an agent with such a client keeps the positions from the first compile, as V8 does
+    /// where the Debugger domain is enabled or a profile is taken (Isolate::NeedsSourcePositions), as SpiderMonkey always does (its source notes)
+    /// and JavaScriptCore (UnlinkedCodeBlock's expression info). An agent without a client does without them. V8 collects those of what is
+    /// compiled already, once; nothing takes it back when the client goes.
+    void beginEnsureAllContextsInGroup(int) override {
+        if (keeps_source_positions_) return;
+        keeps_source_positions_ = true;
+        CpuProfiler::UseDetailedSourcePositionsForProfiling(isolate_);
+    }
+
     /// The inspector's ids (each context's unique id, the isolate's) from a
     /// counter of the agent's own: by default it draws them from the
     /// isolate's random number generator, which a seeded agent's Math.random
@@ -35183,6 +35703,8 @@ private:
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
     int64_t unique_id_ = 0x63726e65;
+    /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
+    bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
     std::unordered_map<int, Known> contexts_;
 };
