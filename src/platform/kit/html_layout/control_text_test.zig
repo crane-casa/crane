@@ -78,6 +78,8 @@ test "the scroll sizes of a control are those of its text, with the padding befo
     rtl.direction = .rtl;
     var collapsing = area(200, 60);
     collapsing.white_space_collapse = .collapse;
+    var on_one_line = collapsing;
+    on_one_line.text_wrap_mode = .nowrap;
     var padded_field = field(300, 40);
     padded_field.padding = padded.padding;
     var f = try open();
@@ -96,8 +98,9 @@ test "the scroll sizes of a control are those of its text, with the padding befo
         .{ .style = padded, .text = twenty, .width = 260, .height = 440 },
         .{ .style = pre, .text = comptime many("x", 60), .width = 640, .height = 100 },
         .{ .style = rtl, .text = comptime many("x", 60), .width = 620, .height = 100 },
-        // Line breaks that collapse end no line.
-        .{ .style = collapsing, .text = "a\nb\nc\nd\n" },
+        // White space never collapses in one, whatever its `white-space` says (WPT css-text/white-space/textarea-always-preserves-spaces-001.tentative.html).
+        .{ .style = collapsing, .text = "a\nb\nc\nd\n", .height = 100 },
+        .{ .style = on_one_line, .text = "a\nb\nc\nd    " ++ comptime many("x", 25), .width = 300, .height = 80 },
         .{ .name = "input", .style = field(300, 40), .text = comptime many("x", 60), .width = 600, .height = 40 },
         .{ .name = "input", .style = field(300, 40), .text = "x", .width = 300, .height = 40 },
         .{ .name = "input", .style = padded_field, .text = comptime many("x", 60), .width = 600, .height = 80 },

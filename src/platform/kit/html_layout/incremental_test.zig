@@ -5020,7 +5020,7 @@ const Painting = struct {
         }
         var to: platform.display_list.Builder = .init(testing.allocator);
         defer to.deinit();
-        const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .gap = @floatFromInt(r.uintLessThan(u32, 60)), .most = if (r.boolean()) 2 else 1 };
+        const sheet: platform.PrintSheet = .{ .width = @floatFromInt(1 + r.uintLessThan(u32, 900)), .height = @floatFromInt(1 + r.uintLessThan(u32, if (r.boolean()) 1200 else 60)), .gap = @floatFromInt(r.uintLessThan(u32, 60)), .most = if (r.boolean()) 2 else 1, .first = if (r.uintLessThan(u32, 3) == 0) @floatFromInt(1 + r.uintLessThan(u32, 900)) else 0 };
         errdefer std.debug.print("on sheets of {d} by {d}, {d} apart\n", .{ sheet.width, sheet.height, sheet.gap });
         const made = try f.layout.printList(TestTree.document, sheet, &to);
         try testing.expect(made.count != 0 and made.times >= 1 and made.times <= sheet.most);

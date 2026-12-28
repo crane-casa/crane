@@ -2084,6 +2084,8 @@ fn asFieldset(out: *LayoutStyle) void {
     if (display.box == .none or display.box == .contents) return;
     if (display.box == .normal and (display.inner == .flex or display.inner == .grid) and !out.is_webkit_box) return;
     out.is_webkit_box = false;
+    // (Nor does it cut off its lines, which are in a formatting context of that box's: WPT css-overflow/line-clamp/line-clamp-form-fieldset-001.tentative.html.)
+    out.line_clamp = 0;
     const on_a_line = display.box == .normal and display.outer == .inline_;
     display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
 }

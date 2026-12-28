@@ -1094,6 +1094,8 @@ pub fn getMatchedStylesForNode(session: *PageSession, params: C.getMatchedStyles
         const is_there = switch (pseudo_type) {
             .marker => hasMarker(element),
             .backdrop => hasBackdrop(element),
+            // (The hint of a field is an element of the browser's own tree there, and no pseudo-element of the field.)
+            .placeholder => false,
             else => true,
         };
         const matches = if (is_there) pm.matches else try withoutBrowsers(arena, pm.matches);

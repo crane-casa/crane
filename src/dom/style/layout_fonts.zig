@@ -169,7 +169,11 @@ pub fn areThere(node: *NodeBase) bool {
 /// The fonts of the document that `node` is in or is.
 pub fn setOf(node: *NodeBase) ?*Set {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return null;
-    const engine = hooks.engineOf(document_base.registeredInstance() orelse return null) orelse return null;
+    var engine = hooks.engineOf(document_base.registeredInstance() orelse return null) orelse return null;
+    // (What is printed in the margins of a page has its fonts.)
+    if (engine.rare) |rare| if (rare.paper) |paper| if (paper.is_printed) {
+        engine = hooks.engineOf(paper.page) orelse return null;
+    };
     return (engine.resourceState() orelse return null).fontSet();
 }
 

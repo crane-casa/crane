@@ -263,6 +263,8 @@ pub const Context = struct {
     /// highlight declares (§3.6, highlight_copied).
     highlight: bool = false,
     highlight_parent: ?*const ComputedStyle = null,
+    /// The style of the element around, where `parent` is what it has on the first line of a block.
+    beyond_first_line: ?*const ComputedStyle = null,
     /// GH #426: the document's custom-property store cache
     /// (custom_store_cache.zig), handed only by the style engine's
     /// matched-properties miss path. Null: every custom property is
@@ -2626,6 +2628,8 @@ const Builder = struct {
             // Every other property at the root: its initial value.
             return computed_mod.initialComputed(l);
         }
+        // CSS Pseudo 4 2.1.3, on a ::first-line: "for all other properties [...] inheritance is from the non-pseudo parent".
+        if (!l.inherited()) if (self.ctx.beyond_first_line) |p| return p.get(l);
         if (self.ctx.parent) |p| return p.get(l);
         return computed_mod.initialComputed(l);
     }

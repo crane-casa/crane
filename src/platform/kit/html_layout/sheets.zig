@@ -30,6 +30,8 @@ pub const Sheets = struct {
     width: f64,
     height: f64,
     gap: f64,
+    /// How high that of the first one is, if that is another height (`@page :first` with other margins); else 0.
+    first: f64 = 0,
     /// Who has the memory of the lists.
     allocator: Allocator,
     /// The two boxes around the root element's.
@@ -37,6 +39,8 @@ pub const Sheets = struct {
     page: Index = box_tree.none,
     /// How many there are.
     count: u32 = 1,
+    /// The second one begins where a break is asked for.
+    is_first_apart: bool = false,
     tall: std.AutoArrayHashMapUnmanaged(Index, Tall) = .empty,
     /// The headers and the footers of tables that are said again, and how much further down or up each time.
     headers: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(f64)) = .empty,
@@ -54,6 +58,7 @@ pub const Sheets = struct {
     pub fn begin(self: *Sheets) void {
         self.container, self.page = .{ box_tree.none, box_tree.none };
         self.count = 1;
+        self.is_first_apart = false;
         self.tall.clearRetainingCapacity();
         for (self.headers.values()) |*all| all.clearRetainingCapacity();
     }
@@ -64,8 +69,18 @@ pub const Sheets = struct {
         try entry.value_ptr.append(self.allocator, by);
     }
 
+    /// (The tops are as far from one another whatever there is between them.)
     pub fn step(self: *const Sheets) f64 {
-        return self.height + self.gap;
+        return @max(self.height, self.first) + self.gap;
+    }
+
+    pub fn heightOf(self: *const Sheets, n: u32) f64 {
+        return if (n == 0 and self.first > 0) self.first else self.height;
+    }
+
+    /// Of all sheets before number `n` together.
+    pub fn heightBefore(self: *const Sheets, n: u32) f64 {
+        return if (n == 0) 0 else self.heightOf(0) + @as(f64, @floatFromInt(n - 1)) * self.height;
     }
 
     /// Something stands on sheet `n`.
@@ -85,7 +100,7 @@ pub const Sheets = struct {
 
     /// What is printed on of sheet `n`, as the lines of the page have it.
     pub fn areaOf(self: *const Sheets, n: u32) Rect {
-        return .{ .y = @as(f64, @floatFromInt(n)) * self.step(), .width = self.width, .height = self.height };
+        return .{ .y = @as(f64, @floatFromInt(n)) * self.step(), .width = self.width, .height = self.heightOf(n) };
     }
 };
 
@@ -122,7 +137,9 @@ pub const Copies = struct {
     }
 
     pub fn one(self: Copies, many: Many, n: u32) One {
-        const down = if (many.down) |all| (if (n == 0) 0 else all[n - 1]) else @as(f64, @floatFromInt(n)) * if (many.tall == null) self.sheets.step() else self.sheets.gap;
+        const sheets = self.sheets;
+        const steps = @as(f64, @floatFromInt(n)) * sheets.step();
+        const down = if (many.down) |all| (if (n == 0) 0 else all[n - 1]) else if (many.tall) |tall| steps - (sheets.heightBefore(tall.first + n) - sheets.heightBefore(tall.first)) else steps;
         const by = self.tree.page.rect(.{ .y = down });
         const area: ?Rect = if (many.tall) |tall| area: {
             // (Beside what is printed on it is seen as anything else is that sticks out.)

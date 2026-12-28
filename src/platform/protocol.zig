@@ -3248,15 +3248,27 @@ pub const PrintSheet = extern struct {
     gap: f64,
     /// How much larger the sheets may be than they are for a page that is wider: all of it is printed so much smaller then.
     most: f64 = 1,
+    /// How high that of the first sheet is, where that is another height; 0: it is as high as the others.
+    first: f64 = 0,
 
     /// `times` as large.
     pub fn larger(self: PrintSheet, times: f64) PrintSheet {
-        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times };
+        return .{ .width = self.width * times, .height = self.height * times, .gap = self.gap * times, .first = self.first * times };
+    }
+
+    pub fn heightOf(self: *const PrintSheet, n: u32) f64 {
+        return if (n == 0 and self.first > 0) self.first else self.height;
+    }
+
+    /// From the top of one to that of the next.
+    pub fn step(self: *const PrintSheet) f64 {
+        return @max(self.height, self.first) + self.gap;
     }
 };
 
-/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`).
-pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1 };
+/// How many sheets there are, 0 where nothing is written, and how much larger they are than was asked (`PrintSheet.most`). `is_first_apart`: the second begins where a break is asked for, so that what is on
+/// the first one is the same whatever the others have.
+pub const PrintedSheets = extern struct { count: u32 = 0, times: f64 = 1, is_first_apart: bool = false };
 
 /// A box, or one piece of it, that is to be seen (LayoutSource.paint). Everything in it is where the display list has it: in the viewport's coordinates, without what a transform does.
 pub const BoxToPaint = extern struct {
@@ -3281,6 +3293,8 @@ pub const BoxToPaint = extern struct {
     scrolled: Rect = .{},
     /// Where nothing of the borders is seen: behind the legend of a fieldset (HTML 15.3.12). Of no width: nowhere.
     gap: Rect = .{},
+    /// Of a row, a column or a group of them with a cell that goes on beyond it: all that its cells are in, which its background is behind; its images are placed in `whole`. Of no width: `box`.
+    cells: Rect = .{},
     /// Of a picture in what is generated, `contents` of a pseudo-element: which of its pictures (LayoutStyle.pictures).
     picture: u32 = 0,
     /// Of `rules`: the gaps between its items.
