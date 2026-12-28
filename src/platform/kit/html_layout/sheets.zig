@@ -165,7 +165,7 @@ pub const Copies = struct {
         const by = self.tree.page.rect(.{ .y = down });
         const area: ?Rect = if (many.tall) |tall| area: {
             // (Beside what is printed on it is seen as anything else is that sticks out.)
-            var own = self.sheets.areaOf(tall.first + n);
+            var own = sheets.areaOf(tall.first + n);
             own.x -= platform.max_layout_length;
             own.width += 2 * platform.max_layout_length;
             break :area self.tree.page.rect(own);
