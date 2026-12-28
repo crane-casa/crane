@@ -642,7 +642,7 @@ pub const Collector = struct {
 
     /// The letter `cp` begins a piece: what the face has between the one before and it is in the width of the piece before.
     inline fn joins(self: *Collector, it: *Passage, cp: u21) void {
-        const units = it.font.face.between(it.word.before, cp);
+        const units = it.font.face.kerning.between(it.word.before, cp) +| it.font.face.joined(it.word.is_joined, it.word.before, cp);
         if (units != 0) self.pieces.items[it.ended].width += @as(f64, @floatFromInt(units)) * it.font.size / text_metrics.units_per_em;
         if (it.word.autospace.any() and it.word.autospace.isBetween(it.word.before, cp)) self.pieces.items[it.ended].width += it.font.size / 8;
         it.word.before = 0;

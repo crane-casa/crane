@@ -4851,6 +4851,7 @@ pub const FontAdvances = struct {
     pages: []const [256]u16 = &.{},
     pairs: FontPairs = .{},
     ligatures: FontLigatures = .{},
+    joins: FontJoins = .{},
 
     /// In a page: the face does not have the character.
     pub const absent: u16 = 0xFFFF;
@@ -4862,6 +4863,13 @@ pub const FontAdvances = struct {
         const units = self.pages[self.tops[top] - 1][character & 0xFF];
         return if (units == absent) null else units;
     }
+};
+
+/// By how much the letters of Arabic, Syriac and N'Ko in a face are wider where they are joined to those beside them, in 1/2048 em (src/picture/glyphs/joining.zig `Widths`): of each from U+0600 to
+/// U+08FF, or of none; and of a lam and an alef, which are one.
+pub const FontJoins = struct {
+    letters: []const [3]i16 = &.{},
+    lam_alef: [5][2]i16 = @splat(@splat(0)),
 };
 
 /// The kerning of a face: what is added to the advance of a character where a

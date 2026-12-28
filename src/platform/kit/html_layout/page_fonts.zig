@@ -11,6 +11,7 @@ const invariant = @import("invariant");
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
 const font_kerning = @import("font_kerning.zig");
+const joining = @import("glyphs").joining;
 
 const Allocator = std.mem.Allocator;
 const Face = text_metrics.Face;
@@ -230,12 +231,24 @@ pub const PageFonts = struct {
     fn ofOne(self: *const PageFonts, owner: u8, other: u8, first: u21, second: u21) i16 {
         if (owner != other or owner == nobody) return 0;
         return switch (self.list[owner]) {
-            .installed => |installed| installed.between(first, second),
+            .installed => |installed| installed.kerning.between(first, second),
             .page => |face| of: {
                 const as_one = if (face.ligatures) face.advances.ligatures.between(first, second) else null;
                 const units = as_one orelse face.advances.pairs.between(first, second);
                 break :of if (face.scale == 1) units else scaledBetween(face, units);
             },
+        };
+    }
+
+    /// How much wider the text is for `second`, which is joined to `first` in the font of both (glyphs/joining.zig `wider`).
+    pub noinline fn joined(self: *PageFonts, is_joined: bool, first: u21, second: u21) i16 {
+        const page = self.pageOf(@intCast(first >> 8)) catch return 0;
+        const other = self.pageOf(@intCast(second >> 8)) catch return 0;
+        const owner = page.owners[first & 0xFF];
+        if (owner == nobody or owner != other.owners[second & 0xFF]) return 0;
+        return switch (self.list[owner]) {
+            .installed => |installed| installed.joined(is_joined, first, second),
+            .page => |face| scaledBetween(face, joining.wider(face.advances.joins.letters, &face.advances.joins.lam_alef, is_joined, first, second)),
         };
     }
 

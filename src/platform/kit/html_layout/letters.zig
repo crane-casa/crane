@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
+const joining = @import("glyphs").joining;
 const justified = @import("justified.zig");
 const text_metrics = @import("text_metrics.zig");
 
@@ -93,9 +94,30 @@ pub const Letters = struct {
         // (Marks on it take no room.)
         const shown = self.text.shownFor(from, len);
         const last = text_metrics.lastLetter(shown);
-        const width = self.font.width(shown) + self.font.between(last, self.letterAt(after));
+        const next_letter = self.letterAt(after);
+        var width = self.font.width(shown) + self.font.between(last, next_letter);
+        if (joining.isJoining(last) and joining.isJoining(next_letter)) {
+            const before = self.letterBefore(from);
+            const units = self.font.face.joined(joining.isJoining(before) and joining.joins(before, last), last, next_letter);
+            width += @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em;
+        }
         if (self.spread == 0 or shown.len == 0) return width;
-        return if (if (after >= self.end) self.spreads_last else justified.isPlace(self.justifies, last, self.letterAt(after))) width + self.spread else width;
+        return if (if (after >= self.end) self.spreads_last else justified.isPlace(self.justifies, last, next_letter)) width + self.spread else width;
+    }
+
+    /// The last letter that is shown for what is before `at` in the text, marks aside; 0 where there is none, or a space.
+    fn letterBefore(self: *const Letters, at: usize) u21 {
+        const own = self.text.own;
+        var end = at;
+        while (end != 0) {
+            var from = end - 1;
+            while (from != 0 and own[from] & 0xC0 == 0x80) from -= 1;
+            if (isSpace(own[from])) return 0;
+            const last = text_metrics.lastLetter(self.text.shownFor(from, end - from));
+            if (last != 0) return last;
+            end = from;
+        }
+        return 0;
     }
 
     /// The first letter that is shown for what is at `at` in the text; 0 where there is none, or a break.

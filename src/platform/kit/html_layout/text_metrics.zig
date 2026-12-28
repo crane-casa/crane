@@ -121,12 +121,15 @@ pub const Face = struct {
         }
     };
 
-    /// What stands between `first` and `second` beside their advances, where they are next to one another: what the font has between the two, and by how much both are another shape where they are
-    /// joined (Arabic).
-    pub inline fn between(self: *const Face, first: u21, second: u21) i16 {
+    /// How much wider a text is for `second`, which is joined to `first` in it: each of the two is another shape than by itself (Arabic). `is_joined`: `first` is so to the letter before it.
+    pub inline fn joined(self: *const Face, is_joined: bool, first: u21, second: u21) i16 {
         // inline: a line's measure asks this of each two of its letters
-        const own = self.kerning.between(first, second);
-        return if (joining.isJoining(second) and self.page == null and self.how != .upright) own +| machine_fonts.joined(self, first, second) else own;
+        return if (joining.isJoining(second)) self.widerBy(is_joined, first, second) else 0;
+    }
+
+    noinline fn widerBy(self: *const Face, is_joined: bool, first: u21, second: u21) i16 {
+        if (self.how == .upright or !joining.isJoining(first) or !joining.joins(first, second)) return 0;
+        return if (self.page) |page| page.joined(is_joined, first, second) else machine_fonts.joined(self, is_joined, first, second);
     }
 
     fn of(comptime face: Face) Face {
@@ -428,7 +431,7 @@ pub const Font = struct {
 
     /// What stands between `first` and `second` beside their advances, where they are next to one another.
     pub fn between(self: Font, first: u21, second: u21) f64 {
-        const own = @as(f64, @floatFromInt(self.face.between(first, second))) * self.size / units_per_em;
+        const own = @as(f64, @floatFromInt(self.face.kerning.between(first, second))) * self.size / units_per_em;
         return if (self.autospace.any() and self.autospace.isBetween(first, second)) own + self.size / 8 else own;
     }
 
@@ -532,8 +535,9 @@ pub const Reading = struct {
     /// How many have `letter-spacing` behind them.
     letters: u32 = 0,
     spaces: u32 = 0,
-    /// The last one, which the next one may be a pair with; 0 for none.
+    /// The last one, which the next one may be a pair with; 0 for none. `is_joined`: where that is one of Arabic's, whether it is joined to the letter before it.
     before: u21 = 0,
+    is_joined: bool = false,
     /// Which letters have an eighth of an em between them, and how many have here.
     autospace: Autospace = .{},
     gaps: u32 = 0,
@@ -542,7 +546,11 @@ pub const Reading = struct {
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return;
-        self.units += @as(i64, own) + face.between(self.before, cp);
+        self.units += @as(i64, own) + face.kerning.between(self.before, cp);
+        if (joining.isJoining(cp)) {
+            self.units += face.joined(self.is_joined, self.before, cp);
+            self.is_joined = joining.isJoining(self.before) and joining.joins(self.before, cp);
+        }
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
         // (None that may be joined: CSS Text 3 7.2.1, who "cannot expand text from a cursive script without breaking its cursive connections" applies no spacing "between any pair" of its letters. Chrome 160 and Firefox 162 the same; Safari 27 parts them.)
         self.letters += @intFromBool(!joining.isJoining(cp));
