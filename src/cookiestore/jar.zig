@@ -1195,3 +1195,25 @@ test "CookieJar - every hearer hears every change; one that stopped hears no mor
     try jar.store(cookie);
     try std.testing.expectEqual(@as(usize, 3), second_log.changed);
 }
+
+test "CookieJar - each of many hearers hears a change, however many there are" {
+    const allocator = std.testing.allocator;
+    var jar = CookieJar.init(allocator);
+    defer jar.deinit();
+    // The pages of a browser context, each in a process of its own (GitHub #691).
+    var logs: [300]HookLog = @splat(.{});
+    var hearers: [logs.len]Hearer = undefined;
+    for (&hearers, &logs) |*hearer, *log| {
+        hearer.* = .{ .hook = .{ .callback = &HookLog.record, .context = log } };
+        jar.hear(hearer);
+    }
+    var cookie = try Cookie.init(allocator, "a", "1");
+    defer cookie.deinit();
+    try cookie.setDomain("example.com");
+    try jar.store(cookie);
+    var told: usize = 0;
+    for (&logs) |log| told += log.changed;
+    try std.testing.expectEqual(logs.len, told);
+    for (&logs) |log| try std.testing.expectEqual(@as(usize, 1), log.changed);
+    for (&hearers) |*hearer| jar.stopHearing(hearer);
+}

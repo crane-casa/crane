@@ -1559,6 +1559,31 @@ test "UserAgentStorage - hearersCount counts the hearers from hear to stopHearin
     try std.testing.expectEqual(@as(u32, 0), storage.hearersCount());
 }
 
+test "UserAgentStorage - each of many hearers is told of a change, however many there are" {
+    var storage = UserAgentStorage.init(std.testing.allocator);
+    defer storage.deinit();
+    const Count = struct {
+        fn changed(context: *anyopaque, _: *const UserAgentStorage.Change) void {
+            const times: *u32 = @ptrCast(@alignCast(context));
+            times.* += 1;
+        }
+    };
+    // The pages of a browser context, each in a process of its own (GitHub #691).
+    var times: [300]u32 = @splat(0);
+    var hearers: [times.len]UserAgentStorage.Hearer = undefined;
+    for (&hearers, &times) |*hearer, *count| {
+        hearer.* = .{ .context = count, .changed = &Count.changed };
+        storage.hear(hearer);
+    }
+    storage.tellOthers(&hearers[7], &.{ .key = "k", .old_value = null, .new_value = "v", .url = "http://a.test/", .storage_key = .{ .origin = "http://a.test", .top_level_site = "http://a.test", .has_cross_site_ancestor = false } });
+    var told: usize = 0;
+    for (&times) |count| told += count;
+    try std.testing.expectEqual(times.len - 1, told);
+    // The one who made it is not told.
+    for (&times, 0..) |count, i| try std.testing.expectEqual(@as(u32, @intFromBool(i != 7)), count);
+    for (&hearers) |*hearer| storage.stopHearing(hearer);
+}
+
 test "StorageBucket - init with bottles" {
     const allocator = std.testing.allocator;
 
