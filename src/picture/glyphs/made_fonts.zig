@@ -291,3 +291,96 @@ pub fn emoji(arena: Allocator, tables: []const Table) ![]const u8 {
     std.mem.writeInt(u16, maxp[4..6], count, .big);
     return with(arena, try std.mem.concat(arena, Table, &.{ &.{ .{ "cmap", cmap.all.items }, .{ "hmtx", hmtx.all.items }, .{ "GSUB", gsub.all.items }, .{ "head", head }, .{ "hhea", hhea }, .{ "maxp", maxp } }, tables }));
 }
+
+/// The least that says of itself that it is a PNG so large.
+pub fn png(arena: Allocator, width: u32, height: u32) ![]const u8 {
+    var out: Bytes = .{ .arena = arena };
+    try out.put("\x89PNG\r\n\x1a\n\x00\x00\x00\x0DIHDR");
+    try out.int(u32, &.{ width, height });
+    return out.all.items;
+}
+
+/// `CBLC` and `CBDT` with letters 1 to 3, one strike of 100 px to the em, their places by index format `places` (1 to 5): letter n is a picture `n * 10` px wide and 80 high, 3 px to the right and
+/// 70 px above the baseline; the formats that say one size for all have 10 px for each.
+pub fn bitmaps(arena: Allocator, places: u16) ![2]Table {
+    const is_even = places == 2 or places == 5;
+    var data: Bytes = .{ .arena = arena };
+    try data.int(u16, &.{ 3, 0 });
+    var starts: [4]u32 = undefined;
+    for (starts[0..3], 1..) |*start, n| {
+        start.* = @intCast(data.all.items.len - 4);
+        const width: u8 = if (is_even) 10 else @intCast(10 * n);
+        if (!is_even) try data.put(&.{ 80, width, 3, 70, 100 });
+        const file = try png(arena, width, 80);
+        try data.int(u32, &.{@intCast(file.len)});
+        try data.put(file);
+    }
+    starts[3] = @intCast(data.all.items.len - 4);
+    var index_: Bytes = .{ .arena = arena };
+    try index_.int(u16, &.{ places, if (is_even) 19 else 17 });
+    try index_.int(u32, &.{4});
+    switch (places) {
+        1 => try index_.int(u32, &starts),
+        3 => for (starts) |start| try index_.int(u16, &.{@intCast(start)}),
+        4 => {
+            try index_.int(u32, &.{3});
+            for (starts, 1..) |start, n| try index_.int(u16, &.{ @intCast(n), @intCast(start) });
+        },
+        else => {
+            try index_.int(u32, &.{starts[1]});
+            try index_.put(&.{ 80, 10, 3, 70, 100, 0, 0, 0 });
+            if (places == 5) {
+                try index_.int(u32, &.{3});
+                try index_.int(u16, &.{ 1, 2, 3 });
+            }
+        },
+    }
+    var out: Bytes = .{ .arena = arena };
+    try out.int(u16, &.{ 3, 0 });
+    try out.int(u32, &.{ 1, 56, @intCast(8 + index_.all.items.len), 1, 0 });
+    try out.all.appendNTimes(arena, 0, 24);
+    try out.int(u16, &.{ 1, 3 });
+    try out.put(&.{ 100, 100, 32, 1 });
+    try out.int(u16, &.{ 1, 3 });
+    try out.int(u32, &.{8});
+    try out.put(index_.all.items);
+    return .{ .{ "CBLC", out.all.items }, .{ "CBDT", data.all.items } };
+}
+
+/// `sbix` with strikes of 20, 40 and 160 px: letter 1 is a square as large as the em, a tenth of it below the baseline, letter 2 the same as letter 1, and others there are none.
+pub fn strikes(arena: Allocator, count: u16) !Table {
+    var out: Bytes = .{ .arena = arena };
+    try out.int(u16, &.{ 1, 1 });
+    const sizes = [_]u16{ 20, 40, 160 };
+    try out.int(u32, &.{sizes.len});
+    const each: u32 = 4 + 4 * (@as(u32, count) + 1) + 8 + 24 + 10;
+    for (0..sizes.len) |i| try out.int(u32, &.{8 + 4 * sizes.len + each * @as(u32, @intCast(i))});
+    for (sizes) |size| {
+        try out.int(u16, &.{ size, 72 });
+        const first = 4 + 4 * (@as(u32, count) + 1);
+        for (0..count + 1) |glyph| try out.int(u32, &.{if (glyph <= 1) first else if (glyph == 2) first + 32 else first + 42});
+        try out.int(i16, &.{ 0, -@as(i16, @intCast(size / 10)) });
+        try out.put("png ");
+        try out.put(try png(arena, size, size));
+        try out.int(i16, &.{ 0, 0 });
+        try out.put("dupe");
+        try out.int(u16, &.{1});
+    }
+    return .{ "sbix", out.all.items };
+}
+
+/// `COLR` with letter 8 of letter 1 in colour 1 and letter 2 in the text's, and `CPAL` with two palettes, the second for a dark ground: red and half of green, and blue and white.
+pub fn layers(arena: Allocator) ![2]Table {
+    var colr: Bytes = .{ .arena = arena };
+    try colr.int(u16, &.{ 0, 1 });
+    try colr.int(u32, &.{ 14, 20 });
+    try colr.int(u16, &.{ 2, 8, 0, 2, 1, 1, 2, 0xFFFF });
+    var cpal: Bytes = .{ .arena = arena };
+    try cpal.int(u16, &.{ 1, 2, 2, 4 });
+    try cpal.int(u32, &.{28});
+    try cpal.int(u16, &.{ 0, 2 });
+    try cpal.int(u32, &.{ 44, 0, 0 });
+    try cpal.put(&.{ 0, 0, 255, 255, 0, 255, 0, 128, 255, 0, 0, 255, 255, 255, 255, 255 });
+    try cpal.int(u32, &.{ 0, 2 });
+    return .{ .{ "COLR", colr.all.items }, .{ "CPAL", cpal.all.items } };
+}

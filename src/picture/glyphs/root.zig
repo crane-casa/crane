@@ -7,6 +7,7 @@
 //! | characters.zig | `cmap` |
 //! | glyf.zig | outlines of TrueType |
 //! | cff.zig | those of PostScript |
+//! | coloured.zig | letters in colours: small pictures, and layers of others |
 //! | ligatures.zig | one letter for several |
 //! | substitutes.zig | one letter for another, where a style asks for it |
 //! | variations.zig | where a variable font stands, and what that adds to its numbers |
@@ -16,6 +17,7 @@
 //! | builtin.zig | the fonts for a page that brings none |
 
 pub const Font = @import("font.zig").Font;
+pub const coloured = @import("coloured.zig");
 pub const facts = @import("facts.zig");
 pub const joining = @import("joining.zig");
 pub const marks = @import("marks.zig");
@@ -36,6 +38,7 @@ pub const sample = @import("display_list").samples.font.data;
 test {
     _ = @import("outline.zig");
     _ = @import("characters.zig");
+    _ = @import("coloured.zig");
     _ = @import("facts.zig");
     _ = @import("joining.zig");
     _ = @import("marks.zig");

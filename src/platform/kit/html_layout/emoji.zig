@@ -59,15 +59,15 @@ pub inline fn mayGoOn(cp: u21) bool {
 }
 
 /// Unicode's Extended_Pictographic beside the few signs that are in no emoji of several, and the skin tones.
-fn isPicture(cp: u21) bool {
+pub fn isPicture(cp: u21) bool {
     return (cp >= 0x2190 and cp < 0x2C00) or (cp >= 0x1F000 and cp < 0x20000 and !isRegion(cp));
 }
 
-fn isRegion(cp: u21) bool {
+pub fn isRegion(cp: u21) bool {
     return cp >= 0x1F1E6 and cp <= 0x1F1FF;
 }
 
-fn isKey(cp: u21) bool {
+pub fn isKey(cp: u21) bool {
     return cp >= '0' and cp <= '9' or cp == '#' or cp == '*';
 }
 
