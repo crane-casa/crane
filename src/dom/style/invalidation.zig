@@ -3745,6 +3745,12 @@ fn summaryNowShown(parent: *NodeBase, removed: *NodeBase) ?*NodeBase {
     return null;
 }
 
+/// What the summary that `parent` shows now uses of images and fonts is looked for, whatever style it had (resource_loading).
+fn tellOfSummary(engine: *engine_mod.StyleEngine, parent: *NodeBase, removed: *NodeBase) void {
+    const resources = engine.resourceState() orelse return;
+    resources.placed(summaryNowShown(parent, removed) orelse return);
+}
+
 /// Whether inserting or removing `node` (and its subtree) can change what
 /// a :has() argument matches: an argument reads positions or matches any
 /// element, or names a class, id, attribute or type an element of the
@@ -3964,6 +3970,7 @@ pub fn childListChanged(parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase
     // root forgets them all before it can be freed (WalkMemo).
     styled.features.noteSerial(parent);
     if (!inserted) styled.features.noteRemoved(node);
+    if (!inserted) tellOfSummary(styled.engine, parent, node);
     if (childListInvalidation(styled.features, parent, .of(styled.features, document, parent, .change), node, previous, next, inserted)) handled(styled.engine);
 }
 
@@ -3995,6 +4002,7 @@ pub const ChildList = struct {
         if (audits) if (parent.getNodeDocument()) |document| if (!std.meta.eql(OfParent.of(styled.features, document, parent, .audit), self.of_parent)) invariant.fail(@src(), "what several children's parent says of its styles changed between two of them");
         styled.features.noteSerial(parent);
         if (!inserted) styled.features.noteRemoved(node);
+        if (!inserted) tellOfSummary(styled.engine, parent, node);
         if (childListInvalidation(styled.features, parent, self.of_parent, node, previous, next, inserted)) handled(styled.engine);
     }
 };

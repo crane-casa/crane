@@ -5728,15 +5728,13 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             const layout_was = state.layout;
             if (laid_out and !layout_same) noteCounted(engine, entry.node, if (state.cached) |*old| old.style else null, resolved.style, if (state.cached) |*old| was_shown != (resolved.rendered != .no) or old.generated != res.generated else false);
             // The images and fonts that it uses are looked for at the next
-            // rendering turn, unless it is the style that it was, to itself and
-            // to what inherits from it. Contents that it skipped and shows now
-            // are shown whatever their own styles are.
-            // (Nobody makes the style of a ::first-line anew because another rule
-            // is for it: where a sheet gives such a pseudo-element a picture, its
-            // element's own style, made again, is all that says so.)
-            if (engine.resourceState()) |resources| if (resources.interested() and (resources.pictured.count() != 0 or serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
-                const shown = resources.font_interested and if (state.cached) |*old| contentsSkipped(e, old.style) and !contentsSkipped(e, resolved.style) else false;
-                resources.touch(e, shown);
+            // rendering turn, where they may be others than its last ones.
+            // Contents that it skipped and shows now are shown whatever their
+            // own styles are.
+            if (engine.resourceState()) |resources| if (resources.interested()) {
+                const old = if (state.cached) |*old| old else null;
+                const below = resources.font_interested and if (old) |was| contentsSkipped(e, was.style) and !contentsSkipped(e, resolved.style) else false;
+                resources.styleMade(e, false, if (old) |was| was.style else null, resolved.style, if (old) |was| was.rendered != resolved.rendered or was.generated != res.generated else true, below);
             };
             const deps: element_style.SingletonDeps = .{
                 .any_focus = reads.any_focus,
@@ -6472,6 +6470,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     const is_moved = layout_same and @import("../layout_source.zig").transformsDiffer(had.?.style, resolved.style);
     const layout_was = state.layout;
     if (laid_out and !layout_same) noteCounted(res.engine, node, if (had) |prev| prev.style else null, resolved.style, false);
+    if (res.engine.resourceState()) |resources| resources.styleMade(element, true, if (had) |prev| prev.style else null, resolved.style, if (had) |prev| prev.rendered != resolved.rendered else true, false);
     try state.setPseudoCached(p, .{
         .style = resolved.style,
         .base = resolved.base,
@@ -6487,7 +6486,6 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
     if (is_moved) @import("../layout_source.zig").changed(element, .transform);
-    if (res.engine.resourceState()) |resources| if (resources.interested()) resources.touch(element, false);
     return &state.pseudoCached(p).?.cached;
 }
 
@@ -11062,6 +11060,28 @@ const UpdateWalk = struct {
     }
 };
 
+/// `element`, whose `display` an effect may move, has the style of now: where it is not displayed, what runs below it ends, as an
+/// update of the styles has it end (`UpdateWalk.hideBelow`). None comes to an element for the time of an animation, which no change of
+/// the document says (animated_resources.zig `look`).
+pub fn endBelowHidden(element: *runtime.Instance) Allocator.Error!void {
+    const node = instance_bridge.getNodeBase(element) orelse return;
+    const state = element_style.existingOf(element) orelse return;
+    const cached = if (state.cached) |*cached| cached else return;
+    if (cached.rendered != .no) {
+        state.walk.below_hidden = false;
+        return;
+    }
+    if (state.walk.below_hidden) return;
+    var walk: UpdateWalk = .{ .allocator = element.ctx.getAllocator(), .generated = generatedPseudoRules(node) };
+    defer walk.deinit();
+    walk.hideBelow(node) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        // The next update does it.
+        error.Unsized => return,
+    };
+    state.walk.below_hidden = true;
+}
+
 /// `node`, an element of a document, is in no flat tree, so it has no style, nor has what is below it: the styles that they had go,
 /// and are made anew when they are in one again, and the animations and the transitions that those made end, as for an element that
 /// leaves the document. (Blink's HTMLSlotElement::ApplyRecalcSideEffects calls Node::RemovedFromFlatTree for a slot's fallback, which
@@ -11564,6 +11584,8 @@ pub const ResourceSelection = struct {
     /// fontStyleForText's check: whether a node or a DOM ancestor of it is a
     /// textarea.
     in_textarea: std.AutoHashMapUnmanaged(*NodeBase, bool) = .empty,
+    /// The last element that `showsTexts` said yes of: its texts are next.
+    shows_texts: ?*NodeBase = null,
     /// One walk's nodes, before its answer is known.
     chain: std.ArrayListUnmanaged(*NodeBase) = .empty,
     /// The styles the selection read: each resolution and each cached style
@@ -11725,10 +11747,19 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
         .root, .none => return null,
     };
     // (What is rendered has nothing above it that is not: `isCssImageResourceOriginIn` holds for it too.)
-    if (!try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
+    const known = if (selection) |s| s.shows_texts != null and s.shows_texts == instance_bridge.getNodeBase(parent) else false;
+    if (!known and !try renderedInFlatTree(selection, parent, .{ .delegates = true, .in_document = true })) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
+}
+
+/// Whether the element `node` is where `fontStyleForText` finds a style for a text: rendered in the flat tree, for all that the frames
+/// around its document are.
+pub fn showsTexts(selection: ?*ResourceSelection, node: *NodeBase) Error!bool {
+    const shows = try renderedInFlatTree(selection, instanceOf(node) orelse return false, .{ .delegates = true, .in_document = true });
+    if (selection) |s| s.shows_texts = if (shows) node else null;
+    return shows;
 }
 
 /// Q62's control probe: only a rendered control's displayed text and
@@ -11832,8 +11863,8 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
         for (list) |ref| designations.slotMoved(base, slot, ref.get() orelse continue);
     };
     if (engine.resourceState()) |resources| {
-        resources.touch(instance, false);
-        resources.invalidate();
+        resources.slotChanged(slot);
+        for ([_][]const slot_helpers.NodeRef{ old, new }) |list| for (list) |ref| resources.placed(ref.get() orelse continue);
     }
     // The nodes whose slot changed, and the slot (invalidation.
     // slotAssignmentChanged): Blink's SlotAssignment::RecalcAssignment marks
@@ -11870,16 +11901,14 @@ pub const SlotChange = struct {
     /// `document`: the node document of `slot`. Null where it has no style engine.
     pub fn begin(slot: *NodeBase, document: *NodeBase) ?SlotChange {
         const engine = invalidation.engineOfNode(document) orelse return null;
-        if (engine.resourceState()) |resources| {
-            if (slot.registeredInstance()) |instance| resources.touch(instance, false);
-            resources.invalidate();
-        }
+        if (engine.resourceState()) |resources| resources.slotChanged(slot);
         const auto = element_data.mayHaveNamed(slot, &dir_attribute) and isAutoDirection(instanceOf(slot) orelse return null);
         return .{ .engine = engine, .document = document, .slot = slot, .whole = auto or !invalidation.slotChanged(slot, document) };
     }
 
     pub fn moved(self: *SlotChange, node: *NodeBase) void {
         designations.slotMoved(self.document, self.slot, node);
+        if (self.engine.resourceState()) |resources| resources.placed(node);
         if (!self.whole and !invalidation.slottedMoved(node, self.document)) self.whole = true;
     }
 
