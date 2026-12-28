@@ -4,12 +4,14 @@
 //! browser-mode tests: HeapProfiler.collectGarbage), as Chrome hands it to
 //! V8 (Blink's DevToolsSession and V8InspectorSession::canDispatchMethod).
 
+const std = @import("std");
 const PageSession = @import("../page_session.zig").PageSession;
+const json_rpc = @import("../json_rpc.zig");
 
 /// Per-session state of the domain: none of Crane's (the inspector session
 /// keeps the domain's).
 pub const State = struct {};
 
-pub fn dispatchRaw(session: *PageSession, method: []const u8, raw: []const u8) bool {
-    return @import("runtime.zig").passToInspector(session, method, raw);
+pub fn dispatchRaw(session: *PageSession, _: std.mem.Allocator, command: *const json_rpc.Command) bool {
+    return @import("runtime.zig").passToInspector(session, command);
 }
