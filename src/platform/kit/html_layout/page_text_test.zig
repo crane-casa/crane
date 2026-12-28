@@ -911,3 +911,20 @@ test "fuzz: each letter of a text is on one of its lines, whose width its letter
         try round(prng.random());
     }
 }
+
+test "a text on one line of its own: what says which way it goes is no part of the letter before it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const style: LayoutStyle = .{};
+    // Overridden digits stand from right to left (UAX #9, RLO and PDF), Hebrew letters too, and a mark on a letter goes with it.
+    const cases = [_]struct { []const u8, []const []const u8 }{
+        .{ "abc \u{202E}123\u{202C} def", &.{ "abc \u{202E}", "123\u{202C}", " def" } },
+        .{ "abc \u{5D0}\u{5D1}\u{5D2} def", &.{ "abc ", "\u{5D0}\u{5D1}\u{5D2}", " def" } },
+        .{ "\u{5D0}\u{5B0}\u{5D1} a", &.{ "\u{5D0}\u{5B0}\u{5D1}", " a" } },
+    };
+    for (cases) |case| {
+        const line: page_text.Drawn = try .writtenBothWays(case[0], &style, 0, 0, false, arena.allocator());
+        try testing.expectEqual(case[1].len, line.lines.len);
+        for (case[1], line.lines) |expected, part| try testing.expectEqualStrings(expected, case[0][part.first..part.last]);
+    }
+}

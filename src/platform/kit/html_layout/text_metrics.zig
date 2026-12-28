@@ -321,7 +321,8 @@ pub const Font = struct {
             .size = if (style.font_size_adjust < 0) style.font_size else adjusted(style, face),
             .letter_spacing = style.letter_spacing,
             .word_spacing = style.word_spacing,
-            .autospace = .{ .alpha = style.autospace.alpha, .numeric = style.autospace.numeric },
+            // (None beside letters that stand on a line which goes down: CSS Text 4 8.4 has it for those that are "not upright".)
+            .autospace = if (how == .upright) .{} else .{ .alpha = style.autospace.alpha, .numeric = style.autospace.numeric },
             .central = style.letters != .along_lines,
         };
     }
@@ -624,6 +625,8 @@ pub const Reading = struct {
     /// The last one, which the next one may be a pair with; 0 for none. `is_joined`: where that is one of Arabic's, whether it is joined to the letter before it.
     before: u21 = 0,
     is_joined: bool = false,
+    /// The first letter that is read is joined to one that was read before all of these, whose word goes on here.
+    begins_joined: bool = false,
     /// Which letters have an eighth of an em between them, and how many have here.
     autospace: Autospace = .{},
     gaps: u32 = 0,
@@ -668,7 +671,8 @@ pub const Reading = struct {
     /// `cp` is a letter of Arabic, which may be joined to the one before it.
     noinline fn join(self: *Reading, face: *const Face, cp: u21) void {
         self.units += face.joined(self.is_joined, self.before, cp);
-        self.is_joined = joining.joins(self.before, cp);
+        self.is_joined = self.begins_joined or joining.joins(self.before, cp);
+        self.begins_joined = false;
     }
 
     /// `cp`, which has no width, is behind a letter of Arabic: a joiner has that joined, and a non-joiner has it not joined to what comes.

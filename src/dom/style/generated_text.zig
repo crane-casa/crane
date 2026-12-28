@@ -122,9 +122,11 @@ fn isKeyword(value: css.style_values.Value, word: css.style_values.Keyword) bool
     return value == .keyword and value.keyword == word;
 }
 
-/// Whether the marker of a list item is in its line (CSS Lists 3 3.5): of an inline one it always is.
+/// Whether the marker of a list item is in its line (CSS Lists 3 3.5): of an inline one it always is. One that is a block on a line (`inline flow-root list-item`) has it beside itself (Chrome 160
+/// and Firefox 162: WPT css/css-lists/inline-block-list.html).
 pub fn isInside(style: *const ComputedStyle) bool {
-    return style.keyword(.list_style_position) == .inside or style.display().outer == .inline_;
+    const display = style.display();
+    return style.keyword(.list_style_position) == .inside or (display.outer == .inline_ and display.inner == .flow);
 }
 
 /// The texts of one document, kept by its style engine from the first count on.

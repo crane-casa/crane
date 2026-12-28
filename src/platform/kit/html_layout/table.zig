@@ -1106,8 +1106,18 @@ const Table = struct {
         box.flags.needs_layout = false;
         box.flags.overflow_valid = false;
         tree.showAll(index);
-        if (box.style.position == .relative) try tree.setOffset(ctx.allocator, index, block.relativeOffset(tree, index, self.width, null));
+        if (box.style.position == .relative) try tree.setOffset(ctx.allocator, index, block.relativeOffset(tree, index, self.width, saidAround(tree, box)));
         if (ctx.fresh) |fresh| fresh.note(index);
+    }
+
+    /// How high the row group or the table around `box`, a row or a group, says that it is: a percentage of `top` is of that, and not of how high it comes to be (Chrome 160 and Firefox 162: WPT
+    /// css/css-position/position-relative-011.html, -012.html). Null where it says no length.
+    fn saidAround(tree: *const Tree, box: *const Box) ?f64 {
+        var at = box.parent;
+        while (at != box_tree.none and tree.get(at).node.id == 0) at = tree.get(at).parent;
+        if (at == box_tree.none) return null;
+        const said = tree.get(at).style.height;
+        return if (said.kind == .length and !said.has_percent) said.px else null;
     }
 
     /// `cell`, of the row that is laid out now, is as large as its columns and its rows are.

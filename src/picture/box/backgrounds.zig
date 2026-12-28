@@ -153,7 +153,8 @@ fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize,
     const origin = layers.atUsed(style.get(where.origin), i);
     const scrolled = if (isLocal(attachment)) asked.box.scrolled else null;
     const exact = if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {
-        .border_box, .stroke_box, .view_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, shapes.negative(asked.box.borders)) else own.border.rect,
+        .view_box => asked.view_box orelse own.border.rect,
+        .border_box, .stroke_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, shapes.negative(asked.box.borders)) else own.border.rect,
         .content_box, .fill_box => if (scrolled) |all_of_it| shapes.inset(all_of_it, asked.box.paddings) else own.content.rect,
         else => scrolled orelse own.padding.rect,
     };
@@ -240,6 +241,7 @@ pub fn mask(asked: *const Asked) Error!void {
             const shape: shapes.Edge = if (clip == .image_keyword) switch (clip.image_keyword) {
                 .padding_box => own.padding,
                 .content_box, .fill_box => own.content,
+                .view_box => if (asked.view_box) |rect| .{ .rect = rect } else own.border,
                 .no_clip => .{ .rect = everywhere },
                 else => own.border,
             } else own.border;
@@ -328,7 +330,10 @@ pub const Placed = struct {
     /// `image`, so placed, where `shape` is.
     pub fn paint(self: *const Placed, asked: *const Asked, image: *const Image, shape: shapes.Edge) Error!void {
         const to = asked.to;
-        const t = &self.tile;
+        // (A drawing that is there once is on whole pixels, as that of an `<img>` in the same place is.)
+        const is_one_drawing = self.step[0] == 0 and self.step[1] == 0 and image.* == .picture and image.picture.what == .drawing;
+        const tile = if (is_one_drawing) shapes.onPixels(self.tile, asked.zoom) else self.tile;
+        const t = &tile;
         const s = &shape.rect;
         const covers = t.x <= s.x and t.y <= s.y and t.x + t.width >= s.x + s.width and t.y + t.height >= s.y + s.height;
         // (One that covers all is there once, however often it would be repeated; one colour is the same everywhere.)
@@ -345,7 +350,10 @@ pub const Placed = struct {
         }
         const is_in = t.x >= s.x and t.y >= s.y and t.x + t.width <= s.x + s.width and t.y + t.height <= s.y + s.height and !shape.isRound();
         if (!is_in) try shape.clip(to);
-        try image.draw(asked, t.*);
+        const snap = if (is_one_drawing) shapes.toPixels(self.tile, asked.zoom) else null;
+        if (snap) |matrix| try to.add(.transform, matrix);
+        try image.draw(asked, if (is_one_drawing) self.tile else t.*);
+        if (snap != null) try to.pop();
         if (!is_in) try to.pop();
     }
 };

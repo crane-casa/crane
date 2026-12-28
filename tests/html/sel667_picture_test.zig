@@ -76,8 +76,36 @@ const pages = [_]struct { []const u8, []const Pixel }{
     .{ "<div style='columns: 2; column-gap: 0; column-fill: auto; width: 100px; height: 60px'><table style='border-spacing: 0; width: 50px'><thead style='break-inside: avoid'><tr><td style='padding: 0; height: 10px; background: #ff0000'></thead><tr><td style='padding: 0; height: 50px; background: #0000ff'><tr><td style='padding: 0; height: 40px; background: #00ff00'></table></div>", &.{ .{ 10, 5, 0xFF0000 }, .{ 10, 30, 0x0000FF }, .{ 60, 5, 0xFF0000 }, .{ 60, 30, 0x00FF00 } } },
     // A drawing on whole pixels, whatever part of one it begins on.
     .{ "<img style='display: block; margin-top: 10.6px; width: 60px; height: 60px' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 6 6%22><rect width=%226%22 height=%226%22 fill=%22red%22/></svg>'>", &.{ .{ 30, 10, 0xFFFFFF }, .{ 30, 11, 0xFF0000 }, .{ 30, 70, 0xFF0000 }, .{ 30, 71, 0xFFFFFF } } },
+    // So is one behind a box that is there once.
+    .{ "<div style='width: 60px; height: 60px; background: url(\"data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2220%22 height=%2220%22><rect width=%2220%22 height=%2220%22 fill=%22red%22/></svg>\") 0 1.3px no-repeat'></div>", &.{ .{ 10, 0, 0xFFFFFF }, .{ 10, 1, 0xFF0000 }, .{ 10, 20, 0xFF0000 }, .{ 10, 21, 0xFFFFFF } } },
     // What is said to be the parent's on a first line is the element's around it, and not the line's (a letter inherits the line's).
     .{ "<style>div { font: 40px/40px monospace; background: #00ff00 } div::first-line { background: #ff0000 }</style><div><span style='background: inherit'>&nbsp;&nbsp;</span>&nbsp;&nbsp;</div>", &.{ .{ 20, 20, 0x00FF00 }, .{ 70, 20, 0xFF0000 } } },
+    // Each line of an inline box is on top of the one before it, its background too.
+    .{ "<div style='font: 40px/20px monospace'><span style='background: #ff0000; color: #0000ff'>\u{2588}<br>&nbsp;</span></div>", &.{ .{ 10, 4, 0x0000FF }, .{ 10, 20, 0xFF0000 } } },
+    // The background of a row is behind the whole of a cell that begins in it.
+    .{ "<table style='border-spacing: 0'><tr style='background: #ff0000'><td rowspan=2 style='width: 40px; height: 60px; padding: 0'><td style='width: 40px; height: 30px; padding: 0'><tr style='background: #0000ff'><td style='height: 30px; padding: 0'></table>", &.{ .{ 10, 10, 0xFF0000 }, .{ 10, 45, 0xFF0000 }, .{ 50, 10, 0xFF0000 }, .{ 50, 45, 0x0000FF } } },
+    // The line through a text throws a shadow as its letters do.
+    .{ "<div style='font: 40px/40px monospace; text-decoration: line-through 10px #ff0000; text-shadow: 0 50px #00ff00'>&nbsp;&nbsp;</div>", &.{ .{ 10, 23, 0xFF0000 }, .{ 10, 45, 0xFFFFFF }, .{ 10, 73, 0x00FF00 } } },
+    // A line that is shorter than its text is so in each block that the element is around.
+    .{ "<div style='font: 40px/40px monospace'><s style='text-decoration: line-through 10px #ff0000; text-decoration-inset: 10px'>&nbsp;&nbsp;<div>&nbsp;&nbsp;</div>&nbsp;&nbsp;</s></div>", &.{ .{ 5, 23, 0xFFFFFF }, .{ 20, 23, 0xFF0000 }, .{ 43, 23, 0xFFFFFF }, .{ 5, 63, 0xFFFFFF }, .{ 20, 63, 0xFF0000 }, .{ 43, 63, 0xFFFFFF }, .{ 5, 103, 0xFFFFFF }, .{ 20, 103, 0xFF0000 } } },
+    // A `mask` element whose parts are as wide as a part of their drawing, which says no size.
+    .{ "<div style='width: 60px; height: 60px; background: #0000ff; mask-image: url(#m)'></div><svg style='position: absolute'><mask id=m><rect width='10%' height='100%' fill='#ffffff'/></mask></svg>", &.{ .{ 15, 30, 0x0000FF }, .{ 45, 30, 0xFFFFFF } } },
+    // An image that is the mask of a shape, from the corner of the drawing and not from the shape's.
+    .{ "<svg width=200 height=150 style='position: absolute'><rect x=30 y=30 width=100 height=60 fill='#0000ff' style='mask: linear-gradient(#000, #000) 0 0 / 60px 60px no-repeat view-box'/></svg>", &.{ .{ 25, 25, 0xFFFFFF }, .{ 35, 35, 0x0000FF }, .{ 55, 55, 0x0000FF }, .{ 65, 55, 0xFFFFFF }, .{ 55, 65, 0xFFFFFF } } },
+    // A stroke that does not scale is no part of the box that the element turns around.
+    .{ "<svg width=200 height=150 style='position: absolute'><rect id=target x=50 y=90 width=50 height=50 fill='#00ff00' stroke='#0000ff' stroke-width=20 style='vector-effect: non-scaling-stroke; transform-box: border-box; transform: translateY(-100%)'/></svg>", &.{ .{ 75, 65, 0x00FF00 }, .{ 75, 34, 0x0000FF }, .{ 75, 26, 0xFFFFFF } } },
+    // The first letter of a block is that of the base of a ruby, and the marker of a list item that stands on a line as a block is beside it.
+    .{ "<style>div::first-letter { color: #ff0000 } rt { font-size: 0; line-height: 0 }</style><div style='font: 40px/40px monospace; color: #0000ff'><ruby>\u{2588}\u{2588}<rt></rt></ruby></div>", &.{ .{ 10, 20, 0xFF0000 }, .{ 35, 20, 0x0000FF } } },
+    .{ "<style>p::marker { content: '\u{2588}'; color: #ff0000 }</style><p style='margin: 0 0 0 60px; display: inline flow-root list-item; font: 40px/40px monospace; width: 40px; background: #00ff00'>&nbsp;</p>", &.{ .{ 45, 20, 0xFF0000 }, .{ 70, 20, 0x00FF00 } } },
+    // What the root element is seen through, its background on the canvas is seen through too.
+    .{ "<style>html { background: #000000; opacity: 0.5 }</style>", &.{.{ 100, 100, 0x808080 }} },
+    .{ "<style>html { background: #000000; filter: invert(1) } div { width: 50px; height: 50px; background: #ff0000 }</style><div></div>", &.{ .{ 25, 25, 0x00FFFF }, .{ 100, 100, 0xFFFFFF } } },
+    // A drawing that is hidden, and a shape in it that is not.
+    .{ "<svg width=60 height=60 style='visibility: hidden; display: block; background: #ff0000'><rect width=30 height=60 fill='#0000ff' style='visibility: visible'/><rect x=30 width=30 height=60 fill='#00ff00'/></svg>", &.{ .{ 15, 30, 0x0000FF }, .{ 45, 30, 0xFFFFFF } } },
+    // A clip path about the first line's part of an inline box, and about its margins.
+    .{ "<div style='font: 40px/40px monospace; width: 60px'><span style='background: #ff0000; clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%)'>&nbsp;&nbsp; &nbsp;&nbsp;</span></div>", &.{ .{ 20, 20, 0xFF0000 }, .{ 20, 70, 0xFFFFFF } } },
+    // A picture that may stand out of its box is not cut off by its round corners.
+    .{ "<img style='display: block; width: 30px; height: 60px; object-fit: none; object-position: 0 0; overflow: visible; border-radius: 50%' src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2260%22><rect width=%2260%22 height=%2260%22 fill=%22red%22/></svg>'>", &.{ .{ 2, 2, 0xFF0000 }, .{ 50, 50, 0xFF0000 } } },
     // A zoomed box stands on whole pixels of the page, and its images too.
     .{ "<div style='padding: 13px; width: 40px'><div style='zoom: 2; border: 10px solid; border-image: linear-gradient(#ff0000, #ff0000) 2; border-image-outset: 5px'></div></div>", &.{ .{ 2, 30, 0xFFFFFF }, .{ 3, 30, 0xFF0000 }, .{ 62, 30, 0xFF0000 }, .{ 63, 30, 0xFFFFFF } } },
 };
@@ -100,6 +128,9 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     .{ "<style>input { appearance: none; display: block; margin: 0; width: 40px; height: 40px } input::before { content: ''; display: block; width: 20px; height: 20px; background: #ff0000 } input:checked::before { background: #0000ff }</style><input type=checkbox checked><input type=checkbox>", "", &.{ .{ 10, 10, 0x0000FF }, .{ 30, 30, 0xFFFFFF }, .{ 10, 50, 0xFF0000 } } },
     // Lines between columns, and between the rows and the columns of a grid.
     .{ "<div style='columns: 3 30px; column-rule: 10px solid #ff0000; column-gap: 10px; column-fill: auto; width: 110px; height: 50px'><div style='height: 90px; background: #0000ff'></div></div>", "", &.{ .{ 15, 20, 0x0000FF }, .{ 35, 45, 0xFF0000 }, .{ 55, 20, 0x0000FF }, .{ 55, 45, 0xFFFFFF }, .{ 75, 45, 0xFFFFFF } } },
+    // They go down to the end of a container that is higher than its columns, but not behind a box across them.
+    .{ "<div style='columns: 2; column-rule: 10px solid #ff0000; column-gap: 10px; width: 110px; height: 100px'><div style='height: 40px'></div></div>", "", &.{ .{ 55, 10, 0xFF0000 }, .{ 55, 90, 0xFF0000 }, .{ 55, 110, 0xFFFFFF } } },
+    .{ "<div style='columns: 2; column-rule: 10px solid #ff0000; column-gap: 10px; width: 110px; height: 100px'><div style='height: 40px'></div><div style='column-span: all; height: 10px'></div></div>", "", &.{ .{ 55, 10, 0xFF0000 }, .{ 55, 90, 0xFFFFFF } } },
     .{ "<div style='display: grid; grid-template-columns: 30px 30px; grid-template-rows: 20px 20px; gap: 10px; row-rule: 10px solid #00ff00; column-rule: 10px solid #ff0000; width: 70px'><div></div><div></div><div></div><div></div></div>", "", &.{ .{ 35, 10, 0xFF0000 }, .{ 35, 40, 0xFF0000 }, .{ 15, 25, 0x00FF00 }, .{ 55, 25, 0x00FF00 }, .{ 15, 10, 0xFFFFFF } } },
     // A background within letters alone, and a box that is mixed with what is behind it.
     .{ "<div style='font: 40px/40px monospace; color: transparent; background: #ff0000; background-clip: text'>\u{2588}</div>", "", &.{ .{ 10, 20, 0xFF0000 }, .{ 80, 20, 0xFFFFFF } } },
@@ -225,4 +256,60 @@ fn broughtFonts() !void {
 
 test "a drawing that is a file has the letters of the font that it brings with it, and asks for no other" {
     try helpers.onFreshThread(broughtFonts);
+}
+
+/// How far the two pictures are from each other where they are the furthest, in levels of 255.
+fn furthest(a: []const u8, b: []const u8) u8 {
+    var most: u8 = 0;
+    for (a, b) |one, other| most = @max(most, @max(one, other) - @min(one, other));
+    return most;
+}
+
+fn joinedLetters() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    if (comptime platform.capabilities.font_decoding == .unsupported) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    const allocator = testing.allocator;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(testing.io, "tests/wpt/fonts/noto/NotoNaskhArabic-regular.woff2", allocator, .limited(1 << 20)) catch return error.SkipZigTest;
+    defer allocator.free(bytes);
+    const encoder = std.base64.standard.Encoder;
+    const text = try allocator.alloc(u8, encoder.calcSize(bytes.len));
+    defer allocator.free(text);
+    const load = try std.fmt.allocPrint(allocator, "globalThis.said = 'not loaded'; new FontFace('own', 'url(data:font/woff2;base64,{s})').load().then((font) => {{ document.fonts.add(font); said = 'loaded'; }}, (e) => {{ said = String(e); }})", .{encoder.encode(text, bytes)});
+    defer allocator.free(load);
+    try page.run(load);
+    try page.settle();
+    const said = try page.evaluate("said");
+    defer allocator.free(said);
+    try testing.expectEqualStrings("loaded", said);
+    const area: platform.Rect = .{ .width = width, .height = height };
+    var seen: [3][]u8 = @splat(&.{});
+    defer for (seen) |one| allocator.free(one);
+    var wide: [3][]const u8 = @splat(&.{});
+    defer for (wide) |one| allocator.free(one);
+    for (&seen, &wide, [_][]const u8{
+        "\u{62A}\u{641}\u{627}\u{62D}\u{629}",
+        "<b>\u{62A}</b><b>\u{641}</b><i><b>\u{627}</b></i><b>\u{62D}</b>\u{629}",
+        "<b>\u{62A}</b><b style=\"margin-left: 1px\">\u{641}</b>\u{627}\u{62D}\u{629}",
+    }) |*out, *length, word| {
+        const write = try std.fmt.allocPrint(allocator, "document.documentElement.innerHTML = `<head><style>b, i {{ font: inherit }}</style></head><body style=\"margin: 0\"><p style=\"margin: 0; font: 50px/80px own; direction: rtl; float: left\">{s}</p></body>`", .{word});
+        defer allocator.free(write);
+        try page.run(write);
+        try page.settle();
+        length.* = try page.evaluate("document.querySelector('p').getBoundingClientRect().width.toFixed(1)");
+        var picture = (try html.page_picture.of(try documentOf(page), area, allocator)) orelse return error.NoPicture;
+        defer picture.deinit();
+        out.* = try html.page_picture.pixels(&picture, area, 1, .white, allocator);
+    }
+    try testing.expect(!std.mem.allEqual(u8, seen[0], 0xFF));
+    try testing.expectEqualStrings(wide[0], wide[1]);
+    // (Each element starts at a 64th of a pixel, which is four levels of grey at an edge that goes up.)
+    try testing.expect(furthest(seen[0], seen[1]) <= 12);
+    // One that has a margin is not joined over it.
+    try testing.expect(furthest(seen[0], seen[2]) > 100);
+}
+
+test "letters that are joined are so through the elements that they are in, as wide and as they look (CSS Text 3 7.3)" {
+    try helpers.onFreshThread(joinedLetters);
 }
