@@ -96,6 +96,79 @@ pub fn answeredInBrowser(method: []const u8) bool {
     return answered_in_browser.has(method);
 }
 
+/// Whether `method` asks nothing of the page, runs no script of it and takes nothing away that a
+/// script which stands in a dialog uses: it goes beside the dialog (Server.goesBesideDialogs;
+/// GitHub #1952).
+pub fn goesBesideDialogs(method: []const u8) bool {
+    return beside_dialogs.has(method);
+}
+
+/// Chrome's browser process answers each of these beside a dialog (670 commands were asked, of
+/// Chrome 160 and of Crane). Of those that it answers there and that have a handler here, these
+/// wait all the same:
+/// - Fetch.disable: the requests that it lets go go on in the page's thread, and their answers
+///   with them;
+/// - Input.cancelDragging: the page hears of the end of its drag;
+/// - Network.loadNetworkResource: the request is the page's own;
+/// - Debugger.setBreakpointByUrl: V8 sets it, in the page's thread.
+/// (Page.navigate and its kin answer the dialog, and Page.stopLoading and the input of a
+/// tab whose own dialog is open are the server's to answer.)
+const beside_dialogs = setOf(&.{
+    "Emulation.clearDeviceMetricsOverride",
+    "Emulation.clearGeolocationOverride",
+    "Emulation.setGeolocationOverride",
+    "Fetch.enable",
+    "Input.setInterceptDrags",
+    "Inspector.disable",
+    "Inspector.enable",
+    "Network.canEmulateNetworkConditions",
+    "Network.clearBrowserCache",
+    "Network.clearBrowserCookies",
+    "Network.deleteCookies",
+    "Network.emulateNetworkConditionsByRule",
+    "Network.getAllCookies",
+    "Network.getCookies",
+    "Network.setCookie",
+    "Network.setCookies",
+    "Page.bringToFront",
+    "Page.getNavigationHistory",
+    "Page.removeScriptToEvaluateOnNewDocument",
+    "Page.resetNavigationHistory",
+    "Page.screencastFrameAck",
+    "Page.setDownloadBehavior",
+    "Page.startScreencast",
+    "Page.stopScreencast",
+    "Security.disable",
+    "Security.enable",
+    "Security.setIgnoreCertificateErrors",
+    "WebAuthn.addCredential",
+    "WebAuthn.addVirtualAuthenticator",
+    "WebAuthn.clearCredentials",
+    "WebAuthn.disable",
+    "WebAuthn.enable",
+    "WebAuthn.getCredential",
+    "WebAuthn.getCredentials",
+    "WebAuthn.removeCredential",
+    "WebAuthn.removeVirtualAuthenticator",
+    "WebAuthn.setAutomaticPresenceSimulation",
+    "WebAuthn.setCredentialProperties",
+    "WebAuthn.setResponseOverrideBits",
+    "WebAuthn.setUserVerified",
+});
+
+/// Input that a tab does not get while its own dialog is open: it is the dialog's then (Chrome:
+/// WebContentsImpl::ShouldIgnoreInputEvents). Chrome 160 answers each at once, and the page
+/// hears of none.
+pub fn isInputOfADialog(method: []const u8) bool {
+    return input_of_a_dialog.has(method);
+}
+
+const input_of_a_dialog = setOf(&.{
+    "Input.dispatchKeyEvent",
+    "Input.dispatchMouseEvent",
+    "Input.dispatchTouchEvent",
+});
+
 /// devtools_session.cc ShouldSendOnIO: sent to the agent even while held,
 /// "so that the renderer can be woken up via the IO thread even if the
 /// renderer does not process message loops" - a debugger paused in the page
