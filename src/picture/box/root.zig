@@ -28,7 +28,6 @@ pub const Pictures = images.Pictures;
 pub const Picture = images.Picture;
 pub const Image = images.Image;
 pub const Natural = images.Image.Natural;
-pub const isBorderArea = backgrounds.isBorderArea;
 pub const color = @import("colors.zig");
 pub const lengths = @import("lengths.zig");
 /// What a browser draws where the page leaves the look of a control to it, and before a list item.
@@ -42,11 +41,11 @@ pub const lines = @import("lines.zig");
 pub const Filters = struct {
     context: ?*const anyopaque = null,
     /// What the element behind `reference` does; null: it names none.
-    find: *const fn (context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) Error!?dl.Filter,
+    find: *const fn (context: ?*const anyopaque, reference: *const css.style_values.Value, is_tainted: bool, to: *dl.Builder) Error!?dl.Filter,
 
     pub const none: Filters = .{ .find = noFilter };
 
-    fn noFilter(_: ?*const anyopaque, _: *const css.style_values.Value, _: *dl.Builder) Error!?dl.Filter {
+    fn noFilter(_: ?*const anyopaque, _: *const css.style_values.Value, _: bool, _: *dl.Builder) Error!?dl.Filter {
         return null;
     }
 };
@@ -164,13 +163,22 @@ pub const Asked = struct {
     }
 
     /// What stands in a replaced element: `image` in its content box, as `object-fit` and `object-position` have it (Images 3 5.5, 5.6), and what is outside of that is cut off.
-    pub fn object(self: *const Asked, image: Image) Error!void {
+    ///
+    /// `view`: the part of it that is seen as all of it (`object-view-box`, Images 5 3.1), of its natural size: that part has the place that all of it would have, and what is beside it in the
+    /// picture is beside it there.
+    ///
+    /// `is_free`: `overflow` says whether it is cut off, which is `clip` in the browser's own rules for such elements (CSS Overflow 4 3.1). Of the others it is.
+    pub fn object(self: *const Asked, image: Image, view: ?dl.Rect, is_free: bool) Error!void {
         const own = try shapes.Shapes.of(self);
         const area = own.content.rect;
         if (area.width <= 0 or area.height <= 0) return;
-        const place = try self.placeOfObject(area, image.natural());
-        // (`overflow: clip` is the browser's own rule for such elements: CSS Overflow 4 3.1.)
-        const is_cut = own.content.isRound() or self.style.keyword(.overflow_x) != .visible and (place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
+        const natural = image.natural();
+        const place = if (view) |part| all: {
+            const at = try self.placeOfObject(area, .{ .width = part.width, .height = part.height, .ratio = part.width / part.height });
+            const scale = [2]f32{ at.width / part.width, at.height / part.height };
+            break :all dl.Rect{ .x = at.x - part.x * scale[0], .y = at.y - part.y * scale[1], .width = @as(f32, @floatCast(natural.width.?)) * scale[0], .height = @as(f32, @floatCast(natural.height.?)) * scale[1] };
+        } else try self.placeOfObject(area, natural);
+        const is_cut = own.content.isRound() or (!is_free or self.style.keyword(.overflow_x) != .visible) and (place.x < area.x or place.y < area.y or place.x + place.width > area.x + area.width + 0.01 or place.y + place.height > area.y + area.height + 0.01);
         if (is_cut) try own.content.clip(self.to);
         try image.draw(self, place);
         if (is_cut) try self.to.pop();

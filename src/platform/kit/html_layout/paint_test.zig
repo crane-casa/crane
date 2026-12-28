@@ -201,6 +201,32 @@ test "what overflows a box that clips is under its clip, and what the box does n
     try testing.expectEqualStrings("", try p.around(free, &buffer));
 }
 
+test "a box among vertical lines clips what is in it where it is" {
+    // (From the right side of a box of 200 on 100 whose lines go down; `edges` had its left side twice.)
+    for ([_]LayoutStyle.WritingMode{ .vertical_rl, .vertical_lr, .sideways_lr }, [_][]const u8{ "150 0 50 40", "0 0 50 40", "0 60 50 40" }) |mode, wanted| {
+        var p: Painted = try .init();
+        defer p.deinit();
+        const tree = &p.tree;
+        _, const body = try test_tree.page(tree);
+        var lines = sized(test_tree.block(), 200, 100);
+        lines.writing_mode = mode;
+        const around = try tree.element(body, "div", lines);
+        var clips = sized(test_tree.block(), 50, 40);
+        clips.overflow_x = .hidden;
+        clips.overflow_y = .hidden;
+        const outer = try tree.element(around, "div", clips);
+        _ = try tree.element(outer, "div", sized(test_tree.block(), 100, 100));
+        const said = try p.lines();
+        defer testing.allocator.free(said);
+        const at = std.mem.indexOf(u8, said, "clip_rect ") orelse return error.NoClip;
+        const own = std.mem.sliceTo(said[at + "clip_rect ".len ..], '\n');
+        if (!std.mem.startsWith(u8, own, wanted)) {
+            std.debug.print("{t}: clip_rect {s}, not {s}\n", .{ mode, own, wanted });
+            return error.AnotherClip;
+        }
+    }
+}
+
 test "nothing is seen of a box that is not visible, and what is in it may be" {
     var p: Painted = try .init();
     defer p.deinit();

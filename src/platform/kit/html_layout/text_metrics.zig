@@ -37,6 +37,8 @@ const font_ink = @import("font_ink.zig");
 const font_kerning = @import("font_kerning.zig");
 const capitals = @import("capitals.zig");
 const line_breaks = @import("line_breaks.zig");
+const machine_fonts = @import("machine_fonts.zig");
+const joining = @import("glyphs").joining;
 const PageFonts = @import("page_fonts.zig").PageFonts;
 
 pub const units_per_em: f64 = 2048;
@@ -56,6 +58,10 @@ pub const Face = struct {
     /// Where the hanging and the ideographic-under baseline are over the alphabetic one, in a font that says it (BASE).
     hanging: ?f64 = null,
     ideographic: ?f64 = null,
+    /// ... and the ideographic-over and the mathematical one; and where the alphabetic one is over where the letters stand, which a font may say too.
+    ideographic_over: ?f64 = null,
+    mathematical: ?f64 = null,
+    alphabetic: f64 = 0,
     /// The advance of an average character (OS/2 xAvgCharWidth), and how wide a
     /// box around every glyph is (head xMax less xMin): what a field is sized by
     /// (replaced.zig).
@@ -71,6 +77,9 @@ pub const Face = struct {
     ink: ?*const font_ink.Ink = null,
     /// Every glyph is 1 em wide (Ahem).
     square: bool = false,
+    /// Which of the machine's fonts stands in for it, where it has not got a character (machine_fonts.zig).
+    has_serifs: bool = false,
+    is_bold: bool = false,
     /// The advances of the letters and the digits of ASCII, by their bytes, and 0 for any other byte (`Reading.addWord`).
     letters: [256]u16 = @splat(0),
     /// It is of several fonts, some of them the page's own: whose the characters past U+00FF are, that says.
@@ -112,6 +121,17 @@ pub const Face = struct {
         }
     };
 
+    /// How much wider a text is for `second`, which is joined to `first` in it: each of the two is another shape than by itself (Arabic). `is_joined`: `first` is so to the letter before it.
+    pub inline fn joined(self: *const Face, is_joined: bool, first: u21, second: u21) i16 {
+        // inline: a line's measure asks this of each two of its letters
+        return if (joining.isJoining(second)) self.widerBy(is_joined, first, second) else 0;
+    }
+
+    noinline fn widerBy(self: *const Face, is_joined: bool, first: u21, second: u21) i16 {
+        if (self.how == .upright or !joining.isJoining(first) or !joining.joins(first, second)) return 0;
+        return if (self.page) |page| page.joined(is_joined, first, second) else machine_fonts.joined(self, is_joined, first, second);
+    }
+
     fn of(comptime face: Face) Face {
         var whole = face;
         for (0..0x80) |byte| if (std.ascii.isAlphanumeric(byte)) {
@@ -126,6 +146,10 @@ pub const Face = struct {
         out.base = base;
         out.how = how;
         out.kerning = &.{};
+        // (Small capitals that the font has itself stand as it has them beside one another.)
+        if (how.capitals() != .as_written) if (base.page) |page| if (page.hasSmallCapitals('a')) {
+            out.kerning = base.kerning;
+        };
         for (&out.advances, 0x20..) |*own, character| own.* = unitsShown(base, how, @intCast(character));
         for (&out.letters, 0..) |*own, byte| if (own.* != 0) {
             own.* = out.advances[byte - 0x20];
@@ -276,18 +300,42 @@ pub const Font = struct {
     /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
     /// them; Chrome 160 rounds each, and Firefox 162 rounds each up, and the lines of a long page are pixels away from where they are by the specification.
     pub fn ascent(self: Font) f64 {
-        if (self.central) return self.half();
-        return exact(self.face.ascent * self.size / units_per_em);
+        const own = exact(self.face.ascent * self.size / units_per_em);
+        return if (self.central) own - self.centre() else own;
     }
 
     pub fn descent(self: Font) f64 {
-        if (self.central) return self.half();
-        return exact(self.face.descent * self.size / units_per_em);
+        const own = exact(self.face.descent * self.size / units_per_em);
+        return if (self.central) own + self.centre() else own;
     }
 
-    /// Half of the two together.
-    noinline fn half(self: Font) f64 {
-        return (exact(self.face.ascent * self.size / units_per_em) + exact(self.face.descent * self.size / units_per_em)) / 2;
+    /// How high the central baseline is over where the letters stand: half-way between the two ideographic ones (CSS Inline 3 A.2) in a font that has them, and half-way up all of any other.
+    pub noinline fn centre(self: Font) f64 {
+        if (self.face.ideographic) |under| {
+            const over = self.face.ideographic_over orelse under + units_per_em;
+            return exact((under + over) / 2 * self.size / units_per_em);
+        }
+        return (exact(self.face.ascent * self.size / units_per_em) - exact(self.face.descent * self.size / units_per_em)) / 2;
+    }
+
+    /// How high baseline `which` is over the one that lines go by (`central`).
+    pub noinline fn baseline(self: Font, which: platform.LayoutBaseline) f64 {
+        const centre_ = self.centre();
+        const from: f64 = if (self.central) centre_ else 0;
+        const alphabetic = self.face.alphabetic * self.size / units_per_em;
+        const own: f64 = switch (which) {
+            .auto => if (self.central) centre_ else alphabetic,
+            .alphabetic => alphabetic,
+            .ideographic => self.ideographic(),
+            .middle => (alphabetic + self.xHeight()) / 2,
+            .central => centre_,
+            // (The middle of the minus sign, for which half of what the letters go up stands in Chrome.)
+            .mathematical => if (self.face.mathematical) |its| its * self.size / units_per_em else exact(self.face.ascent * self.size / units_per_em) / 2,
+            .hanging => self.hanging(),
+            .text_top => exact(self.face.ascent * self.size / units_per_em),
+            .text_bottom => -exact(self.face.descent * self.size / units_per_em),
+        };
+        return own - from;
     }
 
     /// To a 4096th of a px. What a font of 2048 units an em says at a whole size stands as it is then, and so does its half, and every sum of such numbers is
@@ -456,7 +504,7 @@ pub const Autospace = packed struct(u2) {
     alpha: bool = false,
     numeric: bool = false,
 
-    pub inline fn any(self: Autospace) bool {
+    pub fn any(self: Autospace) callconv(hot) bool {
         return @as(u2, @bitCast(self)) != 0;
     }
 
@@ -488,10 +536,12 @@ pub const Autospace = packed struct(u2) {
 pub const Reading = struct {
     /// Their advances, and what the face has between them, in 1/2048 em.
     units: i64 = 0,
+    /// How many have `letter-spacing` behind them.
     letters: u32 = 0,
     spaces: u32 = 0,
-    /// The last one, which the next one may be a pair with; 0 for none.
+    /// The last one, which the next one may be a pair with; 0 for none. `is_joined`: where that is one of Arabic's, whether it is joined to the letter before it.
     before: u21 = 0,
+    is_joined: bool = false,
     /// Which letters have an eighth of an em between them, and how many have here.
     autospace: Autospace = .{},
     gaps: u32 = 0,
@@ -501,8 +551,13 @@ pub const Reading = struct {
         // (What has no width of its own is no letter.)
         if (own == 0) return;
         self.units += @as(i64, own) + face.kerning.between(self.before, cp);
+        if (joining.isJoining(cp)) {
+            self.units += face.joined(self.is_joined, self.before, cp);
+            self.is_joined = joining.isJoining(self.before) and joining.joins(self.before, cp);
+        }
         if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, cp));
-        self.letters += 1;
+        // (None that may be joined: CSS Text 3 7.2.1, who "cannot expand text from a cursive script without breaking its cursive connections" applies no spacing "between any pair" of its letters. Chrome 160 and Firefox 162 the same; Safari 27 parts them.)
+        self.letters += @intFromBool(!joining.isJoining(cp));
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
         self.before = cp;
     }
@@ -653,7 +708,9 @@ pub fn letterLength(text: []const u8) usize {
     while (at < text.len) {
         var next = at;
         const cp = decoded(text, &next);
-        if (before.takes(.{ .strictness = .anywhere }, cp, text[next..]) and !isZeroWidth(cp)) break;
+        const may_end = before.takes(.{ .strictness = .anywhere }, cp, text[next..]) and !isZeroWidth(cp);
+        // (Thai's and Lao's sara am, a letter for a line's end and a part of the one before it for a reader: UAX #29, SpacingMark.)
+        if (may_end and cp != 0xE33 and cp != 0xEB3) break;
         at = next;
     }
     return at;
@@ -819,14 +876,16 @@ pub fn hasCharacter(face: *const Face, cp: u21) bool {
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
     if (face.base) |base| return Face.unitsShown(base, face.how, cp);
     if (face.page) |page| return page.unitsOf(cp);
-    // Ideographs, kana and the syllables of Korean: no table has one, and each is an em wide.
-    if (cp >= 0x2E80 and cp <= 0xA4CF or cp >= 0xAC00 and cp <= 0xD7A3) return 2048;
+    // Ideographs and kana: no table has one, and each is an em wide.
+    if (cp >= 0x2E80 and cp <= 0xA4CF) return 2048;
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
     if (font_advances.of(face.past, face.instead, cp)) |units| return units;
     if (isZeroWidth(cp)) return 0;
-    if (face.square) return 2048;
     if (cp >= 0x20 and cp <= 0xFF) return face.advances[cp - 0x20];
-    if (isWide(cp)) return 2048;
+    // (What is an em wide in all fonts, nobody asks of the machine's; the syllables of Korean are a little less in most, and the signs of emoji more.)
+    const is_wide = isWide(cp);
+    if (!is_wide or cp >= 0xAC00 and cp <= 0xD7A3 or cp >= 0x1F000 and cp <= 0x1FFFF) if (machine_fonts.unitsOf(face, cp)) |units| return units;
+    if (is_wide) return 2048;
     // Anything else: the face's lowercase 'n', a typical letter.
     return face.advances['n' - 0x20];
 }
@@ -1055,6 +1114,7 @@ pub const ahem: Face = .of(.{
 });
 
 pub const liberation_serif: Face = .of(.{
+    .has_serifs = true,
     .ink = &font_ink.liberation_serif,
     .ascent = 1825,
     .descent = 443,
@@ -1085,6 +1145,8 @@ pub const liberation_serif: Face = .of(.{
 });
 
 pub const liberation_serif_bold: Face = .of(.{
+    .has_serifs = true,
+    .is_bold = true,
     .ink = &font_ink.liberation_serif_bold,
     .ascent = 1825,
     .descent = 443,
@@ -1115,6 +1177,7 @@ pub const liberation_serif_bold: Face = .of(.{
 });
 
 pub const liberation_serif_italic: Face = .of(.{
+    .has_serifs = true,
     .ink = &font_ink.liberation_serif_italic,
     .ascent = 1825,
     .descent = 443,
@@ -1145,6 +1208,8 @@ pub const liberation_serif_italic: Face = .of(.{
 });
 
 pub const liberation_serif_bold_italic: Face = .of(.{
+    .has_serifs = true,
+    .is_bold = true,
     .ink = &font_ink.liberation_serif_bold_italic,
     .ascent = 1825,
     .descent = 443,
@@ -1205,6 +1270,7 @@ pub const liberation_sans: Face = .of(.{
 });
 
 pub const liberation_sans_bold: Face = .of(.{
+    .is_bold = true,
     .ink = &font_ink.liberation_sans_bold,
     .ascent = 1854,
     .descent = 434,
@@ -1265,6 +1331,7 @@ pub const liberation_sans_italic: Face = .of(.{
 });
 
 pub const liberation_sans_bold_italic: Face = .of(.{
+    .is_bold = true,
     .ink = &font_ink.liberation_sans_bold_italic,
     .ascent = 1854,
     .descent = 434,
@@ -1324,6 +1391,7 @@ pub const liberation_mono: Face = .of(.{
 });
 
 pub const dejavu_serif: Face = .of(.{
+    .has_serifs = true,
     .ink = &font_ink.dejavu_serif,
     .ascent = 1901,
     .descent = 483,
@@ -1354,6 +1422,8 @@ pub const dejavu_serif: Face = .of(.{
 });
 
 pub const dejavu_serif_bold: Face = .of(.{
+    .has_serifs = true,
+    .is_bold = true,
     .ink = &font_ink.dejavu_serif_bold,
     .ascent = 1923,
     .descent = 483,
@@ -1414,6 +1484,7 @@ pub const dejavu_sans: Face = .of(.{
 });
 
 pub const dejavu_sans_bold: Face = .of(.{
+    .is_bold = true,
     .ink = &font_ink.dejavu_sans_bold,
     .ascent = 1901,
     .descent = 483,

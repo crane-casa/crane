@@ -14,6 +14,9 @@ test "the first and the last line of a block are trimmed to the edges of their l
         .{ .what = "a height of its own", .page = "<div t=a style=\"line-height:20px;text-box-trim:trim-both;height:50px\"><span t=b>BB</span></div>", .browser = "a=0,0,400,50 | b=0,0,20,10" },
         .{ .what = "its own frame", .page = "<div t=a style=\"line-height:20px;text-box-trim:trim-both;padding:3px;border:1px solid\"><span t=b>BB</span></div>", .browser = "a=0,0,400,18 | b=4,4,20,10" },
         .{ .what = "a line of nothing at its end", .page = "<div t=a style=\"line-height:20px;text-box-trim:trim-end\">AA<br><span></span></div>", .browser = "a=0,0,400,15" },
+        // (The tops of its letters, 5 px from the middle of the line, are at the side where the block ends, and their baseline, 3 px from it, is where it begins.)
+        .{ .what = "the end of lines that go to the right", .page = "<div t=a style=\"writing-mode:vertical-lr;height:50px;line-height:20px;text-box-trim:trim-end;text-box-edge:cap alphabetic\">AA</div>", .browser = "a=0,0,15,50" },
+        .{ .what = "their start", .page = "<div t=a style=\"writing-mode:vertical-lr;height:50px;line-height:20px;text-box-trim:trim-start;text-box-edge:cap alphabetic\">AA</div>", .browser = "a=0,0,13,50" },
         .{ .what = "an inline-block is none of its blocks", .page = "<div t=a style=\"line-height:20px;text-box-trim:trim-both\"><span t=b style=\"display:inline-block\">B</span></div>", .browser = "a=0,0,400,10 | b=0,-5,10,20" },
     });
 }

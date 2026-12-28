@@ -128,7 +128,7 @@ noinline fn turnedMetrics(tree: *Tree, frame: Frame, index: Index) platform.BoxM
 }
 
 /// `is_turned`: some space may lie otherwise than the page. (A script asks for these in loops, and nearly no page has such a space.)
-inline fn metricsWhere(comptime is_turned: bool, tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
+fn metricsWhere(comptime is_turned: bool, tree: *Tree, frame: Frame, index: Index) callconv(hot) platform.BoxMetrics {
     const box = tree.get(index);
     const parent = offsetParent(tree, index);
     // (One in several columns has the size of the rectangle around its pieces, as in Chrome 160 and

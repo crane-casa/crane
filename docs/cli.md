@@ -102,6 +102,8 @@ The exit status is 1 when any page failed to load.
 
 `--print-to-pdf[=<file>]` writes the page as it is on paper, a PDF: Letter sheets with a centimetre free on each side, backgrounds printed, the page's headings as a table of contents; `output.pdf` where no file is named. Another paper, other margins, some of the sheets: `Page.printToPDF` over DevTools.
 
+A page is drawn with its own fonts and with those that are built into Crane, which stand for Arial, Times, Courier and the others of their measures. Only a character that none of these has - Chinese, Japanese, Korean, Hindi, Thai and most other scripts - is drawn in a font of the machine: on macOS the one that the system names, on Linux one from `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.fonts` and `~/.local/share/fonts` (a container has none until a package such as `fonts-noto-cjk` is installed). What no font has is an empty frame. `--no-system-fonts` asks no font of the machine, for a picture that is the same everywhere.
+
 ### When and how
 
 | Switch | |

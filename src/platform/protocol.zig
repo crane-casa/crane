@@ -384,6 +384,9 @@ pub const Capabilities = struct {
     /// fallbacks - and the system font keywords take CSS Fonts 4 2.7's
     /// initial values.
     font_decoding: Support,
+    /// A character that neither the page's own fonts nor the renderer's have is shown as an empty frame ("indicate by some means that a character is not being displayed", CSS Fonts 4 5.2 step 8),
+    /// and is as wide as a letter usually is.
+    font_fallback: Support,
     /// NotSupportedError.
     webcodecs: Support,
     media_capabilities: Support,
@@ -520,7 +523,8 @@ fn gateAny(comptime any: []const Capability, comptime operation: []const u8) voi
 
 /// What the process asks of `initializePlatform`.
 pub const PlatformOptions = extern struct {
-    reserved: u8 = 0,
+    /// The fonts of the machine are not asked (`fallbackFont` has none): a page has the same picture and the same widths on every machine.
+    without_font_fallback: bool = false,
 };
 
 /// The storage engine a platform uses by default (6.6).
@@ -2140,10 +2144,16 @@ pub const LayoutLineHeight = extern struct {
 /// `vertical-align` computed (CSS 2 10.8.1; CSS Inline 3 4).
 pub const LayoutVerticalAlign = extern struct {
     kind: Kind = .baseline,
+    /// `alignment-baseline`, of one that stands on the baseline or so far beside it (`length`): which of its own is on the same one of the box around it. `auto`: the one that this has as its
+    /// `dominant-baseline`.
+    baseline: LayoutBaseline = .auto,
     length: LayoutLength = .{},
 
     pub const Kind = enum(u8) { baseline = 0, sub = 1, super = 2, text_top = 3, text_bottom = 4, middle = 5, top = 6, bottom = 7, length = 8 };
 };
+
+/// CSS Inline 3 3.2. `auto`: the alphabetic one, and the central one on lines that go down with letters that stand (CSS Writing Modes 4 4.2). `middle`: half-way up the small letters.
+pub const LayoutBaseline = enum(u8) { auto = 0, alphabetic = 1, ideographic = 2, middle = 3, central = 4, mathematical = 5, hanging = 6, text_top = 7, text_bottom = 8 };
 
 /// An alignment, computed (CSS Box Alignment 3 4, 5, 6): where a box, or all that a
 /// container has, stands in the room there is for it. `flex_start` and `flex_end`
@@ -2266,6 +2276,8 @@ pub const LayoutStyle = extern struct {
     combines: bool = false,
     /// A rule is for the ::first-letter of this block container (`LayoutSource.letterStyle`).
     first_letter: FirstLetter = .as_it_is,
+    /// A rule is for its ::first-line (`LayoutSource.onFirstLine`).
+    has_first_line: bool = false,
     text_indent: LayoutLength = LayoutLength.fixed(0),
     text_align: TextAlign = .start,
     /// Of the last line of a block, and of one that a line break ends.
@@ -2287,6 +2299,12 @@ pub const LayoutStyle = extern struct {
     emphasis: Emphasis = .none,
     /// `ruby-position: under` (CSS Ruby 1 4.1): what the box says of a base stands under it.
     ruby_under: bool = false,
+    /// `ruby-align` (4.3): how the narrower of a base and what is said of it stands beside the other.
+    ruby_align: RubyAlign = .space_around,
+    /// Between which letters a justified line has room (CSS Text 4 7.4).
+    text_justify: TextJustify = .auto,
+    /// For a layout alone, of the box around such a one: its letters stand apart, so that its line is full. A source leaves it.
+    spreads: bool = false,
     /// `wrap-inside: avoid` of an inline box (CSS Text 4 5.4): a line ends in it where there is no other place for that.
     avoids_wrap: bool = false,
     /// `white-space-trim` of an inline box (4.2): the spaces that collapse before it, behind it, and at both of its ends in it are none.
@@ -2371,6 +2389,8 @@ pub const LayoutStyle = extern struct {
     /// 4.2.1): `auto` is the last one's of an inline-block, and the first one's of
     /// a flex or grid container and of a table.
     baseline_source: BaselineSource = .auto,
+    /// `dominant-baseline`: which baseline of its font what is in it stands on. Inherited.
+    dominant_baseline: LayoutBaseline = .auto,
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
@@ -2430,6 +2450,8 @@ pub const LayoutStyle = extern struct {
     avoids_break: bool = false,
     /// The same of a break between two sheets of paper.
     avoids_page_break: bool = false,
+    /// `box-decoration-break: clone`: each piece of the box, on a line or in a column, has its margin, its border and its padding on all sides (CSS Fragmentation 3 5.4).
+    frames_each_piece: bool = false,
     orphans: u16 = 2,
     widows: u16 = 2,
     /// `border-spacing` of a table, in px: between two columns, and between two rows.
@@ -2491,6 +2513,8 @@ pub const LayoutStyle = extern struct {
     text_box: LayoutTextBox = .{},
     /// Of a float: another number for another shape that lines go around (LayoutSource.floatShape). 0: its margin box.
     float_shape: u32 = 0,
+    /// Another number for another `object-view-box` (CSS Images 5 3.1), which LayoutSource.naturalSize goes by; 0 for none.
+    object_view: u32 = 0,
     /// How many lines of its block formatting context a line-clamp container shows
     /// (CSS Overflow 4 5.2, 5.3.1): what comes after them is cut off. `maxInt` for
     /// one that names no number, 0 for a box that is none.
@@ -2551,6 +2575,10 @@ pub const LayoutStyle = extern struct {
     pub const FlexWrap = enum(u8) { nowrap = 0, wrap = 1, wrap_reverse = 2 };
     /// `of_two`: it is in Dutch, whose "ij" is one letter.
     pub const FirstLetter = enum(u8) { as_it_is, of_one, of_two };
+
+    pub const TextJustify = enum(u8) { auto, none, inter_word, inter_character };
+
+    pub const RubyAlign = enum(u8) { space_around, start, center, space_between };
 
     pub const Emphasis = enum(u8) { none, over, under };
 
@@ -2838,6 +2866,9 @@ pub const LayoutFace = struct {
     /// where it does not.
     hanging: ?f32 = null,
     ideographic: ?f32 = null,
+    ideographic_over: ?f32 = null,
+    mathematical: ?f32 = null,
+    alphabetic: f32 = 0,
     /// unicode-range.
     ranges: []const Range,
     /// How many names of `LayoutStyle.font_family` come before it.
@@ -2876,7 +2907,7 @@ pub const LayoutFace = struct {
     /// Whether a text is as wide in the two, and its lines as high.
     pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
         if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.wants_bold != b.wants_bold or a.wants_lean != b.wants_lean or a.has_small_capitals != b.has_small_capitals or a.ranges.len != b.ranges.len) return false;
-        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic" }) |length| if (@field(a, length) != @field(b, length)) return false;
+        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic", "ideographic_over", "mathematical", "alphabetic" }) |length| if (@field(a, length) != @field(b, length)) return false;
         for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
         return true;
     }
@@ -3069,6 +3100,10 @@ pub const LayoutSource = extern struct {
     /// The style of the ::first-letter of `block`, an element with `LayoutStyle.first_letter`, where the letter is in `around`, whose style it inherits from: the element that the letter's text is in, or a
     /// pseudo-element of it (CSS Pseudo 4 2.2). The node of the letter's box: `style`, `paint` and all that is asked of a node answer for that from here on. None: it looks as what is around it.
     letterStyle: ?*const fn (context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode = null,
+    /// What is asked from here on is asked of what stands on the first line in element `holder`, which is the first formatted one of `blocks` too, elements with `LayoutStyle.has_first_line`, the outermost
+    /// first (CSS Pseudo 4 2.1). The style of `holder` is that of the line then: its own with what each of their ::first-line says, the backgrounds of the innermost one's among that, and nothing of its box.
+    /// That of a node in it inherits from this. With no blocks everything is asked as before.
+    onFirstLine: ?*const fn (context: ?*anyopaque, holder: LayoutNode, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void = null,
     /// Where the box of `node`, one with `LayoutStyle.transformed`, and what is in
     /// it are seen (CSS Transforms 1 and 2; GitHub #513): two matrices about the
     /// corner of its border box, which `box` says how large it is. False: neither
@@ -3102,10 +3137,11 @@ pub const LayoutSource = extern struct {
     clipPathAt: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, x: f64, y: f64) callconv(.c) ClipPathAt = null,
     /// What the lines beside the float `node`, one with a `LayoutStyle.float_shape`, go around (CSS Shapes 1 2): how far the shape reaches in each row of a
     /// pixel, from the top of the margin box down, in pixels from that box's left edge, its `shape-margin` included and nothing outside of that box. The count of the
-    /// rows, as `children` has it. `width` is that of the containing block.
+    /// rows, as `children` has it. `width` is that of the containing block. Beside lines that go down or up, `lines` says so, a row is a column of the page: from the side where the first line is,
+    /// and counted from the end where a line begins.
     ///
     /// Asked for a layout, once the float has its size. That it is another one says the style. Optional: every line goes around the margin box.
-    floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
+    floatShape: ?*const fn (context: ?*anyopaque, node: LayoutNode, boxes: *const ClipBoxes, width: f64, lines: ShapeLines, out: [*]ShapeRow, capacity: u32) callconv(.c) u32 = null,
     /// The foreignObject elements that the drawing of `svg`, an svg element with a box,
     /// shows, in the order that it paints them in (SVG 2 12.1; GitHub #1117): the count,
     /// as `children` has it. Each is a block container in the box of `svg`, with the
@@ -3309,6 +3345,8 @@ pub const TextLook = extern struct {
     cut_end: Str = .empty,
     clamp_end: Str = .empty,
     part_count: u32 = 0,
+    /// The language of the text (BCP 47), empty where nothing says it: which of the machine's fonts has its ideographs (`FallbackRequest.language`).
+    language: Str = .empty,
     /// Its parts that are seen in another look, each somewhere else (CSS Pseudo 4 3, "highlight pseudo-elements"): what is selected, and what a script highlights.
     parts: ?[*]const TextPart = null,
 
@@ -3336,6 +3374,9 @@ pub const TextLine = extern struct {
     font_size: f64,
     /// Below all of the letters, and not at the font's place (`text-underline-position: under`).
     is_below: bool = false,
+    /// Where the font has its own line (`text-underline-position: from-font`), and as thick as that (`text-decoration-thickness: from-font`), where it says so.
+    place_by_font: bool = false,
+    thickness_by_font: bool = false,
     /// A line under the text is on the other side of its letters, and one over it where that would be: beside a line that goes down, `text-underline-position` says which side is which.
     is_across: bool = false,
     /// `text-decoration-inset`: how much shorter it is where the element begins, and where that ends.
@@ -3391,6 +3432,16 @@ pub const ClipBoxes = extern struct { width: f64, height: f64, margin: Rect, pad
 
 /// A row of a float's shape (LayoutSource.floatShape): from where to where it is. Nothing of it is in one whose `right` is not after its `left`.
 pub const ShapeRow = extern struct { left: f32, right: f32 };
+
+/// How the lines beside a float lie on the page (LayoutSource.floatShape).
+pub const ShapeLines = packed struct(u8) {
+    /// They go down the page, or up.
+    crosses: bool = false,
+    /// What they count from is at the right of the float, and not at its left; and at its bottom, not at its top.
+    from_right: bool = false,
+    from_below: bool = false,
+    rest: u5 = 0,
+};
 
 /// What a clip path has at a point (LayoutSource.clipPathAt). The last four: it is that
 /// edge of the box "including any corner shaping" (CSS Masking 1 5.1), which the
@@ -4439,6 +4490,10 @@ pub const ImageMetadata = extern struct {
     sizeless: bool = false,
     /// ... and the ratio of width and height that it has all the same, its `viewBox`'s; 0 with none, and for every other picture.
     ratio: f64 = 0,
+    /// The one of the two that an SVG says nothing of, where it says the other and has no ratio: that is the default one, and as large as the place of the picture asks for.
+    lacks: Lacks = .nothing,
+
+    pub const Lacks = enum(u8) { nothing, width, height };
 };
 
 /// The header of one image resource, without its pixels: what HTML's image
@@ -4645,6 +4700,11 @@ pub const FontMetrics = extern struct {
     /// Inline 3 A.2).
     hanging_baseline: FontUnits = .{},
     ideographic_baseline: FontUnits = .{},
+    /// The ideographic-over one, which is an em over that where the font has the one alone, and that of mathematics.
+    ideographic_over_baseline: FontUnits = .{},
+    mathematical_baseline: FontUnits = .{},
+    /// The alphabetic one itself, over where the letters stand that they are all counted from. Absent: there.
+    alphabetic_baseline: FontUnits = .{},
 };
 
 /// One face: what it says it is and its metrics. The four names are the
@@ -4822,6 +4882,7 @@ pub const FontAdvances = struct {
     pages: []const [256]u16 = &.{},
     pairs: FontPairs = .{},
     ligatures: FontLigatures = .{},
+    joins: FontJoins = .{},
 
     /// In a page: the face does not have the character.
     pub const absent: u16 = 0xFFFF;
@@ -4833,6 +4894,13 @@ pub const FontAdvances = struct {
         const units = self.pages[self.tops[top] - 1][character & 0xFF];
         return if (units == absent) null else units;
     }
+};
+
+/// By how much the letters of Arabic, Syriac and N'Ko in a face are wider where they are joined to those beside them, in 1/2048 em (src/picture/glyphs/joining.zig `Widths`): of each from U+0600 to
+/// U+08FF, or of none; and of a lam and an alef, which are one.
+pub const FontJoins = struct {
+    letters: []const [3]i16 = &.{},
+    lam_alef: [5][2]i16 = @splat(@splat(0)),
 };
 
 /// The kerning of a face: what is added to the advance of a character where a
@@ -5055,6 +5123,47 @@ pub const SystemFont = extern struct {
 pub inline fn systemFont(allocator: std.mem.Allocator, keyword: SystemFontKeyword, language: Str) FontError!SystemFont {
     comptime gate(.font_decoding, "systemFont");
     return impl.systemFont(allocator, keyword, language);
+}
+
+// ----------------------------------------------------------------------------
+// The installed font fallback [font_fallback] (GitHub #2048)
+// ----------------------------------------------------------------------------
+
+/// A character that no other font has, and what its text is like.
+pub const FallbackRequest = extern struct {
+    character: u32,
+    /// The language of the text (BCP 47), empty where nothing says it: an ideograph has another shape in each of China, Japan, Korea and Taiwan. BORROWED for the call.
+    language: Str = .empty,
+    /// 1 to 1000.
+    weight: u16 = 400,
+    /// The letters around it have feet, as those of Times do.
+    has_serifs: bool = false,
+    /// ... and lean.
+    leans: bool = false,
+};
+
+/// A font of the machine, as an OpenType file whose letters the renderer can draw: with outlines, none of pictures.
+pub const FallbackFont = extern struct {
+    /// The file, mapped and not read. It stands for as long as the process runs.
+    data: Bytes = .{},
+    /// Which font of a collection.
+    which: u32 = 0,
+    /// The file's own, and of no other, as `FontFile.key`.
+    key: u64 = 0,
+    /// How far the character takes the line on, in em: the text is measured by this before anybody has drawn a letter of it.
+    advance: f32 = 0,
+    /// What the font is, which may not be what was asked for.
+    weight: u16 = 400,
+    leans: bool = false,
+};
+
+/// CSS Fonts 4 5.2 step 7: "the user agent performs an installed font fallback procedure to find the best match for the character to be rendered". It is asked only for a character that neither the
+/// page's own fonts nor the renderer's have: what a family is called by its measures (Arial, Times) is the renderer's, so that the widths of a page do not hang on the machine wherever it can draw
+/// the page itself. False where the machine has no usable font of the character, and where `PlatformOptions.without_font_fallback` said so. The answer to one question is the same for as long as the
+/// process runs. Synchronous, any thread. Guard font_fallback first.
+pub inline fn fallbackFont(request: *const FallbackRequest, out: *FallbackFont) bool {
+    comptime gate(.font_fallback, "fallbackFont");
+    return impl.fallbackFont(request, out);
 }
 
 /// A Media Capabilities decoding configuration.

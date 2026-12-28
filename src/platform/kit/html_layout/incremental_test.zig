@@ -352,6 +352,11 @@ pub const Fixture = struct {
             const count = try holders.getOrPutValue(testing.allocator, style, 0);
             count.value_ptr.* += 1;
         }
+        // (Nor are those that the boxes on a first line have there theirs: first_line.zig `Kept`.)
+        for (tree.first_lines.values()) |*line| for (line.boxes.items) |*one| {
+            const count = try holders.getOrPutValue(testing.allocator, one.style, 0);
+            count.value_ptr.* += 1;
+        };
         for (tree.styles.set.keys()) |kept| try testing.expectEqual(holders.get(&kept.style) orelse 0, kept.refs);
     }
 };
@@ -3921,8 +3926,30 @@ const Fuzz = struct {
             if (r.boolean()) s.text_box.under = .alphabetic;
             return s;
         }
+        if (self.version == 54) {
+            self.asArranged(&s);
+            if (r.boolean()) return s;
+        }
         self.asColumns(&s);
         return s;
+    }
+
+    /// Some blocks have a first letter that is twice as large, or a first line of their own style; some boxes are parts of rubies, and some have their edges in each piece.
+    fn asArranged(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        s.frames_each_piece = r.uintLessThan(u8, 4) == 0;
+        if (s.display.box != .normal) return;
+        const is_block = s.display.outer == .block and (s.display.inner == .flow or s.display.inner == .flow_root);
+        if (is_block and r.uintLessThan(u8, 5) == 0) s.first_letter = if (r.boolean()) .of_one else .of_two;
+        if (is_block and r.uintLessThan(u8, 5) == 0) s.has_first_line = true;
+        if (s.display.outer != .inline_ or s.display.inner != .flow) return;
+        switch (r.uintLessThan(u8, 12)) {
+            0, 1 => s.display.inner = .ruby,
+            2 => s.display = .{ .box = .internal, .internal = .ruby_base },
+            3, 4 => s.display = .{ .box = .internal, .internal = .ruby_text },
+            5 => s.display = .{ .box = .internal, .internal = if (r.boolean()) .ruby_base_container else .ruby_text_container },
+            else => {},
+        }
     }
 
     /// A third of the block containers have what is in them in columns, and some boxes say
@@ -6342,6 +6369,11 @@ test "fuzz (version 44): columns in one another, in floats, items and positioned
 test "fuzz (version 51): blocks whose first and last lines are trimmed, through what is in them, and inline boxes that are: every box is where the whole layout has it" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x51);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 51, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 54): first letters, first lines, rubies, and boxes whose edges are on each line and in each column, among all others: every box is where the whole layout has it" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x54);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 54, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 46): one property of a box is another one, and all else is as it was: every box is where the whole layout has it (GitHub #1372)" {

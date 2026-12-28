@@ -87,6 +87,8 @@ pub const Runner = struct {
     stuck: std.ArrayList(u32) = .empty,
     stuck_from: []u32,
     beyond: std.ArrayList(f64) = .empty,
+    /// In which column each box ends that says how high it is and has its borders in each (`knowsEnd`).
+    ends_in: std.AutoHashMapUnmanaged(u32, u32) = .empty,
     /// The first column that goes on without an end, for what is in a box that ends in it and clips the rest.
     endless: u32 = most_columns,
     /// Where each float ends, its margin with it, and where that is in the one column.
@@ -218,11 +220,73 @@ pub const Runner = struct {
         self.tallies.clearRetainingCapacity();
         self.floats.clearRetainingCapacity();
         self.stuck.clearRetainingCapacity();
+        self.ends_in.clearRetainingCapacity();
         self.placed = .{};
         self.steps = 0;
         self.most_steps = 4096 + 32 * self.list.units.items.len;
         self.list.flows.items[0].breaks.shrinkRetainingCapacity(count);
-        return self.walk(0, first, last, .{ .row = row }, from);
+        const out = try self.walk(0, first, last, .{ .row = row, .y = self.list.frames(self.list.units.items[first].parent)[0] }, from);
+        // (What a box that stands across parts ends above that with its border and its padding below, if it has these in each column.)
+        if (self.list.has_frames and last < self.list.flows.items[0].last) try self.fill(out.end.down(self.list.frames(self.list.units.items[last].parent)[1]));
+        return out;
+    }
+
+    /// `List.frames`, in column `column`: a box that says how high it is ends in one that is known before all in it has its place (`ends_in`). There its border below is where it ends, and in what is
+    /// in it behind that is none of it.
+    pub fn framesIn(self: *const Runner, begin: u32, column: u32) [2]f64 {
+        if (self.ends_in.count() == 0) return self.list.frames(begin);
+        const units = self.list.units.items;
+        var out: [2]f64 = @splat(0);
+        var at = begin;
+        while (at != no_unit) : (at = units[at].parent) if (units[at].kind == .begin and self.list.tree.get(units[at].box).style.frames_each_piece) {
+            const last = self.ends_in.get(at) orelse std.math.maxInt(u32);
+            if (column <= last) out[0] += units[at].size();
+            if (column < last) out[1] += units[units[at].link].size();
+        };
+        return out;
+    }
+
+    /// Box `begin`, whose contents begin at `here`, says how high these are: the column that it ends in, with its border and its padding in each.
+    fn knowsEnd(self: *Runner, begin: u32, here: Place) Allocator.Error!void {
+        const units = self.list.units.items;
+        const rest = &units[units[begin].link - 1];
+        if (rest.kind != .rest) return;
+        const frames = self.list.frames(begin);
+        var left = rest.margin - self.taken[begin];
+        var at = here;
+        while (at.column < most_columns) {
+            const height = self.heightAt(at) - frames[1] - at.y;
+            if (left <= height + tiny or height <= 0 and at.column != here.column) break;
+            left -= @max(0, height);
+            at = .{ .row = at.row, .column = at.column + 1, .y = frames[0] };
+        }
+        try self.ends_in.put(self.list.scratch, begin, at.column);
+    }
+
+    /// How far down a column begins for unit `i` behind a break, and how much of its end is not the unit's: what the boxes around it take that have their borders and paddings in each column
+    /// (`List.frames`). Of the top of such a box its own at the end is too; that is what the unit at its bottom is.
+    pub fn framesAround(self: *const Runner, i: u32, column: u32) [2]f64 {
+        const has_repeats = self.list.repeats.items.len != 0;
+        if (!self.list.has_frames and !self.list.has_trims and !has_repeats) return .{ 0, 0 };
+        const units = self.list.units.items;
+        const unit = &units[i];
+        var frames = [2]f64{ self.framesIn(unit.parent, column)[0], self.framesIn(if (unit.kind == .begin) i else if (unit.kind == .end) units[unit.link].parent else unit.parent, column)[1] };
+        // (On paper what is said there once more: `List.repeats`.)
+        if (has_repeats) frames = .{ frames[0] + self.list.headroom(i), frames[1] + self.list.footroom(i) };
+        if (unit.kind != .line or !self.list.has_trims) return frames;
+        // (A line that is trimmed there goes over the edge.)
+        const trimmed = self.list.trimmed(i);
+        return .{ frames[0] - trimmed[0], frames[1] - trimmed[1] };
+    }
+
+    /// What is no further down than this has nothing of the column above it but what is there in each.
+    fn topFor(self: *const Runner, i: u32, column: u32) f64 {
+        return self.framesAround(i, column)[0] + tiny;
+    }
+
+    /// Where unit `i` begins behind a break in the column of `at`.
+    fn behind(self: *const Runner, at: Place, i: u32) Place {
+        return at.nextColumn().down(self.framesAround(i, at.column + 1)[0]);
     }
 
     pub fn heightAt(self: *const Runner, at: Place) f64 {
@@ -232,9 +296,9 @@ pub const Runner = struct {
 
     /// How far down the box goes that unit `begin` begins, in the column of `at`: as far as something in it does that sticks out of that. (What stands in a
     /// box that says how high it is takes that much of its height, and what is below it is not further down for a break. Chrome 160 and Firefox 162 the same;
-    /// Safari 27.3 parts that thing too.)
-    fn heightFor(self: *const Runner, begin: u32, at: Place) f64 {
-        var out = self.heightAt(at);
+    /// Safari 27.3 parts that thing too.) `frame`: what is at the end of each column besides (`framesAround`).
+    fn heightFor(self: *const Runner, begin: u32, at: Place, frame: f64) f64 {
+        var out = self.heightAt(at) - frame;
         for (self.stuckSince(begin, at.row)) |unit| if (self.ends[unit].isIn(at) and self.ends[unit].y > out and self.isInside(unit, begin)) {
             out = self.ends[unit].y;
         };
@@ -411,7 +475,7 @@ pub const Runner = struct {
             // (Of a column that something in it sticks out of nothing is left.)
             var from = flow.end;
             if (from.column < end.column) from.y = @min(from.y, self.heightAt(from));
-            const more = if (is_cell and from.column < end.column) self.heightAt(from) - from.y else (self.between(from, end) orelse continue) - flow.short;
+            const more = if (is_cell and from.column < end.column) self.heightAt(from) - from.y else (self.between(from, end, self.list.frames(unit.parent)) orelse continue) - flow.short;
             if (more > tiny and more < inf) try self.stretch(@intCast(n), more);
         }
     }
@@ -488,22 +552,8 @@ pub const Runner = struct {
 
     /// The column of `at` ends, where unit `unit` would have stood.
     fn endColumn(self: *Runner, id: u32, unit: u32, at: Place, filled: f64, from: f64) Allocator.Error!void {
-        const to = self.nextFor(unit, at);
-        try self.fill(to);
-        try self.list.flows.items[id].breaks.append(self.list.scratch, .{ .unit = unit, .bottom = filled, .stops = @min(at.y, filled), .to = to, .from = from });
-    }
-
-    /// How far down unit `i` may go in the column of `at`: to its end, or on paper to where the footers stand there that it is above (`List.repeats`).
-    fn roomAt(self: *const Runner, i: u32, at: Place) f64 {
-        const height = self.heightAt(at);
-        return if (self.list.repeats.items.len != 0) height - self.list.footroom(i) else height;
-    }
-
-    /// Where the column behind that of `at` begins for unit `unit`: at its top, or on paper below what is said there once more (`List.repeats`).
-    fn nextFor(self: *const Runner, unit: u32, at: Place) Place {
-        var out = at.nextColumn();
-        if (self.list.repeats.items.len != 0) out.y = self.list.headroom(unit);
-        return out;
+        try self.fill(at.nextColumn());
+        try self.list.flows.items[id].breaks.append(self.list.scratch, .{ .unit = unit, .bottom = filled, .stops = @min(at.y, filled), .to = at.nextColumn(), .from = from });
     }
 
     /// Unit `i` begins at `here`, is `size` high and goes on in the columns behind it: its end.
@@ -512,12 +562,13 @@ pub const Runner = struct {
         var rest = size;
         var at = here;
         while (true) {
-            const height = if (unit.link != no_unit) self.heightFor(unit.parent, at) else self.roomAt(i, at);
+            const frame = self.framesAround(i, at.column)[1];
+            const height = if (unit.link != no_unit) self.heightFor(unit.parent, at, frame) else self.heightAt(at) - frame;
             if (at.y + rest <= height + tiny) return at.down(rest);
             try self.tally(at, at.y + rest - height + self.frameBelow(i), unless(is_avoided, .perfect));
             rest -= height - at.y;
-            try self.endColumn(id, i, at, height, unit.bottom - rest);
-            at = self.nextFor(i, at);
+            try self.endColumn(id, i, at, height + frame, unit.bottom - rest);
+            at = self.behind(at, i);
         }
     }
 
@@ -548,15 +599,16 @@ pub const Runner = struct {
     /// How much of its height the box that unit `i` begins has had at `place`, which is in it: in each column as far as that goes, or as what sticks out of it.
     fn takenOf(self: *const Runner, i: u32, place: Place) f64 {
         const begins = self.ends[i];
-        const from: Place = if (begins.row == place.row) begins else .{ .row = place.row };
+        const frames = self.list.frames(i);
+        const from: Place = if (begins.row == place.row) begins else .{ .row = place.row, .y = frames[0] };
         const stuck = self.stuckSince(i, place.row);
-        var out = self.between(from, place) orelse 0;
+        var out = self.between(from, place, frames) orelse 0;
         const last = @min(place.column, self.beyond.items.len);
         if (stuck.len != 0 and from.column < last) {
             const more = self.beyond.items[from.column..last];
             @memset(more, 0);
             // (Its own border and its padding above are none of that.)
-            more[0] = @max(0, from.y - self.heightAt(from));
+            more[0] = @max(0, from.y + frames[1] - self.heightAt(from));
             for (stuck) |unit| {
                 const end = self.ends[unit];
                 if (end.row == place.row and end.column >= from.column and end.column < last and self.isInside(unit, i)) more[end.column - from.column] = @max(more[end.column - from.column], end.y - self.heightAt(end));
@@ -573,25 +625,27 @@ pub const Runner = struct {
     }
 
     /// `by` further up than `place`, in the columns of its row; `place` for nothing.
-    fn back(self: *const Runner, place: Place, by: f64) Place {
+    fn back(self: *const Runner, place: Place, by: f64, frames: [2]f64) Place {
         if (by == inf) return place;
         var out = place;
         var rest = @max(0, by);
-        while (rest > out.y + tiny and out.column > 0) {
-            rest -= out.y;
+        while (rest > out.y - frames[0] + tiny and out.column > 0) {
+            rest -= out.y - frames[0];
             out.column -= 1;
-            out.y = self.heightAt(out);
+            out.y = self.heightAt(out) - frames[1];
         }
         out.y = @max(0, out.y - rest);
         return out;
     }
 
-    /// How far it is from one place to another in the columns between; null for one in another row.
-    fn between(self: *const Runner, one: Place, other: Place) ?f64 {
+    /// How far it is from one place to another in the columns between, of which `frames` is not what is asked for (`List.frames`); null for one in another row.
+    fn between(self: *const Runner, one: Place, other: Place, frames: [2]f64) ?f64 {
         if (one.row != other.row) return null;
         if (one.column == other.column) return other.y - one.y;
-        if (self.folds.len == 0) return @as(f64, @floatFromInt(other.column - one.column)) * self.height + other.y - one.y;
-        var out = other.y - one.y;
+        const count: f64 = @floatFromInt(@as(i64, other.column) - one.column);
+        const apart = other.y - one.y - count * (frames[0] + frames[1]);
+        if (self.folds.len == 0) return count * self.height + apart;
+        var out = apart;
         for (one.column..other.column) |column| out += self.heightAt(.{ .column = @intCast(column) });
         return out;
     }
@@ -637,7 +691,7 @@ pub const Runner = struct {
     /// the column ends. Null where nothing is above that: another column has no more room.
     fn choose(self: *const Runner, id: u32, i: u32, here: Place, height: f64, fresh: u32, pushed: u32, early: Choice) ?Choice {
         const units = self.list.units.items;
-        if (self.steps >= self.most_steps) return if (here.y <= units[i].marginKept() + tiny) null else .{ .unit = i, .appeal = .last_resort };
+        if (self.steps >= self.most_steps) return if (here.y <= units[i].marginKept() + self.topFor(i, here.column)) null else .{ .unit = i, .appeal = .last_resort };
         var out = self.ownPlace(i, fresh, pushed);
         var y = if (out.unit == i) here.y else self.places[out.unit].y;
         // What begins at the very end of the column has nothing in it. (And no column ends between the top of a container and its own columns, where it has
@@ -647,7 +701,7 @@ pub const Runner = struct {
             const is_bare = units[out.unit].kind == .columns and units[parent].size() <= 0;
             if (parent == no_unit or parent < fresh or (self.places[parent].y < height - tiny and !is_bare)) break;
             // (But for a box that nothing is above: that is parted before anything of it.)
-            if (self.places[parent].y <= units[parent].marginKept() + tiny) {
+            if (self.places[parent].y <= units[parent].marginKept() + self.topFor(parent, here.column)) {
                 if (is_bare) return null;
                 break;
             }
@@ -658,9 +712,9 @@ pub const Runner = struct {
         if (units[out.unit].kind == .line) {
             var first = out.unit;
             while (first > fresh and units[first - 1].kind == .beside and units[first - 1].on_line) first -= 1;
-            if (first != fresh or self.places[first].y > tiny) out.unit = first;
+            if (first != fresh or self.places[first].y > self.topFor(first, here.column)) out.unit = first;
         }
-        if (y <= units[out.unit].marginKept() + tiny or units[out.unit].stays) return null;
+        if (y <= units[out.unit].marginKept() + self.topFor(out.unit, here.column) or units[out.unit].stays) return null;
         if (out.appeal == .last_resort and self.isAtTop(id, y, height)) return null;
         return if (self.isBetter(early, out)) self.asEarly(early, i) else out;
     }
@@ -835,7 +889,8 @@ const Walk = struct {
         const unit = &self.units[self.i];
         // (Nor in a positioned box while nobody knows how high the columns are: what is first tried is what all of it takes in them.)
         if (unit.forced and self.i != self.fresh and self.at.column < runner.endless and !(runner.measuring and runner.is_placing)) try self.breakAsked(unit);
-        var height = runner.roomAt(self.i, self.at);
+        const frame = runner.framesAround(self.i, self.at.column)[1];
+        var height = runner.heightAt(self.at) - frame;
         var here = self.at.down(unit.top - self.y);
         if (self.is_empty and unit.above == .margins) here.y = self.at.y;
         const below: ?Place = if (unit.above == .float) runner.belowFloats(unit.top, self.at) else null;
@@ -843,15 +898,15 @@ const Walk = struct {
         if (unit.kind == .beside and unit.above != .space) {
             if (below) |place| here = place;
         } else if (below) |place| {
-            while (self.at.column < place.column) try self.leaveColumn(unit, runner.roomAt(self.i, self.at));
+            while (self.at.column < place.column) try self.leaveColumn(unit, runner.heightAt(self.at) - frame);
             here = place;
             self.at = place;
             self.y = unit.top;
-            height = runner.roomAt(self.i, here);
+            height = runner.heightAt(here) - frame;
         } else if (here.y > height + tiny and self.goesOnAbove(unit, here, height)) while (here.y > height + tiny) {
             try self.leaveColumn(unit, height);
             here = self.at.down(unit.top - self.y);
-            height = runner.roomAt(self.i, here);
+            height = runner.heightAt(here) - frame;
         };
         switch (unit.kind) {
             .begin, .line, .solid, .frame, .end => try self.putWhole(unit, here, height),
@@ -868,21 +923,18 @@ const Walk = struct {
         }
     }
 
-    /// How far down a column goes that is `height` high and has something down to `at`. (One without a height ends nowhere, and is as high as what is in it: columns.zig `stitch`.)
-    fn endOf(height: f64, at: Place) f64 {
-        return if (height == inf) at.y else height;
-    }
-
     /// A break is asked for before `unit`.
     fn breakAsked(self: *Walk, unit: *const Unit) Allocator.Error!void {
         const runner = self.runner;
         const from = unit.top - unit.margin;
         const above = self.at.down(@max(0, from - self.y));
-        const height = runner.roomAt(self.i, self.at);
-        try runner.fill(self.at);
-        try runner.endColumn(self.id, self.i, above, @max(endOf(height, above), self.at.y), from);
+        const height = runner.heightAt(self.at);
+        const frames = [2]f64{ runner.framesAround(self.i, self.at.column + 1)[0], runner.framesAround(self.i, self.at.column)[1] };
+        try runner.fill(self.at.down(frames[1]));
+        // (One without a height ends nowhere, and is as high as what is in it: columns.zig `stitch`.)
+        try runner.endColumn(self.id, self.i, above, if (height == inf) above.y + frames[1] else @max(height, self.at.y + frames[1]), from);
         self.out.breaks(self.at, self.start, .perfect, inf);
-        self.at = runner.nextFor(self.i, self.at);
+        self.at = self.at.nextColumn().down(frames[0]);
         self.y = from;
         self.fresh = self.i;
         self.asked = self.i;
@@ -904,9 +956,10 @@ const Walk = struct {
     /// The column ends in the distance above `unit`.
     fn leaveColumn(self: *Walk, unit: *const Unit, height: f64) Allocator.Error!void {
         self.y = @min(unit.top, self.y + height - self.at.y);
-        try self.runner.endColumn(self.id, self.i, self.at, endOf(height, self.at), self.y);
+        const whole = self.runner.heightAt(self.at);
+        try self.runner.endColumn(self.id, self.i, self.at, if (whole == inf) self.at.y + self.runner.framesAround(self.i, self.at.column)[1] else whole, self.y);
         self.out.breaks(self.at, self.start, .perfect, inf);
-        self.at = self.runner.nextFor(self.i, self.at);
+        self.at = self.runner.behind(self.at, self.i);
         self.fresh = self.i;
         self.early.appeal = .none;
     }
@@ -919,7 +972,7 @@ const Walk = struct {
         // (There is no gap above the first one if the float is not in this column: it is where a break above the first thing in a box would be.)
         const last_resort: Choice = .{ .unit = self.i, .appeal = .last_resort };
         const float = self.i -| 1;
-        if (unit.count == 0 and self.units[float].kind == .beside and self.runner.places[float].column > self.at.column and self.at.y > tiny and self.runner.isBetter(self.early, last_resort)) return self.runner.asEarly(self.early, self.i);
+        if (unit.count == 0 and self.units[float].kind == .beside and self.runner.places[float].column > self.at.column and self.at.y > self.runner.topFor(self.i, self.at.column) and self.runner.isBetter(self.early, last_resort)) return self.runner.asEarly(self.early, self.i);
         const choice = self.choose(self.at, height) orelse return null;
         return if (choice.unit == self.i) null else choice;
     }
@@ -942,15 +995,16 @@ const Walk = struct {
         const appeal: Appeal = if (full.choice.is_early) .perfect else full.choice.appeal;
         try runner.tally(full.here, full.lack, Runner.unless(runner.isAvoided(unit.avoid), appeal));
         self.out.breaks(full.here, self.start, runner.appealIn(.{ .unit = chosen, .appeal = appeal }, self.around), full.lack);
-        const height = runner.roomAt(chosen, full.here);
+        const height = runner.heightAt(full.here);
         const stops = if (chosen == self.i) full.here.y else runner.places[chosen].y;
         // What goes on in the next column fills this one, but where its last padding does not fit: it ends where its contents do.
         const above = if (chosen > self.fresh) runner.ends[chosen - 1].y else self.at.y;
-        const filled = @max(above, if (unit.kind == .end) @min(stops, height) else height);
+        const frame = runner.framesAround(chosen, full.here.column)[1];
+        const filled = @max(above + frame, if (unit.kind == .end) @min(stops + frame, height) else height);
         const column: Place = .{ .row = full.here.row, .column = full.here.column, .y = stops };
         self.y = unit.top - unit.marginKept();
         try runner.endColumn(self.id, chosen, column, filled, self.y);
-        self.at = runner.nextFor(chosen, column);
+        self.at = runner.behind(column, chosen);
         self.i = chosen;
         self.fresh = chosen;
         self.pushed = chosen;
@@ -966,7 +1020,7 @@ const Walk = struct {
         const breaks = self.runner.list.flows.items[self.id].breaks.items;
         breaks[breaks.len - 1].from = unit.top;
         self.runner.floats.shrinkRetainingCapacity(self.asked_floats);
-        self.at = .{ .row = here.row, .column = here.column };
+        self.at = .{ .row = here.row, .column = here.column, .y = self.runner.framesAround(self.asked, here.column)[0] };
         self.y = unit.top;
         self.i = self.asked;
         self.asked = no_unit;
@@ -1001,9 +1055,10 @@ const Walk = struct {
         }
         // (The margins in a formatting context of its own are at no break above it.)
         if (end.y > here.y or (unit.kind == .begin and unit.holds)) self.is_empty = false;
-        if (end.y > runner.heightAt(end) + tiny) switch (unit.kind) {
+        const frame = runner.framesAround(i, end.column)[1];
+        if (end.y > runner.heightAt(end) - frame + tiny) switch (unit.kind) {
             .line, .solid, .frame => if (runner.is_placing) {
-                try runner.tally(end, end.y - runner.heightAt(end), .last_resort);
+                try runner.tally(end, end.y - runner.heightAt(end) + frame, .last_resort);
                 runner.placed.violates = true;
             } else try runner.sticks(i, end),
             .begin, .end => if (!runner.is_placing and end.y > here.y) try runner.sticks(i, end),
@@ -1015,9 +1070,9 @@ const Walk = struct {
         self.i += 1;
         // (No box that is all here is parted later for what comes after it, but between two that are in it.)
         switch (unit.kind) {
-            .begin, .solid, .frame => if (here.y > unit.marginKept() + tiny and !unit.stays) self.offer(.{ .unit = i, .appeal = unit.appeal }),
+            .begin, .solid, .frame => if (here.y > unit.marginKept() + runner.topFor(i, here.column) and !unit.stays) self.offer(.{ .unit = i, .appeal = unit.appeal }),
             // (None is at the top of a column: the next one would begin with the same line, and end there too.)
-            .line => if (runner.amongLines(i, self.fresh)) |place| if (runner.places[place.unit].y > tiny) self.offer(place),
+            .line => if (runner.amongLines(i, self.fresh)) |place| if (runner.places[place.unit].y > runner.topFor(place.unit, here.column)) self.offer(place),
             else => {},
         }
         if (unit.kind == .begin and unit.how == .row) try self.items.append(runner.list.scratch, .{ .begin = i, .early = self.early });
@@ -1034,7 +1089,7 @@ const Walk = struct {
     /// A unit that no column ends in.
     fn putWhole(self: *Walk, unit: *const Unit, from: Place, column: f64) Allocator.Error!void {
         const runner = self.runner;
-        const height = if (unit.kind == .end and runner.isHigh(unit.link)) runner.heightFor(unit.link, from) else column;
+        const height = if (unit.kind == .end and runner.isHigh(unit.link)) runner.heightFor(unit.link, from, runner.framesAround(self.i, from.column)[1]) else column;
         const box = runner.list.tree.get(unit.box);
         const size = unit.size();
         var here = from;
@@ -1042,7 +1097,8 @@ const Walk = struct {
         if (here.y > self.at.y and here.y + size > height and runner.isBelowRows(unit)) here.y = @max(self.at.y, height - size);
         var end = here.down(size);
         if (runner.measuring) {
-            runner.tallest = @max(runner.tallest, runner.unparted(self.id, unit));
+            const frames = runner.framesAround(self.i, here.column);
+            runner.tallest = @max(runner.tallest, runner.unparted(self.id, unit) + frames[0] + frames[1]);
             // (One that a box across has parted is parted. And what is in it may go on below its own height.)
             if (unit.kind == .end and runner.list.avoidsBreak(box) and runner.places[unit.link].row == here.row) {
                 const begins = runner.places[unit.link];
@@ -1077,7 +1133,7 @@ const Walk = struct {
     /// What there is of a box's height below its contents: a column may end anywhere in it.
     fn putRest(self: *Walk, unit: *const Unit, column: f64) Allocator.Error!void {
         const runner = self.runner;
-        const height = if (unit.link != no_unit) runner.heightFor(unit.parent, self.at) else column;
+        const height = if (unit.link != no_unit) runner.heightFor(unit.parent, self.at, runner.framesAround(self.i, self.at.column)[1]) else column;
         const i = self.i;
         const flow = &runner.list.flows.items[self.id];
         const is_item = unit.parent == flow.first;
@@ -1087,7 +1143,7 @@ const Walk = struct {
         const least = if (is_item and flow.least > 0) flow.least else if (unit.most) |most| @max(unit.margin, @min(most, runner.takenOf(unit.parent, runner.ends[unit.link]))) else unit.margin;
         const margins = if (self.is_empty and self.fresh == i) 0 else unit.margin_above;
         // (What ends its contents may stick out of it. And the margins there end with the column.)
-        var here = if (unit.fills) runner.back(self.at, runner.takenOf(unit.parent, self.at) - unit.margin) else self.at.down(@min(margins, unit.bottom - self.y));
+        var here = if (unit.fills) runner.back(self.at, runner.takenOf(unit.parent, self.at) - unit.margin, runner.list.frames(unit.parent)) else self.at.down(@min(margins, unit.bottom - self.y));
         if (margins > 0 and here.y > height) here.y = @max(self.at.y, height);
         const end = here.down(@max(0, if (unit.is_below) least else least - runner.takenOf(unit.parent, here)));
         // (Where nothing of it is left there is no break in it, whatever sticks out above.)
@@ -1116,10 +1172,11 @@ const Walk = struct {
         const runner = self.runner;
         const i = self.i;
         const inner = &runner.inner[unit.link];
-        const out = try inner.fold(runner, here);
+        const frames = runner.framesAround(i, here.column);
+        const out = try inner.fold(runner, here, frames);
         if (runner.measuring) runner.tallest = @max(runner.tallest, inner.tallest);
         const lack = out.lack;
-        if ((out.folds != 0 or out.appeal != .perfect) and here.y > tiny and runner.steps < runner.most_steps) {
+        if ((out.folds != 0 or out.appeal != .perfect) and here.y > frames[0] + tiny and runner.steps < runner.most_steps) {
             // Before all of it, if nothing of it has room here, or if there is a better place than those in it.
             const inside: Choice = .{ .unit = i, .appeal = out.appeal };
             if (out.appeal == .last_resort or runner.isBetter(self.early, inside)) if (self.choose(here, height)) |choice| return self.endColumn(.{ .here = here, .choice = choice, .lack = lack });
@@ -1132,9 +1189,9 @@ const Walk = struct {
             try runner.tally(at, lack, Runner.unless(runner.isAvoided(unit.avoid), .perfect));
             self.out.breaks(at, self.start, runner.appealIn(.{ .unit = i, .appeal = out.appeal }, self.around), lack);
             try runner.endColumn(self.id, i, at, runner.heightAt(at), unit.bottom);
-            at = runner.nextFor(i, at);
+            at = at.nextColumn();
         }
-        at.y = if (out.folds == 0) here.y + out.y else out.y;
+        at.y = if (out.folds == 0) here.y + out.y else frames[0] + out.y;
         runner.ends[i] = at;
         try runner.fill(at);
         self.at = at;
@@ -1152,8 +1209,8 @@ const Walk = struct {
         const runner = self.runner;
         var here = self.at;
         const low = runner.lows[unit.parent];
-        while (low.row == here.row and here.column < low.column) : (here = runner.nextFor(self.i, here)) {
-            try runner.endColumn(self.id, self.i, here, height, unit.top);
+        while (low.row == here.row and here.column < low.column) : (here = runner.behind(here, self.i)) {
+            try runner.endColumn(self.id, self.i, here, height + runner.framesAround(self.i, here.column)[1], unit.top);
             self.out.breaks(here, self.start, .perfect, inf);
             self.fresh = self.i;
             self.early.appeal = .none;
@@ -1168,11 +1225,11 @@ const Walk = struct {
         const box = runner.list.tree.get(unit.box);
         var here = from;
         // One whose margin is not all there begins in the next one, with all of it; and one that nothing of has room, if there is something of it.
-        if (here.y > tiny and (here.y + @max(0, box.margin[top]) > height + tiny or (here.y >= height - tiny and box.margin[top] + box.height + box.margin[bottom] > 0))) {
+        if (here.y > runner.topFor(self.i, here.column) and (here.y + @max(0, box.margin[top]) > height + tiny or (here.y >= height - tiny and box.margin[top] + box.height + box.margin[bottom] > 0))) {
             try runner.tally(here, runner.lackOfFloat(unit, height), .perfect);
-            here = runner.nextFor(self.i, here);
+            here = runner.behind(here, self.i);
         }
-        if (runner.pastEnd(unit, here, height)) here = runner.nextFor(self.i, here);
+        if (runner.pastEnd(unit, here, height)) here = runner.behind(here, self.i);
         // "The outer top of a floating box may not be higher than the top of any ... floated box generated by an element earlier in the source document" (CSS
         // 2 9.5.1), wherever a break has put that.
         if (unit.earlier != no_unit) here = here.later(runner.places[unit.earlier]);
@@ -1194,11 +1251,12 @@ const Walk = struct {
     fn putBeside(self: *Walk, unit: *const Unit, here: Place, height: f64) Allocator.Error!void {
         const runner = self.runner;
         // (Before the first of them, if that is as good.)
-        if (here.y > tiny) self.offer(.{ .unit = self.i, .appeal = unit.appeal });
+        if (here.y > runner.topFor(self.i, here.column)) self.offer(.{ .unit = self.i, .appeal = unit.appeal });
         const before = .{ if (here.column < runner.tallies.items.len) runner.tallies.items[here.column] else Runner.Tally{}, runner.used };
         const floats = runner.floats.items.len;
         const endless = runner.endless;
         errdefer runner.endless = endless;
+        if (unit.how == .inside and runner.list.tree.get(self.units[unit.parent].box).style.frames_each_piece) try runner.knowsEnd(unit.parent, here);
         // "Fragmentation does not occur" in what a box clips below its end: what is there is seen nowhere. (So in Chrome 160, Firefox 162 and Safari 27.3.)
         if (unit.how == .inside) {
             var around_it = unit.parent;

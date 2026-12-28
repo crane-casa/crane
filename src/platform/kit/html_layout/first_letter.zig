@@ -40,6 +40,9 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
     } else return;
     const parent = tree.get(text).parent;
     const was = tree.get(text).*;
+    // (Its style is that of the parts behind the letter, and may be nobody else's: a text in an element without a box has one of its own.)
+    tree.styles.retain(was.style);
+    defer tree.styles.release(b.allocator, was.style);
     // (What a pseudo-element writes is in that, and a Text may be in an element without a box.)
     var around: platform.LayoutNode = .none;
     if (was.node.id != 0) around = b.reader.parent(was.node) else {

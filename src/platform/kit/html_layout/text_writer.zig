@@ -11,6 +11,7 @@ const page_text = @import("page_text.zig");
 const text_metrics = @import("text_metrics.zig");
 const upright = @import("upright.zig");
 const capitals = @import("capitals.zig");
+const machine_fonts = @import("machine_fonts.zig");
 const TextLine = @import("inline.zig").TextLine;
 
 const dl = platform.display_list;
@@ -31,6 +32,13 @@ pub const Writer = struct {
     /// Those that have the same letters are one, by their masks' key.
     fonts_by_key: std.AutoArrayHashMapUnmanaged(u64, *const Font) = .empty,
     built_in: [glyphs.builtin.count]?Font = @splat(null),
+    /// Those of the machine, by the letter and what its text is like; null for one that none has.
+    of_machine: std.AutoHashMapUnmanaged(u64, ?*const Font) = .empty,
+    /// The shapes of those that have letters which are joined.
+    forms: std.AutoHashMapUnmanaged(*const Font, glyphs.joining.Forms) = .empty,
+    /// The text that is written now, and what it is taken for where nobody says its language (`languageByLetters`).
+    shown: []const u8 = "",
+    guess: []const u8 = "zh-Hans",
     /// Of one line that goes on under some letters, and of one letter.
     gaps: std.ArrayList([2]f64) = .empty,
     outline: glyphs.Outline = .{},
@@ -47,6 +55,9 @@ pub const Writer = struct {
         drawing: Drawing,
         /// A page's font may have something to see for U+0020.
         shows_spaces: bool = false,
+        /// Of one of the machine's: what it is by itself.
+        weight: u16 = 400,
+        leans: bool = false,
     };
 
     /// `text` with its lines and its shadows, as `look` has it.
@@ -191,13 +202,14 @@ pub const Writer = struct {
     const Middle = struct {
         ascent: f64,
         descent: f64,
+        centre: f64,
         style: *const platform.LayoutStyle,
 
         fn of(font: *const text_metrics.Font, style: *const platform.LayoutStyle) ?Middle {
             if (!font.central) return null;
             var own = font.*;
             own.central = false;
-            return .{ .ascent = own.ascent(), .descent = own.descent(), .style = style };
+            return .{ .ascent = own.ascent(), .descent = own.descent(), .centre = own.centre(), .style = style };
         }
 
         fn isUprightThere(self: *const Middle, character: u21) bool {
@@ -206,7 +218,7 @@ pub const Writer = struct {
 
         /// One that is turned has its own middle there.
         fn turn(self: *const Middle, placed: *Placed) void {
-            placed.y += (self.ascent - self.descent) / 2;
+            placed.y += self.centre;
         }
 
         /// One that is not has the middle of what it is wide there, and of what the font is high in the middle of its room on the line. (APPROXIMATION: what a font says itself of where its
@@ -223,6 +235,7 @@ pub const Writer = struct {
         var all: std.ArrayList(Placed) = .empty;
         var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
         var line: usize = 0;
+        self.shown = text.text.shown;
         if (font.face.page != null) switch (Owner.of(font.face, ' ')) {
             .page => |own| text.shows_spaces = if (try self.pageFont(own)) |its| its.shows_spaces else false,
             .installed => {},
@@ -265,6 +278,8 @@ pub const Writer = struct {
         const middle: ?Middle = .of(font, style);
         // Of other spaces than U+0020, which no font has a letter for.
         var blanks: u16 = 0;
+        // Where the last letter ends, where it is joined to the next one.
+        var joined_at: ?f64 = null;
         var i: usize = 0;
         while (i < row.len) {
             const first = &row[i];
@@ -289,6 +304,18 @@ pub const Writer = struct {
             };
             var x = first.x;
             var shown = first.shown;
+            if (glyphs.joining.isJoining(character) and !glyphs.joining.isTransparent(character) and font.face.how != .upright) if (try self.shapeOf(its.font, row, i - 1, glyph)) |shape| {
+                // It begins where the one ends that it is joined to: the line knows how wide a run of them is, and where each begins in that by its width alone.
+                const file = &its.font.file;
+                const drawn = size * if (owner == .page) owner.page.scale else 1;
+                const begins = joined_at orelse if (first.goes_left) first.x + file.advanceOf(glyph) * drawn else first.x;
+                const wide = file.advanceOf(shape.glyph) * drawn;
+                x = if (first.goes_left) begins - wide else begins;
+                joined_at = if (!shape.to_after) null else if (first.goes_left) x else begins + wide;
+                glyph = shape.glyph;
+                for (row[i..][0 .. shape.count - 1]) |*other| shown.len += other.shown.len;
+                i += shape.count - 1;
+            };
             const stands: Stands = .of(first.character);
             // (A mark stands as the letter does that it is on.)
             var is_upright = if (middle) |own| if (stands != .no and i > 1 and all.items.len != 0) all.items[all.items.len - 1].is_upright else own.isUprightThere(first.character) else false;
@@ -297,7 +324,7 @@ pub const Writer = struct {
                 if (other != glyph and upright.mayStand(first.character)) is_upright = true;
                 if (is_upright) glyph = other;
             }
-            if (owner == .page and !is_upright and size == font.size) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
+            if (owner == .page and !is_upright and size == font.size and !glyphs.joining.isJoining(character)) if (joinedOf(owner.page, its, row[i - 1 ..], font.face, glyph)) |joined| {
                 glyph = joined.glyph;
                 // (Where the line runs to the left, the last one is where they begin.)
                 for (row[i..][0 .. joined.count - 1]) |*other| {
@@ -333,6 +360,55 @@ pub const Writer = struct {
         }
     }
 
+    const Shape = struct { glyph: u16, count: usize, to_after: bool };
+
+    /// How letter `at` of `row` looks in `font`, whose letter `glyph` it is by itself: joined to those beside it, marks aside (glyphs/joining.zig), or one with those behind it.
+    noinline fn shapeOf(self: *Writer, font: *const Font, row: []const page_text.Drawn.Letter, at: usize, glyph: u16) Error!?Shape {
+        const joining = glyphs.joining;
+        const entry = try self.forms.getOrPut(self.scratch, font);
+        if (!entry.found_existing) {
+            entry.value_ptr.* = .{};
+            entry.value_ptr.* = try .of(self.scratch, &font.file);
+        }
+        const forms = entry.value_ptr;
+        const form = formOf(row, at);
+        var ids: [6]u16 = undefined;
+        ids[0] = forms.shaped(glyph, form);
+        var count: usize = 1;
+        while (count < ids.len and at + count < row.len and isBeside(&row[at + count - 1], &row[at + count]) and joining.isJoining(row[at + count].character)) : (count += 1) {
+            const other = font.file.glyphOf(row[at + count].character);
+            if (other == 0) break;
+            ids[count] = forms.shaped(other, formOf(row, at + count));
+        }
+        if (forms.together(ids[0..count])) |one| if (one.glyph < font.file.glyph_count) {
+            const last = formOf(row, at + one.count - 1);
+            return .{ .glyph = one.glyph, .count = one.count, .to_after = last == .initial or last == .medial };
+        };
+        return .{ .glyph = if (ids[0] < font.file.glyph_count) ids[0] else glyph, .count = 1, .to_after = form == .initial or form == .medial };
+    }
+
+    /// Whether `b` is behind `a` in the text.
+    fn isBeside(a: *const page_text.Drawn.Letter, b: *const page_text.Drawn.Letter) bool {
+        return a.shown.ptr + a.shown.len == b.shown.ptr;
+    }
+
+    /// The shape of letter `at` of `row`, by the nearest letters on both sides that are no marks.
+    fn formOf(row: []const page_text.Drawn.Letter, at: usize) glyphs.joining.Form {
+        const joining = glyphs.joining;
+        var before = at;
+        while (before != 0 and isBeside(&row[before - 1], &row[before])) {
+            before -= 1;
+            if (!joining.isTransparent(row[before].character)) break;
+        }
+        var after = at;
+        while (after + 1 < row.len and isBeside(&row[after], &row[after + 1])) {
+            after += 1;
+            if (!joining.isTransparent(row[after].character)) break;
+        }
+        const own = row[at].character;
+        return .of(before != at and joining.joins(row[before].character, own), after != at and joining.joins(own, row[after].character));
+    }
+
     /// Where a mark stands that is a character of its own, "e" and U+0301 for "é" (Unicode's combining classes 230, 220 and 202, and those that go through).
     const Stands = enum {
         no,
@@ -343,9 +419,13 @@ pub const Writer = struct {
 
         fn of(character: u21) Stands {
             return switch (character) {
-                0x300...0x314, 0x33D...0x344, 0x346, 0x34A...0x34C, 0x350...0x352, 0x357, 0x35B, 0x363...0x36F, 0x1AB0...0x1AB4, 0x1DC0...0x1DC1, 0x20D0...0x20D1, 0x20D6...0x20D7 => .above,
-                0x316...0x319, 0x31C...0x320, 0x323...0x326, 0x329...0x333, 0x339...0x33C, 0x347...0x349, 0x34D...0x34E, 0x353...0x356 => .below,
-                0x327, 0x328, 0x334...0x338, 0x591...0x5C7 => .through,
+                0x300...0x314, 0x33D...0x344, 0x346, 0x34A...0x34C, 0x350...0x352, 0x357, 0x35B, 0x363...0x36F, 0x1AB0...0x1AB4, 0x1DC0...0x1DC1, 0x20D0...0x20D1, 0x20D4...0x20D7, 0x20DB, 0x20DC, 0x20E1, 0x20E7, 0x20E9, 0x20F0 => .above,
+                0x316...0x319, 0x31C...0x320, 0x323...0x326, 0x329...0x333, 0x339...0x33C, 0x347...0x349, 0x34D...0x34E, 0x353...0x356, 0x20E8, 0x20EC...0x20EF => .below,
+                // (And what goes around a letter.)
+                0x327, 0x328, 0x334...0x338, 0x591...0x5C7, 0x20D2, 0x20D3, 0x20D8...0x20DA, 0x20DD...0x20E0, 0x20E2...0x20E6, 0x20EA, 0x20EB => .through,
+                // Arabic's vowels and other marks (Unicode's combining classes 27 to 35, 220 and 230), for a font whose own places are not read (`GPOS`, `mark`).
+                0x64B, 0x64C, 0x64E, 0x64F, 0x651...0x654, 0x657...0x65B, 0x65D, 0x65E, 0x670, 0x610...0x61A => .above,
+                0x64D, 0x650, 0x655, 0x656, 0x65C, 0x65F => .below,
                 // (Those of the other scripts have a place of their own beside each letter, which only the font knows: they are where it draws them by themselves.)
                 else => .no,
             };
@@ -411,6 +491,20 @@ pub const Writer = struct {
         try run.end();
     }
 
+    /// Where the font of the first of the letters has the upper edge of its line under them, below the baseline, and how thick that is (`post`), in em; null where it says nothing.
+    ///
+    /// APPROXIMATION: what a variable font says of it by its axes (`MVAR`) is not read.
+    fn underlineOf(placed: []const Placed) ?[2]f64 {
+        const file = for (placed) |*letter| {
+            if (letter.font) |its| break &its.file;
+        } else return null;
+        const post = file.table("post") catch return null;
+        if (post.len < 12) return null;
+        const place: f64 = @floatFromInt(std.mem.readInt(i16, post[8..10], .big));
+        const thick: f64 = @floatFromInt(std.mem.readInt(i16, post[10..12], .big));
+        return if (thick > 0) .{ -place / file.units_per_em, thick / file.units_per_em } else null;
+    }
+
     /// The lines under, over and through the text, on each line of it from its beginning to its end.
     fn linesOf(self: *Writer, look: *const platform.TextLook, rows: []const TextLine, placed: []const Placed, font: *const text_metrics.Font, is_turned: bool, through: bool) Error!void {
         const all = look.lines orelse return;
@@ -419,7 +513,8 @@ pub const Writer = struct {
             // 2.4: "auto: the user agent chooses an appropriate thickness". A tenth of the letters' size is Blink's (`TextDecorationInfo::ComputeThickness`) and WebKit's
             // (`computeUnderlineOffset`, a sixteenth more or less); Gecko asks the font, which says much the same for most.
             const usual = @max(1, @floor(@max(1, line.font_size / 10) + 0.25));
-            const thick = if (std.math.isNan(line.thickness)) usual else @max(1, line.thickness);
+            const by_font = if (line.place_by_font or line.thickness_by_font) underlineOf(placed) else null;
+            const thick = if (line.thickness_by_font and by_font != null) @max(1, by_font.?[1] * line.font_size) else if (std.math.isNan(line.thickness)) usual else @max(1, line.thickness);
             const ascent = if (std.math.isNan(line.ascent)) font.ascent() else line.ascent;
             const descent = if (std.math.isNan(line.descent)) font.descent() else line.descent;
             var behind: usize = 0;
@@ -435,7 +530,7 @@ pub const Writer = struct {
                 const baseline = row.top + row.baseline + line.below;
                 const top = @round(if (line.is_across) (if (line.where == .under) baseline - ascent - thick - (if (std.math.isNan(line.offset)) 0 else line.offset) else baseline + descent) else switch (line.where) {
                     // As far below the baseline as half of it is thick, and a pixel at least. (A line that goes by its middle has none that it could be near to.)
-                    .under => baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
+                    .under => if (line.place_by_font and by_font != null) baseline + by_font.?[0] * line.font_size + if (std.math.isNan(line.offset)) 0 else line.offset else baseline + if (line.is_below or font.central) descent + if (std.math.isNan(line.offset)) 0 else line.offset else if (std.math.isNan(line.offset)) @max(1, @ceil(thick / 2)) else line.offset,
                     // (One that is thicker than usual grows upwards.)
                     .over => baseline - ascent - @max(0, thick - usual) - if (line.style == .double) thick else 0,
                     .through => baseline - (if (font.central) 0 else ascent / 3) - thick / 2,
@@ -600,11 +695,79 @@ pub const Writer = struct {
                     const glyph = its.file.glyphOf(character);
                     if (glyph != 0) return .{ .{ .font = its, .drawing = .{ .index = its.index, .slant = drawing.slant, .embolden = drawing.embolden } }, glyph };
                 }
+                if (try self.machineFont(face, style, look, character)) |found| return found;
                 // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
+                machine_fonts.tellNone(character);
                 const its = try self.builtInFont(.dejavu_sans);
                 return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
             },
         }
+    }
+
+    /// The letter for `character` in a font of the machine, the one that a text in `face` was measured in where that is wide as it likes (machine_fonts.zig); null where there is none.
+    noinline fn machineFont(self: *Writer, face: *const text_metrics.Face, style: *const platform.LayoutStyle, look: *const platform.TextLook, character: u21) Error!?struct { Glyph, u16 } {
+        var request = machine_fonts.requestOf(face, character);
+        request.leans = style.font_italic;
+        request.language = if (look.language.len != 0) look.language else .from(self.languageByLetters());
+        // (The letters of a page are few beside those that it has of them.)
+        var hash: std.hash.Wyhash = .init(character);
+        hash.update(request.language.slice());
+        hash.update(&.{ @intFromBool(face.is_bold), @intFromBool(face.has_serifs), @intFromBool(request.leans) });
+        const known = try self.of_machine.getOrPut(self.scratch, hash.final());
+        if (!known.found_existing) known.value_ptr.* = null;
+        const its = known.value_ptr.* orelse its: {
+            if (known.found_existing) return null;
+            const own = (try self.openMachineFont(&request)) orelse return null;
+            known.value_ptr.* = own;
+            break :its own;
+        };
+        const glyph = its.file.glyphOf(character);
+        if (glyph == 0) return null;
+        return .{ .{ .font = its, .drawing = .{
+            .index = its.index,
+            .slant = if (request.leans and look.may_lean and !its.leans) BuiltIn.lean else 0,
+            .embolden = if (face.is_bold and look.may_embolden and its.weight < 600) BuiltIn.bolder else 0,
+        } }, glyph };
+    }
+
+    fn openMachineFont(self: *Writer, request: *const platform.FallbackRequest) Error!?*const Font {
+        var answer: platform.FallbackFont = .{};
+        if (!machine_fonts.find(request, &answer)) return null;
+        const key = answer.key +% @as(u64, answer.which) *% 0x9E3779B97F4A7C15;
+        const same = try self.fonts_by_key.getOrPut(self.scratch, key);
+        if (same.found_existing) return same.value_ptr.*;
+        errdefer _ = self.fonts_by_key.swapRemove(key);
+        const file = glyphs.Font.open(self.scratch, answer.data.slice(), answer.which, &.{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => {
+                _ = self.fonts_by_key.swapRemove(key);
+                return null;
+            },
+        };
+        const font = try self.scratch.create(Font);
+        const index = try self.to.font(.{ .data = answer.data.slice(), .face = answer.which, .key = answer.key }, &.{});
+        font.* = .{ .index = index, .file = file, .drawing = .{ .index = index }, .weight = answer.weight, .leans = answer.leans };
+        self.fonts_by_key.getPtr(key).?.* = font;
+        return font;
+    }
+
+    /// The language that a text without one is taken for, by its letters: kana are Japanese and Hangul is Korean. What has ideographs alone is as the last text was that had one of those, and
+    /// Chinese before that.
+    fn languageByLetters(self: *Writer) []const u8 {
+        var at: usize = 0;
+        while (at < self.shown.len) switch (text_metrics.decoded(self.shown, &at)) {
+            0x3040...0x30FF, 0x31F0...0x31FF => {
+                self.guess = "ja";
+                break;
+            },
+            0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7FF => {
+                self.guess = "ko";
+                break;
+            },
+            else => {},
+        };
+        self.shown = "";
+        return self.guess;
     }
 
     /// A font of the list, and what is done to its letters.
@@ -620,8 +783,6 @@ pub const Writer = struct {
             const own: glyphs.builtin.Face = for (installed) |pair| {
                 if (pair[0] == face) break pair[1];
             } else .serif;
-            // 14 degrees (CSS Fonts 4 2.4: "a default oblique angle").
-            const lean = 0.25;
             // (The two for code have no bold ones here, and neither they nor DejaVu's have any that lean.)
             const leans = switch (own) {
                 .serif_italic, .serif_bold_italic, .sans_italic, .sans_bold_italic => true,
@@ -633,6 +794,9 @@ pub const Writer = struct {
                 .embolden = if (text_metrics.Cut.isBold(style.font_weight) and (own == .mono or own == .dejavu_sans_mono)) bolder else 0,
             };
         }
+
+        /// 14 degrees (CSS Fonts 4 2.4: "a default oblique angle").
+        const lean = 0.25;
 
         /// How much wider a letter is made on each side, in em: Skia's outline is a 24th of it wider in all at the size of a text.
         const bolder = 1.0 / 48.0;

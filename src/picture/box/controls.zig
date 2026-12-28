@@ -46,7 +46,7 @@ const Palette = struct {
             .mark = .white,
         };
         if (own == .color) {
-            out.accent = colors.used(asked.style, .accent_color);
+            out.accent = colors.over(colors.used(asked.style, .accent_color), if (is_dark) .hex(0x121212) else .white);
             // What is on it is seen on any colour.
             const light = 0.2126 * out.accent.red + 0.7152 * out.accent.green + 0.0722 * out.accent.blue;
             out.mark = if (light > 0.6) .black else .white;

@@ -42,6 +42,8 @@ pub const Filtered = struct {
     picturing: ?*box_paint.Picturing,
     /// Set where a primitive has the colour of the text around it, which may be a link's that somebody has followed (15.1).
     is_tainted: ?*bool = null,
+    /// What the filter is of has such a colour itself, by what is before it in the element's list.
+    source_is_tainted: bool = false,
 
     fn styleOf(self: *const Filtered, node: *NodeBase) Error!?style_engine.HeldStyle {
         return switch (self.styles) {
@@ -112,7 +114,7 @@ const primitives = std.StaticStringMap(Primitive).initComptime(.{
 });
 
 /// What a primitive made: the last of its steps, and the rectangle that it has.
-const Result = struct { name: []const u8, step: i32, area: Rect };
+const Result = struct { name: []const u8, step: i32, area: Rect, is_tainted: bool = false };
 
 const Maker = struct {
     of: *const Filtered,
@@ -129,6 +131,8 @@ const Maker = struct {
 
     fn lengthOf(self: *const Maker, node: *NodeBase, descriptor: *const reflection.LengthAttribute, by_box: bool) f64 {
         const length = reflection.length(node.instance(), descriptor, .animated);
+        // (Of the box a length is so many times its size as it has px: `1em` too.)
+        if (by_box and length.unit != .percentage and length.unit != .number) return svg_lengths.toUserUnits64(length, .{ .element = node.instance() });
         if (length.unit == .percentage) return length.value / 100 * (if (by_box) 1 else switch (descriptor.direction) {
             .horizontal => self.of.viewport[0],
             else => self.of.viewport[1],
@@ -149,14 +153,14 @@ const Maker = struct {
         const text = std.mem.trim(u8, reflection.text(node.instance(), attribute, .animated) orelse "", " \t\n\r\x0c");
         const all = self.results.items;
         if (text.len != 0) {
-            if (standard.get(text)) |its| return .{ .name = text, .step = its, .area = self.region };
+            if (standard.get(text)) |its| return .{ .name = text, .step = its, .area = self.region, .is_tainted = self.of.source_is_tainted };
             var i = all.len;
             while (i > 0) {
                 i -= 1;
                 if (std.mem.eql(u8, all[i].name, text)) return all[i];
             }
         }
-        return if (all.len == 0) .{ .name = "", .step = Step.from_source, .area = self.region } else all[all.len - 1];
+        return if (all.len == 0) .{ .name = "", .step = Step.from_source, .area = self.region, .is_tainted = self.of.source_is_tainted } else all[all.len - 1];
     }
 
     const standard = std.StaticStringMap(i32).initComptime(.{
@@ -216,14 +220,14 @@ const Maker = struct {
         const held = (try self.of.styleOf(node)) orelse return;
         defer held.release();
         const light: dl.Light = if (held.style.keyword(.color_interpolation_filters) == .srgb) .srgb else .linear;
-        if (self.of.is_tainted) |is_tainted| switch (primitive) {
-            .flood, .drop_shadow => if (isOfText(held.style.get(.flood_color))) {
-                is_tainted.* = true;
-            },
-            .diffuse_lighting, .specular_lighting => if (isOfText(held.style.get(.lighting_color))) {
-                is_tainted.* = true;
-            },
-            else => {},
+        // 15.1, the "tainted flag of a filter primitive": "the primitive's color is currentcolor", or that of one of those that it takes.
+        var is_tainted = switch (primitive) {
+            .flood, .drop_shadow => isOfText(held.style.get(.flood_color)),
+            .diffuse_lighting, .specular_lighting => isOfText(held.style.get(.lighting_color)),
+            else => false,
+        };
+        if (is_tainted) if (self.of.is_tainted) |to| {
+            to.* = true;
         };
         const in = self.input(node, "in");
         var one: Step = .{ .op = .flood, .in = in.step, .region = undefined, .light = light };
@@ -292,10 +296,12 @@ const Maker = struct {
                 room[1] = in2;
                 taken = &room;
                 one.in2 = in2.step;
-                one.op = .displacement;
-                n[0] = self.along(reflection.number(element, &reflection.fe_displacement_map_scale, .animated));
-                n[1] = @floatFromInt(enumerations.valueOf(&enumerations.fe_channel_selector, reflection.text(element, "xChannelSelector", .animated)) - 1);
-                n[2] = @floatFromInt(enumerations.valueOf(&enumerations.fe_channel_selector, reflection.text(element, "yChannelSelector", .animated)) - 1);
+                // "If in2 references a tainted input, then the filter must act as a pass through filter": what somebody has visited could be told from where the pixels go.
+                one.op = if (in2.is_tainted) .offset else .displacement;
+                if (!in2.is_tainted) n[0] = self.along(reflection.number(element, &reflection.fe_displacement_map_scale, .animated));
+                if (!in2.is_tainted) for ([_][]const u8{ "xChannelSelector", "yChannelSelector" }, n[1..3]) |name, *to| {
+                    to.* = @floatFromInt(enumerations.valueOf(&enumerations.fe_channel_selector, reflection.text(element, name, .animated)) - 1);
+                };
             },
             .drop_shadow => {
                 // 9.12: a blur of its alpha, moved, in the colour, and what throws it on that.
@@ -376,8 +382,10 @@ const Maker = struct {
         }
         const area = self.areaOf(node, taken);
         one.region = listed(area);
+        for (taken) |*its| is_tainted = is_tainted or its.is_tainted;
+        if (primitive == .tile) is_tainted = in.is_tainted;
         const at = try self.step(one);
-        try self.results.append(self.of.scratch, .{ .name = std.mem.trim(u8, reflection.text(element, "result", .animated) orelse "", " \t\n\r\x0c"), .step = at, .area = area });
+        try self.results.append(self.of.scratch, .{ .name = std.mem.trim(u8, reflection.text(element, "result", .animated) orelse "", " \t\n\r\x0c"), .step = at, .area = area, .is_tainted = is_tainted });
     }
 
     const blend_modes = [_]dl.Mode{ .normal, .multiply, .screen, .darken, .lighten, .overlay, .color_dodge, .color_burn, .hard_light, .soft_light, .difference, .exclusion, .hue, .saturation, .color, .luminosity };

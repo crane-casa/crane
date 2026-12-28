@@ -200,6 +200,8 @@ pub const usage =
     \\                                   max(4, its logical processors))
     \\  --viewport=<WxH>                 Initial viewport in CSS px (e.g. 1280x720)
     \\  --window-size=<W>,<H>            The same, as Chrome and Firefox spell it
+    \\  --no-system-fonts                Draw with the page's fonts and Crane's own only: the
+    \\                                   same picture on every machine
     \\  --accept-insecure-certs          Skip TLS certificate verification
     \\  --ca-bundle=<pem>                Additional trusted CA bundle PEM
     \\  --user-agent=<s>                 Override User-Agent string
@@ -937,7 +939,7 @@ pub fn main(init: std.process.Init) !u8 {
     // starts with it - never a file found beside it or in the current
     // directory, which may be any build's. A build that carries none says
     // why when the process starts.
-    var process = try browser_mod.Process.init(.{});
+    var process = try browser_mod.Process.init(.{ .system_fonts = options.system_fonts });
     defer process.deinit();
 
     if (options.smoke_crash_script) {

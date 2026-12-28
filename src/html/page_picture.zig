@@ -61,6 +61,7 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
     var to: platform.display_list.Builder = .init(allocator);
     defer to.deinit();
     var printed: platform.PrintedSheets = .{};
+    var sizes_known = dom.style.engine.asksForContainers(document);
     while (true) {
         {
             var reader: dom.style.engine.TreeStyleReader = .init(allocator);
@@ -75,8 +76,13 @@ pub fn make(document: *runtime.Instance, asked: Asked, allocator: Allocator) (Al
                 },
             }
         }
-        // (The pictures that are drawings are read when the page is known to show them, and then it is written once more.)
-        if (!picturing.readDrawings()) break;
+        // (The pictures that are drawings are read when the page is known to show them, and then it is written once more. So it is where a style that only a picture asks for, a highlight's, is the first
+        // one that asks how large a container is, for the layout says that.)
+        const has_read = picturing.readDrawings();
+        const asks = !sizes_known and dom.style.engine.asksForContainers(document);
+        if (!has_read and !asks) break;
+        if (asks) _ = isShown(document);
+        sizes_known = sizes_known or asks;
         to.deinit();
         to = .init(allocator);
         marks.headings = .empty;

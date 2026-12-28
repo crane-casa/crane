@@ -61,11 +61,15 @@ pub const Painter = struct {
     /// Of each box how many stand before it in the tree, once a marker waits.
     places_in_tree: []const u32 = &.{},
     outlines: std.ArrayList(Outlined) = .empty,
+    /// The blocks whose ::first-line is painted.
+    first_lines_done: std.AutoHashMapUnmanaged(Index, void) = .empty,
     /// Writes the letters, on the same list.
     text: text_writer.Writer,
     cuts: page_text.Cuts,
     /// On paper: which of them is painted now, of what is seen on several sheets (sheets.zig).
     copy: ?sheets_mod.Copies.One = null,
+    /// The letters that come cut out what is under them (`cutOut`): all are in one ink, those at the end of a line that is cut off too.
+    is_mask: bool = false,
     /// The document's layout, for the text of a control, and who has the memory of that.
     doc: *DocumentLayout,
     doc_allocator: Allocator,
@@ -459,6 +463,7 @@ pub const Painter = struct {
         if (box.style.visibility != .visible and !is_group) return;
         if (self.tree.any_moved and self.isTurnedAway(index)) return;
         try self.open(try self.under(index));
+        if (self.tree.has_first_lines and (box.kind == .text or box.kind == .inline_box)) try self.firstLine(index);
         if (box.kind == .atomic_inline) try self.cutLines(index);
         if (self.cuts.hides(index)) return;
         if (box.style.visibility != .visible) return;
@@ -496,6 +501,23 @@ pub const Painter = struct {
             while (at != box_tree.none and tree.get(at).kind == .inline_box) : (at = tree.get(at).parent) {
                 if (tree.get(at).node_kind == .element) _ = try self.askOf(tree.get(at).node, .{ .part = .link, .box = piece, .whole = piece, .viewport = self.window(), .begins = false });
             }
+        }
+    }
+
+    /// The backgrounds of the ::first-line of the blocks whose first line box `index` is on, under all that is on it: it is the first box there that is painted.
+    noinline fn firstLine(self: *Painter, index: Index) Error!void {
+        const tree = self.tree;
+        const under_ = tree.under.getPtr(index) orelse return;
+        if ((try self.first_lines_done.getOrPut(self.scratch(), under_.line)).found_existing) return;
+        const kept = tree.first_lines.getPtr(under_.line).?;
+        if (kept.area.width <= 0) return;
+        const space = tree.spaceOf(tree.insideOf(under_.line));
+        const place = space.rect(tree.contentOrigin(under_.line).scrolled(self.frame.scrolledBy(tree, index)).asSeen().rect(kept.area));
+        defer self.reader.onLine(null);
+        for (1..kept.blocks.items.len + 1) |count| {
+            self.reader.onFirstLine(kept, count);
+            const opened = try self.askOf(kept.holder, .{ .part = .box, .box = place, .whole = place, .viewport = self.window(), .on_lines = !space.crosses });
+            for (0..opened) |_| try self.to.pop();
         }
     }
 
@@ -650,6 +672,8 @@ pub const Painter = struct {
         const is_turned = on_lines and box.style.direction == .rtl;
         const sides = if (on_lines) sidesOf(pieces, is_turned) else [2]usize{ 0, pieces.len -| 1 };
         var before: f64 = 0;
+        const in_first = if (on_lines and self.tree.under.count() != 0) self.tree.under.getPtr(index) else null;
+        defer if (in_first != null) self.reader.onLine(null);
         for (pieces, 0..) |piece, i| {
             // All of them in one row, of which this piece is where it stands.
             if (is_turned) before = length - before - piece.width;
@@ -658,7 +682,11 @@ pub const Painter = struct {
             if (i >= shown) continue;
             // (Of a row of them on the page the left one begins it, and of a column the upper one.)
             const goes_back = if (on_lines != space.crosses) space.from_right else space.from_below;
-            try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(whole), .begins = i == sides[@intFromBool(goes_back)], .ends = i == sides[@intFromBool(!goes_back)], .on_lines = on_lines != space.crosses }));
+            // (On the first line of a block it may look otherwise.)
+            if (in_first) |on_first| if (i == 0) {
+                self.reader.onLine(self.tree.first_lines.getPtr(on_first.line).?);
+            } else if (i == on_first.count) self.reader.onLine(null);
+            try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(if (box.style.frames_each_piece) piece else whole), .begins = box.style.frames_each_piece or i == sides[@intFromBool(goes_back)], .ends = box.style.frames_each_piece or i == sides[@intFromBool(!goes_back)], .on_lines = on_lines != space.crosses }));
         }
     }
 
@@ -702,16 +730,19 @@ pub const Painter = struct {
         if (opened == 0) return;
         const tree = self.tree;
         const asked: page_text.Asked = .{ .tree = tree, .frame = self.frame, .reader = self.reader };
+        // (The lines are cut off once more when they are written themselves.)
+        const kept = self.cuts;
+        self.cuts = .{ .asked = kept.asked };
+        self.is_mask = true;
+        defer self.cuts, self.is_mask = .{ kept, false };
         var at = index;
         walk: while (true) {
             const box = tree.get(at);
             if (box.kind == .text and box.style.visibility == .visible) {
                 const font: text_metrics.Font = .of(box.style);
                 var text: page_text.Drawn = try .of(asked, at);
-                const lines = self.tree.spaceOf(at);
-                try self.alongLines(lines, &text);
-                try self.text.drawLetters(try self.text.placeLetters(&text, &font, box.style, &.{}), &.{}, .{});
-                try self.alongPage(lines);
+                try self.cutText(at, &text);
+                try self.stencil(self.tree.spaceOf(at), &text, &font, box.style);
             }
             if (box.first_child != box_tree.none) {
                 at = box.first_child;
@@ -724,6 +755,13 @@ pub const Painter = struct {
             at = tree.get(at).next_sibling;
         }
         for (0..opened) |_| try self.to.pop();
+    }
+
+    /// The letters of `text`, whose places are as `space` sees them, in one ink.
+    fn stencil(self: *Painter, space: Turn, text: *page_text.Drawn, font: *const text_metrics.Font, style: *const platform.LayoutStyle) Error!void {
+        try self.alongLines(space, text);
+        try self.text.drawLetters(try self.text.placeLetters(text, font, style, &.{}), &.{}, .{});
+        return self.alongPage(space);
     }
 
     const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{} };
@@ -772,7 +810,9 @@ pub const Painter = struct {
         return if (opened < 0) error.OutOfMemory else @intCast(opened);
     }
 
+    /// (None under a transform: there `background-attachment: fixed` "is treated as if it had a value of scroll", CSS Transforms 1 3.)
     fn window(self: *const Painter) Rect {
+        for (self.held.items) |*held| if (held.kind == .transform) return .{};
         return .{ .width = self.frame.viewport.width, .height = self.frame.viewport.height };
     }
 
@@ -905,12 +945,13 @@ pub const Painter = struct {
         const canvas = seenFrom(space, self.canvas);
         for (places) |*place| place.* = seenFrom(space, place.*);
         try self.to.beginPath();
-        // (How far down the box each begins.)
+        // (How far down the box each begins; or each is one of its own.)
+        const is_framed = self.tree.get(index).style.frames_each_piece;
         var before: f64 = 0;
         for (places[0..count]) |place| {
             // A side that it was cut at is no edge of the box.
-            const above = @max(0, shows.edges.top - before);
-            const below = @max(0, before + place.height - shows.edges.bottom);
+            const above = @max(0, if (is_framed) shows.edges.top else shows.edges.top - before);
+            const below = @max(0, if (is_framed) size.height - shows.edges.bottom else before + place.height - shows.edges.bottom);
             const clips_down = shows.edges.top != -std.math.inf(f64) or shows.edges.bottom != std.math.inf(f64);
             const left = @max(place.x + shows.edges.left, canvas.x - 1);
             const right = @min(place.x + place.width - @min(size.width - shows.edges.right, place.width), canvas.x + canvas.width + 1);
@@ -969,15 +1010,15 @@ pub const Painter = struct {
 
     /// A picture in the `content` of a pseudo-element, or its marker's (box_tree.zig `write`).
     fn generatedPicture(self: *Painter, index: Index) Error!void {
-        const parent = self.tree.get(index).parent;
-        const node = self.tree.get(parent).node;
-        if (node.id == 0) return;
+        // (It may be in boxes of nobody in that: in a cell, where the pseudo-element is a table.)
+        const tree = self.tree;
+        var around = tree.get(index).parent;
+        while (around != box_tree.none and tree.get(around).node.id == 0) around = tree.get(around).parent;
+        if (around == box_tree.none) return;
+        const node = tree.get(around).node;
         var which: u32 = 0;
-        var it = self.tree.children(parent);
-        while (it.next()) |child| {
-            if (child == index) break;
-            if (self.tree.get(child).replaced == .image) which += 1;
-        }
+        var at = tree.get(around).first_child;
+        while (at != index and at != box_tree.none) : (at = tree.following(at, around)) which += @intFromBool(tree.get(at).replaced == .image);
         const place = try self.placeOf(index);
         _ = try self.askOf(node, .{ .part = .contents, .box = place, .whole = place, .viewport = self.window(), .picture = which });
     }
@@ -1007,7 +1048,7 @@ pub const Painter = struct {
         const start = if (is_turned) place.x + place.width else place.x;
         const font: text_metrics.Font = .of(style);
         const baseline = try self.firstBaseline(index) orelse place.y + border[0] + padding[0] + style_mod.leadingAbove(style_mod.lineHeight(style, font) - font.ascent() - font.descent()) + font.ascent();
-        const text = try self.scratch().dupe(u8, reader.text(node));
+        const text = try self.scratch().dupe(u8, if (style.text_transform == .none) reader.text(node) else reader.shownText(node, .none).shown);
         if (text.len == 0) {
             const at: Rect = .{ .x = start, .y = baseline - font.ascent(), .height = font.ascent() + font.descent() };
             // (`whole`: its baseline. APPROXIMATION: a picture is turned with the line, as the signs are.)
@@ -1099,12 +1140,24 @@ pub const Painter = struct {
     // Its letters.
 
     fn letters(self: *Painter, index: Index) Error!void {
-        const box = self.tree.get(index);
         const asked: page_text.Asked = .{ .tree = self.tree, .frame = self.frame, .reader = self.reader };
-        const font: text_metrics.Font = .of(box.style);
         var text: page_text.Drawn = try .of(asked, index);
         try self.cutText(index, &text);
         // (Behind that, which asks for the look of the block.)
+        if (text.takeFirst()) |on_first| {
+            var first = on_first;
+            self.reader.onLine(self.tree.first_lines.getPtr(self.tree.under.get(index).?.line).?);
+            defer self.reader.onLine(null);
+            try self.lettersOf(index, &first);
+            if (text.lines.len == 0) return;
+        }
+        return self.lettersOf(index, &text);
+    }
+
+    /// `text`, of box `index`, all of it in its style.
+    fn lettersOf(self: *Painter, index: Index, drawn: *page_text.Drawn) Error!void {
+        const font: text_metrics.Font = .of(drawn.style);
+        var text = drawn.*;
         var look: platform.TextLook = .{};
         const node = self.whoSays(index);
         if (self.reader.source.textLook) |ask_look| if (!ask_look(self.reader.source.context, node, &look)) return;
@@ -1124,16 +1177,16 @@ pub const Painter = struct {
             // Writing Modes 4 9.1.3: "Otherwise, the UA may use any means to compress the text": it is made as narrow, where its font has no letters that are (box_tree.zig `fontsOfCombined`).
             const line = &text.lines[0];
             const wide = line.right - line.left;
-            const square = box.style.font_size;
+            const square = text.style.font_size;
             if (wide > square and square > 0) {
                 const by = square / wide;
                 const left = (try self.placeOf(self.tree.get(index).parent)).x;
                 try self.to.add(.transform, .{ .a = number(by), .b = 0, .c = 0, .d = 1, .e = number(left - line.left * by), .f = 0 });
-                try self.writeAlong(self.tree.spaceOf(index), &text, &font, box.style, &look);
+                try self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
                 return self.to.pop();
             }
         }
-        return self.writeAlong(self.tree.spaceOf(index), &text, &font, box.style, &look);
+        return self.writeAlong(self.tree.spaceOf(index), &text, &font, text.style, &look);
     }
 
     /// `text`, whose places are as `space` sees them, where that has it on the page.
@@ -1292,9 +1345,10 @@ pub const Painter = struct {
         const font: text_metrics.Font = .of(style);
         // (The lines under the text of the block are under this too: the letters that it stands for have them.)
         look.part_count = 0;
+        look.emphasis = 0;
         for (cuts.ends.items) |*end| {
             var line: page_text.Drawn = try .written(try page_text.seenFromLeft(end.text, style.direction == .rtl, self.scratch()), style, end.x, end.y, self.scratch());
-            try self.writeAlong(space, &line, &font, style, &look);
+            if (self.is_mask) try self.stencil(space, &line, &font, style) else try self.writeAlong(space, &line, &font, style, &look);
         }
     }
 };

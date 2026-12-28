@@ -37,19 +37,24 @@ pub const Substitutes = struct {
         @memcpy(both[0..by_themselves.len], &by_themselves);
         const said_count = @min(said.len, most_features);
         @memcpy(both[by_themselves.len..][0..said_count], said[0..said_count]);
-        return ofAll(allocator, gsub, both[0 .. by_themselves.len + said_count]);
+        return ofAll(allocator, gsub, both[0 .. by_themselves.len + said_count], "latn");
     }
 
     /// Those of the one feature `tag`.
     pub fn ofFeature(allocator: Allocator, gsub: []const u8, tag: *const [4]u8) Error!Substitutes {
-        return ofAll(allocator, gsub, &.{.{ .tag = tag.*, .value = 1 }});
+        return ofScript(allocator, gsub, tag, "latn");
     }
 
-    fn ofAll(allocator: Allocator, gsub: []const u8, features: []const Feature) Error!Substitutes {
+    /// ... for the letters of `script`.
+    pub fn ofScript(allocator: Allocator, gsub: []const u8, tag: *const [4]u8, script: *const [4]u8) Error!Substitutes {
+        return ofAll(allocator, gsub, &.{.{ .tag = tag.*, .value = 1 }}, script);
+    }
+
+    fn ofAll(allocator: Allocator, gsub: []const u8, features: []const Feature, script: *const [4]u8) Error!Substitutes {
         const Asked = struct { lookup: u16, value: u32 };
         var asked: [most]Asked = undefined;
         var count: usize = 0;
-        const language = try Ligatures.languageOf(gsub) orelse return .{};
+        const language = try Ligatures.languageOf(gsub, script) orelse return .{};
         const records = try bytes.from(gsub, try u16At(gsub, 6));
         for (features, 0..) |*feature, k| {
             const is_last = for (features[k + 1 ..]) |*later| {

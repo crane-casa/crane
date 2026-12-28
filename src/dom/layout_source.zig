@@ -184,6 +184,8 @@ pub const Source = struct {
     /// What each ::first-letter that a layout has a box of is in, by the number of its block (`letterStyle`).
     // tombstones: nothing is taken out but all of them at once.
     letters: std.AutoHashMapUnmanaged(u64, LayoutNode) = .empty,
+    /// What is asked is asked of a first line (`onFirstLine`).
+    line: Line = .{},
     /// The Browser's platform, which `revision` reads the environment's
     /// revision from (html.platform_state sets it with the source): a
     /// read's revision asks no supplement lookup for it.
@@ -258,6 +260,10 @@ pub const Source = struct {
             if (pass.reader) |*reader| reader.deinit();
             pass.numbered.deinit(self.allocator);
         }
+        self.line.leave();
+        self.line.blocks.deinit(self.allocator);
+        self.line.layers.deinit(self.allocator);
+        self.line.styles.deinit(self.allocator);
         self.scratch.deinit(self.allocator);
         self.shown.deinit(self.allocator);
         self.steps.deinit(self.allocator);
@@ -288,6 +294,8 @@ pub const Source = struct {
     /// renderer asks of a node it was told of - whether its style changed, its
     /// number, its values - is one read of the style engine (GitHub #847).
     fn heldStyleOf(self: *Source, id: LayoutNode, element: *Instance) style_engine.Error!?style_engine.HeldStyle {
+        // held-style: the caller releases it
+        if (self.line.isOn()) return self.readStyleOf(element, null);
         const pass = self.openPass() orelse {
             return style_engine.computedStyle(element, null);
         };
@@ -316,6 +324,12 @@ pub const Source = struct {
     /// The computed style of `element`, or of its pseudo-element `pseudo`, held
     /// for the caller: the one that is there, where it is current, else read.
     pub fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+        if (self.line.isOn()) if (try self.styleOnLine(element, pseudo)) |on_line| return on_line;
+        return self.styleAnywhere(element, pseudo);
+    }
+
+    /// The same, whatever line it is asked of.
+    pub fn styleAnywhere(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
         if (pseudo) |pseudo_name| if (self.letters.count() != 0 and std.mem.eql(u8, pseudo_name, pseudoName(.first_letter))) return self.styleOfLetter(element);
         const reader = self.passReader() orelse {
             return style_engine.computedStyle(element, pseudo);
@@ -334,7 +348,44 @@ pub const Source = struct {
         const around = self.resolveRead(self.letters.get(idOf(element, .none).id) orelse return null) orelse return null;
         const above = (try self.readStyleOf(around.node, if (around.pseudo == .none) null else pseudoName(around.pseudo))) orelse return null;
         defer above.release();
-        return style_engine.styleUnder(element, pseudoName(.first_letter), above.style);
+        return style_engine.styleUnder(element, pseudoName(.first_letter), above.style, self.openPass() != null);
+    }
+
+    /// The style that `element`, or its pseudo-element `pseudo`, has on the first line that is asked of; null where it is not in the block of that.
+    fn styleOnLine(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+        const block = (self.resolveRead(self.line.holder) orelse return null).node;
+        const own = pseudo orelse return self.elementOnLine(element, block);
+        const is_letter = std.mem.eql(u8, own, pseudoName(.first_letter));
+        if (!is_letter and !std.mem.eql(u8, own, pseudoName(.before)) and !std.mem.eql(u8, own, pseudoName(.after))) return null;
+        const around: Resolved = if (is_letter) self.resolveRead(self.letters.get(idOf(element, .none).id) orelse return null) orelse return null else .{ .node = element, .pseudo = .none };
+        const above = (try if (around.pseudo == .none) self.elementOnLine(around.node, block) else self.styleOnLine(around.node, pseudoName(around.pseudo))) orelse return null;
+        defer above.release();
+        return style_engine.styleUnder(element, own, above.style, self.openPass() != null);
+    }
+
+    /// `element` in `block`, which has the line, or this itself: each ::first-line is in that ("<P><P::first-line>", 2.1.1), the outermost one's around the others, and what is on the line inherits from them.
+    fn elementOnLine(self: *Source, element: *Instance, block: *Instance) style_engine.Error!?style_engine.HeldStyle {
+        const line = &self.line;
+        if (line.styles.get(element)) |known| return held_style.hold(element.ctx, known.style);
+        var made: style_engine.HeldStyle = undefined;
+        if (element == block) {
+            made = (try self.styleAnywhere(block, null)) orelse return null;
+            errdefer made.release();
+            for (line.blocks.items) |one| {
+                const its = (self.resolveRead(one) orelse continue).node;
+                const above = made;
+                made = (try style_engine.styleUnder(its, "first-line", above.style, self.openPass() != null)) orelse continue;
+                above.release();
+                try line.layers.append(self.allocator, .{ .node = its, .held = held_style.hold(element.ctx, made.style) });
+            }
+        } else {
+            const above = (try self.elementOnLine(self.elementAround(element) orelse return null, block)) orelse return null;
+            defer above.release();
+            made = (try style_engine.styleUnder(element, null, above.style, self.openPass() != null)) orelse return null;
+        }
+        errdefer made.release();
+        try line.styles.put(self.allocator, element, made);
+        return held_style.hold(element.ctx, made.style);
     }
 
     /// The reader of the innermost open pass, its scope opened now if this is
@@ -408,6 +459,7 @@ pub const Source = struct {
             .boxesMade = boxesMade,
             .shownText = shownText,
             .letterStyle = letterStyle,
+            .onFirstLine = onFirstLine,
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
@@ -1138,6 +1190,37 @@ fn letterStyle(context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out:
     return if (style(context, node, out)) node else .none;
 }
 
+/// What is asked is asked of the first line in `holder`, with the ::first-line of `blocks` (LayoutSource.onFirstLine).
+fn onFirstLine(context: ?*anyopaque, holder: LayoutNode, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void {
+    const source = sourceOf(context);
+    source.line.leave();
+    source.line.holder = holder;
+    if (count != 0) source.line.blocks.appendSlice(source.allocator, blocks.?[0..count]) catch noteOutOfMemory(source);
+}
+
+/// The element that has the line which is asked of, the blocks that it is the first one of, the outermost first, and the styles that were made for it: held until another one is asked of.
+pub const Line = struct {
+    holder: LayoutNode = .none,
+    blocks: std.ArrayList(LayoutNode) = .empty,
+    /// What each ::first-line says that there is, in that order.
+    layers: std.ArrayList(Layer) = .empty,
+    styles: std.AutoArrayHashMapUnmanaged(*Instance, style_engine.HeldStyle) = .empty,
+
+    pub const Layer = struct { node: *Instance, held: style_engine.HeldStyle };
+
+    pub fn isOn(self: *const Line) bool {
+        return self.blocks.items.len != 0;
+    }
+
+    fn leave(self: *Line) void {
+        for (self.styles.values()) |held| held.release();
+        self.styles.clearRetainingCapacity();
+        for (self.layers.items) |*layer| layer.held.release();
+        self.layers.clearRetainingCapacity();
+        self.blocks.clearRetainingCapacity();
+    }
+};
+
 /// What a pseudo-element of `element` has written in its box, as the layout of the Browser of `source` reads it: until the next read.
 pub fn generatedTextOf(source: *Source, element: *Instance, pseudo: Pseudo) []const u8 {
     return text(source, idOf(element, pseudo)).slice();
@@ -1557,14 +1640,15 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.size_container = source.isContainer(resolved.node, held.style);
         if (state) |s| if (s.cached) |*cached| {
             if (cached.generated.first_letter and holdsLines(&out.display)) out.first_letter = if (isDutch(resolved.nodeBase())) .of_two else .of_one;
+            out.has_first_line = cached.generated.first_line and holdsLines(&out.display);
         };
         // What was answered is the layout's now (`styleChanged`).
-        if (state) |s| s.layout.answered(now.bits());
+        if (state) |s| if (!source.line.isOn()) s.layout.answered(now.bits());
     } else {
         if (breaksByLanguage(held.style)) if (bridge.getNodeBase(resolved.node)) |node| {
             out.line_break_ideographic = isIdeographic(node);
         };
-        if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
+        if (state) |s| if (!source.line.isOn()) s.layout.answeredPseudo(@tagName(resolved.pseudo));
     }
     const effects: Effects = .of(held.style, resolved.pseudo == .none and isDocumentElement(resolved.node));
     out.holds = effects.holds;
@@ -1777,7 +1861,6 @@ fn transformsIn(source: *Source, resolved: Resolved, style_values: *const Comput
     return own != null or contents != null;
 }
 
-/// The round corners of `id`'s box (LayoutSource.corners).
 /// Where the `offset-path` of a box has it (motion_path.zig).
 noinline fn motionOf(source: *Source, resolved: Resolved, style_values: *const ComputedStyle, reference: css.used_transform.Reference, box: *const platform.TransformBox) std.mem.Allocator.Error!?css.used_transform.Offset {
     const node = bridge.getNodeBase(resolved.node) orelse return null;
@@ -1789,14 +1872,13 @@ noinline fn motionOf(source: *Source, resolved: Resolved, style_values: *const C
     var around: motion_path.Around = .{ .border = rect(box.holder_border), .padding = rect(box.holder_padding), .content = rect(box.holder_content) };
     if (style_values.get(.offset_path).motion_path.data == .box) if (source.resolveRead(box.holder)) |holder| if (holder.pseudo == .none) {
         const held = source.heldStyleOf(box.holder, holder.node) catch return error.OutOfMemory;
-        if (held) |its| {
-            defer its.release();
-            around.corners = try css.used_corners.of(source.allocator, its.style, box.holder_border.width, box.holder_border.height);
-        }
+        defer if (held) |its| its.release();
+        if (held) |its| around.corners = try css.used_corners.of(source.allocator, its.style, box.holder_border.width, box.holder_border.height);
     };
     return motion_path.offsetOf(source.allocator, node, style_values, reference, &around) catch return error.OutOfMemory;
 }
 
+/// The round corners of `id`'s box (LayoutSource.corners).
 fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out: *platform.BoxCorners) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
@@ -1873,7 +1955,11 @@ fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     if (resolved.pseudo != .none) return .none;
     const held = (source.heldStyleOf(id, resolved.node) catch return .none) orelse return .none;
     defer held.release();
-    return if (held.style.display().list_item) idOf(resolved.node, .marker) else .none;
+    if (!held.style.display().list_item) return .none;
+    // (CSS Lists 3, of the marker box and `content: none`: that "suppresses its creation".)
+    const own = (source.readStyleOf(resolved.node, "marker") catch return .none) orelse return .none;
+    defer own.release();
+    return if (isNone(own.style.get(.content))) .none else idOf(resolved.node, .marker);
 }
 
 /// What a control says (LayoutSource.controlLabel).
@@ -2035,7 +2121,7 @@ fn skipsNothing(out: *LayoutStyle) void {
 }
 
 /// What the lines beside the float `id` go around (LayoutSource.floatShape; CSS Shapes 1).
-fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipBoxes, width: f64, out: [*]platform.ShapeRow, capacity: u32) callconv(.c) u32 {
+fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines, out: [*]platform.ShapeRow, capacity: u32) callconv(.c) u32 {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return 0;
     const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
@@ -2045,7 +2131,7 @@ fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
     defer held.release();
     const zoom = zoomOf(resolved, held.style);
     const of: float_shapes.Of = .{ .source = source, .node = resolved.node, .pseudo = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo) };
-    const count = (if (zoom == 1) float_shapes.rowsOf(&of, source.allocator, held.style, boxes, width, out[0..capacity]) else zoomedRows(&of, held.style, boxes, width, zoom, out[0..capacity])) catch {
+    const count = (if (zoom == 1) float_shapes.rowsOf(&of, source.allocator, held.style, boxes, width, lines, out[0..capacity]) else zoomedRows(&of, held.style, boxes, width, lines, zoom, out[0..capacity])) catch {
         noteOutOfMemory(source);
         return 0;
     };
@@ -2053,11 +2139,11 @@ fn floatShape(context: ?*anyopaque, id: LayoutNode, boxes: *const platform.ClipB
 }
 
 /// The rows of a shape in the px of the page, each from that of its own which it is in.
-fn zoomedRows(of: *const float_shapes.Of, style_values: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, zoom: f64, out: []platform.ShapeRow) std.mem.Allocator.Error!?usize {
+fn zoomedRows(of: *const float_shapes.Of, style_values: *const ComputedStyle, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines, zoom: f64, out: []platform.ShapeRow) std.mem.Allocator.Error!?usize {
     const allocator = of.source.allocator;
     const own = try allocator.alloc(platform.ShapeRow, @as(usize, @intFromFloat(@min(1e6, @ceil(@as(f64, @floatFromInt(out.len)) / zoom)))) + 1);
     defer allocator.free(own);
-    const count = try float_shapes.rowsOf(of, allocator, style_values, &unzoomedBoxes(boxes, zoom), width / zoom, own) orelse return null;
+    const count = try float_shapes.rowsOf(of, allocator, style_values, &unzoomedBoxes(boxes, zoom), width / zoom, lines, own) orelse return null;
     var made: usize = 0;
     while (made < out.len) : (made += 1) {
         const at: usize = @intFromFloat(@as(f64, @floatFromInt(made)) / zoom);
@@ -2272,6 +2358,21 @@ fn breaksByLanguage(computed: *const ComputedStyle) bool {
     };
 }
 
+/// The baseline that a keyword of `alignment-baseline` or `dominant-baseline` names.
+fn baselineOf(keyword: css.style_values.Keyword) platform.LayoutBaseline {
+    return switch (keyword) {
+        .alphabetic => .alphabetic,
+        .ideographic => .ideographic,
+        .middle => .middle,
+        .central => .central,
+        .mathematical => .mathematical,
+        .hanging => .hanging,
+        .text_top, .text_before_edge => .text_top,
+        .text_bottom, .text_after_edge => .text_bottom,
+        else => .auto,
+    };
+}
+
 /// Whether the text of the element `node` is in a language that is written in Chinese or Japanese.
 fn isIdeographic(node: *NodeBase) bool {
     return writtenInIdeographs(laidOutLanguage(node));
@@ -2438,14 +2539,52 @@ fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Natur
     var size = shown: {
         if (resolved.pseudo == .none) if (sourceOf(context).heldStyleOf(id, resolved.node) catch null) |held| {
             defer held.release();
-            if (contentPicture(id, resolved.node, held.style) catch null) |own| break :shown own;
+            break :shown partSeen(resolved.node, held.style, (contentPicture(id, resolved.node, held.style) catch null) orelse naturalSizeOf(resolved));
         };
         break :shown naturalSizeOf(resolved);
     };
     const zoom = if (resolved.pseudo == .none) @import("zoom.zig").used(resolved.node) else 1;
+    if (zoom != 1 and !size.has_width) size = sizeOfCanvas(resolved.node) orelse size;
     size.width *= @floatCast(zoom);
     size.height *= @floatCast(zoom);
     return size;
+}
+
+/// Another number for another value, and not 0.
+fn numberOf(allocator: std.mem.Allocator, comptime longhand: Longhand, value: css.style_values.Value) std.mem.Allocator.Error!u32 {
+    var said: std.ArrayList(u8) = .empty;
+    defer said.deinit(allocator);
+    try css.properties.serializeValue(longhand, value, &said, allocator);
+    return @truncate(std.hash.Wyhash.hash(0, said.items) | 1);
+}
+
+/// How large the bitmap of a canvas is, which is left to its attributes where nothing makes another size of that; null for any other element.
+fn sizeOfCanvas(element: *Instance) ?platform.NaturalSize {
+    if (!(element_data.of(element) orelse return null).name.is(.html, "canvas")) return null;
+    return switch (image_sources.canvasUsability(element)) {
+        .good => |bitmap| .{ .has_width = true, .has_height = true, .width = @floatFromInt(bitmap.width), .height = @floatFromInt(bitmap.height) },
+        else => null,
+    };
+}
+
+/// CSS Images 5 3.1, `object-view-box`: "For all purposes, the element is now treated as having natural sizes equal to the view box's width and height", if it has both of its own.
+fn partSeen(element: *Instance, computed: *const ComputedStyle, size: platform.NaturalSize) platform.NaturalSize {
+    comptime checkRead(.object_view_box);
+    if (computed.get(.object_view_box) != .shape) return size;
+    var whole = size;
+    if (!whole.has_width) whole = sizeOfCanvas(element) orelse return size;
+    if (!whole.has_width or !whole.has_height) return size;
+    const part = viewOf(element, computed, whole.width, whole.height) orelse return size;
+    return .{ .has_width = true, .has_height = true, .width = part.width, .height = part.height, .ratio = part.width / part.height };
+}
+
+/// Which part of its picture, which is so large, `element` shows by its style `computed`; null for all of it. (The drawing of an `<svg>` in the page has its `viewBox` for that.)
+pub fn viewOf(element: *Instance, computed: *const ComputedStyle, width: f64, height: f64) ?clip_shapes.Box {
+    const value = computed.get(.object_view_box);
+    if (value != .shape) return null;
+    if (element_data.of(element)) |data| if (data.name.is(.svg, "svg")) return null;
+    const part = clip_shapes.partOf(std.heap.c_allocator, value.shape, width, height) orelse return null;
+    return if (part.width > 0 and part.height > 0) part else null;
 }
 
 fn naturalSizeOf(resolved: Resolved) platform.NaturalSize {
@@ -2742,42 +2881,44 @@ fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
 /// answer of `styleChanged`) covers every value a layout reads by
 /// construction; a test holds that it compares each one.
 pub const layout_longhands = [_]Longhand{
-    .display,                 .position,                 .float,                 .clear,
-    .box_sizing,              .width,                    .height,                .min_width,
-    .min_height,              .max_width,                .max_height,            .margin_top,
-    .margin_right,            .margin_bottom,            .margin_left,           .padding_top,
-    .padding_right,           .padding_bottom,           .padding_left,          .top,
-    .right,                   .bottom,                   .left,                  .border_top_width,
-    .border_right_width,      .border_bottom_width,      .border_left_width,     .border_top_style,
-    .border_right_style,      .border_bottom_style,      .border_left_style,     .overflow_x,
-    .overflow_y,              .visibility,               .pointer_events,        .z_index,
-    .font_size,               .line_height,              .font_family,           .font_weight,
-    .font_style,              .letter_spacing,           .word_spacing,          .text_indent,
-    .text_align,              .text_transform,           .white_space_collapse,  .text_wrap_mode,
-    .word_break,              .overflow_wrap,            .direction,             .writing_mode,
-    .text_orientation,        .text_combine_upright,     .baseline_shift,        .alignment_baseline,
-    .list_style_position,     .aspect_ratio,             .content_visibility,    .contain,
-    .contain_intrinsic_width, .contain_intrinsic_height, .margin_trim,           .appearance,
-    .content,                 .container_type,           .overflow_clip_margin,  .overlay,
-    .baseline_source,         .table_layout,             .flex_direction,        .flex_wrap,
-    .column_gap,              .list_style_type,          .list_style_image,      .counter_reset,
-    .counter_increment,       .counter_set,              .quotes,                .line_break,
-    .hyphens,                 .max_lines,                .unicode_bidi,          .row_gap,
-    .justify_content,         .align_content,            .align_items,           .align_self,
-    .flex_grow,               .flex_shrink,              .flex_basis,            .order,
-    ._webkit_box_orient,      ._webkit_box_align,        ._webkit_box_pack,      .justify_self,
-    .justify_items,           .border_collapse,          .border_spacing,        .caption_side,
-    .grid_template_columns,   .grid_template_rows,       .grid_auto_columns,     .grid_auto_rows,
-    .grid_template_areas,     .grid_auto_flow,           .grid_row_start,        .grid_row_end,
-    .grid_column_start,       .grid_column_end,          .column_count,          .column_width,
-    .column_height,           .column_wrap,              .column_fill,           .column_span,
-    .break_before,            .break_after,              .break_inside,          .orphans,
-    .widows,                  .font_size_adjust,         .text_align_last,       .text_wrap_style,
-    .shape_outside,           .shape_margin,             .shape_image_threshold, .text_emphasis_style,
-    .text_emphasis_position,  .ruby_position,            .text_box_trim,         .text_box_edge,
-    .tab_size,                .hyphenate_character,      .text_autospace,        .white_space_trim,
-    .wrap_inside,             .zoom,                     .grid_lanes_direction,  .grid_lanes_pack,
-    .fit_tolerance,           .column_rule_style,        .row_rule_style,        .font_synthesis_small_caps,
+    .display,                   .position,                 .float,                .clear,
+    .box_sizing,                .width,                    .height,               .min_width,
+    .min_height,                .max_width,                .max_height,           .margin_top,
+    .margin_right,              .margin_bottom,            .margin_left,          .padding_top,
+    .padding_right,             .padding_bottom,           .padding_left,         .top,
+    .right,                     .bottom,                   .left,                 .border_top_width,
+    .border_right_width,        .border_bottom_width,      .border_left_width,    .border_top_style,
+    .border_right_style,        .border_bottom_style,      .border_left_style,    .overflow_x,
+    .overflow_y,                .visibility,               .pointer_events,       .z_index,
+    .font_size,                 .line_height,              .font_family,          .font_weight,
+    .font_style,                .letter_spacing,           .word_spacing,         .text_indent,
+    .text_align,                .text_transform,           .white_space_collapse, .text_wrap_mode,
+    .word_break,                .overflow_wrap,            .direction,            .writing_mode,
+    .text_orientation,          .text_combine_upright,     .baseline_shift,       .alignment_baseline,
+    .list_style_position,       .aspect_ratio,             .content_visibility,   .contain,
+    .contain_intrinsic_width,   .contain_intrinsic_height, .margin_trim,          .appearance,
+    .content,                   .container_type,           .overflow_clip_margin, .overlay,
+    .baseline_source,           .dominant_baseline,        .table_layout,         .flex_direction,
+    .flex_wrap,                 .column_gap,               .list_style_type,      .list_style_image,
+    .counter_reset,             .counter_increment,        .counter_set,          .quotes,
+    .line_break,                .hyphens,                  .max_lines,            .unicode_bidi,
+    .row_gap,                   .justify_content,          .align_content,        .align_items,
+    .align_self,                .flex_grow,                .flex_shrink,          .flex_basis,
+    .order,                     ._webkit_box_orient,       ._webkit_box_align,    ._webkit_box_pack,
+    .justify_self,              .justify_items,            .border_collapse,      .border_spacing,
+    .caption_side,              .grid_template_columns,    .grid_template_rows,   .grid_auto_columns,
+    .grid_auto_rows,            .grid_template_areas,      .grid_auto_flow,       .grid_row_start,
+    .grid_row_end,              .grid_column_start,        .grid_column_end,      .column_count,
+    .column_width,              .column_height,            .column_wrap,          .column_fill,
+    .column_span,               .break_before,             .break_after,          .break_inside,
+    .box_decoration_break,      .object_view_box,          .orphans,              .widows,
+    .font_size_adjust,          .text_align_last,          .text_wrap_style,      .shape_outside,
+    .shape_margin,              .shape_image_threshold,    .text_emphasis_style,  .text_emphasis_position,
+    .text_justify,              .ruby_position,            .ruby_align,           .text_box_trim,
+    .text_box_edge,             .tab_size,                 .hyphenate_character,  .text_autospace,
+    .white_space_trim,          .wrap_inside,              .zoom,                 .grid_lanes_direction,
+    .grid_lanes_pack,           .fit_tolerance,            .column_rule_style,    .row_rule_style,
+    .font_synthesis_small_caps,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -3167,6 +3308,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         out.float_shape = try float_shapes.numberOf(calculations.allocator, style_values);
         if (calculations.zoom != 1) out.float_shape = @max(1, out.float_shape *% 0x9E3779B1 +% @as(u32, @truncate(@as(u64, @bitCast(calculations.zoom)) >> 20)));
     }
+    if (computed.get(.object_view_box) != .keyword) out.object_view = try numberOf(calculations.allocator, .object_view_box, computed.get(.object_view_box));
     if (computed.display().clamps_lines) out.line_clamp = mostLines(computed.get(.max_lines));
     out.box_sizing = if (computed.keyword(.box_sizing) == .border_box) .border_box else .content_box;
     out.width = try calculations.size(computed.get(.width));
@@ -3255,6 +3397,18 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.text_wrap_mode = if (computed.keyword(.text_wrap_mode) == .nowrap) .nowrap else .wrap;
     out.avoids_wrap = computed.keyword(.wrap_inside) == .avoid;
     out.ruby_under = computed.keyword(.ruby_position) == .under;
+    out.text_justify = switch (computed.keyword(.text_justify)) {
+        .none => .none,
+        .inter_word => .inter_word,
+        .inter_character => .inter_character,
+        else => .auto,
+    };
+    out.ruby_align = switch (computed.keyword(.ruby_align)) {
+        .start => .start,
+        .center => .center,
+        .space_between => .space_between,
+        else => .space_around,
+    };
     const emphasis = computed.get(.text_emphasis_style);
     if (emphasis != .keyword or emphasis.keyword != .none) out.emphasis = if (emphasisIsUnder(computed.style, null)) .under else .over;
     const trim = computed.get(.white_space_trim);
@@ -3340,13 +3494,15 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
             const length = try calculations.size(shift);
             if (length.kind == .length and (length.px != 0 or length.percent != 0 or length.step_count != 0)) break :blk .{ .kind = .length, .length = length };
             break :blk .{ .kind = switch (computed.keyword(.alignment_baseline)) {
-                .text_top => .text_top,
-                .text_bottom => .text_bottom,
-                .middle, .central => .middle,
+                .text_top, .text_before_edge => .text_top,
+                .text_bottom, .text_after_edge => .text_bottom,
+                .middle => .middle,
                 else => .baseline,
             } };
         },
     };
+    if (out.vertical_align.kind == .baseline or out.vertical_align.kind == .length) out.vertical_align.baseline = baselineOf(computed.keyword(.alignment_baseline));
+    out.dominant_baseline = baselineOf(computed.keyword(.dominant_baseline));
     out.baseline_source = switch (computed.keyword(.baseline_source)) {
         .first => .first,
         .last => .last,
@@ -3488,6 +3644,7 @@ fn inColumns(computed: Read, calculations: Calculations, out: *LayoutStyle) std.
         out.avoids_break = own == .avoid or own == .avoid_column;
         out.avoids_page_break = own == .avoid or own == .avoid_page;
     }
+    if (computed.hasOwn(.box_decoration_break)) out.frames_each_piece = computed.keyword(.box_decoration_break) == .clone;
     if (computed.hasOwn(.orphans)) out.orphans = lineCount(computed.get(.orphans));
     if (computed.hasOwn(.widows)) out.widows = lineCount(computed.get(.widows));
 }

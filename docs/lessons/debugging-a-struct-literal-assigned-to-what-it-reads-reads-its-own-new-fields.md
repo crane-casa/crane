@@ -19,3 +19,6 @@ dot.y = y;
 ```
 
 **Takeaway**: **Never let a literal read the place that it is assigned to: take a copy first. A test of a transform turns something, because moving and scaling cannot tell.**
+
+**Status**: 2026-12-28, met again twice in one night, in code that was written after this lesson: `Origin.edges` of the layout kit (a box among vertical lines clipped away all that was in it) and `gaps.zig` (a rule between
+columns that began in the wrong piece). Both are of the form `x = .{ .a = f(x.b), .b = g(x.a) }` on one line, which a search of `src/` finds; no other was left then.

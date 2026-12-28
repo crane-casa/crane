@@ -4,6 +4,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const platform = @import("platform");
+const box_tree = @import("box_tree.zig");
 const style_mod = @import("style.zig");
 
 const LayoutNode = platform.LayoutNode;
@@ -24,6 +25,8 @@ pub const Node = struct {
     natural: platform.NaturalSize = .{},
     /// Of its ::first-letter (LayoutSource.letterStyle), whose node is `letter_node` with the element's id.
     letter: ?*const LayoutStyle = null,
+    /// Of its ::first-line (LayoutSource.onFirstLine).
+    line: ?*const LayoutStyle = null,
     /// Freed (`free`): its id names nothing, as a LayoutNode kept past its
     /// node's end does in Crane.
     freed: bool = false,
@@ -130,6 +133,8 @@ pub const TestTree = struct {
     labels: std.ArrayList(u8) = .empty,
     /// What was shown for a text last, and where in it each byte's letter is (`shownTextOf`).
     shown: std.ArrayList(u8) = .empty,
+    /// The block whose first line is asked of (`onFirstLine`).
+    line_of: ?[2]u64 = null,
     starts: std.ArrayList(u32) = .empty,
     /// How often a transform was asked for (LayoutSource.transform), and the corners
     /// of a box (LayoutSource.corners).
@@ -300,14 +305,40 @@ pub const TestTree = struct {
             .passEnds = passEndsOf,
             .shownText = shownTextOf,
             .letterStyle = letterStyleOf,
+            .onFirstLine = onFirstLine,
         };
+    }
+
+    fn onFirstLine(context: ?*anyopaque, holder: LayoutNode, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void {
+        of(context).line_of = if (count == 0) null else .{ holder.id, blocks.?[count - 1].id };
+    }
+
+    /// The style of `n`, which is `style` anywhere else, on the line that is asked of: what it has from the block there is the ::first-line's.
+    fn onLine(self: *TestTree, n: *const Node, style: LayoutStyle) LayoutStyle {
+        const holder, const whose = self.line_of orelse return style;
+        const its = self.at(whose);
+        // (One that a test says nothing of has larger letters.)
+        var larger = its.style;
+        larger.font_size *= 1.5;
+        const line = its.line orelse if (its.style.has_first_line) &larger else return style;
+        const here = box_tree.anonymousStyle(&style);
+        const around = box_tree.anonymousStyle(&self.at(holder).style);
+        const before = box_tree.anonymousStyle(&its.style);
+        const there = box_tree.anonymousStyle(line);
+        var out = style;
+        inline for (@typeInfo(LayoutStyle).@"struct".field_names) |field| {
+            const is_said = !std.meta.eql(@field(before, field), @field(there, field));
+            if (is_said and (n == self.at(holder) or std.meta.eql(@field(here, field), @field(around, field)))) @field(out, field) = @field(there, field);
+        }
+        return out;
     }
 
     pub const letter_node: u64 = 1 << 40;
 
     fn letterStyleOf(context: ?*anyopaque, of_block: LayoutNode, _: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode {
         const n = of(context).nodeOf(of_block) orelse return .none;
-        out.* = (n.letter orelse return .none).*;
+        out.* = if (n.letter) |own| own.* else if (n.style.first_letter != .as_it_is) box_tree.anonymousStyle(&n.style) else return .none;
+        if (n.letter == null) out.font_size *= 2;
         return .{ .id = of_block.id | letter_node };
     }
 
@@ -619,7 +650,7 @@ pub const TestTree = struct {
         const n = self.nodeOf(node) orelse return .{};
         const styled = if (n.kind == .text) self.nodeOf(.{ .id = n.parent }) orelse return .{ .text = own, .shown = own } else n;
         const of_letter = if (by.id & letter_node == 0) null else if (self.nodeOf(.{ .id = by.id & ~letter_node })) |its| its.letter else null;
-        const how = (of_letter orelse &styled.style).text_transform;
+        const how = self.onLine(styled, (of_letter orelse &styled.style).*).text_transform;
         if (how == .none or how == .other) return .{ .text = own, .shown = own };
         const letters = own.slice();
         self.shown.clearRetainingCapacity();
@@ -713,6 +744,10 @@ pub const TestTree = struct {
         if (!self.keeps_marks) n.styled = true;
         self.resolve(node, n);
         out.* = self.valueOf(n);
+        if (self.line_of != null) {
+            out.* = self.onLine(n, out.*);
+            return true;
+        }
         self.gives(n);
         n.answered = self.fingerprint(n);
         return true;

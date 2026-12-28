@@ -52,6 +52,8 @@ pub const Options = struct {
     /// blob. Never a file found from the working directory or beside the
     /// program.
     snapshot_path: ?[]const u8 = null,
+    /// A character that neither the page's own fonts nor Crane's have is shown in a font of this machine (platform.fallbackFont; GitHub #2048). Off, a page has the same picture on every machine.
+    system_fonts: bool = true,
 };
 
 pub const Error = error{
@@ -138,7 +140,7 @@ pub const Process = struct {
         }
         // The platform's process-wide start first (docs/platform-protocol.md
         // 6.1: "once, before any Browser; crane.Process calls it").
-        @import("platform").initializePlatform(&.{}) catch {
+        @import("platform").initializePlatform(&.{ .without_font_fallback = !options.system_fonts }) catch {
             process_start.end();
             return error.PlatformStartFailed;
         };

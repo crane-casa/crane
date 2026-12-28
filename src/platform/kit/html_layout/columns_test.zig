@@ -9417,3 +9417,90 @@ test "a container of columns that is as wide as its contents has room for its co
         },
     });
 }
+
+test "a box whose decoration is cloned has its border and its padding in each of its columns (CSS Fragmentation 3 5.4)" {
+    // By the text; the web platform tests have the first, the second and the last as pictures (css-break, box-decoration-break-clone-001, -002, -015).
+    try test_page.expectPieces(&.{
+        .{
+            .what = "a height that goes on",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="padding:15px 0;box-decoration-break:clone"><div t=b style="height:140px"></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,100 | b=0,15,50,70 + 50,15,50,70",
+        },
+        .{
+            .what = "a height of its own is that of its contents alone",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="height:100px;padding:15px 0;box-decoration-break:clone"><div t=b style="height:155px"></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,60 | b=0,15,50,70 + 50,15,50,85",
+        },
+        .{
+            .what = "one in the other",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="padding:5px 0;box-decoration-break:clone"><div t=b style="padding:10px 0;box-decoration-break:clone"><div t=d style="height:140px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,100 | b=0,5,50,90 + 50,5,50,90 | d=0,15,50,70 + 50,15,50,70",
+        },
+        .{
+            .what = "one that is not, in one that is",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="padding:5px 0;box-decoration-break:clone"><div t=b style="padding:10px 0"><div t=d style="height:140px"></div></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,80 | b=0,5,50,90 + 50,5,50,70 | d=0,15,50,80 + 50,5,50,60",
+        },
+        .{
+            .what = "blocks that keep whole",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="padding:10px 0;box-decoration-break:clone"><div style="height:30px;break-inside:avoid"></div><div style="height:30px;break-inside:avoid"></div><div t=b style="height:30px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,50,100 + 50,0,50,50 | b=50,10,50,30",
+        },
+        .{
+            .what = "balanced",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:100px"><div t=a style="padding:10px 0;box-decoration-break:clone"><div style="height:40px;break-inside:avoid"></div><div t=b style="height:40px;break-inside:avoid"></div></div></div>
+            ,
+            .browser = "c=0,0,100,60 | a=0,0,50,60 + 50,0,50,60 | b=50,10,50,40",
+        },
+        .{
+            .what = "a break that is asked for",
+            .page =
+            \\<div t=c style="columns:2;column-gap:0;width:100px"><div t=a style="padding:10px 0;box-decoration-break:clone"><div style="height:40px"></div><div t=b style="height:20px;break-before:column"></div></div></div>
+            ,
+            .browser = "c=0,0,100,60 | a=0,0,50,60 + 50,0,50,40 | b=50,10,50,20",
+        },
+        .{
+            .what = "the items of a flex container",
+            .page =
+            \\<div t=c style="columns:4;column-gap:0;column-fill:auto;width:100px;height:100px"><div t=a style="display:flex;flex-direction:column;padding:10px 0;box-decoration-break:clone"><div t=b style="height:320px"></div></div></div>
+            ,
+            .browser = "c=0,0,100,100 | a=0,0,25,100 + 25,0,25,100 + 50,0,25,100 + 75,0,25,100 | b=0,10,25,80 + 25,10,25,80 + 50,10,25,80 + 75,10,25,80",
+        },
+    });
+}
+
+test "the first line in each column is trimmed, and the last one there, of a container that is trimmed (CSS Inline 3 6.2)" {
+    // Lines of 20 px with 5 above and below the letters: three of them take 50.
+    const lines = "<span t=a>XXXXX</span> <span t=b>XXXXX</span> <span t=d>XXXXX</span> <span t=e>XXXXX</span> <span t=f>XXXXX</span></div>";
+    try test_page.expectPieces(&.{
+        .{
+            .what = "both",
+            .in = "line-height:20px",
+            .page = "<div t=c style=\"columns:2;column-gap:0;column-fill:auto;width:100px;height:50px;orphans:1;widows:1;text-box-trim:trim-both;text-box-edge:text\">" ++ lines,
+            .browser = "c=0,0,100,50 | a=0,0,50,10 | b=0,20,50,10 | d=0,40,50,10 | e=50,0,50,10 | f=50,20,50,10",
+        },
+        .{
+            .what = "none",
+            .in = "line-height:20px",
+            .page = "<div t=c style=\"columns:3;column-gap:0;column-fill:auto;width:150px;height:50px;orphans:1;widows:1\">" ++ lines,
+            .browser = "c=0,0,150,50 | a=0,5,50,10 | b=0,25,50,10 | d=50,5,50,10 | e=50,25,50,10 | f=100,5,50,10",
+        },
+        .{
+            .what = "a block in it that is a box of its own in each",
+            .in = "line-height:20px",
+            .page = "<div t=c style=\"columns:2;column-gap:0;column-fill:auto;width:100px;height:50px;orphans:1;widows:1\"><div style=\"text-box-trim:trim-both;text-box-edge:text;box-decoration-break:clone\">" ++ lines ++ "</div>",
+            .browser = "c=0,0,100,50 | a=0,0,50,10 | b=0,20,50,10 | d=0,40,50,10 | e=50,0,50,10 | f=50,20,50,10",
+        },
+    });
+}

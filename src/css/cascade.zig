@@ -628,6 +628,8 @@ const marker_longhands: LonghandSet = blk: {
         .overflow_wrap,          .tab_size,                 .text_transform,      .word_break,
         .word_spacing,           .text_decoration_skip_ink, .text_emphasis_style, .text_emphasis_color,
         .text_emphasis_position, .text_shadow,              .cursor,              .text_indent,
+        // (WPT css-writing-modes/text-orientation-020: so in Chrome, Firefox and Safari.)
+        .text_orientation,
     });
     for (0..Longhand.count) |i| {
         const l: Longhand = @fromBackingInt(@intCast(i));
@@ -969,7 +971,7 @@ const over_rules: LonghandSet = blk: {
 
 /// What the adjustments read (`Builder.adjust`): one of these computed anew
 /// has them made anew.
-const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
+const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .container_type, .content_visibility, .contain_intrinsic_width, .contain_intrinsic_height });
 
 /// Whether `own`, a style attribute, may be computed over the style that the
 /// rules alone make of its element (`declareOver`), as far as it says itself.
@@ -1052,7 +1054,7 @@ pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts,
     while (it.next()) |d| declared.insert(builder.target(d.longhand));
     // (Whether the box is zoomed is of all that it is in.)
     if (declared.contains(.zoom)) return null;
-    // (And what the page says of a control's look of what it says anywhere, `declaresLook`: with `revert` it says nothing.)
+    // (And what the page says of a control's look of what it says anywhere, `declares`: with `revert` it says nothing.)
     if (declared.contains(.appearance)) return null;
     if (rules.keyword(.appearance) != .none and !declared.intersectWith(appearance_disabling).eql(.empty)) return null;
     const adjusts = !declared.intersectWith(adjusting).eql(.empty);
@@ -1109,7 +1111,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
     if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
-        style.flags.holds_items != fresh.flags.holds_items or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
+        style.flags.holds_items != fresh.flags.holds_items or style.flags.holds_inline != fresh.flags.holds_inline or style.flags.is_item != fresh.flags.is_item or style.flags.zoomed != fresh.flags.zoomed or style.flags.has_own_look != fresh.flags.has_own_look or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.font_size_origin != fresh.font_size_origin or style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
@@ -1227,6 +1229,9 @@ const low_priority: LonghandSet = blk: {
     break :blk set;
 };
 
+/// CSS Pseudo 4 3.3.1, "Paired Defaults": where the page says either of the two of what is selected, the browser's own colours are neither.
+const highlight_colors: LonghandSet = .initMany(&.{ .color, .background_color });
+
 /// CSS UI 4 7.2: "background-color, background-image, background-attachment, background-position, background-clip, background-origin, background-size, border-*".
 const appearance_disabling: LonghandSet = blk: {
     @setEvalBranchQuota(100_000);
@@ -1235,7 +1240,7 @@ const appearance_disabling: LonghandSet = blk: {
         const l: Longhand = @fromBackingInt(@intCast(i));
         if (l.logical() != null or l == .border_collapse or l == .border_spacing) continue;
         const name = @tagName(l);
-        if (std.mem.startsWith(u8, name, "border_") or (std.mem.startsWith(u8, name, "background_") and l != .background_blend_mode)) set.insert(l);
+        if (std.mem.startsWith(u8, name, "border_") or (std.mem.startsWith(u8, name, "background_") and l != .background_blend_mode and l != .background_repeat)) set.insert(l);
     }
     break :blk set;
 };
@@ -2339,15 +2344,15 @@ const Builder = struct {
         self.appearance_state = .done;
     }
 
-    /// Whether an "appearance disabling property" (CSS UI 4 7.2) has the page's value: Blink's HasAuthorBackground and HasAuthorBorder. Values that `revert` leaves
-    /// to the browser's sheet are not the page's.
     fn zooms(own: Value) bool {
         return own == .number and own.number != 1;
     }
 
-    noinline fn declaresLook(self: *Builder) bool {
+    /// Whether one of `longhands` has the page's value: an "appearance disabling property" (CSS UI 4 7.2; Blink's HasAuthorBackground and HasAuthorBorder), or a colour of what is highlighted. Values
+    /// that `revert` leaves to the browser's sheet are not the page's.
+    noinline fn declares(self: *Builder, longhands: LonghandSet) bool {
         var declared = self.index.declared;
-        declared.setIntersection(appearance_disabling);
+        declared.setIntersection(longhands);
         var it = declared.iterator();
         while (it.next()) |l| {
             var excluded = Exclusions{};
@@ -3647,7 +3652,8 @@ const Builder = struct {
         // "A parent with a grid or flex display value blockifies the box's
         // display type."
         const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) and self.ctx.slot != .block else false;
-        if (self.ctx.is_root or out_of_flow or floated or parent_blockifies) display = display.blockified();
+        const in_ruby = if (self.ctx.parent) |p| p.flags.holds_inline and self.ctx.slot != .block and !self.ctx.is_root else false;
+        if (self.ctx.is_root or out_of_flow or floated or parent_blockifies) display = display.blockified() else if (in_ruby) display = display.inlinified();
         // (A legend's is what the page says: "This does not change the computed value",
         // HTML 15.3.12. dom.style.rendered_legend.)
         // Display 4 2.8: "a display of contents computes to block on the root
@@ -3681,6 +3687,16 @@ const Builder = struct {
             // It makes no box, and its children stand in its place (2.5).
             .contents => parent_blockifies,
             else => false,
+        };
+        s.flags.holds_inline = switch (display.box) {
+            // "If an inline box (inline flow) is inlinified, it recursively inlinifies all of its in-flow children."
+            .normal => display.inner == .ruby or display.outer == .inline_ and display.inner == .flow and in_ruby and !out_of_flow and !floated,
+            .internal => switch (display.internal) {
+                .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => true,
+                else => false,
+            },
+            .contents => in_ruby,
+            .none => false,
         };
         s.flags.is_item = parent_blockifies and !out_of_flow and display.box != .none and display.box != .contents;
         const parent_box = if (self.ctx.parent) |p| (if (self.ctx.slot == .block and p.flags.box_context == .grid) .other else p.flags.box_context) else .other;
@@ -3726,7 +3742,7 @@ const Builder = struct {
         // cleared on one that supports it and does not).
         s.flags.in_base_appearance = self.hasBaseAppearance();
         s.flags.zoomed = (if (self.ctx.parent) |p| p.flags.zoomed else false) or zooms(s.get(.zoom));
-        s.flags.has_own_look = s.keyword(.appearance) != .none and self.declaresLook();
+        s.flags.has_own_look = if (self.ctx.highlight) self.declares(highlight_colors) or (if (self.ctx.highlight_parent) |p| p.flags.has_own_look else false) else s.keyword(.appearance) != .none and self.declares(appearance_disabling);
 
         // A drop-down box with native appearance has the line of its font,
         // whatever the page says: its `line-height` computes to `normal` in

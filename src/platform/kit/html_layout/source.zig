@@ -94,6 +94,18 @@ pub const Reader = struct {
         return node;
     }
 
+    /// What is asked from here on is of what stands on `line`, a first one, with the ::first-line of as many of its blocks as `count`, or anywhere if that is null (LayoutSource.onFirstLine).
+    pub fn onFirstLine(self: Reader, line: ?*const @import("first_line.zig").Kept, count: usize) void {
+        const tell = self.source.onFirstLine orelse return;
+        const its = line orelse return tell(self.source.context, .none, null, 0);
+        tell(self.source.context, its.holder, its.blocks.items.ptr, @intCast(@min(count, its.blocks.items.len)));
+    }
+
+    /// The same with all of them.
+    pub fn onLine(self: Reader, line: ?*const @import("first_line.zig").Kept) void {
+        self.onFirstLine(line, std.math.maxInt(usize));
+    }
+
     /// The pass's number for what `style` would answer for `node`
     /// (LayoutSource.styleNumber; GitHub #847); 0 when there is none.
     pub fn styleNumber(self: Reader, node: LayoutNode) u32 {
@@ -132,11 +144,11 @@ pub const Reader = struct {
     }
 
     /// The rows of the shape of float `node` (LayoutSource.floatShape), in the scratch; null for one that lines go around as they do around any other.
-    pub fn floatShape(self: Reader, node: LayoutNode, boxes: *const platform.ClipBoxes, width: f64) Allocator.Error!?[]const platform.ShapeRow {
+    pub fn floatShape(self: Reader, node: LayoutNode, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines) Allocator.Error!?[]const platform.ShapeRow {
         const ask = self.source.floatShape orelse return null;
         // (As many as it is high.)
-        const room = try self.scratch.alloc(platform.ShapeRow, @intFromFloat(std.math.clamp(@ceil(boxes.margin.height), 0, 1 << 16)));
-        return room[0..@min(room.len, ask(self.source.context, node, boxes, width, room.ptr, @intCast(room.len)))];
+        const room = try self.scratch.alloc(platform.ShapeRow, @intFromFloat(std.math.clamp(@ceil(if (lines.crosses) boxes.margin.width else boxes.margin.height), 0, 1 << 16)));
+        return room[0..@min(room.len, ask(self.source.context, node, boxes, width, lines, room.ptr, @intCast(room.len)))];
     }
 
     /// Whether there may be any in `document`.

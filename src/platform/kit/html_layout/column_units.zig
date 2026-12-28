@@ -13,6 +13,8 @@ const box_tree = @import("box_tree.zig");
 const block_mod = @import("block.zig");
 const columns = @import("columns.zig");
 const style_mod = @import("style.zig");
+const text_metrics = @import("text_metrics.zig");
+const text_trim = @import("text_trim.zig");
 
 const Allocator = std.mem.Allocator;
 const Index = box_tree.Index;
@@ -273,6 +275,11 @@ pub const List = struct {
     inner_units: std.ArrayList(u32) = .empty,
     /// The units that say where a positioned box was met.
     mets: std.ArrayList(u32) = .empty,
+    /// A box with a border or a padding above or below has that in each of its columns (LayoutStyle.frames_each_piece; `frames`).
+    has_frames: bool = false,
+    /// The lines of the container, or of a box in it that is a box of its own in each column, are trimmed (`text-box-trim`, CSS Inline 3 6): the first one in each column and the last one there
+    /// (`trimmed`).
+    has_trims: bool = false,
     /// The tables whose header or footer is said again on each sheet of paper that they are on, a table before those in it.
     repeats: std.ArrayList(Repeat) = .empty,
 
@@ -291,6 +298,8 @@ pub const List = struct {
     /// What is in `container`. The first flow is that of its contents.
     pub fn of(tree: *Tree, scratch: Allocator, container: Index, is_inner: bool) Allocator.Error!List {
         var self: List = .{ .tree = tree, .scratch = scratch, .container = container, .is_inner = is_inner, .is_paper = if (tree.sheets) |sheets| sheets.container == container else false };
+        const text_box = &tree.get(container).style.text_box;
+        self.has_trims = text_box.trims_start or text_box.trims_end;
         try self.flows.append(scratch, .{ .what = .contents, .box = container, .corner = .{}, .top = 0 });
         try self.fill(0);
         return self;
@@ -337,6 +346,45 @@ pub const List = struct {
         }
     }
 
+    /// How much of a column those of the boxes take that have their borders and paddings in each, at its top and at its end: the box that unit `begin` begins, and those around it.
+    pub fn frames(self: *const List, begin: u32) [2]f64 {
+        return if (self.has_frames) self.addFrames(begin) else .{ 0, 0 };
+    }
+
+    noinline fn addFrames(self: *const List, begin: u32) [2]f64 {
+        const units = self.units.items;
+        var out: [2]f64 = @splat(0);
+        var at = begin;
+        while (at != no_unit) : (at = units[at].parent) if (units[at].kind == .begin and self.tree.get(units[at].box).style.frames_each_piece) {
+            out[0] += units[at].size();
+            out[1] += units[units[at].link].size();
+        };
+        return out;
+    }
+
+    /// How much of line `i` is above the top of a column that it begins, and below the end of one that it ends.
+    pub noinline fn trimmed(self: *const List, i: u32) [2]f64 {
+        const unit = &self.units.items[i];
+        const tree = self.tree;
+        const own = &tree.get(self.container).style.text_box;
+        var sides: [2]bool = .{ own.trims_start, own.trims_end };
+        var at = unit.parent;
+        while (at != no_unit) : (at = self.units.items[at].parent) {
+            const style = tree.get(self.units.items[at].box).style;
+            if (!style.frames_each_piece) continue;
+            sides = .{ sides[0] or style.text_box.trims_start, sides[1] or style.text_box.trims_end };
+        }
+        if (!sides[0] and !sides[1]) return .{ 0, 0 };
+        const lines: []const columns.LineBox = tree.line_boxes.get(unit.box) orelse return .{ 0, 0 };
+        const line = &lines[unit.count];
+        if (line.block != box_tree.none or std.math.isNan(line.baseline)) return .{ 0, 0 };
+        const style = tree.get(unit.box).style;
+        const over_is_last = tree.has_turned and tree.spaceOf(unit.box).overIsLast();
+        const below = line.bottom - line.top - line.baseline;
+        const cuts = text_trim.cutsOf(style, text_metrics.Font.of(style), if (over_is_last) below else line.baseline, if (over_is_last) line.baseline else below, over_is_last);
+        return .{ if (sides[0]) cuts[0] else 0, if (sides[1]) cuts[1] else 0 };
+    }
+
     /// The flow that unit `i` is in. (Their units are one after the other as they are.)
     pub fn flowOf(self: *const List, i: u32) *Flow {
         var low: usize = 0;
@@ -359,6 +407,7 @@ pub const List = struct {
     }
 
     fn taken(self: *const List, i: u32, comptime which: enum { above, below }) f64 {
+        if (self.repeats.items.len == 0) return 0;
         const units = self.units.items;
         var out: f64 = 0;
         // (What is in a cell is a flow of its own, whose units are behind all of these: what is asked is which rows it is in.)
@@ -462,6 +511,10 @@ pub const List = struct {
         // break (CSS Fragmentation 3 4.1), but behind a height that may be parted.
         const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below, .bottom = ends });
         self.units.items[begin].link = end;
+        if (box.style.frames_each_piece) {
+            if (above != 0 or below != 0) self.has_frames = true;
+            if (box.style.text_box.trims_start or box.style.text_box.trims_end) self.has_trims = true;
+        }
     }
 
     /// How far down the floats go that are in box `index`, whose corner is at `corner`, and that are of a formatting context around it: they may stick out of

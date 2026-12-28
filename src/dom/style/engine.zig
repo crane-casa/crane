@@ -2319,11 +2319,11 @@ pub const StyleEngine = struct {
         return false;
     }
 
-    /// Whether a rule of the document's sheets is for the highlight pseudo-element `name`.
-    fn stylesPseudo(self: *const StyleEngine, name: []const u8) bool {
+    /// Whether a rule of the document's sheets is for a ::first-letter or a ::first-line.
+    fn stylesFirstText(self: *const StyleEngine) bool {
         const active = if (self.active) |*a| a else return false;
-        for (active.sheets.items) |*s| if (s.contents.stylesPseudo(name)) return true;
-        for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.contents.stylesPseudo(name)) return true;
+        for (active.sheets.items) |*s| if (s.facts.first_text) return true;
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |*s| if (s.facts.first_text) return true;
         return false;
     }
 
@@ -5208,7 +5208,12 @@ pub fn layoutSaid(document: *runtime.Instance, element: *runtime.Instance, id: u
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
     const containers = rare.containers orelse return;
+    const is_first = size != null and !containers.records.contains(id);
     const moved = try containers.told(engine.allocator, id, size);
+    if (containers.unkept and (moved or is_first)) {
+        containers.unkept = false;
+        containers.outdated = true;
+    }
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (moved and node.is_connected) if (try invalidation.containerSized(engine.allocator, node, instance_bridge.getNodeBase(document) orelse return)) {
         // Styles that the reader found valid on its way are not.
@@ -6567,7 +6572,7 @@ pub fn authorDeclares(element: *runtime.Instance, names: []const []const u8) Err
 
 /// The style of `element`, or of its pseudo-element `pseudo`, with `parent` for what it inherits from: of what is in a ::first-line, which "inherits from the first-line", and of a ::first-letter,
 /// "in the innermost" element around the letter (CSS Pseudo 4 2.1.2, 2.2.2). Resolved at every call, and nothing keeps it. Null: no style, or a pseudo-element that no rule is for.
-pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle) Error!?HeldStyle {
+pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *const ComputedStyle, in_layout: bool) Error!?HeldStyle {
     const node = instance_bridge.getNodeBase(element) orelse return null;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return null;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
@@ -6590,16 +6595,26 @@ pub fn styleUnder(element: *runtime.Instance, pseudo: ?[]const u8, parent: *cons
         .dom_version = prepared.dom_version,
         .top_layer = prepared.top_layer,
         .top_layer_read = true,
+        .in_layout = in_layout,
         .registry = prepared.registry,
     };
     defer res.deinit();
     if (interfaces.Document.get_documentElement(document) catch null) |root| if (element_style.existingOf(root)) |of_root| if (of_root.cached) |*cached| res.takeRootMetrics(cached.style);
     var reads: selector_matching.StateReads = .{};
+    defer if (res.sized) if (engine.rare) |rare| if (rare.containers) |containers| {
+        containers.unkept = true;
+    };
     try collectMatched(&res, element, node, state, pseudo, &reads);
     if (pseudo != null and res.matched.items.len == 0) return null;
     var providers: Providers = .of(&res, element, node, pseudo);
-    const made = try css.cascade.cascade(contextOf(&res, &providers, element, pseudo, parent, false), res.matched.items);
+    const ctx = contextOf(&res, &providers, element, pseudo, parent, false);
+    const made = try css.cascade.cascade(ctx, res.matched.items);
     defer made.release();
+    // What runs on the element runs there too.
+    if (animationComponent(&res, element, pseudo) != 0) if (try resolveAnimated(&res, element, pseudo, ctx, made)) |moved| {
+        defer moved.release();
+        return held_style.hold(element.ctx, moved);
+    };
     return held_style.hold(element.ctx, made);
 }
 
@@ -6616,11 +6631,6 @@ fn isHighlightPseudo(p: []const u8) bool {
         if (std.mem.eql(u8, p, name)) return true;
     }
     return std.mem.startsWith(u8, p, "highlight(");
-}
-
-/// Whether a rule of `document`'s sheets is for its highlight pseudo-element `name`.
-pub fn stylesHighlight(document: *runtime.Instance, name: []const u8) bool {
-    return (hooks.engineOf(document) orelse return false).stylesPseudo(name);
 }
 
 /// The flat-tree parent element of `node` (whose own style its lineage
@@ -11794,6 +11804,29 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
     return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
+}
+
+/// An element around a text that a rule may give a ::first-letter or a ::first-line, which the text may be on.
+pub const FirstText = struct { element: *runtime.Instance, node: *NodeBase, has: element_style.Generated };
+
+/// The nearest one around `node`, a text or the last one that was found; null where there is no other.
+pub fn firstTextAbove(node: *NodeBase) ?FirstText {
+    if (node.node_type == NodeBase.TEXT_NODE) {
+        const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return null;
+        const engine = hooks.engineOf(document) orelse return null;
+        if (!engine.stylesFirstText()) return null;
+    }
+    var slotted = false;
+    var at = flatParent(node, &slotted);
+    while (true) {
+        const above = switch (at) {
+            .element => |element| element,
+            .root, .none => return null,
+        };
+        const element = instanceOf(above) orelse return null;
+        if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return .{ .element = element, .node = above, .has = cached.generated };
+        at = flatParent(above, &slotted);
+    }
 }
 
 /// Q62's control probe: only a rendered control's displayed text and

@@ -98,23 +98,34 @@ fn mayHaveLine(ctx: *const block.Context, index: Index) bool {
     }
 }
 
+/// How much of a line that goes `above` its baseline and `below` it is before the edge at which its block begins, and how much behind the one at which it ends. `over_is_last`: the over side of its
+/// lines is that where the next one is (`Turn.overIsLast`), so that the first of the two has the edge under its letters.
+pub fn cutsOf(style: *const LayoutStyle, font: text_metrics.Font, above: f64, below: f64, over_is_last: bool) [2]f64 {
+    const edges = edgesOf(style, font);
+    const over = above - edges[0];
+    const under = below - edges[1];
+    return if (over_is_last) .{ under, over } else .{ over, under };
+}
+
 /// How far the edge that `style` names at the start of its lines is above the baseline of `font`, and the one at the end below it (5.1, `<text-edge>`).
 pub fn edgesOf(style: *const LayoutStyle, font: text_metrics.Font) [2]f64 {
     const ascent = font.ascent();
     const descent = font.descent();
     // (The em box: what a font says of it as a part of its own height, in which Blink has it too, SimpleFontData::NormalizedTypoAscent.)
     const em = if (ascent + descent > 0) style.font_size / (ascent + descent) else 1;
+    // (On a line that goes by its middle both are from there.)
+    const middle = if (font.central) font.centre() else 0;
     return .{
         switch (style.text_box.over) {
             .text, .alphabetic => ascent,
             .ideographic, .ideographic_ink => ascent * em,
-            .cap => font.capHeight(),
-            .ex => font.xHeight(),
+            .cap => font.capHeight() - middle,
+            .ex => font.xHeight() - middle,
         },
         switch (style.text_box.under) {
             .text, .cap, .ex => descent,
             .ideographic, .ideographic_ink => descent * em,
-            .alphabetic => 0,
+            .alphabetic => middle,
         },
     };
 }

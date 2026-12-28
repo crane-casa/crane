@@ -140,6 +140,8 @@ pub const Options = struct {
     /// traces with CRANE_LEAK_TRACES=1) instead of libc malloc; what leaked
     /// is reported at exit.
     check_leaks: bool = false,
+    /// `--no-system-fonts`: a character that neither the page's fonts nor Crane's own have is an empty frame, and no font of this machine is asked for it (GitHub #2048).
+    system_fonts: bool = true,
     help: bool = false,
 
     // Chrome DevTools Protocol.
@@ -1140,6 +1142,8 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.enable_automation = true;
         } else if (std.mem.eql(u8, arg, "--check-leaks")) {
             options.check_leaks = true;
+        } else if (std.mem.eql(u8, arg, "--no-system-fonts")) {
+            options.system_fonts = false;
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             options.help = true;
         } else if (std.mem.startsWith(u8, arg, "-")) {

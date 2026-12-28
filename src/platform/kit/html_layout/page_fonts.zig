@@ -11,6 +11,7 @@ const invariant = @import("invariant");
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
 const font_kerning = @import("font_kerning.zig");
+const joining = @import("glyphs").joining;
 
 const Allocator = std.mem.Allocator;
 const Face = text_metrics.Face;
@@ -28,6 +29,9 @@ const Page = struct {
     units: [256]u16,
     /// Whose each is, by its place in `PageFonts.list`; that of nobody's is `nobody`.
     owners: [256]u8 = @splat(nobody),
+
+    /// Among `units`: that of a character which no font of the list has, and the machine's may; it is asked when a text has it.
+    const later = 0xFFFF;
 };
 
 const nobody = 0xFF;
@@ -113,6 +117,9 @@ pub const PageFonts = struct {
                 .cap_height = face.cap_height * units_per_em,
                 .hanging = if (face.hanging) |its| its * units_per_em else null,
                 .ideographic = if (face.ideographic) |its| its * units_per_em else null,
+                .ideographic_over = if (face.ideographic_over) |its| its * units_per_em else null,
+                .mathematical = if (face.mathematical) |its| its * units_per_em else null,
+                .alphabetic = face.alphabetic * units_per_em,
                 .average = face.advances.average * face.scale,
                 .widest = if (face.advances.widest) |widest| widest * face.scale else null,
                 .advances = undefined,
@@ -189,8 +196,11 @@ pub const PageFonts = struct {
 
     /// The advance of `character`, in 1/2048 em.
     pub fn unitsOf(self: *PageFonts, character: u21) u16 {
-        const page = self.pageOf(@intCast(character >> 8)) catch return text_metrics.unitsOf(self.list[self.list.len - 1].installed, character);
-        return page.units[character & 0xFF];
+        const last = self.list[self.list.len - 1].installed;
+        const page = self.pageOf(@intCast(character >> 8)) catch return text_metrics.unitsOf(last, character);
+        const own = &page.units[character & 0xFF];
+        if (own.* == Page.later) own.* = @min(text_metrics.unitsOf(last, character), Page.later - 1);
+        return own.*;
     }
 
     /// What the font of both `first` and `second` has between them.
@@ -230,6 +240,18 @@ pub const PageFonts = struct {
         };
     }
 
+    /// How much wider the text is for `second`, which is joined to `first` in the font of both (glyphs/joining.zig `wider`).
+    pub noinline fn joined(self: *PageFonts, is_joined: bool, first: u21, second: u21) i16 {
+        const page = self.pageOf(@intCast(first >> 8)) catch return 0;
+        const other = self.pageOf(@intCast(second >> 8)) catch return 0;
+        const owner = page.owners[first & 0xFF];
+        if (owner == nobody or owner != other.owners[second & 0xFF]) return 0;
+        return switch (self.list[owner]) {
+            .installed => |installed| installed.joined(is_joined, first, second),
+            .page => |face| scaledBetween(face, joining.wider(face.advances.joins.letters, &face.advances.joins.lam_alef, is_joined, first, second)),
+        };
+    }
+
     /// The font that `character` is shown in: the last one of the list where none has it.
     pub fn fontOf(self: *PageFonts, character: u21) Font {
         const last = self.list[self.list.len - 1];
@@ -238,12 +260,12 @@ pub const PageFonts = struct {
         return if (owner == nobody) last else self.list[owner];
     }
 
-    fn pageOf(self: *PageFonts, number: u16) Allocator.Error!*const Page {
+    fn pageOf(self: *PageFonts, number: u16) Allocator.Error!*Page {
         if (self.planes[number >> 8]) |plane| if (plane[number & 0xFF]) |page| return page;
         return self.makePage(number);
     }
 
-    noinline fn makePage(self: *PageFonts, number: u16) Allocator.Error!*const Page {
+    noinline fn makePage(self: *PageFonts, number: u16) Allocator.Error!*Page {
         const arena = self.arena.allocator();
         const plane = self.planes[number >> 8] orelse plane: {
             const made = try arena.create([256]?*Page);
@@ -274,9 +296,10 @@ pub const PageFonts = struct {
             .installed => |installed| for (&page.owners, &page.units, first..) |*its, *units, character| {
                 if (its.* != nobody) continue;
                 // The last one shows what nobody has.
-                if (owner != self.list.len - 1 and !text_metrics.hasCharacter(installed, @intCast(character))) continue;
+                const is_its = text_metrics.hasCharacter(installed, @intCast(character));
+                if (owner != self.list.len - 1 and !is_its) continue;
                 its.* = @intCast(owner);
-                units.* = text_metrics.unitsOf(installed, @intCast(character));
+                units.* = if (is_its) text_metrics.unitsOf(installed, @intCast(character)) else Page.later;
             },
         };
         // What nobody sees and what stands over the letter before it advances nothing, whatever its glyph is wide (HarfBuzz zeroes both), and a space that does not
@@ -302,7 +325,7 @@ fn scaledBetween(face: *const platform.LayoutFace, units: i16) i16 {
 
 fn scaled(face: *const platform.LayoutFace, units: u16) u16 {
     if (face.scale == 1) return units;
-    return @intFromFloat(@round(std.math.clamp(@as(f32, @floatFromInt(units)) * face.scale, 0, 65535)));
+    return @intFromFloat(@round(std.math.clamp(@as(f32, @floatFromInt(units)) * face.scale, 0, Page.later - 1)));
 }
 
 // ---------------------------------------------------------------------------

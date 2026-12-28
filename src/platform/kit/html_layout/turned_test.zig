@@ -6,6 +6,8 @@ test "a table whose lines go down is as high as its columns need, a cell's lines
     try test_page.expectBrowser(&.{
         // row-progression-slr-023 and table-column-order-slr-007 of css-writing-modes: 60, 40 and 40 px of letters in 100 px.
         .{ .what = "a height less than the columns need", .page = "<table t=t style=\"border-spacing:0;border:20px solid blue;height:140px;writing-mode:sideways-lr;font-size:20px;line-height:20px\"><tbody><tr><td t=a style=\"padding:0\">AAA x x</td><td t=b style=\"padding:0\">BB C D EE</td><td t=c style=\"padding:0\">FF x G JJ</td></tr></tbody></table>", .browser = "t=0,0,120,180 | a=20,100,80,60 | b=20,60,80,40 | c=20,20,80,40" },
+        // html/rendering/non-replaced-elements/the-fieldset-and-legend-elements/min-inline-size.
+        .{ .what = "a least height that is of what is in it", .page = "<div t=t style=\"writing-mode:vertical-lr;width:0px;height:0px;min-height:min-content\"><div style=\"width:100px;height:100px\"></div></div>", .browser = "t=0,0,0,100" },
         // table-cell-002.
         .{ .what = "a largest height of a cell", .page = "<table style=\"border-spacing:0\"><tbody><tr><td t=a style=\"padding:0;max-height:100px;font-size:50px;line-height:50px;writing-mode:vertical-rl\">xx xx</td></tr></tbody></table>", .browser = "a=0,0,100,100" },
         // baseline-with-orthogonal-flow-001: both stand by the line of their own letters.

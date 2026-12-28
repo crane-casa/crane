@@ -125,10 +125,21 @@ pub fn outline(of_piece: *const Asked) Error!void {
     const side: Side = .{ .width = width, .style = if (style == .auto) .solid else style, .color = colors.used(asked.style, .outline_color) };
     if (!side.isSeen()) return;
     const own = try shapes.Shapes.of(asked);
-    // "Negative values must cause the outline to shrink into the border box", as far as there is one.
-    const least = -@as(f64, @min(own.border.rect.width, own.border.rect.height)) / 2;
-    if (style == .auto) return ring(asked, shapes.around(own.border, @max(offset, least)), asked.style.get(.outline_color));
-    try paint(asked.to, shapes.around(shapes.around(own.border, @max(offset, least)), width), &@splat(side));
+    if (style == .auto) return ring(asked, outlineOf(own.border, offset, 0), asked.style.get(.outline_color));
+    try paint(asked.to, outlineOf(own.border, offset, width), &@splat(side));
+}
+
+/// The outer edge of an outline `width` wide that is `offset` away from `border`. "Negative values must cause the outline to shrink into the border box. Both the height and width of the outside of the shape
+/// drawn by the outline should not become smaller than twice the computed value of the outline-width [...]. User agents should apply this constraint independently in each dimension" (UI 4 3.4).
+fn outlineOf(border: shapes.Edge, offset: f64, width: f64) shapes.Edge {
+    const across = @max(offset + width, width - @as(f64, border.rect.width) / 2);
+    const down = @max(offset + width, width - @as(f64, border.rect.height) / 2);
+    const by = @max(across, down);
+    var out = shapes.around(border, by);
+    if (across == down) return out;
+    const less = [2]f32{ @floatCast(by - across), @floatCast(by - down) };
+    out.rect = .of(out.rect.x + less[0], out.rect.y + less[1], @max(0, out.rect.width - 2 * less[0]), @max(0, out.rect.height - 2 * less[1]));
+    return out;
 }
 
 /// `outline-style: auto`, which is the browser's to draw (UI 4 3.3): two lines that are seen on any ground, a dark one of 2 px on the edge `edge`, half of it outside, and a light one of

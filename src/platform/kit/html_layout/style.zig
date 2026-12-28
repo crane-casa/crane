@@ -279,7 +279,10 @@ pub fn samePictures(a: *const LayoutStyle, b: *const LayoutStyle) bool {
 /// found them so.
 pub fn firstDifference(a: *const LayoutStyle, b: *const LayoutStyle) []const u8 {
     inline for (@typeInfo(LayoutStyle).@"struct".field_names) |name| {
-        if (!std.meta.eql(@field(a, name), @field(b, name))) return name;
+        // (As `sameStyle` compares them: a number that is none is the same as itself.)
+        var other = a.*;
+        @field(other, name) = @field(b, name);
+        if (!sameStyle(a, &other)) return name;
     }
     return "nothing";
 }

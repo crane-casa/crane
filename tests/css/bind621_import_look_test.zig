@@ -8,7 +8,7 @@ test "a sheet is read for its @import rules up to the rule that ends them, and t
     const none = testing.failing_allocator;
     for ([_][]const u8{
         "a { b: c(d) }",
-        "a[b] { c: d } @import 'x.css';",
+        "a { c: d } @import 'x.css';",
         "@charset \"utf-8\"; a { b: c }",
         "@layer base, page; a { b: c }",
         "@layer base { a { b: c } } @import 'x.css';",
@@ -25,6 +25,11 @@ test "a sheet is read for its @import rules up to the rule that ends them, and t
         defer css.import_rules.freeRequests(none, requests);
         try testing.expectEqual(@as(usize, 0), requests.len);
     }
+    // Whether a rule is dropped is said by its selector, so that is read, and here has a bracket to count; its block is not.
+    var one: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 1 });
+    const requests = try css.import_rules.importRequests(one.allocator(), "a[b] { c: d(e) } @import 'x.css';", keepsAll);
+    defer css.import_rules.freeRequests(one.allocator(), requests);
+    try testing.expectEqual(@as(usize, 0), requests.len);
 }
 
 test "an @import with a block is dropped, and the next one is found behind it" {

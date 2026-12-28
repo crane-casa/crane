@@ -65,7 +65,18 @@ pub fn canvas(asked: *const Asked, all: dl.Rect) Error!void {
     return paint(asked, &own, all);
 }
 
+/// Compositing 1 4.4.1: "Background layers must not blend with the content that is behind the element, instead they must act as if they are rendered into an isolated group."
 fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
+    const modes = asked.style.get(.background_blend_mode);
+    const blends = for (0..layers.count(modes)) |i| {
+        if (effectModeOf(layers.at(modes, i)) != .normal) break true;
+    } else false;
+    if (blends) try asked.to.add(.layer, .{ .bounds = all orelse own.border.rect });
+    try paintLayers(asked, own, all);
+    if (blends) try asked.to.pop();
+}
+
+fn paintLayers(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
     const style = asked.style;
     const given = style.get(.background_image);
     const count = layers.count(given);
@@ -97,7 +108,7 @@ fn paint(asked: *const Asked, own: *const Shapes, all: ?dl.Rect) Error!void {
 
 /// Backgrounds 4 2.7: "The background is painted within (clipped to) the area painted by the border, taking border-width and border-style into account but ignoring any transparency introduced by
 /// border-color."
-pub fn isBorderArea(value: Value) bool {
+fn isBorderArea(value: Value) bool {
     return value == .image_keyword and value.image_keyword == .border_area;
 }
 
@@ -137,7 +148,8 @@ fn layer(asked: *const Asked, own: *const Shapes, image: *const Image, i: usize,
     if (shape.rect.width <= 0 or shape.rect.height <= 0) return;
     // 2.5, 2.6: what it is placed in.
     const attachment: Value = if (where.attachment) |longhand| layers.atUsed(style.get(longhand), i) else .{ .image_keyword = .scroll };
-    const is_fixed = attachment == .image_keyword and attachment.image_keyword == .fixed;
+    // (Without a window: under a transform.)
+    const is_fixed = attachment == .image_keyword and attachment.image_keyword == .fixed and asked.box.window.width > 0;
     const origin = layers.atUsed(style.get(where.origin), i);
     const scrolled = if (isLocal(attachment)) asked.box.scrolled else null;
     const area = onPixels(if (is_fixed) asked.box.window else switch (if (origin == .image_keyword) origin.image_keyword else .padding_box) {

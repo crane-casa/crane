@@ -189,6 +189,8 @@ rbc { display: ruby-base-container; }
 rtc { display: ruby-text-container; }
 rt, rtc { white-space: nowrap; font-size: 50%; font-variant-east-asian: ruby; text-emphasis: none; }
 rtc > rt { font-size: inherit; }
+/* What is over a base is no paragraph: so in Chrome, Firefox and Safari (WPT css-ruby/rt-text-indent-001). Nor has it the lines of one: they are as high as its own letters. */
+rt, rtc { text-indent: 0; line-height: normal; }
 
 /* Crane: the link colors as system colors, so that they follow the element
    color scheme. HTML gives #0000EE, #551A8B and #FF0000 - LinkText's,

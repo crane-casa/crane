@@ -601,7 +601,7 @@ pub const Modules = struct {
 pub const Tested = struct { name: []const u8, module: *std.Build.Module };
 
 /// The kit parts with test blocks of their own (`Modules.tested`).
-const tested_parts = [_][]const u8{ "image_colors", "sfnt", "inflate", "media_decoding", "posix", "image_encoding", "html_layout", "image_codecs" };
+const tested_parts = [_][]const u8{ "image_colors", "sfnt", "inflate", "media_decoding", "posix", "image_encoding", "html_layout", "image_codecs", "font_files" };
 
 pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?PrepareC, request: ModulesRequest) Modules {
     // The kit: one module per part, each importing the facade for its types;
@@ -615,7 +615,7 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?Prepar
     // html_layout: the HTML headless renderer's layout (tmp/plans/geo-design.md
     // section 1) - like every part, a module only the bound implementation
     // imports; build.zig's check-impls-boundary proves nothing else can.
-    const kit_parts = [_][]const u8{ "posix", "headless", "memory_store", "curl", "crypto", "memory_clipboard", "browser_state", "brotli", "image_codecs", "inflate", "sfnt", "image_decoding", "media_decoding", "image_encoding", "html_layout", "image_colors" };
+    const kit_parts = [_][]const u8{ "posix", "headless", "memory_store", "curl", "crypto", "memory_clipboard", "browser_state", "brotli", "image_codecs", "inflate", "sfnt", "image_decoding", "media_decoding", "image_encoding", "html_layout", "font_files", "image_colors" };
     var kit_modules: [kit_parts.len]*std.Build.Module = undefined;
     for (kit_parts, 0..) |part, i| {
         kit_modules[i] = b.createModule(.{
@@ -673,6 +673,11 @@ pub fn modules(b: *std.Build, target: std.Build.ResolvedTarget, prepare: ?Prepar
         p.module(kit_modules[7]);
         p.module(kit_modules[8]);
     }
+    // kit/font_files: the machine's own, for what no other font has (GitHub #2048).
+    const font_files_part = comptime for (kit_parts, 0..) |part, i| {
+        if (std.mem.eql(u8, part, "font_files")) break i;
+    } else unreachable;
+    kit_modules[font_files_part].addImport("host", request.host);
     // kit/posix wraps today's clock, process Io and resident-memory bridges.
     kit_modules[0].addImport("clock", request.clock);
     kit_modules[0].addImport("host", request.host);

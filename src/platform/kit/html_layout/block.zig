@@ -1146,7 +1146,7 @@ fn isOfHeight(box: *const Box) bool {
 }
 
 /// Whether the lines of a box of `style` go down where it stands (turn.zig).
-pub inline fn crossesLines(style: *const LayoutStyle) bool {
+pub fn crossesLines(style: *const LayoutStyle) callconv(hot) bool {
     return style.writing_mode != .horizontal_tb and Turn.of(style.writing_mode).crosses;
 }
 
@@ -2869,13 +2869,13 @@ noinline fn floatPlaced(ctx: *Context, child: Index, available: *const Available
 noinline fn shapeOf(ctx: *Context, f: *const Box, width: f64) Allocator.Error!?[]const platform.ShapeRow {
     const border = f.border();
     const padding: platform.Rect = .{ .x = border[left], .y = border[top], .width = f.width - border[left] - border[right], .height = f.height - border[top] - border[bottom] };
-    return ctx.reader.floatShape(f.node, &.{
-        .width = f.width,
-        .height = f.height,
-        .margin = .{ .x = -f.margin[left], .y = -f.margin[top], .width = f.width + f.margin[left] + f.margin[right], .height = f.height + f.margin[top] + f.margin[bottom] },
-        .padding = padding,
-        .content = .{ .x = padding.x + f.padding[left], .y = padding.y + f.padding[top], .width = @max(0, padding.width - f.padding[left] - f.padding[right]), .height = @max(0, padding.height - f.padding[top] - f.padding[bottom]) },
-    }, width);
+    const content: platform.Rect = .{ .x = padding.x + f.padding[left], .y = padding.y + f.padding[top], .width = @max(0, padding.width - f.padding[left] - f.padding[right]), .height = @max(0, padding.height - f.padding[top] - f.padding[bottom]) };
+    const margin: platform.Rect = .{ .x = -f.margin[left], .y = -f.margin[top], .width = f.width + f.margin[left] + f.margin[right], .height = f.height + f.margin[top] + f.margin[bottom] };
+    // (Its boxes as the page has them, and the rows as the lines do.)
+    const space: box_tree.Turn = @bitCast(f.style.space);
+    const own: platform.Size = .{ .width = f.width, .height = f.height };
+    const seen = space.size(own);
+    return ctx.reader.floatShape(f.node, &.{ .width = seen.width, .height = seen.height, .margin = space.rectIn(margin, own), .padding = space.rectIn(padding, own), .content = space.rectIn(content, own) }, width, @bitCast(f.style.space));
 }
 
 fn hasOnlyInlineChildren(tree: *const Tree, index: Index) bool {
@@ -2890,7 +2890,7 @@ fn hasOnlyInlineChildren(tree: *const Tree, index: Index) bool {
 /// Shrink-to-fit (CSS 2 10.3.5): min(max(min-content, available),
 /// max-content); `fit-content`, `min-content` and `max-content` widths
 /// (CSS Sizing 3 3.2) take the one they name.
-fn ofContents(sizes: Intrinsic, available: f64, kind: platform.LayoutLength.Kind) f64 {
+pub fn ofContents(sizes: Intrinsic, available: f64, kind: platform.LayoutLength.Kind) f64 {
     return switch (kind) {
         .min_content => sizes.min,
         .max_content => sizes.max,

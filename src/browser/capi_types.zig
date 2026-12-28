@@ -49,6 +49,8 @@ pub const ProcessOptions = extern struct {
     /// engine, the built-in one takes its place, with a warning; "" none.
     /// Never searched for.
     snapshot_path: ?[*:0]const u8 = null,
+    /// No font of this machine is asked for a character that Crane's have not got (process.zig Options.system_fonts).
+    without_system_fonts: bool = false,
 };
 
 pub const ProxyKind = enum(u32) { system = 0, direct = 1, manual = 2, pac = 3, autodetect = 4 };

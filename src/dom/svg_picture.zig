@@ -88,6 +88,8 @@ pub const Painter = struct {
             defer held.release();
             const own = try drawing.ownWith(child, kind, held.style);
             if (own.invert() == null) continue;
+            // (What a filter puts there is seen of nothing that has no shape.)
+            if (held.style.get(.filter) == .filter and try self.isNothing(child, kind)) continue;
             var opened: u32 = 0;
             if (!own.isIdentity()) {
                 try self.move(own);
@@ -108,6 +110,16 @@ pub const Painter = struct {
             if (is_masked) try self.cutByMask(child);
             for (0..opened) |_| try to.pop();
         }
+    }
+
+    /// Whether `node` is a shape that is not rendered: "a computed value of zero for either dimension disables rendering of the element" (SVG 2 10), and so does a path or a row of points without any.
+    fn isNothing(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind) Error!bool {
+        if (kind.hasChildren() or kind == .text or kind == .span) return false;
+        const box = ((try self.drawing.bounds(node, .identity, .{})) orelse return true).rect();
+        return switch (kind) {
+            .rect, .circle, .ellipse, .image => box.width <= 0 or box.height <= 0,
+            else => box.width <= 0 and box.height <= 0,
+        };
     }
 
     fn move(self: *Painter, m: Matrix) Error!void {
@@ -154,12 +166,12 @@ pub const Painter = struct {
         /// (`group` only opens.)
         fn nothing(_: *const anyopaque, _: *dl.Builder) box_picture.Error!void {}
 
-        fn find(context: ?*const anyopaque, reference: *const css.style_values.Value, to: *dl.Builder) box_picture.Error!?dl.Filter {
+        fn find(context: ?*const anyopaque, reference: *const css.style_values.Value, is_tainted: bool, to: *dl.Builder) box_picture.Error!?dl.Filter {
             const self: *const OfOne = @ptrCast(@alignCast(context.?));
-            return self.made(reference, to) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
+            return self.made(reference, is_tainted, to) catch |err| return if (err == error.TooLarge) error.TooLarge else error.OutOfMemory;
         }
 
-        fn made(self: *const OfOne, reference: *const css.style_values.Value, to: *dl.Builder) Error!?dl.Filter {
+        fn made(self: *const OfOne, reference: *const css.style_values.Value, is_tainted: bool, to: *dl.Builder) Error!?dl.Filter {
             const filter = Drawing.referenced(self.node, reference.*, .filter) orelse return null;
             const drawing = self.painter.drawing;
             const box: Rect = if (try drawing.bounds(self.node, .identity, .{})) |own| own.rect() else .{};
@@ -170,6 +182,7 @@ pub const Painter = struct {
                 .to = to,
                 .scratch = self.painter.scratch,
                 .picturing = self.painter.picturing,
+                .source_is_tainted = is_tainted,
             }, filter);
         }
     };
@@ -187,7 +200,7 @@ pub const Painter = struct {
         const masked: Masked = .{ .painter = self, .node = node, .box = inner, .viewport = try drawing.viewportAround(node) };
         var box: box_picture.Box = .of(listed(outer));
         box.paddings = .{ inner.y - outer.y, outer.x + outer.width - inner.x - inner.width, outer.y + outer.height - inner.y - inner.height, inner.x - outer.x };
-        var it: box_picture.Asked = .{ .style = held.style, .box = box, .to = self.to, .scratch = self.scratch, .masks = .{ .context = &masked, .find = Masked.find, .draw = Masked.draw }, .is_drawn = true };
+        var it: box_picture.Asked = .{ .style = held.style, .box = box, .to = self.to, .scratch = self.scratch, .masks = .{ .context = &masked, .find = Masked.find, .draw = Masked.draw }, .pictures = .{ .context = @constCast(&masked), .find = Masked.findPicture, .draw = Masked.drawPicture }, .is_drawn = true };
         var cut: ClipSheet = undefined;
         if (self.sheetOfClip(node, held.style.get(.clip_path))) |clip| {
             cut = .{ .painter = self, .clip = clip, .clipped = .{ .node = node } };
@@ -209,6 +222,17 @@ pub const Painter = struct {
             // (A mask may name itself: as deep as patterns go.)
             if (self.painter.patterns >= dl.max_pattern_level) return null;
             return maskOf(self.node, url);
+        }
+
+        fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
+            const self: *const Masked = @ptrCast(@alignCast(context.?));
+            return (self.painter.picturing orelse return null).pictureAt(self.node.instance(), url, to);
+        }
+
+        fn drawPicture(context: ?*anyopaque, file: *const anyopaque, to: *dl.Builder, at: dl.Rect) box_picture.Error!void {
+            const self: *const Masked = @ptrCast(@alignCast(context.?));
+            const painter = self.painter;
+            return painter.picturing.?.drawFile(@ptrCast(@alignCast(file)), painter.drawing.allocator, painter.scratch, painter.writer, to, at);
         }
 
         pub fn draw(context: ?*const anyopaque, element: *const anyopaque, _: *dl.Builder) box_picture.Error!void {

@@ -139,6 +139,38 @@ test "one letter for two, for a word, and by a lookup that is far away" {
     for ([_][]const u16{ &.{}, &.{1}, &.{ 1, 3 }, &.{ 2, 2 }, &.{ 4, 4 }, &.{ 0, 1 } }) |none| try testing.expectEqual(null, font.ligatureOf(none));
 }
 
+test "letters that are joined have a shape for where they stand, and two are one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var gsub: made.Bytes = .{ .arena = arena };
+    // Arabic has two features: letter 4 is letter 1 where it begins a run, and 5 is that one with a 3 behind it.
+    try gsub.int(u16, &.{ 1, 0, 10, 32, 58 });
+    try gsub.int(u16, &.{1});
+    try gsub.put("arab");
+    try gsub.int(u16, &.{ 8, 4, 0, 0, 0xFFFF, 2, 0, 1 });
+    try gsub.int(u16, &.{2});
+    try gsub.put("init");
+    try gsub.int(u16, &.{14});
+    try gsub.put("rlig");
+    try gsub.int(u16, &.{ 20, 0, 1, 0, 0, 1, 1 });
+    try gsub.int(u16, &.{ 2, 6, 28 });
+    try gsub.int(u16, &.{ 1, 0, 1, 8, 2, 8, 1, 4, 1, 1, 1 });
+    try gsub.int(u16, &.{ 4, 0, 1, 8, 1, 8, 1, 14, 1, 1, 4, 1, 4, 5, 2, 3 });
+    const data = try made.with(arena, &.{.{ "GSUB", gsub.all.items }});
+    var font: glyphs.Font = try .open(testing.allocator, data, 0, &.{});
+    defer font.deinit(testing.allocator);
+    var forms: glyphs.joining.Forms = try .of(testing.allocator, &font);
+    defer forms.deinit(testing.allocator);
+    try testing.expectEqual(4, forms.shaped(1, .initial));
+    for ([_]glyphs.joining.Form{ .isolated, .medial, .final }) |form| try testing.expectEqual(1, forms.shaped(1, form));
+    try testing.expectEqualDeep(glyphs.Ligature{ .glyph = 5, .count = 2 }, forms.together(&.{ 4, 3, 1 }).?);
+    try testing.expectEqual(null, forms.together(&.{ 1, 3 }));
+    // Latin has none of it.
+    try testing.expectEqual(1, font.substitutes.instead(1));
+    try testing.expectEqual(null, font.ligatureOf(&.{ 4, 3 }));
+}
+
 test "the letters for a line that goes down are for that alone" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

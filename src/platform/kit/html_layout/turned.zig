@@ -110,9 +110,18 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
     return block.evenly(width);
 }
 
-/// `said`, which box `own` is to have for its lines: a table takes no less than its columns need ("the greater of [...] and the used min-width of the table", CSS Tables 3 3.8.1).
+/// `said`, which box `own` is to have for its lines: a table takes no less than its columns need ("the greater of [...] and the used min-width of the table", CSS Tables 3 3.8.1). And the least and
+/// the largest height of the box around it may be of what is in it: a fieldset's is, `min-inline-size: min-content` (HTML 15.3.12).
 fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
-    return if (block.isTable(ctx.tree.get(own).style)) @max(said, (try block.intrinsicOuter(ctx, own)).min) else said;
+    if (block.isTable(ctx.tree.get(own).style)) return @max(said, (try block.intrinsicOuter(ctx, own)).min);
+    const style = ctx.tree.get(ctx.tree.get(own).parent).style;
+    // (Its lines are as long as its ratio makes them of its width, and no shorter than what is in them needs: CSS Sizing 4 5.1.1.)
+    const by_ratio = style.aspect_ratio > 0 and style.height.kind == .auto and style.width.kind != .auto and style.min_height.kind == .auto and !style_mod.scrolls(style.overflow_y);
+    if (!by_ratio and !block.isHeldHigh(style)) return said;
+    const sizes = try wanted(ctx, own);
+    if (!block.isHeldHigh(style)) return @max(said, sizes.min);
+    const most = if (block.isNamed(style.max_height)) @min(said, block.ofContents(sizes, said, style.max_height.kind)) else said;
+    return if (block.isNamed(style.min_height)) @max(most, block.ofContents(sizes, said, style.min_height.kind)) else most;
 }
 
 /// How long the lines of turned box `own` want to be, at the least and at the most.
@@ -164,6 +173,8 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     const most = if (tree.get(index).part() == .cell) fixed(style, &style.max_height, style_mod.sizingExtra(style, pad, style.border, false)) orelse std.math.inf(f64) else std.math.inf(f64);
     const by_contents = @max(wants.min, @min(wants.max, inside, most));
     if (known_room != null or !(style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent)) return by_contents;
+    // (An item of a grid is in its area, which has no height yet: as if it had said nothing. Chrome 160, Firefox 162 and Safari 27.3.)
+    if (tree.get(index).parent != box_tree.none and tree.get(tree.get(index).parent).isGridContainer()) return by_contents;
     // "In such cases a percentage of the containing block's inline size cannot be defined [...] an additional constraint is used as a fallback in place of the available inline space for calculations
     // that require a definite available inline space" (7.3.1): a part of the same room. (So have it Chrome 160, Firefox 162 and Safari 27.3.)
     const extra = style_mod.sizingExtra(style, pad, style.border, false);

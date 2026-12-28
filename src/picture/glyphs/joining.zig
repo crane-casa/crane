@@ -1,0 +1,228 @@
+//! Letters that are joined to those beside them: Arabic's, Syriac's and N'Ko's (Unicode 9.2, "Arabic Cursive Joining"). Each has up to four shapes, by whether it is joined to the letter before it and to
+//! the one behind it; a font has them as single substitutions (`GSUB` `isol`, `fina`, `init`, `medi`), and some two letters as one that none may do without (`rlig`: a lam and an alef).
+//!
+//! The types are those of https://www.unicode.org/Public/18.0.0/ucd/ArabicShaping.txt (SHA256 8ccde4ebd070500a68e8bcb9d5514522fb0bebe57b9ebad3ff925b8e1e669f83), and `T` for each mark that it does
+//! not list ("those that are not explicitly listed and that are of General Category Mn, Me, or Cf have joining type T"), read with a script that is kept in no commit.
+//! Copyright (c) 2026 Unicode, Inc. Unicode and the Unicode Logo are registered trademarks of Unicode, Inc. in the U.S. and other countries. For terms of use and license, see
+//! https://www.unicode.org/terms_of_use.html
+
+const std = @import("std");
+const Font = @import("font.zig").Font;
+const Ligatures = @import("ligatures.zig").Ligatures;
+const Ligature = @import("ligatures.zig").Ligature;
+const Substitutes = @import("substitutes.zig").Substitutes;
+const Allocator = std.mem.Allocator;
+
+const Row = struct { first: u21, types: []const u8 };
+
+/// A letter for each character: `R` joins the one before it, `L` the one behind it, `D` both, `C` both and looks no other way, `T` is seen through, `U` joins none. (`.`: nobody has said.)
+const rows = [_]Row{
+    .{ .first = 0x600, .types = "" ++
+        "UUUUUU..U..U....TTTTTTTTTTT.T...DURRRRDRDRDDDDDRRRRDDDDDDDDDDDDD" ++
+        "CDDDDDDDRDDTTTTTTTTTTTTTTTTTTTTT..............DDTRRRURRRDDDDDDDD" ++
+        "DDDDDDDDRRRRRRRRRRRRRRRRRRDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD" ++
+        "RDDRRRRRRRRRDRDRDDRR.RTTTTTTTU.TTTTTT..TT.TTTTRR..........DDD..D" },
+    .{ .first = 0x710, .types = "" ++
+        "RTDDDRRRRRDDDDRDDDDDDDDDRDRDRDDRTTTTTTTTTTTTTTTTTTTTTTTTTTT..RDD" ++
+        "DDDDDDDDDRRRDDDDDDDDDDDDDDDRRDDDDRDRRDDDRRDDDDDD" },
+    .{ .first = 0x860, .types = "" ++
+        "DUDDDDURDRR.....RRRRRRRRRRRRRRRRRRRCCCDUUDDDDDRDUU.....TTTTTTTTT" ++
+        "DDDDDDDDDDRRRURDDRRDDDDDDRDDDDDDDDDDDDDDD.TTTTTTTTTTTTTTTTTTTTTT" ++
+        "TTUTTTTTTTTTTTTTTTTTTTTTTTTTTTTT" },
+};
+
+/// Whether `character` may be joined to another, or stands among such: nearly no text has one, and who asks does so of each letter.
+pub inline fn isJoining(character: u21) bool {
+    // inline: a line's measure asks this of each letter behind ASCII
+    return character -% 0x600 < 0x300;
+}
+
+fn typeOf(character: u21) u8 {
+    if (character == 0x200D) return 'C';
+    for (rows) |row| if (character >= row.first and character - row.first < row.types.len) return row.types[character - row.first];
+    return if (character >= 0x300 and character < 0x370) 'T' else 'U';
+}
+
+/// Whether what is beside `character` is joined, or not, as if it was not there.
+pub fn isTransparent(character: u21) bool {
+    return typeOf(character) == 'T';
+}
+
+/// Whether `before` and `after` are joined, which stand beside one another but for marks.
+pub fn joins(before: u21, after: u21) bool {
+    return switch (typeOf(before)) {
+        'D', 'L', 'C' => switch (typeOf(after)) {
+            'D', 'R', 'C' => true,
+            else => false,
+        },
+        else => false,
+    };
+}
+
+pub const Form = enum(u2) {
+    isolated,
+    /// It ends a run of joined letters, begins one, or is in the middle.
+    final,
+    initial,
+    medial,
+
+    pub fn of(to_before: bool, to_after: bool) Form {
+        return if (to_before) (if (to_after) .medial else .final) else if (to_after) .initial else .isolated;
+    }
+};
+
+/// The shapes that a font has, which the caller frees.
+pub const Forms = struct {
+    each: [4]Substitutes = @splat(.{}),
+    ligatures: Ligatures = .{},
+
+    pub fn of(allocator: Allocator, font: *const Font) Allocator.Error!Forms {
+        return ofTable(allocator, font.table("GSUB") catch return .{});
+    }
+
+    pub fn ofTable(allocator: Allocator, gsub: []const u8) Allocator.Error!Forms {
+        var self: Forms = .{};
+        errdefer self.deinit(allocator);
+        for (&self.each, [4]*const [4]u8{ "isol", "fina", "init", "medi" }) |*own, tag| own.* = Substitutes.ofScript(allocator, gsub, tag, "arab") catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => .{},
+        };
+        self.ligatures = Ligatures.ofScript(allocator, gsub, &.{}, "arab") catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadFont => .{},
+        };
+        return self;
+    }
+
+    pub fn deinit(self: *Forms, allocator: Allocator) void {
+        for (&self.each) |*own| own.deinit(allocator);
+        self.ligatures.deinit(allocator);
+        self.* = undefined;
+    }
+
+    /// Letter `glyph` in this shape.
+    pub fn shaped(self: *const Forms, glyph: u16, form: Form) u16 {
+        return self.each[@backingInt(form)].instead(glyph);
+    }
+
+    /// The one letter for the first of `letters`, shaped, and those behind it.
+    pub fn together(self: *const Forms, letters: []const u16) ?Ligature {
+        return self.ligatures.begins(letters);
+    }
+};
+
+/// How many letters `isJoining` has, from the first one on.
+pub const count = 0x300;
+pub const first = 0x600;
+
+/// A lam (U+0644) and one of these are one letter in every font.
+pub const lam = 0x644;
+pub const alefs = [_]u21{ 0x622, 0x623, 0x625, 0x627, 0x671 };
+
+/// By how much the letters of a font are wider where they are joined than by themselves, in whole units, of which the caller says how large they are (platform.FontJoins): each has its first shape beside
+/// that by itself, its middle one beside its last, and its last beside that by itself.
+pub const Widths = struct {
+    letters: [count][3]i16 = @splat(@splat(0)),
+    /// The one letter beside a lam and that alef: where nothing is joined to the lam, and where something is before it.
+    lam_alef: [alefs.len][2]i16 = @splat(@splat(0)),
+
+    /// `reader.glyphOf(character)` is 0 for one that the font has not got, and `reader.unitsOf(glyph)` how wide it is.
+    pub fn of(reader: anytype, forms: *const Forms) Widths {
+        var out: Widths = .{};
+        for (&out.letters, first..) |*own, i| {
+            const character: u21 = @intCast(i);
+            const to_after = joins(character, tatweel);
+            const to_before = joins(tatweel, character);
+            if (!to_after and !to_before) continue;
+            const glyph = reader.glyphOf(character);
+            if (glyph == 0) continue;
+            const isolated: i32 = reader.unitsOf(forms.shaped(glyph, .isolated));
+            const final: i32 = if (to_before) reader.unitsOf(forms.shaped(glyph, .final)) else isolated;
+            own.* = .{
+                if (to_after) apart(reader.unitsOf(forms.shaped(glyph, .initial)), isolated) else 0,
+                if (to_after and to_before) apart(reader.unitsOf(forms.shaped(glyph, .medial)), final) else 0,
+                apart(final, isolated),
+            };
+        }
+        const its_lam = reader.glyphOf(lam);
+        for (&out.lam_alef, alefs) |*both, alef| {
+            const its_alef = reader.glyphOf(alef);
+            if (its_lam == 0 or its_alef == 0) continue;
+            for (both, [2]Form{ .initial, .medial }, [2]Form{ .isolated, .final }) |*own, form, alone| {
+                const two: i32 = reader.unitsOf(forms.shaped(its_lam, alone)) + reader.unitsOf(forms.shaped(its_alef, .isolated));
+                const one = forms.together(&.{ forms.shaped(its_lam, form), forms.shaped(its_alef, .final) }) orelse {
+                    // Two letters, joined as any.
+                    const letter = &out.letters[lam - first];
+                    own.* = (if (form == .initial) letter[0] else letter[1]) +| out.letters[alef - first][2];
+                    continue;
+                };
+                own.* = apart(reader.unitsOf(one.glyph), two);
+            }
+        }
+        return out;
+    }
+
+    fn apart(a: i32, b: i32) i16 {
+        return @intCast(std.math.clamp(a - b, -0x7FFF, 0x7FFF));
+    }
+};
+
+/// How much wider a text is where `after` is joined to `before` in it, which is itself joined to the letter before it if `is_joined`: 0 where the two are not. `letters` and `lam_alef` as `Widths` has them,
+/// none of a font without such letters.
+pub noinline fn wider(letters: []const [3]i16, lam_alef: *const [alefs.len][2]i16, is_joined: bool, before: u21, after: u21) i16 {
+    if (letters.len != count or !isJoining(before) or !isJoining(after) or !joins(before, after)) return 0;
+    if (before == lam) for (alefs, lam_alef) |alef, *both| if (after == alef) return both[@intFromBool(is_joined)];
+    const own = &letters[before - first];
+    return (if (is_joined) own[1] else own[0]) +| letters[after - first][2];
+}
+
+/// It joins on both sides, and looks no other way.
+const tatweel = 0x640;
+
+test "how wide letters are that are joined" {
+    const testing = std.testing;
+    // Glyph n is n wide; a beh is 10, and 1, 2 and 3 more where it is last, first and in the middle; an alef is 5, and 4 where something is joined to it.
+    const Reader = struct {
+        pub fn glyphOf(_: @This(), character: u21) u16 {
+            return switch (character) {
+                0x628 => 10,
+                0x627 => 5,
+                else => 0,
+            };
+        }
+        pub fn unitsOf(_: @This(), glyph: u16) i32 {
+            return glyph;
+        }
+    };
+    const widths: Widths = .of(Reader{}, &.{});
+    try testing.expectEqual([3]i16{ 0, 0, 0 }, widths.letters[0x28]);
+    var own = widths;
+    own.letters[0x28] = .{ 2, 2, 1 };
+    own.letters[0x27] = .{ 0, 0, -1 };
+    own.lam_alef[3] = .{ -7, -6 };
+    try testing.expectEqual(3, wider(&own.letters, &own.lam_alef, false, 0x628, 0x628));
+    try testing.expectEqual(1, wider(&own.letters, &own.lam_alef, true, 0x628, 0x627));
+    try testing.expectEqual(0, wider(&own.letters, &own.lam_alef, false, 0x627, 0x628));
+    try testing.expectEqual(0, wider(&own.letters, &own.lam_alef, false, 0x628, 'a'));
+    try testing.expectEqual(-7, wider(&own.letters, &own.lam_alef, false, lam, 0x627));
+    try testing.expectEqual(-6, wider(&own.letters, &own.lam_alef, true, lam, 0x627));
+    try testing.expectEqual(0, wider(&.{}, &own.lam_alef, true, lam, 0x627));
+}
+
+test "which letters are joined" {
+    const testing = std.testing;
+    // Beh and beh; alef joins what is before it alone; a hamza nothing.
+    try testing.expect(joins(0x628, 0x628));
+    try testing.expect(joins(0x628, 0x627));
+    try testing.expect(!joins(0x627, 0x628));
+    try testing.expect(!joins(0x628, 0x621));
+    // Syriac's beth; a tatweel; a joiner; a letter of Latin.
+    try testing.expect(joins(0x712, 0x712));
+    try testing.expect(joins(0x628, 0x640) and joins(0x640, 0x628));
+    try testing.expect(joins(0x628, 0x200D) and !joins(0x628, 0x200C) and !joins(0x628, 'a'));
+    // A fatha is seen through, and is no letter.
+    try testing.expect(isTransparent(0x64E) and !isTransparent(0x628));
+    for (rows) |row| for (row.types) |letter| try testing.expect(std.mem.indexOfScalar(u8, "RLDCTU.", letter) != null);
+    try testing.expectEqual(.medial, Form.of(true, true));
+    try testing.expectEqual(.initial, Form.of(false, true));
+}

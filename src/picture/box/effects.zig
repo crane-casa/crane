@@ -27,7 +27,8 @@ pub fn open(asked: *const Asked) Error!u32 {
     const below = if (asked.is_root) dl.Range{} else try filtersOf(asked, style.get(.backdrop_filter));
     // (What a mask leaves is cut out of a sheet of its own.)
     const is_apart = opacity != 1 or mode != .normal or filters.len != 0 or below.len != 0 or isCut(asked);
-    const root_: dl.Layer.BackdropRoot = if (is_apart) .is else if (isRoot(style)) .alone else .passes;
+    // (The canvas is the root element's own, and what is on it is on the canvas's sheet; it has a name in view transitions, by the browser's own sheet.)
+    const root_: dl.Layer.BackdropRoot = if (is_apart) .is else if (!asked.is_root and isRoot(style)) .alone else .passes;
     if (root_ == .passes and style.keyword(.isolation) != .isolate) return 0;
     // "First any filter effect is applied, then any clipping, masking and opacity" (Filter Effects 1 5): the sheet of the filters lies on that of the others.
     const is_split = isSplit(asked);
@@ -97,10 +98,12 @@ pub fn modeOf(keyword: Keyword) dl.Mode {
 pub fn filtersOf(asked: *const Asked, value: Value) Error!dl.Range {
     if (value != .filter) return .{};
     var out: std.ArrayList(dl.Filter) = .empty;
+    // Whether what comes out has the colour of the text (Filter Effects 1 15.1): a link's says whether somebody was there.
+    var is_tainted = false;
     for (value.filter.items) |*item| {
         if (item.* == .reference) {
             // 5: "A url reference to a non-existent or non-filter element" and all that stands beside it do nothing.
-            try out.append(asked.scratch, try asked.filters.find(asked.filters.context, &item.reference, asked.to) orelse return .{});
+            try out.append(asked.scratch, try asked.filters.find(asked.filters.context, &item.reference, is_tainted, asked.to) orelse return .{});
             continue;
         }
         const function = &item.function;
@@ -114,6 +117,7 @@ pub fn filtersOf(asked: *const Asked, value: Value) Error!dl.Range {
                 const shadow = &function.argument.shadow;
                 var numbers: [20]f32 = @splat(0);
                 for (shadow.lengths[0..shadow.count], numbers[0..shadow.count]) |length, *to| to.* = @floatCast(try lengths.of(asked.scratch, length, 0) orelse 0);
+                if (if (shadow.color) |own| own.containsCurrentColor() else true) is_tainted = true;
                 const color = if (shadow.color) |own| try colors.within(asked.scratch, asked.style, own) else colors.used(asked.style, .color);
                 numbers[4..8].* = .{ color.red, color.green, color.blue, color.alpha };
                 try out.append(asked.scratch, .{ .kind = .drop_shadow, .numbers = numbers });

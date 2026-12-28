@@ -48,12 +48,12 @@ pub fn kindOf(element: *Instance) ?Kind {
 }
 
 /// Whether the page leaves its look to the browser (CSS UI 4 7.2: a "devolvable widget" is none once the page says something of its background or its borders).
-pub fn isNative(style: *const ComputedStyle, kind: Kind) bool {
+pub fn isNative(element: *Instance, style: *const ComputedStyle, kind: Kind) bool {
     if (!hasParts(style)) return false;
     return switch (kind) {
         .checkbox, .radio, .range => true,
-        // (`menulist-button` is a drop-down box in a frame of the page's.)
-        else => !style.flags.has_own_look and style.keyword(.appearance) != .menulist_button,
+        // (`menulist-button` is a drop-down box in a frame of the page's, and says nothing of any other control.)
+        else => !style.flags.has_own_look and !(kind == .select and style.keyword(.appearance) == .menulist_button and !isListBox(element)),
     };
 }
 

@@ -35,6 +35,13 @@ pub fn within(allocator: Allocator, style: *const ComputedStyle, color: Color) A
     return if (resolved.absolute()) |rgba| of(rgba) else used(style, .color);
 }
 
+/// `color` on `ground`, which nothing is seen through.
+pub fn over(color: dl.Color, ground: dl.Color) dl.Color {
+    var out = ground;
+    inline for (.{ "red", "green", "blue" }) |part| @field(out, part) += (@field(color, part) - @field(ground, part)) * color.alpha;
+    return out;
+}
+
 /// The darker colour of a border that looks as if light fell on it from the top left (`inset`, `groove`), and the lighter one (Backgrounds 3 4.2: "The color of borders
 /// for the groove, ridge, inset and outset keywords depends on the element's border color properties, but UAs may choose their own algorithm to calculate the actual
 /// colors used").
