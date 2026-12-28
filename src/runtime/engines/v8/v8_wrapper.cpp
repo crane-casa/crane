@@ -3213,6 +3213,12 @@ static bool isHelpWithJob(const SourceLocation& location) {
     return name && std::string_view(name).ends_with(file);
 }
 
+/// Whether the job made at `location` is of a collection (V8's src/heap), which it ends with.
+static bool isOfCollection(const SourceLocation& location) {
+    const char* name = location.FileName();
+    return name && std::string_view(name).find("src/heap/") != std::string_view::npos;
+}
+
 /// worker_threads.zig: whether the system gives this process a thread, now.
 extern "C" bool crane_WorkerThreads_canBeMade();
 
@@ -3259,6 +3265,12 @@ class CranePlatform final : public Platform {
         for (Held& it : waiting) post(it.priority, std::move(it.task), it.delay, false, SourceLocation::Current());
     }
     Platform* backend() { return backend_.get(); }
+#if CRANE_FOR_TESTS
+    size_t waiting() {
+        std::lock_guard<std::mutex> guard(workers_mutex_);
+        return waiting_.size();
+    }
+#endif
     PageAllocator* GetPageAllocator() override { return backend_->GetPageAllocator(); }
     /// V8's thread isolation (13.1.203 src/common/code-memory-access.cc
     /// ThreadIsolation::Initialize): with an allocator whose memory
@@ -3313,11 +3325,13 @@ class CranePlatform final : public Platform {
     void DumpWithoutCrashing() override { backend_->DumpWithoutCrashing(); }
     HighAllocationThroughputObserver* GetHighAllocationThroughputObserver() override { return backend_->GetHighAllocationThroughputObserver(); }
  protected:
-    /// As V8's own platform makes one (default-platform.cc, CreateJobImpl), but that its helpers come by this one: a job that is made while the
-    /// threads are held is V8's compilers', which goes on for as long as the process.
-    std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority priority, std::unique_ptr<JobTask> job, const SourceLocation&) override {
-        const int most = priority == TaskPriority::kBestEffort ? std::min(2, most_workers_) : most_workers_;
-        return platform::NewDefaultJobHandle(this, priority, std::move(job), static_cast<size_t>(most));
+    /// Where there is no thread, a collection's jobs ask nobody for help: what they asked would wait here when they are long over. The
+    /// compilers' are for as long as their isolate or the process, so theirs are made as V8's own platform makes them (default-platform.cc,
+    /// CreateJobImpl), but that they ask this one, and have the threads as soon as there are some.
+    std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority priority, std::unique_ptr<JobTask> job, const SourceLocation& location) override {
+        if (Platform* workers = workers_.load(std::memory_order_acquire)) return workers->CreateJob(priority, std::move(job), location);
+        if (isOfCollection(location)) return backend_->CreateJob(priority, std::move(job), location);
+        return platform::NewDefaultJobHandle(this, priority, std::move(job), static_cast<size_t>(most_workers_));
     }
     // The public entry points, which reach the platform's Impl overrides with
     // the priority (the Call*OnWorkerThread forms are deprecated in 15.7,
@@ -3944,6 +3958,14 @@ void v8_Platform_LimitWorkers(uint32_t most) {
     if (!g_platform.platform) g_platform.platform = new CranePlatform(false);
     static_cast<CranePlatform*>(g_platform.platform)->limitWorkers(static_cast<int>(std::min(most, 16u)));
 }
+
+#if CRANE_FOR_TESTS
+/// tests/v8: how much waits for the first of V8's worker threads.
+size_t v8_test_Platform_WaitingForWorkers() {
+    std::lock_guard<std::mutex> guard(g_platform.mutex);
+    return g_platform.platform ? static_cast<CranePlatform*>(g_platform.platform)->waiting() : 0;
+}
+#endif
 
 /// Whether V8 runs - or will run, once it starts - with thread isolation:
 /// its platform hands V8 a thread-isolated allocator. Only a platform made

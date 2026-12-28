@@ -110,6 +110,17 @@ test "an engine that gets no thread collects, and compiles what it must, on its 
     try page.expect("begun", "globalThis.settled = 'no'; WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 127, 1, 127, 3, 2, 1, 0, 7, 7, 1, 3, 105, 110, 99, 0, 0, 10, 9, 1, 7, 0, 32, 0, 65, 1, 106, 11])).then((m) => { settled = String(m instanceof WebAssembly.Module) }, (e) => { settled = String(e) }); 'begun'");
     try waitFor(page, "true", "settled");
     try page.expect("2000", "String(kept.length)");
+    // However often it collects, what waits for a thread is no more: the compilers' offers, which are as many as they may have helpers.
+    const waited = ffi.v8_test_Platform_WaitingForWorkers();
+    for (0..40) |_| {
+        try page.expect("2000", "for (let r = 0; r < 20; r++) { kept = []; for (let i = 0; i < 2000; i++) kept.push({ i, r }); } String(kept.length)");
+        engine.requestGarbageCollection(page.agent);
+    }
+    const waits = ffi.v8_test_Platform_WaitingForWorkers();
+    if (waits > waited + 8) {
+        std.debug.print("{d} pieces of work wait for a thread, {d} before 40 collections\n", .{ waits, waited });
+        return error.CollectionsLeaveTheirs;
+    }
     none.end();
     is_over = true;
     if (!compilesBeside()) return;
