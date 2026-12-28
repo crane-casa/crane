@@ -105,6 +105,15 @@ pub const WorkerProcesses = struct {
         self.maker = maker;
     }
 
+    /// `context` (`Maker`) goes, and this list may outlive it: whoever is about to ask it has done so once this returns, and nobody asks it again.
+    pub fn forgetMaker(self: *WorkerProcesses, context: *const anyopaque) void {
+        self.lock();
+        defer self.unlock();
+        if (self.maker) |maker| if (maker.context == context) {
+            self.maker = null;
+        };
+    }
+
     pub fn newNumber(self: *WorkerProcesses) u64 {
         self.last_number += 1;
         return self.last_number;

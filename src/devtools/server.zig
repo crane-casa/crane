@@ -518,7 +518,10 @@ pub const Server = struct {
         // and a worker of a Browser the server does not own runs on
         // (ruling cdpworker1-3). StopTask closed them already, unless it
         // never ran.
-        for (self.contexts.items) |c| c.door.close();
+        for (self.contexts.items) |c| {
+            c.door.close();
+            self.makeNoWorkers(c);
+        }
         self.inbox.close();
         // Nor does a page's process.
         self.unhearPressure();
@@ -1506,6 +1509,14 @@ pub const Server = struct {
         return first.profile;
     }
 
+    /// The Profile of `context`, if it is the first of its, is told that this server starts no process for workers any more. It may
+    /// have outlived the server, whose memory its service workers' thread would ask.
+    fn makeNoWorkers(self: *Server, context: *targets.Context) void {
+        if (context.primary != null) return;
+        const profile = context.profile orelse return;
+        if (profile.scope.existing(WorkerProcesses)) |processes| processes.forgetMaker(self);
+    }
+
     /// No Browser of it runs any more, so nothing reads it: it ends here, with
     /// its threads, its connections, its files and its memory.
     fn releaseProfile(self: *Server, profile: *host_bridge.Profile) void {
@@ -1522,7 +1533,7 @@ pub const Server = struct {
         // Its workers post nothing more, and none is held from now on
         // (ruling cdpworker1-3); the targets below release the ones held.
         context.door.close();
-        if (context.primary == null) if (context.profile) |p| if (p.scope.existing(WorkerProcesses)) |processes| processes.setMaker(null);
+        self.makeNoWorkers(context);
         // A context's first renderer: its Profile's workers open nothing
         // from now on (WorkerDoor.installOnProfile).
         if (context.primary == null) if (context.profile) |p| worker_relay.WorkerDoor.uninstallFromProfile(p.scope);
