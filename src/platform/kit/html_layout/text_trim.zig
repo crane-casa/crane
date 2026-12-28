@@ -104,17 +104,19 @@ pub fn edgesOf(style: *const LayoutStyle, font: text_metrics.Font) [2]f64 {
     const descent = font.descent();
     // (The em box: what a font says of it as a part of its own height, in which Blink has it too, SimpleFontData::NormalizedTypoAscent.)
     const em = if (ascent + descent > 0) style.font_size / (ascent + descent) else 1;
+    // (On a line that goes by its middle both are from there.)
+    const middle = if (font.central) font.centre() else 0;
     return .{
         switch (style.text_box.over) {
             .text, .alphabetic => ascent,
             .ideographic, .ideographic_ink => ascent * em,
-            .cap => font.capHeight(),
-            .ex => font.xHeight(),
+            .cap => font.capHeight() - middle,
+            .ex => font.xHeight() - middle,
         },
         switch (style.text_box.under) {
             .text, .cap, .ex => descent,
             .ideographic, .ideographic_ink => descent * em,
-            .alphabetic => 0,
+            .alphabetic => middle,
         },
     };
 }

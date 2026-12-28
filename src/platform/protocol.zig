@@ -2144,10 +2144,16 @@ pub const LayoutLineHeight = extern struct {
 /// `vertical-align` computed (CSS 2 10.8.1; CSS Inline 3 4).
 pub const LayoutVerticalAlign = extern struct {
     kind: Kind = .baseline,
+    /// `alignment-baseline`, of one that stands on the baseline or so far beside it (`length`): which of its own is on the same one of the box around it. `auto`: the one that this has as its
+    /// `dominant-baseline`.
+    baseline: LayoutBaseline = .auto,
     length: LayoutLength = .{},
 
     pub const Kind = enum(u8) { baseline = 0, sub = 1, super = 2, text_top = 3, text_bottom = 4, middle = 5, top = 6, bottom = 7, length = 8 };
 };
+
+/// CSS Inline 3 3.2. `auto`: the alphabetic one, and the central one on lines that go down with letters that stand (CSS Writing Modes 4 4.2). `middle`: half-way up the small letters.
+pub const LayoutBaseline = enum(u8) { auto = 0, alphabetic = 1, ideographic = 2, middle = 3, central = 4, mathematical = 5, hanging = 6, text_top = 7, text_bottom = 8 };
 
 /// An alignment, computed (CSS Box Alignment 3 4, 5, 6): where a box, or all that a
 /// container has, stands in the room there is for it. `flex_start` and `flex_end`
@@ -2381,6 +2387,8 @@ pub const LayoutStyle = extern struct {
     /// 4.2.1): `auto` is the last one's of an inline-block, and the first one's of
     /// a flex or grid container and of a table.
     baseline_source: BaselineSource = .auto,
+    /// `dominant-baseline`: which baseline of its font what is in it stands on. Inherited.
+    dominant_baseline: LayoutBaseline = .auto,
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
@@ -2847,6 +2855,9 @@ pub const LayoutFace = struct {
     /// where it does not.
     hanging: ?f32 = null,
     ideographic: ?f32 = null,
+    ideographic_over: ?f32 = null,
+    mathematical: ?f32 = null,
+    alphabetic: f32 = 0,
     /// unicode-range.
     ranges: []const Range,
     /// How many names of `LayoutStyle.font_family` come before it.
@@ -2885,7 +2896,7 @@ pub const LayoutFace = struct {
     /// Whether a text is as wide in the two, and its lines as high.
     pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
         if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.wants_bold != b.wants_bold or a.wants_lean != b.wants_lean or a.has_small_capitals != b.has_small_capitals or a.ranges.len != b.ranges.len) return false;
-        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic" }) |length| if (@field(a, length) != @field(b, length)) return false;
+        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic", "ideographic_over", "mathematical", "alphabetic" }) |length| if (@field(a, length) != @field(b, length)) return false;
         for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
         return true;
     }
@@ -4643,6 +4654,11 @@ pub const FontMetrics = extern struct {
     /// Inline 3 A.2).
     hanging_baseline: FontUnits = .{},
     ideographic_baseline: FontUnits = .{},
+    /// The ideographic-over one, which is an em over that where the font has the one alone, and that of mathematics.
+    ideographic_over_baseline: FontUnits = .{},
+    mathematical_baseline: FontUnits = .{},
+    /// The alphabetic one itself, over where the letters stand that they are all counted from. Absent: there.
+    alphabetic_baseline: FontUnits = .{},
 };
 
 /// One face: what it says it is and its metrics. The four names are the

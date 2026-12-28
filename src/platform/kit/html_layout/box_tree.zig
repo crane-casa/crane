@@ -4510,6 +4510,7 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.overflow_wrap = parent.overflow_wrap;
     style.direction = parent.direction;
     style.letters = parent.letters;
+    style.dominant_baseline = parent.dominant_baseline;
     // What of it is said of the lines of a block, and not of an inline box: these hold some of them.
     switch (parent.unicode_bidi) {
         .bidi_override, .isolate_override, .plaintext => style.unicode_bidi = parent.unicode_bidi,

@@ -194,13 +194,14 @@ pub const Writer = struct {
     const Middle = struct {
         ascent: f64,
         descent: f64,
+        centre: f64,
         style: *const platform.LayoutStyle,
 
         fn of(font: *const text_metrics.Font, style: *const platform.LayoutStyle) ?Middle {
             if (!font.central) return null;
             var own = font.*;
             own.central = false;
-            return .{ .ascent = own.ascent(), .descent = own.descent(), .style = style };
+            return .{ .ascent = own.ascent(), .descent = own.descent(), .centre = own.centre(), .style = style };
         }
 
         fn isUprightThere(self: *const Middle, character: u21) bool {
@@ -209,7 +210,7 @@ pub const Writer = struct {
 
         /// One that is turned has its own middle there.
         fn turn(self: *const Middle, placed: *Placed) void {
-            placed.y += (self.ascent - self.descent) / 2;
+            placed.y += self.centre;
         }
 
         /// One that is not has the middle of what it is wide there, and of what the font is high in the middle of its room on the line. (APPROXIMATION: what a font says itself of where its

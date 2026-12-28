@@ -228,6 +228,8 @@ pub fn decodeFont(allocator: std.mem.Allocator, bytes: platform.Bytes, postscrip
         // kit/sfnt reports a vertical advance only from vhea/vmtx.
         .vertical = own.zero_vertical_advance.present or own.ideographic_vertical_advance.present or hasTable(ct_font, "vhea"),
     }) catch own;
+    // (CoreText says nothing of the other baselines, which the font may.)
+    inline for (.{ "hanging_baseline", "ideographic_baseline", "ideographic_over_baseline", "mathematical_baseline", "alphabetic_baseline" }) |name| @field(font.metrics, name) = @field(own, name);
     return font;
 }
 

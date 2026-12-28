@@ -987,7 +987,7 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
             const style = (held orelse continue).style;
             var background = box_picture.color.used(style, .background_color);
             // (What no rule says anything of is as light blue as on macOS in every browser, and its letters as they are: Linux has them white on a darker one.)
-            if (layer.is_selection and !style_engine.stylesHighlight(document, "selection")) background = .{ .red = 0.2, .green = 0.5, .blue = 1, .alpha = 0.35 };
+            if (layer.is_selection and !style.flags.has_own_look) background = .{ .red = 0.2, .green = 0.5, .blue = 1, .alpha = 0.35 };
             part.background = over(background, part.background);
             if (!style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, ._webkit_text_fill_color);
             try addLines(picturing, scratch, style);

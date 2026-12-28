@@ -1052,7 +1052,7 @@ pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts,
     while (it.next()) |d| declared.insert(builder.target(d.longhand));
     // (Whether the box is zoomed is of all that it is in.)
     if (declared.contains(.zoom)) return null;
-    // (And what the page says of a control's look of what it says anywhere, `declaresLook`: with `revert` it says nothing.)
+    // (And what the page says of a control's look of what it says anywhere, `declares`: with `revert` it says nothing.)
     if (declared.contains(.appearance)) return null;
     if (rules.keyword(.appearance) != .none and !declared.intersectWith(appearance_disabling).eql(.empty)) return null;
     const adjusts = !declared.intersectWith(adjusting).eql(.empty);
@@ -1226,6 +1226,9 @@ const low_priority: LonghandSet = blk: {
     for (font_choice) |l| set.remove(l);
     break :blk set;
 };
+
+/// CSS Pseudo 4 3.3.1, "Paired Defaults": where the page says either of the two of what is selected, the browser's own colours are neither.
+const highlight_colors: LonghandSet = .initMany(&.{ .color, .background_color });
 
 /// CSS UI 4 7.2: "background-color, background-image, background-attachment, background-position, background-clip, background-origin, background-size, border-*".
 const appearance_disabling: LonghandSet = blk: {
@@ -2339,15 +2342,15 @@ const Builder = struct {
         self.appearance_state = .done;
     }
 
-    /// Whether an "appearance disabling property" (CSS UI 4 7.2) has the page's value: Blink's HasAuthorBackground and HasAuthorBorder. Values that `revert` leaves
-    /// to the browser's sheet are not the page's.
     fn zooms(own: Value) bool {
         return own == .number and own.number != 1;
     }
 
-    noinline fn declaresLook(self: *Builder) bool {
+    /// Whether one of `longhands` has the page's value: an "appearance disabling property" (CSS UI 4 7.2; Blink's HasAuthorBackground and HasAuthorBorder), or a colour of what is highlighted. Values
+    /// that `revert` leaves to the browser's sheet are not the page's.
+    noinline fn declares(self: *Builder, longhands: LonghandSet) bool {
         var declared = self.index.declared;
-        declared.setIntersection(appearance_disabling);
+        declared.setIntersection(longhands);
         var it = declared.iterator();
         while (it.next()) |l| {
             var excluded = Exclusions{};
@@ -3737,7 +3740,7 @@ const Builder = struct {
         // cleared on one that supports it and does not).
         s.flags.in_base_appearance = self.hasBaseAppearance();
         s.flags.zoomed = (if (self.ctx.parent) |p| p.flags.zoomed else false) or zooms(s.get(.zoom));
-        s.flags.has_own_look = s.keyword(.appearance) != .none and self.declaresLook();
+        s.flags.has_own_look = if (self.ctx.highlight) self.declares(highlight_colors) or (if (self.ctx.highlight_parent) |p| p.flags.has_own_look else false) else s.keyword(.appearance) != .none and self.declares(appearance_disabling);
 
         // A drop-down box with native appearance has the line of its font,
         // whatever the page says: its `line-height` computes to `normal` in

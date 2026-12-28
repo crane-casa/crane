@@ -188,7 +188,7 @@ pub const Collector = struct {
         const style = self.ctx.tree.get(child).style;
         const apart = switch (style.unicode_bidi) {
             .isolate, .isolate_override, .plaintext => true,
-            .normal, .embed, .bidi_override => style.vertical_align.kind != .baseline,
+            .normal, .embed, .bidi_override => style.vertical_align.kind != .baseline or style.vertical_align.baseline != .auto,
         };
         if (apart or edge[0] != 0 or edge[1] != 0 or edge[2] != 0) self.letter = null;
     }
@@ -1077,10 +1077,10 @@ pub fn alignOf(tree: *const box_tree.Tree, index: Index, above: f64, below: f64)
         const style = b.style;
         const parent = if (b.parent != box_tree.none) tree.get(b.parent) else b;
         switch (style.vertical_align.kind) {
-            .baseline => {},
+            .baseline => out.shift += besideBaseline(style, parent.style, b, over, under),
             .sub => out.shift += parent.style.font_size / 5 + 1,
             .super => out.shift -= parent.style.font_size / 3 + 1,
-            .length => out.shift -= style_mod.resolveOr(style, style.vertical_align.length, style_mod.lineHeight(style, Font.of(style)), 0),
+            .length => out.shift += besideBaseline(style, parent.style, b, over, under) - style_mod.resolveOr(style, style.vertical_align.length, style_mod.lineHeight(style, Font.of(style)), 0),
             .text_top => out.shift += over - Font.of(parent.style).ascent(),
             .text_bottom => out.shift += Font.of(parent.style).descent() - under,
             .middle => out.shift += (over - under - Font.of(parent.style).xHeight()) / 2,
@@ -1088,11 +1088,36 @@ pub fn alignOf(tree: *const box_tree.Tree, index: Index, above: f64, below: f64)
         }
         if (parent.kind != .inline_box) return out;
         at = b.parent;
-        if (parent.style.vertical_align.kind == .baseline) continue;
+        if (parent.style.vertical_align.kind == .baseline and parent.style.vertical_align.baseline == .auto) continue;
         const m = metricsOf(parent.style, Font.of(parent.style));
         over = m.above;
         under = m.below;
     }
+}
+
+/// How far down box `box` of `style` in one of `outer` is, whose own baseline is `over` below its upper edge and `under` above its lower one, so that the baseline that it is aligned by is on the same
+/// one of that (CSS Inline 3 4.2.2: "which baseline of the box is aligned to the corresponding baseline of its alignment context"; "the baseline keyword uses the dominant baseline choice of the
+/// parent").
+inline fn besideBaseline(style: *const LayoutStyle, outer: *const LayoutStyle, box: *const Box, over: f64, under: f64) f64 {
+    // inline: nearly every box says nothing of it, and a line asks this of each
+    if (style.vertical_align.baseline == .auto and outer.dominant_baseline == .auto and (outer.fonts == null or outer.fonts.?.faces[0].alphabetic == 0)) return 0;
+    return baselinesApart(style, outer, box, over, under);
+}
+
+noinline fn baselinesApart(style: *const LayoutStyle, outer: *const LayoutStyle, box: *const Box, over: f64, under: f64) f64 {
+    const which = if (style.vertical_align.baseline != .auto) style.vertical_align.baseline else outer.dominant_baseline;
+    const theirs = Font.of(outer).baseline(which);
+    if (box.kind != .atomic_inline) return Font.of(style).baseline(which) - theirs;
+    // One with lines of its own has theirs, in its font. (APPROXIMATION: that of the box itself, and not of what its line is in.)
+    if (box.baselineOrNull() != null and box.replaced == .no) return Font.of(style).baseline(which) - theirs;
+    // A.3, "Synthesizing Baselines for Atomic Inlines": from the margin box.
+    const own: f64 = switch (which) {
+        .auto => 0,
+        .alphabetic, .ideographic, .text_bottom => -under,
+        .middle, .central, .mathematical => (over - under) / 2,
+        .hanging, .text_top => over,
+    };
+    return own - theirs;
 }
 
 /// A line's extent above and below its baseline, and the heights of its

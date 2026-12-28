@@ -57,6 +57,10 @@ pub const Face = struct {
     /// Where the hanging and the ideographic-under baseline are over the alphabetic one, in a font that says it (BASE).
     hanging: ?f64 = null,
     ideographic: ?f64 = null,
+    /// ... and the ideographic-over and the mathematical one; and where the alphabetic one is over where the letters stand, which a font may say too.
+    ideographic_over: ?f64 = null,
+    mathematical: ?f64 = null,
+    alphabetic: f64 = 0,
     /// The advance of an average character (OS/2 xAvgCharWidth), and how wide a
     /// box around every glyph is (head xMax less xMin): what a field is sized by
     /// (replaced.zig).
@@ -280,18 +284,42 @@ pub const Font = struct {
     /// How far the font goes above the baseline and below it, the A and the D of CSS 2 10.8.1: as the font says, and no whole px (GitHub #1664). So has WebKit
     /// them; Chrome 160 rounds each, and Firefox 162 rounds each up, and the lines of a long page are pixels away from where they are by the specification.
     pub fn ascent(self: Font) f64 {
-        if (self.central) return self.half();
-        return exact(self.face.ascent * self.size / units_per_em);
+        const own = exact(self.face.ascent * self.size / units_per_em);
+        return if (self.central) own - self.centre() else own;
     }
 
     pub fn descent(self: Font) f64 {
-        if (self.central) return self.half();
-        return exact(self.face.descent * self.size / units_per_em);
+        const own = exact(self.face.descent * self.size / units_per_em);
+        return if (self.central) own + self.centre() else own;
     }
 
-    /// Half of the two together.
-    noinline fn half(self: Font) f64 {
-        return (exact(self.face.ascent * self.size / units_per_em) + exact(self.face.descent * self.size / units_per_em)) / 2;
+    /// How high the central baseline is over where the letters stand: half-way between the two ideographic ones (CSS Inline 3 A.2) in a font that has them, and half-way up all of any other.
+    pub noinline fn centre(self: Font) f64 {
+        if (self.face.ideographic) |under| {
+            const over = self.face.ideographic_over orelse under + units_per_em;
+            return exact((under + over) / 2 * self.size / units_per_em);
+        }
+        return (exact(self.face.ascent * self.size / units_per_em) - exact(self.face.descent * self.size / units_per_em)) / 2;
+    }
+
+    /// How high baseline `which` is over the one that lines go by (`central`).
+    pub noinline fn baseline(self: Font, which: platform.LayoutBaseline) f64 {
+        const centre_ = self.centre();
+        const from: f64 = if (self.central) centre_ else 0;
+        const alphabetic = self.face.alphabetic * self.size / units_per_em;
+        const own: f64 = switch (which) {
+            .auto => if (self.central) centre_ else alphabetic,
+            .alphabetic => alphabetic,
+            .ideographic => self.ideographic(),
+            .middle => (alphabetic + self.xHeight()) / 2,
+            .central => centre_,
+            // (The middle of the minus sign, for which half of what the letters go up stands in Chrome.)
+            .mathematical => if (self.face.mathematical) |its| its * self.size / units_per_em else exact(self.face.ascent * self.size / units_per_em) / 2,
+            .hanging => self.hanging(),
+            .text_top => exact(self.face.ascent * self.size / units_per_em),
+            .text_bottom => -exact(self.face.descent * self.size / units_per_em),
+        };
+        return own - from;
     }
 
     /// To a 4096th of a px. What a font of 2048 units an em says at a whole size stands as it is then, and so does its half, and every sum of such numbers is

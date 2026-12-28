@@ -2354,6 +2354,21 @@ fn breaksByLanguage(computed: *const ComputedStyle) bool {
     };
 }
 
+/// The baseline that a keyword of `alignment-baseline` or `dominant-baseline` names.
+fn baselineOf(keyword: css.style_values.Keyword) platform.LayoutBaseline {
+    return switch (keyword) {
+        .alphabetic => .alphabetic,
+        .ideographic => .ideographic,
+        .middle => .middle,
+        .central => .central,
+        .mathematical => .mathematical,
+        .hanging => .hanging,
+        .text_top, .text_before_edge => .text_top,
+        .text_bottom, .text_after_edge => .text_bottom,
+        else => .auto,
+    };
+}
+
 /// Whether the text of the element `node` is in a language that is written in Chinese or Japanese.
 fn isIdeographic(node: *NodeBase) bool {
     return writtenInIdeographs(laidOutLanguage(node));
@@ -2824,43 +2839,43 @@ fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
 /// answer of `styleChanged`) covers every value a layout reads by
 /// construction; a test holds that it compares each one.
 pub const layout_longhands = [_]Longhand{
-    .display,                   .position,                 .float,                 .clear,
-    .box_sizing,                .width,                    .height,                .min_width,
-    .min_height,                .max_width,                .max_height,            .margin_top,
-    .margin_right,              .margin_bottom,            .margin_left,           .padding_top,
-    .padding_right,             .padding_bottom,           .padding_left,          .top,
-    .right,                     .bottom,                   .left,                  .border_top_width,
-    .border_right_width,        .border_bottom_width,      .border_left_width,     .border_top_style,
-    .border_right_style,        .border_bottom_style,      .border_left_style,     .overflow_x,
-    .overflow_y,                .visibility,               .pointer_events,        .z_index,
-    .font_size,                 .line_height,              .font_family,           .font_weight,
-    .font_style,                .letter_spacing,           .word_spacing,          .text_indent,
-    .text_align,                .text_transform,           .white_space_collapse,  .text_wrap_mode,
-    .word_break,                .overflow_wrap,            .direction,             .writing_mode,
-    .text_orientation,          .text_combine_upright,     .baseline_shift,        .alignment_baseline,
-    .list_style_position,       .aspect_ratio,             .content_visibility,    .contain,
-    .contain_intrinsic_width,   .contain_intrinsic_height, .margin_trim,           .appearance,
-    .content,                   .container_type,           .overflow_clip_margin,  .overlay,
-    .baseline_source,           .table_layout,             .flex_direction,        .flex_wrap,
-    .column_gap,                .list_style_type,          .list_style_image,      .counter_reset,
-    .counter_increment,         .counter_set,              .quotes,                .line_break,
-    .hyphens,                   .max_lines,                .unicode_bidi,          .row_gap,
-    .justify_content,           .align_content,            .align_items,           .align_self,
-    .flex_grow,                 .flex_shrink,              .flex_basis,            .order,
-    ._webkit_box_orient,        ._webkit_box_align,        ._webkit_box_pack,      .justify_self,
-    .justify_items,             .border_collapse,          .border_spacing,        .caption_side,
-    .grid_template_columns,     .grid_template_rows,       .grid_auto_columns,     .grid_auto_rows,
-    .grid_template_areas,       .grid_auto_flow,           .grid_row_start,        .grid_row_end,
-    .grid_column_start,         .grid_column_end,          .column_count,          .column_width,
-    .column_height,             .column_wrap,              .column_fill,           .column_span,
-    .break_before,              .break_after,              .break_inside,          .orphans,
-    .widows,                    .font_size_adjust,         .text_align_last,       .text_wrap_style,
-    .shape_outside,             .shape_margin,             .shape_image_threshold, .text_emphasis_style,
-    .text_emphasis_position,    .ruby_position,            .ruby_align,            .text_box_trim,
-    .text_box_edge,             .tab_size,                 .hyphenate_character,   .text_autospace,
-    .white_space_trim,          .wrap_inside,              .zoom,                  .grid_lanes_direction,
-    .grid_lanes_pack,           .fit_tolerance,            .column_rule_style,     .row_rule_style,
-    .font_synthesis_small_caps,
+    .display,                 .position,                  .float,                .clear,
+    .box_sizing,              .width,                     .height,               .min_width,
+    .min_height,              .max_width,                 .max_height,           .margin_top,
+    .margin_right,            .margin_bottom,             .margin_left,          .padding_top,
+    .padding_right,           .padding_bottom,            .padding_left,         .top,
+    .right,                   .bottom,                    .left,                 .border_top_width,
+    .border_right_width,      .border_bottom_width,       .border_left_width,    .border_top_style,
+    .border_right_style,      .border_bottom_style,       .border_left_style,    .overflow_x,
+    .overflow_y,              .visibility,                .pointer_events,       .z_index,
+    .font_size,               .line_height,               .font_family,          .font_weight,
+    .font_style,              .letter_spacing,            .word_spacing,         .text_indent,
+    .text_align,              .text_transform,            .white_space_collapse, .text_wrap_mode,
+    .word_break,              .overflow_wrap,             .direction,            .writing_mode,
+    .text_orientation,        .text_combine_upright,      .baseline_shift,       .alignment_baseline,
+    .list_style_position,     .aspect_ratio,              .content_visibility,   .contain,
+    .contain_intrinsic_width, .contain_intrinsic_height,  .margin_trim,          .appearance,
+    .content,                 .container_type,            .overflow_clip_margin, .overlay,
+    .baseline_source,         .dominant_baseline,         .table_layout,         .flex_direction,
+    .flex_wrap,               .column_gap,                .list_style_type,      .list_style_image,
+    .counter_reset,           .counter_increment,         .counter_set,          .quotes,
+    .line_break,              .hyphens,                   .max_lines,            .unicode_bidi,
+    .row_gap,                 .justify_content,           .align_content,        .align_items,
+    .align_self,              .flex_grow,                 .flex_shrink,          .flex_basis,
+    .order,                   ._webkit_box_orient,        ._webkit_box_align,    ._webkit_box_pack,
+    .justify_self,            .justify_items,             .border_collapse,      .border_spacing,
+    .caption_side,            .grid_template_columns,     .grid_template_rows,   .grid_auto_columns,
+    .grid_auto_rows,          .grid_template_areas,       .grid_auto_flow,       .grid_row_start,
+    .grid_row_end,            .grid_column_start,         .grid_column_end,      .column_count,
+    .column_width,            .column_height,             .column_wrap,          .column_fill,
+    .column_span,             .break_before,              .break_after,          .break_inside,
+    .orphans,                 .widows,                    .font_size_adjust,     .text_align_last,
+    .text_wrap_style,         .shape_outside,             .shape_margin,         .shape_image_threshold,
+    .text_emphasis_style,     .text_emphasis_position,    .ruby_position,        .ruby_align,
+    .text_box_trim,           .text_box_edge,             .tab_size,             .hyphenate_character,
+    .text_autospace,          .white_space_trim,          .wrap_inside,          .zoom,
+    .grid_lanes_direction,    .grid_lanes_pack,           .fit_tolerance,        .column_rule_style,
+    .row_rule_style,          .font_synthesis_small_caps,
 } ++ longhands_of_own_fonts;
 
 /// What a font of the page's own goes by, beside what every text does (style/layout_fonts.zig).
@@ -3429,13 +3444,15 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
             const length = try calculations.size(shift);
             if (length.kind == .length and (length.px != 0 or length.percent != 0 or length.step_count != 0)) break :blk .{ .kind = .length, .length = length };
             break :blk .{ .kind = switch (computed.keyword(.alignment_baseline)) {
-                .text_top => .text_top,
-                .text_bottom => .text_bottom,
-                .middle, .central => .middle,
+                .text_top, .text_before_edge => .text_top,
+                .text_bottom, .text_after_edge => .text_bottom,
+                .middle => .middle,
                 else => .baseline,
             } };
         },
     };
+    if (out.vertical_align.kind == .baseline or out.vertical_align.kind == .length) out.vertical_align.baseline = baselineOf(computed.keyword(.alignment_baseline));
+    out.dominant_baseline = baselineOf(computed.keyword(.dominant_baseline));
     out.baseline_source = switch (computed.keyword(.baseline_source)) {
         .first => .first,
         .last => .last,
