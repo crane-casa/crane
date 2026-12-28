@@ -170,6 +170,8 @@ pub const Collector = struct {
     paragraphs: std.ArrayList(line_order.Paragraph) = .empty,
     /// An inline box with an edge has it on each of its lines.
     has_frames: bool = false,
+    /// Some text has fonts of the page's own and says nothing of how high its lines are: they are as high as each font that is on them has them.
+    mixes_fonts: bool = false,
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
         try self.append(piece);
@@ -458,6 +460,7 @@ pub const Collector = struct {
         // Between two letters or digits of ASCII a line ends in these alone.
         const whole = rules.words != .break_all and rules.strictness != .anywhere;
         if (wrap and style.overflow_wrap != .normal) self.may_split = true;
+        if (style.fonts != null and style.line_height.kind == .normal) self.mixes_fonts = true;
         var it: Passage = .{ .index = index, .font = font, .word = .{ .autospace = font.autospace } };
         // A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
         if (self.letter) |last| if (last.face == face and last.size == font.size) {
@@ -1279,6 +1282,8 @@ const Breaker = struct {
     open: std.ArrayList(Index) = .empty,
     /// Some inline box has its edges on each of its lines (`Collector.has_frames`).
     has_frames: bool = false,
+    /// Some text has fonts of the page's own and says nothing of how high its lines are: they are as high as each font that is on them has them.
+    mixes_fonts: bool = false,
     lines: std.ArrayList(Line) = .empty,
     indents: Indents = .{},
     /// `indents_next`: the lines so far end with one that a float has emptied, and the next has the first one's indent. `behind_break`: the next one is behind a forced break.
@@ -1338,6 +1343,7 @@ const Breaker = struct {
             .parent_top = parent_top,
             .paragraphs = collector.paragraphs.items,
             .has_frames = collector.has_frames,
+            .mixes_fonts = collector.mixes_fonts,
         };
         try self.lines.ensureTotalCapacity(self.allocator, 4);
     }
@@ -1350,6 +1356,7 @@ const Breaker = struct {
         self.tabs = Font.of(style).tabsOf(style);
         self.has_block = collector.has_block;
         self.has_frames = collector.has_frames;
+        self.mixes_fonts = self.mixes_fonts or collector.mixes_fonts;
         self.paragraphs = collector.paragraphs.items;
     }
 
@@ -2432,6 +2439,29 @@ const Breaker = struct {
         try extent.add(self.allocator, tree, holder, alignment, m.above, m.below);
     }
 
+    /// What the fonts beside the first one that word `p` has letters of add to its line under `line-height: normal`: "When an element contains text that is rendered in more than one font, user agents
+    /// may determine the normal line-height value according to the largest" of them (CSS 2 10.8.1). So Chrome, Firefox and Safari do it (WPT css/CSS2/visudet/line-height-205.html).
+    noinline fn countFonts(self: *const Breaker, extent: *Extent, p: *const Piece) Allocator.Error!void {
+        const tree = self.ctx.tree;
+        const style = tree.get(p.box).style;
+        if (style.fonts == null or style.line_height.kind != .normal) return;
+        const font = Font.of(style);
+        const fonts = font.face.page orelse return;
+        const shown = box_tree.shownOf(tree, self.ctx.reader, p.box).shown;
+        const from = @min(p.from, shown.len);
+        var room: [4]*const text_metrics.Face = undefined;
+        for (fonts.othersIn(shown[from..@min(from + p.len, shown.len)], &room)) |face| {
+            var other = font;
+            other.face = face;
+            const m = metricsOf(style, other);
+            const holder = tree.get(p.box).parent;
+            const its = tree.get(holder);
+            const own = metricsOf(its.style, Font.of(its.style));
+            const alignment: Align = if (its.kind == .inline_box) alignOf(tree, holder, own.above, own.below) else .{};
+            try extent.add(self.allocator, tree, holder, alignment, m.above, m.below);
+        }
+    }
+
     /// What inline box `index`, with its line height, adds to a line.
     fn countBox(self: *const Breaker, extent: *Extent, index: Index) Allocator.Error!void {
         const tree = self.ctx.tree;
@@ -2496,8 +2526,11 @@ const Breaker = struct {
                     const base = atomicBaseline(tree, p.box);
                     try extent.add(self.allocator, tree, p.box, alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
                 },
-                // (In a document that has an element with `display: contents` alone.)
-                .word, .space => if (tree.contents.count() != 0 and !quirky) try self.countAlone(&extent, p.box),
+                .word, .space => {
+                    // (In a document that has an element with `display: contents` alone.)
+                    if (tree.contents.count() != 0 and !quirky) try self.countAlone(&extent, p.box);
+                    if (self.mixes_fonts and p.kind == .word) try self.countFonts(&extent, p);
+                },
                 .forced_break, .close, .out_of_flow, .block, .word_break => {},
             }
         }
