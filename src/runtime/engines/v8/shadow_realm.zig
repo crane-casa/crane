@@ -61,6 +61,9 @@ pub const ShadowRealmCallbackData = struct {
     /// V8's Context::New() initializes harmony_shadow_realm, which can
     /// trigger the callback again for this agent.
     in_callback: bool = false,
+    /// What the agent's ShadowRealms' globals are made from: made for its first,
+    /// OWNED (`globalTemplate`).
+    global_template: ?*ffi.ObjectTemplate = null,
 };
 
 /// The ShadowRealm data of the agent whose isolate this is, if it has any.
@@ -127,14 +130,12 @@ fn shadowRealmContextCallback(initiator_context_ptr: ?*anyopaque) callconv(.c) ?
     else
         null;
 
-    // Create a context for the ShadowRealm from the snapshot
-    // Using a snapshot context is required because Context::New crashes inside
-    // the ShadowRealm callback due to V8's internal state.
-    //
-    // We use context index 0. V8's ShadowRealm implementation correctly filters out
-    // host objects (document, window, etc.) from the global scope per TC39 spec.
-    // ShadowRealm only exposes JavaScript built-ins, not Web APIs.
-    // The ShadowRealm semantics (isolation, wrapped functions) are handled by V8 itself.
+    // The ShadowRealm's context, around a global of its own kind
+    // (`globalTemplate`): the snapshot's contexts are a Window's, whose members a
+    // ShadowRealm's global has none of (HTML, ShadowRealmGlobalScope). The
+    // ShadowRealm semantics (isolation, wrapped functions) are handled by V8
+    // itself. Blink makes its context so too (shadow_realm_context.cc,
+    // v8::Context::New with a global template).
     //
     // [window_agent_microtask_queues] So it is made with the initiator's
     // queue - its window agent's, or the isolate's default (lane mtq1, GH
@@ -142,8 +143,8 @@ fn shadowRealmContextCallback(initiator_context_ptr: ?*anyopaque) callconv(.c) ?
     // (HTML: a ShadowRealm global's relevant agent is its principal's), and a
     // context made with the default one would run them at another window
     // agent's checkpoint, out of order with the initiator's.
-    const context = ffi.v8_Context_NewFromSnapshotAtWithMicrotaskQueue(isolate, 0, microtask_queue) orelse {
-        std.log.err("[ShadowRealm] Failed to create context from snapshot", .{});
+    const context = ffi.v8_Context_NewWithGlobalTemplate(isolate, globalTemplate(data, isolate), microtask_queue) orelse {
+        std.log.err("[ShadowRealm] Failed to create its context", .{});
         return null;
     };
     // OWNED, like every v8_* return (AGENTS.md, the C++ seam): the
@@ -213,6 +214,21 @@ fn shadowRealmContextCallback(initiator_context_ptr: ?*anyopaque) callconv(.c) ?
     return global_context;
 }
 
+/// The template of a ShadowRealm's global in the agent of `data`: a plain object
+/// with the interface objects that a Window has, each made when a script first reads
+/// it. TODO(shadowrealm-global-scope): those that are exposed to ShadowRealms, and no
+/// others.
+fn globalTemplate(data: *ShadowRealmCallbackData, isolate: *ffi.Isolate) *ffi.ObjectTemplate {
+    return data.global_template orelse {
+        const template = ffi.v8_ObjectTemplate_New(isolate);
+        // realm_global.attach wraps the global and its proxy, as every realm's.
+        ffi.v8_ObjectTemplate_SetInternalFieldCount(template, @import("interface.zig").GLOBAL_INTERNAL_FIELD_COUNT);
+        @import("interface_bindings.zig").installExposedConstructs(.Window, template);
+        data.global_template = template;
+        return template;
+    };
+}
+
 /// Give the ShadowRealm's context `shadow` the security token of its
 /// initiator context `initiator` (both BORROWED). The token goes across in
 /// the adapter's C++ and no handle is made: read through
@@ -279,6 +295,7 @@ pub fn deinitializeShadowRealmSupport(data: *ShadowRealmCallbackData) void {
     }
     const count = data.tracked_realms.count();
     data.tracked_realms.deinit();
+    if (data.global_template) |template| ffi.v8_ObjectTemplate_Dispose(template);
 
     std.log.info("[ShadowRealm] Cleaned up {d} tracked ShadowRealm contexts (total created: {d})", .{ count, data.total_created });
 

@@ -230,11 +230,13 @@ pub const Profile = struct {
 
     /// The Profile's thread under memory pressure: its HTTP cache gives
     /// memory back (HttpCache.releaseMemory, Chrome's
-    /// MemBackendImpl::OnReleaseMemory).
+    /// MemBackendImpl::OnReleaseMemory), and at a critical notice its heap
+    /// what is free in it, that among it (a Browser's own heap:
+    /// platform_events.zig `relieve`).
     fn releaseMemory(context: *anyopaque, level: platform.MemoryPressureLevel) void {
         const scope: *runtime.BrowserScope = @ptrCast(@alignCast(context));
-        const network = scope.existing(fetch.network.NetworkContext) orelse return;
-        if (network.http_cache) |cache| cache.releaseMemory(level);
+        if (scope.existing(fetch.network.NetworkContext)) |network| if (network.http_cache) |cache| cache.releaseMemory(level);
+        if (level == .critical) if (scope.existingHeapEngine()) |heap| heap.relieveSharedPressure();
     }
 
     /// NetworkContext.configureShared made the HTTP cache: its disk level in
@@ -290,7 +292,7 @@ pub const Profile = struct {
     /// its scope - no Browser reaches it any more.
     pub fn release(self: *Profile) void {
         if (!self.letGo()) return;
-        self.writeWhatItKeeps();
+        self.writeWhatItKeeps(.all);
         self.scope.deinit();
         self.allocator.destroy(self.scope);
         if (self.profile_dir) |dir| self.allocator.free(dir);
@@ -301,7 +303,14 @@ pub const Profile = struct {
     /// (Browser.leave): the last one's writes what the Profile keeps, and
     /// nothing of it is freed.
     pub fn leave(self: *Profile) void {
-        if (self.letGo()) self.writeWhatItKeeps();
+        if (self.letGo()) self.writeWhatItKeeps(.some);
+    }
+
+    /// The process ends while the thread of a Browser of this Profile's runs a script that nothing stops
+    /// (BrowserHost.leaveBehindIfStuck): that holder never lets go, and what the Profile keeps is written
+    /// without it.
+    pub fn writeBesideStuckPage(self: *Profile) void {
+        self.writeWhatItKeeps(.some);
     }
 
     /// A holder less: whether it was the last.
@@ -311,8 +320,9 @@ pub const Profile = struct {
         return before == 1;
     }
 
-    /// The Profile's end as far as somebody sees it who opens it again.
-    fn writeWhatItKeeps(self: *Profile) void {
+    /// The Profile's end as far as somebody sees it who opens it again. `workers`: whether all of its
+    /// workers have to end first, or those that do (WorkerRegistry.joinThoseThatEnd).
+    fn writeWhatItKeeps(self: *Profile, workers: enum { all, some }) void {
         // The workers it hosts end first - terminated, then joined - while
         // its thread still hears their ends (SharedWorkerManager.Home): no
         // Browser is left to own one, and the scope's memory must outlive
@@ -320,7 +330,10 @@ pub const Profile = struct {
         // design 2.4).
         if (self.scope.existing(html.WorkerRegistry)) |registry| {
             registry.terminateAll();
-            registry.joinAll();
+            switch (workers) {
+                .all => registry.joinAll(),
+                .some => registry.joinThoseThatEnd(),
+            }
         }
         // Its thread next: no commit runs from here, and a timer still
         // armed is dropped - the flush below writes what it would have - and

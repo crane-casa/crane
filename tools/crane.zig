@@ -740,6 +740,7 @@ pub fn stopServing(logger: *Logger, host: ?*BrowserHost, servers: *Servers) void
     if (comptime devtools.enabled) {
         if (servers.devtools) |s| s.endPages();
     }
+    if (host) |h| _ = h.leaveBehindIfStuck();
     if (comptime devtools.enabled) {
         if (servers.mcp) |h| {
             h.stop();
@@ -1000,6 +1001,7 @@ pub fn main(init: std.process.Init) !u8 {
     };
     var process = try browser_mod.Process.init(.{ .runs_pages = !options.process_per_tab });
     defer process.deinit();
+    if (options.opensSecurePage()) process.expectSecureConnection();
 
     if (options.smoke_crash_script) {
         crash_handler.setEntry(.cli);

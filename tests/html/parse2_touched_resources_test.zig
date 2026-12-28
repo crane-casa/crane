@@ -88,7 +88,7 @@ fn oneChangeReadsOneElement() !void {
         try page.settle();
         inline for (.{
             "line.className = 'pic'",
-            "line.style.color = 'red'",
+            "line.style.cursor = 'pointer'",
             "line.className = 'pic gen'",
             "document.body.append(Object.assign(document.createElement('span'), { textContent: 'x' }))",
         }) |change| {
@@ -102,6 +102,9 @@ fn oneChangeReadsOneElement() !void {
             try testing.expect(read > 0 and read <= 24);
         }
         try testing.expectEqual(@as(usize, 1), try images(page));
+        // A new style that names no other image and no other font is none to look at (GitHub #1928).
+        try after(page, "line.style.color = 'red'");
+        try testing.expectEqual(@as(usize, 0), try reads(page));
     }
 }
 

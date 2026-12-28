@@ -94,6 +94,8 @@ pub const Site = struct {
     listener: LoopbackListener,
     thread: ?std.Thread = null,
     active: std.atomic.Value(u32) = .init(0),
+    /// Connections that were made, whether anything was asked on them or not.
+    connections: std.atomic.Value(u32) = .init(0),
 
     pub fn start(allocator: Allocator, pages: []const Page) !*Site {
         const self = try allocator.create(Site);
@@ -116,6 +118,7 @@ pub const Site = struct {
 
     fn serve(self: *Site) void {
         while (self.listener.accept()) |stream| {
+            _ = self.connections.fetchAdd(1, .acq_rel);
             _ = self.active.fetchAdd(1, .acq_rel);
             const thread = std.Thread.spawn(.{}, answerAndClose, .{ self, stream }) catch {
                 _ = self.active.fetchSub(1, .acq_rel);

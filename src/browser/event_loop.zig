@@ -105,8 +105,8 @@ pub const EventLoop = struct {
     /// While a drain walks `tasks` (`drainTasks`): the slots it already took
     /// a task out of and has not compacted - `[drain_kept, drain_read)`,
     /// stale copies of tasks that ran or were dropped - which
-    /// `discardDocumentTasks` must not read. Both 0, and `draining` false,
-    /// between drains.
+    /// `discardDocumentTasks` and `leave` must not read. Both 0, and
+    /// `draining` false, between drains.
     drain_kept: usize = 0,
     drain_read: usize = 0,
     draining: bool = false,
@@ -256,6 +256,12 @@ pub const EventLoop = struct {
     /// While a drain walks `input_tasks`: the ones it took out.
     input_read: usize = 0,
 
+    /// While `runPosted` runs what other threads posted: the batch, and how
+    /// many of it are taken. Whoever leaves the loop meanwhile finds the rest
+    /// here (`leave`).
+    batch: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty,
+    batch_read: usize = 0,
+
     /// What runs BETWEEN tasks, ahead of the page's queued ones, in the
     /// order it came (`runBetweenTasks`; GH #220, [ruling busynav1-1]):
     /// - the steps a specification runs in parallel, which Crane runs on
@@ -350,6 +356,10 @@ pub const EventLoop = struct {
     /// When the next page's rest is over, in real monotonic ns; null for none.
     layouts_due_ns: ?i64 = null,
 
+    /// What the loop's owner has to do once the loop has had nothing to run for memory_release.idle_delay_ns: asked once, and
+    /// forgotten then (`releaseMemoryWhenIdle`). A Browser whose last tab closed sets it (Browser.releaseIfNoTabLeft).
+    when_idle: ?WhenIdle = null,
+
     /// The gate the loop asks through: the process's
     /// (memory_release.processGate, over the process's own record), since
     /// the allocator is the process's. A test gives its loop a gate over a
@@ -364,6 +374,13 @@ pub const EventLoop = struct {
     /// with no Browser heap (a test's). BORROWED from the Browser's scope,
     /// which outlives the loop.
     heap: ?*runtime.heap.Engine = null,
+
+    /// The heap of the Browser's Profile, where the network has its bodies and
+    /// its decoders: it is no loop's, so that an idle turn of any of the
+    /// Profile's Browsers gives back what is free in it too
+    /// (`decommitWhenIdle`). Null without a Profile. BORROWED: the Browser
+    /// holds the Profile until after its loop has ended.
+    profile_heap: ?*runtime.heap.Engine = null,
 
     /// The window agent's Browser, whose documents' query indexes an idle
     /// loop frees (`releaseMemoryWhenIdle`). Null for a worker's loop, which
@@ -544,19 +561,31 @@ pub const EventLoop = struct {
     /// come to, as in the turn that the agent was killed in. Who posted it may
     /// wait for it: a host's command (BrowserHost.call), whose caller hears
     /// that the Browser is gone. The page's own tasks stand as they are.
+    ///
+    /// The loop's thread may stand in a task that nothing ends, and another
+    /// thread be here (BrowserHost.leaveBehindIfStuck, GitHub #2053). That task,
+    /// and what ran before it in the same drain or batch, is taken: its entry
+    /// is a stale copy, and what it carried is its own to free.
     pub fn leave(self: *Self) void {
         self.sink.close();
-        dropPosted(&self.tasks);
-        dropPosted(&self.input_tasks);
-        dropPosted(&self.between_tasks);
-        for (0..self.suspended.items.len) |at| dropPosted(&self.suspended.items[at].tasks);
+        while (self.batch_read < self.batch.items.len) {
+            const item = self.batch.items[self.batch_read];
+            self.batch_read += 1;
+            item.drop(item.data);
+        }
+        dropPosted(&self.tasks, 0, self.drain_kept);
+        dropPosted(&self.tasks, self.drain_read, null);
+        dropPosted(&self.input_tasks, self.input_read, null);
+        dropPosted(&self.between_tasks, 0, null);
+        for (0..self.suspended.items.len) |at| dropPosted(&self.suspended.items[at].tasks, 0, null);
     }
 
-    /// Each once: a build that looks for leaks ends the loop behind `leave`.
-    fn dropPosted(tasks: *std.ArrayListUnmanaged(Task)) void {
-        var at: usize = 0;
+    /// Those of `tasks` from `first` on, up to `end` or the last. Each once: a
+    /// build that looks for leaks ends the loop behind `leave`.
+    fn dropPosted(tasks: *std.ArrayListUnmanaged(Task), first: usize, end: ?usize) void {
+        var at = first;
         // (By their places: what one frees may queue another.)
-        while (at < tasks.items.len) : (at += 1) {
+        while (at < end orelse tasks.items.len) : (at += 1) {
             const task = tasks.items[at];
             if (!task.posted) continue;
             tasks.items[at].posted = false;
@@ -972,7 +1001,10 @@ pub const EventLoop = struct {
         // each task ends (allocator-hardening design 3.5; Chrome purges its
         // scheduler-loop quarantine at each task's end, 541ac7163f78).
         if (self.heap) |h| {
-            h.setNow(realMonotonicMs());
+            const now_ms = realMonotonicMs();
+            h.setNow(now_ms);
+            // (What a thread frees there from now on is as old as this turn.)
+            if (self.profile_heap) |of_profile| of_profile.setNow(now_ms);
             h.beginTask();
         }
         defer if (self.heap) |h| h.endTask();
@@ -1304,13 +1336,20 @@ pub const EventLoop = struct {
         // Work waiting for the next turn: not idle.
         if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) return self.memory_idle.worked();
         if (!self.memory_idle.idleTurn(if (self.browser_clock.isReal()) turn_now else realMonotonicNs())) return;
+        if (self.when_idle) |steps| {
+            self.when_idle = null;
+            steps.run(steps.context);
+        }
         // The storage of dead elements goes whatever the gate says: it is megabytes where a page made many.
         if (self.heap) |heap| dom.prepared_elements.letGoOfStorage(runtime.BrowserScope.ofHeap(heap.heap));
         // And of its other objects: the agent's, a worker's too.
         if (self.deferred_teardown) |queue| queue.dead_objects.letGo();
         // The lists queries keep of their documents, first: what they held is
         // returned with the rest ([ruling sel667-49]).
-        if (self.scope) |scope| dom.query_index.releaseAll(scope);
+        if (self.scope) |scope| {
+            dom.query_index.releaseAll(scope);
+            dom.style.restyle_memo.releaseAll(scope);
+        }
         if (!self.memory_gate.idleReleaseMayStart()) return;
         self.letGoOfCaches();
         if (self.memory_gate.release(.idle)) self.memory_idle.released();
@@ -1323,6 +1362,12 @@ pub const EventLoop = struct {
         const heap = self.heap orelse return;
         dom.prepared_elements.forgetAll(runtime.BrowserScope.ofHeap(heap.heap));
     }
+
+    /// Steps on the loop's thread, and what they are for.
+    pub const WhenIdle = struct {
+        context: *anyopaque,
+        run: *const fn (context: *anyopaque) void,
+    };
 
     /// Step 6, the pages' part: the boxes of each one that nobody has asked about
     /// for `layout_rest_ns` go (GitHub #1529), whatever else it does meanwhile, and
@@ -1345,7 +1390,8 @@ pub const EventLoop = struct {
     /// Step 6, the heap's half: on a turn of an idle stretch past
     /// memory_release.idle_delay_ns, decommit the heap's spans that have been
     /// empty for heap.decommit_age_ms (design 5.1: libpas's 1.5 s on Mac),
-    /// on this thread - the node partition has no lock - in slices of
+    /// on this thread - the node partition has no lock - and then those of the
+    /// Profile's heap, in slices of
     /// `decommit_slice_spans` while `decommit_turn_ns` lasts (Chrome keeps
     /// its foreground reclaim to about a millisecond). Asks again when the
     /// next empty span comes of age, on the idle turn the loop wakes for
@@ -1370,15 +1416,22 @@ pub const EventLoop = struct {
         const now_ms = realMonotonicMs();
         if (self.heap_decommit_due_ms) |due| if (@as(i32, @bitCast(now_ms -% due)) < 0) return;
         h.setNow(now_ms);
+        if (self.profile_heap) |of_profile| of_profile.setNow(now_ms);
         self.heap_decommit_due_ms = null;
-        while (true) {
-            const result = h.decommitAged(now_ms, runtime.heap.decommit_age_ms, decommit_slice_spans);
-            if (result.next_due_ms) |due| self.heap_decommit_due_ms = due;
-            if (!result.more) break;
-            if (realMonotonicNs() - now_ns >= decommit_turn_ns) {
-                // The rest on the next idle turn.
-                self.heap_decommit_due_ms = now_ms;
-                break;
+        for ([_]?*runtime.heap.Engine{ h, self.profile_heap }) |either| {
+            const heap = either orelse continue;
+            while (true) {
+                const result = if (heap == h) heap.decommitAged(now_ms, runtime.heap.decommit_age_ms, decommit_slice_spans) else heap.decommitSharedAged(now_ms, runtime.heap.decommit_age_ms);
+                if (result.next_due_ms) |due| {
+                    const is_sooner = if (self.heap_decommit_due_ms) |other| @as(i32, @bitCast(due -% other)) < 0 else true;
+                    if (is_sooner) self.heap_decommit_due_ms = due;
+                }
+                if (!result.more) break;
+                if (realMonotonicNs() - now_ns >= decommit_turn_ns) {
+                    // The rest on the next idle turn.
+                    self.heap_decommit_due_ms = now_ms;
+                    return;
+                }
             }
         }
         if (self.heap_decommit_due_ms == null) self.heap_decommit_idle_done = true;
@@ -1512,22 +1565,25 @@ pub const EventLoop = struct {
     /// Once a task's script reaches the agent's memory limit, the rest of
     /// the batch never runs (`agentKilled`; GH #418).
     fn runPostedWith(self: *Self, classify: Classify, after: AfterTask) bool {
-        var posted: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty;
-        defer posted.deinit(self.allocator);
-        self.sink.takeAll(&posted, self.allocator) catch return false;
-        if (posted.items.len == 0) return false;
+        invariant.assert(self.batch.items.len == 0, @src());
+        self.sink.takeAll(&self.batch, self.allocator) catch return false;
+        if (self.batch.items.len == 0) return false;
+        defer {
+            self.batch.clearAndFree(self.allocator);
+            self.batch_read = 0;
+        }
         // As in a drain: a test's documents are no real ones.
         const real = self.documents_are_real;
         self.documents_are_real = classify == classifyTask;
         defer self.documents_are_real = real;
-        for (posted.items, 0..) |item, i| {
+        while (self.batch_read < self.batch.items.len) {
             // What the page's scheduler raised meanwhile goes first; the turn
             // may be over with it, and the next one's drain has the rest.
             if (self.scheduled.any(.raised)) {
                 @branchHint(.unlikely);
                 self.runRaised(classify, after);
                 if (self.turn_over) {
-                    for (posted.items[i..]) |rest| queueTask(self, taskOfPosted(rest));
+                    for (self.batch.items[self.batch_read..]) |rest| queueTask(self, taskOfPosted(rest));
                     break;
                 }
             }
@@ -1537,10 +1593,11 @@ pub const EventLoop = struct {
             // sink, they are no longer the sink's to drop.
             if (self.agentKilled()) {
                 @branchHint(.unlikely);
-                for (posted.items[i..]) |rest| rest.drop(rest.data);
+                for (self.batch.items[self.batch_read..]) |rest| rest.drop(rest.data);
                 break;
             }
-            const task = taskOfPosted(item);
+            const task = taskOfPosted(self.batch.items[self.batch_read]);
+            self.batch_read += 1;
             if (task.document == null) {
                 self.runTask(task, after);
                 continue;
@@ -1894,8 +1951,8 @@ pub const EventLoop = struct {
         // The tasks queued before the drain began: `drain_read` walks them.
         // Those left waiting are `self.tasks.items[0..drain_kept]`; while a
         // task runs, `[drain_kept, drain_read)` holds none - stale copies
-        // (nothing reads the queue's tasks during a drain but the drain and
-        // `discardDocumentTasks`, which skips that range; nothing but a
+        // (nothing reads the queue's tasks during a drain but the drain,
+        // `discardDocumentTasks` and `leave`, which skip that range; nothing but a
         // drain and `deinit` removes from it, and queueing appends past
         // `end`, where the walk never goes).
         const end = self.tasks.items.len;
@@ -3587,6 +3644,67 @@ test "a loop that leaves with its process drops what other threads posted, taken
     try testing.expect(own.dropped);
     try testing.expect(!taken.dropped and !urgent.dropped and !posted.dropped);
     try testing.expectEqualStrings("", log.items);
+}
+
+/// A loop's posted tasks when it is left while it runs one: whoever ends the program does this from another
+/// thread, while the loop's own stands in a script.
+const LeftInTask = struct {
+    ordered: Ordered,
+    loop: *EventLoop,
+    killed: *std.atomic.Value(bool),
+    behind: *Ordered,
+    /// Whether `behind` was dropped by who left the loop: the task that stands may never end.
+    told: bool = false,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *LeftInTask = @ptrCast(@alignCast(data.?));
+        Ordered.run(&self.ordered);
+        self.killed.store(true, .release);
+        self.loop.leave();
+        self.told = self.behind.dropped;
+        self.behind.dropped = false;
+    }
+
+    fn drop(data: ?*anyopaque) void {
+        const self: *LeftInTask = @ptrCast(@alignCast(data.?));
+        Ordered.drop(&self.ordered);
+    }
+
+    /// What was taken before it was left has run and is not dropped; what comes behind is dropped, once.
+    fn check(way: enum { drain, batch }) !void {
+        var log: std.ArrayListUnmanaged(u8) = .empty;
+        defer log.deinit(testing.allocator);
+        var loop = try testLoop();
+        defer endTestLoop(&loop);
+        var killed: std.atomic.Value(bool) = .init(false);
+        loop.agent_killed = &killed;
+        var input: Ordered = .{ .log = &log, .name = 'i' };
+        var before: Ordered = .{ .log = &log, .name = 'b' };
+        var behind: Ordered = .{ .log = &log, .name = 'h' };
+        var left: LeftInTask = .{ .ordered = .{ .log = &log, .name = 'l' }, .loop = &loop, .killed = &killed, .behind = &behind };
+        _ = loop.taskSink().post(.{ .run = &Ordered.run, .drop = &Ordered.drop, .data = &input, .source = .user_input });
+        _ = loop.taskSink().post(before.posted());
+        _ = loop.taskSink().post(.{ .run = &run, .drop = &drop, .data = &left, .source = .internal });
+        _ = loop.taskSink().post(behind.posted());
+        switch (way) {
+            .drain => {
+                loop.takePosted();
+                try testing.expect(loop.drainTasks(TestDocument.classify, noCheckpoint));
+            },
+            .batch => try testing.expect(loop.runPostedWith(TestDocument.classify, noCheckpoint)),
+        }
+        try testing.expectEqualStrings("ibl", log.items);
+        try testing.expect(!input.dropped and !before.dropped and !left.ordered.dropped);
+        try testing.expect(left.told and !behind.dropped);
+    }
+};
+
+test "a loop that is left while a task of its drain runs drops what the drain has not come to, and not what it ran" {
+    try LeftInTask.check(.drain);
+}
+
+test "a loop that is left while it runs what other threads posted drops what it has not come to, and not what it ran" {
+    try LeftInTask.check(.batch);
 }
 
 test "the steps between tasks stop once one of them kills the agent: the urgent posts behind it stay for the loop's end to drop" {

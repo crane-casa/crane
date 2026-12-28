@@ -1433,10 +1433,11 @@ pub const WebSocketNetworkOptions = extern struct {
     /// parsed once for the Browser. BORROWED until releaseWebSocket. Null:
     /// the CA bundle above, or the system's, as curl's CA file.
     trust_store: ?*anyopaque = null,
-    /// Whether the handshake may go out on a connection to `address`, at
-    /// `port`: asked once there is one, before a byte of it (Local Network
-    /// Access 3.3). Not asked of a connection to a proxy, whose address is no
-    /// server's. Null: every one may. The context is BORROWED until
+    /// Whether the handshake may go to `address`, at `port` (Local Network
+    /// Access 3.3): asked of each address of the server's before there is a
+    /// connection to it, and of the one that there is before a byte goes out.
+    /// Where it may not, the next address is tried. Not asked of a
+    /// proxy's address, which is no server's. Null: every one may. The context is BORROWED until
     /// releaseWebSocket; the answer comes on the caller's thread.
     may_reach: ?*const fn (context: ?*anyopaque, address: Bytes, port: u16) callconv(.c) bool = null,
     may_reach_context: ?*anyopaque = null,
@@ -1668,12 +1669,23 @@ pub const TrustAnchorSink = extern struct {
 /// store beside its root store, whose distrust wins
 /// (net/cert/internal/system_trust_store.cc; bssl TrustStoreCollection).
 /// Any thread; may block on the OS (macOS reads its trust settings domains
-/// through Security.framework; Linux reads a bundle file). Where the
-/// capability is unsupported (iOS; -Dplatform-without=system_trust_store)
+/// through Security.framework; Linux reads a bundle file): what of them takes
+/// long, `readTrustAnchorsAhead` reads before. Where the capability is unsupported (iOS; -Dplatform-without=system_trust_store)
 /// nothing is handed: a Browser's connections trust its extra anchors alone.
 pub inline fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*BrowserPlatform, sink: TrustAnchorSink) void {
     if (comptime capabilities.system_trust_store == .unsupported) return;
     return impl.systemTrustAnchors(allocator, browser, sink);
+}
+
+/// Read ahead what takes long to read of the trust store, on a thread of its
+/// own: `systemTrustAnchors` then finds it, or waits for what is left of it.
+/// For a program that knows it will speak TLS, or most likely will: a client
+/// has come. The thread, OWNED until `joinThread`, for the one who asks first;
+/// null for every other, and on a platform whose store is read in no time.
+/// Any thread.
+pub inline fn readTrustAnchorsAhead() ?Thread {
+    if (comptime capabilities.system_trust_store == .unsupported) return null;
+    return impl.readTrustAnchorsAhead();
 }
 
 // ============================================================================
