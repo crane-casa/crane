@@ -76,6 +76,9 @@ fn looksForEach(count: u32, comptime has_process: bool) !Looks {
     defer if (has_process) rig.deinit();
     var fetches: AgentFetches = .init(testing.allocator);
     defer fetches.deinit();
+    // (A Browser's: no document of it ends here.)
+    const owners: std.atomic.Value(u64) = .init(1);
+    fetches.owners = &owners;
     var tally: Tally = .{};
     for (0..count) |i| {
         var buffer: [64]u8 = undefined;
@@ -105,6 +108,8 @@ fn looksOverHttp2(count: u32) !Looks {
     try context.configure(.{ .ca_bundle_path = h2.root_pem });
     var fetches: AgentFetches = .init(testing.allocator);
     defer fetches.deinit();
+    const owners: std.atomic.Value(u64) = .init(1);
+    fetches.owners = &owners;
     var tally: Tally = .{};
     var buffer: [64]u8 = undefined;
     for (0..count) |_| try askFor(&fetches, &context, &tally, try server.url(&buffer, "/one"));

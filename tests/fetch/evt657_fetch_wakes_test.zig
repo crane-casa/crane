@@ -230,21 +230,21 @@ test "evt657 wakes: the loop may sleep as long as it likes for a relay and an an
     try ask(&fetches, &worker, &client);
     try testing.expectEqual(@as(?u64, null), fetches.sleepBoundMs());
     // A step that was taken may be what another fetch waits for: one more look.
-    fetches.stirred = true;
+    fetches.moved = true;
     try testing.expectEqual(@as(?u64, 1), fetches.sleepBoundMs());
     try testing.expect(!fetches.pump());
     try testing.expectEqual(@as(?u64, null), fetches.sleepBoundMs());
     // A keepalive request whose page has gone runs on for `kept_limit_ms`, and `sweep` ends it then: the loop has to turn for that.
-    fetches.live.items[0].kept_since_ms = 0;
+    fetches.oldest().?.kept_since_ms = 0;
     fetches.kept_limit_ms = 0;
     try testing.expectEqual(@as(?u64, 0), fetches.sleepBoundMs());
     fetches.kept_limit_ms = std.math.maxInt(i64);
     try testing.expect(fetches.sleepBoundMs().? > std.time.ms_per_day);
-    fetches.live.items[0].kept_since_ms = null;
+    fetches.oldest().?.kept_since_ms = null;
     // The wait for another fetch's response in the HTTP cache has no word of its own.
-    fetches.live.items[0].awaiting_http_cache = true;
+    fetches.oldest().?.awaiting_http_cache = true;
     try testing.expectEqual(@as(?u64, 1), fetches.sleepBoundMs());
-    fetches.live.items[0].awaiting_http_cache = false;
+    fetches.oldest().?.awaiting_http_cache = false;
     worker.answer(.network_error);
     while (fetches.pump()) {}
 }
@@ -319,7 +319,7 @@ test "evt657 wakes: an answer that waits for a place to be parsed in asks for on
     var client: Client = .{};
     defer client.deinit();
     _ = try AsyncFetch.startStreaming(testing.allocator, request, .{}, &fetches, client.client());
-    const asked = fetches.live.items[0];
+    const asked = fetches.oldest().?;
     const waiting: give_up.Deadline = .default();
     while (asked.job.orb_whole == null) {
         if (!waiting.on("the check to need the whole body")) return error.TestUnexpectedResult;
