@@ -6922,7 +6922,7 @@ noinline fn isAsItWas(prepared: *const Prepared, node: *NodeBase) ?*ElementStyle
 }
 
 /// `readStyleIn`'s `must_resolve` of one style, but for the number of the one above.
-inline fn isCurrentIn(prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, cached: *const element_style.Cached) bool {
+fn isCurrentIn(prepared: *const Prepared, element: *runtime.Instance, node: *NodeBase, cached: *const element_style.Cached) callconv(hot) bool {
     return !cached.@"volatile" and cached.validFor(prepared.key, hasFocus(prepared.engine, prepared.focused_element, &prepared.key, element, node)) and cached.animations == preparedComponent(prepared, element);
 }
 
