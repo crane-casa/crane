@@ -34,10 +34,26 @@ pub const Shown = struct {
 
     /// Make this what `own` shows under `transform`, in `language` (HTML 3.2.6.2). `word`: what of a word stands before it.
     pub fn of(self: *Shown, allocator: Allocator, own: []const u8, transform: TextTransform, language: []const u8, word: WordState) Allocator.Error!void {
+        return self.make(allocator, own, transform, false, language, word);
+    }
+
+    /// The same of a text that is combined into one upright letter: "If the combined text consists of more than one typographic character unit, then any full-width
+    /// typographic character units must first be converted to their non-full-width counterparts by reversing the algorithm defined for text-transform: full-width"
+    /// (CSS Writing Modes 4 9.1.3.1).
+    pub fn ofCombined(self: *Shown, allocator: Allocator, own: []const u8, transform: TextTransform, language: []const u8, word: WordState) Allocator.Error!void {
+        var letters: usize = 0;
+        var codepoints = infra.wtf8.codePoints(std.mem.trim(u8, own, " \t\n\r\x0c"));
+        while (codepoints.next()) |cp| letters += @intFromBool(unicode_case.combiningClass(cp) == 0);
+        var kept = transform;
+        kept.full_width = transform.full_width and letters <= 1;
+        return self.make(allocator, own, kept, letters > 1, language, word);
+    }
+
+    fn make(self: *Shown, allocator: Allocator, own: []const u8, transform: TextTransform, narrows: bool, language: []const u8, word: WordState) Allocator.Error!void {
         self.text.clearRetainingCapacity();
         self.starts.clearRetainingCapacity();
         try self.text.ensureTotalCapacity(allocator, own.len);
-        const simple = !transform.full_width and !transform.full_size_kana;
+        const simple = !narrows and !transform.full_width and !transform.full_size_kana;
         if (simple and (transform.case == .uppercase or transform.case == .lowercase)) {
             // One byte for each in either case. (Turkish has another "I" for "i".)
             const has_own_i = unicode_case.map(&.{'i'}, 0, .upper, language).points[0] != 'I';
@@ -63,7 +79,7 @@ pub const Shown = struct {
             for (mapping.points[0..mapping.len]) |cased| {
                 // The case first, then the width, then the kana (2.1).
                 var point = cased;
-                if (transform.full_width and point != ' ') point = unicode_case.fullWidth(point);
+                if (transform.full_width and point != ' ') point = unicode_case.fullWidth(point) else if (narrows) point = unicode_case.narrow(point);
                 if (transform.full_size_kana) point = css.text_transform.fullSizeKana(point);
                 var encoded: [4]u8 = undefined;
                 // (A scalar value or a surrogate.)

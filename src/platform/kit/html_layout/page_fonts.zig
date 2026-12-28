@@ -308,7 +308,7 @@ fn scaled(face: *const platform.LayoutFace, units: u16) u16 {
 const testing = std.testing;
 
 /// Fonts whose advances are one number each, of the characters `from` to `to`.
-const TestFonts = struct {
+pub const TestFonts = struct {
     fonts: LayoutFonts,
     faces: [3]platform.LayoutFace = undefined,
     advances: [3]platform.FontAdvances = undefined,
@@ -320,7 +320,7 @@ const TestFonts = struct {
 
     const Of = struct { units: u16, from: u8 = 0, to: u8 = 0xFF, scale: f32 = 1, behind: u8 = 0, ranges: []const platform.LayoutFace.Range = &.{.{ .first = 0, .last = 0x10FFFF }}, pairs: platform.FontPairs = .{}, ligatures: platform.FontLigatures = .{}, takes: bool = true };
 
-    fn init(self: *TestFonts, of: []const Of) void {
+    pub fn init(self: *TestFonts, of: []const Of) void {
         for (of, 0..) |one, i| {
             for (&self.pages[i][0], 0..) |*units, character| units.* = if (character >= one.from and character <= one.to) one.units else platform.FontAdvances.absent;
             self.advances[i] = .{ .tops = &.{1}, .pages = &self.pages[i], .average = 900, .widest = 3000, .pairs = one.pairs, .ligatures = one.ligatures };
@@ -329,7 +329,7 @@ const TestFonts = struct {
         self.fonts = .{ .faces = self.faces[0..of.len], .functions = &functions, .allocator = testing.allocator };
     }
 
-    fn deinit(self: *TestFonts) void {
+    pub fn deinit(self: *TestFonts) void {
         if (self.fonts.free_made) |its| its(self.fonts.made.?);
     }
 

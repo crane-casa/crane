@@ -2992,7 +2992,8 @@ pub const Builder = struct {
     /// Where a text of an element of `style` stands that is one upright letter in `parent`: "similar to the contents of an inline-block box with a horizontal writing mode and a line-height of 1em
     /// [...] the effective size of the composition is assumed to be 1em square" (CSS Writing Modes 4 9.1.2). Nobody's box of that size, and the turned one in it. (What is wider than the square is
     /// drawn as wide as it is: paint.zig `letters`.)
-    noinline fn combined(self: *Builder, parent: Index, style: *const LayoutStyle) Allocator.Error!Index {
+    noinline fn combined(self: *Builder, parent: Index, style: *const LayoutStyle, text: LayoutNode) Allocator.Error!Index {
+        const fonts = self.fontsOfCombined(style, text);
         var value = anonymousStyle(style);
         value.space = 0;
         value.writing_mode = .horizontal_tb;
@@ -3006,12 +3007,34 @@ pub const Builder = struct {
         value.text_indent = .fixed(0);
         value.text_align = .center;
         value.text_wrap_mode = .nowrap;
+        value.fonts = fonts;
         const own = value;
         turn_mod.turnStyle(&value, self.space);
         const kept = try self.tree.styles.intern(self.allocator, &value);
         const box = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .atomic_inline, .style = kept });
         if (self.offered) |offered| if (offered.holds(parent)) try offered.inner.append(self.reader.scratch, box);
         return self.turnedInside(box, &own);
+    }
+
+    /// The fonts of combined text `node`: those of its style, or the same with letters of theirs that are so narrow that all of it stands in the square ("the UA
+    /// must fit the contents within 1em [...] by using [...] half-width, third-width, and/or quarter-width glyphs", 9.1.3).
+    fn fontsOfCombined(self: *Builder, style: *const LayoutStyle, node: LayoutNode) ?*platform.LayoutFonts {
+        const fonts = style.fonts orelse return null;
+        const read: text_metrics.Text = if (style.text_transform == .none) .same(self.reader.text(node)) else self.reader.shownText(node, .none);
+        const text = std.mem.trim(u8, read.shown, " \t\n\r\x0c");
+        var value = style.*;
+        value.letter_spacing = 0;
+        const room = style.font_size + 1.0 / 64.0;
+        if (text.len == 0 or text_metrics.Font.of(&value).width(text) <= room) return fonts;
+        var count: usize = 0;
+        var rest = text;
+        while (rest.len != 0) : (count += 1) {
+            if (count == 4) return fonts;
+            rest = rest[text_metrics.letterLength(rest)..];
+        }
+        if (count < 2) return fonts;
+        value.fonts = fonts.narrow[count - 2] orelse return fonts;
+        return if (text_metrics.Font.of(&value).width(text) <= room) value.fonts else fonts;
     }
 
     /// Whether text box `index` is one upright letter (`combined`).
@@ -3787,7 +3810,7 @@ pub const Builder = struct {
                 }
                 // (One in an element without a box is on the lines of what is around that.)
                 const is_one = parent_style.combines and self.space.crosses;
-                const holder = if (is_one) try self.combined(parent, parent_style) else parent;
+                const holder = if (is_one) try self.combined(parent, parent_style, child) else parent;
                 const own_style = if (is_one) self.tree.get(holder).style else parent_style;
                 self.tree.styles.retain(own_style);
                 const index = try self.append(holder, .{ .node = child, .node_kind = .text, .kind = .text, .style = own_style });

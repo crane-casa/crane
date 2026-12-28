@@ -1106,12 +1106,16 @@ fn shownText(context: ?*anyopaque, id: LayoutNode, by: LayoutNode) callconv(.c) 
     }) orelse return as_it_is;
     defer held.release();
     const transform = (Read{ .style = held.style }).textTransform();
-    if (transform.isNone()) return as_it_is;
+    const is_combined = combinesText(.{ .style = held.style });
+    if (transform.isNone() and !is_combined) return as_it_is;
     const language = laidOutLanguage(bridge.getNodeBase(styled) orelse return as_it_is);
+    const word: shown_text.WordState = if (is_text and transform.case == .capitalize) shown_text.wordBefore(node, source) else .{};
     const result = if (option_list.isSelect(node) and resolved.pseudo == .none)
         source.shown.ofLines(source.allocator, own.slice(), transform, language)
+    else if (is_combined)
+        source.shown.ofCombined(source.allocator, own.slice(), transform, language, word)
     else
-        source.shown.of(source.allocator, own.slice(), transform, language, if (is_text and transform.case == .capitalize) shown_text.wordBefore(node, source) else .{});
+        source.shown.of(source.allocator, own.slice(), transform, language, word);
     result catch {
         noteOutOfMemory(source);
         return as_it_is;
@@ -3072,6 +3076,14 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     };
 }
 
+/// Whether each text of an element is one upright letter of a line that goes down (CSS Writing Modes 4 9.1).
+fn combinesText(computed: Read) bool {
+    return computed.keyword(.text_combine_upright) == .all and switch (computed.keyword(.writing_mode)) {
+        .vertical_rl, .vertical_lr => true,
+        else => false,
+    };
+}
+
 /// What `font-variant-caps: word` asks of a font without the letters for it (CSS Fonts 4 6.6: `petite-caps` is `small-caps` then, and `unicase` the capitals in their size; `titling-caps` has nothing
 /// that stands for it).
 pub fn capitalsOf(word: []const u8) LayoutStyle.Capitals {
@@ -3289,7 +3301,9 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .upright => .upright,
         else => .mixed,
     };
-    out.combines = (out.writing_mode == .vertical_rl or out.writing_mode == .vertical_lr) and computed.keyword(.text_combine_upright) == .all;
+    out.combines = combinesText(computed);
+    // (What is wide in it may be shown as it is without that: `shownText`.)
+    if (out.combines and out.text_transform == .none) out.text_transform = .other;
     // vertical-align is a shorthand (CSS Inline 3 4.2): alignment-baseline
     // names the baseline, baseline-shift raises or lowers it (sub, super,
     // top, center, bottom, or a length).

@@ -2794,6 +2794,9 @@ pub const LayoutFonts = struct {
     allocator: std.mem.Allocator,
     made: ?*anyopaque = null,
     free_made: ?*const fn (made: *anyopaque) void = null,
+    /// Where the style has a text combined (`LayoutStyle.combines`), the same faces with the narrow letters that each font has for two of them, for three and
+    /// for four in the room of one (`hwid`, `twid`, `qwid`). A font without them has the letters that it has. Held by these.
+    narrow: [3]?*LayoutFonts = @splat(null),
 
     pub const Functions = struct {
         retain: *const fn (fonts: *LayoutFonts) void,
