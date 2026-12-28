@@ -62,7 +62,9 @@ pub fn offsetOf(allocator: Allocator, node: *NodeBase, style: *const ComputedSty
                 };
                 try build.roundRect(0, 0, size.width, size.height, &radii);
             },
-            .shape => |shape| _ = try clip_shapes.outlineFrom(allocator, shape, about, start, &path),
+            // DEPARTURE (docs/deviations.md): a path() that names no box begins in the corner of the element's own, wherever that stands. By 2.1 its 0, 0 is the corner of what the element is in, but for
+            // `offset-position: auto`; Chrome 160, Firefox 162 and Safari 27.3 have it here (WPT css/motion/offset-path-string-*, offset-distance-*).
+            .shape => |shape| _ = try clip_shapes.outlineFrom(allocator, shape, if (shape.data == .path and own.box == .border_box) .{ .width = size.width, .height = size.height } else about, start, &path),
             .url => |url| try elementsPath(allocator, node, url, size, &path),
             .ray => {},
         }
@@ -71,7 +73,9 @@ pub fn offsetOf(allocator: Allocator, node: *NodeBase, style: *const ComputedSty
         const total = path_length.total(commands);
         const distance = lengthOf(allocator, style.get(.offset_distance), total);
         // 2.2.1: a closed one goes round and round, and an open one ends at its ends.
-        const is_closed = commands[commands.len - 1] == .close;
+        // (Behind the end of one the next could begin, where nothing does.)
+        const last = if (commands.len > 1 and commands[commands.len - 1] == .move) commands.len - 2 else commands.len - 1;
+        const is_closed = commands[last] == .close;
         const used = if (is_closed and total > 0 and (distance < 0 or distance > total)) @mod(distance, total) else std.math.clamp(distance, 0, total);
         place = path_length.placeAt(commands, used) orelse .{ .point = .{ .x = size.x, .y = size.y }, .angle = 0 };
     }
@@ -116,8 +120,8 @@ fn alongRay(allocator: Allocator, style: *const ComputedStyle, ray: *const css.m
         .farthest_side => @max(across[0], across[1], down[0], down[1]),
         .closest_corner => std.math.hypot(@min(across[0], across[1]), @min(down[0], down[1])),
         .farthest_corner => std.math.hypot(@max(across[0], across[1]), @max(down[0], down[1])),
-        // Where it meets the edge: nowhere for one that begins on it, or outside.
-        .sides => if (start.x <= 0 or start.y <= 0 or start.x >= box.width or start.y >= box.height) 0 else @min(
+        // Where it meets the edge: nowhere for one that begins outside. (One on an edge goes through the box to the other one, or is of no length: offset-path-ray-019.)
+        .sides => if (start.x < 0 or start.y < 0 or start.x > box.width or start.y > box.height) 0 else @min(
             if (cos > 0) (box.width - start.x) / cos else if (cos < 0) -start.x / cos else std.math.inf(f64),
             if (sin > 0) (box.height - start.y) / sin else if (sin < 0) -start.y / sin else std.math.inf(f64),
         ),
