@@ -60,7 +60,7 @@ pub const Image = union(enum) {
             .light_dark => |pair| return of(asked, pair[if (asked.style.flags.used_color_scheme == .dark) 1 else 0]),
             .image_set => |set| {
                 const candidate = if (asked.pictures.choose) |choose|
-                    choose(asked.pictures.context, &set) orelse return null
+                    choose(asked.pictures.context, set) orelse return null
                 else
                     &set.candidates[css.image_values.select(set.candidates, 1, .{ .context = &.{}, .supports = anyType }) orelse return null];
                 var image = try of(asked, candidate.image) orelse return null;

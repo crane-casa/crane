@@ -638,7 +638,7 @@ pub fn instanceRootOf(use: *NodeBase) ?*NodeBase {
     if (RebuildTask.pending(element)) |task| {
         task.cancel();
         // (What it waits for is in its entry.)
-        rebuild(element) catch |err| log.debug("use shadow tree not built: {}", .{err});
+        rebuild(element, .shown) catch |err| log.debug("use shadow tree not built: {}", .{err});
     }
     return presentRootOf(use);
 }
