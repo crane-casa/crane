@@ -723,3 +723,118 @@ test "a process that calls two fetches alike, or says more of a body than anybod
         try testing.expectEqual(ipc.End.malformed, all.page.channels[0].ended.load(.acquire));
     }
 }
+
+/// Values by chance, most of them ones that mean something here: what a process may say that harm has come to. What is made stands in `arena`.
+const Chance = struct {
+    random: std.Random,
+    arena: std.mem.Allocator,
+    numbers: []const u64,
+    ids: []const messages.ClientId,
+
+    const texts = [_][]const u8{ "", "x", origin, origin ++ "/", origin ++ "/sw.js", origin ++ "/page", "/x", "https://other.example", "https://other.example/", "GET", "POST", "text/javascript", "\xff\xfe\x00", "a\r\nb: c", "https://[" };
+
+    fn of(self: *Chance, comptime T: type, items: []const T) T {
+        return items[self.random.uintLessThan(usize, items.len)];
+    }
+
+    fn any(self: *Chance, comptime T: type) std.mem.Allocator.Error!T {
+        @setEvalBranchQuota(20_000);
+        if (T == messages.ClientId) return self.of(T, self.ids);
+        switch (@typeInfo(T)) {
+            .void => return {},
+            .bool => return self.random.boolean(),
+            .int => return std.math.cast(T, self.of(u64, self.numbers)) orelse self.random.int(T),
+            .float => return if (self.random.boolean()) @floatFromInt(self.random.int(i32)) else std.math.nan(T),
+            .@"enum" => return self.of(T, std.enums.values(T)),
+            .optional => |optional| return if (self.random.boolean()) null else try self.any(optional.child),
+            .pointer => |pointer| {
+                if (pointer.child == u8) return try self.arena.dupe(u8, self.of([]const u8, &texts));
+                const its = try self.arena.alloc(pointer.child, self.random.uintLessThan(usize, 3));
+                for (its) |*item| item.* = try self.any(pointer.child);
+                return its;
+            },
+            .@"struct" => |info| {
+                var its: T = undefined;
+                inline for (info.field_names, info.field_types) |name, Field| @field(its, name) = try self.any(Field);
+                return its;
+            },
+            .@"union" => |info| {
+                const which = self.random.uintLessThan(usize, info.field_names.len);
+                inline for (info.field_names, info.field_types, 0..) |name, Field, i| if (which == i) return @unionInit(T, name, try self.any(Field));
+                unreachable;
+            },
+            else => @compileError("no message of a process has a " ++ @typeName(T)),
+        }
+    }
+
+    /// `process` says a few such things, and all of them are heard, or those before the one that it is ended for.
+    fn say(self: *Chance, process: *Process) !void {
+        for (0..self.random.uintLessThan(usize, 12)) |_| {
+            var said = try self.any(messages.FromProcess);
+            // (Else nearly all are of something that it has not.)
+            if (self.random.uintLessThan(u8, 4) == 0) said = .{ .environment = .{ .number = self.random.uintLessThan(u64, 40) + 1, .client_id = try self.any(messages.ClientId), .kind = .window, .origin = origin, .storage_key = origin, .creation_url = origin ++ "/page", .secure_context = true, .frame_type = .@"top-level", .service_worker = 0, .created = null } };
+            process.away.tell(said);
+        }
+        if (process.channels[1].call(.web_locks, "", allocator)) |answer| allocator.free(answer) else |err| switch (err) {
+            error.Refused, error.Gone => {},
+            error.OutOfMemory => return err,
+        }
+    }
+};
+
+test "whatever a page's process says, or a home, the browser goes on, and so does the page beside it" {
+    var random: std.Random.DefaultPrng = .init(testing.random_seed);
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    for (0..10) |_| {
+        var all: All = undefined;
+        try all.start();
+        defer all.stop();
+        const active = try controlled(&all.browser, &all.page, &all.home);
+        const client = all.page.manager.routeForRealm(&all.page.realm).?.client;
+        var chance: Chance = .{
+            .random = random.random(),
+            .arena = arena.allocator(),
+            .numbers = &.{ 0, 1, 2, 3, 4, 5, 200, 404, active.worker, active.registration, active.environment, std.math.maxInt(u32), std.math.maxInt(u64) },
+            .ids = &.{ all.page.manager.clientIdOf(client).?, sw.registry.uuidOf(@splat(7)) },
+        };
+        for (0..20) |_| {
+            _ = arena.reset(.retain_capacity);
+            var process: Process = undefined;
+            try process.init(&all.browser);
+            defer process.end();
+            try chance.say(&process);
+        }
+        // And one that has the worker, each time that the page asks for it.
+        all.home.end();
+        defer all.home.init(&all.browser) catch @panic("no process");
+        for (0..10) |_| {
+            _ = arena.reset(.retain_capacity);
+            const request = try get("/asked");
+            defer request.deinit();
+            const route = all.page.manager.routeForRealm(&all.page.realm) orelse break;
+            const call = switch (try route.handle(route.context, request, route.client)) {
+                .call, .race => |call| call,
+                .network => break,
+            };
+            defer call.release();
+            var process: Process = undefined;
+            try process.init(&all.browser);
+            defer process.end();
+            const waiting: give_up.Deadline = .default();
+            while (all.browser.asked.load(.acquire) == 0) {
+                if (call.take()) |answer| {
+                    service_worker_fetch.freeAnswer(answer);
+                    break;
+                }
+                try waiting.check("a home to be asked for, or an answer");
+            } else {
+                _ = all.browser.homes.began(all.browser.asked.swap(0, .acq_rel), process.shared);
+                try chance.say(&process);
+            }
+            call.abandon();
+        }
+        try all.page.manager.getRegistrations(client, 9);
+        try all.page.hears("resolve_registrations");
+    }
+}
