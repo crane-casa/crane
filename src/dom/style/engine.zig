@@ -9822,14 +9822,15 @@ fn describeReplayed(res: *const Resolution, node: *NodeBase, taken: []const Matc
 }
 
 /// Debug builds: the full match of an element that took recorded answers
-/// finds the same declarations in the same order and the same generated
-/// pseudo-elements, reads no state that they do not depend on - and leaves no
+/// finds the same declarations in the same order and no generated pseudo-element
+/// that they lack, reads no state that they do not depend on - and leaves no
 /// structure or :has() mark the taken answers did not.
 ///
 /// They may depend on more. A walk has its filter of the names above an element
 /// from the rule on at which it pays, for one element of a path and not for
 /// one before it, so the one that recorded them may have been asked for its
-/// focus by a rule for what is below a class that nothing above it has. The
+/// focus by a rule for what is below a class that nothing above it has, or have a
+/// ::before that such a rule of a scope may make. The
 /// full match has each of the names themselves, whatever the filter says.
 fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *const selector_matching.StateReads) Error!void {
     const taken = res.matched;
@@ -9859,7 +9860,8 @@ fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
         describeReplayed(res, node, taken.items);
         @panic("a shared match took other declarations than the full match");
     }
-    if (res.generated != generated) @panic("a shared match found other generated pseudo-elements than the full match");
+    // (A rule of a scope is one that may match, unless it names what nothing above has: `generatedIn`.)
+    if (generated.with(res.generated) != generated) @panic("a shared match left out a generated pseudo-element that the full match finds");
     if (!std.meta.eql(animated, .{ res.smil_entry, res.smil_computed })) @panic("a shared match took another animation's declarations than the full match");
     if (full.any_focus and !reads.any_focus or full.any_hover and !reads.any_hover or full.any_active and !reads.any_active or
         full.any_target and !reads.any_target or full.@"volatile" and !reads.@"volatile") @panic("a shared match does not depend on a state that the full match read");

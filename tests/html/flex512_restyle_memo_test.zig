@@ -158,3 +158,25 @@ fn keptMatch() !void {
 test "a style that is known leaves no match behind that was kept of the rules before it" {
     try helpers.onFreshThread(keptMatch);
 }
+
+fn scopedBefore() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // The rule asks for a class that nothing above the paragraphs has. In a scope it is taken as one that may match until the names above are asked for, which a
+    // walk does from its second such rule on: the first paragraph has what the others would not have found.
+    try page.run(
+        \\document.head.innerHTML = '<style>@scope (.a) { .gone .x::before { content: "x" } } .on .x { color: rgb(1, 2, 3) }</style>';
+        \\document.body.innerHTML = '<section class=a>' + '<p class=x>word</p>'.repeat(40) + '</section>';
+        \\const section = document.querySelector('section'), last = section.lastChild;
+        \\for (let i = 0; i < 4; i++) {
+        \\  section.classList.toggle('on');
+        \\  section.clientHeight;
+        \\  const said = getComputedStyle(last).color + ' ' + getComputedStyle(last, '::before').content;
+        \\  if (said !== (i % 2 ? 'rgb(0, 0, 0) none' : 'rgb(1, 2, 3) none')) throw new Error(i + ': ' + said);
+        \\}
+    );
+}
+
+test "a rule of a scope for the ::before of an element that nothing above can have may be one of the first element's and not of the next" {
+    try helpers.onFreshThread(scopedBefore);
+}
