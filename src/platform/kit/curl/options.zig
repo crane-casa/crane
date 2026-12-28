@@ -10,6 +10,7 @@
 //! before `apply` returns.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const trust_store = @import("trust.zig");
 const chrome_tls = @import("chrome_tls.zig");
@@ -44,6 +45,16 @@ pub const CURLOPT_NOSIGNAL: c_uint = 99;
 /// CURLOPTTYPE_LONG + 322 (tests/fetch/dns1_resolver_test.zig checks it
 /// against curl.h).
 pub const CURLOPT_QUICK_EXIT: c_uint = 322;
+/// CURLOPTTYPE_LONG + 141, with the crane-casa/curl fork's third value, and CURLOPTTYPE_FUNCTIONPOINT + 163 and CURLOPTTYPE_CBPOINT + 164 with what the
+/// callback answers for no socket (tests/fetch/sites2_early_connection_test.zig checks them against curl.h).
+pub const CURLOPT_CONNECT_ONLY: c_uint = 141;
+pub const CURL_CONNECT_ONLY_POOL: c_long = 3;
+pub const CURLOPT_OPENSOCKETFUNCTION: c_uint = 20163;
+pub const CURLOPT_OPENSOCKETDATA: c_uint = 10164;
+pub const CURL_SOCKET_BAD: c_int = -1;
+/// curl.h's CURLcode values that `endedByAnswer` reads (checked in the same test).
+pub const CURLE_COULDNT_CONNECT: c_uint = 7;
+pub const CURLE_ABORTED_BY_CALLBACK: c_uint = 42;
 /// CURLOPTTYPE_FUNCTIONPOINT + 108 and CURLOPTTYPE_CBPOINT + 109: the SSL
 /// context callback and its data (tests/fetch/trust_store_test.zig checks
 /// them against curl.h).
@@ -355,6 +366,75 @@ pub fn forbidReuse(handle: *anyopaque) void {
 /// retry of a 421. The connection it opens joins the pool as any other.
 pub fn freshConnect(handle: *anyopaque) void {
     _ = curl_easy_setopt(handle, CURLOPT_FRESH_CONNECT, @as(c_long, 1));
+}
+
+/// The transfer on `handle` makes its connection, TLS handshake included, sends no request on it, and leaves it to its pool, where the next transfer that fits
+/// takes it; with such a connection there already it is over at once (the fork's CURL_CONNECT_ONLY_POOL). Whether it can: a system libcurl would send the
+/// request.
+pub fn connectAhead(handle: *anyopaque) bool {
+    if (!trust_store.enabled) return false;
+    return curl_easy_setopt(handle, CURLOPT_CONNECT_ONLY, CURL_CONNECT_ONLY_POOL) == 0;
+}
+
+/// The transfer on `handle` looks its server's name up, which its pool then knows for a while, and opens no socket: it ends as one that cannot connect. Nothing
+/// is looked up where a proxy does that.
+pub fn lookUpAhead(handle: *anyopaque) bool {
+    return curl_easy_setopt(handle, CURLOPT_OPENSOCKETFUNCTION, &opensNone) == 0;
+}
+
+fn opensNone(_: ?*anyopaque, _: c_int, _: ?*anyopaque) callconv(.c) c_int {
+    return CURL_SOCKET_BAD;
+}
+
+/// curl.h's `struct curl_sockaddr`, whose last field is as long as `addrlen` says.
+pub const SocketAddress = extern struct {
+    family: c_int,
+    socktype: c_int,
+    protocol: c_int,
+    addrlen: c_uint,
+    addr: std.c.sockaddr,
+
+    /// The address and the port, the address as text (IPv6 in eight groups, whatever its zeros). Null for one that is of neither IPv4 nor IPv6.
+    pub fn say(self: *const SocketAddress, buffer: *[40]u8) ?struct { address: [:0]const u8, port: u16 } {
+        switch (self.family) {
+            std.c.AF.INET => {
+                const in: *const std.c.sockaddr.in = @ptrCast(@alignCast(&self.addr));
+                const b: [4]u8 = @bitCast(in.addr);
+                return .{ .address = std.fmt.bufPrintSentinel(buffer, "{d}.{d}.{d}.{d}", .{ b[0], b[1], b[2], b[3] }, 0) catch |err| invariant.unexpected(err, @src()), .port = std.mem.bigToNative(u16, in.port) };
+            },
+            std.c.AF.INET6 => {
+                const in: *const std.c.sockaddr.in6 = @ptrCast(@alignCast(&self.addr));
+                var groups: [8]u16 = undefined;
+                for (&groups, 0..) |*group, i| group.* = std.mem.readInt(u16, in.addr[i * 2 ..][0..2], .big);
+                const g = groups;
+                return .{ .address = std.fmt.bufPrintSentinel(buffer, "{x}:{x}:{x}:{x}:{x}:{x}:{x}:{x}", .{ g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7] }, 0) catch |err| invariant.unexpected(err, @src()), .port = std.mem.bigToNative(u16, in.port) };
+            },
+            else => return null,
+        }
+    }
+};
+
+/// Before the transfer on `handle` opens a socket to an address, `allows(context, address, port)` says whether it may; the address is `SocketAddress.say`'s.
+/// Where it may not there is no socket, and nothing goes to that address: curl goes on to the next one of the name at once, and with none left the transfer
+/// ends as one that cannot connect (CURLE_COULDNT_CONNECT). Through a proxy it is the proxy's address, and a connection of the pool has its socket already:
+/// `allows` is not asked of that one. False: no such option. The handle keeps `context`.
+pub fn askBeforeConnecting(handle: *anyopaque, context: *anyopaque, comptime allows: fn (context: *anyopaque, address: [:0]const u8, port: u16) bool) bool {
+    const Opener = struct {
+        fn open(own: ?*anyopaque, _: c_int, asked: ?*SocketAddress) callconv(.c) c_int {
+            const to = asked.?;
+            var buffer: [40]u8 = undefined;
+            if (to.say(&buffer)) |said| if (!allows(own.?, said.address, said.port)) return CURL_SOCKET_BAD;
+            // As curl opens it itself, which sets the rest.
+            return std.c.socket(@intCast(to.family), @intCast(to.socktype), @intCast(to.protocol));
+        }
+    };
+    return curl_easy_setopt(handle, CURLOPT_OPENSOCKETDATA, context) == 0 and curl_easy_setopt(handle, CURLOPT_OPENSOCKETFUNCTION, &Opener.open) == 0;
+}
+
+/// Whether a transfer that was told no can have ended with `result` because of it: by `askBeforeConnecting`'s `allows` of the addresses, or by its pre-request
+/// callback of the connection that it had. Any other end is the server's or the network's.
+pub fn endedByAnswer(result: c_uint) bool {
+    return result == CURLE_COULDNT_CONNECT or result == CURLE_ABORTED_BY_CALLBACK;
 }
 
 /// The pool that `handle`'s transfer joins keeps at most `kept` connections,

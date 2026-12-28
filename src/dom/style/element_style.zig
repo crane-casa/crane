@@ -527,7 +527,7 @@ pub const ElementStyle = struct {
         /// an argument matched against other elements (:nth-child(of S),
         /// :host(S)): what matches on the anchor - its descendants, its
         /// later siblings - may change too (Blink's AffectedByNonSubjectHas;
-        /// invalidation.invalidateHasAnchor applies the sheets' has_outer).
+        /// invalidation.Anchors has what for).
         has_non_subject_anchor: bool = false,
         /// attr() was asked for one of the element's own attributes, whether
         /// it had it or not, for its style, for one of its pseudo-elements',

@@ -20,13 +20,8 @@ const platform = @import("platform");
 /// Configure an existing Harness with custom `tools.ListOptions` and optional
 /// filesystem roots without modifying `server.zig`.
 fn configureOptions(h: *Harness, opts: mcp.tools.ListOptions, roots: ?[]const []const u8) !void {
-    const alloc = h.gpa.allocator();
-    const new_json = try mcp.tools.listJsonWithOptions(alloc, opts);
-    alloc.free(h.mcp_server.tools_json);
-    h.mcp_server.tools_json = new_json;
-    h.mcp_server.protocol.handler.tools_json = new_json;
-    if (h.mcp_server.session.schemas) |*old| old.deinit();
-    h.mcp_server.session.schemas = try std.json.parseFromSlice(std.json.Value, alloc, new_json, .{});
+    if (h.mcp_server.session.made_definitions) |*made| made.deinit(h.gpa.allocator());
+    h.mcp_server.session.made_definitions = null;
     h.mcp_server.session.memory_debugging = opts.memory_debugging;
     h.mcp_server.session.category_network_mocks = opts.category_network_mocks;
     h.mcp_server.session.category_experimental_third_party = opts.category_experimental_third_party;

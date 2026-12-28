@@ -543,14 +543,16 @@ fn PhaseList(comptime F: type) type {
             return self.entries[0..self.len];
         }
 
-        fn append(self: *Self, entry: Entry(F)) void {
+        /// The new entry's bit in a `Mask`; null when it is there already.
+        fn append(self: *Self, entry: Entry(F)) ?Mask {
             for (self.slice()) |existing| {
                 // Once per function: a repeated install (a test that installs again) adds nothing.
-                if (std.meta.eql(existing, entry)) return;
+                if (std.meta.eql(existing, entry)) return null;
             }
             if (self.len == max_generic) std.debug.panic("node_steps: more than {d} generic steps in a phase", .{max_generic});
             self.entries[self.len] = entry;
-            self.len += 1;
+            defer self.len += 1;
+            return @as(Mask, 1) << @intCast(self.len);
         }
     };
 }
@@ -562,6 +564,10 @@ const Passed = packed struct(u32) {
     after: Mask = 0,
 
     const all: Passed = @bitCast(@as(u32, std.math.maxInt(u32)));
+
+    fn add(self: *Passed, steps: Passed) void {
+        self.* = @bitCast(@as(u32, @bitCast(self.*)) | @as(u32, @bitCast(steps)));
+    }
 
     fn none(self: Passed) callconv(hot) bool {
         return @as(u32, @bitCast(self)) == 0;
@@ -586,8 +592,8 @@ const Passed = packed struct(u32) {
 /// steps whose filter's node half they pass, and for each value of its document's the steps whose
 /// document half they pass. A filter's tests must all pass, so the steps a node runs are in both:
 /// two loads and one `and`, and no test per step (a detached div's insertion reads one zero). The
-/// tables are rebuilt by each registration - the same write as the step's, which the hook slot
-/// allows only while the process starts or into a test's override (hook.zig `installing`: a
+/// tables get each step's bits as it is registered - the same write as the step's, which the hook
+/// slot allows only while the process starts or into a test's override (hook.zig `installing`: a
 /// registration after start panics in every build) - so no step registered is ever missing from
 /// them; a Debug build checks them against the steps at every dispatch (`auditTable`).
 fn Lists(comptime F: type) type {
@@ -617,42 +623,21 @@ fn Lists(comptime F: type) type {
             return of_node.both(self.by_document[facts >> Facts.node_bits]);
         }
 
+        /// Registers a step. The tables say of each step by itself whether some facts pass its filter, so a new one sets
+        /// its own bit in them and asks for no other: every start of the program registers them all.
         fn add(self: *Self, phase: Phase, entry: Entry(F)) void {
-            switch (phase) {
-                .before_kind => self.before.append(entry),
-                .after_kind => self.after.append(entry),
-            }
-            for (&self.by_node, 0..) |*passed, facts| passed.* = self.passing(Facts.node_mask, @intCast(facts));
-            for (&self.by_document, 0..) |*passed, facts| passed.* = self.passing(Facts.document_mask, @as(Facts.Set, @intCast(facts)) << Facts.node_bits);
-            self.telling = .{ .before = tellingOf(&self.before, 0), .after = tellingOf(&self.after, 0) };
-            self.telling_named = .{ .before = tellingOf(&self.before, Facts.named), .after = tellingOf(&self.after, Facts.named) };
-            self.detached = .{ .before = detachedOf(&self.before), .after = detachedOf(&self.after) };
-            self.for_data = .{ .before = forDataOf(&self.before), .after = forDataOf(&self.after) };
-        }
-
-        fn detachedOf(list: *const PhaseList(F)) Mask {
-            var mask: Mask = 0;
-            for (list.slice(), 0..) |*entry, i| {
-                if (entry.requires & Facts.connected == 0) mask |= @as(Mask, 1) << @intCast(i);
-            }
-            return mask;
-        }
-
-        fn forDataOf(list: *const PhaseList(F)) Mask {
-            var mask: Mask = 0;
-            for (list.slice(), 0..) |*entry, i| {
-                if (entry.reads_data) mask |= @as(Mask, 1) << @intCast(i);
-            }
-            return mask;
-        }
-
-        /// The steps that may tell somebody and require `facts`.
-        fn tellingOf(list: *const PhaseList(F), facts: Facts.Set) Mask {
-            var mask: Mask = 0;
-            for (list.slice(), 0..) |*entry, i| {
-                if (!entry.tells_nobody and entry.requires & facts == facts) mask |= @as(Mask, 1) << @intCast(i);
-            }
-            return mask;
+            const own: Passed = switch (phase) {
+                .before_kind => .{ .before = self.before.append(entry) orelse return },
+                .after_kind => .{ .after = self.after.append(entry) orelse return },
+            };
+            const of_node = entry.requires & Facts.node_mask;
+            for (&self.by_node, 0..) |*passed, facts| if (@as(Facts.Set, @intCast(facts)) & of_node == of_node) passed.add(own);
+            const of_document = entry.requires & Facts.document_mask;
+            for (&self.by_document, 0..) |*passed, facts| if ((@as(Facts.Set, @intCast(facts)) << Facts.node_bits) & of_document == of_document) passed.add(own);
+            if (!entry.tells_nobody) self.telling.add(own);
+            if (!entry.tells_nobody and entry.requires & Facts.named != 0) self.telling_named.add(own);
+            if (entry.requires & Facts.connected == 0) self.detached.add(own);
+            if (entry.reads_data) self.for_data.add(own);
         }
 
         /// What the generic steps come to that a node with `facts` and `attributes` runs.
@@ -661,20 +646,6 @@ fn Lists(comptime F: type) type {
             const answer = due.tells(self.telling);
             if (answer != .telling or due.both(self.telling_named).none() or attributes.mayHaveNamed(node, &self.telling_names)) return answer;
             return due.without(self.telling_named).tells(self.telling);
-        }
-
-        /// The steps whose filter, as far as `half` goes, `facts` pass.
-        fn passing(self: *const Self, half: Facts.Set, facts: Facts.Set) Passed {
-            return .{ .before = passingOf(&self.before, half, facts), .after = passingOf(&self.after, half, facts) };
-        }
-
-        fn passingOf(list: *const PhaseList(F), half: Facts.Set, facts: Facts.Set) Mask {
-            var mask: Mask = 0;
-            for (list.slice(), 0..) |*entry, i| {
-                const required = entry.requires & half;
-                if (facts & required == required) mask |= @as(Mask, 1) << @intCast(i);
-            }
-            return mask;
         }
     };
 }
@@ -1382,14 +1353,50 @@ pub fn directWritesNow() callconv(hot) bool {
     return !audits or auditing.get().direct;
 }
 
-/// One level's declared steps and the interface that declares them.
-const Declared = struct { kind: Kind, steps: *const Steps, name: []const u8 };
+/// One of the steps that interfaces declare in their OWN impl level, as the field `field` of
+/// `Steps`: the function, the kinds whose level declares it (one step function can serve two, as the
+/// SMIL steps serve the svg element and the animation elements), and the first of those interfaces.
+fn DeclaredStep(comptime field: Field) type {
+    return struct {
+        run: Run,
+        kinds: []const Kind,
+        name: []const u8,
 
-/// Process-wide, written once at start-up (hook.zig): every interface whose OWN impl level
-/// declares steps, for the audit (`installDeclared`). Installed by the interfaces' process start
-/// (Document's installHooks), never computed here: listing them names every interface's steps,
-/// and so links every impl into whatever links this file (src/dom's own tests link no engine).
-var declared: hook.Hook([]const Declared) = .init(&.{});
+        const Run = @typeInfo(@FieldType(Steps, @tagName(field))).optional.child;
+
+        /// Whether the dispatch runs this step for `subject` (`registeredOf`): one of its kinds is
+        /// `subject`'s.
+        fn isFor(step: *const @This(), subject: ?*const runtime.Instance) bool {
+            const instance = subject orelse return false;
+            for (step.kinds) |kind| if (kind.matches(instance)) return true;
+            return false;
+        }
+    };
+}
+
+const Field = std.meta.FieldEnum(Steps);
+
+/// Every step that an interface's OWN impl level declares, each once, for the audit. By step and
+/// not by interface: the audit asks of every node that comes and goes, for each of the sixty-odd
+/// steps, whether it was the node's to run, and to look for its function through all levels each
+/// time was most of what the tests of tests/dom took (GitHub #1943).
+const Declared = struct {
+    insertion: []const DeclaredStep(.insertion) = &.{},
+    removing: []const DeclaredStep(.removing) = &.{},
+    children_changed: []const DeclaredStep(.children_changed) = &.{},
+    post_connection: []const DeclaredStep(.post_connection) = &.{},
+    moving: []const DeclaredStep(.moving) = &.{},
+    cloning: []const DeclaredStep(.cloning) = &.{},
+    child_insertion: []const DeclaredStep(.child_insertion) = &.{},
+    child_removing: []const DeclaredStep(.child_removing) = &.{},
+    child_moving: []const DeclaredStep(.child_moving) = &.{},
+};
+
+/// Process-wide, written once at start-up (hook.zig): the declared steps, for the audit
+/// (`installDeclared`). Installed by the interfaces' process start (Document's installHooks), never
+/// computed here: listing them names every interface's steps, and so links every impl into whatever
+/// links this file (src/dom's own tests link no engine).
+var declared: hook.Hook(Declared) = .init(.{});
 
 /// Install the audit's list of declared steps from the generated interfaces module (a Debug
 /// build's; a release build lists none).
@@ -1398,14 +1405,20 @@ pub fn installDeclared(comptime Interfaces: type) void {
     declared.install(comptime declaredStepsOf(Interfaces));
 }
 
-/// Every interface of `Interfaces` whose OWN impl level declares steps: found through each
+/// Audit the steps that the interfaces of `Interfaces` declare, and no others, until it is restored: a
+/// test's own, of which no node is one, stand for steps that the dispatch skipped.
+pub fn overrideDeclaredForTest(comptime Interfaces: type) @TypeOf(declared).Override {
+    return declared.overrideForTest(comptime declaredStepsOf(Interfaces));
+}
+
+/// The steps that the interfaces of `Interfaces` declare in their OWN impl levels: found through each
 /// generated State's `internal_state` (runtime.FlattenedState), as runtime finds them, so nothing
 /// names an impl.
-fn declaredStepsOf(comptime Interfaces: type) []const Declared {
+fn declaredStepsOf(comptime Interfaces: type) Declared {
     const interfaces = Interfaces;
     comptime {
-        @setEvalBranchQuota(2_000_000);
-        var out: []const Declared = &.{};
+        @setEvalBranchQuota(4_000_000);
+        var levels: []const Level = &.{};
         for (@typeInfo(interfaces).@"struct".decl_names) |decl_name| {
             const member = @field(interfaces, decl_name);
             if (@TypeOf(member) != type) continue;
@@ -1415,9 +1428,32 @@ fn declaredStepsOf(comptime Interfaces: type) []const Declared {
             const Internal = ownInternal(State) orelse continue;
             // hasdecl: a level's impl InternalState (src/webidl/impls/*.zig) - the node types with DOM steps declare node_steps
             if (!@hasDecl(Internal, "node_steps")) continue;
-            out = out ++ &[_]Declared{.{ .kind = Kind.of(State), .steps = &Internal.node_steps, .name = decl_name }};
+            levels = levels ++ &[_]Level{.{ .kind = Kind.of(State), .steps = &Internal.node_steps, .name = decl_name }};
         }
-        const final = out[0..out.len].*;
+        var out: Declared = .{};
+        for (@typeInfo(Declared).@"struct".field_names) |field| @field(out, field) = stepsOf(@field(Field, field), levels);
+        return out;
+    }
+}
+
+/// One level's declared steps and the interface that declares them.
+const Level = struct { kind: Kind, steps: *const Steps, name: []const u8 };
+
+/// The steps that `levels` declare in the field `field`, each once, with all kinds that declare it.
+fn stepsOf(comptime field: Field, comptime levels: []const Level) []const DeclaredStep(field) {
+    comptime {
+        var out: [levels.len]DeclaredStep(field) = undefined;
+        var len: usize = 0;
+        next: for (levels) |level| {
+            const run = @field(level.steps.*, @tagName(field)) orelse continue;
+            for (out[0..len]) |*step| if (step.run == run) {
+                step.kinds = step.kinds ++ &[_]Kind{level.kind};
+                continue :next;
+            };
+            out[len] = .{ .run = run, .kinds = &.{level.kind}, .name = level.name };
+            len += 1;
+        }
+        const final = out[0..len].*;
         return &final;
     }
 }
@@ -1432,20 +1468,10 @@ fn ownInternal(comptime State: type) ?type {
     }
 }
 
-fn implementsKind(node: ?*const NodeBase, kind: Kind) bool {
-    const instance = (node orelse return false).registeredInstance() orelse return false;
-    return kind.matches(instance);
-}
-
-/// Whether the dispatch ran `run` - the `field` step of some kind - for `subject`: one kind that
-/// declares that same function is `subject`'s (one step function can serve two kinds, as the
-/// SMIL steps serve the svg element and the animation elements).
-fn dispatchedFor(subject: ?*const NodeBase, comptime field: []const u8, run: anytype) bool {
-    for (declared.get()) |d| {
-        const declared_step = @field(d.steps.*, field) orelse continue;
-        if (declared_step == run and implementsKind(subject, d.kind)) return true;
-    }
-    return false;
+/// What the kinds of `node` are asked of (`DeclaredStep.isFor`): none for no node, and for one that
+/// no interface holds.
+fn registeredOf(node: ?*const NodeBase) ?*const runtime.Instance {
+    return (node orelse return null).registeredInstance();
 }
 
 fn skippedActed(comptime what: []const u8, name: []const u8) noreturn {
@@ -1514,48 +1540,50 @@ fn auditedInsertionPhase(lists: *const Lists(Insertion), comptime phase: Phase, 
 }
 
 fn auditInsertion(node: *NodeBase) void {
-    for (declared.get()) |d| {
-        if (d.steps.insertion) |run| if (!dispatchedFor(node, "insertion", run) and run(node)) skippedActed("insertion", d.name);
-        if (d.steps.child_insertion) |run| if (node.parent_node) |p| if (!dispatchedFor(p, "child_insertion", run) and run(node, p)) skippedActed("child insertion", d.name);
-    }
+    const steps = declared.get();
+    const own = registeredOf(node);
+    for (steps.insertion) |*step| if (!step.isFor(own) and step.run(node)) skippedActed("insertion", step.name);
+    const p = node.parent_node orelse return;
+    const parent = registeredOf(p);
+    for (steps.child_insertion) |*step| if (!step.isFor(parent) and step.run(node, p)) skippedActed("child insertion", step.name);
 }
 
 fn auditRemoving(node: *NodeBase, old_parent: ?*NodeBase, root: bool) void {
-    for (declared.get()) |d| {
-        if (d.steps.removing) |run| if (!dispatchedFor(node, "removing", run) and run(node, old_parent)) skippedActed("removing", d.name);
-        if (d.steps.child_removing) |run| if (old_parent) |p| {
-            const dispatched = root and dispatchedFor(p, "child_removing", run);
-            if (!dispatched and run(node, p)) skippedActed("child removing", d.name);
-        };
-    }
+    const steps = declared.get();
+    const own = registeredOf(node);
+    for (steps.removing) |*step| if (!step.isFor(own) and step.run(node, old_parent)) skippedActed("removing", step.name);
+    const p = old_parent orelse return;
+    const parent = if (root) registeredOf(p) else null;
+    for (steps.child_removing) |*step| if (!step.isFor(parent) and step.run(node, p)) skippedActed("child removing", step.name);
 }
 
 fn auditChildrenChanged(parent: *NodeBase, change: ChildrenChange) void {
-    for (declared.get()) |d| {
-        if (d.steps.children_changed) |run| if (!dispatchedFor(parent, "children_changed", run) and run(parent, change)) skippedActed("children changed", d.name);
-    }
+    const steps = declared.get();
+    const own = registeredOf(parent);
+    for (steps.children_changed) |*step| if (!step.isFor(own) and step.run(parent, change)) skippedActed("children changed", step.name);
 }
 
 fn auditPostConnection(node: *NodeBase) void {
-    for (declared.get()) |d| {
-        if (d.steps.post_connection) |run| if (!dispatchedFor(node, "post_connection", run) and run(node)) skippedActed("post-connection", d.name);
-    }
+    const steps = declared.get();
+    const own = registeredOf(node);
+    for (steps.post_connection) |*step| if (!step.isFor(own) and step.run(node)) skippedActed("post-connection", step.name);
 }
 
 fn auditMoving(node: *NodeBase, old_parent: ?*NodeBase) void {
-    for (declared.get()) |d| {
-        if (d.steps.moving) |run| if (!dispatchedFor(node, "moving", run) and run(node, old_parent)) skippedActed("moving", d.name);
-        if (d.steps.child_moving) |run| {
-            const dispatched = dispatchedFor(node.parent_node, "child_moving", run) or dispatchedFor(old_parent, "child_moving", run);
-            if (!dispatched and run(node, old_parent)) skippedActed("child moving", d.name);
-        }
+    const steps = declared.get();
+    const own = registeredOf(node);
+    for (steps.moving) |*step| if (!step.isFor(own) and step.run(node, old_parent)) skippedActed("moving", step.name);
+    const parent = registeredOf(node.parent_node);
+    const before = registeredOf(old_parent);
+    for (steps.child_moving) |*step| {
+        if (!step.isFor(parent) and !step.isFor(before) and step.run(node, old_parent)) skippedActed("child moving", step.name);
     }
 }
 
 fn auditCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool, base: *NodeBase) !void {
-    for (declared.get()) |d| {
-        if (d.steps.cloning) |run| if (!dispatchedFor(base, "cloning", run) and try run(node, copy, subtree)) skippedActed("cloning", d.name);
-    }
+    const steps = declared.get();
+    const own = registeredOf(base);
+    for (steps.cloning) |*step| if (!step.isFor(own) and try step.run(node, copy, subtree)) skippedActed("cloning", step.name);
 }
 
 test "a Kind matches the interface it was made from and its derived ones" {

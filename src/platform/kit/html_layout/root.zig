@@ -979,6 +979,7 @@ pub const Layout = struct {
         // the document's layout and proves nothing about the incremental one.
         if (ranOutOfMemory(src, document)) return;
         self.verifications += 1;
+        if (doc.tree.strayPlace()) |name| std.debug.panic("html_layout: the place of a box that is gone is kept in {s}", .{name});
         var message: [512]u8 = undefined;
         var at: verify.At = .{};
         if (verify.differsAt(&doc.tree, &whole.tree, &message, &at)) |difference| {
@@ -1673,9 +1674,10 @@ test {
     _ = @import("turned_test.zig");
     _ = @import("pictures_test.zig");
     _ = @import("floats_test.zig");
+    _ = @import("text_box_test.zig");
+    _ = @import("text_box_pages_test.zig");
     _ = @import("heights_test.zig");
     _ = @import("breaks_test.zig");
-    _ = @import("text_trim_test.zig");
     _ = @import("first_letter.zig");
     _ = @import("first_letter_test.zig");
     _ = @import("first_line_test.zig");

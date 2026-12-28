@@ -32,7 +32,11 @@
 //!     a new Window (its WindowProxy was handed on: the frame is reused).
 //!     Never for a frame's realm, a page that closed, a tab or a Browser
 //!     that ended - nothing is reused there - and never for a page the
-//!     back/forward cache keeps, whose realm does not end.
+//!     back/forward cache keeps, whose realm does not end. Its realm ends when
+//!     the cache lets it go, some pages later, and that is when it is owed: a
+//!     tab that goes from page to page leaves each of them so. Until December
+//!     27, 2026 it was not owed, and a crawl of small pages had 120 of them in
+//!     the heap before V8's own limit was reached.
 //!   - IF: V8's heap and the DOM then hold at least the threshold - Crane's
 //!     "the page being left used much memory". What is measured is what V8
 //!     counts toward its own limit: v8::HeapStatistics used_heap_size +

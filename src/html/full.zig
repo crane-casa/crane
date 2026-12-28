@@ -258,6 +258,7 @@ pub const image_source_selection = @import("image_source_selection.zig");
 /// A link element's link types and `as`/`type` rules (HTML 4.6.7), the
 /// link element's and the speculative HTML parser's.
 pub const link_types = @import("link_types.zig");
+pub const link_hints = @import("link_hints.zig");
 
 /// Parser script execution callback and context for V8 integration.
 /// Provides the bridge between tree builder's script callback and V8 execution.

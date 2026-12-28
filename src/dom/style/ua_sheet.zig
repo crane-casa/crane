@@ -4,7 +4,7 @@
 //! cascade at the author presentational hint origin with zero specificity,
 //! Cascade 5 6.5) and its quirks-mode rules (html-quirks.css).
 //!
-//! Parsed once, when the process starts (crane.Process, ruling Q2), into
+//! Parsed once, when the first style of the process is asked for (`get`), into
 //! rule sets every Browser and thread reads and nothing writes - Stylo
 //! shares its UA cascade data across documents the same way
 //! (UA_CASCADE_DATA_CACHE, style/stylist.rs). A value a declaration of it
@@ -64,26 +64,76 @@ pub const Sheets = struct {
 // direct-allocator: process-wide UA stylesheet built once at crane.Process.init before any Browser exists
 const allocator = std.heap.c_allocator;
 
-// process-wide: the UA style sheet's rule sets, built once at process start (crane.Process.init) before any Browser exists and never written after; every Browser and thread only reads them, and their text values are immortal
-var built: ?Sheets = null;
+/// What the process has of them.
+const State = enum(u8) {
+    /// It has not started: nothing answers for the user agent.
+    none,
+    /// It has, and nobody has asked for a style yet.
+    expected,
+    /// `sheets` is there, for good.
+    made,
+};
 
-/// Parse the UA sheets (Process.init). Idempotent.
-pub fn build() void {
-    if (built != null) return;
-    built = buildWith(allocator) catch null;
+/// The process's one copy of them.
+const Process = struct {
+    state: std.atomic.Value(State) = .init(.none),
+    /// Written once, before `state` says so with release order.
+    sheets: Sheets = undefined,
+    /// Held by the one who makes or frees them.
+    lock: std.Io.Mutex = .init,
+};
+
+// process-wide: the UA style sheet's rule sets, made at the first read of a style by whichever Browser's thread asks first, under `lock`, and never written after; every Browser and thread only reads them, and their text values are immortal
+var built: Process = .{};
+
+/// The process has started (Process.init): its Browsers have the UA sheets. They are
+/// parsed when the first style is asked for: a page printed as HTML asks for none, and
+/// they were a quarter of all that its start did.
+pub fn expect() void {
+    _ = built.state.cmpxchgStrong(.none, .expected, .release, .monotonic);
 }
 
-/// Free them (Process.deinit).
+/// Parse the UA sheets now. Idempotent.
+pub fn build() void {
+    expect();
+    _ = get();
+}
+
+/// Whether they are there.
+pub fn areMade() bool {
+    return built.state.load(.acquire) == .made;
+}
+
+/// Free them (Process.deinit, after its last Browser).
 pub fn release() void {
-    const s = built orelse return;
-    destroySheets(s);
-    built = null;
+    std.Io.Threaded.mutexLockUncancelable(&built.lock);
+    defer std.Io.Threaded.mutexUnlock(&built.lock);
+    if (built.state.swap(.none, .acq_rel) == .made) destroySheets(built.sheets);
 }
 
 /// The UA sheets; null before the process started.
 pub fn get() ?*const Sheets {
-    if (built) |*s| return s;
-    return null;
+    return switch (built.state.load(.acquire)) {
+        .made => &built.sheets,
+        .expected => make(),
+        .none => null,
+    };
+}
+
+/// Makes them, or waits for the thread that does. Null when there is no memory for them:
+/// the next read tries again.
+fn make() ?*const Sheets {
+    @branchHint(.cold);
+    std.Io.Threaded.mutexLockUncancelable(&built.lock);
+    defer std.Io.Threaded.mutexUnlock(&built.lock);
+    switch (built.state.load(.monotonic)) {
+        .made => return &built.sheets,
+        .none => return null,
+        .expected => {},
+    }
+    built.sheets = buildWith(allocator) catch return null;
+    built.state.store(.made, .release);
+    return &built.sheets;
 }
 
 pub fn buildWith(a: std.mem.Allocator) std.mem.Allocator.Error!Sheets {

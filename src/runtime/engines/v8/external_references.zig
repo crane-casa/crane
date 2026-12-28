@@ -26,8 +26,9 @@
 const std = @import("std");
 const v8 = @import("ffi.zig");
 
-/// The most entries that the table has room for, its terminator among them.
-const capacity = 256;
+/// The most entries that the table has room for, its terminator among them:
+/// Window's 400 callbacks are most of what it holds.
+const capacity = 1024;
 
 /// The process's external reference table, null-terminated at
 /// `runtime_registration.count`: what V8 resolves a snapshot's callbacks against, by

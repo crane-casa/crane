@@ -439,6 +439,7 @@ touched: both its sides run the harness of one tree.
 | `dom.inner-html-set` | `innerHTML =` a 100-item list (the fragment parser) | |
 | `dom.inner-html-get` | reading `innerHTML` of 1,000 items (the serializer), two elements in turn | |
 | `dom.insert-adjacent-html` | `insertAdjacentHTML('beforeend', ...)` | |
+| `dom.inner-html-controls` | `innerHTML =` a 100-item list whose rows have a checkbox, a label, a button and a field (GitHub #1972; workloads/innerhtml-controls.html) | |
 | `events.dispatch` | `dispatchEvent` to a target 10 deep, a capture and a bubble listener per level | |
 | `events.add-remove-listener` | `addEventListener` + `removeEventListener` | |
 | `events.custom-event` | `new CustomEvent` with a detail, dispatched to one listener | |
@@ -2215,6 +2216,22 @@ figure stays macOS's**:
 - `perf_bench gc-bench` runs each row under GNU time (`/usr/bin/time -v`): wall time and the
   largest resident size, which stands for the row's memory; no instructions.
 
+**The memory of a whole program, its file included** (GitHub #1868). Memory of its own (`RssAnon`, the suite's rows) does not
+depend on how the program's file came into the page cache. What it holds of that file does, so a figure that has it - `VmRSS`,
+or the proportional size (PSS) of `/proc/<pid>/smaps_rollup` - compares two programs only when both files came in the same way.
+One crane, arm64 Linux, kernel 7.0, December 27, 2026, PSS in MB:
+
+| its file | at rest | with a small page |
+|---|---|---|
+| read by the program's own page faults, as a user's is | 15.6 | 33.4 |
+| written by a copy just before | 15.8 | 33.8 |
+| read in one go (`cat`) | 24.4 | 54.2 |
+
+Read in one go, the file stands in large pieces in the cache, and the first touch maps a whole one. A file of which only a part
+is in the cache shows less than it holds. Two tables were wrong on that day, one for each reason. So, for every program of a
+comparison: its file out of the cache (`posix_fadvise` with `POSIX_FADV_DONTNEED`, after an `fsync`), then a few runs of what is
+to be measured, then the measurement.
+
 **A Linux pair's memory rows are noisier than macOS's** (linux-1, 2026-11-17, one console as both
 sides, the attributes and streams pages, 7 launches a side, a plain and a `--collected` pass, 210
 of 210 records ok in each): time read 0.973 to 1.015 and the streams rows' memory 0.978 to 1.001
@@ -2917,6 +2934,22 @@ of its cycles, and four fifths of its memory, which is why the memory is always 
 Safari has another version. Where the time is off by more than 3 in 100, the week has Safari's own rows, and of those the page
 shows memory and instructions alone. A sentence of its own the week has in `remark.txt` beside its journal in linux-1's store.
 No person has to touch the Mac for any of it.
+
+**Speedometer 3.1** (the user, December 27, 2026, 12:23 PM ET: "I would like to track our speedometer 3.1 state in all
+future performance reports"; GitHub #1173). A round runs the benchmark after the suite, whole and unchanged: WebKit's
+own copy at commit 1386415be8fe (branch `release/3.1`, 2-clause BSD), outside the repository. One run is the benchmark
+as its page makes it: a new browser with a new profile, all 20 default tests, ten times over; five runs of each
+browser, the order turned round after each. No debugger is connected while it runs: the page's address says when it is
+over. One more iteration counts the elements after each step, so that a browser that leaves work out is seen. Crane is
+measured every day, Chrome and Firefox when a figure of theirs no longer stands: the browser, the benchmark or the
+machine is another one. On a Mac, Safari beside them, its engine in the web view that the week uses; there the page
+stands in a frame of ours for all four, because nothing else gets the figures out of the view.
+Each measurement is a file of its own, `<round>.jsonl` in linux-1's store beside the rounds' (`speedometer/linux`,
+`speedometer/macos`), one line for each browser with every iteration's number (`tools/perf_bench/speedometer.zig`).
+`perf_bench report --speedometer=<that store>` puts the section under the four first charts: the score, the script's
+part and the part that ends once the page is drawn, and every test. Crane lays a page out and does not paint it, so the
+script's part is the fair comparison, and the section says so. A file that does not read is named in the report's log
+and left out.
 
 **When other work ran beside a round** (GitHub #1503). The page is made anew every hour from the rounds' journals, so
 nothing that is written into it by hand stays. What it is to say of one day stands in the round's directory on linux-1,

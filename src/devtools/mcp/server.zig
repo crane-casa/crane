@@ -125,9 +125,9 @@ pub const max_navigation_saved_limit = 25;
 
 pub const McpServer = struct {
     allocator: Allocator,
+    devtools: *DevtoolsServer,
     link: *LocalLink,
     session: *Session,
-    tools_json: []u8,
     protocol: protocol.Protocol,
     roots_timeout_ms: i64 = protocol.roots_timeout_ms,
     /// Options.clock.
@@ -154,23 +154,6 @@ pub const McpServer = struct {
         const policy = try url_policy.Policy.init(allocator, options.blocked_url_patterns, options.allowed_url_patterns);
         const session = try Session.createWithPolicy(allocator, link, policy);
         errdefer session.destroy();
-        const tools_json = try tools.listJsonWithOptions(allocator, .{
-            .memory_debugging = options.memory_debugging,
-            .category_network_mocks = options.category_network_mocks,
-            .category_experimental_third_party = options.category_experimental_third_party,
-            .experimental_vision = options.experimental_vision,
-            .slim = options.slim,
-            .javascript_evaluation = options.javascript_evaluation,
-            .page_id_routing = options.page_id_routing,
-            .max_navigation_saved = options.max_navigation_saved,
-            .categories = options.categories,
-            .category_webauthn = options.category_webauthn,
-            .screenshot_format = options.screenshot_format,
-            .structured_content = options.experimental_structured_content,
-        });
-        errdefer allocator.free(tools_json);
-        // The input schemas each call is checked against.
-        session.schemas = try std.json.parseFromSlice(std.json.Value, allocator, tools_json, .{});
         session.paths.configured = options.filesystem_roots;
         session.paths.allow_unrestricted = options.allow_unrestricted_paths;
         session.memory_debugging = options.memory_debugging;
@@ -196,11 +179,11 @@ pub const McpServer = struct {
         try session.saveDownloads(null);
         self.* = .{
             .allocator = allocator,
+            .devtools = devtools,
             .link = link,
             .session = session,
-            .tools_json = tools_json,
             .protocol = .{
-                .handler = .{ .context = session, .tools_json = tools_json, .call = tools.call, .disabled = tools.disabled, .heard = Session.clientCame, .cancelled = takenBack },
+                .handler = .{ .context = session, .list = tools.list, .call = tools.call, .disabled = tools.disabled, .heard = Session.clientCame, .cancelled = takenBack },
                 .info = .{ .name = server_name, .version = server_version },
                 .roots = .{ .context = session, .set = setClientRoots },
             },
@@ -215,7 +198,6 @@ pub const McpServer = struct {
             .unsubscribe = unsubscribe,
             .drop = dropSubscriber,
         };
-        self.protocol.handler.tools_json = self.tools_json;
         self.roots_timeout_ms = options.roots_timeout_ms;
         self.clock = options.clock;
         session.watcher = &self.watcher;
@@ -236,8 +218,14 @@ pub const McpServer = struct {
         self.watcher.stop();
         self.session.destroy();
         self.link.close();
-        self.allocator.free(self.tools_json);
         self.allocator.destroy(self);
+    }
+
+    /// From any thread, as the program ends: the calls that are waiting are over, each with an error, and
+    /// so is what they would wait for next (`Client.hangUp`).
+    pub fn hangUp(self: *McpServer) void {
+        self.session.client.hangUp();
+        self.watcher.hurry();
     }
 
     /// Answer one message; the answer (null: none) lives in `arena`.
@@ -328,6 +316,11 @@ pub const Stdio = struct {
     inbox: Inbox,
     /// Of the writing end: a call that waited answers from its own thread.
     writing: std.Io.Mutex = .init,
+    /// Who serves the lines (`serveStdio`), under `serving`.
+    server: ?*McpServer = null,
+    serving: std.Io.Mutex = .init,
+    /// `stop` was called, or all is served: the reader has nothing to look after (`afterInput`).
+    over: std.Io.Event = .unset,
 
     /// The longest line taken (the earlier reader's buffer): a longer one is
     /// refused whole ("Message too long").
@@ -350,10 +343,48 @@ pub const Stdio = struct {
     }
 
     /// Stop reading, from any thread: a read blocked on the client's end
-    /// returns (the wake), and no queued line is served any more.
+    /// returns (the wake), no queued line is served any more, and the call that
+    /// is being served is over, whatever it waits for.
     pub fn stop(self: *Stdio) void {
         platform.devtoolsWake(self.wake);
         self.lines.close();
+        self.over.set(futexIo());
+        std.Io.Threaded.mutexLockUncancelable(&self.serving);
+        defer std.Io.Threaded.mutexUnlock(&self.serving);
+        if (self.server) |server| server.hangUp();
+    }
+
+    /// `server` serves the lines from here on, or, null, nobody any more.
+    fn servedBy(self: *Stdio, server: ?*McpServer) void {
+        if (server == null) self.over.set(futexIo());
+        std.Io.Threaded.mutexLockUncancelable(&self.serving);
+        defer std.Io.Threaded.mutexUnlock(&self.serving);
+        self.server = server;
+        if (server) |its| if (self.over.isSet()) its.hangUp();
+    }
+
+    /// A script that has held its page's thread so long, with its client gone, has nobody who waits
+    /// for it.
+    const patience: std.Io.Duration = .fromSeconds(5);
+
+    /// The reader's thread, once the client has closed its end: what it asked before is served, and
+    /// answered, for a shell's pipe closes its end at once. A script that never comes to an end would
+    /// hold all of that up, and with it the end of the program, until the call's own limit: it is
+    /// stopped, and the call says so. (An MCP client sends SIGTERM two seconds after it has closed its
+    /// end; that is `stop`.)
+    fn afterInput(self: *Stdio) void {
+        while (true) {
+            self.over.waitTimeout(futexIo(), .{ .duration = .{ .raw = patience, .clock = .awake } }) catch |err| switch (err) {
+                error.Timeout => {
+                    std.Io.Threaded.mutexLockUncancelable(&self.serving);
+                    defer std.Io.Threaded.mutexUnlock(&self.serving);
+                    if (self.server) |server| server.devtools.stopHungScripts();
+                    continue;
+                },
+                error.Canceled => {},
+            };
+            return;
+        }
     }
 
     /// The devtools server's `on_close` (Browser.close): `stop`, from the
@@ -406,7 +437,10 @@ pub const Stdio = struct {
     fn readerMain(context: ?*anyopaque) callconv(.c) void {
         const self: *Stdio = @ptrCast(@alignCast(context.?));
         // The end of the input: what is queued is still served.
-        defer self.lines.finish();
+        defer {
+            self.lines.finish();
+            self.afterInput();
+        }
         const buffer = self.allocator.alloc(u8, read_chunk) catch return;
         defer self.allocator.free(buffer);
         var partial: std.ArrayList(u8) = .empty;
@@ -452,6 +486,8 @@ pub const Stdio = struct {
 pub fn serveStdio(allocator: Allocator, devtools: *DevtoolsServer, stdio: *Stdio, options: Options) !void {
     const server = try McpServer.createWith(allocator, devtools, options);
     defer server.destroy();
+    stdio.servedBy(server);
+    defer stdio.servedBy(null);
     var subscriber: feed_mod.Subscriber = .{ .allocator = allocator };
     defer subscriber.deinit();
     var listens: protocol.Listens = .{ .allocator = allocator };

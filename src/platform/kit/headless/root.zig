@@ -67,6 +67,10 @@ pub fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*BrowserPlatfo
     _ = .{ allocator, browser, sink };
 }
 
+pub fn readTrustAnchorsAhead() ?platform.Thread {
+    return null;
+}
+
 pub fn isOnline(browser: *BrowserPlatform) bool {
     _ = browser;
     return true;

@@ -153,17 +153,19 @@ pub fn decodeToUtf8(
             @prefetch(&input[in_pos + 64], .{ .rw = .read, .locality = 3 });
         }
 
+        // An error is output too: with no room for any, it is not told yet.
+        if (out_pos >= output.len) {
+            return .{
+                .status = .output_full,
+                .bytes_consumed = in_pos,
+                .bytes_written = out_pos,
+            };
+        }
+
         const byte = input[in_pos];
 
         // Step 2: ASCII bytes (0x00-0x7F) pass through as single UTF-8 byte
         if (byte < 0x80) {
-            if (out_pos >= output.len) {
-                return .{
-                    .status = .output_full,
-                    .bytes_consumed = in_pos,
-                    .bytes_written = out_pos,
-                };
-            }
             output[out_pos] = byte;
             out_pos += 1;
             in_pos += 1;

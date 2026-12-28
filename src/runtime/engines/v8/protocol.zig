@@ -412,6 +412,11 @@ pub fn windowDocumentChanged(window: *engine.Instance) Error!void {
     return protocol_realms.windowDocumentChanged(window);
 }
 
+/// engine.windowEmulationChanged, in each of the Window's realms (protocol_realms).
+pub fn windowEmulationChanged(window: *engine.Instance, emulates: runtime.Emulates) Error!void {
+    return protocol_realms.windowEmulationChanged(window, emulates);
+}
+
 /// engine.documentNamedPropertyChanged: Document's binding keeps the named
 /// shadow of a name its prototype chain has on each wrapper of `document`
 /// (interface.zig, `shadows_as_own_properties`).
@@ -620,7 +625,7 @@ fn forbidScriptInAgentHold(agent: *Agent) void {
     if (holds.count != 0) @panic("script inside a teardown hold (engine.holdTeardowns)");
 }
 
-pub fn runClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, reporter: engine.Reporter) Error!void {
+pub fn runClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, reporter: engine.Reporter) Error!void {
     return runClassicScriptWithOptions(realm, source, url, .{ .host_defined = host_defined }, reporter);
 }
 
@@ -629,17 +634,17 @@ pub fn runClassicScriptWithOptions(realm: Context, source: engine.ScriptSource, 
     return protocol_scripts.runClassicScriptWithOptions(realm, source, url, options, reporter);
 }
 
-pub fn runClassicScriptRethrowingErrors(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, muted_errors: bool) Error!void {
+pub fn runClassicScriptRethrowingErrors(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, muted_errors: bool) Error!void {
     forbidScriptInHold(realm);
     return protocol_scripts.runClassicScriptRethrowingErrors(realm, source, url, host_defined, muted_errors);
 }
 
-pub fn evaluateClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, reporter: engine.Reporter) Error!Owned {
+pub fn evaluateClassicScript(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, reporter: engine.Reporter) Error!Owned {
     forbidScriptInHold(realm);
     return protocol_scripts.evaluateClassicScript(realm, source, url, host_defined, reporter);
 }
 
-pub fn evaluateClassicScriptToString(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?*anyopaque, allocator: Allocator, reporter: engine.Reporter) Error![]u8 {
+pub fn evaluateClassicScriptToString(realm: Context, source: engine.ScriptSource, url: []const u8, host_defined: ?engine.ScriptHostDefined, allocator: Allocator, reporter: engine.Reporter) Error![]u8 {
     forbidScriptInHold(realm);
     return protocol_scripts.evaluateClassicScriptToString(realm, source, url, host_defined, allocator, reporter);
 }
@@ -701,6 +706,7 @@ pub fn functionDefinitionLocation(realm: Context, function: JSValue, allocator: 
 }
 
 pub const parseModule = protocol_modules.parseModule;
+pub const parseStreamedModule = protocol_modules.parseStreamedModule;
 pub const parseJSONModule = protocol_modules.parseJSONModule;
 pub const createDefaultExportSyntheticModule = protocol_modules.createDefaultExportSyntheticModule;
 pub const moduleRequests = protocol_modules.moduleRequests;
@@ -2096,6 +2102,12 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // while its counts kept it (isolate_templates.checkNotWrappedAgain);
         // 0 in release builds, which do not count.
         .{ .name = "node_rewraps_after_collection", .value = @intCast(isolate_templates.nodeRewrapsAfterCollectionOfCurrent()) },
+        // The constructs that the current agent's realms have built so far
+        // (isolate_templates.countConstruct).
+        .{ .name = "constructs_made", .value = @intCast(isolate_templates.constructsMadeOfCurrent()) },
+        // The members that were put on its objects by a call each, a new
+        // realm's global among them (v8_Debug_MembersDefined).
+        .{ .name = "members_defined", .value = @intCast(ffi.v8_Debug_MembersDefined(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },
@@ -2171,6 +2183,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "dictionary_shapes_learned", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryShapesLearned(isolate)) else 0 },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },
         .{ .name = "held_at_once", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().held_at_once) },
+        .{ .name = "scripts_compiled_before", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().scripts_compiled_before) },
         .{ .name = "kept_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_reads) },
         .{ .name = "kept_objects_made", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_objects_made) },
         .{ .name = "number_objects_bound", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().number_objects_bound) },

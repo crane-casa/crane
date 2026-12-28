@@ -832,6 +832,9 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
         .text => if (!base.child_facts.leaf) return,
         .style, .attribute, .inherited, .adopted, .transform => return,
     }
+    // The mark says of every child that comes or goes from here on that all who read the list know. What is counted is counted from the elements: a
+    // Text or a comment that comes is nothing to it, and the item that goes after it would be told of no more.
+    if (reason == .inserted or reason == .removed) generated_text.treeMoved(document, base);
     base.child_facts.layout_told = true;
 }
 
@@ -2395,7 +2398,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
 
 /// Whether the resolutions of an element's style, `computed`, and of its
 /// pseudo-elements' noted a value that a layout has not been answered.
-fn mayDiffer(state: *const element_style.ElementStyle, computed: *const ComputedStyle) bool {
+pub fn mayDiffer(state: *const element_style.ElementStyle, computed: *const ComputedStyle) bool {
     // The mark of a pseudo-element that no rule makes a box says nothing: a
     // field's stay as they were made, because its box has no children that a
     // layout would ask for. (One that a rule made until now is `own`.)
@@ -2849,7 +2852,7 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     var sheets: u64 = 0;
     if (engine) |e| {
         sheets = e.sheetsForLayout(document);
-        e.layoutAsks();
+        if (bridge.getNodeBase(document)) |base| e.layoutAsks(base);
         mix = combine(mix, e.styleTreeVersionFrom(version));
     } else {
         // No style engine: no change is narrowed.
@@ -2893,7 +2896,11 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const resolved = source.resolveId(id) orelse return 0;
     const engine = style_hooks.engineOf(resolved.node);
     const version = refcount.treeVersion(resolved.node) orelse 0;
-    const inputs = combine(pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0), if (engine) |e| e.styleTreeVersionFrom(version) else version);
+    var inputs = combine(pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0), if (engine) |e| e.styleTreeVersionFrom(version) else version);
+    // (Nor is this: elements that the layout was not told of yet, as no update of the styles came since.)
+    if (engine) |e| if (e.untold() != 0) {
+        inputs = combine(inputs, e.untold());
+    };
     // Not an input of any box: `revision` asks what it moved.
     return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }
@@ -3647,6 +3654,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .last => .last,
         else => .auto,
     };
+    if (computed.hasOwn(.text_box_trim) or computed.hasOwn(.text_box_edge)) textBox(computed, out);
     out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
     try inColumns(computed, calculations, out);
@@ -3707,11 +3715,40 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     }
     const hyphen = computed.get(.hyphenate_character);
     if (hyphen == .text) out.hyphen_len = try hyphenText(calculations.allocator, hyphen.text.bytes, &out.hyphen_text);
-    out.text_box = textBox(computed.keyword(.text_box_trim), computed.get(.text_box_edge));
     if (calculations.steps.items.len != 0) {
         out.steps = calculations.steps.items.ptr;
         out.step_count = @intCast(calculations.steps.items.len);
     }
+}
+
+/// `text-box-trim` and `text-box-edge` (CSS Inline 3 6.2, 6.3). One edge alone is both where it can be, and else `text` below (css/inline_values.zig keeps what the page
+/// left out as left out); `alphabetic` alone is `text alphabetic`.
+fn textBox(computed: Read, out: *LayoutStyle) void {
+    const trim = computed.keyword(.text_box_trim);
+    out.text_box_trim_start = trim == .trim_start or trim == .trim_both;
+    out.text_box_trim_end = trim == .trim_end or trim == .trim_both;
+    // (Also of one that says nothing of the first: a box around it may ask it of its lines.)
+    const over, const under = switch (computed.get(.text_box_edge)) {
+        .keyword => |k| if (k == .alphabetic) .{ .text, k } else .{ k, k },
+        .text_values => |both| .{ both.items[0].keyword, both.items[1].keyword },
+        else => .{ .text, .text },
+    };
+    out.text_box_over = textEdge(over);
+    out.text_box_under = switch (textEdge(under)) {
+        .cap, .ex => .text,
+        else => |own| own,
+    };
+}
+
+fn textEdge(keyword: css.style_values.Keyword) platform.TextEdge {
+    return switch (keyword) {
+        .cap => .cap,
+        .ex => .ex,
+        .alphabetic => .alphabetic,
+        .ideographic => .ideographic,
+        .ideographic_ink => .ideographic_ink,
+        else => .text,
+    };
 }
 
 /// A flex container's axes, and how it places its items (CSS Flexbox 1 5, 8).
@@ -4013,38 +4050,6 @@ fn hyphenText(allocator: std.mem.Allocator, string: []const u8, out: []u8) std.m
     while (len != 0 and len < shown.len and shown[len] & 0xC0 == 0x80) len -= 1;
     @memcpy(out[0..len], shown[0..len]);
     return @intCast(len);
-}
-
-/// CSS Inline 3 6.2 and 6.3. `auto` is `text`: what `line-fit-edge` is of which it "uses the value" is none of the properties here yet, and its initial value is that.
-fn textBox(trim: css.style_values.Keyword, edge: Value) platform.LayoutTextBox {
-    const Edge = platform.LayoutTextBox.Edge;
-    const named = struct {
-        fn of(word: css.style_values.Keyword) Edge {
-            return switch (word) {
-                .ideographic => .ideographic,
-                .ideographic_ink => .ideographic_ink,
-                .cap => .cap,
-                .ex => .ex,
-                .alphabetic => .alphabetic,
-                else => .text,
-            };
-        }
-    };
-    var out: platform.LayoutTextBox = .{ .trims_start = trim == .trim_start or trim == .trim_both, .trims_end = trim == .trim_end or trim == .trim_both };
-    switch (edge) {
-        // (One word is of both, where it can be: `text alphabetic` computes to `alphabetic`.)
-        .keyword => |word| {
-            const both = named.of(word);
-            out.over = if (both == .alphabetic) .text else both;
-            out.under = if (both == .cap or both == .ex) .text else both;
-        },
-        .text_values => |list| if (list.items.len == 2 and list.items[0] == .keyword and list.items[1] == .keyword) {
-            out.over = named.of(list.items[0].keyword);
-            out.under = named.of(list.items[1].keyword);
-        },
-        else => {},
-    }
-    return out;
 }
 
 /// A computed `contain-intrinsic-width` or `-height` (CSS Sizing 4 5.1):

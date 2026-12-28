@@ -325,9 +325,9 @@ pub const Font = struct {
 
     /// How high the central baseline is over where the letters stand: half-way between the two ideographic ones (CSS Inline 3 A.2) in a font that has them, and half-way up all of any other.
     pub noinline fn centre(self: Font) f64 {
-        if (self.face.ideographic) |under| {
-            const over = self.face.ideographic_over orelse under + units_per_em;
-            return exact((under + over) / 2 * self.size / units_per_em);
+        if (self.face.ideographic) |its_under| {
+            const its_over = self.face.ideographic_over orelse its_under + units_per_em;
+            return exact((its_under + its_over) / 2 * self.size / units_per_em);
         }
         return (exact(self.face.ascent * self.size / units_per_em) - exact(self.face.descent * self.size / units_per_em)) / 2;
     }
@@ -356,6 +356,37 @@ pub const Font = struct {
     /// exact: letters as high as their line stand at its top and not a hair beside it, in a font of 1000 units too, whose tenths no sum has.
     fn exact(length: f64) f64 {
         return rounded(length * 4096) / 4096;
+    }
+
+    /// How far over the baseline `edge` is (CSS Inline 3 5.1). No font that Crane reads says where an ideograph ends: "in CJK fonts the ascent and descent
+    /// typically match the ideographic-over and ideographic-under baselines, so can be used as a fallback" (A.2), and its ink a tenth of the two
+    /// together within them, as in Firefox. (Chrome 160 knows neither keyword, and Safari 27.3 takes the ink for the whole.)
+    pub fn over(self: Font, edge: platform.TextEdge) f64 {
+        const face = self.face;
+        return switch (edge) {
+            .text => self.ascent(),
+            .cap => self.capHeight() - self.middle(),
+            .ex => self.xHeight() - self.middle(),
+            .alphabetic => -self.middle(),
+            .ideographic => if (face.ideographic_over orelse if (face.ideographic) |under_| under_ + units_per_em else null) |own| own * self.size / units_per_em - self.middle() else self.ascent(),
+            .ideographic_ink => if (face.ideographic_ink_over) |own| own * self.size / units_per_em - self.middle() else self.ascent() - (self.ascent() + self.descent()) / 10,
+        };
+    }
+
+    /// The same of how far below it.
+    pub fn under(self: Font, edge: platform.TextEdge) f64 {
+        const face = self.face;
+        return switch (edge) {
+            .text, .cap, .ex => self.descent(),
+            .alphabetic => self.middle(),
+            .ideographic => if (face.ideographic) |own| self.middle() - own * self.size / units_per_em else self.descent(),
+            .ideographic_ink => if (face.ideographic_ink_under) |own| self.middle() - own * self.size / units_per_em else self.descent() - (self.ascent() + self.descent()) / 10,
+        };
+    }
+
+    /// How far above the baseline that is from which its ascent and its descent are: the middle of its letters on a line that goes by that.
+    fn middle(self: Font) f64 {
+        return if (self.central) self.centre() else 0;
     }
 
     /// The two in whole px, each by itself: as high as a line of the letters alone, without the gap that the font wants between two lines.

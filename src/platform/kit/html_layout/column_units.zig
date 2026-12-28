@@ -13,8 +13,7 @@ const box_tree = @import("box_tree.zig");
 const block_mod = @import("block.zig");
 const columns = @import("columns.zig");
 const style_mod = @import("style.zig");
-const text_metrics = @import("text_metrics.zig");
-const text_trim = @import("text_trim.zig");
+const inline_layout = @import("inline.zig");
 
 const Allocator = std.mem.Allocator;
 const Index = box_tree.Index;
@@ -281,15 +280,14 @@ pub const List = struct {
     has_frames: bool = false,
     /// The tables with a header or a footer that may be said again, by the unit that begins each.
     repeats: std.AutoArrayHashMapUnmanaged(u32, Repeated) = .empty,
-    /// The lines of the container, or of a box in it that is a box of its own in each column, are trimmed (`text-box-trim`, CSS Inline 3 6): the first one in each column and the last one there
-    /// (`trimmed`).
-    has_trims: bool = false,
+    /// How much less high each line is that a column begins with, and that it ends with, in a container that trims them (CSS Inline 3 6.2: `text-box-trim` is
+    /// "on each column of a multi-column container"); and the most that one is.
+    trimmed: std.AutoArrayHashMapUnmanaged(u32, [2]f64) = .empty,
+    most_trimmed: f64 = 0,
 
     /// What is in `container`. The first flow is that of its contents.
     pub fn of(tree: *Tree, scratch: Allocator, container: Index, is_inner: bool) Allocator.Error!List {
         var self: List = .{ .tree = tree, .scratch = scratch, .container = container, .is_inner = is_inner };
-        const text_box = &tree.get(container).style.text_box;
-        self.has_trims = text_box.trims_start or text_box.trims_end;
         try self.flows.append(scratch, .{ .what = .contents, .box = container, .corner = .{}, .top = 0 });
         try self.fill(0);
         return self;
@@ -392,29 +390,6 @@ pub const List = struct {
         self.has_frames = true;
     }
 
-    /// How much of line `i` is above the top of a column that it begins, and below the end of one that it ends.
-    pub noinline fn trimmed(self: *const List, i: u32) [2]f64 {
-        const unit = &self.units.items[i];
-        const tree = self.tree;
-        const own = &tree.get(self.container).style.text_box;
-        var sides: [2]bool = .{ own.trims_start, own.trims_end };
-        var at = unit.parent;
-        while (at != no_unit) : (at = self.units.items[at].parent) {
-            const style = tree.get(self.units.items[at].box).style;
-            if (!style.frames_each_piece) continue;
-            sides = .{ sides[0] or style.text_box.trims_start, sides[1] or style.text_box.trims_end };
-        }
-        if (!sides[0] and !sides[1]) return .{ 0, 0 };
-        const lines: []const columns.LineBox = tree.line_boxes.get(unit.box) orelse return .{ 0, 0 };
-        const line = &lines[unit.count];
-        if (line.block != box_tree.none or std.math.isNan(line.baseline)) return .{ 0, 0 };
-        const style = tree.get(unit.box).style;
-        const over_is_last = tree.has_turned and tree.spaceOf(unit.box).overIsLast();
-        const below = line.bottom - line.top - line.baseline;
-        const cuts = text_trim.cutsOf(style, text_metrics.Font.of(style), if (over_is_last) below else line.baseline, if (over_is_last) line.baseline else below, over_is_last);
-        return .{ if (sides[0]) cuts[0] else 0, if (sides[1]) cuts[1] else 0 };
-    }
-
     /// The flow that unit `i` is in. (Their units are one after the other as they are.)
     pub fn flowOf(self: *const List, i: u32) *Flow {
         var low: usize = 0;
@@ -501,10 +476,7 @@ pub const List = struct {
         const end = try self.append(.{ .kind = .end, .fills = rests, .appeal = .last_resort, .avoid = in_it, .box = index, .parent = begin, .link = begin, .top = ends - below, .bottom = ends });
         self.units.items[begin].link = end;
         if (what == .table) try self.repeats_(begin);
-        if (box.style.frames_each_piece) {
-            if (above != 0 or below != 0) self.has_frames = true;
-            if (box.style.text_box.trims_start or box.style.text_box.trims_end) self.has_trims = true;
-        }
+        if (box.style.frames_each_piece and (above != 0 or below != 0)) self.has_frames = true;
     }
 
     /// How far down the floats go that are in box `index`, whose corner is at `corner`, and that are of a formatting context around it: they may stick out of
@@ -800,6 +772,25 @@ pub const List = struct {
         const after: LayoutStyle.ColumnBreak = if (above == box_tree.none) .auto else try self.asks(above, .last);
         const before: LayoutStyle.ColumnBreak = if (below == box_tree.none) .auto else try self.asks(below, .first);
         return .{ .appeal = if (after != .always and before != .always and (after == .avoid or before == .avoid)) .avoided else .perfect, .forced = after == .always or before == .always };
+    }
+
+    /// What the container trims of the lines of block container `index`, in each of its columns. "If multiple ancestors specify trimming on the same line box,
+    /// the metric used is that of the innermost block container that requests trimming on that side" (CSS Inline 3 6.2): and that one trims its own first and
+    /// last line alone, for it is parted by the columns, but where it is a box of its own in each (`box-decoration-break: clone`). Nothing does through a flex or a grid
+    /// container, or a table.
+    fn trimsAround(self: *const List, index: Index) box_tree.Trims {
+        const tree = self.tree;
+        const container = tree.get(self.container).style;
+        var start: ?bool = null;
+        var end: ?bool = null;
+        var at = index;
+        while (at != self.container) : (at = tree.get(at).parent) {
+            const around = tree.get(at);
+            if (around.isItemContainer() or around.part() != .none) return .{};
+            if (around.style.text_box_trim_start and start == null) start = around.style.frames_each_piece;
+            if (around.style.text_box_trim_end and end == null) end = around.style.frames_each_piece;
+        }
+        return .{ .start = start orelse container.text_box_trim_start, .end = end orelse container.text_box_trim_end };
     }
 
     pub fn isAcross(self: *const List, index: Index) bool {
@@ -1154,6 +1145,8 @@ pub const List = struct {
         // behind such a block stays with it where there is room for one.)
         const run = try self.scratch.alloc(u32, list.len);
         const of_run = self.runs.items.len;
+        const trims = self.trimsAround(index);
+        const edges = if (trims.any()) inline_layout.edgesOf(tree, index) else [2]f64{ 0, 0 };
         if (list.len != 0) try self.runs.append(self.scratch, .{ .units = &.{}, .orphans = style.orphans, .widows = style.widows });
         var counted: usize = 0;
         var empty: std.ArrayList(struct { unit: u32, above: usize }) = .empty;
@@ -1192,6 +1185,11 @@ pub const List = struct {
                 continue;
             }
             _ = try self.append(.{ .kind = .line, .appeal = if (is_below_float) .perfect else before.appeal, .forced = before.forced, .avoid = avoid, .box = index, .parent = parent, .link = @intCast(of_run), .count = @intCast(n), .top = corner.y + line.top, .bottom = corner.y + line.bottom, .above = if (is_below_float) .float else .other });
+            if (trims.any() and !std.math.isNan(line.baseline)) {
+                const own: [2]f64 = .{ if (trims.start) line.baseline - edges[0] else 0, if (trims.end) line.bottom - line.top - line.baseline - edges[1] else 0 };
+                try self.trimmed.put(self.scratch, units[n], own);
+                self.most_trimmed = @max(self.most_trimmed, own[0] + own[1]);
+            }
             // (One with nothing on it, before a block or where a float is behind a line break, is none that is to be kept with others.)
             if (line.bottom > line.top or list.len == 1) {
                 run[counted] = units[n];

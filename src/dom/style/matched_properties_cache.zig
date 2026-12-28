@@ -92,9 +92,20 @@
 //! parent's record and groups are by address: such a page's records end one
 //! after another, and the next has the address of one before it. Two elements
 //! and a custom property that moved had room for 8,000 styles so, ten megabytes.
+//! And where a style is computed again, its groups have other addresses, and what is
+//! below it other keys: a trace has the rules, and a number for each group by the
+//! rules and the parent that it was made of (`numberOwn`), which are the same then.
 //! And the room is for `states` states of what the page asks for at once, not
 //! more (`widest`): a page of two elements that goes through 2,000 values again
 //! and again has them computed again.
+//!
+//! The root's own style is kept as any other, and those of its last states (`root_states`)
+//! by every prune: whatever is below it is looked for by the addresses of what it inherits, so
+//! with a new style of the root's all of it was new. A theme that is a class of the root's, over 580
+//! styles, had each of them computed at every change, and no more room for it, as none was known
+//! again. (WebKit keeps none of the root, whose writing mode and direction it sets on the document as
+//! they are applied, MatchedDeclarationsCache::isCacheable; a cascade here sets nothing. Blink's
+//! MatchedPropertiesCache::IsCacheable has no exception for it.)
 //!
 //! Admission (lane style1 b5; design 3.6 item 9). A rule's block is one
 //! object for every element it matches; an own block's content may be held
@@ -134,6 +145,7 @@ const sorting = @import("sorting");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const css = @import("css");
+const hot = @import("invariant").hot;
 
 const ComputedStyle = css.computed_style.ComputedStyle;
 const Matched = css.cascade.Matched;
@@ -191,7 +203,7 @@ pub const Inputs = struct {
         return @bitCast(x);
     }
 
-    fn eql(a: Inputs, b: Inputs) bool {
+    pub fn eql(a: Inputs, b: Inputs) bool {
         if (bits(a.root_font_size) != bits(b.root_font_size) or bits(a.viewport_width) != bits(b.viewport_width) or
             bits(a.viewport_height) != bits(b.viewport_height)) return false;
         if ((a.root_line_height == null) != (b.root_line_height == null)) return false;
@@ -205,6 +217,9 @@ pub const Inputs = struct {
 /// One resolution, as the cache sees it.
 pub const Lookup = struct {
     key: u64,
+    /// The key of the declarations alone, by which the lookup is known when its entry is gone
+    /// (`traceOf`); 0: `key` is.
+    rules: u64 = 0,
     /// For a resolution that matched a block of the element's own: its key
     /// without that block's content (`shapeOf`), where `add` also adopts
     /// and keeps an adoption-only entry, so elements whose own blocks
@@ -218,8 +233,7 @@ pub const Lookup = struct {
     version: u64 = 0,
     matched: []const Matched = &.{},
     pseudo: Pseudo = .none,
-    /// The flat-tree parent's style; null for the root, which is never
-    /// looked up (WebKit isCacheable: the document element).
+    /// The flat-tree parent's style; null for the root.
     parent: ?*const ComputedStyle = null,
     inputs: Inputs = .{},
     /// The style that the element had: what `add` shares first with the new one.
@@ -303,6 +317,8 @@ pub const MatchedPropertiesCache = struct {
     /// The states of a page that there is room for at most: as many times what it
     /// asks for at once.
     pub const states = 4;
+    /// The states of the root whose styles a prune leaves.
+    const root_states = 4;
     /// Sightings remembered: about the cache's own size, so a content that
     /// comes again while an entry of it would still be held is recognised.
     pub const seen_slots = 256;
@@ -324,10 +340,12 @@ pub const MatchedPropertiesCache = struct {
 
     /// The first of one piece of memory (`Room`): its lists are after it.
     const Correspondence = struct {
-        /// The parent's style when the entry was made, kept.
-        parent: *ComputedStyle,
+        /// The parent's style when the entry was made, kept; null for the root's own.
+        parent: ?*ComputedStyle,
         /// The matched list, copied; an own block's entry points into `own`.
         matched: []Matched,
+        /// `Lookup.rules`.
+        rules: u64,
         /// A snapshot of each own block of the matched list, in order
         /// (DeclarationBlock.snapshot).
         own: []css.declarations.DeclarationBlock,
@@ -410,7 +428,7 @@ pub const MatchedPropertiesCache = struct {
     fn release(self: *MatchedPropertiesCache, entry: Entry) void {
         entry.style.letGo();
         if (entry.hit) |hit| {
-            hit.parent.letGo();
+            if (hit.parent) |parent| parent.letGo();
             for (hit.own) |*block| block.deinit();
             Room.free(self, hit);
         }
@@ -494,13 +512,13 @@ pub const MatchedPropertiesCache = struct {
     /// MatchedPropertiesCache::Find, most recent entry first.
     pub fn find(self: *MatchedPropertiesCache, lookup: Lookup) ?*ComputedStyle {
         var ignored = false;
-        return self.findReporting(lookup, &ignored);
+        return self.findReporting(&lookup, &ignored);
     }
 
     /// `find`, and on a hit `parent_non_inherited` set to the hit entry's
     /// (its cascade took a non-inherited value from the parent), for the
     /// parent's child_explicit_inheritance ([ruling stylerecalc1-24]).
-    pub fn findReporting(self: *MatchedPropertiesCache, lookup: Lookup, parent_non_inherited: *bool) ?*ComputedStyle {
+    pub fn findReporting(self: *MatchedPropertiesCache, lookup: *const Lookup, parent_non_inherited: *bool) ?*ComputedStyle {
         const entry = self.findEntry(lookup) orelse return null;
         parent_non_inherited.* = entry.hit.?.parent_non_inherited;
         return entry.style;
@@ -509,7 +527,7 @@ pub const MatchedPropertiesCache = struct {
     /// The style that the rules of `lookup` make by themselves of any element under
     /// such a parent, for an element that declares something more (engine.zig,
     /// `styleOver`): `find`, with what computing over it asks.
-    pub fn rulesStyle(self: *MatchedPropertiesCache, lookup: Lookup) ?Rules {
+    pub fn rulesStyle(self: *MatchedPropertiesCache, lookup: *const Lookup) ?Rules {
         const entry = self.findEntry(lookup) orelse return null;
         return .{ .style = entry.style, .facts = entry.hit.?.facts, .parent_non_inherited = entry.hit.?.parent_non_inherited };
     }
@@ -528,7 +546,7 @@ pub const MatchedPropertiesCache = struct {
         if (self.buckets.getPtr(lookup.key)) |bucket| bucket.refused = true;
     }
 
-    fn findEntry(self: *MatchedPropertiesCache, lookup: Lookup) ?*const Entry {
+    fn findEntry(self: *MatchedPropertiesCache, lookup: *const Lookup) ?*const Entry {
         self.enter(lookup.generation);
         if (lookup.version != self.version) {
             self.widest[0] = @max(self.widest[0], self.asked);
@@ -536,26 +554,23 @@ pub const MatchedPropertiesCache = struct {
             self.version = lookup.version;
         }
         self.asked +|= 1;
-        // No parent (the root): no entry stands for it.
-        if (lookup.parent) |parent| {
-            if (self.entryUnder(lookup.key, lookup, parent)) |entry| return entry;
-            const of_trees = ofTrees(lookup.key, lookup.matched);
-            if (of_trees != lookup.key) if (self.entryUnder(of_trees, lookup, parent)) |entry| return entry;
-        }
+        if (self.entryUnder(lookup.key, lookup)) |entry| return entry;
+        const of_trees = ofTrees(lookup.key, lookup.matched);
+        if (of_trees != lookup.key) if (self.entryUnder(of_trees, lookup)) |entry| return entry;
         self.misses +%= 1;
         return null;
     }
 
-    fn entryUnder(self: *MatchedPropertiesCache, key: u64, lookup: Lookup, parent: *const ComputedStyle) ?*const Entry {
+    fn entryUnder(self: *MatchedPropertiesCache, key: u64, lookup: *const Lookup) ?*const Entry {
         const bucket = self.buckets.getPtr(key) orelse return null;
         var i = bucket.len;
         while (i > 0) {
             i -= 1;
             const entry = &bucket.items[i];
             const hit = entry.hit orelse continue;
-            if (hit.rejected_at) |place| if (!hit.parent.identicalAt(parent, place)) continue;
+            if (hit.rejected_at) |place| if (hit.parent) |of| if (lookup.parent) |parent| if (!of.identicalAt(parent, place)) continue;
             self.correspondences +%= 1;
-            if (!corresponds(hit, lookup, parent)) continue;
+            if (!corresponds(hit, lookup)) continue;
             entry.last_used = self.tick();
             hit.served = true;
             self.hits +%= 1;
@@ -596,12 +611,13 @@ pub const MatchedPropertiesCache = struct {
             self.add(by_shape, null, style);
         };
         self.enter(lookup.generation);
-        const cacheable = if (dependencies) |d| d.cacheable() and lookup.parent != null else false;
+        const cacheable = if (dependencies) |d| d.cacheable() else false;
         const found = self.buckets.getPtr(lookup.key);
+        const trace = if (cacheable) self.traceOf(lookup.key, lookup.rules, lookup.parent) else 0;
         if (cacheable) if (self.gone) |gone| {
-            const trace = self.traceOf(lookup.key, lookup.parent.?);
             if (gone[@as(usize, @truncate(trace % gone_slots))] == tagOf(trace)) self.asked_again += 1;
         };
+        defer if (cacheable) numberOwn(style, trace);
         // Admission: an own block's content that has no entry (so nothing to
         // adopt from under this key either) gets one - on its second
         // sighting when the last prune found such entries serving no hit
@@ -712,18 +728,19 @@ pub const MatchedPropertiesCache = struct {
             made += 1;
         };
         // A counted object, which a reader is lent as it is (HeldStyle).
-        const parent: *ComputedStyle = @constCast(lookup.parent.?);
+        const parent: ?*ComputedStyle = @constCast(lookup.parent);
         hit.* = .{
             .parent = parent,
             .own = own,
             .matched = matched,
+            .rules = lookup.rules,
             .pseudo = lookup.pseudo,
             .inputs = lookup.inputs,
             .parent_non_inherited = read.parent_non_inherited,
             .of_trees = read.tree_scope,
             .facts = .of(lookup.matched, read),
         };
-        parent.keep();
+        if (parent) |one_of_them| one_of_them.keep();
         style.keep();
         return .{ .style = style, .last_used = self.tick(), .hit = hit };
     }
@@ -732,11 +749,12 @@ pub const MatchedPropertiesCache = struct {
         return room / (limit / 100) * (prune_target / 100);
     }
 
-    /// What a miss is known by when its entry is gone: `key`, and a number of the
+    /// What a miss is known by when its entry is gone: `rules`, and a number of the
     /// parent's record and of each inherited group of its, which the key has by
     /// address.
-    fn traceOf(self: *MatchedPropertiesCache, key: u64, parent: *const ComputedStyle) u64 {
-        var h = key;
+    fn traceOf(self: *MatchedPropertiesCache, key: u64, rules: u64, of: ?*const ComputedStyle) u64 {
+        var h = if (rules != 0) rules else key;
+        const parent = of orelse return h;
         if (parent.custom) |record| {
             if (record.number == 0) record.number = self.nextNumber(u32);
             h = mix(h, record.number);
@@ -749,6 +767,18 @@ pub const MatchedPropertiesCache = struct {
         return h;
     }
 
+    /// What `style` alone has, just made, and what is below it will inherit, gets its number
+    /// by the `trace` that it was made of: the next time that it is, it has the same.
+    fn numberOwn(style: *ComputedStyle, trace: u64) void {
+        if (style.custom) |record| if (record.number == 0 and record.refs == 1) {
+            record.number = @as(u32, @truncate(trace)) | 1;
+        };
+        inline for (0..css.computed_style.groups.count) |g| if (comptime css.computed_style.groups.inherited[g]) if (style.held.isSet(g)) {
+            const group = css.computed_style.Group.of(style.slots[g]);
+            if (group.about.number == 0 and group.refs == 1) group.about.number = @as(u24, @truncate(mix(trace, g))) | 1;
+        };
+    }
+
     /// (Sixteen million groups on, one has the number of another: a trace of the one
     /// is then taken for the other's, and no more than that.)
     fn nextNumber(self: *MatchedPropertiesCache, comptime T: type) T {
@@ -757,6 +787,20 @@ pub const MatchedPropertiesCache = struct {
             const number: T = @truncate(self.numbers);
             if (number != 0) return number;
         }
+    }
+
+    fn isRoot(entry: Entry) bool {
+        return if (entry.hit) |hit| hit.parent == null else false;
+    }
+
+    /// When the oldest of the root's last `root_states` styles was used.
+    fn oldestRoot(self: *const MatchedPropertiesCache) u32 {
+        var latest: [root_states]u32 = @splat(0);
+        for (self.buckets.values()) |*bucket| for (bucket.items[0..bucket.len]) |entry| if (isRoot(entry)) {
+            const least = std.mem.findMin(u32, &latest);
+            latest[least] = @max(latest[least], entry.last_used);
+        };
+        return @max(1, std.mem.min(u32, &latest));
     }
 
     /// Keep the most recently used entries, three fifths of the room (as Blink's
@@ -792,6 +836,7 @@ pub const MatchedPropertiesCache = struct {
         if (stamps.items.len <= target) return;
         sorting.unstable(u32, stamps.items, {}, std.sort.asc(u32));
         const cutoff = stamps.items[stamps.items.len - target - 1];
+        const root_cutoff = self.oldestRoot();
         if (self.gone == null) if (self.allocator.create([gone_slots]u32)) |table| {
             table.* = @splat(0);
             self.gone = table;
@@ -801,9 +846,9 @@ pub const MatchedPropertiesCache = struct {
         for (self.buckets.keys(), self.buckets.values()) |key, *bucket| {
             var kept: u8 = 0;
             for (bucket.items[0..bucket.len]) |entry| {
-                if (entry.last_used <= cutoff) {
+                if (entry.last_used <= cutoff and !(isRoot(entry) and entry.last_used >= root_cutoff)) {
                     if (entry.hit) |hit| if (self.gone) |gone| {
-                        const trace = self.traceOf(key, hit.parent);
+                        const trace = self.traceOf(key, hit.rules, hit.parent);
                         gone[@as(usize, @truncate(trace % gone_slots))] = tagOf(trace);
                     };
                     self.release(entry);
@@ -821,7 +866,7 @@ pub const MatchedPropertiesCache = struct {
     }
 };
 
-fn corresponds(hit: *MatchedPropertiesCache.Correspondence, lookup: Lookup, parent: *const ComputedStyle) bool {
+fn corresponds(hit: *MatchedPropertiesCache.Correspondence, lookup: *const Lookup) bool {
     if (hit.pseudo != lookup.pseudo or !hit.inputs.eql(lookup.inputs)) return false;
     if (hit.matched.len != lookup.matched.len) return false;
     for (hit.matched, lookup.matched) |*a, *b| {
@@ -831,7 +876,8 @@ fn corresponds(hit: *MatchedPropertiesCache.Correspondence, lookup: Lookup, pare
             if (!a.block.interchangeable(b.block)) return false;
         } else if (a.block != b.block) return false;
     }
-    return parentCorresponds(hit, parent);
+    const parent = lookup.parent orelse return hit.parent == null;
+    return hit.parent != null and parentCorresponds(hit, parent);
 }
 
 /// Where justify-items lives in a style.
@@ -844,7 +890,7 @@ const justify_items: css.computed_style.Place = blk: {
 /// computes under `parent`: what the cascade reads of a parent. A parent
 /// value that differs is kept as the entry's `rejected_at`.
 fn parentCorresponds(hit: *MatchedPropertiesCache.Correspondence, parent: *const ComputedStyle) bool {
-    const cached = hit.parent;
+    const cached = hit.parent.?;
     // CSS Variables 1: var() and inherited registered properties read the
     // parent's record (WebKit find: the same inheritedCustomProperties).
     if (cached.custom != parent.custom) return false;
@@ -943,18 +989,33 @@ pub fn differenceBetween(allocator: Allocator, style: *const ComputedStyle, fres
 /// made under parents with the same inherited data. A few multiply-rotate
 /// steps per block (it runs at every resolution): the key only says where to
 /// look, and a collision costs a compare, never a value.
-pub fn keyOf(matched: []const Matched, pseudo: ?[]const u8, parent: ?*const ComputedStyle) u64 {
-    return keyFor(.content, matched, pseudo, parent);
+pub fn keyOf(matched: []const Matched, pseudo: ?[]const u8, parent: ?*const ComputedStyle) callconv(hot) u64 {
+    return keyUnder(rulesOf(matched, pseudo), parent);
+}
+
+/// `Lookup.rules`: of the matched declarations alone.
+pub fn rulesOf(matched: []const Matched, pseudo: ?[]const u8) callconv(hot) u64 {
+    return keyFor(.content, matched, pseudo, null);
+}
+
+/// The key of matched declarations with `rules` below `parent`.
+pub fn keyUnder(rules: u64, parent: ?*const ComputedStyle) callconv(hot) u64 {
+    const p = parent orelse return rules;
+    var h = mix(rules, @intFromPtr(p.custom));
+    inline for (0..css.computed_style.groups.count) |g| if (comptime css.computed_style.groups.inherited[g]) {
+        h = mix(h, @intFromPtr(p.slots[g]));
+    };
+    return h;
 }
 
 /// keyOf with each element's own block reduced to its shape: a style
 /// attribute's by the names it declares, a presentational hint's by address
 /// (the key such resolutions had before lane style1 b5). Lookup.shape.
-pub fn shapeOf(matched: []const Matched, pseudo: ?[]const u8, parent: ?*const ComputedStyle) u64 {
+pub noinline fn shapeOf(matched: []const Matched, pseudo: ?[]const u8, parent: ?*const ComputedStyle) u64 {
     return keyFor(.shape, matched, pseudo, parent);
 }
 
-fn keyFor(comptime own: enum { content, shape }, matched: []const Matched, pseudo: ?[]const u8, parent: ?*const ComputedStyle) u64 {
+fn keyFor(comptime own: enum { content, shape }, matched: []const Matched, pseudo: ?[]const u8, parent: ?*const ComputedStyle) callconv(hot) u64 {
     var h: u64 = 0x5354594c4531;
     if (pseudo) |p| h = mix(h, std.hash.Wyhash.hash(0, p));
     for (matched) |*m| {
@@ -971,12 +1032,7 @@ fn keyFor(comptime own: enum { content, shape }, matched: []const Matched, pseud
             (@as(u64, s.scope_proximity) << 3) | (@as(u64, @intFromBool(s.per_element)) << 2) | (@as(u64, @intFromBool(s.element_attached)) << 1) | @intFromBool(s.tree_count_allowed));
         h = mix(h, (@as(u64, s.order) << 32) ^ (@as(u64, s.specificity.a) << 20) ^ (@as(u64, s.specificity.b) << 10) ^ s.specificity.c);
     }
-    const p = parent orelse return h;
-    h = mix(h, @intFromPtr(p.custom));
-    inline for (0..css.computed_style.groups.count) |g| if (comptime css.computed_style.groups.inherited[g]) {
-        h = mix(h, @intFromPtr(p.slots[g]));
-    };
-    return h;
+    return keyUnder(h, parent);
 }
 
 /// `key`, of `matched`, for a style that a name found from the tree of a rule is in:

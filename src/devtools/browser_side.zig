@@ -38,6 +38,7 @@ const invariant = @import("invariant");
 const host_bridge = @import("host_bridge.zig");
 const page_domains = @import("domains/page_domains.zig");
 const PageSession = @import("page_session.zig").PageSession;
+const SessionLink = @import("outbound.zig").SessionLink;
 const fetch_observer = @import("fetch_observer.zig");
 const contexts = @import("contexts.zig");
 const log_domain = @import("domains/log.zig");
@@ -66,7 +67,12 @@ pub const TargetEvent = union(enum) {
     /// the devtools thread updates the target whose tab it is
     /// (Target.targetInfoChanged). `url` is OWNED by the event (allocated
     /// with the side's allocator).
-    navigated: struct { navigable: u64, url: []u8, cross_document: bool = true },
+    /// `page`: a tab's, the number of the page that it shows now among the tab's
+    /// pages, those that the back/forward cache keeps included (frames.zig
+    /// `Record.group`), and whether the one that it left is gone.
+    /// `held`: OWNED with a reference each, the links of its tab's page halves that wait for this
+    /// to be heard (outbound.zig `SessionLink.hold`): `drop` lets them go.
+    navigated: struct { navigable: u64, url: []u8, cross_document: bool = true, page: ?struct { number: u16, left_is_gone: bool } = null, held: []*SessionLink = &.{} },
     /// A tab's document title is known or changed (read when the parser
     /// pops its title element, as script changes it, at its document's
     /// DOMContentLoaded and load, and of a tab already open when the remote
@@ -395,7 +401,7 @@ pub const BrowserSide = struct {
         for (tabs) |t| {
             self.sink.post(self.sink.context, self, .{ .tab_created = .{ .tab = t.id, .opened_by = t.opened_by, .has_opener = t.has_opener } });
             // It has committed its document already: its URL and title.
-            self.postNavigated(t.id, t.url, true);
+            self.postNavigated(t.id, t.url, .there, &.{});
             if (t.title.len > 0) self.postTitle(t.id, t.title);
         }
         // And their realms are the inspector's from now on.
@@ -542,6 +548,8 @@ pub const BrowserSide = struct {
             .reactivated => |d| self.postTitleOf(milestone.navigable_id, d.document),
             else => {},
         }
+        // The devtools thread ends the sessions on the workers of the page that was left, and says so first (GitHub #1967).
+        const held: []*SessionLink = if (milestone.event == .committed) self.holdForWorkers(milestone.navigable_id) else &.{};
         // A handler may detach its session (a tab's close); walk a copy.
         var copy: [64]*PageSession = undefined;
         const count = @min(self.sessions.items.len, copy.len);
@@ -556,9 +564,9 @@ pub const BrowserSide = struct {
         switch (milestone.event) {
             // A tab that a page opened has no URL for a client before its first
             // page, as in Chrome.
-            .committed => |c| if (c.kind != .initialization or self.popup(milestone.navigable_id) == null) self.postNavigated(milestone.navigable_id, c.url, true),
-            .stayed => |c| self.postNavigated(milestone.navigable_id, c.url, true),
-            .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, false),
+            .committed => |c| if (c.kind != .initialization or self.popup(milestone.navigable_id) == null) self.postNavigated(milestone.navigable_id, c.url, .committed, held) else letGo(self.allocator, held),
+            .stayed => |c| self.postNavigated(milestone.navigable_id, c.url, .stayed, &.{}),
+            .same_document => |c| if (if (self.popup(milestone.navigable_id)) |bc| !frames.isNew(bc) else true) self.postNavigated(milestone.navigable_id, c.url, .same_document, &.{}),
             .navigable_destroyed => |gone| contexts.onServedEnd(self, milestone.navigable_id, gone.with),
             .unloading => for (self.sessions.items) |session| {
                 if (session.tab == milestone.navigable_id) session.leaving = true;
@@ -579,9 +587,48 @@ pub const BrowserSide = struct {
         return if (bc.parent == null and bc.is_created_by_web_content) bc else null;
     }
 
-    fn postNavigated(self: *BrowserSide, navigable: u64, url: []const u8, cross_document: bool) void {
-        const owned = self.allocator.dupe(u8, url) catch return;
-        self.sink.post(self.sink.context, self, .{ .navigated = .{ .navigable = navigable, .url = owned, .cross_document = cross_document } });
+    /// The links of tab `navigable`'s page halves that have sessions on its workers, held. OWNED (`letGo`).
+    fn holdForWorkers(self: *BrowserSide, navigable: u64) []*SessionLink {
+        var links: std.ArrayListUnmanaged(*SessionLink) = .empty;
+        for (self.sessions.items) |session| {
+            if (session.tab != navigable or !session.link.has_workers.load(.acquire)) continue;
+            links.append(self.allocator, session.link) catch break;
+            session.link.retain().hold();
+        }
+        return links.toOwnedSlice(self.allocator) catch {
+            for (links.items) |link| {
+                link.letGo();
+                link.release();
+            }
+            links.deinit(self.allocator);
+            return &.{};
+        };
+    }
+
+    /// `held` (`holdForWorkers`), taken.
+    pub fn letGo(allocator: Allocator, held: []*SessionLink) void {
+        for (held) |link| {
+            link.letGo();
+            link.release();
+        }
+        allocator.free(held);
+    }
+
+    /// `held` is taken.
+    fn postNavigated(self: *BrowserSide, navigable: u64, url: []const u8, how: enum { there, committed, stayed, same_document }, held: []*SessionLink) void {
+        const owned = self.allocator.dupe(u8, url) catch return letGo(self.allocator, held);
+        const records = if (self.browser) |b| @import("frames.zig").of(b) else null;
+        self.sink.post(self.sink.context, self, .{ .navigated = .{
+            .navigable = navigable,
+            .url = owned,
+            .cross_document = how != .same_document,
+            .page = if (records) |known| switch (how) {
+                .there => .{ .number = known.groupOf(navigable), .left_is_gone = false },
+                .committed => .{ .number = known.groupOf(navigable), .left_is_gone = known.turn.tab == navigable and !known.turn.left_is_kept },
+                .stayed, .same_document => null,
+            } else null,
+            .held = held,
+        } });
     }
 
     fn postTitle(self: *BrowserSide, tab: host_bridge.TabId, title: []const u8) void {
@@ -833,9 +880,9 @@ pub const MessageTask = struct {
         if (!host_bridge.postSessionMessage(side.host, task, run, drop)) return error.BrowserGone;
     }
 
-    /// `post` for a message that asks nothing of the page (Page.
-    /// getNavigationHistory): one that stands in a dialog does not hold it up.
-    /// A client asks for the history first when it goes back.
+    /// `post` for a message that asks nothing of the page
+    /// (Server.goesBesideDialogs): one that stands in a dialog does not hold
+    /// it up. A client asks for the history first when it goes back.
     pub fn postBesideDialogs(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
         const task = try make(side, session, raw);
         if (!host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop)) return error.BrowserGone;
@@ -1119,14 +1166,18 @@ pub const HoldPopupsTask = struct {
 ///   stop never returned, and every session of every context waited (GH
 ///   #130).
 pub fn uninstallAndWait(side: *BrowserSide) void {
-    uninstallAndWaitAborting(side, 1000, null);
+    uninstallAndWaitAborting(side, 1000, null, null);
 }
 
 /// `uninstallAndWait`, a page's script stopped once it has held the
 /// Browser's thread `abort_after_ms` (0: at once). `kept` ends with the other
 /// sessions and is not freed: the devtools thread still needs its link, and
 /// discards it later.
-pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?*PageSession) void {
+pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?*PageSession, leaves: ?*const std.atomic.Value(bool)) void {
+    // Its thread runs on in its page, and has the record for as long as the process lives (`free` is after `uninstall`).
+    defer if (side.host.leaveBehindIfStuck()) {
+        _ = side.retain();
+    };
     const Wait = struct {
         side: *BrowserSide,
         kept: ?*PageSession,
@@ -1160,6 +1211,11 @@ pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?
         host_bridge.dismissUserPrompt(side.host, side.allocator);
         fetch_interception.release(side, null, .blocking);
         if (waited_ms >= abort_after_ms) host_bridge.abortAnyScript(side.host);
+        // What waits for a thread that is left behind is dropped, this too.
+        if (leaves) |its| if (its.load(.acquire)) {
+            side.host.endsWithProcess();
+            _ = side.host.leaveBehindIfStuck();
+        };
         futexIo().futexWaitTimeout(u32, &wait.done.raw, 0, .{ .duration = .{ .raw = .fromMilliseconds(round_ms), .clock = .awake } }) catch {};
         waited_ms +|= round_ms;
     }

@@ -1282,6 +1282,10 @@ const Navigation = struct {
     /// `aborted` (html_core.navigation.observer).
     started_reported: bool = false,
     committed_reported: bool = false,
+    /// A host has its ID (`NavigateOptions.outcome`), and hears of its end
+    /// though it never started: what a tab that its client holds waits with
+    /// may be replaced as the tab is let go (GitHub #1850).
+    host_waits: bool = false,
     /// Why it ended, when a step that ends it says (else `destroy` reads it
     /// from the navigable's state).
     abort_reason: ?observer.AbortReason = null,
@@ -1322,7 +1326,7 @@ const Navigation = struct {
         // A navigation the observer saw start, ending with no document
         // committed: aborted - and, with no other navigation of the navigable
         // in flight, done loading.
-        if (self.started_reported and !self.committed_reported) self.reportAborted();
+        if (!self.committed_reported) self.reportUncommitted();
         // The traversal waiting for this population hears that it ended,
         // after the record is gone (lane nav2 C1).
         const wait = self.traversal_wait;
@@ -1373,8 +1377,9 @@ const Navigation = struct {
         self.allocator.destroy(self);
     }
 
-    /// html_core.navigation.observer: this navigation ended uncommitted.
-    fn reportAborted(self: *Navigation) void {
+    /// This navigation ended uncommitted: who waits for its document hears so
+    /// (dom.service_worker_clients), and html_core.navigation.observer does.
+    fn reportUncommitted(self: *Navigation) void {
         const integration = self.integration;
         const bc = integration.browsing_context orelse return;
         const reason: observer.AbortReason = self.abort_reason orelse
@@ -1383,7 +1388,10 @@ const Navigation = struct {
                 .traversal => .superseded,
                 .none => .stopped,
             };
+        if (reason != .superseded) if (bc.getActiveWindow()) |window| dom_module.service_worker_clients.navigationOver(@ptrCast(@alignCast(window)), bc, .none);
+        if (!self.started_reported and !self.host_waits) return;
         observer.notify(self.navigables, .{ .navigable_id = bc.id, .navigation_id = self.id, .event = .{ .aborted = .{ .reason = reason } } });
+        if (!self.started_reported) return;
         // Nothing else of the navigable loading: it stopped loading.
         if (reason != .superseded and reason != .navigable_gone and integration.ongoing_navigation == .none) {
             observer.notify(self.navigables, .{ .navigable_id = bc.id, .event = .stopped_loading });
@@ -2731,7 +2739,12 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         record.destroy();
         return;
     };
-    if (options.outcome) |out| out.* = .{ .started = id };
+    // (A javascript: URL's script may make a document, or none, or go elsewhere: a host
+    // has nothing to wait for. GitHub #1849.)
+    if (options.outcome) |out| if (!navigate_steps.isJavascript(url)) {
+        out.* = .{ .started = id };
+        record.host_waits = true;
+    };
     // A tab that a page opened and a host holds: its first page waits here,
     // with nothing of its navigation begun (observer.Hold). (Its document is the
     // initial about:blank, at which step 21 fires nothing.)
@@ -3563,6 +3576,16 @@ fn startFetch(record: *Navigation) void {
         if (commitsSynchronously(record)) return commitPopulatedResponse(record.navigables, record.id, .synchronous);
         return queueCommit(record);
     }
+    // The address of a new tab, which the browser serves itself: an empty page,
+    // as a new tab's about:blank is (GitHub #2027). HTML "attempt to create a
+    // non-fetch scheme document" step 4 leaves it to a browser which of these
+    // schemes it has something to show for. Whoever drives the browser goes
+    // there, and the history of a tab that was there; for a page it is another
+    // program's address, as every other of the scheme is (`handOff` below).
+    if (navigate_steps.isNewTabPage(url) and (record.browser_initiated or record.traversal_entry != 0) and record.integration.iframe_element == null) {
+        record.response = htmlResponse(allocator, url, "") catch navigation_fetch.networkErrorResult(allocator, url) catch return endNavigation(record.navigables, record.id);
+        return queueCommit(record);
+    }
 
     // Deviation, stated: a frame's navigation to a URL that two of its
     // ancestors already show, fragments excluded, is canceled here, as the
@@ -3745,6 +3768,9 @@ fn startFetch(record: *Navigation) void {
         startNetworkFetch(record, request);
         return;
     }
+
+    // An address of another program's (GitHub #1926).
+    if (!navigate_steps.isFetchScheme(url)) return handOff(record, url);
 
     // Everything else this engine can load without the network. Its request's
     // destination is the container's local name, or "document" for a
@@ -4384,6 +4410,16 @@ fn followManualRedirect(record: *Navigation, f: *fetch_mod.algorithms.AsyncFetch
             record.response = navigation_fetch.networkErrorResult(record.allocator, record.url) catch return endNavigation(record.navigables, record.id);
             return queueCommit(record);
         }
+        // Behind the loop: "if locationURL is a URL whose scheme is not a
+        // fetch scheme, then return a new non-fetch scheme navigation
+        // params".
+        if (!navigate_steps.isFetchScheme(location)) {
+            const url = record.allocator.dupe(u8, location) catch null;
+            defer if (url) |owned| record.allocator.free(owned);
+            record.fetch = null;
+            terminateFetch(f);
+            return handOff(record, url orelse return endNavigation(record.navigables, record.id));
+        }
         const scheme = navigate_steps.schemeOf(location);
         const http = std.mem.eql(u8, scheme, "http") or std.mem.eql(u8, scheme, "https");
         // A top-level traversable's next hop is fetched for the reserved
@@ -4414,6 +4450,33 @@ fn followManualRedirect(record: *Navigation, f: *fetch_mod.algorithms.AsyncFetch
     }
     // 21.6. Process the next manual redirect.
     f.processNextManualRedirect(record.reserved_client, dom_module.service_worker_clients.routeOfReserved(record.reserved_client));
+}
+
+/// HTML "attempt to create a non-fetch scheme document" step 3: `url`, where
+/// `record` goes, is handled outside of the browser - `mailto:`, `tel:`, a
+/// scheme that nobody knows - so it is handed off to external software and no
+/// document is made: the navigable keeps the one that it has, as for a 204.
+/// Chrome 160, Firefox 162 and WebKit 27.2 treat every such scheme so, and
+/// step 4's inline content, an error message for a scheme that is not
+/// supported, in none of them.
+///
+/// Crane has no program to hand it to, so the hand-off's steps come to nothing
+/// for a sandboxed frame and for any other alike. The page that asked for it
+/// has a line in its console, in the words of Chrome for a scheme without a
+/// program (chrome/browser/external_protocol/external_protocol_handler.cc);
+/// a client whose navigation it is hears net::ERR_ABORTED.
+fn handOff(record: *Navigation, url: []const u8) void {
+    record.response = navigation_fetch.networkErrorResult(record.allocator, url) catch return endNavigation(record.navigables, record.id);
+    record.response.?.net_error = .aborted;
+    if (record.csp_reporter) |*source| if (source.liveGlobal()) |window| sayNoHandler(record.allocator, window, url);
+    queueCommit(record);
+}
+
+fn sayNoHandler(allocator: std.mem.Allocator, window: *runtime.Instance, url: []const u8) void {
+    const listener = dom_module.console_messages.listenerOf(window) orelse return;
+    const text = std.fmt.allocPrint(allocator, "Failed to launch '{s}' because the scheme does not have a registered handler.", .{url}) catch return;
+    defer allocator.free(text);
+    listener.hears(listener.context, window, &.{ .source = .other, .level = .@"error", .text = text });
 }
 
 /// The step that ends a navigation with a response: HTML "attempt to
@@ -4994,9 +5057,16 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     // Whether the document this commit unloads is the navigable's initial
     // about:blank, asked before it unloads (for the unload times below).
     const old_was_initial_about_blank = if (activeDocumentOf(integration)) |doc| document_lifecycle.isInitialAboutBlank(doc) else false;
-    // The back/forward cache may keep the displayed page (unload step 5).
+    // The back/forward cache may keep the displayed page (unload step 5: "alive
+    // in a session history entry, such that it can later be used for history
+    // traversal"). Not one that is reloaded: its entry has the new document from
+    // here on, and nothing leads back to the old one (GitHub #2004). Of a page
+    // that is replaced no entry is left either, which `mayKeepInBfcache` sees.
+    // Chrome, Firefox and WebKit keep neither (tests/devtools/
+    // cmds1_reloaded_page_test.zig says where).
+    const is_reload = record.traversal_entry != 0 and record.traversal_entry == record.traversal_from;
     var kept: ?KeptDocument = null;
-    if (!unloadActiveDocument(integration, if (swap) |*step| step else null, &kept, window_fate, &unload_timing)) return endLoadDelay(integration);
+    if (!unloadActiveDocument(integration, if (swap) |*step| step else null, if (is_reload) null else &kept, window_fate, &unload_timing)) return endLoadDelay(integration);
     const shown = settleLeftDocument(integration, record);
     if (kept) |*page| page.latest_entry_id = shown orelse if (record.listed_previous) |previous| previous.id else 0;
     if (integration.state == .discarded or integration.browsing_context == null) {
@@ -6312,15 +6382,15 @@ fn documentBaseUrl(document: *runtime.Instance, allocator: std.mem.Allocator) ?[
 ///
 /// `kept` is set when the unload kept the document for the back/forward
 /// cache (dom.bfcache): it was not destroyed, and the caller hands it and
-/// its realm to the cache - or destroys it.
-fn unloadActiveDocument(integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, kept: *?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) bool {
+/// its realm to the cache - or destroys it. Null: it is not to be kept.
+fn unloadActiveDocument(integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, kept: ?*?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) bool {
     const ctx = navigableContext(integration) orelse return false;
     var unloaded = true;
     if (!inRealm(ctx, unloadActive, .{ integration, page_swap, &unloaded, kept, window_fate, timing })) return false;
     return unloaded;
 }
 
-fn unloadActive(integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, unloaded: *bool, kept: *?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) void {
+fn unloadActive(integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, unloaded: *bool, kept: ?*?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) void {
     if (activeDocumentOf(integration)) |old| unloaded.* = unloadDocumentAndDescendantsKeeping(old, integration, page_swap, kept, window_fate, timing);
 }
 
@@ -7058,7 +7128,7 @@ fn unloadDocumentAndDescendants(document: *runtime.Instance, integration: *IFram
 /// intendToKeepInBfcache: `mayKeepInBfcache`, then dom.bfcache.mayKeep).
 /// `kept` is set when it did: the document is unloaded, not destroyed, and
 /// its history entry still has it.
-fn unloadDocumentAndDescendantsKeeping(document: *runtime.Instance, integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, kept: *?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) bool {
+fn unloadDocumentAndDescendantsKeeping(document: *runtime.Instance, integration: *IFrameIntegration, page_swap: ?*const PageSwapStep, kept: ?*?KeptDocument, window_fate: WindowFate, timing: ?*document_lifecycle.UnloadTimingInfo) bool {
     return unloadDocumentTree(document, integration, page_swap, kept, window_fate, timing);
 }
 
@@ -7516,11 +7586,20 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     // The navigation observer: a same-document navigation (CDP
     // navigatedWithinDocument).
     if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment, .initiator = if (options.user_involvement == .browser_ui) .browser_ui else .document } } });
+    // Steps 17-18: "Append the following session history synchronous
+    // navigation steps involving navigable to traversable: finalize a
+    // same-document navigation" (lane nav2 E). Deviation, stated ([ruling
+    // train-181], docs/deviations.md, GitHub #1896): before step 15, whose
+    // currententrychange and popstate run script, so that a traversal which a
+    // handler asks for is in the queue behind the entry that has come
+    // (History.zig `urlAndHistoryUpdate`).
+    if (integration.browsing_context) |bc| if (pending) |nav| html_core.navigation.apply_history_step.finalizeSameDocument(bc, allocator, nav);
     // Step 15, "update document for history step application" 6.4.2:
     // "Update the navigation API entries for a same-document navigation
     // given navigation, historyEntry, and historyHandling."
     if (integration.browsing_context) |bc| {
         if (bc.getActiveWindow()) |window| {
+            dom_module.service_worker_clients.navigationOver(@ptrCast(@alignCast(window)), bc, .same_document);
             dom_module.navigation_api.sameDocumentNavigation(@ptrCast(@alignCast(window)), switch (handling) {
                 .push => .push,
                 .replace => .replace,
@@ -7549,14 +7628,6 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     // fragment's. The popstate listeners may have taken the frame away.
     if (integration.state == .discarded) return;
     if (activeDocumentOf(integration)) |document| dom_module.fragment_scroll.scrollToTheFragment(document);
-    // Steps 17-18: "Append the following session history synchronous
-    // navigation steps involving navigable to traversable: finalize a
-    // same-document navigation" (lane nav2 E). Not for a navigable gone
-    // meanwhile: its pending entries went with it.
-    const nav = pending orelse return;
-    if (integration.state == .discarded) return;
-    const bc = integration.browsing_context orelse return;
-    html_core.navigation.apply_history_step.finalizeSameDocument(bc, allocator, nav);
 }
 
 /// "Update document for history step application" step 6.4.3 for a

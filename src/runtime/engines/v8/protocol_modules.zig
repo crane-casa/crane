@@ -268,11 +268,20 @@ fn caughtError(info: ?*ffi.V8ErrorInfo) Error!Owned {
 
 /// ECMAScript ParseModule(sourceText, realm, hostDefined), as HTML "create a
 /// JavaScript module script" uses it: the record, or the SyntaxError that is
-/// the script's parse error. The module's ScriptOrigin carries `host_defined`,
-/// so that an import() in it names the module as its referrer, and `start`'s
+/// the script's parse error. The module's ScriptOrigin carries what the host
+/// defined for an import() in it, and `start`'s
 /// offsets, so that what an inline module script throws is reported in its
 /// document's lines.
-pub fn parseModule(realm: Context, source: []const u8, start: engine.SourcePosition, url: []const u8, host_defined: ?*anyopaque) Error!engine.ParseResult {
+pub fn parseModule(realm: Context, source: []const u8, start: engine.SourcePosition, url: []const u8, host_defined: ?engine.ModuleHostDefined) Error!engine.ParseResult {
+    return parseModuleOf(realm, source, start, url, host_defined, null);
+}
+
+/// The same of a text that another thread has parsed: made from its parse, once, where that has read the text to its end.
+pub fn parseStreamedModule(realm: Context, source: []const u8, stream: *engine.ScriptStream, url: []const u8, host_defined: ?engine.ModuleHostDefined) Error!engine.ParseResult {
+    return parseModuleOf(realm, source, .{}, url, host_defined, stream);
+}
+
+fn parseModuleOf(realm: Context, source: []const u8, start: engine.SourcePosition, url: []const u8, host_defined: ?engine.ModuleHostDefined, stream: ?*engine.ScriptStream) Error!engine.ParseResult {
     const entered = try support.enter(realm);
     defer entered.leave();
     const isolate = entered.isolate;
@@ -284,8 +293,14 @@ pub fn parseModule(realm: Context, source: []const u8, start: engine.SourcePosit
     if (url.len > 0) name = try support.newString(isolate, url);
 
     const offsets = @import("protocol_scripts.zig").originOffsets(start);
-    const compiled = ffi.v8_Module_CompileWithHostDefined_Safe(entered.context(), text, name, offsets.line, offsets.column, host_defined);
+    const defined: ffi.ScriptHostDefined = .of(if (host_defined) |its| its.referrer else "", protocol_agents.scriptPartitionOf(isolate, realm), false);
+    const parsed = if (stream) |handle| @import("protocol_script_stream.zig").takeEnded(handle) else null;
+    const compiled = if (parsed) |native|
+        ffi.v8_Module_CompileStreamed_Safe(entered.context(), text, name, &defined, native)
+    else
+        ffi.v8_Module_CompileWithHostDefined_Safe(entered.context(), text, name, offsets.line, offsets.column, &defined);
     defer ffi.v8_FreeModuleCompileResult(compiled);
+    if (compiled.compiled_before) protocol_agents.countReadPath(isolate, "scripts_compiled_before");
     const module = compiled.module orelse return .{ .parse_error = try caughtError(compiled.error_info) };
 
     // HTML "create a JavaScript module script": a request whose import
@@ -303,7 +318,7 @@ pub fn parseModule(realm: Context, source: []const u8, start: engine.SourcePosit
         }
     }
 
-    return .{ .record = newRecord(entered.isolate, module, realm, host_defined, if (url.len > 0) url else null) catch |err| {
+    return .{ .record = newRecord(entered.isolate, module, realm, if (host_defined) |its| its.module else null, if (url.len > 0) url else null) catch |err| {
         ffi.v8_Module_Dispose(module);
         return err;
     } };
@@ -536,8 +551,8 @@ const ImportRequest = struct {
 pub fn onDynamicImport(
     isolate: *ffi.Isolate,
     context: *ffi.Context,
-    referrer_kind: c_int,
-    referrer: ?*anyopaque,
+    referrer: ?[*]const u8,
+    referrer_len: usize,
     specifier: [*]const u8,
     specifier_len: c_int,
     type_attribute: ?[*:0]const u8,
@@ -554,13 +569,9 @@ pub fn onDynamicImport(
 
     const request = agent.allocator.create(ImportRequest) catch return fail.with(context, resolver, "out of memory");
     request.* = .{ .allocator = agent.allocator, .context = context, .resolver = resolver, .realm = realm };
-    const import_referrer: engine.ImportReferrer = switch (referrer_kind) {
-        0 => if (referrer) |p| .{ .script = p } else .realm,
-        1 => if (referrer) |p| .{ .module = p } else .realm,
-        // [[ScriptOrModule]] is null: an event handler, eval, a timer's
-        // string handler, or script compiled outside the protocol.
-        else => .realm,
-    };
+    // [[ScriptOrModule]] is null for an event handler, eval, a timer's string
+    // handler, or script compiled outside the protocol.
+    const import_referrer: engine.ImportReferrer = if (referrer) |its| .{ .script = its[0..referrer_len] } else .realm;
     load(
         agent.host,
         realm,

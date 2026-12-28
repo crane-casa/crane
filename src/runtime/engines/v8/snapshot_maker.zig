@@ -2,8 +2,8 @@
 //! (snapshot_generator.zig), and what a test makes once more from the templates
 //! of its own program, to compare (tests/v8/snapshot_made_here_test.zig).
 //!
-//! The blob holds V8's builtins, a PLAIN default context, and one Window context
-//! (index 0) made from Window's instance template - with no interface object built.
+//! The blob holds V8's builtins, a PLAIN default context, and two Window contexts
+//! made from Window's instance template - with no interface object built.
 //! Blink's model (V8ContextSnapshotImpl, Chromium
 //! bindings/modules/v8/v8_context_snapshot_impl.cc, BSD; lane tmpl1):
 //!
@@ -12,14 +12,16 @@
 //!    the same in the program that restores it.
 //! 2. EventTarget's and Window's templates; Window's instance template is the
 //!    global's: its internal fields, an immutable [[Prototype]], the
-//!    WindowProxy's indexed handlers (`frames[i]`), and every exposed
+//!    WindowProxy's indexed handlers (`frames[i]`), Window's own members
+//!    (installOwnMembersOnTemplate), and every exposed
 //!    construct a Window realm always has as a LAZY DATA PROPERTY
 //!    (interface_bindings.installExposedConstructs) - built when a realm's
 //!    script first reads it.
 //! 3. The default context (the base of every Context::New in a restored
 //!    isolate): plain.
-//! 4. The Window context, at index 0: Window's function instantiated. (Its
-//!    Intl and the built-ins' toLocaleString are V8's own, from ICU: until
+//! 4. The Window contexts, for a page that is a secure context and for one that
+//!    is none (protocol_realms.WindowContext): Window's function instantiated.
+//!    (Their Intl and the built-ins' toLocaleString are V8's own, from ICU: until
 //!    lane icu1 the generator installed Crane's here.)
 //! 5. The templates attached to the isolate snapshot (AddData), which a restored
 //!    isolate takes back once (interface_bindings.takeSnapshotTemplates): its one
@@ -42,6 +44,7 @@ const invariant = @import("invariant");
 const isolate_allocator = @import("isolate_allocator.zig");
 const snapshot_loader = @import("snapshot_loader.zig");
 const template_registry = @import("template_registry.zig");
+const WindowContext = @import("protocol_realms.zig").WindowContext;
 
 /// Where the steps say how far they are.
 pub const Log = @import("snapshot_generator_log.zig").Log;
@@ -155,7 +158,12 @@ fn fill(creator: *v8.SnapshotCreator, isolate: *v8.Isolate, log: *Log) Error!voi
     // from it deserialized and replaced them - keeping both - while the
     // isolate kept the templates twice (tmp/plans/tmpl1-measure.md).
     interface_bindings.installExposedConstructs(.Window, global_template);
-    log.print("Window's template: its constructs are lazy data properties\n", .{});
+    // And its members, which a [Global] interface's globals have as their own
+    // (WebIDL 3.7.6, 3.7.7): accessors whose functions a realm gets when something
+    // reads them, and operations. Blink's snapshot has them too
+    // (V8ContextSnapshotImpl, InstallInterfaceTemplates).
+    interface_bindings.Window.installOwnMembersOnTemplate(.Window, global_template);
+    log.print("Window's template: its members, and its constructs as lazy data properties\n", .{});
 
     // The DEFAULT context - the one every Context::New in a restored
     // isolate starts from (a worker or worklet realm's, a plain utility
@@ -169,28 +177,41 @@ fn fill(creator: *v8.SnapshotCreator, isolate: *v8.Isolate, log: *Log) Error!voi
     };
     v8.v8_SnapshotCreator_SetDefaultContext(creator, default_context);
 
-    // The Window context (index 0, what Context::FromSnapshot(isolate, 0)
-    // restores): its global an instance of Window's instance template.
-    const window_context = v8.v8_Context_NewWithGlobalTemplate(isolate, global_template, null) orelse {
-        log.print("ERROR: V8 made no Window context\n", .{});
-        return error.ContextFailed;
-    };
-    v8.v8_Context_Enter(window_context);
-    // Window's function instantiated in the context, so the context's
-    // template instantiation cache carries it: a restored realm's lazily
-    // built Window interface object is then this one, whose prototype the
-    // global's chain has. Instantiated only - not set up as an interface
-    // object (that is each realm's, as it is first read: its [SecureContext]
-    // members depend on the realm).
-    if (v8.v8_FunctionTemplate_GetFunction(window_template, window_context)) |window_function| v8.v8_Function_Dispose(window_function);
-    v8.v8_Context_Exit(window_context);
-    const context_index = v8.v8_SnapshotCreator_AddContext(creator, window_context);
-    if (context_index != 0) {
-        log.print("ERROR: the Window context went to index {d}, not 0\n", .{context_index});
-        return error.ContextFailed;
+    // The Window contexts (what Context::FromSnapshot(isolate, index) restores),
+    // each with a global that is an instance of Window's instance template: one for
+    // a page that is no secure context, and one for a page that is, which has the
+    // [SecureContext] members and constructs besides.
+    for (std.enums.values(WindowContext)) |which| {
+        const window_context = v8.v8_Context_NewWithGlobalTemplate(isolate, global_template, null) orelse {
+            log.print("ERROR: V8 made no Window context\n", .{});
+            return error.ContextFailed;
+        };
+        v8.v8_Context_Enter(window_context);
+        // Window's function instantiated in the context, so the context's
+        // template instantiation cache carries it: a restored realm's lazily
+        // built Window interface object is then this one, whose prototype the
+        // global's chain has. Instantiated only - not set up as an interface
+        // object (that is each realm's, as it is first read: its [SecureContext]
+        // members depend on the realm).
+        if (v8.v8_FunctionTemplate_GetFunction(window_template, window_context)) |window_function| v8.v8_Function_Dispose(window_function);
+        switch (which) {
+            .insecure => {
+                // realm-global: a context of the generator's, which has its first one
+                const global = v8.v8_Context_Global(window_context) orelse return error.ContextFailed;
+                defer v8.v8_Object_Dispose(global);
+                interface_bindings.Window.removeSecureContextMembers(isolate, window_context, global);
+            },
+            .secure => interface_bindings.installSecureConstructs(.Window, window_context),
+        }
+        v8.v8_Context_Exit(window_context);
+        const context_index = v8.v8_SnapshotCreator_AddContext(creator, window_context);
+        if (context_index != @backingInt(which)) {
+            log.print("ERROR: the {t} Window context went to index {d}, not {d}\n", .{ which, context_index, @backingInt(which) });
+            return error.ContextFailed;
+        }
     }
 
-    // The templates that context was made from, attached to the isolate
+    // The templates those contexts were made from, attached to the isolate
     // snapshot for a restored isolate to take back once
     // (interface_bindings.snapshot_templates, takeSnapshotTemplates; Blink:
     // TakeSnapshotForWorld's AddData) - its one copy of them.
@@ -205,5 +226,5 @@ fn fill(creator: *v8.SnapshotCreator, isolate: *v8.Isolate, log: *Log) Error!voi
             return error.ContextFailed;
         }
     }
-    log.print("A plain default context, the Window context at index 0, {d} templates\n", .{interface_bindings.snapshot_templates.len});
+    log.print("A plain default context, {d} Window contexts, {d} templates\n", .{ std.enums.values(WindowContext).len, interface_bindings.snapshot_templates.len });
 }

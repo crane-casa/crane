@@ -587,6 +587,12 @@ Concretely, while working:
 - **Finished with a measurement?** Delete the logs it produced. A `leaks` or
   `heap` dump is worth keeping until you have extracted the number, and worthless
   after.
+- **Read a `perf` recording before its program goes.** On the pool's Linux hosts
+  `perf record` keeps no copy of what it measured (`~/.perfconfig`:
+  `record.build-id = no-cache`; the copies in `~/.debug` had grown to 160 GB on two
+  hosts, 2026-12-27). Once the program at that path is deleted or built anew,
+  `perf report` prints bare addresses. `perf buildid-cache -a <program>` keeps one
+  that is still needed; delete it with `perf buildid-cache -r <program>`.
 - **Switched approach?** The artifacts of the abandoned one go now.
 - **Spawned load generators, servers or background jobs?** Kill them in the same
   step that stops needing them, and verify with `pgrep` rather than assuming.

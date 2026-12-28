@@ -69,7 +69,7 @@ test "module and classic descendant options retain render blocking" {
         .base_url = "https://example.test/module.js",
         .render_blocking = true,
     };
-    const classic: html.module_script.ClassicScript = .{
+    const classic: html.module_script.ReferencingScript = .{
         .base_url = "https://example.test/classic.js",
         .render_blocking = true,
     };

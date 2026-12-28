@@ -42,6 +42,7 @@ const std = @import("std");
 const engine_build = @import("../../engine_build_protocol.zig");
 /// Which archives -Dv8, -Dv8-build and the target select.
 const archives = @import("build/archives.zig");
+const cxx_abi = @import("build/cxx_abi.zig");
 /// The snapshot generator's fixed mode (`addStartupData`).
 const snapshot_generator_mode = @import("build/snapshot_generator_mode.zig");
 /// Which generator writes the blob built into the products (`addStartupData`).
@@ -320,8 +321,12 @@ pub const Resolved = struct {
     icu_flags: []const []const u8,
     /// system-libs.txt's `-framework X` entries.
     frameworks: []const []const u8,
-    /// system-libs.txt's `-lX` entries.
+    /// system-libs.txt's `-lX` entries, but for the C++ ABI library.
     system_libs: []const []const u8,
+    /// The C++ ABI library that Crane compiles where the static archive has none
+    /// inside and asks the system for it: on a Mac (build/cxx_abi.zig). Linked
+    /// beside Chromium's libc++, wherever that is.
+    cxx_abi: ?std.Build.LazyPath,
     /// What -Dv8-collect-young and -Dv8-collect-full define for v8_wrapper.cpp
     /// (collects.h); nothing where neither is given.
     collects: []const []const u8,
@@ -372,19 +377,23 @@ pub fn resolve(b: *std.Build, target: std.Build.ResolvedTarget, options: Options
     }
     var frameworks: std.ArrayList([]const u8) = .empty;
     var system_libs: std.ArrayList([]const u8) = .empty;
+    var own_cxx_abi: ?std.Build.LazyPath = null;
     lines = std.mem.tokenizeScalar(u8, libs_text, '\n');
     while (lines.next()) |line| {
         if (std.mem.startsWith(u8, line, "-framework ")) {
             frameworks.append(b.allocator, std.mem.trim(u8, line["-framework ".len..], " ")) catch @panic("OOM");
         } else if (std.mem.startsWith(u8, line, "-l")) {
-            system_libs.append(b.allocator, line[2..]) catch @panic("OOM");
+            // (V8's shared libraries are linked with the system's already.)
+            if (selected.link_inputs == .static and std.mem.eql(u8, line[2..], cxx_abi.asked_for_as)) {
+                own_cxx_abi = cxx_abi.library(b, target);
+            } else system_libs.append(b.allocator, line[2..]) catch @panic("OOM");
         }
     }
     const collects: []const []const u8 = if (options.collect_young == 0 and options.collect_full == 0) &.{} else b.allocator.dupe([]const u8, &.{
         b.fmt("-DCRANE_COLLECT_YOUNG={d}", .{options.collect_young}),
         b.fmt("-DCRANE_COLLECT_FULL={d}", .{options.collect_full}),
     }) catch @panic("OOM");
-    return .{ .ready = .{ .archives = selected, .libcxx_flags = flags.items, .icu_flags = icu_flags.items, .frameworks = frameworks.items, .system_libs = system_libs.items, .collects = collects } };
+    return .{ .ready = .{ .archives = selected, .libcxx_flags = flags.items, .icu_flags = icu_flags.items, .frameworks = frameworks.items, .system_libs = system_libs.items, .cxx_abi = own_cxx_abi, .collects = collects } };
 }
 
 fn archiveLazyPath(b: *std.Build, path: []const u8, cwd_relative: bool) std.Build.LazyPath {
@@ -621,6 +630,12 @@ fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved
         }),
     });
     if (!sanitized) wrapper.bundle_ubsan_rt = false;
+    // Each function a piece of its own to the link of an optimized program, as
+    // in the engine's own archives.
+    if (wrapper.root_module.optimize.? != .debug and module.resolved_target.?.result.ofmt == .elf) {
+        wrapper.link_function_sections = true;
+        wrapper.link_data_sections = true;
+    }
     const flags = if (sanitized) std.mem.concat(b.allocator, []const u8, &.{ extra, &.{"-DCRANE_V8_WRAPPER_APART_FOR_TSAN=1"} }) catch @panic("OOM") else extra;
     addSourceTo(b, wrapper.root_module, resolved, wrapper_source, flags);
     module.linkLibrary(wrapper);
@@ -667,8 +682,9 @@ fn addSourceTo(b: *std.Build, module: *std.Build.Module, resolved: *const Resolv
 /// V8's link inputs on `module`, and the C++ runtime and system libraries they
 /// need:
 ///   - `static` (default): `libv8_monolith.a`, `libv8_libplatform_fat.a`,
-///     `libv8_libbase_fat.a`, Chromium's `libc++_chromium.a`, and Temporal's
-///     `librust_v8.a`.
+///     `libv8_libbase_fat.a`, Chromium's `libc++_chromium.a` (with the C++ ABI
+///     library of Crane's own where that has none, `Resolved.cxx_abi`), and
+///     Temporal's `librust_v8.a`.
 ///   - `dynamic`: shared libraries under `<v8-dir>/out/dynamic/` (`libv8`,
 ///     `libv8_libplatform`, `libv8_libbase`, Chromium's `libc++`, `libicuuc`,
 ///     `libicui18n`) linked by explicit path (so Chromium's libc++ and ICU are
@@ -682,6 +698,7 @@ fn addLinkInputs(b: *std.Build, module: *std.Build.Module, resolved: *const Reso
             module.addObjectFile(archiveLazyPath(b, s.libplatform, cwd_rel));
             module.addObjectFile(archiveLazyPath(b, s.libbase, cwd_rel));
             module.addObjectFile(archiveLazyPath(b, s.libcxx, cwd_rel));
+            if (resolved.cxx_abi) |library| module.addObjectFile(library);
             module.addObjectFile(archiveLazyPath(b, s.rust, cwd_rel));
         },
         .dynamic => |d| {
@@ -708,8 +725,9 @@ fn addLinkInputs(b: *std.Build, module: *std.Build.Module, resolved: *const Reso
 /// the system libraries the archive's link names (system-libs.txt,
 /// `Resolved.system_libs`): on Linux `gcc_s`, whose unwinder (_Unwind_*)
 /// Chromium's libc++abi calls, and `pthread`; an artifact that links the
-/// runtime without V8 (a network test) needs them as much as V8 does. macOS
-/// names only a framework, which is V8's own.
+/// runtime without V8 (a network test) needs them as much as V8 does. On macOS
+/// the runtime's lower half is a library that Crane compiles
+/// (`Resolved.cxx_abi`), and the frameworks are V8's own.
 pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?engine_build.CxxLibrary {
     const cwd_rel = resolved.archives.cwd_relative;
     const include = resolved.archives.chromium.libcxx_include;
@@ -719,7 +737,8 @@ pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?engine_build.CxxLib
         .static => |s| s.libcxx,
         .dynamic => |d| d.libcxx,
     };
-    const link_objects = b.allocator.dupe(std.Build.LazyPath, &.{archiveLazyPath(b, runtime, cwd_rel)}) catch @panic("OOM");
+    const library = archiveLazyPath(b, runtime, cwd_rel);
+    const link_objects = b.allocator.dupe(std.Build.LazyPath, if (resolved.cxx_abi) |abi| &.{ library, abi } else &.{library}) catch @panic("OOM");
     return .{ .flags = resolved.libcxx_flags, .include_dirs = include_dirs, .link_objects = link_objects, .system_libraries = resolved.system_libs };
 }
 
@@ -965,7 +984,8 @@ const tests: engine_build.Tests = .{
         "url",
         // This build's snapshot, which the snapshot tests restore.
         "test_snapshot",
-        // The programs header_checks_test.zig runs (`addSanitizerTestPrograms`).
+        // The programs that header_checks_test.zig and cxx_runtime_test.zig run
+        // (`addSanitizerTestPrograms`).
         "header_check_programs",
     },
     .suite = .{ .batch = 1, .alone = &alone, .standalone_runtime = .process_start },
@@ -1075,14 +1095,21 @@ const process_count_subjects = [_]engine_build.DeclaredTest{
     .{ .name = "weak_callback_ownership_test.test.disposing a handle before its second pass cancels the finalizer and frees its record", .reason = weak_record_reason },
 };
 
-/// The test programs' source (tests/v8/header_checks_test.zig runs them).
+/// The test programs' sources (tests/v8/header_checks_test.zig and
+/// cxx_runtime_test.zig run them).
 const header_checks_source = "src/runtime/engines/v8/build/header_checks_program.cpp";
+const cxx_runtime_source = "src/runtime/engines/v8/build/cxx_runtime_program.cpp";
 
 /// One program for each of `builds` (the protocol's
 /// `Engine.addSanitizerTestPrograms`): header_checks_program.cpp, compiled by
 /// the function that compiles v8_wrapper.cpp (`addSourceTo`), with the build's
 /// own flags, mode and C sanitizer. It calls inline functions of V8's headers
 /// alone, so it links nothing of V8.
+///
+/// And in each of them cxx_runtime_program.cpp, compiled the same way but for
+/// the exceptions and the type information that v8_wrapper.cpp does without:
+/// it throws and casts across the C++ library and the ABI library that every
+/// product holds (`cxxLibrary`; tests/v8/cxx_runtime_test.zig runs it).
 pub fn addSanitizerTestPrograms(b: *std.Build, resolved: *const Resolved, builds: []const engine_build.SanitizedBuild, programs: *std.Build.Step.Options) void {
     for (builds) |sanitized| {
         const program = b.addExecutable(.{
@@ -1093,7 +1120,15 @@ pub fn addSanitizerTestPrograms(b: *std.Build, resolved: *const Resolved, builds
                 .sanitize_c = sanitized.sanitize_c,
             }),
         });
-        addSourceTo(b, program.root_module, resolved, header_checks_source, requestFlags(b, sanitized.request));
+        const request_flags = requestFlags(b, sanitized.request);
+        addSourceTo(b, program.root_module, resolved, header_checks_source, request_flags);
+        // The last of two flags holds.
+        const with_exceptions = std.mem.concat(b.allocator, []const u8, &.{ request_flags, &.{ "-fexceptions", "-frtti" } }) catch @panic("OOM");
+        addSourceTo(b, program.root_module, resolved, cxx_runtime_source, with_exceptions);
+        const cxx = cxxLibrary(b, resolved).?;
+        for (cxx.link_objects) |object| program.root_module.addObjectFile(object);
+        for (cxx.system_libraries) |name| program.root_module.linkSystemLibrary(name, .{});
+        if (resolved.archives.link_inputs == .dynamic) program.root_module.addRPath(archiveLazyPath(b, resolved.archives.dir, resolved.archives.cwd_relative));
         programs.addOptionPath(sanitized.name, program.getEmittedBin());
     }
 }
