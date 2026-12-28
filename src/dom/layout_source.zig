@@ -3023,7 +3023,7 @@ pub const Effects = packed struct(u15) {
         var out: Effects = .{
             .holds = if (filtered and !is_root) .any else if (moves or seen_through or in_space or !isKeyword(style_values, .offset_path, .none)) .transformable else .nothing,
             // (One with a name makes one too: CSS View Transitions 1 3.1.)
-            .stacks = is_one_picture or style_values.animated_stack or !isKeyword(style_values, .view_transition_name, .none),
+            .stacks = is_one_picture or style_values.animated.stacks or !isKeyword(style_values, .view_transition_name, .none),
             .transformed = moves or seen_through,
             // The used value is `flat` where what is in the box is drawn as one picture ("grouping property values", CSS Transforms 2 4.1).
             .preserves_3d = in_space and !is_one_picture and isKeyword(style_values, .clip, .auto),
@@ -3031,6 +3031,8 @@ pub const Effects = packed struct(u15) {
             .clips = clips,
             .blends = !isKeyword(style_values, .mix_blend_mode, .normal),
         };
+        if (style_values.animated.moves) out.hold(.transformable);
+        if (style_values.animated.filters and !is_root) out.hold(.any);
         const will = style_values.get(.will_change);
         if (will == .text) {
             var names = std.mem.splitSequence(u8, will.text.bytes, ", ");
@@ -3195,7 +3197,7 @@ pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) 
 }
 
 fn effectsMayDiffer(old: *const ComputedStyle, new: *const ComputedStyle) bool {
-    return old.animated_stack != new.animated_stack or anyDiffers(effect_groups, old, new);
+    return old.animated != new.animated or anyDiffers(effect_groups, old, new);
 }
 
 /// Whether a value that `transform` reads differs between two styles of one element that are the same to a layout (`layoutValuesDiffer`): its

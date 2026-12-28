@@ -162,7 +162,9 @@ fn existing(field: *Instance) ?*Carets {
 /// A script has said what is selected in `field` ("set the selection range"), the same as before or not.
 pub fn selectedByScript(field: *Instance) void {
     const carets = runtime.BrowserScope.ofInstance(field).of(Carets) catch return;
-    carets.by_script = .{ .field = .to(field), .count = if (carets.by_script) |last| last.count +% 1 else 1 };
+    // (Read before it is written: a literal is made in its place.)
+    const count = if (carets.by_script) |last| last.count +% 1 else 1;
+    carets.by_script = .{ .field = .to(field), .count = count };
 }
 
 /// How often scripts have done so, in the Browser of `node`.

@@ -1178,25 +1178,37 @@ pub fn movesDisplay(element: *runtime.Instance, pseudo: ?[]const u8, style: *con
     return drives(element, pseudo, style, .display, null, null);
 }
 
-/// Whether an animation of (element, pseudo) that is current or in effect makes it a stacking context, by the properties that it is on and whatever the values of these are: "the user agent must act as if the
-/// will-change property ... on the element additionally includes all the properties animated by the animation" (CSS Animations 1 3; Web Animations 1 5.6).
+/// What the animations of (element, pseudo) make of its box by the properties that they are on, whatever the values of these are: "the user agent must act as if the will-change property ... on the element
+/// additionally includes all the properties animated by the animation" (CSS Animations 1 3; Web Animations 1 5.6). It is a stacking context while one of them is current or in effect; and what is fixed in it it
+/// holds, as `will-change: transform` does, while one is current: a fixed box does not jump in the frames whose value is `none`.
 ///
-/// Of a box that holds the fixed ones in it, as `will-change: transform` does by the same words, this says nothing, as in Firefox 162 and Safari 27.3: a card that has come in with `transform: none` at the end of
-/// `forwards` holds nothing any more, in Chrome 160 either, and pages open what covers the window from in there (docs/deviations.md).
-pub fn makesStack(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle) bool {
-    for (effectsOf(element) orelse return false) |link| {
+/// One that is over and fills holds nothing by that, as in Chrome 160, Firefox 162 and Safari 27.3, for all that it is in effect: a card that has come in with `transform: none` and `forwards` opens what covers the
+/// window from in there (docs/deviations.md).
+pub fn animated(element: *runtime.Instance, pseudo: ?[]const u8, style: *const ComputedStyle) css.computed_style.Animated {
+    var out: css.computed_style.Animated = .{};
+    for (effectsOf(element) orelse return out) |link| {
         const effect = liveEffect(link) orelse continue;
-        if (!samePseudo(effect, pseudo) or !(effect.isInEffect() or effect.isCurrent())) continue;
+        if (!samePseudo(effect, pseudo)) continue;
+        const is_current = effect.isCurrent();
+        if (!is_current and !effect.isInEffect()) continue;
         for (effect.keyframes.frames.items) |frame| for (frame.properties.items) |property| {
             const found = css.properties.lookup(property.name) orelse continue;
             if (found != .longhand) continue;
             switch (style.physical(found.longhand)) {
-                .transform, .translate, .rotate, .scale, .offset_path, .perspective, .filter, .backdrop_filter, .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => return true,
+                .transform, .translate, .rotate, .scale, .offset_path, .perspective => {
+                    out.stacks = true;
+                    if (is_current) out.moves = true;
+                },
+                .filter, .backdrop_filter => {
+                    out.stacks = true;
+                    if (is_current) out.filters = true;
+                },
+                .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => out.stacks = true,
                 else => {},
             }
         };
     }
-    return false;
+    return out;
 }
 
 /// `level`: of effects of that one alone.

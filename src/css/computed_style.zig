@@ -147,6 +147,20 @@ pub const SizeKeyword = enum(u4) {
     }
 };
 
+/// What the animations of an element make of its box (`ComputedStyle.animated`).
+pub const Animated = packed struct(u8) {
+    /// A stacking context.
+    stacks: bool = false,
+    /// The box that what is fixed in it stands in, as one with a `transform` does, and as one with a `filter`.
+    moves: bool = false,
+    filters: bool = false,
+    _: u5 = 0,
+
+    pub fn any(self: Animated) bool {
+        return self != Animated{};
+    }
+};
+
 /// ComputedStyle's bits that are no property.
 pub const Flags = packed struct(u16) {
     /// Grid 2 §9: copied box ancestry (with box_context): a grid that
@@ -493,9 +507,9 @@ pub const ComputedStyle = struct {
     /// these, the number below and the holders) share one: a byte more pads
     /// every style by a word (tests/css/css1_highlight_inheritance_test.zig).
     flags: Flags = .{},
-    /// An animation on a property that makes a stacking context is current or in effect (dom/animations/effect_stack.zig `makesStack`): the element is one whatever value the property has now. Not
+    /// What the animations of the element make of its box by the properties that they are on, whatever values they give these now (dom/animations/effect_stack.zig `animated`). Not
     /// inherited, and no value of a property: getComputedStyle() answers nothing of it.
-    animated_stack: bool = false,
+    animated: Animated = .{},
     /// What the computed font-size comes from, and inherits with it: a byte in
     /// the same words.
     font_size_origin: FontSizeOrigin = .{},
