@@ -3389,6 +3389,7 @@ fn startSharedWorker(
     // (Those of `giveTab`, as the outside settings have them.)
     const outside = start.outside.?;
     link.tab = outside.traversable orelse 0;
+    link.tab_token = outside.frame_token;
     link.region = .{ .time_zone = if (outside.time_zone) |name| .of(name) else null, .locale = if (outside.locale) |name| .of(name) else null };
     link.tab_off_line.store(outside.is_off_line, .release);
     if (registry) |r| try r.register(link);

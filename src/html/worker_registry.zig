@@ -84,6 +84,7 @@ pub const WorkerRegistry = struct {
             // It is of its owner's tab, whose time zone or locale may change as it starts, and
             // which may go off line.
             link.tab = owner.tab;
+            link.tab_token = owner.tab_token;
             link.region = owner.regionNow();
             link.tab_off_line.store(owner.tab_off_line.load(.acquire), .release);
         }
@@ -101,11 +102,12 @@ pub const WorkerRegistry = struct {
         off_line: bool,
     };
 
-    /// `given` is for each worker of the tab `tab`, nested ones too, from here on. Any thread.
-    pub fn give(self: *WorkerRegistry, tab: u64, given: Given) void {
+    /// `given` is for each worker of the tab `tab`, nested ones too, from here on; `token`: `WorkerLink.tab_token`. Any
+    /// thread.
+    pub fn give(self: *WorkerRegistry, tab: u64, token: ?u64, given: Given) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        for (self.links.items) |link| if (link.tab == tab) switch (given) {
+        for (self.links.items) |link| if (link.tab == tab and link.tab_token == token) switch (given) {
             .region => |region| link.setRegion(region),
             .off_line => |off_line| link.setTabOffLine(off_line),
         };

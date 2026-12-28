@@ -107,7 +107,9 @@ pub const ToProcess = union(enum) {
     /// To a home. `client`: the process that asks.
     connect: struct { client: u64, number: u64, what: Connect },
     owner: struct { client: u64, owner: u64, state: SharedWorkerManager.OwnerState },
-    given: Given,
+    /// `frame_token`: that of the process whose tab it is said to be (OutsideSettings.frame_token). The workers that another
+    /// process's page made are not given it.
+    given: struct { frame_token: ?u64, what: Given },
     client_gone: u64,
     /// To a page's.
     outcome: struct { number: u64, outcome: Outcome },
@@ -252,7 +254,7 @@ pub const SharedWorkerRelay = struct {
             .given => |its| {
                 processes.lock();
                 defer processes.unlock();
-                for (self.asked.keys()) |number| if (processes.homes.get(number)) |home| self.tellHome(home, .{ .given = its }, null);
+                for (self.asked.keys()) |number| if (processes.homes.get(number)) |home| self.tellHome(home, .{ .given = .{ .frame_token = self.frame_token, .what = its } }, null);
             },
             .outcome => |its| {
                 processes.lock();
@@ -494,7 +496,7 @@ pub const SharedWorkerChannel = struct {
                 const sink = self.sink.load(.acquire) orelse return error.Malformed;
                 // Those that run have it now, ahead of what their page posts to them next; and as a task again, behind
                 // those whose `connect` waits there.
-                if (said == .given) self.giveHere(&said.given);
+                if (said == .given) self.giveHere(said.given.frame_token, &said.given.what);
                 try AskedTask.post(self, sink, message.bytes, if (said == .connect) try self.ports.unpackPort(said.connect.what.port) else null);
             },
         }
@@ -554,7 +556,7 @@ pub const SharedWorkerChannel = struct {
                     away.connectHere(arena.allocator(), its.client, its.number, &its.what, end.?);
                 },
                 .owner => |its| away.ownerElsewhere(.{ .client = its.client, .owner = its.owner }, its.state),
-                .given => |*its| away.giveHere(its),
+                .given => |*its| away.giveHere(its.frame_token, &its.what),
                 .client_gone => |client| {
                     var i = away.away_owners.count();
                     while (i > 0) {
@@ -606,8 +608,8 @@ pub const SharedWorkerChannel = struct {
     }
 
     /// Any thread.
-    fn giveHere(self: *SharedWorkerChannel, given: *const Given) void {
-        if (self.scope.?.existing(WorkerRegistry)) |registry| registry.give(given.tab, given.value());
+    fn giveHere(self: *SharedWorkerChannel, frame_token: ?u64, given: *const Given) void {
+        if (self.scope.?.existing(WorkerRegistry)) |registry| registry.give(given.tab, frame_token, given.value());
     }
 
     /// The page of a Document of this process has a worker elsewhere that is given up with it.

@@ -78,7 +78,7 @@ const Process = struct {
         try switch (said) {
             .connect => |its| self.text.print(allocator, "{d} asks as {d} for {s}, ", .{ its.client, its.number, its.what.url }),
             .owner => |its| self.text.print(allocator, "owner {d} of {d} is {t}, ", .{ its.owner, its.client, its.state }),
-            .given => |its| self.text.print(allocator, "tab {d} has {s}, ", .{ its.tab, switch (its.what) {
+            .given => |its| self.text.print(allocator, "tab {d} of {?d} has {s}, ", .{ its.what.tab, its.frame_token, switch (its.what.what) {
                 .region => |region| region.time_zone orelse "the machine's time zone",
                 .off_line => |off_line| if (off_line) "no network" else "the network",
             } }),
@@ -151,6 +151,9 @@ test "a site has one home, however many pages ask; each answer reaches the page 
     try other.init(&processes);
     var home: Process = undefined;
     try home.init(&processes);
+    // (Their frames' names have a half for each process, which the browser says and no page's process.)
+    one.relay.frame_token = 11;
+    other.relay.frame_token = 22;
     // (They have the numbers 1, 2 and 3, and the home 4.) Both ask before its process is there.
     try one.say(asks(7, 2));
     try other.say(asks(8, 2));
@@ -164,7 +167,7 @@ test "a site has one home, however many pages ask; each answer reaches the page 
     try home.expect("owner 1 of 2 is stored, ");
     try other.say(.{ .given = .{ .tab = 5, .what = .{ .region = .{ .time_zone = "Asia/Tokyo", .locale = null } } } });
     try other.say(.{ .given = .{ .tab = 5, .what = .{ .off_line = true } } });
-    try home.expect("tab 5 has Asia/Tokyo, tab 5 has no network, ");
+    try home.expect("tab 5 of 22 has Asia/Tokyo, tab 5 of 22 has no network, ");
     // One of the two is still on its way as far as the home knows: it goes on.
     try home.say(.{ .idle = 1 });
     try maker.expect("+4 ");

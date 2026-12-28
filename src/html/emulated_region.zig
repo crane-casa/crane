@@ -94,8 +94,8 @@ pub fn clearLocale(scope: *runtime.BrowserScope, agent: *engine.Agent, traversab
 /// started, and in other processes (SharedWorkerManager.Away).
 pub fn giveWorkers(scope: *runtime.BrowserScope, tab: u64, given: WorkerRegistry.Given) void {
     const own = scope.existing(WorkerRegistry);
-    if (own) |registry| registry.give(tab, given);
+    if (own) |registry| registry.give(tab, null, given);
     const manager = scope.existing(SharedWorkerManager) orelse return;
-    if (manager.home) |home| if (home.scope.existing(WorkerRegistry)) |registry| if (registry != own) registry.give(tab, given);
+    if (manager.home) |home| if (home.scope.existing(WorkerRegistry)) |registry| if (registry != own) registry.give(tab, null, given);
     if (manager.away) |away| away.give(away.context, tab, given);
 }
