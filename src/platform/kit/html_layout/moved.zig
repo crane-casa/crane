@@ -362,6 +362,7 @@ fn onParent(tree: *const Tree, index: Index, x: f64, y: f64, own: Matrix) Matrix
 /// itself (`reachOfPieces`). So does Firefox 162, and Chrome 160 where it paints and looks for what is at a point; its client rectangles are as here. Safari
 /// 27.3 moves the box in one column, and parts what comes of that. Whoever asks for what is in the box would have to say in which of its pieces that is, for
 /// each such box around it.
+/// (Where it is painted each piece is moved by itself: `Matrices.ofPiece`, sheets.zig `Copies`.)
 fn beginning(tree: *const Tree, index: Index) Point {
     const pieces = tree.piecesOf(index) orelse return .{};
     return .{ .x = pieces[0].x, .y = pieces[0].y };
