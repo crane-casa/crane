@@ -33,10 +33,7 @@ const known = "navigator.serviceWorker.getRegistration().then((r) => r ? [new UR
 
 /// The process of the site's workers; null: there is none.
 fn home(two: *ends.Two) !?i64 {
-    // (The server's lists change on its own thread, which has answered this.)
-    _ = try two.other.rec.result(try two.other.rec.send("Browser.getVersion", "{}", ""));
-    for (two.server.contexts.items) |context| if (context.workers != 0 and !context.disposed) return context.side.remote.?.process;
-    return null;
+    return two.find(.workers);
 }
 
 fn untilHomeIsNot(two: *ends.Two, process: i64) !void {
