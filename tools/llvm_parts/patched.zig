@@ -119,7 +119,7 @@ pub fn keep(arena: Allocator, io: Io, directory: []const u8, name: []const u8, f
 }
 
 fn placeOf(arena: Allocator, directory: []const u8, name: []const u8) ![]const u8 {
-    return std.fs.path.join(arena, &.{ directory, try std.mem.concat(arena, u8, &.{ name, ".data" }) });
+    return std.fs.path.join(arena, &.{ directory, try std.mem.concat(arena, u8, &.{ name, ".bin" }) });
 }
 
 /// Null when none stays and none can be had, or when it ended on the way.
@@ -182,7 +182,7 @@ const testing = std.testing;
 test "a text with a path is a constant of its name" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
-    try testing.expectEqualStrings("export const where_it_is: [*:0]const u8 = \"/a \\\"b\\\"/c.data\";\n", try sourceOf(arena.allocator(), "where_it_is", "/a \"b\"/c.data"));
+    try testing.expectEqualStrings("export const where_it_is: [*:0]const u8 = \"/a \\\"b\\\"/c.bin\";\n", try sourceOf(arena.allocator(), "where_it_is", "/a \"b\"/c.bin"));
 }
 
 test "what is kept for a program is where its text says, and is written anew only when it is another" {
@@ -196,13 +196,13 @@ test "what is kept for a program is where its text says, and is written anew onl
     const file = try std.fs.path.join(arena, &.{ here, "data" });
     try tmp.dir.writeFile(io, .{ .sub_path = "data", .data = "one" });
     try keep(arena, io, here, "where_it_is", file);
-    try testing.expectEqualStrings("one", try tmp.dir.readFileAlloc(io, "where_it_is.data", arena, .limited(100)));
-    const first = (try tmp.dir.statFile(io, "where_it_is.data", .{})).inode;
+    try testing.expectEqualStrings("one", try tmp.dir.readFileAlloc(io, "where_it_is.bin", arena, .limited(100)));
+    const first = (try tmp.dir.statFile(io, "where_it_is.bin", .{})).inode;
     try keep(arena, io, here, "where_it_is", file);
-    try testing.expectEqual(first, (try tmp.dir.statFile(io, "where_it_is.data", .{})).inode);
+    try testing.expectEqual(first, (try tmp.dir.statFile(io, "where_it_is.bin", .{})).inode);
     try tmp.dir.writeFile(io, .{ .sub_path = "data", .data = "two" });
     try keep(arena, io, here, "where_it_is", file);
-    try testing.expectEqualStrings("two", try tmp.dir.readFileAlloc(io, "where_it_is.data", arena, .limited(100)));
+    try testing.expectEqualStrings("two", try tmp.dir.readFileAlloc(io, "where_it_is.bin", arena, .limited(100)));
 }
 
 test "a program is known by its files: another size or time of one is another program" {
