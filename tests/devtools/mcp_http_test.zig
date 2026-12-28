@@ -29,6 +29,7 @@ const devtools = @import("devtools");
 const http_mcp = devtools.mcp.http;
 const give_up = @import("give_up");
 const TestClock = @import("mcp_test_clock.zig").TestClock;
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true });
 /// The same, counting the bytes live (`debug.total_requested_bytes`).
@@ -1120,4 +1121,41 @@ test "mcp http options: --categoryExperimentalThirdParty and --experimentalVisio
         defer answered.deinit(allocator);
         try testing.expectEqual(!on, std.mem.indexOf(u8, answered.body, "Tool list_3p_developer_tools disabled") != null);
     }
+}
+
+test "mcp http: a call whose script never returns does not hold the server's end up" {
+    var debug: LeakChecked = .init;
+    defer testing.expectEqual(.ok, debug.deinit()) catch @panic("leaks");
+    const allocator = debug.allocator();
+    var fixture: Fixture = try .start(allocator, .{});
+    defer {
+        fixture.devtools_server.stop();
+        fixture.host.stop();
+    }
+    const port = fixture.mcp_http.boundPort();
+    const token = fixture.mcp_http.bearerToken();
+    const sid = try initSession(allocator, port, token, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}");
+    defer allocator.free(sid);
+    // The script says that it runs, to a server that says nothing.
+    var called: LoopbackListener = try .open(.{});
+    defer called.close();
+    const Call = struct {
+        port: u16,
+        token: []const u8,
+        sid: []const u8,
+        body: []const u8,
+
+        fn main(self: *const @This()) void {
+            // (Its connection ends with the server.)
+            _ = sessionPost(testing.allocator, self.port, self.token, self.sid, self.body) catch return;
+        }
+    };
+    const body = try std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"evaluate_script\",\"arguments\":{{\"pageId\":1,\"timeout\":3600000,\"function\":\"() => {{ try {{ const x = new XMLHttpRequest(); x.open('GET', 'http://127.0.0.1:{d}/', false); x.send(); }} catch {{}} while (true); }}\"}}}}}}", .{called.port()});
+    defer allocator.free(body);
+    const call: Call = .{ .port = port, .token = token, .sid = sid, .body = body };
+    const client: std.Thread = try .spawn(.{}, Call.main, .{&call});
+    defer client.join();
+    if (called.accept()) |stream| stream.close(testing.io);
+    // Nothing but this ends the call: its limit is an hour away.
+    fixture.mcp_http.stop();
 }

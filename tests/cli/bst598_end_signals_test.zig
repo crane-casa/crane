@@ -25,7 +25,7 @@ const reads =
     \\<!doctype html><script>fetch(localStorage.kept === 'yes' ? '/storage-kept' : '/storage-lost'); fetch(document.cookie === 'kept=yes' ? '/cookie-kept' : '/cookie-lost');</script>
 ;
 const site_routes = [_]@import("md1_site.zig").Route{
-    .{ .path = "/writes", .body = writes },
+    .{ .path = "/writes", .body = writes, .headers = &.{ .{ "Cross-Origin-Opener-Policy", "same-origin" }, .{ "Cross-Origin-Embedder-Policy", "require-corp" } } },
     .{ .path = "/reads", .body = reads },
     .{ .path = "/written" },
     .{ .path = "/storage-kept" },
@@ -33,6 +33,9 @@ const site_routes = [_]@import("md1_site.zig").Route{
     .{ .path = "/cookie-kept" },
     .{ .path = "/cookie-lost" },
     .{ .path = "/called" },
+    .{ .path = "/held", .hang = true },
+    .{ .path = "/loops.js", .content_type = "text/javascript", .body = "onmessage = () => { postMessage(1); while (true); }", .headers = &.{ .{ "Cross-Origin-Opener-Policy", "same-origin" }, .{ "Cross-Origin-Embedder-Policy", "require-corp" } } },
+    .{ .path = "/waits.js", .content_type = "text/javascript", .body = "onmessage = () => { postMessage(1); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); }", .headers = &.{ .{ "Cross-Origin-Opener-Policy", "same-origin" }, .{ "Cross-Origin-Embedder-Policy", "require-corp" } } },
 };
 
 fn waitFor(site: *Site, paths: []const []const u8) !void {
@@ -107,17 +110,40 @@ const Crane = struct {
         for ([_][]const u8{ message, "\n" }) |bytes| if (std.c.write(self.client[0], bytes.ptr, bytes.len) != bytes.len) return error.NotSent;
     }
 
+    /// The client closes its end: what crane says until it has ended, all of it. OWNED.
+    fn endOfInput(self: *Crane) ![]const u8 {
+        _ = std.c.close(self.client[0]);
+        self.client[0] = -1;
+        self.thread.join();
+        // Crane's end of the pipe is this process's stdout still.
+        _ = std.c.dup2(self.own[1], 1);
+        var said: std.ArrayList(u8) = .empty;
+        errdefer said.deinit(testing.allocator);
+        var bytes: [4096]u8 = undefined;
+        while (true) {
+            const n = std.c.read(self.client[1], &bytes, bytes.len);
+            if (n <= 0) break;
+            try said.appendSlice(testing.allocator, bytes[0..@intCast(n)]);
+        }
+        try self.ended();
+        return said.toOwnedSlice(testing.allocator);
+    }
+
     /// Ask it to end, and wait until it has.
     fn end(self: *Crane, sig: posix.SIG) !void {
         try posix.kill(std.c.getpid(), sig);
         self.thread.join();
+        try self.ended();
+    }
+
+    fn ended(self: *Crane) !void {
         for (signals, &self.before) |signal, *before| posix.sigaction(signal, before, null);
         defer self.said.deinit();
         if (self.way == .mcp) for (self.own, [_]posix.fd_t{ 0, 1 }) |own, number| {
             _ = std.c.dup2(own, number);
             _ = std.c.close(own);
         };
-        if (self.way == .mcp) for (self.client) |fd| {
+        if (self.way == .mcp) for (self.client) |fd| if (fd >= 0) {
             _ = std.c.close(fd);
         };
         errdefer std.debug.print("\ncrane said:\n{s}\n", .{self.said.written()});
@@ -169,31 +195,106 @@ test "crane that SIGHUP ends has kept what its page wrote last, as one that SIGT
     for ([_]posix.SIG{ .TERM, .INT, .HUP }) |sig| try keepsWhatPagesKept(.daemon, sig);
 }
 
-test "a tool call whose script never returns does not hold the end of crane --mcp up" {
-    if (!devtools.enabled) return error.SkipZigTest;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
-    defer testing.allocator.free(dir);
-    const site = try Site.start(testing.allocator, &site_routes);
-    defer site.stop();
-    const url = try site.url(testing.allocator, "/writes");
-    defer testing.allocator.free(url);
+/// Tools' calls that never end by themselves while a test runs: each has a limit of an hour, where the tool takes one. `{s}` is the site.
+const endless_calls = [_]struct {
+    /// What the call has asked the site for once it waits.
+    asks: []const u8,
+    tool: []const u8,
+    arguments: []const u8,
+}{
+    .{ .asks = "/called", .tool = "evaluate_script", .arguments = "\"function\":\"() => { " ++ calls_site ++ " while (true); }\"" },
+    .{ .asks = "/called", .tool = "evaluate_script", .arguments = "\"function\":\"() => { " ++ calls_site ++ " return new Promise(() => {}); }\"" },
+    .{ .asks = "/held", .tool = "evaluate_script", .arguments = "\"function\":\"() => { const x = new XMLHttpRequest(); x.open('GET', '/held', false); x.send(); }\"" },
+    .{ .asks = "/called", .tool = "evaluate_script", .arguments = "\"function\":\"() => new Promise(() => { const w = new Worker('/loops.js'); w.onmessage = () => fetch('/called'); w.postMessage(1); })\"" },
+    .{ .asks = "/called", .tool = "evaluate_script", .arguments = "\"function\":\"() => new Promise(() => { const w = new Worker('/waits.js'); w.onmessage = () => fetch('/called'); w.postMessage(1); })\"" },
+    .{ .asks = "/held", .tool = "navigate_page", .arguments = "\"type\":\"url\",\"url\":\"{s}/held\"" },
+};
+const calls_site = "const x = new XMLHttpRequest(); x.open('GET', '/called', false); x.send();";
 
-    var one: Crane = undefined;
-    try one.start(.mcp, dir, url);
-    try waitFor(site, &.{"/written"});
+/// `one` serves an MCP client, which has asked for `tool`; the call waits.
+fn beginCall(one: *Crane, site: *Site, comptime call: @TypeOf(endless_calls[0])) !void {
+    const before = site.count(call.asks);
     try one.send(
         \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
     );
     try one.send(
         \\{"jsonrpc":"2.0","method":"notifications/initialized"}
     );
-    try one.send(
-        \\{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"evaluate_script","arguments":{"pageId":1,"function":"() => { const x = new XMLHttpRequest(); x.open('GET', '/called', false); x.send(); while (true); }"}}}
+    const origin = try site.url(testing.allocator, "");
+    defer testing.allocator.free(origin);
+    const arguments = if (comptime std.mem.indexOf(u8, call.arguments, "{s}") != null) try std.mem.replaceOwned(u8, testing.allocator, call.arguments, "{s}", origin) else try testing.allocator.dupe(u8, call.arguments);
+    defer testing.allocator.free(arguments);
+    const message = try std.fmt.allocPrint(testing.allocator, "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"{s}\",\"arguments\":{{\"pageId\":1,\"timeout\":3600000,{s}}}}}}}", .{ call.tool, arguments });
+    defer testing.allocator.free(message);
+    try one.send(message);
+    const deadline: give_up.Deadline = .default();
+    while (site.count(call.asks) == before) {
+        if (deadline.expired()) return error.CallNeverRan;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+}
+
+/// A crane that an MCP client has over stdin and stdout, on a page that has written.
+const Served = struct {
+    tmp: testing.TmpDir,
+    dir: [:0]const u8,
+    site: *Site,
+    url: []const u8,
+    one: Crane,
+
+    fn start(self: *Served) !void {
+        self.tmp = testing.tmpDir(.{});
+        errdefer self.tmp.cleanup();
+        self.dir = try self.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        errdefer testing.allocator.free(self.dir);
+        self.site = try Site.start(testing.allocator, &site_routes);
+        errdefer self.site.stop();
+        self.url = try self.site.url(testing.allocator, "/writes");
+        errdefer testing.allocator.free(self.url);
+        try self.one.start(.mcp, self.dir, self.url);
+        try waitFor(self.site, &.{"/written"});
+    }
+
+    fn stop(self: *Served) void {
+        testing.allocator.free(self.url);
+        self.site.stop();
+        testing.allocator.free(self.dir);
+        self.tmp.cleanup();
+    }
+};
+
+test "a tool call whose script never returns does not hold the end of crane --mcp up" {
+    if (!devtools.enabled) return error.SkipZigTest;
+    // Only the signal can end the call: its own limit is an hour away. Where it does not, crane cuts its end short, and this process with it.
+    inline for (endless_calls) |call| {
+        errdefer std.debug.print("{s} {s}\n", .{ call.tool, call.arguments });
+        var served: Served = undefined;
+        try served.start();
+        defer served.stop();
+        try beginCall(&served.one, served.site, call);
+        try served.one.end(.TERM);
+    }
+}
+
+test "a script that never returns is stopped once the client of crane --mcp has closed its end, and the call answered" {
+    if (!devtools.enabled) return error.SkipZigTest;
+    var served: Served = undefined;
+    try served.start();
+    defer served.stop();
+    try beginCall(&served.one, served.site, endless_calls[0]);
+    // What was asked before the end is answered too.
+    try served.one.send(
+        \\{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"evaluate_script","arguments":{"pageId":1,"function":"() => 6 * 7"}}}
     );
-    try waitFor(site, &.{"/called"});
-    try one.end(.TERM);
+    const said = try served.one.endOfInput();
+    defer testing.allocator.free(said);
+    errdefer std.debug.print("{s}\n", .{said});
+    var lines = std.mem.tokenizeScalar(u8, said, '\n');
+    _ = lines.next();
+    const stopped = lines.next() orelse return error.NoAnswer;
+    try testing.expect(std.mem.indexOf(u8, stopped, "\"id\":2") != null and std.mem.indexOf(u8, stopped, "\"isError\":true") != null);
+    const next = lines.next() orelse return error.NoAnswer;
+    try testing.expect(std.mem.indexOf(u8, next, "\"id\":3") != null and std.mem.indexOf(u8, next, "42") != null);
 }
 
 /// The program that ends when it is asked to (end_fixture.zig), and what it has said.
