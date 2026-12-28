@@ -183,8 +183,10 @@ pub const Encoded = struct {
 
     /// Decode the pixels, with `allocator` (OWNED by the caller). Any
     /// thread: the platform's decodeImage is stateless.
-    pub fn decode(self: *const Encoded, allocator: Allocator) platform.ImageError!platform.DecodedImage {
-        return platform.decodeImage(allocator, platform.Str.from(self.mime), platform.Bytes.from(self.bytes), image_limits);
+    pub fn decode(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors) platform.ImageError!platform.DecodedImage {
+        var limits = image_limits;
+        limits.colors = colors;
+        return platform.decodeImage(allocator, platform.Str.from(self.mime), platform.Bytes.from(self.bytes), limits);
     }
 };
 
@@ -212,6 +214,8 @@ pub const Image = struct {
     /// How the decode ended, once `decoded`.
     status: platform.ImageDecodeStatus = .complete,
     empty: bool = false,
+    /// Its numbers are not those of its file, which means other colours by them (platform.DecodedImage).
+    converted: bool = false,
     /// Whether it has been decoded - or a decode failed (`failed`): what is
     /// said of the decode stays known when the pixels go.
     decoded: bool,
@@ -350,6 +354,7 @@ pub const Image = struct {
                 self.pixels = @constCast(image.pixels.slice());
                 self.status = image.status;
                 self.empty = image.empty;
+                self.converted = image.converted;
             } else {
                 // decodeImageMetadata's contract is that the header's size
                 // is the decode's, and pixels of another size would be read
@@ -391,7 +396,7 @@ pub const Image = struct {
     pub fn pixelsNow(self: *Image, room: ?*Pixels) bool {
         if (self.needsPixels()) {
             if (room) |pixels| pixels.decodes += 1;
-            self.install(room, self.encoded.?.decode(self.allocator));
+            self.install(room, self.encoded.?.decode(self.allocator, .srgb));
         } else if (room) |pixels| pixels.took(self);
         return !self.failed;
     }
