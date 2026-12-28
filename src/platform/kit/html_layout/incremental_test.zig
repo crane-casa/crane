@@ -4742,8 +4742,9 @@ const Painting = struct {
     fn write(node: platform.LayoutNode, what: *const platform.BoxToPaint, to: *platform.display_list.Builder) !i32 {
         // A layout's numbers are any that a page can say, but no box is nowhere.
         for ([_]platform.Rect{ what.box, what.whole }) |rect| for ([_]f64{ rect.x, rect.y, rect.width, rect.height }) |n| if (!std.math.isFinite(n)) std.debug.panic("a box is painted at {any}", .{rect});
-        if (what.box.width < 0 or what.box.height < 0) std.debug.panic("node {d} has a box {t} of less than nothing: {any}", .{ node.id, what.part, what.box });
-        const box: platform.display_list.Rect = .of(number(what.box.x), number(what.box.y), number(what.box.width), number(what.box.height));
+        // (What adding up lengths may be off by is less than nothing too.)
+        if (what.box.width < -0.001 or what.box.height < -0.001) std.debug.panic("node {d} has a box {t} of less than nothing: {any}", .{ node.id, what.part, what.box });
+        const box: platform.display_list.Rect = .of(number(what.box.x), number(what.box.y), @max(0, number(what.box.width)), @max(0, number(what.box.height)));
         switch (what.part) {
             .group => {
                 const opened: i32 = @intCast(node.id % 3);
