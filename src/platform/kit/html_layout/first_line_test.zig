@@ -13,6 +13,7 @@ test "what is on the first line of a block has the style of its ::first-line, an
         .{ .what = "none of an inline block's", .page = "<div line=\"font-size:20px\"><span t=a style=\"display:inline-block\">x</span></div>", .browser = "a=0,8,10,10" },
         .{ .what = "as wide as its contents", .page = "<div t=a line=\"font-size:20px\" style=\"float:left\">ab cd</div>", .browser = "a=0,0,100,20" },
         .{ .what = "beside a float", .page = "<div t=a line=\"font-size:20px\" style=\"width:60px\"><div t=b style=\"float:left;width:20px;height:5px\"></div>ab <span t=c>cd ef</span></div>", .browser = "a=0,0,60,30 | b=0,0,20,5 | c=0,20,50,10" },
+        .{ .what = "the indent behind a line that a float has emptied", .page = "<div t=a line=\"font-size:20px\" style=\"width:40px;text-indent:20px\"><div style=\"position:absolute\"></div><div t=b style=\"float:left;width:40px;height:20px\"></div><span t=c>x</span></div>", .browser = "a=0,0,40,40 | b=0,0,40,20 | c=20,20,20,20" },
         .{ .what = "a line break ends it", .page = "<div t=a line=\"font-size:20px\">ab<br><span t=b>cd</span></div>", .browser = "a=0,0,400,30 | b=0,20,20,10" },
     });
 }

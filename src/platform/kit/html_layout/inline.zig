@@ -1264,8 +1264,9 @@ const Breaker = struct {
     /// Some inline box has its edges on each of its lines (`Collector.has_frames`).
     has_frames: bool = false,
     lines: std.ArrayList(Line) = .empty,
-    /// The first one's.
+    /// The first one's. `indents_next`: the lines so far end with one that a float has emptied, and the next has the indent.
     indent: f64 = 0,
+    indents_next: bool = false,
     /// What the lines so far come to.
     result: Lines = .{},
     /// The same with the blocks among them, and the container's own top margin,
@@ -1794,7 +1795,8 @@ const Breaker = struct {
         var start = begun.*;
         var y = self.result.height;
         // The first line that something is on has the indent.
-        var indents = start == 0;
+        var indents = start == 0 or self.indents_next;
+        defer self.indents_next = indents and start != 0;
         while (start < pieces.len and pieces[start].kind != .block and self.lines.items.len < self.most) {
             const narrow = if (self.lines.items.len >= self.narrow_from) self.narrow else 0;
             const indent = if (indents) self.indent else 0;
@@ -2062,6 +2064,7 @@ const Breaker = struct {
 
     /// Block-level `child` of an inline box, piece `at`, has the next line.
     fn placeBlock(self: *Breaker, child: Index, at: usize) Allocator.Error!void {
+        self.indents_next = false;
         var available = self.available;
         available.width = self.width;
         if (try self.meetsEnd()) available.clamp = null;
