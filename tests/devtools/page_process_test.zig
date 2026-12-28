@@ -263,7 +263,7 @@ test "a page's texts that hold half of a surrogate pair reach its client as they
         const text = (try client.receive()) orelse return error.ConnectionClosed;
         defer allocator.free(text);
         try testing.expect(std.unicode.utf8ValidateSlice(text));
-        if (std.ascii.indexOfIgnoreCase(text, "\\ud800") != null) halves += 1;
+        if (std.ascii.findIgnoreCase(text, "\\ud800") != null) halves += 1;
         if (std.mem.indexOf(u8, text, "targetCrashed") != null) return error.PageEnded;
         if (!std.mem.startsWith(u8, text, "{\"id\":50")) continue;
         answers += 1;
@@ -280,7 +280,7 @@ test "a page's texts that hold half of a surrogate pair reach its client as they
         defer allocator.free(text);
         try testing.expect(std.unicode.utf8ValidateSlice(text) and std.mem.indexOf(u8, text, "targetCrashed") == null);
         if (!std.mem.startsWith(u8, text, "{\"id\":6000")) continue;
-        try testing.expect(std.ascii.indexOfIgnoreCase(text, "/page#") != null);
+        try testing.expect(std.ascii.findIgnoreCase(text, "/page#") != null);
         break;
     }
 }

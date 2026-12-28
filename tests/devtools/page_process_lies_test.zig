@@ -302,7 +302,8 @@ fn withLies(seed: u64) !void {
     }) |command| try post(client, &id, command, session);
     var go: [200]u8 = undefined;
     try post(client, &id, try std.fmt.bufPrint(&go, "\"Page.navigate\",\"params\":{{\"url\":\"{s}/page\"}}", .{there}), session);
-    // Until it said enough, or a lie ended it. (Or never: a page may wait for what was not said.)
+    // Until it said enough, or a lie ended it.
+    // counted wait: its client asks for more in each round, and a page that waits for what was not said never says enough.
     for (0..400) |round| {
         if (liar.is_over.load(.acquire) or liar.passed.load(.acquire) >= liar.honest + 400) break;
         const answered = try client.call("Browser.getVersion", "{}", "");
