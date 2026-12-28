@@ -361,7 +361,7 @@ pub fn heldRequestOf(arena: Allocator, request: *const InternalRequest, waiting:
         if (!fetch.algorithms.told_headers.isTold(request, h.name)) continue;
         // In a page's process the place of the browser's cookies alone, which has no value there:
         // the browser's puts it into the event (paused_cookies.zig).
-        if (waiting.cookies != null and std.ascii.eqlIgnoreCase(h.name, "Cookie")) continue;
+        if (waiting.cookies != null and !waiting.cookie_given and std.ascii.eqlIgnoreCase(h.name, "Cookie")) continue;
         try putHeader(arena, &headers, h.name, h.value);
     }
     sortHeaders(&headers);

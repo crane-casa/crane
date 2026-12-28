@@ -95,101 +95,121 @@ fn reload(tab: Tab, past_the_cache: bool) !usize {
 }
 
 test "a site that has no icon is asked for it by its first page alone" {
-    var fx: events.Fixture = .{};
-    try fx.start(.{}, &pages);
-    defer fx.stop();
-    const tab = try listening(.first(&fx));
-    var from = fx.rec.log.items.len;
-    try tab.go("/a");
-    try asksFor(tab, "/favicon.ico", from);
-    for ([_][]const u8{ "/b", "/c", "/a" }) |path| {
-        errdefer std.debug.print("{s}\n", .{path});
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var fx: events.Fixture = .{};
+        fx.own_processes = in_own_process;
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const tab = try listening(.first(&fx));
+        var from = fx.rec.log.items.len;
+        try tab.go("/a");
+        try asksFor(tab, "/favicon.ico", from);
+        for ([_][]const u8{ "/b", "/c", "/a" }) |path| {
+            errdefer std.debug.print("{s}\n", .{path});
+            from = fx.rec.log.items.len;
+            try tab.go(path);
+            try knowsOf(tab, "/favicon.ico", from);
+        }
+        // Another tab of the same context knows it too.
+        const second = try listening(try tab.beside("/b"));
         from = fx.rec.log.items.len;
-        try tab.go(path);
-        try knowsOf(tab, "/favicon.ico", from);
+        try second.go("/c");
+        try knowsOf(second, "/favicon.ico", from);
     }
-    // Another tab of the same context knows it too.
-    const second = try listening(try tab.beside("/b"));
-    from = fx.rec.log.items.len;
-    try second.go("/c");
-    try knowsOf(second, "/favicon.ico", from);
 }
 
 test "a reload past the cache asks for the icon that was not there once more, and a plain one does not" {
-    var fx: events.Fixture = .{};
-    try fx.start(.{}, &pages);
-    defer fx.stop();
-    const tab = try listening(.first(&fx));
-    var from = fx.rec.log.items.len;
-    try tab.go("/a");
-    try asksFor(tab, "/favicon.ico", from);
-    try knowsOf(tab, "/favicon.ico", try reload(tab, false));
-    try asksFor(tab, "/favicon.ico", try reload(tab, true));
-    from = fx.rec.log.items.len;
-    try tab.go("/b");
-    try knowsOf(tab, "/favicon.ico", from);
-    // The client empties the browser's caches: this is one of them.
-    _ = try tab.ok("Network.clearBrowserCache", .{});
-    from = fx.rec.log.items.len;
-    try tab.go("/c");
-    try asks(tab, "/favicon.ico", from, "1 asked, 0 told");
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var fx: events.Fixture = .{};
+        fx.own_processes = in_own_process;
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const tab = try listening(.first(&fx));
+        var from = fx.rec.log.items.len;
+        try tab.go("/a");
+        try asksFor(tab, "/favicon.ico", from);
+        try knowsOf(tab, "/favicon.ico", try reload(tab, false));
+        try asksFor(tab, "/favicon.ico", try reload(tab, true));
+        from = fx.rec.log.items.len;
+        try tab.go("/b");
+        try knowsOf(tab, "/favicon.ico", from);
+        // The client empties the browser's caches: this is one of them.
+        _ = try tab.ok("Network.clearBrowserCache", .{});
+        from = fx.rec.log.items.len;
+        try tab.go("/c");
+        try asks(tab, "/favicon.ico", from, "1 asked, 0 told");
+    }
 }
 
 test "a page's own icon that is not there is asked for once, and one whose server fails each time" {
-    var fx: events.Fixture = .{};
-    try fx.start(.{}, &pages);
-    defer fx.stop();
-    const tab = try listening(.first(&fx));
-    for ([_][3][]const u8{ .{ "/own", "/own/too", "/gone.png" }, .{ "/never", "/never", "/never.png" } }) |case| {
-        errdefer std.debug.print("{s}\n", .{case[2]});
-        var from = fx.rec.log.items.len;
-        try tab.go(case[0]);
-        try asksFor(tab, case[2], from);
-        from = fx.rec.log.items.len;
-        try tab.go(case[1]);
-        try knowsOf(tab, case[2], from);
-        // No page falls back to the site's own icon, since each names one.
-        try testing.expectEqualStrings("0 asked, 0 told", try told(tab, "/favicon.ico", 0));
-    }
-    for (0..2) |_| {
-        const from = fx.rec.log.items.len;
-        try tab.go("/broken");
-        try asksFor(tab, "/broken.png", from);
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var fx: events.Fixture = .{};
+        fx.own_processes = in_own_process;
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const tab = try listening(.first(&fx));
+        for ([_][3][]const u8{ .{ "/own", "/own/too", "/gone.png" }, .{ "/never", "/never", "/never.png" } }) |case| {
+            errdefer std.debug.print("{s}\n", .{case[2]});
+            var from = fx.rec.log.items.len;
+            try tab.go(case[0]);
+            try asksFor(tab, case[2], from);
+            from = fx.rec.log.items.len;
+            try tab.go(case[1]);
+            try knowsOf(tab, case[2], from);
+            // No page falls back to the site's own icon, since each names one.
+            try testing.expectEqualStrings("0 asked, 0 told", try told(tab, "/favicon.ico", 0));
+        }
+        for (0..2) |_| {
+            const from = fx.rec.log.items.len;
+            try tab.go("/broken");
+            try asksFor(tab, "/broken.png", from);
+        }
     }
 }
 
 test "a page of another site asks for the icon itself" {
-    var fx: events.Fixture = .{};
-    try fx.start(.{}, &pages);
-    defer fx.stop();
-    const tab = try listening(.first(&fx));
-    var from = fx.rec.log.items.len;
-    try tab.go("/own");
-    try asksFor(tab, "/gone.png", from);
-    const across = try tab.format("http://localhost{s}/across", .{fx.origin["http://127.0.0.1".len..]});
-    for ([_][]const u8{ "1 asked, 0 told", "0 asked, 0 told" }) |words| {
-        from = fx.rec.log.items.len;
-        try tab.go(across);
-        if (words[0] == '1') try asks(tab, "/gone.png", from, words) else try knowsOf(tab, "/gone.png", from);
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var fx: events.Fixture = .{};
+        fx.own_processes = in_own_process;
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const tab = try listening(.first(&fx));
+        var from = fx.rec.log.items.len;
+        try tab.go("/own");
+        try asksFor(tab, "/gone.png", from);
+        const across = try tab.format("http://localhost{s}/across", .{fx.origin["http://127.0.0.1".len..]});
+        for ([_][]const u8{ "1 asked, 0 told", "0 asked, 0 told" }) |words| {
+            from = fx.rec.log.items.len;
+            try tab.go(across);
+            if (words[0] == '1') try asks(tab, "/gone.png", from, words) else try knowsOf(tab, "/gone.png", from);
+        }
     }
 }
 
 test "another browser context asks for the icon itself, and the client is told of it no second time" {
-    var fx: events.Fixture = .{};
-    try fx.start(.{}, &pages);
-    defer fx.stop();
-    const tab = try listening(.first(&fx));
-    var from = fx.rec.log.items.len;
-    try tab.go("/a");
-    try asksFor(tab, "/favicon.ico", from);
-    const made = try Tab.browser(&fx).ok("Target.createBrowserContext", .{});
-    const other = try listening(try tab.opened("about:blank", cdp.stringAt(made, "browserContextId").?));
-    from = fx.rec.log.items.len;
-    try other.go("/a");
-    try asks(other, "/favicon.ico", from, "1 asked, 0 told");
-    from = fx.rec.log.items.len;
-    try other.go("/b");
-    try knowsOf(other, "/favicon.ico", from);
-    // Whoever reloads past the cache wants to hear of it.
-    try asksFor(other, "/favicon.ico", try reload(other, true));
+    for (events.forms) |in_own_process| {
+        errdefer std.debug.print("a process for each page: {}\n", .{in_own_process});
+        var fx: events.Fixture = .{};
+        fx.own_processes = in_own_process;
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const tab = try listening(.first(&fx));
+        var from = fx.rec.log.items.len;
+        try tab.go("/a");
+        try asksFor(tab, "/favicon.ico", from);
+        const made = try Tab.browser(&fx).ok("Target.createBrowserContext", .{});
+        const other = try listening(try tab.opened("about:blank", cdp.stringAt(made, "browserContextId").?));
+        from = fx.rec.log.items.len;
+        try other.go("/a");
+        try asks(other, "/favicon.ico", from, "1 asked, 0 told");
+        from = fx.rec.log.items.len;
+        try other.go("/b");
+        try knowsOf(other, "/favicon.ico", from);
+        // Whoever reloads past the cache wants to hear of it.
+        try asksFor(other, "/favicon.ico", try reload(other, true));
+    }
 }

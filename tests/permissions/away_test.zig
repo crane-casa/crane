@@ -7,6 +7,7 @@ const clock = @import("clock");
 const ipc = @import("ipc");
 const platform = @import("platform");
 const permissions = @import("permissions");
+const runtime = @import("runtime");
 const BrowserStore = permissions.BrowserStore;
 const PermissionState = permissions.PermissionState;
 
@@ -99,4 +100,52 @@ test "a page's process grants itself nothing" {
     while (!its.ends[0].isOver()) clock.sleep(std.time.ns_per_ms / 4);
     try testing.expectEqual(ipc.End.malformed, its.ends[0].ended.load(.acquire));
     try testing.expectEqual(null, its.browser.get(key, .simple(.camera)));
+}
+
+/// A status of the page's, on a thread that runs its tasks when the test says so.
+const Status = struct {
+    state: PermissionState = .prompt,
+
+    const methods = .{};
+    const vtable: runtime.VTable = .{ .name = "a status", .deinit = null, .methods_ptr = &methods, .state_size = @sizeOf(@This()), .state_align = @alignOf(@This()) };
+
+    fn hear(instance: *runtime.Instance, state: PermissionState) void {
+        instance.getState(Status).state = state;
+    }
+};
+
+test "whoever sets a permission for a page waits for the page's statuses, which hear of it by the browser's word" {
+    var its: Fixture = undefined;
+    try its.init();
+    defer its.deinit();
+    const sink = try runtime.TaskSink.create(allocator);
+    defer sink.release();
+    var scope: runtime.BrowserScope = .init(allocator);
+    defer scope.deinit();
+    var realm = try runtime.ContextData.init(allocator, .{});
+    defer realm.deinit();
+    realm.browser_scope = &scope;
+    realm.task_sink = sink;
+    const status = try runtime.Instance.init(allocator, Status, &Status.vtable, &realm);
+    defer status.deinit();
+    status.getState(Status).* = .{};
+    const descriptor: permissions.PermissionDescriptor = .simple(.geolocation);
+    try testing.expectEqual(.prompt, try its.page.listen(status, key, descriptor, .prompt, Status.hear));
+    defer its.page.unlisten(status);
+    var tasks: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty;
+    defer tasks.deinit(allocator);
+    defer sink.close();
+    for ([_]PermissionState{ .granted, .denied }) |state| {
+        const batch = try its.page.gather();
+        defer batch.release();
+        (try its.browser.set(key, descriptor, state)).release();
+        its.channel.catchUp(key);
+        its.page.gathered();
+        try testing.expect(!batch.isDone());
+        tasks.clearRetainingCapacity();
+        try sink.takeAll(&tasks, allocator);
+        for (tasks.items) |task| task.run(task.data);
+        try testing.expect(batch.isDone());
+        try testing.expectEqual(state, status.getState(Status).state);
+    }
 }

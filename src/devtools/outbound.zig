@@ -471,8 +471,8 @@ pub const SessionLink = struct {
 
     /// `send` of a Fetch.requestPaused, whose request is `waiting`.
     pub fn sendPaused(self: *SessionLink, message: []u8, waiting: *const NetworkRequest) void {
-        // (In one process they are in the event.)
-        self.sendAbout(message, if (waiting.cookies != null) waiting else null);
+        // (In one process they are in the event, as a client's own always are.)
+        self.sendAbout(message, if (waiting.cookies != null and !waiting.cookie_given) waiting else null);
     }
 
     fn sendAbout(self: *SessionLink, message: []u8, waiting: ?*const NetworkRequest) void {

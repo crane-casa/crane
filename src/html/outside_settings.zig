@@ -12,6 +12,7 @@ const worker_host = @import("worker_host.zig");
 const PolicyContainer = fetch.internal.PolicyContainer;
 const WirePolicyContainer = fetch.internal.WirePolicyContainer;
 const AddressReach = fetch.network.address_space.Reach;
+const PageElsewhere = @import("worker_inspection.zig").PageElsewhere;
 
 /// Every slice BORROWED, of an arena as a rule.
 pub const OutsideSettings = struct {
@@ -40,8 +41,10 @@ pub const OutsideSettings = struct {
     partition: Partition = .{},
     is_secure_context: bool = false,
     prohibits_mixed_security_contexts: bool = false,
-    /// Its frame, as DevTools names it.
+    /// Its frame, as DevTools names it: the number, and, of a page in another process, the half that its process has. The browser says that
+    /// one, whatever the page's process does (shared_workers_away.zig).
     frame: u64 = 0,
+    frame_token: ?u64 = null,
 
     /// What it may reach of the local network (address_space.Reach, whose bits no message may choose).
     pub const Reach = struct {
@@ -94,6 +97,11 @@ pub const OutsideSettings = struct {
             .prohibits_mixed_security_contexts = try worker_host.ownerProhibitsMixedSecurityContexts(realm),
             .frame = worker_host.ownerDevtools(realm).frame,
         };
+    }
+
+    /// Null: it is of this process, or no tab's.
+    pub fn pageElsewhere(self: *const OutsideSettings) ?PageElsewhere {
+        return .{ .tab = self.traversable orelse return null, .frame_token = self.frame_token orelse return null };
     }
 
     /// Its policy container, all of it `allocator`'s; null: it has none. OWNED.

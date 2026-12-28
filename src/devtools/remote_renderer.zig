@@ -40,13 +40,15 @@ const cookies = @import("cookies.zig");
 const events = @import("network_events.zig");
 const json_rpc = @import("json_rpc.zig");
 const said_by_a_page = @import("said_by_a_page.zig");
-const requestIdTextFor = @import("fetch_observer.zig").requestIdTextFor;
+const fetch_observer = @import("fetch_observer.zig");
+const requestIdTextFor = fetch_observer.requestIdTextFor;
 const Watched = fetch.network.NetworkRequest.Watched;
 const N = @import("protocol/root.zig").Network;
 const BrowserSide = browser_side.BrowserSide;
 const PageSession = @import("page_session.zig").PageSession;
 const WorkerSession = @import("worker_session.zig").WorkerSession;
 const worker_relay = @import("worker_relay.zig");
+const PageElsewhere = @import("html").worker_inspection.PageElsewhere;
 const worker_fetch_observer = @import("worker_fetch_observer.zig");
 const fetch_interception = @import("fetch_interception.zig");
 const fetch_domain = @import("domains/fetch.zig");
@@ -400,7 +402,8 @@ pub const RemoteRenderer = struct {
         self.* = .{ .allocator = allocator, .side = side.retain(), .token = side.own_token, .process = if (started.process == .runs) started.process.runs else 0, .to_be = if (started.process == .to_be) started.process.to_be else null, .first_id = started.first_id, .channel = channel, .profile = profile, .relays = relays };
         errdefer side.release();
         // (Its reference is made with the thread, below.)
-        relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .release = NetworkTold.release };
+        relays.shared_workers.frame_token = side.token;
+        relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .icon_told = NetworkTold.iconTold, .release = NetworkTold.release };
         errdefer relays.network.watcher = null;
         channel.listen(.devtools, .{ .context = self, .heard = heard });
         // (One that has gone already is heard of as at any other time: Server.beginsAgain.)
@@ -765,7 +768,26 @@ pub const RemoteRenderer = struct {
         if (session.line == 0) return error.BrowserGone;
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
+        self.noteHeaders(arena.allocator(), raw);
         try self.tell(.{ .message = .{ .line = session.line, .order = order, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } });
+    }
+
+    /// The headers that a client's command `raw` gives the page's requests go out with them, whatever
+    /// they are: before the page's process hears of them, for that one may not choose each
+    /// (fetch.network.GivenHeaders). (What Fetch.continueRequest gives is asked for its names there,
+    /// domains/fetch.zig.)
+    fn noteHeaders(self: *RemoteRenderer, arena: Allocator, raw: []const u8) void {
+        const method = N.setExtraHTTPHeaders.method;
+        if (std.mem.indexOf(u8, raw, method) == null) return;
+        const command = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch return;
+        if (command != .object) return;
+        const name = command.object.get("method") orelse return;
+        const params = command.object.get("params") orelse return;
+        if (name != .string or !std.mem.eql(u8, name.string, method) or params != .object) return;
+        const headers = params.object.get("headers") orelse return;
+        const network = self.profile.scope.existing(fetch.network.NetworkContext) orelse return;
+        // (No memory for one: the requests with it fail.)
+        if (headers == .object) for (headers.object.keys(), headers.object.values()) |key, value| if (value == .string) network.given_headers.note(key, value.string) catch {};
     }
 
     /// `worker_session.AttachTask`: whether it was said.
@@ -791,6 +813,7 @@ pub const RemoteRenderer = struct {
         if (session.line == 0) return false;
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
+        self.noteHeaders(arena.allocator(), raw);
         self.tell(.{ .worker_message = .{ .line = session.line, .at_once = at_once, .raw = self.told_cookies.untell(self.allocator, arena.allocator(), raw) } }) catch return false;
         return true;
     }
@@ -990,6 +1013,16 @@ pub const RemoteRenderer = struct {
             },
             .cookies_of => |asked| try self.answerCookies(arena_state.allocator(), asked),
             .worker_created => |w| try self.workerCreated(w),
+            .page_hears => |e| {
+                // Of a worker of its own, and a frame of that page's.
+                const params = json_rpc.parseValue(arena_state.allocator(), e.params) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Malformed;
+                if (halfOf(&params, "requestId") != self.token) return error.Malformed;
+                if (e.event == .request_will_be_sent and halfOf(&params, "frameId") != e.page.frame_token) return error.Malformed;
+                self.post(.{ .page_hears = .{ .page = e.page, .method = switch (e.event) {
+                    .request_will_be_sent => N.requestWillBeSent.method,
+                    .loading_failed => N.loadingFailed.method,
+                }, .params = try self.allocator.dupe(u8, e.params) } });
+            },
             .worker_started => |w| {
                 const relay = self.workers.get(w.worker) orelse return error.Malformed;
                 const url = try relay.allocator.dupe(u8, w.url);
@@ -1071,7 +1104,7 @@ pub const RemoteRenderer = struct {
             try self.workers.ensureUnusedCapacity(self.allocator, 1);
             if (self.workers.contains(w.worker)) return error.Malformed;
         }
-        const relay: *WorkerRelay = try .createRemote(door, self, w.worker, w.kind, w.tab, w.frame, w.parent, w.url, target_id);
+        const relay: *WorkerRelay = try .createRemote(door, self, w.worker, w.kind, w.tab, w.frame, w.elsewhere, w.parent, w.url, target_id);
         {
             lock(&self.lines_lock);
             defer unlock(&self.lines_lock);
@@ -1119,6 +1152,11 @@ pub const RemoteRenderer = struct {
             of(context).release();
         }
 
+        /// (The channel's thread, which holds the record.)
+        fn iconTold(context: *anyopaque, url: []const u8, again: bool) bool {
+            return fetch_observer.iconTold(of(context).side, url, again);
+        }
+
         fn sent(context: *anyopaque, watched: Watched, url: []const u8, headers: []const fetch.network.NetworkRequest.Header) void {
             const self = of(context);
             var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
@@ -1158,6 +1196,45 @@ pub const RemoteRenderer = struct {
         }
     };
 
+    /// The first half of the id that `params` has by `name`; null: there is none.
+    fn halfOf(params: *const std.json.Value, name: []const u8) ?u64 {
+        if (params.* != .object) return null;
+        const id = params.object.get(name) orelse return null;
+        return if (id == .string) (ids.Token.parse(id.string) orelse return null).high() else null;
+    }
+
+    /// The sessions on `tab` that hear of the network hear `method`.
+    pub fn tellTab(self: *RemoteRenderer, tab: TabId, method: []const u8, params: []const u8) void {
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const links = links: {
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            break :links self.hearersOf(arena.allocator(), tab, 0);
+        };
+        for (links) |link| {
+            defer link.release();
+            link.send(json_rpc.encodeRawEvent(link.allocator, method, params, link.sessionId()) catch continue);
+        }
+    }
+
+    /// (Under `lines_lock`.) The links of the sessions that hear of the network, on `tab`, or, with none, on
+    /// `worker`: each with a reference, in `arena`.
+    fn hearersOf(self: *RemoteRenderer, arena: Allocator, tab: TabId, worker: u64) []const *outbound.SessionLink {
+        var links: std.ArrayListUnmanaged(*outbound.SessionLink) = .empty;
+        for (self.lines.values()) |waiting| {
+            if (!waiting.hears_network) continue;
+            if (switch (waiting.whose) {
+                .tab => |its| tab == 0 or its != tab,
+                .worker => |its| tab != 0 or its != worker,
+                .holder, .command => true,
+            }) continue;
+            links.append(arena, waiting.link) catch break;
+            _ = waiting.link.retain();
+        }
+        return links.items;
+    }
+
     /// `E` with `given` to each session that hears of `watched`: those of its tab, or, of none, those
     /// of its worker.
     fn tellSessions(self: *RemoteRenderer, arena: Allocator, watched: Watched, comptime E: type, given: E.Params) void {
@@ -1169,9 +1246,8 @@ pub const RemoteRenderer = struct {
             worker_fetch_observer.requestIdTextFor(watched.worker, watched.request, &buffer)
         else
             requestIdTextFor(self.token, watched.request, &buffer);
-        var links: std.ArrayListUnmanaged(*outbound.SessionLink) = .empty;
-        defer for (links.items) |link| link.release();
-        {
+        var elsewhere: ?PageElsewhere = null;
+        const links = links: {
             lock(&self.lines_lock);
             defer unlock(&self.lines_lock);
             // A worker's own script is named by its target.
@@ -1179,19 +1255,16 @@ pub const RemoteRenderer = struct {
                 const relay = self.workers.get(watched.worker) orelse return;
                 buffer[0..32].* = relay.target_id.?.text;
                 params.requestId = buffer[0..32];
+                elsewhere = relay.elsewhere;
             }
-            for (self.lines.values()) |waiting| {
-                if (!waiting.hears_network) continue;
-                if (switch (waiting.whose) {
-                    .tab => |tab| watched.tab == 0 or tab != watched.tab,
-                    .worker => |worker| watched.tab != 0 or worker != watched.worker,
-                    .holder, .command => true,
-                }) continue;
-                links.append(arena, waiting.link) catch return;
-                _ = waiting.link.retain();
-            }
+            break :links if (elsewhere == null) self.hearersOf(arena, watched.tab, watched.worker) else &.{};
+        };
+        // A shared worker's: its page's, whose process is another.
+        if (elsewhere) |page| return self.post(.{ .page_hears = .{ .page = page, .method = E.method, .params = json_rpc.encodeParams(self.allocator, E, params) catch return } });
+        for (links) |link| {
+            defer link.release();
+            link.send(json_rpc.encodeEvent(link.allocator, E, params, link.sessionId()) catch continue);
         }
-        for (links.items) |link| link.send(json_rpc.encodeEvent(link.allocator, E, params, link.sessionId()) catch continue);
     }
 
     /// Network.getCookies for the page and its frames, whose URLs only its process knows:

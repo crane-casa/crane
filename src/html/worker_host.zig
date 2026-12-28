@@ -5098,6 +5098,8 @@ const ThreadHost = struct {
         /// `devtools_frame`, which a dedicated worker it starts would take.
         /// 0 for other workers.
         shared_creator_frame: u64 = 0,
+        /// The creator is a page of another process (worker_inspection.Opening).
+        page_elsewhere: ?worker_inspection.PageElsewhere = null,
         /// The MIME type of a `source` that came with the start
         /// (WorkerStart.source_type). OWNED.
         source_type: []u8,
@@ -5206,6 +5208,7 @@ const ThreadHost = struct {
                 .user_agent_override = user_agent_override,
                 .devtools = devtools,
                 .shared_creator_frame = if (outside) |its| its.frame else 0,
+                .page_elsewhere = if (outside) |its| its.pageElsewhere() else null,
             },
         };
         return self;
@@ -5217,8 +5220,19 @@ const ThreadHost = struct {
     /// worker's thread: what its own sessions hear of the script comes after
     /// it then, however busy the owner's thread is (GitHub #1233).
     fn tellOfScript(self: *ThreadHost, start: *const WorkerStart) void {
-        // (The sessions of a page in another process hear nothing of it.)
-        const owner_realm = start.owner_realm orelse return;
+        const owner_realm = start.owner_realm orelse {
+            const page = self.start.page_elsewhere orelse return;
+            self.start.target = worker_inspection.Slot.askedFor(self.start.browser_scope, .{
+                .tab = page.tab,
+                .frame = self.start.shared_creator_frame,
+                .parent = 0,
+                .network = null,
+                .elsewhere = page,
+                .url = self.start.script_url,
+                .request = start.request,
+            });
+            return;
+        };
         const owner = ownerDevtools(owner_realm);
         if (owner.parent == 0) self.start.owner_network = @import("dom").browser_state.networkOf(owner_realm);
         self.start.target = worker_inspection.Slot.askedFor(self.start.browser_scope, .{
@@ -5338,6 +5352,7 @@ const ThreadHost = struct {
             .report_sink = if (worker_host.shared != null) self.start.owner_worker.sink else null,
             .target = self.start.target,
             .network = self.start.owner_network,
+            .elsewhere = self.start.page_elsewhere,
         });
         if (!runs) return false;
 

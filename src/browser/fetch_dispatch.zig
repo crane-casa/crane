@@ -53,6 +53,7 @@ pub const FetchDispatch = struct {
         .refuses_request = refusesRequest,
         .served_from_cache = servedFromCache,
         .watches = watches,
+        .hears_preflight = hearsPreflight,
         .request_sent = requestSent,
         .response_head_received = responseHeadReceived,
         .response_received = responseReceived,
@@ -166,6 +167,12 @@ pub const FetchDispatch = struct {
     fn watches(context: *anyopaque, request: *const InternalRequest) ?network.NetworkRequest.Watched {
         const l = of(context).listener orelse return null;
         const call = l.watches orelse return null;
+        return call(l.context, request);
+    }
+
+    fn hearsPreflight(context: *anyopaque, request: *const InternalRequest) bool {
+        const l = of(context).listener orelse return false;
+        const call = l.hears_preflight orelse return false;
         return call(l.context, request);
     }
 

@@ -231,3 +231,19 @@ test "a jar whose browser has gone says so, and stands still for nobody" {
     try testing.expectError(error.BrowserGone, cookiestore.generateCookieHeader(testing.allocator, &two.away, .{ .host = "a.example" }));
     try testing.expectError(error.BrowserGone, cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "a=b", "/", secure));
 }
+
+test "whoever reads and changes the browser's jar himself finds what a page has set, and the page knows of his change, once it has caught up" {
+    var two: Two = undefined;
+    try two.start();
+    defer two.stop();
+    const seen: cookiestore.RetrieveOptions = .{ .host = "www.example.com", .path = "/", .is_secure = true };
+    for (0..200) |_| {
+        for ([_][]const u8{ "one=1; Path=/", "two=2; Path=/" }) |line| _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, line, "/", secure);
+        two.channel.catchUp();
+        try testing.expectEqual(2, two.jar.cookies.items.len);
+        try expectHeader(&two.away, seen, "one=1; two=2");
+        for ([_][]const u8{ "one", "two" }) |name| try cookiestore.deleteCookie(testing.allocator, &two.jar, "www.example.com", .{ .name = name });
+        two.channel.catchUp();
+        try expectHeader(&two.away, seen, "");
+    }
+}

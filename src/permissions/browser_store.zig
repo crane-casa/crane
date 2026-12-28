@@ -33,6 +33,8 @@ pub const BrowserStore = struct {
     /// In a page's process: this is a copy of what the browser's has for the keys that were
     /// asked for (away.zig; GitHub #691). Set before anything reads it. BORROWED.
     away: ?*PermissionChannel = null,
+    /// There, under `mutex`: whose the tasks of `replace` are (`gather`). A share of it.
+    gathering: ?*ChangeBatch = null,
 
     /// Told, with the store standing still (`stand`), of the permission key for which something
     /// has been said; an empty one (OverrideStore.everywhere): for all.
@@ -66,6 +68,7 @@ pub const BrowserStore = struct {
     }
 
     pub fn deinit(self: *BrowserStore) void {
+        if (self.gathering) |batch| batch.release();
         // BrowserScope ends after all of its realms and task sinks.
         for (self.entries.items) |entry| self.freeEntry(entry);
         self.entries.deinit(self.allocator);
@@ -114,16 +117,35 @@ pub const BrowserStore = struct {
         }
     }
 
+    /// In a page's process: the tasks by which the listeners hear of what the browser's says,
+    /// until `gathered`. The caller owns the returned batch share, as `set`'s.
+    pub fn gather(self: *BrowserStore) std.mem.Allocator.Error!*ChangeBatch {
+        const batch = try ChangeBatch.create(self.allocator);
+        self.stand();
+        defer self.goOn();
+        if (self.gathering) |old| old.release();
+        self.gathering = batch.retain();
+        return batch;
+    }
+
+    pub fn gathered(self: *BrowserStore) void {
+        self.stand();
+        defer self.goOn();
+        if (self.gathering) |batch| batch.release();
+        self.gathering = null;
+    }
+
     /// In a page's process: what the browser's has for `key`, and for all, is this now. The
     /// listeners whose state that changes hear of it.
     pub fn replace(self: *BrowserStore, key: []const u8, overrides: []const OverrideStore.Entry, answered: []const OverrideStore.Entry) void {
-        const batch = ChangeBatch.create(self.allocator) catch return;
-        defer batch.release();
+        const own = ChangeBatch.create(self.allocator) catch return;
+        defer own.release();
         var local: std.ArrayListUnmanaged(*Delivery) = .empty;
         defer local.deinit(self.allocator);
         {
             self.stand();
             defer self.goOn();
+            const batch = self.gathering orelse own;
             const before = self.allocator.alloc(types.PermissionState, self.entries.items.len) catch return;
             defer self.allocator.free(before);
             for (self.entries.items, before) |entry, *state| state.* = self.stateFor(entry);

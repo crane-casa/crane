@@ -16,6 +16,9 @@ pub const argument = "--looked-into-by=";
 
 fn here() callconv(.c) void {}
 
+/// As long as a test waits for anything (tests/support/give_up.zig, `default_ms`).
+const longest_ms = 60_000;
+
 const Ask = extern struct { distance: i64, length: u64 };
 
 // ------------------------------------------------------------------
@@ -92,6 +95,11 @@ pub const Looker = struct {
     /// `context`: a pointer to plain data.
     pub fn look(self: *Looker, number: i64, context: anytype, function: *const anyopaque) !void {
         const stream = self.pages.get(number) orelse come: while (true) {
+            var ready: [1]std.posix.pollfd = .{.{ .fd = self.server.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
+            if (try std.posix.poll(&ready, longest_ms) == 0) {
+                std.debug.print("the page's process {d} lets nobody look into it: {d} others do\n", .{ number, self.pages.count() });
+                return error.NobodyCame;
+            }
             const stream = try self.server.accept(testing.io);
             errdefer stream.close(testing.io);
             var its: i64 = undefined;

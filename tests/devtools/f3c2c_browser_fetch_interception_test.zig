@@ -624,7 +624,13 @@ test "F3c2c 16: Target.closeTarget on a shared worker whose script the browser s
     destroyed.deinit();
     try expectStillWaiting(&fx, 0, 300);
     var continue_buffer: [128]u8 = undefined;
-    try fx.ok("Fetch.continueRequest", try requestIdParams(&continue_buffer, cdp.stringAt(paused.value, "params.requestId").?), "");
+    const continued = try fx.call("Fetch.continueRequest", try requestIdParams(&continue_buffer, cdp.stringAt(paused.value, "params.requestId").?), "");
+    defer continued.deinit();
+    // (A process of its own has gone with it, as a rule, and the request with that.)
+    if (cdp.stringAt(continued.value, "error.message")) |message| {
+        if (fx.own_host != null) return error.CommandFailed;
+        try testing.expectEqualStrings("Invalid InterceptionId.", message);
+    }
     try expectStillWaiting(&fx, 0, 100);
     try testing.expectEqual(@as(usize, 0), fx.site.countOf("/shared.js?closed-16"));
 }
