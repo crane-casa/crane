@@ -138,7 +138,9 @@ const State = struct {
     /// What ends with this state.
     layer: ?sheets.Layer = null,
     owns_mask: bool = false,
-    owns_pixels: bool = false,
+    owns_sheet: bool = false,
+    /// The same of pixels that are a tile's (`beginSheet`).
+    owns_tile: bool = false,
 };
 
 /// What a shape is filled with, ready to be asked for rows of pixels.
@@ -160,6 +162,8 @@ pub const Letters = struct {
     embolden: f32 = 0,
     slant: f32 = 0,
     outline: f32 = 0,
+    /// How the line around them is drawn, where that is not as a page's text has it. `outline` is as wide as it.
+    line: ?*const shapes.Line = null,
 };
 
 pub const Canvas = struct {
@@ -214,7 +218,8 @@ pub const Canvas = struct {
             state.clip.mask.?.deinit(self.allocator);
             self.allocator.destroy(state.clip.mask.?);
         }
-        if (state.owns_pixels) self.allocator.free(state.sheet.pixels);
+        if (state.owns_sheet) state.sheet.deinit(self.allocator);
+        if (state.owns_tile) self.allocator.free(state.sheet.pixels);
     }
 
     fn makeRoom(self: *Canvas, width: usize) Allocator.Error!void {
@@ -235,7 +240,8 @@ pub const Canvas = struct {
         try self.stack.append(self.allocator, self.now);
         self.now.layer = null;
         self.now.owns_mask = false;
-        self.now.owns_pixels = false;
+        self.now.owns_sheet = false;
+        self.now.owns_tile = false;
     }
 
     pub fn restore(self: *Canvas) Allocator.Error!void {
@@ -286,6 +292,7 @@ pub const Canvas = struct {
         if (!box.isEmpty()) {
             var pen: Pen = .init(&self.scan, &self.now.matrix);
             try pen.path(path);
+            self.scan.is_simple = pen.isSimple();
         }
         return self.clipScan(rule);
     }
@@ -323,8 +330,8 @@ pub const Canvas = struct {
     pub fn beginLayer(self: *Canvas, how: *const sheets.How) Allocator.Error!void {
         if (how.root == .alone and !self.has_backdrops) return self.save();
         const clip = self.now.clip;
-        const matrix = &self.now.matrix;
-        const bounds = Box.ofRect(&how.bounds, matrix).wider(1, 1);
+        const matrix = &self.now.matrix.near(middleOf(&how.bounds));
+        const bounds = Box.ofRect(&how.bounds, &self.now.matrix).wider(1, 1);
         // What of it is seen, and what of the rest its filters bring in there.
         var box = sheets.neededFor(how.list, how.filters, matrix, clip.box).wider(self.margin, self.margin).within(bounds);
         // (A shadow that falls so far that all between it and what throws it is larger than any page has nothing to fall from.)
@@ -334,15 +341,15 @@ pub const Canvas = struct {
         try self.save();
         errdefer self.now = self.stack.pop().?;
         try self.makeRoom(box.width());
-        const own = try pixels.alloc(self.allocator, box.width() * box.height());
-        errdefer self.allocator.free(own);
-        pixels.set(own, 0);
+        var own: Sheet = try .init(self.allocator, box);
+        errdefer own.deinit(self.allocator);
         self.now.layer = .{ .how = how.*, .clip = clip, .under = self.now.sheet, .matrix = matrix.* };
-        self.now.sheet = .{ .box = box, .pixels = own };
-        self.now.owns_pixels = true;
+        self.now.sheet = own;
+        self.now.owns_sheet = true;
         self.now.clip = .{ .box = box };
         if (behind) |sheet| {
             const tiles: Tiles = .{ .pixels = sheet.pixels, .box = sheet.box, .repeats = false };
+            own.ready(sheet.box);
             self.scan.begin(sheet.box);
             try self.addRoundRect(&how.behind, .snapped);
             var brush: Brush = .{ .canvas = self, .source = .{ .instead = &tiles }, .amount = amountOf(1) };
@@ -372,7 +379,8 @@ pub const Canvas = struct {
         const all = whole.within(under.items[under.items.len - 1].box);
         const box = all.within(sheet);
         if (box.isEmpty() or all.width() * all.height() > most_of_sheet) return null;
-        return try sheets.behind(self.allocator, how.list, under.items, all, how.backdrop, &self.now.matrix, box);
+        for (under.items) |*one| one.ready(all);
+        return try sheets.behind(self.allocator, how.list, under.items, all, how.backdrop, &self.now.matrix.near(middleOf(&how.bounds)), box);
     }
 
     fn finishLayer(self: *Canvas, layer: *const sheets.Layer) Allocator.Error!void {
@@ -382,23 +390,27 @@ pub const Canvas = struct {
         var sheet = self.now.sheet;
         if (how.filters.len != 0) sheet = try sheets.filtered(self.allocator, how.list, &sheet, how.filters, &layer.matrix, clip.box);
         defer if (how.filters.len != 0) self.allocator.free(sheet.pixels);
-        const own = sheet.box.within(clip.box);
         const opacity: u16 = @intFromFloat(@round(std.math.clamp(how.opacity, 0, 1) * 65535));
-        // What a mode does beside the sheet it does in all that the clip lets through, as if the sheet were empty there.
+        // What a mode does beside the sheet it does in all that the clip lets through, as if the sheet were empty there: to what is there.
         const all = sheets.changesBeside(how.mode);
-        const box = if (all) clip.box else own;
-        if (all) try self.makeRoom(box.width());
-        var y = box.top;
-        while (y < box.bottom) : (y += 1) {
-            const under = layer.under.row(y, box.left, box.right);
-            const colors: pixels.Read = if (!all) sheet.row(y, box.left, box.right) else blk: {
-                const row: pixels.Pixels = self.colors[0..under.len];
-                pixels.set(row, 0);
-                if (y >= own.top and y < own.bottom) @memcpy(row[@intCast(own.left - box.left)..@intCast(own.right - box.left)], sheet.row(y, own.left, own.right));
-                break :blk row;
-            };
-            const mask: ?[]const u8 = if (clip.mask) |mask| mask.row(y)[@intCast(box.left - mask.box.left)..][0..under.len] else null;
-            if (how.mode == .normal) pixels.put(under, colors, mask, opacity) else sheets.mix(how.mode, under, colors, mask, how.opacity);
+        const own = sheet.box.within(clip.box);
+        var parts: sheets.Used = .init(if (all) clip.box else own, &sheet, if (all) &layer.under else null);
+        while (parts.next()) |box| {
+            const both = box.within(own);
+            layer.under.ready(box);
+            sheet.ready(both);
+            var y = box.top;
+            while (y < box.bottom) : (y += 1) {
+                const under = layer.under.row(y, box.left, box.right);
+                const colors: pixels.Read = if (!all) sheet.row(y, box.left, box.right) else blk: {
+                    const row: pixels.Pixels = self.colors[0..under.len];
+                    pixels.set(row, 0);
+                    if (y >= both.top and y < both.bottom) @memcpy(row[@intCast(both.left - box.left)..@intCast(both.right - box.left)], sheet.row(y, both.left, both.right));
+                    break :blk row;
+                };
+                const mask: ?[]const u8 = if (clip.mask) |mask| mask.row(y)[@intCast(box.left - mask.box.left)..][0..under.len] else null;
+                if (how.mode == .normal) pixels.put(under, colors, mask, opacity) else sheets.mix(how.mode, under, colors, mask, how.opacity);
+            }
         }
     }
 
@@ -409,13 +421,13 @@ pub const Canvas = struct {
         try self.makeRoom(box.width());
         const own = try pixels.alloc(self.allocator, box.width() * box.height());
         pixels.set(own, 0);
-        self.now = .{ .matrix = matrix.*, .clip = .{ .box = box }, .sheet = .{ .box = box, .pixels = own }, .owns_pixels = true };
+        self.now = .{ .matrix = matrix.*, .clip = .{ .box = box }, .sheet = .{ .box = box, .pixels = own }, .owns_tile = true };
     }
 
     /// The pixels, which are the caller's from now on.
     pub fn endSheet(self: *Canvas) pixels.Pixels {
         const own = self.now.sheet.pixels;
-        self.now.owns_pixels = false;
+        self.now.owns_tile = false;
         self.drop();
         self.now = self.stack.pop().?;
         return own;
@@ -434,6 +446,20 @@ pub const Canvas = struct {
 
     pub fn fillRect(self: *Canvas, rect: *const dl.Rect, edges: dl.Edges, paint: Paint) Allocator.Error!void {
         return self.fillRoundRect(&.{ .rect = rect.* }, edges, paint);
+    }
+
+    /// Nothing is in `rect` any more, as far as the clip lets that be; and less than there was in a pixel that it has a part of.
+    pub fn clearRect(self: *Canvas, rect: *const dl.Rect) Allocator.Error!void {
+        if (self.onPixels(&.{ .rect = rect.* }, .exact)) |own| if (self.now.clip.mask == null) {
+            const all = own.within(self.now.clip.box);
+            self.now.sheet.ready(all);
+            var y = all.top;
+            while (y < all.bottom) : (y += 1) pixels.set(self.now.sheet.row(y, all.left, all.right), 0);
+            return;
+        };
+        try self.beginLayer(&.{ .bounds = rect.*, .mode = .destination_out });
+        try self.fillRect(rect, .exact, .{ .color = .black });
+        return self.restore();
     }
 
     pub fn fillRoundRect(self: *Canvas, shape: *const dl.RoundRect, edges: dl.Edges, paint: Paint) Allocator.Error!void {
@@ -468,6 +494,7 @@ pub const Canvas = struct {
         self.scan.begin(box);
         var pen: Pen = .init(&self.scan, &self.now.matrix);
         try pen.path(path);
+        self.scan.is_simple = pen.isSimple();
         return self.fillScan(rule, paint);
     }
 
@@ -477,6 +504,7 @@ pub const Canvas = struct {
         self.scan.begin(box);
         var pen: Pen = .init(&self.scan, &self.now.matrix);
         try pen.stroke(path, line, self.allocator);
+        self.scan.is_simple = pen.isSimple();
         return self.fillScan(.nonzero, paint);
     }
 
@@ -484,6 +512,7 @@ pub const Canvas = struct {
     pub fn drawImage(self: *Canvas, source: *const pictures.Source, target: *const dl.Rect, sampling: dl.Sampling, edges: dl.Edges, opacity: f32) Allocator.Error!void {
         const box = self.seen(target);
         if (box.isEmpty() or !(source.part.width > 0 and source.part.height > 0) or !(opacity > 0)) return;
+        self.now.sheet.ready(box);
         const matrix = &self.now.matrix;
         const shape: dl.RoundRect = .{ .rect = target.* };
         const amount: u8 = @intFromFloat(@round(@min(opacity, 1) * 255));
@@ -528,13 +557,13 @@ pub const Canvas = struct {
 
     /// The shadow of a box, which itself is not painted on.
     pub fn drawShadow(self: *Canvas, shadow: *const dl.Shadow) Allocator.Error!void {
-        const m = &self.now.matrix;
+        const m = &self.now.matrix.near(middleOf(&shadow.shape.rect));
         // (Softer than that it is the same grey on any page.)
         const sigma = @min(4096, shadow.sigma * @sqrt(@abs(m.m[0] * m.m[4] - m.m[1] * m.m[3])));
         const reach = blurs.reachOf(sigma);
         const is_inside = shadow.inset == .yes;
         const thrown = self.onPixels(&shadow.shape, .snapped);
-        const area = if (is_inside) self.seen(&shadow.box.rect) else (thrown orelse Box.ofRect(&shadow.shape.rect, m)).wider(reach, reach).within(self.now.clip.box);
+        const area = if (is_inside) self.seen(&shadow.box.rect) else (thrown orelse Box.ofRect(&shadow.shape.rect, &self.now.matrix)).wider(reach, reach).within(self.now.clip.box);
         if (area.isEmpty()) return;
         var own = try self.brushOf(.{ .color = shadow.color }, area) orelse return;
         const scratch = self.scratch.allocator();
@@ -575,7 +604,7 @@ pub const Canvas = struct {
         if (clip.isEmpty() or !(run.size > 0)) return;
         const m = &self.now.matrix;
         const size = m.m[0] * run.size;
-        var brush = try self.brushOf(paint, clip) orelse return;
+        var brush = try self.brushOf(paint, .{}) orelse return;
         defer if (paint == .gradient) {
             _ = self.scratch.reset(.retain_capacity);
         };
@@ -593,6 +622,7 @@ pub const Canvas = struct {
                 const box: Box = .{ .left = mask.left, .top = mask.top, .right = mask.left + @as(i32, @intCast(mask.width)), .bottom = mask.top + @as(i32, @intCast(mask.height)) };
                 const part = box.within(clip);
                 if (part.isEmpty()) continue;
+                self.now.sheet.ready(part);
                 const first: usize = @intCast(part.left - box.left);
                 if (self.now.clip.mask == null and brush.source == .solid) {
                     const sheet = &self.now.sheet;
@@ -614,10 +644,11 @@ pub const Canvas = struct {
             try font.outline(self.allocator, id, run.size, .{ .slant = run.slant, .embolden = if (run.outline > 0) 0 else run.embolden }, letter);
             const path: shapes.Path = .{ .verbs = letter.verbs.items, .points = letter.points.items };
             const bounds = path.bounds() orelse continue;
-            const line: shapes.Line = .{ .width = run.outline, .miter_limit = 4 };
+            const line: shapes.Line = if (run.line) |line| line.* else .{ .width = run.outline, .miter_limit = 4 };
             const reach: f64 = if (run.outline > 0) line.reach() else 0;
             const box = self.seen(&.of(@floatCast(bounds.x + place.x - reach), @floatCast(bounds.y + y - reach), @floatCast(bounds.width + 2 * reach), @floatCast(bounds.height + 2 * reach)));
             if (box.isEmpty()) continue;
+            self.now.sheet.ready(box);
             self.scan.begin(box);
             var pen: Pen = .init(&self.scan, &m.moved(place.x, y));
             if (run.outline > 0) try pen.stroke(path, &line, self.allocator) else try pen.path(path);
@@ -627,13 +658,21 @@ pub const Canvas = struct {
 
     // The way of all of them.
 
-    /// The whole pixels that a shape's rectangle is on, where it is to be on whole ones and the matrix leaves it a rectangle.
+    fn middleOf(rect: *const dl.Rect) P {
+        return .{ .x = @as(f64, rect.x) + rect.width / 2, .y = @as(f64, rect.y) + rect.height / 2 };
+    }
+
+    /// The whole pixels that a shape's rectangle is on, where it is to be on whole ones or is, and the matrix leaves it a rectangle.
     fn onPixels(self: *const Canvas, shape: *const dl.RoundRect, edges: dl.Edges) ?Box {
         const m = &self.now.matrix;
-        if (edges != .snapped or !m.keepsRectangles()) return null;
+        if (!m.keepsRectangles()) return null;
         const r = &shape.rect;
         const a = m.apply(.{ .x = r.x, .y = r.y });
         const b = m.apply(.{ .x = @as(f64, r.x) + r.width, .y = @as(f64, r.y) + r.height });
+        if (edges != .snapped) {
+            // One that stands on whole pixels as it is, or by so little beside them that no pixel at its edge has another number of 255.
+            for ([_]f64{ a.x, a.y, b.x, b.y }) |side| if (!(@abs(@round(side) - side) < 1.0 / 1024.0)) return null;
+        }
         const left, const right = geometry.snapped(@min(a.x, b.x), @max(a.x, b.x));
         const top, const bottom = geometry.snapped(@min(a.y, b.y), @max(a.y, b.y));
         return .{ .left = geometry.whole(left), .top = geometry.whole(top), .right = geometry.whole(right), .bottom = geometry.whole(bottom) };
@@ -658,8 +697,11 @@ pub const Canvas = struct {
             x1 = @max(a.x, b.x);
             y1 = @max(a.y, b.y);
         }
+        const is_first = self.scan.edges.items.len == 0;
         var pen: Pen = .init(&self.scan, m);
-        return if (shape.isRound()) pen.roundRect(x0, y0, x1, y1, &shape.radii) else pen.rect(x0, y0, x1, y1);
+        try if (shape.isRound()) pen.roundRect(x0, y0, x1, y1, &shape.radii) else pen.rect(x0, y0, x1, y1);
+        // (A row between the corners is like the one before it: many such go faster all at once.)
+        self.scan.is_simple = is_first and shape.isRound() and pen.isSimple() and self.scan.box.width() * self.scan.box.height() < 1024;
     }
 
     fn fillScan(self: *Canvas, rule: dl.FillRule, paint: Paint) Allocator.Error!void {
@@ -669,9 +711,9 @@ pub const Canvas = struct {
         return self.scan.finish(rule, &own);
     }
 
-    /// Null: with it nothing would be seen. What it needs is in the scratch until that is reset.
+    /// To draw in `box`, or in what the sheet was made ready for. Null: with it nothing would be seen. What it needs is in the scratch until that is reset.
     fn brushOf(self: *Canvas, paint: Paint, box: Box) Allocator.Error!?Brush {
-        _ = box;
+        self.now.sheet.ready(box);
         const matrix = &self.now.matrix;
         return switch (paint) {
             .color => |color| blk: {

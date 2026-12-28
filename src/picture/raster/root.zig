@@ -159,9 +159,9 @@ fn reachOf(allocator: Allocator, list: *const dl.List, scale: f64) Allocator.Err
             .transform => |m| now.matrix = now.matrix.multiply(&.of(m.*)),
             .projection => |p| now.matrix = now.matrix.multiply(&.projection(p)),
             .layer => |layer| {
-                const own = around(list, dl.some(t.filters, layer.filters), &now.matrix);
+                const own = around(list, dl.some(t.filters, layer.filters), &now.matrix.near(.{}));
                 now.more +|= own;
-                if (layer.backdrop_filters.len != 0) behind = @max(behind, now.more +| around(list, dl.some(t.filters, layer.backdrop_filters), &now.matrix));
+                if (layer.backdrop_filters.len != 0) behind = @max(behind, now.more +| around(list, dl.some(t.filters, layer.backdrop_filters), &now.matrix.near(.{})));
                 its_own = @max(its_own, own);
             },
             .pop => now = outer.pop().?,

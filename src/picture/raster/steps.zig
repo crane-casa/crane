@@ -70,7 +70,7 @@ fn onPixels(rect: *const dl.Rect, matrix: *const Matrix) Box {
     var last = [2]f64{ -std.math.inf(f64), -std.math.inf(f64) };
     for ([_][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } }) |corner| {
         const at: geometry.P = .{ .x = far.x + corner[0] * far.width, .y = far.y + corner[1] * far.height };
-        if (matrix.depthOf(at) < geometry.near) return .{ .left = -Box.most, .top = -Box.most, .right = Box.most, .bottom = Box.most };
+        if (matrix.depthOf(at) < geometry.nearest) return .{ .left = -Box.most, .top = -Box.most, .right = Box.most, .bottom = Box.most };
         const p = matrix.apply(at);
         least = .{ @min(least[0], p.x), @min(least[1], p.y) };
         last = .{ @max(last[0], p.x), @max(last[1], p.y) };
@@ -513,7 +513,7 @@ const Noise = struct {
                 self.gradient[k][i][j] = @as(f64, @floatFromInt(@rem(seed, size + size) - size)) / size;
             }
             const g = &self.gradient[k][i];
-            const long = std.math.hypot(g[0], g[1]);
+            const long = geometry.long(g[0], g[1]);
             if (long > 0) g.* = .{ g[0] / long, g[1] / long };
         };
         var i: usize = size - 1;

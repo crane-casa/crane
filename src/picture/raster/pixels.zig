@@ -14,6 +14,19 @@ pub fn alloc(allocator: std.mem.Allocator, count: usize) std.mem.Allocator.Error
     return allocator.alignedAlloc(Pixel, .@"1", count);
 }
 
+/// The same with nothing in them, not even the pattern that a build with checks writes over new memory: a sheet as large as the window has something in a corner of it most often, and
+/// clears each part of itself when that is first drawn on (sheets.zig). `freeUnfilled` gives them back.
+pub fn allocUnfilled(allocator: std.mem.Allocator, count: usize) std.mem.Allocator.Error!Pixels {
+    if (count == 0) return &.{};
+    const len = std.math.mul(usize, count, @sizeOf(Pixel)) catch return error.OutOfMemory;
+    const bytes = allocator.rawAlloc(len, .@"16", @returnAddress()) orelse return error.OutOfMemory;
+    return @as([*]align(1) Pixel, @ptrCast(bytes))[0..count];
+}
+
+pub fn freeUnfilled(allocator: std.mem.Allocator, all: Pixels) void {
+    if (all.len != 0) allocator.rawFree(std.mem.sliceAsBytes(all), .@"16", @returnAddress());
+}
+
 /// So many pixels at once.
 const some = 4;
 const Bytes = @Vector(4 * some, u8);
@@ -179,13 +192,20 @@ pub fn put(row: Pixels, colors: Read, mask: ?[]const u8, amount: u16) void {
     const done = whole(some, row.len);
     if (mask) |m| {
         for (pieces(some, row), piecesRead(Pixel, some, colors), piecesRead(u8, some, m)) |*piece, color, amounts| {
-            if (@as(u32, @bitCast(amounts)) == 0) continue;
+            if (@as(u32, @bitCast(amounts)) == 0 or @as(u128, @bitCast(color)) == 0) continue;
             piece.* = @bitCast(narrow(over(wide(@bitCast(piece.*)), product(wide(@bitCast(color)), product(eachOf(amounts), each)))));
         }
         for (row[done..], colors[done..], m[done..]) |*to, color, own| putOne(to, color, @as(u32, own) * 257 * amount >> 16);
         return;
     }
+    const is_whole = amount == 65535;
     for (pieces(some, row), piecesRead(Pixel, some, colors)) |*piece, color| {
+        // Most of a sheet is empty, and most of what is not hides what is under it.
+        if (@as(u128, @bitCast(color)) == 0) continue;
+        if (is_whole and isOpaque(@reduce(.And, @as(@Vector(some, u32), color)))) {
+            piece.* = color;
+            continue;
+        }
         piece.* = @bitCast(narrow(over(wide(@bitCast(piece.*)), product(wide(@bitCast(color)), each))));
     }
     for (row[done..], colors[done..]) |*to, color| putOne(to, color, amount);

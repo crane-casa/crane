@@ -323,6 +323,7 @@ const Maker = struct {
                 const h: f32 = @floatFromInt(made_height[which]);
                 const source: dl.Rect = if (self.r.boolean()) .of(0, 0, w, h) else .of(self.number(0, w / 2), self.number(0, h / 2), self.number(3, w / 2), self.number(2.5, h / 2));
                 // As much larger or smaller both ways: the plain one looks at 16 by 16 places as soon as it is smaller one way.
+                // (And by so much that whole pixels change nothing of it: those that are as large as they are have whole ones.)
                 const as_large = if (self.r.boolean()) 1 else if (self.r.boolean()) 0.3 + 0.3 * self.r.float(f32) else 1.5 + 1.5 * self.r.float(f32);
                 const across = if (is_straight) as_large / @abs(under.a) else as_large;
                 const down = if (is_straight) as_large / @abs(under.d) else as_large;
@@ -333,8 +334,8 @@ const Maker = struct {
                 const at: dl.Point = if (self.chance(3)) .{ .x = @round(self.number(-4, 10)), .y = @round(self.number(-4, 10)) } else self.place();
                 try b.add(.image, .{
                     .image = self.images[which],
-                    .source = if (is_nearest) .of(@round(source.x), @round(source.y), @ceil(source.width), @ceil(source.height)) else source,
-                    .target = .of(at.x, at.y, if (is_nearest) @ceil(source.width) * large else source.width * across, if (is_nearest) @ceil(source.height) * large else source.height * down),
+                    .source = if (is_nearest or as_large == 1) .of(@round(source.x), @round(source.y), @ceil(source.width), @ceil(source.height)) else source,
+                    .target = .of(at.x, at.y, if (is_nearest) @ceil(source.width) * large else if (as_large == 1) @ceil(source.width) * across else source.width * across, if (is_nearest) @ceil(source.height) * large else if (as_large == 1) @ceil(source.height) * down else source.height * down),
                     .sampling = if (is_nearest) .nearest else .smooth,
                     .edges = if (is_nearest and !is_plain) .exact else if (self.chance(3)) .exact else .snapped,
                     .opacity = if (self.chance(3)) self.r.float(f32) else 1,
@@ -367,7 +368,7 @@ const Maker = struct {
                 const wide = self.number(-2, 3);
                 thrown.rect = .of(box.rect.x + by.x / 5 - wide, box.rect.y + by.y / 5 - wide, @max(0, box.rect.width + 2 * wide), @max(0, box.rect.height + 2 * wide));
                 for (&thrown.radii) |*radius| radius.* = .{ .x = @min(radius.x, thrown.rect.width / 2), .y = @min(radius.y, thrown.rect.height / 2) };
-                try b.add(.shadow, .{ .shape = thrown, .box = box, .color = self.color(), .sigma = if (self.chance(4)) 0 else self.r.float(f32) * 2.5, .inset = if (self.chance(3)) .yes else .no });
+                try b.add(.shadow, .{ .shape = thrown, .box = box, .color = self.color(), .sigma = if (self.chance(4) or self.has_depth) 0 else self.r.float(f32) * 2.5, .inset = if (self.chance(3)) .yes else .no });
             },
         }
     }

@@ -6,7 +6,8 @@
 //! The sum alone is right only where no part of a shape lies on another: it adds what both cover, and in a pixel at the edge of both that is too much. FreeType leaves it so, since a letter has no
 //! such parts, and Skia looks at each piece of a row (`SkScan_AAAPath.cpp`). Here a row is cut where an edge begins, ends or crosses another, so that in each piece the edges stand in one order from left to right.
 //! Then only those count at which inside and outside meet, by the rule that is asked for, and what they add is exact for any shape. So a line's pieces, its corners and ends may lie on one another as they like
-//! (shapes.zig), and a line needs no outline of its own.
+//! (shapes.zig), and a line needs no outline of its own. Edges that have nothing to do with one another, for there is nothing of the shape between them, are not cut for one another.
+//! And of a small shape of which who draws it knows that no part of it lies on another, a circle or the line around one, the sum is all there is to do (`is_simple`).
 
 const std = @import("std");
 const hot = @import("invariant").hot;
@@ -29,8 +30,9 @@ pub const Scan = struct {
     edges: std.ArrayList(Edge) = .empty,
     /// Of each row the last edge that begins there, whose `next` is the one before it.
     begins: std.ArrayList(u32) = .empty,
-    /// The edges on this row, in the order that they begin in.
+    /// The edges on this row.
     active: std.ArrayList(u32) = .empty,
+    spans: std.ArrayList(Span) = .empty,
     /// Where in this row an edge begins or ends.
     cuts: std.ArrayList(f64) = .empty,
     pieces: std.ArrayList(Piece) = .empty,
@@ -38,6 +40,13 @@ pub const Scan = struct {
     cells: []f32 = &.{},
     touched: []u64 = &.{},
     mask: []u8 = &.{},
+    /// Every place is inside of the shape once or not at all: who gives the edges says it, between `begin` and `finish`.
+    is_simple: bool = false,
+    /// The changes of all rows of a small one of those. All of them are 0 between two shapes.
+    field: []f32 = &.{},
+
+    /// A larger one goes row by row: what lies between its sides costs nothing then.
+    const most_of_field = 1 << 12;
 
     const Edge = struct {
         top: f64,
@@ -53,6 +62,19 @@ pub const Scan = struct {
 
         fn at(self: *const Edge, y: f64) f64 {
             return self.x + (y - self.top) * self.slope;
+        }
+    };
+
+    /// From where to where an edge is on a row.
+    const Span = struct {
+        least: f64,
+        most: f64,
+        /// What the edges of a part of the shape add up to nothing of (`parted`).
+        weight: u64,
+        edge: u32,
+
+        fn isBefore(_: void, a: Span, b: Span) bool {
+            return a.least < b.least;
         }
     };
 
@@ -76,11 +98,13 @@ pub const Scan = struct {
         self.edges.deinit(self.allocator);
         self.begins.deinit(self.allocator);
         self.active.deinit(self.allocator);
+        self.spans.deinit(self.allocator);
         self.cuts.deinit(self.allocator);
         self.pieces.deinit(self.allocator);
         self.allocator.free(self.cells);
         self.allocator.free(self.touched);
         self.allocator.free(self.mask);
+        self.allocator.free(self.field);
         self.* = undefined;
     }
 
@@ -91,6 +115,7 @@ pub const Scan = struct {
         self.top = @floatFromInt(box.top);
         self.width = @floatFromInt(box.width());
         self.height = @floatFromInt(box.height());
+        self.is_simple = false;
         self.edges.clearRetainingCapacity();
     }
 
@@ -125,6 +150,7 @@ pub const Scan = struct {
         const width = self.box.width();
         const height = self.box.height();
         try self.makeRoom(width);
+        if (self.is_simple and (width + 2) * height <= most_of_field) return self.summed(width + 2, height, sink);
         self.active.clearRetainingCapacity();
         const edges = self.edges.items;
         self.begins.clearRetainingCapacity();
@@ -146,44 +172,25 @@ pub const Scan = struct {
             const top: f64 = @floatFromInt(y);
             const bottom = top + 1;
             var next = begins[y];
-            const before = self.active.items.len;
             while (next != Edge.none) : (next = edges[next].next) try self.active.append(self.allocator, next);
-            self.sortNew(before);
             const active = self.active.items;
-            self.cuts.clearRetainingCapacity();
+            var is_whole = true;
             var is_straight = true;
             var end: f64 = @floatFromInt(height);
             for (active) |i| {
                 const edge = &edges[i];
-                if (edge.top > top) try self.cuts.append(self.allocator, edge.top);
-                if (edge.bottom < bottom) try self.cuts.append(self.allocator, edge.bottom);
+                is_whole = is_whole and edge.top <= top and edge.bottom >= bottom;
                 is_straight = is_straight and edge.slope == 0;
                 end = @min(end, edge.bottom);
             }
             var rows: usize = 1;
-            if (self.cuts.items.len == 0) {
+            if (is_whole) {
                 // All of them go through, and where all go straight down the next rows are the same, until one begins or ends.
                 if (is_straight) while (y + rows < @as(usize, @intFromFloat(end)) and begins[y + rows] == Edge.none) {
                     rows += 1;
                 };
-                try self.piece(rule, top, bottom);
-            } else if (self.chained(rule, top, bottom)) {
-                // Nothing to cut: no line of edges in this row has to do with another.
-            } else if (self.cuts.items.len <= most_cuts) {
-                std.sort.insertion(f64, self.cuts.items, {}, std.sort.asc(f64));
-                var from = top;
-                for (self.cuts.items) |cut| {
-                    if (cut <= from) continue;
-                    try self.piece(rule, from, cut);
-                    from = cut;
-                }
-                if (from < bottom) try self.piece(rule, from, bottom);
-            } else {
-                for (0..most_cuts) |i| {
-                    const from = top + @as(f64, @floatFromInt(i)) / most_cuts;
-                    try self.piece(rule, from, from + 1.0 / @as(f64, most_cuts));
-                }
-            }
+                try self.piece(rule, top, bottom, active);
+            } else if (active.len <= 8) try self.cut(rule, top, bottom, active) else try self.parted(rule, top, bottom, active);
             self.tell(y, rows, width, sink);
             y += rows;
             // Those that end here go, and the others keep their order.
@@ -194,6 +201,58 @@ pub const Scan = struct {
                 kept += @intFromBool(edges[i].bottom > done);
             }
             self.active.shrinkRetainingCapacity(kept);
+        }
+    }
+
+    /// A small shape that is simple: each edge once, whatever the others are, and then the sums.
+    fn summed(self: *Scan, stride: usize, height: usize, sink: anytype) Allocator.Error!void {
+        if (self.field.len == 0) {
+            self.field = try self.allocator.alloc(f32, most_of_field);
+            @memset(self.field, 0);
+        }
+        const most = self.width;
+        for (self.edges.items) |*edge| {
+            var y: usize = @intFromFloat(edge.top);
+            var from = edge.top;
+            var x = edge.x;
+            const way: f32 = @floatFromInt(edge.way);
+            while (from < edge.bottom) : (y += 1) {
+                const to = @min(edge.bottom, @as(f64, @floatFromInt(y + 1)));
+                const next = edge.at(to);
+                _ = added(self.field[y * stride ..][0..stride], most, x, next, way * @as(f32, @floatCast(to - from)));
+                from = to;
+                x = next;
+            }
+        }
+        for (0..height) |row| {
+            const cells = self.field[row * stride ..][0..stride];
+            const mask = self.mask[0 .. stride - 2];
+            var sum: f32 = 0;
+            for (cells[0..mask.len], mask) |*cell, *to| {
+                sum += cell.*;
+                cell.* = 0;
+                to.* = amountOf(sum);
+            }
+            cells[mask.len] = 0;
+            cells[mask.len + 1] = 0;
+            var first: usize = 0;
+            while (first < mask.len and mask[first] == 0) first += 1;
+            var end = mask.len;
+            while (end > first and mask[end - 1] == 0) end -= 1;
+            if (end == first) continue;
+            const y = self.box.top + @as(i32, @intCast(row));
+            const left = self.box.left;
+            // All that is whole is told at once, where it is worth it.
+            const whole = if (end - first < 24) first else first + (std.mem.indexOfScalar(u8, mask[first..end], 255) orelse 0);
+            var last = whole;
+            while (last < end and mask[last] == 255) last += 1;
+            if (last - whole < 16) {
+                sink.mask(y, 1, left + @as(i32, @intCast(first)), mask[first..end]);
+                continue;
+            }
+            if (whole > first) sink.mask(y, 1, left + @as(i32, @intCast(first)), mask[first..whole]);
+            sink.run(y, 1, left + @as(i32, @intCast(whole)), left + @as(i32, @intCast(last)), 255);
+            if (end > last) sink.mask(y, 1, left + @as(i32, @intCast(last)), mask[last..end]);
         }
     }
 
@@ -215,21 +274,80 @@ pub const Scan = struct {
         self.mask = mask;
     }
 
-    /// Those that begin on a row, which are in `active` from `first` on, by where they do.
-    fn sortNew(self: *Scan, first: usize) void {
-        const edges = self.edges.items;
-        const new = self.active.items[first..];
-        if (new.len > 24) return sorting.unstable(u32, new, edges, struct {
-            fn isBefore(all: []const Edge, a: u32, b: u32) bool {
-                return all[a].top < all[b].top;
+    /// The row between `top` and `bottom`, part after part of the shape from left to right: where one ends no edge of it is farther right, and all of them together take back what they add. (They do where
+    /// the sum of their weights is nothing: at each height at which one begins others end, or as many begin that go the other way.)
+    fn parted(self: *Scan, rule: dl.FillRule, top: f64, bottom: f64, active: []u32) Allocator.Error!void {
+        self.spans.clearRetainingCapacity();
+        try self.spans.ensureTotalCapacity(self.allocator, active.len);
+        for (active) |i| {
+            const edge = &self.edges.items[i];
+            const begins = @max(top, edge.top);
+            const ends = @min(bottom, edge.bottom);
+            const from = edge.at(begins);
+            const to = edge.at(ends);
+            const weight = weightOf(begins) -% weightOf(ends);
+            self.spans.appendAssumeCapacity(.{ .least = @min(from, to), .most = @max(from, to), .weight = if (edge.way > 0) weight else 0 -% weight, .edge = i });
+        }
+        const spans = self.spans.items;
+        sorted(Span, spans);
+        // (They stand so for the next row too, where most are the same.)
+        for (active, spans) |*to, *span| to.* = span.edge;
+        var first: usize = 0;
+        var most = spans[0].most;
+        var weight = spans[0].weight;
+        for (spans[1..], 1..) |*span, i| {
+            if (span.least > most and weight == 0) {
+                try self.cut(rule, top, bottom, active[first..i]);
+                first = i;
             }
-        }.isBefore);
-        for (1..@max(1, new.len)) |i| {
-            const own = new[i];
-            const top = edges[own].top;
+            most = @max(most, span.most);
+            weight +%= span.weight;
+        }
+        return self.cut(rule, top, bottom, active[first..]);
+    }
+
+    fn weightOf(y: f64) u64 {
+        const bits = @as(u64, @bitCast(y)) *% 0x9E3779B97F4A7C15;
+        return bits ^ bits >> 29;
+    }
+
+    /// Mostly they stand nearly so already.
+    fn sorted(comptime T: type, items: []T) void {
+        var left = 16 * items.len;
+        for (1..@max(1, items.len)) |i| {
+            const own = items[i];
             var k = i;
-            while (k > 0 and top < edges[new[k - 1]].top) : (k -= 1) new[k] = new[k - 1];
-            new[k] = own;
+            while (k > 0 and T.isBefore({}, own, items[k - 1])) : (k -= 1) items[k] = items[k - 1];
+            items[k] = own;
+            left -|= i - k;
+            if (left == 0) return sorting.unstable(T, items, {}, T.isBefore);
+        }
+    }
+
+    /// The edges of `active`, which is a part of them, between `top` and `bottom`, some of which begin or end between the two.
+    fn cut(self: *Scan, rule: dl.FillRule, top: f64, bottom: f64, active: []const u32) Allocator.Error!void {
+        // Nothing to cut: no line of edges in this row has to do with another.
+        if (self.chained(rule, top, bottom, active)) return;
+        self.cuts.clearRetainingCapacity();
+        for (active) |i| {
+            const edge = &self.edges.items[i];
+            if (edge.top > top) try self.cuts.append(self.allocator, edge.top);
+            if (edge.bottom < bottom) try self.cuts.append(self.allocator, edge.bottom);
+        }
+        if (self.cuts.items.len <= most_cuts) {
+            std.sort.insertion(f64, self.cuts.items, {}, std.sort.asc(f64));
+            var from = top;
+            for (self.cuts.items) |at| {
+                if (at <= from) continue;
+                try self.piece(rule, from, at, active);
+                from = at;
+            }
+            if (from < bottom) try self.piece(rule, from, bottom, active);
+            return;
+        }
+        for (0..most_cuts) |i| {
+            const from = top + @as(f64, @floatFromInt(i)) / most_cuts;
+            try self.piece(rule, from, from + 1.0 / @as(f64, most_cuts), active);
         }
     }
 
@@ -248,10 +366,18 @@ pub const Scan = struct {
 
     /// The row between `top` and `bottom` at once, where its edges are a few chains that go through the same part of it, each right of the one before: so are nearly all rows of a shape that does
     /// not cross itself. False, and nothing done: they are not.
-    fn chained(self: *Scan, rule: dl.FillRule, top: f64, bottom: f64) bool {
+    fn chained(self: *Scan, rule: dl.FillRule, top: f64, bottom: f64, given: []const u32) bool {
         const edges = self.edges.items;
-        const active = self.active.items;
-        if (active.len > 32) return false;
+        // In the order that they begin in.
+        var order: [32]u32 = undefined;
+        if (given.len > order.len) return false;
+        for (given, 0..) |own, i| {
+            const begins = @max(top, edges[own].top);
+            var k = i;
+            while (k > 0 and begins < @max(top, edges[order[k - 1]].top)) : (k -= 1) order[k] = order[k - 1];
+            order[k] = own;
+        }
+        const active = order[0..given.len];
         var room: [8]Chain = undefined;
         var n: usize = 0;
         for (active, 0..) |index, i| {
@@ -302,35 +428,27 @@ pub const Scan = struct {
         return true;
     }
 
-    /// What all edges add between `top` and `bottom`, which are in one row.
-    fn piece(self: *Scan, rule: dl.FillRule, top: f64, bottom: f64) Allocator.Error!void {
-        try self.pieces.ensureTotalCapacity(self.allocator, self.active.items.len);
-        const room = self.pieces.allocatedSlice();
+    /// What the edges of `active` add between `top` and `bottom`, which are in one row.
+    fn piece(self: *Scan, rule: dl.FillRule, top: f64, bottom: f64, active: []const u32) Allocator.Error!void {
+        self.pieces.clearRetainingCapacity();
+        try self.pieces.ensureTotalCapacity(self.allocator, active.len);
         const middle = (top + bottom) / 2;
-        var count: usize = 0;
-        const are_few = self.active.items.len <= 16;
-        for (self.active.items) |i| {
+        for (active) |i| {
             const edge = &self.edges.items[i];
             if (edge.top > middle or edge.bottom <= middle) continue;
-            const own: Piece = .{ .from = edge.at(@max(top, edge.top)), .to = edge.at(@min(bottom, edge.bottom)), .way = edge.way };
-            var k = count;
-            if (are_few) while (k > 0 and Piece.isBefore({}, own, room[k - 1])) : (k -= 1) {
-                room[k] = room[k - 1];
-            };
-            room[k] = own;
-            count += 1;
+            self.pieces.appendAssumeCapacity(.{ .from = edge.at(@max(top, edge.top)), .to = edge.at(@min(bottom, edge.bottom)), .way = edge.way });
         }
-        const pieces = room[0..count];
-        if (!are_few) sorting.unstable(Piece, pieces, {}, Piece.isBefore);
+        const pieces = self.pieces.items;
+        sorted(Piece, pieces);
         if (bottom - top > least_piece) for (pieces[0..pieces.len -| 1], pieces[@min(1, pieces.len)..]) |*a, *b| {
             // Two that cross by more than a rounding are cut again, where they do.
             const before = b.from - a.from;
             const after = b.to - a.to;
             if (@min(before, after) >= -1.0 / 1024.0) continue;
             const part = std.math.clamp(before / (before - after), 0.125, 0.875);
-            const cut = top + (bottom - top) * part;
-            try self.piece(rule, top, cut);
-            return self.piece(rule, cut, bottom);
+            const at = top + (bottom - top) * part;
+            try self.piece(rule, top, at, active);
+            return self.piece(rule, at, bottom, active);
         };
         const high: f32 = @floatCast(bottom - top);
         var winding: i32 = 0;
@@ -356,20 +474,24 @@ pub const Scan = struct {
 
     /// An edge from `one_end` to `other_end` across, which is `whole` high: all that is right of it changes by that.
     fn across(self: *Scan, one_end: f64, other_end: f64, whole: f32) void {
-        const most = self.width;
+        const both = added(self.cells, self.width, one_end, other_end, whole) orelse return;
+        self.touch(both[0], both[1]);
+    }
+
+    /// The same for a row that is `most` wide; and the first and the last of its `all` that changed.
+    fn added(all: []f32, most: f64, one_end: f64, other_end: f64, whole: f32) ?[2]usize {
         var left = @min(one_end, other_end);
         var right = @max(one_end, other_end);
         var high = whole;
-        if (left >= most) return;
+        if (left >= most) return null;
         if (right <= 0) {
-            self.cells[0] += high;
-            return self.touch(0, 0);
+            all[0] += high;
+            return .{ 0, 0 };
         }
         // What of it is left of the box has all of the row right of it, and what is right of the box nothing.
         if (left < 0) {
             const outside: f32 = @floatCast(@as(f64, high) * -left / (right - left));
-            self.cells[0] += outside;
-            self.touch(0, 0);
+            all[0] += outside;
             high -= outside;
             left = 0;
         }
@@ -378,15 +500,15 @@ pub const Scan = struct {
             right = most;
         }
         const first: usize = @intFromFloat(left);
-        const last: usize = @intFromFloat(@ceil(right));
+        const last: usize = geometry.up(right);
         const in: f32 = @floatCast(left - @as(f64, @floatFromInt(first)));
         const long: f32 = @floatCast(right - left);
         if (last <= first + 1) {
             // In one pixel: of this one is inside what is right of its middle, and all of the next.
             const middle = high * (in + long / 2);
-            self.cells[first] += high - middle;
-            self.cells[first + 1] += middle;
-            return self.touch(first, first + 1);
+            all[first] += high - middle;
+            all[first + 1] += middle;
+            return .{ first, first + 1 };
         }
         // Through several: of the first a triangle, of the last all but one, and between them each has as much more than the one before it.
         const each = high / long;
@@ -395,7 +517,7 @@ pub const Scan = struct {
         const covered = each * in_first * in_first / 2;
         const second = each * (in_first + 0.5);
         const rest = each * in_last * in_last / 2;
-        const cells = self.cells[first .. last + 1];
+        const cells = all[first .. last + 1];
         const n = last - first;
         cells[0] += covered;
         if (n == 2) {
@@ -406,7 +528,7 @@ pub const Scan = struct {
             cells[n - 1] += high - rest - (second + each * @as(f32, @floatFromInt(n - 3)));
         }
         cells[n] += rest;
-        self.touch(first, last);
+        return .{ first, last };
     }
 
     /// The sum along the row, and what was touched is empty again.

@@ -346,7 +346,7 @@ const Painter = struct {
                 .fill_path => |fill| try self.fillShape(&now, try (try self.path(fill.path)).under(arena, now.matrix), fill.rule, &fill.paint),
                 .stroke_path => |stroke| {
                     const dashes = dl.some(self.list.tables.numbers, stroke.dashes);
-                    const line = try self.stroked(try self.openPath(stroke.path), .{ .width = stroke.width, .cap = stroke.cap, .join = stroke.join, .miter = stroke.miter_limit, .dashes = dashes, .from = stroke.dash_offset });
+                    const line = try self.stroked(try self.openPath(stroke.path, if (dashes.len != 0) 600 else 24), .{ .width = stroke.width, .cap = stroke.cap, .join = stroke.join, .miter = stroke.miter_limit, .dashes = dashes, .from = stroke.dash_offset });
                     try self.fillShape(&now, try line.under(arena, now.matrix), .nonzero, &stroke.paint);
                 },
                 .image => |image| try self.drawImage(&now, image),
@@ -469,7 +469,7 @@ const Painter = struct {
     }
 
     fn path(self: *Painter, index: u32) Allocator.Error!Shape {
-        const open = try self.openPath(index);
+        const open = try self.openPath(index, 24);
         var out: Shape = .{};
         for (open) |part| {
             try out.points.appendSlice(self.arena, part.points);
@@ -480,10 +480,11 @@ const Painter = struct {
 
     const Part = struct { points: []const P, closed: bool };
 
-    fn openPath(self: *Painter, index: u32) Allocator.Error![]const Part {
+    /// Its curves in so many `pieces`: more of them where it matters how long they are, to where a dash begins.
+    fn openPath(self: *Painter, index: u32, pieces: usize) Allocator.Error![]const Part {
         const t = &self.list.tables;
         const of = t.paths[index];
-        var outline: Outline = .{ .arena = self.arena };
+        var outline: Outline = .{ .arena = self.arena, .pieces = pieces };
         var points = dl.some(t.points, of.points);
         for (dl.some(t.verbs, of.verbs)) |verb| {
             const own = points[0..verb.points()];
@@ -503,6 +504,8 @@ const Painter = struct {
 
     pub const Outline = struct {
         arena: Allocator,
+        /// Of each curve.
+        pieces: usize = 24,
         parts: std.ArrayList(Part) = .empty,
         points: std.ArrayList(P) = .empty,
 
@@ -522,9 +525,8 @@ const Painter = struct {
         }
         pub fn cubic(self: *Outline, a: P, b: P, e: P) Allocator.Error!void {
             const s = self.points.getLast();
-            const pieces = 24;
-            for (1..pieces + 1) |i| {
-                const t = @as(f64, @floatFromInt(i)) / pieces;
+            for (1..self.pieces + 1) |i| {
+                const t = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(self.pieces));
                 const u = 1 - t;
                 try self.points.append(self.arena, .{
                     .x = u * u * u * s.x + 3 * u * u * t * a.x + 3 * u * t * t * b.x + t * t * t * e.x,
@@ -665,7 +667,7 @@ const Painter = struct {
                 return .{ @as(f64, @floatFromInt(b[0])) / 255 * alpha, @as(f64, @floatFromInt(b[1])) / 255 * alpha, @as(f64, @floatFromInt(b[2])) / 255 * alpha, alpha };
             }
         }.pixel;
-        if (how == .nearest) return pixel(of, std.math.clamp(@floor(q.x), left, right), std.math.clamp(@floor(q.y), top, bottom));
+        if (how == .nearest) return pixel(of, std.math.clamp(@ceil(q.x) - 1, left, right), std.math.clamp(@ceil(q.y) - 1, top, bottom));
         const x = @floor(q.x - 0.5);
         const y = @floor(q.y - 0.5);
         const x0 = std.math.clamp(x, left, right);

@@ -106,12 +106,12 @@ fn faultOf(list: *const dl.List, width: u32, height: u32, comptime around: u32, 
         for ([_]usize{ i - 4, i + 4, i - row, i + row, i - row - 4, i - row + 4, i + row - 4, i + row + 4 }) |j| {
             for (theirs, all[j..][0..4]) |a, b| spread = @max(spread, @max(a, b) - @min(a, b));
         }
-        // (And less than one of the plain one's forty lines of a pixel that a shape has only here.)
+        // (And less than one of the plain one's forty lines of a pixel that a shape has only here, and as much again that a curve is off its pieces.)
         var own_spread: u32 = 0;
         for ([_][2]usize{ .{ x -| 1, y }, .{ @min(x + 1, width - 1), y }, .{ x, y -| 1 }, .{ x, @min(y + 1, height - 1) } }) |beside| {
             for (own, mine[(beside[1] * width + beside[0]) * 4 ..][0..4]) |a, b| own_spread = @max(own_spread, @max(a, b) - @min(a, b));
         }
-        const sliver: u32 = if (own_spread > allowed.level) 255 / 40 else 0;
+        const sliver: u32 = if (own_spread > allowed.level) 2 * 255 / 40 else 0;
         // (What was an edge before it was blurred is one still, a softer one.)
         const may = if (spread > allowed.level) allowed.edge else if (spread != 0 and list.tables.filters.len != 0) @max(sliver, 2 * allowed.level) else @max(sliver, allowed.level);
         for (own, theirs) |a, b| {
@@ -232,6 +232,68 @@ test "no memory at any moment: nothing is left of what was drawn" {
             if (!failing.has_induced_failure) break;
         }
         try testing.expect(i > 1);
+    }
+}
+
+/// The first number of a pixel, its place and both of them, that is another one where `list` is `left`, `top` further in a picture `wide` across.
+fn movedFault(list: *const dl.List, left: u32, top: u32, wide: u32) !?[4]usize {
+    const allocator = testing.allocator;
+    const size = random_lists.size;
+    const one = try raster.draw(allocator, list, .{ .width = size, .height = size });
+    defer allocator.free(one);
+    const other = try raster.draw(allocator, list, .{ .x = -@as(f64, @floatFromInt(left)), .y = -@as(f64, @floatFromInt(top)), .width = wide, .height = top + size + 9 });
+    defer allocator.free(other);
+    for (0..size) |y| for (one[y * size * 4 ..][0 .. size * 4], other[((y + top) * wide + left) * 4 ..][0 .. size * 4], 0..) |a, b, i| {
+        // (A colour that is hardly there is not multiplied with its alpha here: large numbers of small ones.)
+        const alpha = one[(y * size + i / 4) * 4 + 3];
+        // And each of those that lie on one another may be rounded the other way.
+        const may: u8 = if (alpha == 255) 4 else 40;
+        if (@max(a, b) - @min(a, b) > may) return .{ i / 4, y, a, b };
+    };
+    return null;
+}
+
+test "a list has the same pixels wherever in the picture it is" {
+    // (A sheet is made of parts, whose edges are at other pixels of it then.)
+    const allocator = testing.allocator;
+    var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = seeds.random();
+    const only: ?u64 = if (testing.environ.getPosix("CRANE_LIST")) |text| try std.fmt.parseInt(u64, text, 10) else null;
+    for (0..200) |_| {
+        const seed = only orelse random.int(u32);
+        var owned = try random_lists.make(allocator, seed);
+        defer owned.deinit();
+        const left = random.uintLessThan(u32, 80);
+        const top = random.uintLessThan(u32, 80);
+        const wide = left + random_lists.size + random.uintLessThan(u32, 80);
+        var where = try movedFault(&owned.list, left, top, wide) orelse continue;
+        // What is not needed for it goes, one command after the other.
+        const commands = try allocator.dupe(dl.Command, owned.list.tables.commands);
+        defer allocator.free(commands);
+        var list = owned.list;
+        list.tables.commands = commands;
+        var i: usize = list.main.start;
+        while (i < list.main.start + list.main.len) {
+            const before = list;
+            const kept = try allocator.dupe(dl.Command, commands);
+            defer allocator.free(kept);
+            if (commands[i].op != .pop) {
+                without(&list, commands, i);
+                if (try movedFault(&list, left, top, wide)) |still| {
+                    where = still;
+                    continue;
+                }
+                list = before;
+                @memcpy(commands, kept);
+            }
+            i += 1;
+        }
+        std.debug.print("list {d} at {d}, {d}: {d}, and {d} where it is {d}, {d} further\n", .{ seed, where[0], where[1], where[2], where[3], left, top });
+        var text: std.Io.Writer.Allocating = .init(allocator);
+        defer text.deinit();
+        try dl.write(&list, &text.writer);
+        std.debug.print("{s}\n", .{text.written()});
+        return error.TestUnexpectedResult;
     }
 }
 
@@ -367,6 +429,54 @@ test "a canvas's mode is a sheet that is put down with it, on all that the clip 
     try testing.expectEqual([4]u8{ 128, 0, 0, 128 }, small.at(1, 1));
     try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, small.at(5, 1));
     try testing.expectEqual([4]u8{ 0, 255, 0, 255 }, small.at(1, 5));
+}
+
+test "a line along a circle: one wider than that is round goes over what it turns around, and no farther; and a square end is straight" {
+    const allocator = testing.allocator;
+    const quarter = 4.0 / 3.0 * @tan(std.math.pi / 8.0);
+    var bytes: [100 * 50][4]u8 = undefined;
+    for ([_]struct { x: f32, y: f32, radius: f32, quarters: usize, line: raster.Line, covered: []const [2]usize, free: []const [2]usize }{
+        // Around the lower left corner, three quarters of it: the fourth is all that there is of the picture.
+        .{ .x = 0, .y = 50, .radius = 50, .quarters = 3, .line = .{ .width = 100 }, .covered = &.{}, .free = &.{ .{ 0, 48 }, .{ 1, 48 }, .{ 50, 25 }, .{ 0, 0 }, .{ 99, 48 } } },
+        // One that is three times as wide as the circle: a quarter, and the quarter across from it.
+        .{ .x = 50, .y = 25, .radius = 10, .quarters = 1, .line = .{ .width = 60 }, .covered = &.{ .{ 51, 26 }, .{ 70, 40 }, .{ 48, 23 }, .{ 40, 20 } }, .free = &.{ .{ 48, 26 }, .{ 51, 23 }, .{ 40, 40 }, .{ 20, 5 } } },
+        .{ .x = 50, .y = 25, .radius = 20, .quarters = 4, .line = .{ .width = 20, .cap = .square }, .covered = &.{ .{ 79, 23 }, .{ 79, 16 }, .{ 79, 33 } }, .free = &.{ .{ 80, 24 }, .{ 50, 25 } } },
+    }) |case| {
+        for (&bytes) |*pixel| pixel.* = @splat(0);
+        var canvas: raster.Canvas = try .init(allocator, .{ .pixels = std.mem.bytesAsSlice(raster.Pixel, std.mem.asBytes(&bytes)), .width = 100, .height = 50 });
+        defer canvas.deinit();
+        var points: [13]dl.Point = undefined;
+        points[0] = .{ .x = case.x + case.radius, .y = case.y };
+        for (0..case.quarters) |i| {
+            // A quarter is the last one, turned.
+            const sides = [4][2]f32{ .{ 1, 0 }, .{ 0, 1 }, .{ -1, 0 }, .{ 0, -1 } };
+            const from = sides[i];
+            const to = sides[(i + 1) % 4];
+            for ([3][2]f32{ .{ from[0] + quarter * to[0], from[1] + quarter * to[1] }, .{ to[0] + quarter * from[0], to[1] + quarter * from[1] }, to }, points[1 + 3 * i ..][0..3]) |p, *point|
+                point.* = .{ .x = case.x + case.radius * p[0], .y = case.y + case.radius * p[1] };
+        }
+        const verbs = [5]dl.Verb{ .move, .cubic, .cubic, .cubic, .cubic };
+        try canvas.strokePath(.{ .verbs = verbs[0 .. 1 + case.quarters], .points = points[0 .. 1 + 3 * case.quarters] }, &case.line, .{ .color = .hex(0xFFFFFF) });
+        for (case.covered) |at| try testing.expectEqual([4]u8{ 255, 255, 255, 255 }, bytes[at[1] * 100 + at[0]]);
+        for (case.free) |at| try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, bytes[at[1] * 100 + at[0]]);
+    }
+}
+
+test "a canvas's rectangle is cleared: whole pixels, a part of some, and what a clip lets be" {
+    const allocator = testing.allocator;
+    var bytes: [4][4]u8 = @splat(.{ 100, 0, 0, 200 });
+    var canvas: raster.Canvas = try .init(allocator, .{ .pixels = std.mem.bytesAsSlice(raster.Pixel, std.mem.asBytes(&bytes)), .width = 4, .height = 1 });
+    defer canvas.deinit();
+    try canvas.clearRect(&.of(0, 0, 1, 1));
+    // (By so little beside a pixel's side that it is on it.)
+    canvas.setMatrix(&.{ .m = .{ 1.0 + 1e-12, 0, 1, 0, 1, 0, 0, 0, 1 } });
+    try canvas.clearRect(&.of(0, 0, 1, 1));
+    canvas.setMatrix(&.identity);
+    try canvas.clearRect(&.of(2.5, 0, 0.5, 1));
+    try testing.expectEqual([4][4]u8{ @splat(0), @splat(0), .{ 50, 0, 0, 100 }, .{ 100, 0, 0, 200 } }, bytes);
+    try canvas.clipRect(&.{ .rect = .of(3.5, 0, 5, 1) }, .exact);
+    try canvas.clearRect(&.of(0, 0, 4, 1));
+    try testing.expectEqual([4]u8{ 50, 0, 0, 100 }, bytes[3]);
 }
 
 test "a canvas's pattern: a picture again and again, or once" {

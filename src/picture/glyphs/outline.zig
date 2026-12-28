@@ -66,6 +66,74 @@ pub const Outline = struct {
         return .{ .least = least, .most = most };
     }
 
+    /// `bounds` without the points that a curve only bends to: as far as the curves themselves go.
+    pub fn extent(self: *const Outline) ?Extent {
+        // (Nearly every outline has its extremes where a curve ends.)
+        const outer = self.bounds() orelse return null;
+        var own: Extent = .{ .least = outer.most, .most = outer.least };
+        var at: usize = 0;
+        var here: Point = .{};
+        for (self.verbs.items) |verb| {
+            const points = self.points.items[at..][0..verb.points()];
+            at += points.len;
+            if (points.len == 0) continue;
+            const end = points[points.len - 1];
+            own.take(end);
+            if (verb == .quad or verb == .cubic) inline for (.{ "x", "y" }) |axis| {
+                const last = @field(points[points.len - 2], axis);
+                takeTurns(verb, .{ @field(here, axis), @field(points[0], axis), last, @field(end, axis) }, &@field(own.least, axis), &@field(own.most, axis));
+            };
+            here = end;
+        }
+        return own;
+    }
+
+    pub const Extent = struct {
+        least: Point,
+        most: Point,
+
+        fn take(self: *Extent, p: Point) void {
+            self.least = .{ .x = @min(self.least.x, p.x), .y = @min(self.least.y, p.y) };
+            self.most = .{ .x = @max(self.most.x, p.x), .y = @max(self.most.y, p.y) };
+        }
+    };
+
+    /// The least and the most of a curve in one direction, between its ends. (A `quad` has one point that it bends to.)
+    fn takeTurns(verb: Verb, p: [4]f32, least: *f32, most: *f32) void {
+        const low, const high = .{ @min(p[0], p[3]), @max(p[0], p[3]) };
+        if (@min(p[1], p[2]) >= low and @max(p[1], p[2]) <= high) return;
+        var turns: [2]f32 = undefined;
+        const count = if (verb == .quad) turnOfQuad(p[0], p[1], p[3], &turns) else turnsOfCubic(p[0], p[1], p[2], p[3], &turns);
+        for (turns[0..count]) |t| {
+            if (!(t > 0 and t < 1)) continue;
+            const u = 1 - t;
+            const to = if (verb == .quad) u * u * p[0] + 2 * u * t * p[1] + t * t * p[3] else u * u * u * p[0] + 3 * u * u * t * p[1] + 3 * u * t * t * p[2] + t * t * t * p[3];
+            least.* = @min(least.*, to);
+            most.* = @max(most.*, to);
+        }
+    }
+
+    /// Where a curve turns back in one direction: how many times, and where in `turns`.
+    fn turnOfQuad(a: f32, b: f32, c: f32, turns: *[2]f32) usize {
+        turns[0] = (a - b) / (a - 2 * b + c);
+        return 1;
+    }
+
+    fn turnsOfCubic(a: f32, b: f32, c: f32, d: f32, turns: *[2]f32) usize {
+        // The derivative over three, as `p t² + 2 q t + r`.
+        const p = d - a + 3 * (b - c);
+        const q = a - 2 * b + c;
+        const r = b - a;
+        if (p == 0) {
+            turns[0] = -r / (2 * q);
+            return 1;
+        }
+        const under = q * q - p * r;
+        if (!(under >= 0)) return 0;
+        turns.* = .{ (-q + @sqrt(under)) / p, (-q - @sqrt(under)) / p };
+        return 2;
+    }
+
     /// From where to where it reaches across between `top` and `bottom`, curves taken as eight lines each; null where it is not there at all.
     pub fn between(self: *const Outline, top: f32, bottom: f32) ?[2]f32 {
         var found: [2]f32 = .{ std.math.inf(f32), -std.math.inf(f32) };
@@ -224,4 +292,20 @@ test "where an outline is between two heights" {
     const top = outline.between(3, 9).?;
     try testing.expectApproxEqAbs(22, top[0], 0.1);
     try testing.expectApproxEqAbs(26, top[1], 0.1);
+}
+
+test "an outline's extent is where its curves go, not where they bend to" {
+    const allocator = std.testing.allocator;
+    var outline: Outline = .{};
+    defer outline.deinit(allocator);
+    try std.testing.expectEqual(null, outline.extent());
+    try outline.add(allocator, .move, &.{.{ .x = 0, .y = 0 }});
+    try outline.add(allocator, .quad, &.{ .{ .x = 5, .y = 8 }, .{ .x = 10, .y = 0 } });
+    try outline.add(allocator, .cubic, &.{ .{ .x = 14, .y = -4 }, .{ .x = 14, .y = -8 }, .{ .x = 10, .y = -12 } });
+    try outline.add(allocator, .line, &.{.{ .x = -1, .y = -3 }});
+    try outline.add(allocator, .close, &.{});
+    const of = outline.extent().?;
+    try std.testing.expectEqual(Point{ .x = -1, .y = -12 }, of.least);
+    // Half of the way to the point it bends to, and three quarters.
+    try std.testing.expectEqual(Point{ .x = 13, .y = 4 }, of.most);
 }

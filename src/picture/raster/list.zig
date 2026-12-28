@@ -22,13 +22,43 @@ pub const Player = struct {
     masks: *glyphs.Masks,
     /// As many as the list has.
     fonts: []Font,
+    /// Of each command whether it is a sheet that has to be one, though it is put down as it is: one in it mixes with what is on it (`Layer.mode`), or filters that.
+    is_apart: []bool,
 
     const Font = union(enum) { unread, bad, open: glyphs.Font };
 
     pub fn init(allocator: Allocator, list: *const dl.List, canvas: *Canvas, masks: *glyphs.Masks) Allocator.Error!Player {
         const fonts = try allocator.alloc(Font, list.fonts.len);
+        errdefer allocator.free(fonts);
         @memset(fonts, .unread);
-        return .{ .allocator = allocator, .list = list, .canvas = canvas, .masks = masks, .fonts = fonts };
+        return .{ .allocator = allocator, .list = list, .canvas = canvas, .masks = masks, .fonts = fonts, .is_apart = try apartOf(allocator, list) };
+    }
+
+    fn apartOf(allocator: Allocator, list: *const dl.List) Allocator.Error![]bool {
+        const out = try allocator.alloc(bool, list.tables.commands.len);
+        errdefer allocator.free(out);
+        @memset(out, false);
+        for (list.tables.patterns) |*pattern| try markApart(allocator, list, pattern.commands, out);
+        // (A picture may be of some of a list's commands alone.)
+        try markApart(allocator, list, list.main, out);
+        return out;
+    }
+
+    fn markApart(allocator: Allocator, list: *const dl.List, range: dl.Range, out: []bool) Allocator.Error!void {
+        // The sheets that are open, and of each command that is whether it is one.
+        var open: std.ArrayList(u32) = .empty;
+        defer open.deinit(allocator);
+        var is_sheet: std.ArrayList(bool) = .empty;
+        defer is_sheet.deinit(allocator);
+        for (list.commandsOf(range), range.start..) |command, i| {
+            if (command.op == .layer) {
+                const layer = &list.tables.layer[command.index];
+                if ((layer.mode != .normal or layer.backdrop_filters.len != 0) and open.items.len != 0) out[open.items[open.items.len - 1]] = true;
+                try open.append(allocator, @intCast(i));
+            }
+            if (command.op.holds()) try is_sheet.append(allocator, command.op == .layer);
+            if (command.op == .pop and is_sheet.pop().?) _ = open.pop();
+        }
     }
 
     pub fn deinit(self: *Player) void {
@@ -37,10 +67,11 @@ pub const Player = struct {
             else => {},
         };
         self.allocator.free(self.fonts);
+        self.allocator.free(self.is_apart);
         self.* = undefined;
     }
 
-    fn fontOf(self: *Player, index: u32) Allocator.Error!?*const glyphs.Font {
+    pub fn fontOf(self: *Player, index: u32) Allocator.Error!?*const glyphs.Font {
         const font = &self.fonts[index];
         if (font.* == .unread) {
             const of = &self.list.fonts[index];
@@ -60,7 +91,7 @@ pub const Player = struct {
         const t = &self.list.tables;
         // How many commands that hold are open in one that lets nothing through: nothing is done until that ends.
         var hidden: u32 = 0;
-        for (self.list.commandsOf(range)) |command| {
+        for (self.list.commandsOf(range), self.is_apart[range.start..][0..range.len]) |command, is_apart| {
             if (hidden != 0) {
                 if (command.op.holds()) hidden += 1 else if (command.op == .pop) hidden -= 1;
                 if (hidden != 0) continue;
@@ -87,6 +118,11 @@ pub const Player = struct {
                     if (canvas.isAllClipped()) hidden = 1;
                 },
                 .layer => |layer| {
+                    if (layer.opacity == 1 and layer.mode == .normal and layer.filters.len == 0 and layer.backdrop_filters.len == 0 and !is_apart and canvas.now.clip.mask == null) {
+                        // What is on it may as well be drawn where it goes. (Not where a clip lets a part of a pixel through: each thing on it would be seen through that by itself.)
+                        try canvas.save();
+                        continue;
+                    }
                     if (layer.opacity == 0 and !changesBeside(layer.mode)) {
                         // An overlay that waits to be seen.
                         try canvas.save();
@@ -271,9 +307,9 @@ pub const Player = struct {
             for (1..most_together + 1) |n| {
                 const all = step * @as(f64, @floatFromInt(n));
                 const whole = @round(all);
-                // At the far end they are off by less than a hundredth of a pixel.
+                // At the far end they are off by so little that no side of a box goes to another pixel for it.
                 const off = @abs(all - whole) * @as(f64, @floatFromInt(length)) / @max(1, all);
-                if (whole >= 1 and off < 1.0 / 128.0) return .{ .pixels = @intFromFloat(@min(whole, 1 << 28)) };
+                if (whole >= 1 and off < 1.0 / 4096.0) return .{ .pixels = @intFromFloat(@min(whole, 1 << 28)) };
             }
             return null;
         }

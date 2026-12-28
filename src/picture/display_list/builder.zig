@@ -258,6 +258,15 @@ pub const Builder = struct {
 
     /// The same for a font, with `axes` for its settings.
     pub fn font(self: *Builder, of: struct { data: []const u8, face: u32 = 0, key: u64 = 0 }, axes: []const root.Axis) Error!u32 {
+        // (Many texts in a row, each written by itself, mostly have one font.)
+        var i = self.fonts.items.len;
+        while (i > self.fonts.items.len -| 4) {
+            i -= 1;
+            const known = &self.fonts.items[i];
+            if (known.data.ptr != of.data.ptr or known.data.len != of.data.len or known.face != of.face or known.key != of.key) continue;
+            const settings = root.some(self.tables.axes.items, known.axes);
+            if (std.mem.eql(u8, std.mem.sliceAsBytes(settings), std.mem.sliceAsBytes(axes))) return @intCast(i);
+        }
         const index = try count(self.fonts.items.len);
         try self.fonts.append(self.allocator, .{ .data = of.data, .face = of.face, .key = of.key, .axes = try self.putAll("axes", axes) });
         return index;

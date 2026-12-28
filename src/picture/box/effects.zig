@@ -93,7 +93,7 @@ pub fn modeOf(keyword: Keyword) dl.Mode {
     };
 }
 
-fn filtersOf(asked: *const Asked, value: Value) Error!dl.Range {
+pub fn filtersOf(asked: *const Asked, value: Value) Error!dl.Range {
     if (value != .filter) return .{};
     var out: std.ArrayList(dl.Filter) = .empty;
     for (value.filter.items) |*item| {

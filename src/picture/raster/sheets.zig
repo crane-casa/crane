@@ -20,10 +20,133 @@ pub const changesBeside = modes.changesBeside;
 pub const Sheet = struct {
     box: Box,
     pixels: pixels.Pixels,
+    /// Which parts of it have something on them. Null: all of it, as a bitmap that is somebody's.
+    parts: ?*Parts = null,
+
+    /// An empty one, which has room for `box`. Its pixels are no pixels until they are asked for with `ready`.
+    pub fn init(allocator: Allocator, box: Box) Allocator.Error!Sheet {
+        const all = try pixels.allocUnfilled(allocator, box.width() * box.height());
+        errdefer pixels.freeUnfilled(allocator, all);
+        const parts = try allocator.create(Parts);
+        errdefer allocator.destroy(parts);
+        parts.* = try .init(allocator, box);
+        return .{ .box = box, .pixels = all, .parts = parts };
+    }
+
+    /// Of one that `init` made.
+    pub fn deinit(self: *Sheet, allocator: Allocator) void {
+        const parts = self.parts.?;
+        allocator.free(parts.used);
+        allocator.destroy(parts);
+        pixels.freeUnfilled(allocator, self.pixels);
+        self.* = undefined;
+    }
 
     pub fn row(self: *const Sheet, y: i32, from: i32, to: i32) pixels.Pixels {
         const width = self.box.width();
         return self.pixels[@as(usize, @intCast(y - self.box.top)) * width ..][@intCast(from - self.box.left)..@intCast(to - self.box.left)];
+    }
+
+    /// Whoever draws in `box`, or reads there, asks for it first: a part that nobody asked for before is cleared.
+    pub fn ready(self: *const Sheet, box: Box) void {
+        const parts = self.parts orelse return;
+        const own = box.within(self.box);
+        if (own.isEmpty()) return;
+        var line = own.top >> Parts.shift;
+        while (line <= (own.bottom - 1) >> Parts.shift) : (line += 1) {
+            var column = own.left >> Parts.shift;
+            while (column <= (own.right - 1) >> Parts.shift) : (column += 1) {
+                const is_used = parts.at(column, line) orelse continue;
+                if (is_used.*) continue;
+                is_used.* = true;
+                const part = Parts.boxOf(column, column + 1, line).within(self.box);
+                var y = part.top;
+                while (y < part.bottom) : (y += 1) pixels.set(self.row(y, part.left, part.right), 0);
+            }
+        }
+    }
+
+    fn isUsed(self: *const Sheet, column: i32, line: i32) bool {
+        const parts = self.parts orelse return true;
+        return if (parts.at(column, line)) |is_used| is_used.* else false;
+    }
+
+    /// The least box that has all of the parts with something on them.
+    fn used(self: *const Sheet) Box {
+        var out: Box = .{};
+        var each: Used = .init(self.box, self, null);
+        while (each.next()) |box| out = out.with(box);
+        return out;
+    }
+};
+
+/// The parts of a sheet, squares of 64 pixels, which are the same squares of the picture for every sheet.
+const Parts = struct {
+    /// Where the first one is, and how many there are in a row.
+    left: i32,
+    top: i32,
+    across: i32,
+    used: []bool,
+
+    const shift = 6;
+
+    fn init(allocator: Allocator, box: Box) Allocator.Error!Parts {
+        if (box.isEmpty()) return .{ .left = 0, .top = 0, .across = 0, .used = &.{} };
+        const left = box.left >> shift;
+        const top = box.top >> shift;
+        const across = ((box.right - 1) >> shift) - left + 1;
+        const down = ((box.bottom - 1) >> shift) - top + 1;
+        const all = try allocator.alloc(bool, @as(usize, @intCast(across)) * @as(usize, @intCast(down)));
+        @memset(all, false);
+        return .{ .left = left, .top = top, .across = across, .used = all };
+    }
+
+    fn at(self: *const Parts, column: i32, line: i32) ?*bool {
+        const x = column - self.left;
+        const y = line - self.top;
+        if (x < 0 or y < 0 or x >= self.across) return null;
+        const i = @as(usize, @intCast(y)) * @as(usize, @intCast(self.across)) + @as(usize, @intCast(x));
+        return if (i < self.used.len) &self.used[i] else null;
+    }
+
+    fn boxOf(from: i32, to: i32, line: i32) Box {
+        return .{ .left = from << shift, .top = line << shift, .right = to << shift, .bottom = (line + 1) << shift };
+    }
+};
+
+/// The parts in `box` in which one of two sheets has something, those beside one another together.
+pub const Used = struct {
+    box: Box,
+    one: *const Sheet,
+    other: ?*const Sheet,
+    column: i32,
+    line: i32,
+
+    pub fn init(box: Box, one: *const Sheet, other: ?*const Sheet) Used {
+        return .{ .box = box, .one = one, .other = other, .column = box.left >> Parts.shift, .line = box.top >> Parts.shift };
+    }
+
+    pub fn next(self: *Used) ?Box {
+        const box = self.box;
+        if (box.isEmpty()) return null;
+        const last = (box.right - 1) >> Parts.shift;
+        while (self.line <= (box.bottom - 1) >> Parts.shift) {
+            while (self.column <= last and !self.isUsed(self.column)) self.column += 1;
+            if (self.column > last) {
+                self.column = box.left >> Parts.shift;
+                self.line += 1;
+                continue;
+            }
+            const from = self.column;
+            while (self.column <= last and self.isUsed(self.column)) self.column += 1;
+            return Parts.boxOf(from, self.column, self.line).within(box);
+        }
+        return null;
+    }
+
+    fn isUsed(self: *const Used, column: i32) bool {
+        if (self.one.isUsed(column, self.line)) return true;
+        return if (self.other) |other| other.isUsed(column, self.line) else false;
     }
 };
 
@@ -113,13 +236,15 @@ pub const Plane = struct {
     }
 };
 
-/// What `filters`, one after the other, make of a sheet: those pixels in `out` that they put something on. They are the caller's.
+/// What `filters`, one after the other, make of a sheet: those pixels in `out` that they put something on, all of them there. They are the caller's.
 pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet, filters: []const dl.Filter, matrix: *const Matrix, out: Box) Allocator.Error!Sheet {
     var arena: std.heap.ArenaAllocator = .init(allocator);
     defer arena.deinit();
     const scratch = arena.allocator();
     const scales = matrix.scales();
-    var now: Plane = try .init(scratch, usedOf(sheet).within(neededFor(list, filters, matrix, out)));
+    const some = sheet.used().within(neededFor(list, filters, matrix, out));
+    sheet.ready(some);
+    var now: Plane = try .init(scratch, usedOf(sheet, some));
     {
         var y = now.box.top;
         while (y < now.box.bottom) : (y += 1) for (now.row(y, now.box.left, now.box.right), sheet.row(y, now.box.left, now.box.right)) |*to, pixel| {
@@ -194,9 +319,8 @@ fn colored(numbers: *const [20]f32, color: Exact) Exact {
     return out * Exact{ out[3], out[3], out[3], 1 };
 }
 
-/// The least box that has all of a sheet that is not empty.
-fn usedOf(sheet: *const Sheet) Box {
-    const box = sheet.box;
+/// The least box that has all of a sheet that is not empty in `box`.
+fn usedOf(sheet: *const Sheet, box: Box) Box {
     var out: Box = .{ .left = box.right, .top = box.bottom, .right = box.left, .bottom = box.top };
     var y = box.top;
     while (y < box.bottom) : (y += 1) {
