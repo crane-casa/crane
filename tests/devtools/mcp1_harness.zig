@@ -28,7 +28,7 @@ pub const Harness = struct {
     ends_on_purpose: bool = false,
     profile: *browser_mod.Profile = undefined,
     /// The address of the command line, which the first page goes to: before the server starts, as `crane --mcp` has it, or behind it, as
-    /// `crane --mcp-port` has it. (`.threads`.)
+    /// `crane --mcp-port` has it. With `.processes` the server itself opens it as it starts, for both.
     first: ?struct { url: []const u8, goes: enum { before_server, behind_server } } = null,
 
     fn goToFirst(self: *Harness) !void {
@@ -62,7 +62,7 @@ pub const Harness = struct {
             },
             .processes => {
                 self.profile = try browser_mod.Profile.create(allocator, .{});
-                self.server = try devtools.Server.start(allocator, .{ .page_processes = .{ .arguments = if (self.ends_on_purpose) &.{ "--type=page", "--ends-on-purpose" } else &.{"--type=page"} }, .default_profile = self.profile, .context_config = self.config });
+                self.server = try devtools.Server.start(allocator, .{ .page_processes = .{ .arguments = if (self.ends_on_purpose) &.{ "--type=page", "--ends-on-purpose" } else &.{"--type=page"} }, .first_window = if (self.first) |first| .{ .url = first.url } else .{}, .default_profile = self.profile, .context_config = self.config });
             },
         }
         self.mcp_server = try mcp.server.McpServer.createWith(allocator, self.server, self.options);
