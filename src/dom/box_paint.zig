@@ -331,7 +331,12 @@ pub const Asked = struct {
         box.is_cut = if (what.on_lines) .{ false, !what.ends, false, !what.begins } else .{ !what.begins, false, !what.ends, false };
         box.window = rectOf(what.viewport);
         if (what.scrolled.width > 0) box.scrolled = rectOf(what.scrolled);
-        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture }, .filters = .{ .context = self, .find = findFilter }, .masks = .{ .context = self, .find = findMask, .draw = drawMask } };
+        return .{ .style = style, .box = box, .to = self.to, .scratch = self.scratch, .gap = rectOf(what.gap), .has_edges = what.has_edges, .pictures = .{ .context = @constCast(self), .find = findPicture, .draw = drawPicture, .choose = chooseImage }, .filters = .{ .context = self, .find = findFilter }, .masks = .{ .context = self, .find = findMask, .draw = drawMask } };
+    }
+
+    fn chooseImage(context: ?*anyopaque, set: *const css.image_values.Set) ?*const css.image_values.Candidate {
+        const self: *const Asked = @ptrCast(@alignCast(context.?));
+        return resource_loading.chosenOf(documentOf(self.node) orelse return null, set);
     }
 
     fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {

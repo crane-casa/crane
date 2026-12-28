@@ -231,7 +231,7 @@ pub const Painter = struct {
         const masked: Masked = .{ .painter = self, .node = node, .box = inner, .viewport = try drawing.viewportAround(node) };
         var box: box_picture.Box = .of(listed(outer));
         box.paddings = .{ inner.y - outer.y, outer.x + outer.width - inner.x - inner.width, outer.y + outer.height - inner.y - inner.height, inner.x - outer.x };
-        var it: box_picture.Asked = .{ .style = held.style, .box = box, .to = self.to, .scratch = self.scratch, .masks = .{ .context = &masked, .find = Masked.find, .draw = Masked.draw }, .pictures = .{ .context = @constCast(&masked), .find = Masked.findPicture, .draw = Masked.drawPicture }, .is_drawn = true };
+        var it: box_picture.Asked = .{ .style = held.style, .box = box, .to = self.to, .scratch = self.scratch, .masks = .{ .context = &masked, .find = Masked.find, .draw = Masked.draw }, .pictures = .{ .context = @constCast(&masked), .find = Masked.findPicture, .draw = Masked.drawPicture, .choose = Masked.chooseImage }, .is_drawn = true };
         var cut: ClipSheet = undefined;
         if (self.sheetOfClip(node, held.style.get(.clip_path))) |clip| {
             cut = .{ .painter = self, .clip = clip, .clipped = .{ .node = node } };
@@ -253,6 +253,11 @@ pub const Painter = struct {
             // (A mask may name itself: as deep as patterns go.)
             if (self.painter.patterns >= dl.max_pattern_level) return null;
             return maskOf(self.node, url);
+        }
+
+        fn chooseImage(context: ?*anyopaque, set: *const css.image_values.Set) ?*const css.image_values.Candidate {
+            const self: *const Masked = @ptrCast(@alignCast(context.?));
+            return @import("style/resource_loading.zig").chosenOf(self.node.documentInstance() orelse return null, set);
         }
 
         fn findPicture(context: ?*anyopaque, url: *const css.style_values.ResourceUrl, to: *dl.Builder) box_picture.Error!?box_picture.Picture {
