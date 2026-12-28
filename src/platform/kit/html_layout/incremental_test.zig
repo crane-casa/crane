@@ -372,7 +372,7 @@ fn dumpContentEnds(tree: *root.box_tree.Tree) void {
 /// What else `style` says, but for initial values.
 fn dumpRest(style: *const LayoutStyle) void {
     const initial: LayoutStyle = .{};
-    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "align_items", "align_content", "row_gap", "column_gap", "align_self", "justify_self", "justify_items", "justify_content", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows", "text_box" }) |name| {
+    inline for (.{ "direction", "writing_mode", "box_sizing", "overflow_x", "overflow_y", "aspect_ratio", "min_width", "max_width", "min_height", "max_height", "flex_direction", "flex_wrap", "align_items", "align_content", "row_gap", "column_gap", "align_self", "justify_self", "justify_items", "justify_content", "flex_basis", "flex_grow", "flex_shrink", "order", "column_count", "column_width", "column_fill_auto", "column_span", "break_before", "break_after", "avoids_break", "orphans", "widows", "text_box_trim_start", "text_box_trim_end", "text_box_over", "text_box_under" }) |name| {
         const value = @field(style, name);
         // (A width of columns that is `auto` is no number, which is equal to none.)
         if (!std.meta.eql(value, @field(initial, name)) and (@TypeOf(value) != f64 or value == value)) switch (@TypeOf(value)) {
