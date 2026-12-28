@@ -2358,6 +2358,32 @@ test "no place of a box is kept once the root element has none (GitHub #2054)" {
     }
 }
 
+test "a page whose root element has no box is laid out once more where what is told of a container is still to be read, whichever way its lines go (GitHub #2054, #1431)" {
+    for ([_]LayoutStyle.WritingMode{ .horizontal_tb, .vertical_lr }) |mode| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(body).style.writing_mode = mode;
+        const container = try f.tree.element(body, "div", sizeContainer(300));
+        // (Told of the container, which has no box any more when it is read: nothing asks for the whole page then.)
+        const before = try f.tree.pseudo(container, .before, "X", test_tree.block());
+        f.tree.at(before).of_container = 50;
+        try f.start();
+        const shown = f.tree.at(html).style.display;
+        for (0..3) |_| {
+            try testing.expect(f.doc().tree.root != @import("box_tree.zig").none);
+            f.tree.at(html).style.display = .{ .box = .none };
+            f.restyled(html);
+            try f.expectWhole();
+            try testing.expectEqual(@import("box_tree.zig").none, f.doc().tree.root);
+            f.tree.at(html).style.display = shown;
+            f.restyled(html);
+            try f.expectWhole();
+        }
+        try testing.expectEqual(mode, f.doc().tree.principal().lines);
+    }
+}
+
 test "a body holds the margins and the floats in it where its overflow is its own, and that follows the root element's style and the bodies before it (CSS Overflow 3 3.1.4; GitHub #1469)" {
     var f = try Fixture.init();
     defer f.deinit();
