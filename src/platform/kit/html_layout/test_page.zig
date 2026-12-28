@@ -246,7 +246,8 @@ const Reader = struct {
         self.ofListBox(&style, created);
         try Style.read(self.page.grids.allocator(), &style, declared, &container);
         // (`min-block-size: 1.2em`, of the font size that the page says.)
-        if (std.mem.eql(u8, name, "option") and style.min_height.kind == .auto) style.min_height = LayoutLength.fixed(1.2 * style.font_size);
+        const least = if (style.writing_mode == .horizontal_tb) &style.min_height else &style.min_width;
+        if (std.mem.eql(u8, name, "option") and least.kind == .auto) least.* = LayoutLength.fixed(1.2 * style.font_size);
         tree.at(created).style = style;
         // (The layout asks for round corners where a point is in a box: they are no part of a style.)
         if (std.mem.indexOf(u8, declared, "border-radius:")) |at| {
@@ -286,7 +287,8 @@ const Reader = struct {
         const at_start = LayoutLength.fixed(if (std.mem.eql(u8, tree.at(tree.at(node).parent).name, "optgroup")) 20 else 2);
         const at_end = LayoutLength.fixed(2);
         const is_rtl = style.direction == .rtl;
-        style.padding = .{ .{}, if (is_rtl) at_start else at_end, LayoutLength.fixed(1), if (is_rtl) at_end else at_start };
+        // (By the sides that its lines have.)
+        style.padding = @import("turn.zig").Turn.of(style.writing_mode).sidesOut(LayoutLength, .{ .{}, if (is_rtl) at_start else at_end, LayoutLength.fixed(1), if (is_rtl) at_end else at_start });
     }
 
     /// What every browser's own sheet says of the elements of tables.

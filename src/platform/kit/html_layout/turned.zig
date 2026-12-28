@@ -11,6 +11,7 @@ const block = @import("block.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
 const text_trim = @import("text_trim.zig");
+const list_box = @import("list_box.zig");
 const Turn = @import("turn.zig").Turn;
 
 const Allocator = std.mem.Allocator;
@@ -92,7 +93,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index) Allocator.Error!block.
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = box.more.asked }, .normal);
         tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
     }
-    var width = tree.itemOf(own).?.across.width;
+    // (Of a list box as many rows as it shows: the boxes are as that layout left them, or as the last one did that asked the same.)
+    var width = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else tree.itemOf(own).?.across.width;
     // (A ratio makes the width of the lines' length, and that is by what is in them: CSS Sizing 4 5.1. Of a height that is known it is made elsewhere.)
     if (style.aspect_ratio > 0 and known_line == null) {
         const pad = style_mod.paddings(style, 0);
@@ -129,7 +131,9 @@ fn wanted(ctx: *block.Context, own: Index) Allocator.Error!block.Intrinsic {
 pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?block.Intrinsic {
     const own = ctx.tree.turnedIn(index);
     if (own == box_tree.none or style_mod.holdsHeight(ctx.tree.get(index).style) or !ctx.tree.turnOf(own).crosses or ctx.tree.itemOf(own) == null) return null;
-    return try wanted(ctx, own);
+    const wants = try wanted(ctx, own);
+    const beside = list_box.besideLines(ctx.tree.get(index));
+    return .{ .min = wants.min + beside, .max = wants.max + beside };
 }
 
 /// How long the lines of box `index` are that says nothing of its height, or says it by its contents: as long as these want, in the room that what is
@@ -137,7 +141,9 @@ pub noinline fn linesOf(ctx: *block.Context, index: Index) Allocator.Error!?bloc
 fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Allocator.Error!f64 {
     const tree = ctx.tree;
     const style = tree.get(index).style;
-    const wants = try wanted(ctx, own);
+    var wants = try wanted(ctx, own);
+    const beside = list_box.besideLines(tree.get(index));
+    wants = .{ .min = wants.min + beside, .max = wants.max + beside };
     // (A cell's height is its least one: "the height of a cell box is the minimum height required by the content", CSS 2 17.5.3. Its lines are as long as that says, where their words let them:
     // Chrome 160, Firefox 162 and Safari 27.3.)
     if (tree.get(index).part() == .cell) if (block.definiteHeight(ctx, index)) |said| return @max(wants.min, said);
