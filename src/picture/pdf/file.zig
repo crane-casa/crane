@@ -258,6 +258,7 @@ pub const Text = struct {
             const len: usize = std.unicode.utf8ByteSequenceLength(utf8[at]) catch 0;
             const own = utf8[at..][0..@min(@max(1, len), utf8.len - at)];
             at += own.len;
+            // utf-8: what is none is exactly what is asked.
             const character = if (own.len == len) std.unicode.utf8Decode(own) catch std.unicode.replacement_character else std.unicode.replacement_character;
             if (character < 0x10000) try self.print("{X:0>4}", .{character}) else {
                 const rest = character - 0x10000;

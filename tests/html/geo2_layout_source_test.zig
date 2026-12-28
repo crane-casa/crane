@@ -271,18 +271,18 @@ test "a box says how many columns what is in it is in and how wide they are, and
     try testing.expectEqual(Length.fixed(7), container.column_gap);
     try testing.expect(container.column_fill_auto and !container.column_span and !container.avoids_break);
     const paragraph = try page.style(try page.id("p"));
-    try testing.expectEqual([2]platform.LayoutStyle.ColumnBreak{ .always, .avoid }, [2]platform.LayoutStyle.ColumnBreak{ paragraph.break_before, paragraph.break_after });
-    try testing.expect(paragraph.avoids_break and paragraph.column_span);
+    try testing.expectEqual([2]platform.LayoutStyle.ColumnBreak{ .column, .avoid }, [2]platform.LayoutStyle.ColumnBreak{ paragraph.break_before, paragraph.break_after });
+    try testing.expect(paragraph.avoids_break and paragraph.avoids_page_break and paragraph.column_span);
     // The two are inherited, and nothing else is.
     try testing.expectEqual([2]u16{ 3, 4 }, [2]u16{ paragraph.orphans, paragraph.widows });
     try testing.expect(paragraph.column_count == 0 and std.math.isNan(paragraph.column_width) and !paragraph.column_fill_auto);
-    // A break of pages is none of columns, but one of all types is, and one that is not wanted anywhere (CSS Fragmentation 4 3.1).
+    // One of all types, one of pages alone, and one that is not wanted anywhere (CSS Fragmentation 4 3.1).
     const pages = try page.style(try page.id("q"));
-    try testing.expectEqual([2]platform.LayoutStyle.ColumnBreak{ .always, .auto }, [2]platform.LayoutStyle.ColumnBreak{ pages.break_before, pages.break_after });
-    try testing.expect(pages.avoids_break);
+    try testing.expectEqual([2]platform.LayoutStyle.ColumnBreak{ .always, .page }, [2]platform.LayoutStyle.ColumnBreak{ pages.break_before, pages.break_after });
+    try testing.expect(pages.avoids_break and pages.avoids_page_break);
     const by_type = try page.style(try page.id("r"));
-    try testing.expectEqual([2]platform.LayoutStyle.ColumnBreak{ .avoid, .auto }, [2]platform.LayoutStyle.ColumnBreak{ by_type.break_before, by_type.break_after });
-    try testing.expect(!by_type.avoids_break);
+    try testing.expectEqual([2]platform.LayoutStyle.ColumnBreak{ .avoid_column, .avoid_page }, [2]platform.LayoutStyle.ColumnBreak{ by_type.break_before, by_type.break_after });
+    try testing.expect(!by_type.avoids_break and by_type.avoids_page_break);
     // `normal` is 1em between columns; and none of these is in a box that says nothing.
     const by_width = try page.style(try page.id("n"));
     try testing.expectEqual(@as(u32, 0), by_width.column_count);
