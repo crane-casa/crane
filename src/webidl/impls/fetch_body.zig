@@ -1810,13 +1810,20 @@ const PipeStream = struct {
             return true;
         }
         if (pipe.hasBytes()) {
-            const from = pipe.allocator;
-            var bytes = pipe.takeWithRoom();
-            enqueueBytes(realm, controller, bytes.items) catch {};
-            // (The reader may have let the pipe go meanwhile.)
-            if (self.pipe == pipe) pipe.giveRoom(bytes) else bytes.deinit(from);
-            if (self.detached) return true;
-            if (pipe.state == .closed) srd.byteControllerClose(realm, controller) catch {};
+            // What comes from here on is the stream's, read or not: the network may lend it.
+            pipe.takes_lent = true;
+            // (The reader may let the pipe go meanwhile.)
+            if (pipe.next()) |lent| {
+                enqueueBytes(realm, controller, lent.bytes) catch {};
+                lent.giveBack();
+            } else {
+                const from = pipe.allocator;
+                var bytes = pipe.takeWithRoom();
+                enqueueBytes(realm, controller, bytes.items) catch {};
+                if (self.pipe == pipe) pipe.giveRoom(bytes) else bytes.deinit(from);
+            }
+            if (self.detached or self.pipe != pipe) return true;
+            if (pipe.state == .closed and !pipe.hasBytes()) srd.byteControllerClose(realm, controller) catch {};
             return true;
         }
         if (pipe.state == .closed) {

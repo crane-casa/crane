@@ -74,6 +74,9 @@ fn initLocked() !void {
     global_init_count += 1;
 }
 
+/// How much of a body that is handed on as it comes one buffer holds.
+pub const body_piece: usize = 64 * 1024;
+
 /// Initialize libcurl globally unless something already holds it: for a
 /// transfer made with no process started (a unit test). The reference this
 /// takes is held until the process exits.
@@ -196,6 +199,11 @@ pub const LibcurlBackend = struct {
     const CallbackContext = struct {
         allocator: Allocator,
         response_body: std.ArrayList(u8),
+        /// Of a body that is handed on as it comes (`Transfer.handsOnBody`): the buffers before `response_body`, each of them full, and empty ones for what
+        /// follows.
+        handed_on: bool = false,
+        filled: std.ArrayList(std.ArrayList(u8)) = .empty,
+        rooms: std.ArrayList(std.ArrayList(u8)) = .empty,
         response_headers: std.ArrayList(NetworkResponse.Header),
         raw_headers: std.ArrayList(u8),
         aborted: *std.atomic.Value(bool),
@@ -340,6 +348,10 @@ pub const LibcurlBackend = struct {
             self.dropDecoder();
             self.dropInterim();
             self.response_body.deinit(self.allocator);
+            for ([_]*std.ArrayList(std.ArrayList(u8)){ &self.filled, &self.rooms }) |list| {
+                for (list.items) |*buffer| buffer.deinit(self.allocator);
+                list.deinit(self.allocator);
+            }
             for (self.response_headers.items) |header| {
                 self.allocator.free(header.name);
                 self.allocator.free(header.value);
@@ -412,7 +424,7 @@ pub const LibcurlBackend = struct {
             }
             switch (self.codings) {
                 .identity => {
-                    self.response_body.appendSlice(self.allocator, bytes) catch return false;
+                    self.keep(bytes) catch return false;
                     return true;
                 },
                 .too_many => {
@@ -436,7 +448,25 @@ pub const LibcurlBackend = struct {
 
         fn appendDecoded(context: *anyopaque, bytes: []const u8) content_coding.Error!void {
             const self: *CallbackContext = @ptrCast(@alignCast(context));
-            try self.response_body.appendSlice(self.allocator, bytes);
+            try self.keep(bytes);
+        }
+
+        /// The body's next bytes, as the page has them. No buffer of a body that is handed on as it comes grows, for that copies all that is in it: what is
+        /// full stands by, and the rest goes into another (GitHub #2023).
+        fn keep(self: *CallbackContext, bytes: []const u8) error{OutOfMemory}!void {
+            const into = &self.response_body;
+            var rest = bytes;
+            const free = into.capacity - into.items.len;
+            // (A small one grows: a body of a few bytes takes no room for thousands.)
+            if (self.handed_on and rest.len > free and into.items.len >= 4 * 1024) {
+                try self.filled.ensureUnusedCapacity(self.allocator, 1);
+                var another: std.ArrayList(u8) = self.rooms.pop() orelse try .initCapacity(self.allocator, body_piece);
+                into.appendSliceAssumeCapacity(rest[0..free]);
+                rest = rest[free..];
+                std.mem.swap(std.ArrayList(u8), into, &another);
+                self.filled.appendAssumeCapacity(another);
+            }
+            try into.appendSlice(self.allocator, rest);
         }
     };
 
@@ -1141,10 +1171,19 @@ pub const Transfer = struct {
         };
     }
 
-    /// Body bytes received and not yet taken - a streamed transfer hands them
-    /// on as they arrive. Borrowed until `consumeBody`.
-    pub fn bodyReceived(self: *const Transfer) []const u8 {
-        return self.ctx.response_body.items;
+    /// The body is taken as it comes (`takeBody`). Before the transfer starts.
+    pub fn handsOnBody(self: *Transfer) void {
+        self.ctx.handed_on = true;
+    }
+
+    /// Whether body bytes have been received and not yet taken.
+    pub fn hasBody(self: *const Transfer) bool {
+        return self.ctx.response_body.items.len != 0 or self.ctx.filled.items.len != 0;
+    }
+
+    /// In how many buffers they are.
+    pub fn bodyBuffers(self: *const Transfer) usize {
+        return self.ctx.filled.items.len + 1;
     }
 
     /// How many times the response's header blocks were scanned for the
@@ -1153,22 +1192,36 @@ pub const Transfer = struct {
         return self.ctx.final_block_scans;
     }
 
-    /// Drop the body bytes `bodyReceived` returned; they have been handed on.
+    /// Drop the body bytes received; nobody wants them.
     pub fn consumeBody(self: *Transfer) void {
         self.ctx.response_body.clearRetainingCapacity();
+        for (self.ctx.filled.items) |*buffer| buffer.deinit(self.ctx.allocator);
+        self.ctx.filled.clearRetainingCapacity();
     }
 
     /// The body bytes received and not yet taken, handed over whole - the
-    /// buffer itself, made with this transfer's allocator, now the caller's -
-    /// and the body goes on arriving into `replacement`, which must be this
-    /// allocator's too (emptied here; its capacity kept). A streamed
-    /// transfer's network thread hands its agent the bytes curl wrote
-    /// without copying them (fetch.network.scheduler, Exchange.spare).
-    pub fn takeBody(self: *Transfer, replacement: std.ArrayList(u8)) std.ArrayList(u8) {
-        const taken = self.ctx.response_body;
-        self.ctx.response_body = replacement;
-        self.ctx.response_body.clearRetainingCapacity();
-        return taken;
+    /// buffers themselves, made with this transfer's allocator, now the caller's,
+    /// at the end of `into`, which has room for them (`bodyBuffers`) - and how
+    /// many. The body goes on arriving into those of `rooms`, empty ones of
+    /// this allocator's too. A streamed transfer's network thread hands its
+    /// agent the bytes curl wrote without copying them
+    /// (fetch.network.scheduler, Exchange.spare).
+    pub fn takeBody(self: *Transfer, into: *std.ArrayList(std.ArrayList(u8)), rooms: *std.ArrayList(std.ArrayList(u8))) usize {
+        const ctx = &self.ctx;
+        var bytes: usize = ctx.response_body.items.len;
+        for (ctx.filled.items) |buffer| bytes += buffer.items.len;
+        into.appendSliceAssumeCapacity(ctx.filled.items);
+        ctx.filled.clearRetainingCapacity();
+        into.appendAssumeCapacity(ctx.response_body);
+        ctx.response_body = rooms.pop() orelse ctx.rooms.pop() orelse .empty;
+        if (ctx.rooms.appendSlice(ctx.allocator, rooms.items)) |_| rooms.clearRetainingCapacity() else |_| {}
+        return bytes;
+    }
+
+    /// Room for `count` bytes, a piece at most, where the next bytes have none.
+    pub fn makeRoom(self: *Transfer, count: usize) void {
+        if (self.ctx.response_body.capacity != 0) return;
+        self.ctx.response_body.ensureTotalCapacityPrecise(self.ctx.allocator, @min(count, body_piece)) catch {};
     }
 
     /// How many bytes of the body have arrived, before their content
@@ -2105,6 +2158,36 @@ test "LibcurlBackend - CallbackContext accumulates data" {
     try ctx.raw_headers.appendSlice(allocator, "Content-Type: text/plain\r\n");
 
     try std.testing.expect(std.mem.startsWith(u8, ctx.raw_headers.items, "HTTP/1.1 200 OK"));
+}
+
+test "LibcurlBackend - no buffer of a body that is handed on as it comes grows once it holds some, and all bytes are there in their order" {
+    const allocator = std.testing.allocator;
+    var aborted = std.atomic.Value(bool).init(false);
+    var ctx = LibcurlBackend.CallbackContext.init(allocator, &aborted);
+    defer ctx.deinit();
+    ctx.handed_on = true;
+    var written: [300_000]u8 = undefined;
+    for (&written, 0..) |*byte, i| byte.* = @truncate(i *% 31 +% i / 251);
+    var at: usize = 0;
+    var step: usize = 1;
+    var held: ?[*]u8 = null;
+    while (at < written.len) : (step = step * 7 % 16_381) {
+        const n = @min(step, written.len - at);
+        const filled = ctx.filled.items.len;
+        if (ctx.response_body.items.len >= 4 * 1024) held = ctx.response_body.items.ptr else held = null;
+        try ctx.keep(written[at..][0..n]);
+        at += n;
+        // It is where it was, or full and beside the others.
+        if (held) |ptr| try std.testing.expect(if (ctx.filled.items.len == filled) ctx.response_body.items.ptr == ptr else ctx.filled.items[filled].items.ptr == ptr);
+    }
+    var all: std.ArrayList(u8) = .empty;
+    defer all.deinit(allocator);
+    for (ctx.filled.items) |buffer| {
+        try std.testing.expectEqual(buffer.capacity, buffer.items.len);
+        try all.appendSlice(allocator, buffer.items);
+    }
+    try all.appendSlice(allocator, ctx.response_body.items);
+    try std.testing.expectEqualSlices(u8, &written, all.items);
 }
 
 test "LibcurlBackend - parseHeaders frees the header it was making when an allocation fails" {

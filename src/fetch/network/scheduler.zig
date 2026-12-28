@@ -98,6 +98,7 @@ const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const invariant = @import("invariant");
 const curl_backend = @import("curl_backend.zig");
+const Lent = @import("../internal/body_pipe.zig").Lent;
 const backend = @import("backend.zig");
 const Transfer = curl_backend.Transfer;
 const NetworkRequest = backend.NetworkRequest;
@@ -155,6 +156,8 @@ pub const StreamClient = struct {
     head: *const fn (context: ?*anyopaque, response: NetworkResponse) void,
     /// More of the body. Borrowed for the call.
     data: *const fn (context: ?*anyopaque, bytes: []const u8) void,
+    /// The same in a buffer of the network's own, the callee's from here, to give back on this thread once it has read it. Null: it hears of all by `data`.
+    lent: ?*const fn (context: ?*anyopaque, lent: Lent) void = null,
     /// The transfer is over: the body ended cleanly, or why not. The last
     /// call. A transfer that failed before its headers were in ends here
     /// without a `head`.
@@ -366,6 +369,7 @@ pub const NetworkScheduler = struct {
         const thread_allocator = if (request.network) |context| context.allocator else self.allocator;
         const port = try self.ensurePort(thread_allocator);
         const transfer = try Transfer.create(thread_allocator, request, .{});
+        if (client == .stream) transfer.handsOnBody();
         const thread = self.threadFor(request) catch |err| {
             transfer.destroy();
             return err;
@@ -673,7 +677,15 @@ pub const NetworkScheduler = struct {
                     // cancels this very job (the pump holds the exchange), and
                     // it goes back to the thread only once every callback
                     // handed a piece of it has returned (`Exchange.recycle`).
-                    const buffer = ex.taken.items[ex.taken_head].items;
+                    const whole = &ex.taken.items[ex.taken_head];
+                    if (client.lent) |lend| if (ex.taken_off == 0 and whole.items.len <= delivery_piece) {
+                        const lent = ex.lend(whole);
+                        ex.taken_head += 1;
+                        if (client.encoded) |report| report(client.context, ex.taken_encoded);
+                        lend(client.context, lent);
+                        return true;
+                    };
+                    const buffer = whole.items;
                     const n = @min(buffer.len - ex.taken_off, delivery_piece);
                     const piece = buffer[ex.taken_off..][0..n];
                     ex.taken_off += n;
@@ -751,7 +763,7 @@ pub const NetworkScheduler = struct {
     }
 
     /// How much of a body one `data` call hands on at most.
-    const delivery_piece: usize = 64 * 1024;
+    const delivery_piece: usize = curl_backend.body_piece;
 
     /// Take `job` out of the scheduler and free it, before its last callback
     /// runs: the exchange forgets it, and the agent's reference goes.
@@ -1216,6 +1228,32 @@ pub const Exchange = struct {
         self.allocator.destroy(self);
     }
 
+    /// The agent: `buffer`, which holds a piece of the body, for a reader that gives it back.
+    fn lend(self: *Exchange, buffer: *Bytes) Lent {
+        const lent: Lent = .{ .bytes = buffer.items, .lender = self.retain(), .capacity = buffer.capacity, .takeBack = takeBack };
+        buffer.* = .empty;
+        return lent;
+    }
+
+    /// The agent: it is filled again, by this response alone, as those of `recycle`.
+    fn takeBack(lent: Lent) void {
+        const self: *Exchange = @ptrCast(@alignCast(lent.lender));
+        defer self.release();
+        var buffer: Bytes = .fromOwnedSlice(@constCast(lent.bytes.ptr[0..lent.capacity]));
+        lock(&self.mutex);
+        const kept = self.spare_capacity + buffer.capacity <= max_buffered and if (self.spare.append(self.allocator, emptied(buffer))) |_| true else |_| false;
+        if (kept) self.spare_capacity += buffer.capacity;
+        unlock(&self.mutex);
+        if (!kept) buffer.deinit(self.allocator);
+    }
+
+    /// `buffer` with nothing in it. What it had stays in the memory until it is filled again: `clearRetainingCapacity` would write a pattern over all of it.
+    fn emptied(buffer: Bytes) Bytes {
+        var empty = buffer;
+        empty.items.len = 0;
+        return empty;
+    }
+
     /// The agent: give the buffers it has handed on back to the thread, to
     /// be filled again (`spare`), and keep the rest. Only where no callback
     /// handed a piece of them can still be running (NetworkScheduler.pump).
@@ -1227,10 +1265,8 @@ pub const Exchange = struct {
         lock(&self.mutex);
         for (delivered) |*b| {
             if (self.spare_capacity + b.capacity > max_buffered) break;
-            // They are filled again at once, by this response alone: what it had stays in them until then, and `items` says how much of a buffer has been
-            // filled. (`clearRetainingCapacity` would write a pattern over all of it.)
-            b.items.len = 0;
-            self.spare.append(self.allocator, b.*) catch break;
+            // They are filled again at once, by this response alone. (One that was lent is here no more.)
+            if (b.capacity != 0) self.spare.append(self.allocator, emptied(b.*)) catch break;
             self.spare_capacity += b.capacity;
             b.* = .empty;
             kept += 1;
@@ -1821,18 +1857,19 @@ pub const NetworkThread = struct {
                     news = true;
                 }
             }
-            if (!over and ex.head_published and t.bodyReceived().len > 0) {
+            if (!over and ex.head_published and t.hasBody()) {
                 // Read under the lock: the agent clears it when it takes the
                 // body.
                 var full = false;
                 lock(&ex.mutex);
                 if (ex.cancelled) {
                     t.consumeBody();
-                } else if (ex.body.ensureUnusedCapacity(ex.allocator, 1)) |_| {
-                    // The transfer's buffer moves here whole, and the transfer
-                    // goes on in one the agent has handed on (or a new one).
-                    var next = ex.spare.pop() orelse Exchange.Bytes.empty;
-                    ex.spare_capacity -= next.capacity;
+                } else if (ex.body.ensureUnusedCapacity(ex.allocator, t.bodyBuffers())) |_| {
+                    // The transfer's buffers move here whole, and the transfer
+                    // goes on in those that the agent has handed on (or a new one).
+                    const brought = t.takeBody(&ex.body, &ex.spare);
+                    ex.spare_capacity = 0;
+                    for (ex.spare.items) |b| ex.spare_capacity += b.capacity;
                     // A new one, for a body still arriving, starts at the size of
                     // what the last perform brought (at most a piece), so that a
                     // stream's seldom grows (each growth a copy) and a small
@@ -1840,13 +1877,8 @@ pub const NetworkThread = struct {
                     // response read fetch.loopback-small's instructions 1.065
                     // (costpair-be6cf4db0-fetch) against 1.044 without one. A
                     // transfer that is over needs none.
-                    if (next.capacity == 0 and ex.ended == null) {
-                        const want = std.math.ceilPowerOfTwo(usize, t.bodyReceived().len) catch NetworkScheduler.delivery_piece;
-                        next.ensureTotalCapacityPrecise(ex.allocator, @min(want, NetworkScheduler.delivery_piece)) catch {};
-                    }
-                    const filled = t.takeBody(next);
-                    ex.body.appendAssumeCapacity(filled);
-                    ex.body_len += filled.items.len;
+                    if (ex.ended == null) t.makeRoom(std.math.ceilPowerOfTwo(usize, brought) catch NetworkScheduler.delivery_piece);
+                    ex.body_len += brought;
                     ex.encoded = t.encodedBodyBytes();
                     if (ex.body_len >= max_buffered) ex.buffer_full = true;
                     full = ex.buffer_full;
