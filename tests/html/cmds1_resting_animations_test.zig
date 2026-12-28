@@ -109,7 +109,8 @@ fn woken() !void {
     try page.run("two.effect.target = document.body.appendChild(document.createElement('div'))");
     try expect(page, "document.body.lastChild.offsetWidth + ' ' + (c.offsetWidth > 40)", "40 true");
     _ = try seenIn(page, 3);
-    try page.run("two.currentTime = 0; two.pause()");
+    // (The other way round it runs until the pause is ready, which is longer than it takes.)
+    try page.run("two.pause(); two.currentTime = 0");
     _ = try seenIn(page, 3);
     try expect(page, "document.body.lastChild.offsetWidth", "10");
     try page.run("two.playbackRate = 2; two.play()");

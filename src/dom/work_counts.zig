@@ -54,7 +54,7 @@ pub const Counts = struct {
     keyframe_cascades: u64 = 0,
     /// Effects that were put in the index of who animates what, for the first time or again (animations/effect_stack.zig `current`).
     effects_indexed: u64 = 0,
-    /// Animations that a frame looked at, once for each time (animations/registry.zig), and that it went through for what
+    /// Animations that a frame looked at, once for each time (animations/registry.zig `awakeTimedBy`), and that it went through for what
     /// replaces what.
     animations_seen: u64 = 0,
     /// AnimationEvents and TransitionEvents that were made (animations/registry.zig).
