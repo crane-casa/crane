@@ -154,15 +154,101 @@ fn looksUnder(list: *const dl.List, inner: dl.Range) bool {
 
 /// Opens `layer`, which has `inner` in it.
 pub fn open(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!void {
+    const said: Said = if (self.is_unseen) .{} else saidOf(self.list, layer, inner) orelse .{};
+    try openSheet(self, layer, inner, layer.opacity * said.opacity);
+    if (self.is_unseen or layer.filters.len == 0) return;
+    const filters = dl.some(self.list.tables.filters, layer.filters);
+    if (said.shadow) |i| try castShadow(self, layer, inner, &filters[i], filters[i + 1 ..]);
+    self.tints.shrinkRetainingCapacity(self.now.tints);
+    for (0..filters.len) |i| {
+        const filter = &filters[filters.len - 1 - i];
+        if (filter.kind == .color_matrix) try self.tints.append(self.doc.allocator, filter.numbers);
+    }
+    self.now.tints = @intCast(self.tints.items.len);
+}
+
+/// The filters of a layer that are in what PDF can say, for which nobody has to make pixels: each colour is another one, all is less there, and one shadow is under it.
+const Said = struct {
+    opacity: f32 = 1,
+    /// Which of them.
+    shadow: ?usize = null,
+};
+
+/// Null where some of them are not, or what they do to all of `inner` is not what they do to each thing in it.
+fn saidOf(list: *const dl.List, layer: *const dl.Layer, inner: dl.Range) ?Said {
+    if (layer.backdrop_filters.len != 0) return null;
+    var out: Said = .{};
+    var tints = false;
+    for (dl.some(list.tables.filters, layer.filters), 0..) |*filter, i| switch (filter.kind) {
+        .color_matrix => {
+            const n = &filter.numbers;
+            // (How much is there may not be of the colour, nor the colour of that.)
+            if (n[3] != 0 or n[8] != 0 or n[13] != 0 or n[15] != 0 or n[16] != 0 or n[17] != 0 or n[19] != 0) return null;
+            out.opacity *= std.math.clamp(n[18], 0, 1);
+            tints = true;
+        },
+        .drop_shadow => {
+            // (One that is seen through what casts it would be there where it is not.)
+            if (out.shadow != null or out.opacity < 1) return null;
+            out.shadow = i;
+        },
+        else => return null,
+    };
+    // A mix of colours by how much there is of each is the same before a matrix and behind it: any other mix is not.
+    if (tints) for (list.commandsOf(inner)) |command| if (command.op == .layer) {
+        const own = &list.tables.layer[command.index];
+        if (own.backdrop_filters.len != 0 or own.mode == .plus_lighter or own.mode != .normal and blendOf(own.mode) != null) return null;
+    };
+    return out;
+}
+
+/// The shadow that `filter` puts under `inner`, a picture; `after`: the filters that are done to it as well.
+fn castShadow(self: *Player, layer: *const dl.Layer, inner: dl.Range, filter: *const dl.Filter, after: []const dl.Filter) Error!void {
+    const n = &filter.numbers;
+    var color: [3]f64 = .{ n[4], n[5], n[6] };
+    for (after) |*other| if (other.kind == .color_matrix) {
+        color = Player.tinted(&other.numbers, color);
+    };
+    const m = &self.now.matrix;
+    const box = Box.around(m.*, reached(layer.bounds, filter)).with(self.now.clip);
+    if (box.isEmpty() or n[7] <= 0) return;
+    var arena_state: std.heap.ArenaAllocator = .init(self.doc.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var alone: Alone = try .init(arena, self, m, true);
+    const t = &alone.list.tables;
+    // All that is there in the colour of the shadow, blurred, and put elsewhere.
+    var flat: Player.Tint = @splat(0);
+    for (color, 0..) |part, row| flat[5 * row + 4] = @floatCast(part);
+    flat[18] = n[7];
+    const own = [2]dl.Filter{ .{ .kind = .color_matrix, .numbers = flat }, .{ .kind = .blur, .numbers = [2]f32{ n[2], n[2] } ++ @as([18]f32, @splat(0)) } };
+    const count: u32 = if (n[2] > 0) 2 else 1;
+    const cast: dl.Layer = .{ .bounds = layer.bounds, .filters = .{ .start = @intCast(t.filters.len), .len = count } };
+    t.filters = try std.mem.concat(arena, dl.Filter, &.{ t.filters, own[0..count] });
+    t.layer = try std.mem.concat(arena, dl.Layer, &.{ t.layer, &.{cast} });
+    t.transform = try std.mem.concat(arena, dl.Matrix, &.{ t.transform, &.{.{ .e = n[0], .f = n[1] }} });
+    try alone.add(.{ .op = .transform, .index = @intCast(t.transform.len - 1) });
+    try alone.add(.{ .op = .layer, .index = @intCast(t.layer.len - 1) });
+    try alone.commands.appendSlice(arena, self.list.commandsOf(inner));
+    try alone.add(.{ .op = .pop });
+    try alone.add(.{ .op = .pop });
+    // (As few pixels as nobody sees a difference with: `shadow`.)
+    const seen = @as(f64, n[2]) * @sqrt(@abs(m.determinant()));
+    _ = try alone.draw(self, box, .Normal, if (seen > 0) std.math.clamp(3 / seen, 0.1, 1) else 1);
+}
+
+fn openSheet(self: *Player, layer: *const dl.Layer, inner: dl.Range, opacity: f32) Error!void {
     const before = self.now;
-    const box = Box.around(before.matrix, layer.bounds).with(before.clip);
-    if (self.is_unseen or (layer.opacity >= 1 and layer.mode == .normal and !looksUnder(self.list, inner))) {
+    var bounds = layer.bounds;
+    for (dl.some(self.list.tables.filters, layer.filters)) |*filter| bounds = reached(bounds, filter);
+    const box = Box.around(before.matrix, bounds).with(before.clip);
+    if (self.is_unseen or (opacity >= 1 and layer.mode == .normal and !looksUnder(self.list, inner))) {
         return self.levels.appendAssumeCapacity(.{ .before = before, .opened = .nothing });
     }
     const sheet = try self.doc.allocator.create(Sheet);
     // (A mask with nothing on it is one too, so it is opened wherever it is.)
     self.now.clip = box;
-    sheet.* = .{ .content = .init(self.doc.allocator), .outer = self.content, .opacity = std.math.clamp(layer.opacity, 0, 1), .mode = layer.mode, .box = box };
+    sheet.* = .{ .content = .init(self.doc.allocator), .outer = self.content, .opacity = std.math.clamp(opacity, 0, 1), .mode = layer.mode, .box = box };
     self.content = &sheet.content;
     self.levels.appendAssumeCapacity(.{ .before = before, .opened = .{ .sheet = sheet } });
 }
@@ -171,7 +257,7 @@ pub fn open(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!void {
 pub fn drawn(self: *Player, layer: *const dl.Layer, inner: dl.Range) Error!bool {
     if (self.is_unseen) return false;
     if (layer.backdrop_filters.len != 0 and try withBehind(self, layer, inner)) return true;
-    if (layer.filters.len == 0) return false;
+    if (layer.filters.len == 0 or saidOf(self.list, layer, inner) != null) return false;
     const blend = blendOf(layer.mode) orelse .Normal;
     const list = self.list;
     var region = layer.bounds;
@@ -297,6 +383,16 @@ pub fn shadow(self: *Player, of: *const dl.Shadow) Error!void {
     try content.unclip();
 }
 
+/// `image`, which is within `is`, where a filter is around it: false, where nobody makes pixels.
+pub fn picture(self: *Player, image: *const dl.DrawImage, is: Box) Error!bool {
+    var arena_state: std.heap.ArenaAllocator = .init(self.doc.allocator);
+    defer arena_state.deinit();
+    var alone: Alone = try .init(arena_state.allocator(), self, &self.now.matrix, false);
+    alone.list.tables.image = image[0..1];
+    try alone.add(.{ .op = .image });
+    return alone.draw(self, is.with(self.now.clip), .Normal, 1);
+}
+
 /// Some commands of a list as one of their own, through the matrix that they are seen through, for who draws them as pixels.
 const Alone = struct {
     arena: Allocator,
@@ -338,8 +434,15 @@ const Alone = struct {
         const height: u32 = @intFromFloat(@ceil(box.height() * scale));
         const pixels = try make(doc.allocator, &self.list, .{ .x = box.left, .y = box.top, .width = width, .height = height, .scale = scale });
         defer doc.allocator.free(pixels);
-        // What is empty at its edges goes.
         const four = std.mem.bytesAsSlice([4]u8, pixels);
+        // It is seen through the filters around it.
+        if (player.now.tints != 0) for (four) |*p| if (p[3] != 0) {
+            var color: [3]f64 = undefined;
+            for (&color, p[0..3]) |*to, part| to.* = @as(f64, @floatFromInt(part)) / 255;
+            player.tintIt(&color);
+            for (p[0..3], color) |*to, part| to.* = @intFromFloat(@round(part * 255));
+        };
+        // What is empty at its edges goes.
         var used: struct { left: u32, top: u32, right: u32 = 0, bottom: u32 = 0 } = .{ .left = width, .top = height };
         for (0..height) |y| for (four[y * width ..][0..width], 0..) |p, x| if (p[3] != 0) {
             used = .{ .left = @min(used.left, @as(u32, @intCast(x))), .top = @min(used.top, @as(u32, @intCast(y))), .right = @max(used.right, @as(u32, @intCast(x + 1))), .bottom = @intCast(y + 1) };

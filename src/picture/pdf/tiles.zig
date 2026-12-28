@@ -30,6 +30,7 @@ pub fn paint(self: *Player, of: *const dl.Pattern, alpha: f64, is: Box, mask: ?d
         var inner: Player = .init(doc, self.list, &tile, .identity, box);
         defer inner.deinit();
         inner.depth = self.depth;
+        try inner.takeTints(self);
         if (Player.takesSoFar(self.list, of.commands)) {
             // (What is there so far is the tile's, and not the paper's.)
             const paper = doc.paper;

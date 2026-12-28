@@ -439,7 +439,7 @@ pub fn draw(self: *Player, run: *const dl.GlyphRun) Error!void {
     }
     if (run.paint.kind == .color) {
         try doc.setState(content, run.paint.color.alpha, .Normal, null);
-        try content.fillColor(Player.rgbOf(run.paint.color));
+        try content.fillColor(self.rgbOf(run.paint.color));
         try content.text.add("BT\n");
         try writeRun(content, font.ref, run, out.bytes.items);
         return content.text.add("ET\n");

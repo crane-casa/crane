@@ -50,6 +50,7 @@ pub fn paint(player: *Player, of: *const dl.Gradient, alpha: f64, is: Box, mask:
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const stops = try stopsOf(arena, player.list, of);
+    for (stops) |*stop| player.tintIt(stop.color[0..3]);
     var shades: Shades = .{ .arena = arena, .of = of, .matrix = matrix, .stops = stops, .is = is };
     for ([_][2]f64{ .{ is.left, is.top }, .{ is.right, is.top }, .{ is.right, is.bottom }, .{ is.left, is.bottom } }, &shades.corners) |corner, *to| to.* = back.apply(corner[0], corner[1]);
     // How much of it there is, as light on black.
@@ -88,7 +89,7 @@ pub fn paint(player: *Player, of: *const dl.Gradient, alpha: f64, is: Box, mask:
 }
 
 /// The stops as PDF mixes them: from 0 to 1, whatever the list's own ends are.
-fn stopsOf(arena: Allocator, list: *const dl.List, of: *const dl.Gradient) Allocator.Error![]const Stop {
+fn stopsOf(arena: Allocator, list: *const dl.List, of: *const dl.Gradient) Allocator.Error![]Stop {
     const given = dl.some(list.tables.stops, of.stops);
     var out: std.ArrayList(Stop) = .empty;
     if (given[0].offset > 0) try out.append(arena, .of(0, given[0].color));
