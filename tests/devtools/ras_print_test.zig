@@ -66,7 +66,7 @@ test "a page is as many sheets as its breaks make, of the size that is asked for
         const pdf = try file(page, .{ .landscape = true, .paperWidth = 5, .paperHeight = 7, .pageRanges = "2-", .generateDocumentOutline = true });
         defer testing.allocator.free(pdf);
         try testing.expectEqual(2, count(pdf, "/MediaBox[0 0 504 360 ]"));
-        try testing.expectEqual(1, count(pdf, "/Outlines"));
+        try testing.expectEqual(1, count(pdf, "/Type/Outlines"));
     }
 }
 
