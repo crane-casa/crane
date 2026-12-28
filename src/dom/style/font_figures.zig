@@ -193,6 +193,7 @@ fn figuresOf(metrics: platform.FontMetrics, scale: f64) Figures {
     figures.set(.cap_height, scale * (metrics.cap_height.ratio(em) orelse @as(f64, metrics.ascent) / @as(f64, @floatFromInt(em))));
     figures.set(.ch_width, scale * (metrics.zero_advance.ratio(em) orelse 0.5));
     figures.set(.ic_width, scale * (metrics.ideographic_advance.ratio(em) orelse 1));
+    figures.set(.ch_height, scale * (metrics.zero_vertical_advance.ratio(em) orelse 1));
     figures.set(.ic_height, scale * (metrics.ideographic_vertical_advance.ratio(em) orelse 1));
     return figures;
 }

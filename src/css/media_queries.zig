@@ -823,7 +823,7 @@ const InitialFont = struct {
             .ex_height => 940.0 / 2048.0,
             .cap_height => 1341.0 / 2048.0,
             .ch_width => 1024.0 / 2048.0,
-            .ic_width, .ic_height => null,
+            .ic_width, .ic_height, .ch_height => null,
         };
     }
 
