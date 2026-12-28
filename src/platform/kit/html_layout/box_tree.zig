@@ -998,6 +998,8 @@ pub const Tree = struct {
     text_cuts: std.AutoArrayHashMapUnmanaged(Index, first_letter.Cut) = .empty,
     /// The first lines that look otherwise, by the box that each is in, and the boxes that stand on them (first_line.zig). `has_first_lines`: some box has a style for one.
     has_first_lines: bool = false,
+    /// How often a box was made or went whose contents are arranged once all of it has its boxes (`arranges`), or came to have such a style.
+    arranged: u32 = 0,
     first_lines: std.AutoArrayHashMapUnmanaged(Index, first_line.Kept) = .empty,
     under: std.AutoArrayHashMapUnmanaged(Index, first_line.Under) = .empty,
     breaks_columns: bool = false,
@@ -1689,6 +1691,7 @@ pub const Tree = struct {
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         if (box.html_role == .fieldset or box.html_role == .turned) _ = self.legend_rooms.swapRemove(index);
         if (box.kind == .text and self.text_cuts.count() != 0) _ = self.text_cuts.swapRemove(index);
+        if (self.hasArranged() and arranges(box.style)) self.arranged +%= 1;
         if (box.flags.beside_floats) _ = self.rooms.swapRemove(index);
         // `keepItem` made room.
         if (self.itemOf(index) != null) {
@@ -1930,6 +1933,22 @@ pub const Tree = struct {
         if (sides.start or sides.end) try self.trims.put(allocator, index, sides) else _ = self.trims.swapRemove(index);
     }
 
+    /// Whether what is in a box with `style` is parted or put elsewhere once all of it has its boxes: for its ::first-letter, for its ::first-line, or in a ruby.
+    fn arranges(style: *const LayoutStyle) bool {
+        return style.first_letter != .as_it_is or style.has_first_line or ruby.isOf(&style.display);
+    }
+
+    pub fn hasArranged(self: *const Tree) bool {
+        return self.has_letters or self.has_first_lines or self.has_rubies;
+    }
+
+    /// Whether box `index` is one of these, or is in one: what changes in it may have another box arranged otherwise.
+    pub noinline fn isInArranged(self: *const Tree, index: Index) bool {
+        var at = index;
+        while (at != none) : (at = self.get(at).parent) if (arranges(self.get(at).style)) return true;
+        return false;
+    }
+
     /// `style` is box `index`'s from now on.
     pub fn hearColumns(self: *Tree, allocator: Allocator, index: Index, style: *const LayoutStyle) Allocator.Error!void {
         if (columns_mod.asksFor(style)) {
@@ -1938,9 +1957,12 @@ pub const Tree = struct {
         }
         if (style.text_box.trims_start or style.text_box.trims_end) self.has_trims = true;
         if (style.display.box == .normal and style.display.outer == .run_in) self.has_run_ins = true;
-        if (ruby.isOf(&style.display)) self.has_rubies = true;
-        if (style.first_letter != .as_it_is) self.has_letters = true;
-        if (style.has_first_line) self.has_first_lines = true;
+        if (arranges(style)) {
+            self.arranged +%= 1;
+            if (ruby.isOf(&style.display)) self.has_rubies = true;
+            if (style.first_letter != .as_it_is) self.has_letters = true;
+            if (style.has_first_line) self.has_first_lines = true;
+        }
         if (style.column_span or style.break_before != .auto or style.break_after != .auto) self.breaks_columns = true;
         if (style.column_span) {
             const kept = try self.across.getOrPut(allocator, index);

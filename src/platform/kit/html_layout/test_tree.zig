@@ -317,7 +317,10 @@ pub const TestTree = struct {
     fn onLine(self: *TestTree, n: *const Node, style: LayoutStyle) LayoutStyle {
         const holder, const whose = self.line_of orelse return style;
         const its = self.at(whose);
-        const line = its.line orelse return style;
+        // (One that a test says nothing of has larger letters.)
+        var larger = its.style;
+        larger.font_size *= 1.5;
+        const line = its.line orelse if (its.style.has_first_line) &larger else return style;
         const here = box_tree.anonymousStyle(&style);
         const around = box_tree.anonymousStyle(&self.at(holder).style);
         const before = box_tree.anonymousStyle(&its.style);
@@ -334,7 +337,8 @@ pub const TestTree = struct {
 
     fn letterStyleOf(context: ?*anyopaque, of_block: LayoutNode, _: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode {
         const n = of(context).nodeOf(of_block) orelse return .none;
-        out.* = (n.letter orelse return .none).*;
+        out.* = if (n.letter) |own| own.* else if (n.style.first_letter != .as_it_is) box_tree.anonymousStyle(&n.style) else return .none;
+        if (n.letter == null) out.font_size *= 2;
         return .{ .id = of_block.id | letter_node };
     }
 

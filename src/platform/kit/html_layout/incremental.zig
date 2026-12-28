@@ -93,6 +93,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     };
     pass.tree.passes +%= 1;
     const had_columns = pass.tree.has_columns;
+    const arranged = pass.tree.arranged;
     pass.builder.read = &pass.read;
     pass.builder.seen = &pass.checked;
     defer pass.read.deinit(&doc.tree, allocator);
@@ -128,7 +129,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     reader.boxesMade(document);
     // (Nobody has said where the lines are of what was laid out while there were no columns:
     // columns.zig.)
-    if (pass.tree.has_columns and !had_columns or pass.tree.has_run_ins or pass.tree.has_rubies or pass.tree.has_letters or pass.tree.has_first_lines) return error.Whole;
+    if (pass.tree.has_columns and !had_columns or pass.tree.has_run_ins or pass.tree.arranged != arranged) return error.Whole;
     for (try table_borders.resolveAll(pass.tree, allocator, scratch)) |index| try pass.markLayout(index);
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
@@ -243,6 +244,7 @@ const Pass = struct {
             .text, .tree, .attribute, .adopted => self.is_another = true,
         }
         if (self.leavesNone()) if (self.tree.of(report.node)) |boxed| if (!try self.stands(boxed)) return;
+        if (self.tree.hasArranged()) if (self.tree.of(report.node)) |boxed| try self.meetsArranged(boxed);
         switch (report.reason) {
             .text => try self.textChanged(report.node),
             .tree => try self.childrenChanged(report.node),
@@ -267,6 +269,12 @@ const Pass = struct {
             // (Heard as it was told: Layout.boxMoved.)
             .transform => {},
         }
+    }
+
+    /// Something is another one in box `index`. A first letter, a first line and a ruby are arranged when all that is around them has its boxes, and by all of that (first_letter.zig, first_line.zig,
+    /// ruby.zig): a change in there lays out the whole document, and one beside it does not.
+    fn meetsArranged(self: *const Pass, index: Index) error{Whole}!void {
+        if (self.tree.isInArranged(index)) return error.Whole;
     }
 
     /// What the drawings of the document show of foreignObject elements is asked for
@@ -352,6 +360,7 @@ const Pass = struct {
     /// container whose lines it is in.
     fn markLayout(self: *Pass, index: Index) Error!void {
         const tree = self.tree;
+        if (tree.hasArranged()) try self.meetsArranged(index);
         const at = if (tree.get(index).isFrame()) index else tree.frameOf(index);
         if (at == none) return error.Whole;
         self.is_another = true;
@@ -2147,6 +2156,7 @@ const Pass = struct {
     fn regenerateLevel(self: *Pass, index: Index, reuse: bool) Error!void {
         const tree = self.tree;
         const allocator = self.allocator;
+        if (tree.hasArranged()) try self.meetsArranged(index);
         self.paint_order_stale = true;
         // A box whose node has another now (`stale`): it stands where its
         // node was, and the report of the node's leaving frees it -
