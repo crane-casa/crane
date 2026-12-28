@@ -276,7 +276,7 @@ fn nothingRead() !void {
     try page.settle();
     inline for (.{
         "line.className = 'pic'",
-        "line.style.color = 'red'",
+        "line.style.cursor = 'pointer'",
         // Its own animations have moved with it.
         "for (const a of moving) a.currentTime = 250; line.className = ''",
     }) |change| {

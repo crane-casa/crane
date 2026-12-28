@@ -127,7 +127,8 @@ fn arrives(comptime waits: Waits, comptime end: End) !void {
     defer web.close();
     switch (waits) {
         .for_a_connection => {
-            try web.run("for (let i = 0; i < 6; i++) fetch('/held').catch(() => {});");
+            // No-store: for one address the HTTP cache has five of the six wait for the first one's answer, 20 s at most (http_cache.zig in_flight_wait_ms).
+            try web.run("for (let i = 0; i < 6; i++) fetch('/held', { cache: 'no-store' }).catch(() => {});");
             try web.untilHeard("/held", 6);
             try web.run("start('http://last.test/last', { method: 'POST', body: 'x', keepalive: true }, '" ++ @tagName(end) ++ "')");
             try web.untilEnded(1);

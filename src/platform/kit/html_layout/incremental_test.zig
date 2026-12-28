@@ -2330,6 +2330,34 @@ test "a body put before the first one: the other's overflow is its own from then
     try testing.expectEqual(@as(f64, 200), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
 }
 
+test "no place of a box is kept once the root element has none (GitHub #2054)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var container = sized(test_tree.block(), 300, 20);
+    container.size_container = true;
+    _ = try f.tree.element(body, "div", container);
+    // (The viewport's.)
+    f.tree.at(body).style.overflow_x = .hidden;
+    f.tree.at(body).style.overflow_y = .auto;
+    try f.start();
+    const shown = f.tree.at(html).style.display;
+    for (0..3) |_| {
+        try testing.expect(f.doc().tree.viewport_body != @import("box_tree.zig").none);
+        f.tree.at(html).style.display = .{ .box = .none };
+        f.restyled(html);
+        try f.expectWhole();
+        try testing.expectEqual(@as(?[]const u8, null), f.doc().tree.strayPlace());
+        // And one round more, as where the size of the container was still to be told.
+        f.restyled(html);
+        try f.expectWhole();
+        f.tree.at(html).style.display = shown;
+        f.restyled(html);
+        try f.expectWhole();
+        try testing.expectEqual(@as(?[]const u8, null), f.doc().tree.strayPlace());
+    }
+}
+
 test "a body holds the margins and the floats in it where its overflow is its own, and that follows the root element's style and the bodies before it (CSS Overflow 3 3.1.4; GitHub #1469)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -2629,6 +2657,28 @@ test "what is written in a pseudo-element that is a table, a flex or a grid cont
             try testing.expectEqual(layouts, f.doc().tree.layouts);
             try testing.expectEqual(visits, f.visits());
         }
+    }
+}
+
+test "a pseudo-element with display: contents has no box, and what is written in it is a text of its element's (GitHub #1946)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "div", test_tree.block());
+    var style = test_tree.block();
+    style.display.box = .contents;
+    const before = try f.tree.pseudo(p, .before, "XX", style);
+    _ = try f.tree.text(p, "XX");
+    try f.start();
+    for ([_][]const u8{ "XX", "XX XXX", "", "X" }) |written| {
+        f.tree.at(before).text = written;
+        f.restyled(p);
+        try f.expectWhole();
+        // Another style of the element's that is none to a layout: nothing is laid out again.
+        const layouts = f.doc().tree.layouts;
+        f.restyled(p);
+        try f.expectWhole();
+        try testing.expectEqual(layouts, f.doc().tree.layouts);
     }
 }
 

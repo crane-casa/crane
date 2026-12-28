@@ -37,7 +37,7 @@
 //!   script of the page's or of Crane's is asked for it (GitHub #1416).
 //! - CONSOLE: Crane's console is the Console Standard's namespace, not V8's,
 //!   so V8 never sees a console call. Each realm keeps V8's own console object
-//!   (interface_bindings.registerNamespacesGeneric, -Dcdp), and the Logger
+//!   (interface_bindings.installNamespaces, -Dcdp), and the Logger
 //!   step calls its method with the same arguments (`consoleMessage`): V8's
 //!   console delegate - the inspector's V8Console - stores and reports the
 //!   message exactly as Chrome's does.

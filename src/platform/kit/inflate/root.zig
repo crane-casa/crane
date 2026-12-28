@@ -32,6 +32,7 @@
 
 const std = @import("std");
 const invariant = @import("invariant");
+const hot = invariant.hot;
 
 /// zlib's own inflate, for the platform's deflate_decoding capability (HTTP
 /// content codings; why it sits beside this one: zlib.zig's comment).
@@ -192,8 +193,8 @@ const Huffman = struct {
 /// do not have: a code longer than an index, the block's end, and a code that
 /// means nothing. The careful way reads those.
 const Tables = struct {
-    /// Literals: `literal`, how many in bits 24 and 25, the first in bits 8 to
-    /// 15 and the second in bits 16 to 23. A length: as a distance.
+    /// Literals: how many in bits 30 and 31, the first in bits 8 to 15 and the
+    /// second in bits 16 to 23. A length: as a distance, with nothing up there.
     literals: [1 << literal_bits]u32,
     /// The least that it can be in bits 16 to 31; the length of its code in
     /// bits 8 to 15, so that its extra bits are those of the lowest byte above
@@ -202,7 +203,8 @@ const Tables = struct {
 
     const literal_bits = 12;
     const distance_bits = 10;
-    const literal = 1 << 31;
+    const one_literal = 1 << 30;
+    const two_literals = 2 << 30;
 
     /// Reads the codes that `Huffman.build` accepted.
     fn build(self: *Tables, literals: *const Huffman, distances: *const Huffman) void {
@@ -215,26 +217,26 @@ const Tables = struct {
         var many: [literal_bits + 1]u16 = undefined;
         var known: u16 = 0;
         var code: u16 = 0;
-        var next: u16 = 0;
+        var symbols: u16 = 0;
         for (1..literal_bits + 1) |len_| {
             const len: u5 = @intCast(len_);
             const half = @as(usize, 1) << (len - 1);
             @memcpy(self.literals[half..][0..half], self.literals[0..half]);
             code <<= 1;
             first[len] = known;
-            for (literals.symbol[next..][0..literals.count[len]]) |symbol| {
+            for (literals.symbol[symbols..][0..literals.count[len]]) |symbol| {
                 const bits = reversed(code, len);
                 code += 1;
                 self.literals[bits] = if (symbol < 256) single: {
                     codes[known] = bits;
                     known += 1;
-                    break :single @as(u32, literal) | 1 << 24 | @as(u32, symbol) << 8 | len;
+                    break :single @as(u32, one_literal) | @as(u32, symbol) << 8 | len;
                 } else if (symbol == 256 or symbol - 257 >= length_base.len)
                     0
                 else
                     entryOf(length_base[symbol - 257], length_extra[symbol - 257], len);
             }
-            next += literals.count[len];
+            symbols += literals.count[len];
             many[len] = known - first[len];
             // Two literals that take so many bits together. Symbols of one
             // length are in order, so the literals among them come first.
@@ -244,25 +246,30 @@ const Tables = struct {
                 const b_codes = codes[first[b_len]..][0..many[b_len]];
                 const b_symbols = literals.symbol[startOf(literals, b_len)..][0..many[b_len]];
                 for (codes[first[a_len]..][0..many[a_len]], literals.symbol[startOf(literals, a_len)..][0..many[a_len]]) |a_code, a| {
-                    const both = @as(u32, literal) | 2 << 24 | @as(u32, a) << 8 | len;
+                    const both = @as(u32, two_literals) | @as(u32, a) << 8 | len;
                     for (b_codes, b_symbols) |b_code, b|
                         self.literals[a_code | @as(usize, b_code) << @intCast(a_len)] = both | @as(u32, b) << 16;
                 }
             }
         }
         code = 0;
-        next = 0;
+        symbols = 0;
         for (1..distance_bits + 1) |len_| {
             const len: u5 = @intCast(len_);
             const half = @as(usize, 1) << (len - 1);
             @memcpy(self.distances[half..][0..half], self.distances[0..half]);
             code <<= 1;
-            for (distances.symbol[next..][0..distances.count[len]]) |symbol| {
+            for (distances.symbol[symbols..][0..distances.count[len]]) |symbol| {
                 self.distances[reversed(code, len)] = if (symbol < distance_base.len) entryOf(distance_base[symbol], distance_extra[symbol], len) else 0;
                 code += 1;
             }
-            next += distances.count[len];
+            symbols += distances.count[len];
         }
+    }
+
+    /// What the next bits, the lowest of `buffer`, mean.
+    fn next(self: *const Tables, buffer: u64) callconv(hot) u32 {
+        return self.literals[@as(usize, @truncate(buffer)) & (self.literals.len - 1)];
     }
 
     /// Where the symbols whose codes have `len` bits begin.
@@ -458,10 +465,11 @@ const Inflater = struct {
         return false;
     }
 
-    /// What one turn of `byTables` writes at most: four look-ups of two
-    /// literals, or fewer and the longest copy; and what `copyBack` writes
-    /// beyond the end of one.
-    const turn_room = 8 + 258 + copy_step;
+    /// What one turn of `byTables` writes at most: literals of a bit or more each
+    /// for all the bits that it has, one byte beyond the last of them, and the
+    /// longest copy; and what `copyBack` writes beyond the end of one.
+    const turn_room = turn_literals + 1 + 258 + copy_step;
+    const turn_literals = 64;
     const copy_step = 16;
 
     /// Symbols by `tables`, until one that they do not have, or until the input
@@ -474,48 +482,53 @@ const Inflater = struct {
         var buffer = self.bits.buffer;
         var count: u32 = self.bits.count;
         var written = self.written;
-        turns: while (input.len - pos >= 8 and out.len - written >= turn_room) {
+        while (input.len - pos >= 16 and out.len - written >= turn_room) {
             const room = out[written..][0..turn_room];
-            // 56 bits at least: whole bytes, the last of them perhaps loaded
-            // again by the next turn, over the same bits.
-            buffer |= std.mem.readInt(u64, input[pos..][0..8], .little) << @intCast(count);
-            pos += (63 - count) >> 3;
-            count |= 56;
+            refill(input[pos..][0..8], &buffer, &pos, &count);
+            // Literals for as long as there are bits for a whole index: for four of
+            // them there always are. (A release asks every sum whether it goes over,
+            // and there are a million of these in a photograph: those that cannot
+            // are said to wrap.)
             var literals: usize = 0;
-            const entry = entry: for (0..4) |looked| {
-                const entry = tables.literals[@as(usize, @truncate(buffer)) & (tables.literals.len - 1)];
-                if (entry & Tables.literal == 0) {
-                    if (looked > 0 and entry != 0) {
-                        // A length and its distance take up to 48 bits.
-                        if (input.len - pos < 8) {
-                            written += literals;
-                            break :turns;
-                        }
-                        buffer |= std.mem.readInt(u64, input[pos..][0..8], .little) << @intCast(count);
-                        pos += (63 - count) >> 3;
-                        count |= 56;
-                    }
-                    break :entry entry;
+            var entry: u32 = 0;
+            turn: {
+                inline for (0..4) |_| {
+                    entry = tables.next(buffer);
+                    if (entry >> 30 == 0) break :turn;
+                    writeLiterals(room, &literals, entry, &buffer, &count);
                 }
-                // Two bytes, of which the second may be nothing yet.
-                std.mem.writeInt(u16, room[literals & 7 ..][0..2], @truncate(entry >> 8), .little);
-                literals += entry >> 24 & 3;
-                buffer >>= @truncate(entry);
-                count -= entry & 0xff;
-            } else {
+                while (count >= Tables.literal_bits) {
+                    entry = tables.next(buffer);
+                    if (entry >> 30 == 0) break :turn;
+                    writeLiterals(room, &literals, entry, &buffer, &count);
+                }
                 written += literals;
                 continue;
-            };
+            }
             written += literals;
             if (entry == 0) break;
+            // A length takes up to 17 bits, and a distance up to 23.
+            if (count < 40) refill(input[pos..][0..8], &buffer, &pos, &count);
+            // Nothing of it is taken before all of it is known to be good.
+            const before_it = .{ buffer, count };
             const length = Tables.valueOf(entry, buffer);
-            const after = buffer >> @truncate(entry);
-            const distance_entry = tables.distances[@as(usize, @truncate(after)) & (tables.distances.len - 1)];
-            const distance = Tables.valueOf(distance_entry, after);
-            if (distance_entry == 0 or distance > written) break;
-            buffer = after >> @truncate(distance_entry);
-            count -= (entry & 0xff) + (distance_entry & 0xff);
-            copyBack(room[literals..], out[written - distance ..], distance, length);
+            buffer >>= @truncate(entry);
+            count -%= entry & 0xff;
+            const distance_entry = tables.distances[@as(usize, @truncate(buffer)) & (tables.distances.len - 1)];
+            const distance = Tables.valueOf(distance_entry, buffer);
+            if (distance_entry == 0 or distance > written) {
+                buffer, count = before_it;
+                break;
+            }
+            buffer >>= @truncate(distance_entry);
+            count -%= distance_entry & 0xff;
+            const to = out[written..][0 .. 258 + copy_step];
+            const from = out[written - distance ..][0 .. 258 + copy_step];
+            // Most of them are short.
+            if (distance >= copy_step) {
+                to[0..copy_step].* = from[0..copy_step].*;
+                if (length > copy_step) copyBack(to[copy_step..], from[copy_step..], distance, length - copy_step);
+            } else copyBack(to, from, distance, length);
             written += length;
         }
         self.bits.pos = pos;
@@ -524,10 +537,27 @@ const Inflater = struct {
         self.written = written;
     }
 
+    /// The literals of `entry`: two bytes, of which the second may be nothing yet.
+    fn writeLiterals(room: *[turn_room]u8, literals: *usize, entry: u32, buffer: *u64, count: *u32) callconv(hot) void {
+        const to: *align(1) u16 = @ptrCast(room[literals.* & (turn_literals - 1) ..][0..2]);
+        to.* = std.mem.nativeToLittle(u16, @truncate(entry >> 8));
+        literals.* +%= entry >> 30;
+        buffer.* >>= @truncate(entry);
+        count.* -%= entry & 0xff;
+    }
+
+    /// Bits for a turn, 56 at least: whole bytes, the last of them perhaps loaded
+    /// again by the next one, over the same bits.
+    fn refill(next: *const [8]u8, buffer: *u64, pos: *usize, count: *u32) callconv(hot) void {
+        buffer.* |= std.mem.readInt(u64, next, .little) << @truncate(count.*);
+        pos.* += (63 - (count.* & 63)) >> 3;
+        count.* |= 56;
+    }
+
     /// Copies `length` bytes from `from` to `to`, which begins `distance`
     /// bytes after it, as if one after the other. It writes whole steps, the
     /// last of them perhaps beyond the end.
-    inline fn copyBack(to: []u8, from: []const u8, distance: usize, length: usize) void {
+    fn copyBack(to: []u8, from: []const u8, distance: usize, length: usize) void {
         if (distance >= copy_step) {
             var at: usize = 0;
             while (at < length) : (at += copy_step) to[at..][0..copy_step].* = from[at..][0..copy_step].*;
@@ -565,6 +595,22 @@ fn fillLikeAnImage(random: std.Random, out: []u8, kind: u8) void {
         2 => for (out) |*byte| {
             byte.* = @as(u8, @ctz(random.int(u64) | 1 << 40)) * 5;
         },
+        // Copies of every length between literals of few bits, so that each comes at any place of a load.
+        3 => {
+            var at: usize = 0;
+            while (at < out.len) {
+                for (0..random.uintAtMost(usize, 9)) |_| {
+                    if (at == out.len) return;
+                    out[at] = @ctz(random.int(u16) | 1 << 9);
+                    at += 1;
+                }
+                const len = @min(out.len - at, random.uintAtMost(usize, 255) + 3);
+                if (at == 0) continue;
+                const back = random.uintLessThan(usize, @min(at, 32768)) + 1;
+                for (out[at..][0..len], 0..) |*byte, i| byte.* = out[at + i - back];
+                at += len;
+            }
+        },
         // A gradient's filtered rows, with noise now and then.
         else => for (out, 0..) |*byte, i| {
             byte.* = if (random.uintLessThan(u8, 9) == 0) random.int(u8) else @truncate(i / 640);
@@ -587,11 +633,11 @@ test "a block read by tables gives what one read a bit at a time does: whole, cu
     defer allocator.free(window);
     const compress = try allocator.create(flate.Compress);
     defer allocator.destroy(compress);
-    for (0..12) |round| {
-        fillLikeAnImage(random, data, @intCast(round % 4));
+    for (0..15) |round| {
+        fillLikeAnImage(random, data, @intCast(round % 5));
         var stream: std.Io.Writer.Allocating = try .initCapacity(allocator, 1 << 16);
         defer stream.deinit();
-        compress.* = try .init(&stream.writer, window, .zlib, if (round < 4) .default else if (round < 8) .fastest else .best);
+        compress.* = try .init(&stream.writer, window, .zlib, if (round < 5) .default else if (round < 10) .fastest else .best);
         // Several blocks now and then: a flush ends one.
         var from: usize = 0;
         while (from < data.len) {

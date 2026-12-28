@@ -1443,6 +1443,8 @@ const Pass = struct {
                         continue;
                     }
                     const boxed = tree.of(pseudo) orelse {
+                        // What is written in one with `display: contents` is a text of the element's, and no box is its own.
+                        if (self.reader.style(pseudo, &value) and value.display.box == .contents) continue;
                         if (self.isBoxless(index, pseudo, slot, &value)) {
                             if (slot == 0 and value.list_style_position == .outside and !std.meta.eql(box_tree.Marker.of(&value, tree.spaceOf(tree.insideOf(index))), tree.markers.get(tree.insideOf(index))))
                                 std.debug.panic("html_layout: styleChanged answered unchanged for a list item whose marker is as high as another", .{});

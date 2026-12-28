@@ -35,11 +35,7 @@ pub fn told(allocator: Allocator, bytes: []const u8, source: Source) Allocator.E
     if (source.page == null and (kind == .none and source.charset.len == 0 or !isText(bytes, encoding, is_utf8))) {
         return .{ .text = try base64(allocator, bytes), .base64 = true };
     }
-    const text = encodings.decode(allocator, bytes, encoding) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return .{ .text = try base64(allocator, bytes), .base64 = true },
-    };
-    return .{ .text = text, .base64 = false };
+    return .{ .text = try encodings.decode(allocator, bytes, encoding), .base64 = false };
 }
 
 pub fn base64(allocator: Allocator, bytes: []const u8) Allocator.Error![]u8 {

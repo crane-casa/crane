@@ -26,9 +26,13 @@ pub const KeepAliveServer = struct {
     pub const held_path = "/held";
 
     pub fn start(allocator: Allocator, group: u32) !*KeepAliveServer {
+        return startOn(allocator, group, .{});
+    }
+
+    pub fn startOn(allocator: Allocator, group: u32, where: LoopbackListener.Options) !*KeepAliveServer {
         const self = try allocator.create(KeepAliveServer);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .group = group, .listener = try LoopbackListener.open(.{}) };
+        self.* = .{ .allocator = allocator, .group = group, .listener = try LoopbackListener.open(where) };
         errdefer self.listener.close();
         self.thread = try std.Thread.spawn(.{}, acceptLoop, .{self});
         return self;

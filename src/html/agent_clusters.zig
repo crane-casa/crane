@@ -67,6 +67,21 @@ pub fn agentClusterOf(host: ?*anyopaque, realm: runtime.Context) u64 {
     return 0;
 }
 
+/// engine.HostHooks.scriptPartition for the agents Crane makes: the storage key for non-storage purposes of `realm`'s settings
+/// object - its origin, its top-level site and whether a document above it is of another site, with an opaque origin's identity -
+/// which is what the web keeps apart from the rest. Null for a realm with no such key, and where the identity of an opaque origin
+/// is not known: another's might read the same.
+pub fn scriptPartitionOf(_: ?*anyopaque, realm: runtime.Context) ?[]const u8 {
+    const record = realm.getRealm() orelse return null;
+    const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return null));
+    const serialized = (dom.global_settings.serializedStorageKeyOf(global) catch return null) orelse return null;
+    if (std.mem.indexOf(u8, serialized, "null") == null) return serialized;
+    const key = (dom.global_settings.storageKeyForNonStoragePurposesOf(global) catch return null) orelse return null;
+    if (std.mem.eql(u8, key.origin, "null") and key.origin_nonce == null) return null;
+    if (std.mem.eql(u8, key.top_level_site, "null") and key.top_level_nonce == null) return null;
+    return serialized;
+}
+
 /// HTML's cross-origin isolated capability of the relevant settings object.
 pub fn crossOriginIsolatedCapability(_: ?*anyopaque, realm: runtime.Context) bool {
     const record = realm.getRealm() orelse return false;

@@ -116,6 +116,7 @@ src/webidl/impls/ResizeObserver*.zig	observers.resize-construct	observers
 src/webidl/impls/IntersectionObserver*.zig	observers.intersection-construct	observers
 src/webidl/impls/HTMLIFrameElement.zig	frames.*,storage.local-set-listened,timers.post-message-frame,timers.set-timeout-batch-frame	frames
 src/webidl/impls/Message*.zig	timers.*,workers.*	MessageChannel, postMessage
+src/webidl/impls/*Canvas*.zig	canvas.*,images.*,dom.*	the canvas element and its contexts
 src/webidl/impls/HTMLImageElement.zig	images.*	images
 src/webidl/impls/Image*.zig	images.*	images
 src/webidl/impls/AbortSignal.zig	signals.*,events.*,fetch.*,streams.*	abort: the signal, an event target like any other
@@ -165,6 +166,7 @@ src/devtools/domains/accessibility.zig	a11y.*	the Accessibility domain, as take_
 src/dom/style/**	style.*,dom.*	the cascade, computed style, invalidation
 src/dom/abort_algorithms.zig	signals.*,events.*,fetch.*,streams.*	signal abort: the reason, the algorithms, the signals that follow
 src/dom/dom_exceptions.zig	exceptions.*	what makes a DOMException for a call that fails
+src/dom/canvas_*.zig	canvas.*,images.*	drawing on a canvas, and the pictures put on it
 src/css/**	style.*,dom.*,query.*	parsing and the cascade
 src/selector/**	style.*,dom.*,query.*	selector matching: querySelector, matches, the cascade
 src/quirks/**	style.*,dom.*,query.*	quirks-mode selector and style rules
