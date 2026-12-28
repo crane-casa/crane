@@ -48,10 +48,11 @@
 //! Whether the program that was linked of the parts has every function of theirs
 //! (linked.zig).
 //!
-//!   llvm_parts stays --in=<directory> -- <zig> <directory of its library> <its global cache>
+//!   llvm_parts stays --in=<directory> [--say] -- <zig> <directory of its library> <its global cache>
 //!
 //! Edits a small program in the directory several times, and compares what a compiler that stays
-//! makes of it with what one does from nothing (stays_check.zig).
+//! makes of it with what one does from nothing (stays_check.zig). It says how much of the program is
+//! another one after each edit when it finds a fault, or is asked to.
 //!
 //!   llvm_parts reports --program=<made whole> --program=<made in parts> --part=<object>...
 //!
@@ -94,6 +95,7 @@ pub fn main(init: std.process.Init) !void {
     _ = args.next();
     var object = false;
     var keeps = false;
+    var says = false;
     var question: ?enum { linked, reports, stays } = null;
     // Where the compiler that stays is found, and the socket of the one that this process is for.
     var stay_in: ?[]const u8 = null;
@@ -120,6 +122,8 @@ pub fn main(init: std.process.Init) !void {
             question = .reports;
         } else if (std.mem.eql(u8, a, "stays")) {
             question = .stays;
+        } else if (std.mem.eql(u8, a, "--say")) {
+            says = true;
         } else if (std.mem.startsWith(u8, a, "--program=")) {
             try programs.append(arena, a["--program=".len..]);
         } else if (std.mem.startsWith(u8, a, "--least=")) {
@@ -146,8 +150,11 @@ pub fn main(init: std.process.Init) !void {
     }
     if (question) |asked| {
         if (asked != .stays) return compare(arena, io, asked == .reports, programs.items, parts.items);
-        if (directory == null or argv.items.len != 3) fail("usage: llvm_parts stays --in=<directory> -- <zig> <directory of its library> <its global cache>", .{});
-        if (try @import("stays_check.zig").run(arena, io, try std.process.executablePathAlloc(io, arena), directory.?, argv.items)) |fault| fail("{s}", .{fault});
+        if (directory == null or argv.items.len != 3) fail("usage: llvm_parts stays --in=<directory> [--say] -- <zig> <directory of its library> <its global cache>", .{});
+        var said: std.ArrayList(u8) = .empty;
+        const fault = try @import("stays_check.zig").run(arena, io, try std.process.executablePathAlloc(io, arena), directory.?, argv.items, &said);
+        if (says or fault != null) std.debug.print("{s}", .{said.items});
+        if (fault) |words| fail("{s}", .{words});
         return;
     }
     if (keeps) {

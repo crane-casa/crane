@@ -10104,6 +10104,9 @@ pub fn build(b: *std.Build) void {
     // every suite of the sanitizer build failed its check
     // (tools/thread_local_size_scope.zig, pinned by the tool's tests). The
     // plain build checks the same executables against the budget.
+    //
+    // Nor under -Dstay where the test programs are patched: it would have the
+    // compiler make each of them once more, from nothing, to be read here.
     if (!programs_are_patched and thread_local_size_scope.checksTestExecutables(.{ .sanitize_thread = launch.sanitize_thread })) {
         for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
             const thread_local_check = b.addRunArtifact(thread_local_size_exe);

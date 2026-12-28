@@ -103,8 +103,8 @@ const edits = [_]Edit{
 };
 
 /// `argv`: the compiler, the directory of its library and its global cache. `work`: a directory for
-/// the program and the caches.
-pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8) !?[]const u8 {
+/// the program and the caches. `said`: a line for each edit that came out right.
+pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, said: *std.ArrayList(u8)) !?[]const u8 {
     try Io.Dir.cwd().createDirPath(io, work);
     const stay_in = try std.fs.path.join(arena, &.{ work, "stay" });
     defer end(arena, io, stay_in) catch {};
@@ -134,7 +134,7 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         if (others > edit.changed) return try std.fmt.allocPrint(arena, "after \"{s}\" {d} of {d} parts are others, and at most {d} should be", .{ edit.said, others, parts, edit.changed });
         // A part that says what it said before is neither made nor compared again (known.zig).
         if (stayed.?.made != others) return try std.fmt.allocPrint(arena, "after \"{s}\" {d} parts were made again, and {d} are others", .{ edit.said, stayed.?.made, others });
-        std.debug.print("llvm_parts: {s}: {d} of {d} parts for LLVM\n", .{ edit.said, others, parts });
+        try said.print(arena, "llvm_parts: {s}: {d} of {d} parts for LLVM\n", .{ edit.said, others, parts });
         for ([_][]const u8{ "stayed", "fresh" }) |who| try Io.Dir.cwd().deleteTree(io, try std.fmt.allocPrint(arena, "{s}/{s}-{d}", .{ work, who, number }));
     }
     return null;
