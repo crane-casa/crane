@@ -200,9 +200,6 @@ pub fn inside(own: *const LayoutStyle, space: Turn, role: box_tree.HtmlRole) Lay
     var turned = own.*;
     turnStyle(&turned, space);
     var out = box_tree.anonymousStyle(&turned);
-    // (Its lines are the box's own; of one around that trims its own nothing goes off these, whose first is beside what that has first. Chrome 160 does it at the edges of the one around.)
-    out.text_box_trim_start = own.text_box_trim_start;
-    out.text_box_trim_end = own.text_box_trim_end;
     if (own.display.box == .normal and framesInside(role, own.display.inner, own)) {
         out.border = turned.border;
         out.border_hidden = turned.border_hidden;

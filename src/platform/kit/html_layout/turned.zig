@@ -37,10 +37,10 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
         const said = known orelse level.usedHeight(ctx, index, available, try lineWithin(ctx, index, own, .{ available.width, available.height }));
         const line = try heldByLines(ctx, index, own, try longEnough(ctx, own, said), .{ available.width, available.height });
         tree.itemOf(own).?.offered = .{ .width = line, .height = width, .definite = !by_contents, .tracks = tree.subgridNumber(own) };
-        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else width, .baseline = available.baseline }, .normal);
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else width, .baseline = available.baseline, .trims = ownTrims(tree.get(index).style) }, .normal);
     } else {
         tree.itemOf(own).?.offered = .{ .width = width, .height = block.optional(known), .definite = known != null, .tracks = tree.subgridNumber(own) };
-        _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = known, .baseline = available.baseline }, .normal);
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = width, .height = known, .baseline = available.baseline, .trims = level.child_available.trims }, .normal);
     }
     const box = tree.get(own);
     const size = turn.size(.{ .width = box.width, .height = box.height });
@@ -50,6 +50,12 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
     box.y = if (turn.from_below) height - size.height else 0;
     // (What is before the side that the box around it is scrolled from counts for nothing in it, and that is where this one stands there: `fragments.extent`.)
     tree.invalidateOverflow(own);
+}
+
+/// What is trimmed of lines that go down in lines that go across, or the other way: what `text-box-trim` of their own box says. That of a box around it is of the first and the last line of
+/// that, whose edges are at other sides of this one.
+fn ownTrims(style: *const platform.LayoutStyle) box_tree.Trims {
+    return .{ .start = style.text_box_trim_start, .end = style.text_box_trim_end };
 }
 
 /// How wide the content box of box `index` is at the least and at the most by what is in its turned box. Where its line is then says `Tree.askedBaselineOf`, for who names the one that
@@ -63,7 +69,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.Asked
     // Its layout is that of the box around it, which may not be laid out again for a question: it has what it had then.
     const box = tree.get(own);
     const is_current = box.flags.laid_out and !box.flags.needs_layout and !std.math.isNan(box.cache.width);
-    const was: block.Available = .{ .width = box.cache.width, .height = block.numberOrNull(box.cache.height), .baseline = box.more.asked };
+    const was: block.Available = .{ .width = box.cache.width, .height = block.numberOrNull(box.cache.height), .baseline = box.more.asked, .trims = tree.trimsOf(own) };
     const offered, const given = .{ record.offered, record.given };
     record.offered = .{ .by_contents = true };
     defer tree.itemOf(own).?.offered = offered;
@@ -84,7 +90,7 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?box_tree.Asked
     const question: box_tree.Item.Across = .{ .available_width = 0, .height = line, .asked = asked orelse tree.itemOf(own).?.across.asked, .tracks = tree.subgridNumber(own) };
     if (!tree.itemOf(own).?.across.isOf(&question)) {
         tree.itemOf(own).?.offered = .{ .width = line, .by_contents = true, .tracks = question.tracks };
-        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = question.asked }, .normal);
+        _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = null, .baseline = question.asked, .trims = ownTrims(style) }, .normal);
         tree.itemOf(own).?.across = .{ .available_width = 0, .height = line, .asked = question.asked, .tracks = question.tracks, .width = tree.get(own).height, .baseline = tree.get(own).baseline };
     }
     // (Of a list box as many rows as it shows: the boxes are as that layout left them, or as the last one did that asked the same.)
