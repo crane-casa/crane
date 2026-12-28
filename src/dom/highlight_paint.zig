@@ -11,6 +11,7 @@ const runtime = @import("runtime");
 const boundary_points = @import("boundary_points.zig");
 const bridge = @import("instance_bridge.zig");
 const character_data = @import("character_data.zig");
+const element_data = @import("element_data.zig");
 const range_boundaries = @import("range_boundaries.zig");
 const tree_helpers = @import("tree_helpers.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -22,6 +23,7 @@ const Instance = runtime.Instance;
 pub const Highlights = struct {
     allocator: Allocator,
     layers: std.ArrayList(Layer) = .empty,
+    /// Those of a text, and one for a picture that is in a range as a whole.
     texts: std.AutoHashMapUnmanaged(*const NodeBase, std.ArrayList(Part)) = .empty,
 
     pub const Layer = struct {
@@ -108,6 +110,10 @@ pub const Highlights = struct {
                     try found.value_ptr.append(self.allocator, .{ .layer = layer, .from = @intCast(from), .to = @intCast(to) });
                 }
                 if (node == last) return;
+            } else if (node.node_type == NodeBase.ELEMENT_NODE and node.firstChild() == null and isPicture(node)) {
+                const found = try self.texts.getOrPut(self.allocator, node);
+                if (!found.found_existing) found.value_ptr.* = .empty;
+                try found.value_ptr.append(self.allocator, .{ .layer = layer, .from = 0, .to = 1 });
             }
             at = node.firstChild() orelse behind(node);
         }
@@ -154,6 +160,14 @@ fn registryOf(document: *Instance) ?*Instance {
     const held = engine.tracedValue(window, .{ .name = "CSS.highlights" }) orelse return null;
     defer held.release();
     return engine.convertToPlatformObject(document.ctx, held.value);
+}
+
+/// An element that is seen as one picture, whatever comes.
+fn isPicture(node: *NodeBase) bool {
+    const data = element_data.ofNode(node) orelse return false;
+    return for ([_][]const u8{ "img", "canvas", "video" }) |name| {
+        if (data.name.is(.html, name)) break true;
+    } else false;
 }
 
 fn isText(node: *const NodeBase) bool {

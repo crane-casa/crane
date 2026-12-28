@@ -290,3 +290,11 @@ fn tracks() !void {
 test "a grid whose lines go down answers for its tracks, and a subgrid whose lines do for its lines" {
     try helpers.onFreshThread(tracks);
 }
+
+fn inherited() !void {
+    try answers("smallInherited()", "180");
+}
+
+test "an element that has its parent's scroll margin comes into view with it" {
+    try helpers.onFreshThread(inherited);
+}

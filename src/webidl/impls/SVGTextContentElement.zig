@@ -82,8 +82,7 @@ pub fn call_getStartPositionOfChar(instance: *runtime.Instance, charnum: u32) an
     const at = at: {
         const asked = (try lettersOf(instance)) orelse return error.IndexSizeError;
         defer asked.deinit();
-        const letter = try letterAt(asked, charnum);
-        break :at [2]f64{ letter.x, letter.y };
+        break :at (try letterAt(asked, charnum)).startOf(asked.letters.text.mode);
     };
     return pointOf(instance, at);
 }

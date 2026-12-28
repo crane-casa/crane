@@ -3422,6 +3422,11 @@ pub const LetterWriter = extern struct {
         /// By how much it is wider than its font has it, and higher, from there.
         wider: f64 = 1,
         taller: f64 = 1,
+        /// It runs from right to left: it begins at its right end, which is where it is said to be then.
+        goes_left: bool = false,
+        /// The letters before it and behind it in its text, which it may be joined to; 0 for none.
+        before: u32 = 0,
+        behind: u32 = 0,
     };
 
     pub const Ink = extern struct {

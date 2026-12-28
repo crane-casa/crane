@@ -14,6 +14,7 @@ const upright = @import("upright.zig");
 const capitals = @import("capitals.zig");
 const emoji = @import("emoji.zig");
 const machine_fonts = @import("machine_fonts.zig");
+const mirrored = @import("mirrored.zig").mirrored;
 const inline_layout = @import("inline.zig");
 const TextLine = inline_layout.TextLine;
 
@@ -441,7 +442,7 @@ pub const Writer = struct {
             blanks = 0;
             if (middle) |own| if (is_upright) own.stand(&placed, its.font.file.advanceOf(glyph) * placed.size, font.advance(first.character)) else own.turn(&placed);
             const is_mark = stands != .no or page_text.Drawn.isMark(first.character);
-            const follows = is_mark and all.items.len != 0 and i > 1 and row[i - 2].shown.ptr + row[i - 2].shown.len == first.shown.ptr;
+            const follows = is_mark and all.items.len != 0 and i > 1 and isBeside(&row[i - 2], first);
             if (stands == .no) base = null;
             if (!follows) under = null else if (under == null) under = all.items.len - 1;
             if (follows and base == null and stands == .above) dotless(&all.items[all.items.len - 1]);
@@ -611,7 +612,11 @@ pub const Writer = struct {
 
     /// Whether `b` is behind `a` in the text.
     fn isBeside(a: *const page_text.Drawn.Letter, b: *const page_text.Drawn.Letter) bool {
-        return a.shown.ptr + a.shown.len == b.shown.ptr;
+        if (a.shown.ptr + a.shown.len == b.shown.ptr) return true;
+        // (Marks on one letter that were put in order: `marksInOrder`.)
+        const marks = glyphs.arabic_marks;
+        const near = @intFromPtr(a.shown.ptr) -| @intFromPtr(b.shown.ptr) < 64 and @intFromPtr(b.shown.ptr) -| @intFromPtr(a.shown.ptr) < 64;
+        return near and (marks.classOf(a.character) != 0 or marks.classOf(b.character) != 0);
     }
 
     /// The shape of letter `at` of `row`, by the nearest characters on both sides of it in its text that are no marks: also by those that nothing is seen of (U+200D, U+200C), and by one on the next line
@@ -1161,12 +1166,14 @@ pub const Writer = struct {
             const shown = letter.text.slice();
             self.shown = shown;
             self.has_guessed = false;
+            self.beside = .{ @intCast(@min(letter.before, 0x10FFFF)), @intCast(@min(letter.behind, 0x10FFFF)) };
+            defer self.beside = .{ 0, 0 };
             const turns = letter.turn != 0 or letter.wider != 1 or letter.taller != 1;
             if (turns) {
                 try run.end();
                 try self.to.add(.transform, turnedAt(letter));
             }
-            const x = if (turns) 0 else letter.x;
+            const x = (if (turns) 0 else letter.x) - if (letter.goes_left) font.width(shown) else 0;
             const y = if (turns) 0 else letter.y;
             // (A mark stands where the letter before it ends, and goes from there to where the font has it on that.)
             var row: std.ArrayList(page_text.Drawn.Letter) = .empty;
@@ -1175,7 +1182,7 @@ pub const Writer = struct {
             while (at < shown.len) {
                 const from = at;
                 const character = text_metrics.decoded(shown, &at);
-                try row.append(self.scratch, .{ .character = character, .x = x + width, .y = y, .shown = shown[from..at], .begins_line = false });
+                try row.append(self.scratch, .{ .character = if (letter.goes_left) mirrored(character) else character, .x = x + width, .y = y, .shown = shown[from..at], .begins_line = false, .goes_left = letter.goes_left });
                 width += font.width(shown[from..at]);
             }
             var placed: std.ArrayList(Placed) = .empty;

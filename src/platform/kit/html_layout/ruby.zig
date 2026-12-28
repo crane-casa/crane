@@ -14,6 +14,7 @@ const block_layout = @import("block.zig");
 const box_tree = @import("box_tree.zig");
 const inline_layout = @import("inline.zig");
 const justified = @import("justified.zig");
+const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
 const platform = @import("platform");
 
@@ -32,6 +33,11 @@ pub fn isOf(display: *const platform.LayoutDisplay) bool {
         },
         else => false,
     };
+}
+
+/// Whether it is a base or a text, in which a part of a ruby is as loose as anywhere else.
+pub fn isPartOfContent(display: *const platform.LayoutDisplay) bool {
+    return display.box == .internal and (display.internal == .ruby_base or display.internal == .ruby_text);
 }
 
 /// Whether that is the base or a text of one column, in the block that is its place there.
@@ -152,11 +158,26 @@ pub fn arrange(b: *Builder, index: Index) Allocator.Error!void {
         .bases => {
             if (one.levels.items.len != 0) try one.end(b, index);
             const own = try b.takeChildren(kid);
-            for (own, 0..) |each, k| {
-                if (kindOf(b, each) != .white) {
+            // (What is in no base is in one of nobody's, with all that is beside it.)
+            var is_open = false;
+            for (own, 0..) |each, k| switch (kindOf(b, each)) {
+                .white => {
+                    const goes_on = is_open and k + 1 != own.len and kindOf(b, own[k + 1]) == .other;
+                    if (goes_on) {
+                        try one.bases.items[one.bases.items.len - 1].append(scratch, each);
+                    } else if (k != 0 and k + 1 != own.len) {
+                        one.space = each;
+                    } else tree.freeSubtree(b.allocator, each);
+                },
+                .other => {
+                    if (is_open) try one.bases.items[one.bases.items.len - 1].append(scratch, each) else try one.base(scratch, each);
+                    is_open = true;
+                },
+                .base, .bases, .note, .notes => {
                     try one.base(scratch, each);
-                } else if (k != 0 and k + 1 != own.len) one.space = each else tree.freeSubtree(b.allocator, each);
-            }
+                    is_open = false;
+                },
+            };
             tree.freeSubtree(b.allocator, kid);
             one.is_open = false;
             one.is_noting = false;
@@ -377,13 +398,14 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Note, base_sty
         note_value.text_indent = .fixed(0);
         note_value.step_count = 0;
         // (Two margins below zero that meet are the larger one: each block has what is between it and the next.)
-        if (is_first) note_value.margin[0] = .fixed(-leading[0]);
+        const edges = edgesOf(style);
+        note_value.margin[0] = .fixed(edges[0] - if (is_first) leading[0] else 0);
         is_first = false;
         // (The next one that is over the base, or that itself.)
         var next = i;
         while (next != 0 and notes[next - 1].is_under) next -= 1;
         const below = if (next == 0) base_leading[0] else leadingOf(tree.nodeStyle(notes[next - 1].box))[0];
-        note_value.margin[2] = .fixed(-(leading[1] + below));
+        note_value.margin[2] = .fixed(edges[1] - (leading[1] + below));
         const block = try b.append(column, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = try tree.styles.intern(b.allocator, &note_value) });
         tree.link(block, notes[i].box);
         try b.fixupLevel(block);
@@ -402,11 +424,12 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Note, base_sty
         alignBy(&note_value, style);
         note_value.text_indent = .fixed(0);
         note_value.step_count = 0;
-        note_value.margin[0] = .fixed(-(above + leading[0]));
+        const edges = edgesOf(style);
+        note_value.margin[0] = .fixed(edges[0] - (above + leading[0]));
         const is_last = for (notes[n + 1 ..]) |next| {
             if (next.is_under) break false;
         } else true;
-        if (is_last) note_value.margin[2] = .fixed(-leading[1]);
+        note_value.margin[2] = .fixed(edges[1] - if (is_last) leading[1] else 0);
         above = leading[1];
         const block = try b.append(column, .{ .node = .none, .node_kind = .none, .kind = .anonymous_block, .style = try tree.styles.intern(b.allocator, &note_value) });
         tree.link(block, note.box);
@@ -414,6 +437,18 @@ fn columnIn(b: *Builder, ruby: Index, into: Index, notes: []const Note, base_sty
     }
     try b.fixupLevel(column);
     return base;
+}
+
+/// What a small text of `style` has around it above and below, which is between it and what it is over (Chrome 160, Firefox 162 and Safari 27.3; WPT css/css-ruby/interlinear-block-margin-box.html).
+///
+/// APPROXIMATION: not on lines that go down, and nothing of a percentage.
+fn edgesOf(style: *const LayoutStyle) [2]f64 {
+    if (style.writing_mode != .horizontal_tb) return .{ 0, 0 };
+    var out: [2]f64 = undefined;
+    for (&out, [2]usize{ style_mod.top, style_mod.bottom }) |*sum, side| {
+        sum.* = style.border[side] + style_mod.resolveOr(style, style.margin[side], null, 0) + style_mod.resolveOr(style, style.padding[side], null, 0);
+    }
+    return out;
 }
 
 /// How much higher a line of `style` is than its letters, above them and below.

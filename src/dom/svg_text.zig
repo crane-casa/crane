@@ -10,15 +10,17 @@
 //! characters are all that there are here: what white space processing takes away, and what is in an element that is not displayed, is not
 //! among the letters.
 //!
-//! APPROXIMATION: the letters go in the order of the text, whatever their script, and are on one line, whatever `white-space` and
-//! `inline-size` say. The layout of a page (platform/kit/html_layout) knows no bidirectional text and no ligature either; of the browsers
-//! Firefox alone begins a new line at a preserved line break, and none has `inline-size`.
+//! Letters that run from right to left are in the order in which they are seen, one stretch of text with a place of its own after the other (`Letter.level`).
+//!
+//! APPROXIMATION: they are on one line, whatever `white-space` and `inline-size` say. Of the browsers Firefox alone begins a new line at a
+//! preserved line break, and none has `inline-size`.
 //!
 //! Blink and Gecko have a line of the page's own layout, and move its fragments and frames (svg_text_layout_algorithm.cc after NG inline
 //! layout; SVGTextFrame::DoGlyphPositioning over an anonymous block). WebKit sets the text itself (SVGTextLayoutEngine), and so does Crane: a
 //! renderer would have a second kind of a box to make, which no page has, for what is one call here.
 
 const std = @import("std");
+const bidi = @import("glyphs").bidi;
 const NodeBase = @import("node_base.zig").NodeBase;
 
 const Allocator = std.mem.Allocator;
@@ -92,6 +94,8 @@ pub const Letter = struct {
     advance: f64,
     /// A letter that stands upright in a vertical text (CSS Writing Modes 4 5.1).
     upright: bool = false,
+    /// By the Unicode Bidirectional Algorithm: of an odd one the line runs from right to left.
+    level: bidi.Level = 0,
     /// How far it stands over the line (`baseline-shift`).
     ///
     /// DEPARTURE: the text has it in the line from its first step on, so that a `y` on the letter takes it away again and lets the letters
@@ -112,8 +116,22 @@ pub const Letter = struct {
         return self.turn + if (self.upright) 0 else mode.turn();
     }
 
+    /// Whether it begins at its right side.
+    pub fn goesLeft(self: Letter) bool {
+        return self.level & 1 != 0;
+    }
+
+    /// Where its advance begins (`getStartPositionOfChar()`).
+    pub fn startOf(self: Letter, mode: Mode) [2]f64 {
+        return if (self.goesLeft()) self.farSide(mode) else .{ self.x, self.y };
+    }
+
     /// Where its advance ends (`getEndPositionOfChar()`).
     pub fn endOf(self: Letter, mode: Mode) [2]f64 {
+        return if (self.goesLeft()) .{ self.x, self.y } else self.farSide(mode);
+    }
+
+    fn farSide(self: Letter, mode: Mode) [2]f64 {
         const way = degrees(self.turn + mode.turn());
         return .{ self.x + self.advance * way[0], self.y + self.advance * way[1] };
     }
@@ -193,15 +211,17 @@ pub const Text = struct {
     /// The two ends of the side of a letter's glyph cell that a caret stands at, before it or behind it.
     pub fn sideOf(self: *const Text, i: usize, is_behind: bool) [2][2]f64 {
         const corners = self.cornersOf(i, 0);
-        if (self.letters[i].upright) return if (is_behind) corners[2..4].* else corners[0..2].*;
-        return if (is_behind) .{ corners[1], corners[3] } else .{ corners[0], corners[2] };
+        const is_far = is_behind != self.letters[i].goesLeft();
+        if (self.letters[i].upright) return if (is_far) corners[2..4].* else corners[0..2].*;
+        return if (is_far) .{ corners[1], corners[3] } else .{ corners[0], corners[2] };
     }
 
     /// Whether a point is nearer to where the letter ends than to where it begins.
     pub fn isBehindMiddle(self: *const Text, i: usize, x: f64, y: f64) bool {
         const letter = self.letters[i];
+        const from = letter.startOf(self.mode);
         const end = letter.endOf(self.mode);
-        return (x - letter.x) * (end[0] - letter.x) + (y - letter.y) * (end[1] - letter.y) > letter.advance * letter.advance / 2;
+        return (x - from[0]) * (end[0] - from[0]) + (y - from[1]) * (end[1] - from[1]) > letter.advance * letter.advance / 2;
     }
 
     /// How far a point is from the middle of a letter's glyph cell.
@@ -383,6 +403,9 @@ const Setter = struct {
             };
         }
 
+        // (Steps 1 and 2 have the line as it is seen, with each stretch of letters that has a place of its own by itself, as in Chrome 160 and Firefox 162.)
+        try self.order(arena, moved, first_of);
+
         // Step 4, `dx` and `dy`. Those of a letter's further characters go to the next letter.
         const steps = try arena.alloc([2]f64, letters.len);
         var shift: [2]f64 = .{ 0, 0 };
@@ -442,6 +465,31 @@ const Setter = struct {
 
         // Step 8, and from the line to the coordinates of the text.
         self.placeOnPaths();
+    }
+
+    /// Puts letters that run both ways one beside the other as they are seen (UAX #9, L2).
+    fn order(self: *Setter, arena: Allocator, moved: []const Moves, first_of: []const u32) Allocator.Error!void {
+        for (self.letters) |letter| {
+            if (letter.level != 0) break;
+        } else return;
+        const levels = try arena.alloc(bidi.Level, self.letters.len);
+        for (levels, self.letters) |*level, letter| level.* = letter.level;
+        const places = try arena.alloc(u32, levels.len);
+        var from: usize = 0;
+        while (from < levels.len) {
+            var to = from + 1;
+            while (to < levels.len) : (to += 1) {
+                const own = &moved[first_of[to]];
+                if (own.x != null or own.y != null) break;
+            }
+            bidi.reorder(levels[from..to], places[from..to]);
+            var end = self.along[from];
+            for (places[from..to]) |i| {
+                self.along[from + i] = end;
+                end += self.letters[from + i].advance;
+            }
+            from = to;
+        }
     }
 
     const Moves = struct { x: ?f64 = null, y: ?f64 = null, dx: f64 = 0, dy: f64 = 0, rotate: f64 = 0 };

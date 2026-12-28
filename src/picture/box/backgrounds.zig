@@ -313,7 +313,11 @@ pub const Placed = struct {
                 .computed => |*both| try gradients.offsetOf(asked, &both[axis], rest),
                 .specified => 0,
             } else try lengths.of(asked.scratch, position, rest) orelse 0;
-            if (goes_by_exact) to.* += @as(f64, if (axis == 0) exact.x else exact.y) - from[axis];
+            if (goes_by_exact) {
+                to.* += @as(f64, if (axis == 0) exact.x else exact.y) - from[axis];
+                // (Then a picture begins on a whole pixel itself; a drawing is put there as a whole: `paint`.)
+                if (image.* == .picture and image.picture.what != .drawing) to.* = @floor((from[axis] + to.*) * asked.zoom + 0.5) / asked.zoom - from[axis];
+            }
             between.* = if (how == .no_repeat) 0 else size[axis];
             if (how == .space) {
                 // "The image is repeated as often as will fit within the background positioning area without being clipped and then the images are spaced out to fill the area."

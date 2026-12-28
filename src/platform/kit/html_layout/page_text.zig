@@ -21,7 +21,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
-const bidi = @import("bidi.zig");
+const bidi = @import("glyphs").bidi;
 const box_tree = @import("box_tree.zig");
 const columns = @import("columns.zig");
 const first_letter = @import("first_letter.zig");
@@ -1691,6 +1691,32 @@ pub const Cuts = struct {
         try self.ends.append(self.asked.reader.scratch, .{ .text = words, .x = if (is_turned_block) to - end - wide else from + end, .y = baseline });
     }
 };
+
+/// Cuts off `line` of `text` where it is longer than from `from` to `to`, so that `words` have room behind what is left of it (`text-overflow` of a field, CSS UI 4 5.2): where they begin then. Null where it is
+/// not longer, or no letter has room beside them.
+pub fn cutLine(line: *Line, text: Text, style: *const LayoutStyle, words: []const u8, from: f64, to: f64) ?f64 {
+    const is_rtl = style.direction == .rtl;
+    const hair = 1.0 / 64.0;
+    if ((if (is_rtl) to - line.left else line.right - from) <= to - from + hair) return null;
+    const wide = Font.of(style).width(words);
+    var letters = lettersOf(line, style, text);
+    var kept: ?Line = null;
+    while (letters.next()) |letter| {
+        const left = if (isTurned(line)) turned(line, letter.right) else letter.left;
+        const right = if (isTurned(line)) turned(line, letter.left) else letter.right;
+        if ((if (is_rtl) to - left else right - from) > to - from - wide + hair) continue;
+        if (kept == null) {
+            kept = line.*;
+            kept.?.first = @intCast(letter.from);
+            kept.?.left, kept.?.right = .{ left, right };
+        }
+        kept.?.last = @intCast(letters.at);
+        kept.?.left, kept.?.right = .{ @min(kept.?.left, left), @max(kept.?.right, right) };
+    }
+    line.* = kept orelse return null;
+    line.hyphen = 0;
+    return if (is_rtl) line.left - wide else line.right;
+}
 
 /// `lines` of a control's `text`, which its layout has from left to right, as they are seen: where a text goes both ways, a line for each part of one that goes the same way, one behind the other
 /// from the left (UAX #9). In `scratch`.

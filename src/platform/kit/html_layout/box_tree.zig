@@ -4501,7 +4501,7 @@ pub const Builder = struct {
         if (box.part().isTabular()) return self.fixupTable(index);
         if (tree.has_rubies and box.node.id != 0) {
             const display = &box.style.display;
-            if (!ruby.isOf(display)) try ruby.wrap(self, index) else if (box.kind != .anonymous_block and display.box == .normal) try ruby.arrange(self, index);
+            if (!ruby.isOf(display) or ruby.isPartOfContent(display)) try ruby.wrap(self, index) else if (box.kind != .anonymous_block and display.box == .normal) try ruby.arrange(self, index);
             // (The new boxes may have moved all of them.)
             box = tree.get(index);
         }

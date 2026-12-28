@@ -12228,14 +12228,9 @@ const UpdateWalk = struct {
         const own = &state.cached.?;
         if (own.generated == element_style.Generated{}) return;
         const list_item = own.style.display().list_item;
-        for ([_]restyle_memo.Key.Part{ .marker, .before, .after }) |part| {
+        for ([_]restyle_memo.Key.Part{ .marker, .before, .after }, [_]bool{ own.generated.marker, own.generated.before, own.generated.after }) |part, is_there| {
             const name = @tagName(part);
-            if (!switch (part) {
-                .marker => own.generated.marker,
-                .before => own.generated.before,
-                .after => own.generated.after,
-                else => unreachable,
-            }) continue;
+            if (!is_there) continue;
             if (state.pseudoCached(name) == null and (!self.generated.? or part == .marker and !list_item)) continue;
             if (Known.ofPseudo(&reader.prepared.?, element, state, part, known.place.path)) |outcome| {
                 try Known.takePseudo(&outcome, &reader.prepared.?, node, element, state, part, .update);

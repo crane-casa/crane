@@ -1699,8 +1699,21 @@ pub const Painter = struct {
     fn fieldLines(self: *Painter, index: Index, inside: Rect, shown: *const control_text.Asked.Shown, look: *platform.TextLook) Error!void {
         const font: text_metrics.Font = .of(shown.style);
         var lines: page_text.Drawn = .{ .text = shown.text, .style = shown.style, .lines = shown.lines };
+        const space = self.linesOfControl(index);
         try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
-        try self.writeAlong(self.linesOfControl(index), &lines, &font, shown.style, look);
+        var ends: ?page_text.Drawn = null;
+        if (look.cut_end.len != 0 and shown.lines.len == 1) {
+            const seen = seenFrom(space, inside);
+            const padding = space.sidesIn(f64, self.paddingsOf(index));
+            const words = look.cut_end.slice();
+            const line = try self.scratch().dupe(page_text.Line, shown.lines);
+            if (page_text.cutLine(&line[0], shown.text, shown.style, words, seen.x + padding[3], seen.x + seen.width - padding[1])) |x| {
+                lines.lines = line;
+                ends = try .writtenBothWays(words, shown.style, x, line[0].top + line[0].baseline, shown.style.direction == .rtl, self.scratch());
+            }
+        }
+        try self.writeAlong(space, &lines, &font, shown.style, look);
+        if (ends) |*end| try self.writeAlong(space, end, &font, shown.style, look);
         return self.to.pop();
     }
 

@@ -569,7 +569,10 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
             }
             return said;
         },
-        .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else try contents(asked, style),
+        .contents => if (control) |kind| try control_paint.contents(&it, asked.node, kind) else {
+            try contents(asked, style);
+            if (asked.pseudo == null) try highlighted(asked);
+        },
         .marker => try besideItem(asked, &it),
         .link => if (asked.picturing.marks) |marks| if (asked.pseudo == null) try marks.of(asked.scratch, asked.node, asked.what, asked.to, asked.picturing.depth),
         .edge => try it.side(asked.what.side),
@@ -1203,7 +1206,9 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     defer held.release();
     const style = held.style;
     const is_turned = style.keyword(.direction) == .rtl;
-    out.cut_end = .from(try endOf(picturing.keep, style.get(.text_overflow), is_turned));
+    // (Not of a field that somebody writes in: Chrome 160, Firefox 162 and Safari 27.3.)
+    const cut_end = try endOf(picturing.keep, style.get(.text_overflow), is_turned);
+    if (cut_end.len != 0 and !@import("focus_matching.zig").matchesFocus(element)) out.cut_end = .from(cut_end);
     out.clamp_end = .from(try endOf(picturing.keep, style.get(.block_ellipsis), is_turned));
     if (style.keyword(.visibility) == .hidden or style.keyword(.visibility) == .collapse) return false;
     out.color = box_picture.color.used(style, ._webkit_text_fill_color);
@@ -1247,13 +1252,46 @@ pub fn textLook(source: *Source, picturing: *Picturing, scratch: Allocator, elem
     return true;
 }
 
+/// How strong a colour is over a picture that is selected or highlighted with it, where it would hide that: Chrome 160 has it so; Firefox 162 and Safari 27.3 have a colour over it too, and no text says
+/// what is there.
+const over_picture = 0.6;
+
+/// The colours of the highlights that a picture is in, over it.
+fn highlighted(asked: *const Asked) Error!void {
+    const document = documentOf(asked.node) orelse return;
+    const all = try highlightsOf(asked.picturing, document);
+    if (all.texts.count() == 0) return;
+    const marks = all.partsOf(bridge.getNodeBase(asked.node) orelse return);
+    if (marks.len == 0) return;
+    var color = dl.Color.black.withAlpha(0);
+    for (marks) |*mark| {
+        const layer = &all.layers.items[mark.layer];
+        if (layer.is_selection and !selects(asked.source, asked.node)) continue;
+        const held = (try asked.source.readStyleOf(asked.node, layer.name)) orelse continue;
+        defer held.release();
+        color = over(if (layer.is_selection and !held.style.flags.has_own_look) systemColor(held.style, .highlight) else box_picture.color.used(held.style, .background_color), color);
+    }
+    if (color.alpha == 0) return;
+    const what = asked.what;
+    var place = what.box;
+    place.x += what.border[3] + what.padding[3];
+    place.y += what.border[0] + what.padding[0];
+    place.width = @max(0, place.width - what.border[1] - what.border[3] - what.padding[1] - what.padding[3]);
+    place.height = @max(0, place.height - what.border[0] - what.border[2] - what.padding[0] - what.padding[2]);
+    try asked.to.add(.fill_rect, .{ .rect = rectOf(place), .paint = .of(if (color.alpha == 1) color.withAlpha(over_picture) else color) });
+}
+
+fn highlightsOf(picturing: *Picturing, document: *Instance) Error!*const highlight_paint.Highlights {
+    const entry = try picturing.highlighted.getOrPut(picturing.keep, document);
+    if (!entry.found_existing) entry.value_ptr.* = try .of(picturing.keep, document);
+    return entry.value_ptr;
+}
+
 /// The parts of `text`, a Text in `element`, that are highlighted (highlight_paint.zig), each with all that is on it: the backgrounds one on another, the colour of the uppermost
 /// that has one, and the lines and the shadows of every one (CSS Pseudo 4 3.6).
 pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, text: *NodeBase, out: *platform.TextLook) Error!void {
     const document = documentOf(element) orelse return;
-    const entry = try picturing.highlighted.getOrPut(picturing.keep, document);
-    if (!entry.found_existing) entry.value_ptr.* = try .of(picturing.keep, document);
-    const all = entry.value_ptr;
+    const all = try highlightsOf(picturing, document);
     const marks = all.partsOf(text);
     if (marks.len == 0) return;
     var edges: std.ArrayList(u32) = .empty;

@@ -1860,7 +1860,8 @@ fn rememberedSize(id: LayoutNode, resolved: Resolved, values: *const ComputedSty
         .auto = if (vertical) .{ height, width } else .{ width, height },
         .records = boxed and !out.content_visibility_hidden,
         .vertical = vertical,
-        .relevance = is_auto,
+        // (All of a picture is seen, and of what is printed: content_visibility.isIrrelevant.)
+        .relevance = is_auto and style_engine.paperOf(document) == null,
     })) orelse return;
     if (its.relevance.isSkipped()) {
         // (A count may have been made before this was read, and had what is in it.)

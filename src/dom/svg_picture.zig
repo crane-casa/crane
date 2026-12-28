@@ -22,6 +22,7 @@ const svg_lengths = @import("svg_lengths.zig");
 const svg_reflection = @import("svg_reflection.zig");
 const svg_text = @import("svg_text.zig");
 const svg_use_shadow = @import("svg_use_shadow.zig");
+const joining = @import("glyphs").joining;
 const svg_fragments = @import("svg_fragments.zig");
 const svg_values = @import("svg_values.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
@@ -669,12 +670,34 @@ pub const Painter = struct {
             const down = if (letter.upright) (letter.advance + letter.longer * (run.ascent - run.descent)) / 2 else run.drop;
             const across = if (letter.upright) (run.ascent - run.descent) / 2 - run.drop - run.size / 2 else 0;
             all[count] = .{ .text = .from(own), .x = letter.x + across * @cos(way) - down * @sin(way), .y = letter.y + across * @sin(way) + down * @cos(way), .turn = turn, .wider = if (letter.upright) 1 else letter.longer, .taller = if (letter.upright) letter.longer else 1 };
+            if (letter.goesLeft() and !letter.upright) {
+                all[count].goes_left = true;
+                all[count].x += letter.advance * @cos(way);
+                all[count].y += letter.advance * @sin(way);
+            }
+            if (joining.isJoining(firstOf(own))) {
+                if (i != 0) all[count].before = joinedTo(text, i - 1);
+                if (i + 1 < text.letters.len) all[count].behind = joinedTo(text, i + 1);
+            }
             count += 1;
         }
         if (count == 0) return;
         const asked = layout_source.textStyle(self.drawing.svg, style);
         if (!self.as_clip and style.get(.text_shadow) == .text_shadow) try self.shadows(writer, &asked, all[0..count], &ink, style);
         if (!writer.write(writer.context, &asked, all.ptr, @intCast(count), &ink)) return error.OutOfMemory;
+    }
+
+    /// The character that letter `i` of a text begins with, for one beside it that may be joined to it.
+    fn joinedTo(text: *const svg_text.Text, i: usize) u21 {
+        const from = &text.from[i];
+        const data = character_data.dataOf(text.runs[from.run].node.registeredInstance() orelse return 0) orelse return 0;
+        return if (from.end <= data.len) firstOf(data[from.first..from.end]) else 0;
+    }
+
+    fn firstOf(shown: []const u8) u21 {
+        if (shown.len == 0) return 0;
+        const length = std.unicode.utf8ByteSequenceLength(shown[0]) catch return 0;
+        return if (length <= shown.len) std.unicode.utf8Decode(shown[0..length]) catch 0 else 0;
     }
 
     /// The shadows of `letters`, the last one under the others (CSS Text Decoration 4 4.1): each of what is painted of them, their insides or their edges or both.
