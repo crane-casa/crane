@@ -1929,6 +1929,15 @@ pub const Drawing = struct {
         return null;
     }
 
+    /// The element of `root`'s tree that `fragment` names, as it stands or percent-decoded (HTML 7.4.6.3, "find a potential indicated element").
+    fn namedBy(root: *NodeBase, fragment: []const u8) ?*NodeBase {
+        if (tree_ordered_map.firstInTree(root, fragment)) |element| return element;
+        var decoded: [256]u8 = undefined;
+        if (fragment.len > decoded.len or std.mem.indexOfScalar(u8, fragment, '%') == null) return null;
+        @memcpy(decoded[0..fragment.len], fragment);
+        return tree_ordered_map.firstInTree(root, std.Uri.percentDecodeInPlace(decoded[0..fragment.len]));
+    }
+
     /// The element that `url` names in a style of `node`: in its own tree, or in the file that it is in, once that is there (SVG 2 16.1.7).
     pub fn elementOf(node: *NodeBase, url: *const css.style_values.ResourceUrl, kind: svg_resources.TargetKind) ?*NodeBase {
         const mark = std.mem.indexOfScalar(u8, url.url, '#') orelse return null;
@@ -1939,7 +1948,7 @@ pub const Drawing = struct {
         // An instance's references are those of the element that it is an instance of (5.5.1).
         var root = node.getRoot();
         while (svg_use_shadow.useHostOfRoot(root)) |use| root = (instance_bridge.getNodeBase(use) orelse return null).getRoot();
-        const target = tree_ordered_map.firstInTree(root, url.url[mark + 1 ..]) orelse return null;
+        const target = namedBy(root, url.url[mark + 1 ..]) orelse return null;
         const name = (element_data.ofNode(target) orelse return null).name;
         return if (svg_resources.targetAllowed(if (name.namespace == .svg) svg_namespace else null, name.local_name, kind)) target else null;
     }
