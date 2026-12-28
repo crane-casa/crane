@@ -63,6 +63,32 @@ pub const Libraries = struct {
     guards: *std.Build.Module,
 };
 
+/// The files that stand in no unit with others (kit_build.zig `inUnits`): each has a
+/// name of its own that another file of its library gives to something else, or says to
+/// the headers what it wants of them.
+const crypto_alone = [_][]const u8{
+    "crypto/fipsmodule/bcm.cc", // A unit already: it includes the whole FIPS module.
+    "crypto/bio/fd.cc", // _POSIX_C_SOURCE
+    "crypto/bio/file.cc", // _FILE_OFFSET_BITS
+    "crypto/bio/socket.cc",
+    "crypto/bio/socket_helper.cc", // _POSIX_C_SOURCE
+    "crypto/cipher/e_rc2.cc", // l2c, which an internal header has too, for the other order of the bytes
+    "crypto/err/err.cc", // _BORINGSSL_PROHIBIT_OPENSSL_MALLOC
+    "crypto/rand/fork_detect.cc", // _GNU_SOURCE
+    "crypto/rand/getentropy.cc", // _GNU_SOURCE
+    "crypto/rand/urandom.cc", // _GNU_SOURCE
+    "crypto/thread_pthread.cc", // _BORINGSSL_PROHIBIT_OPENSSL_MALLOC
+    "crypto/thread_win.cc", // _BORINGSSL_PROHIBIT_OPENSSL_MALLOC
+    "crypto/dsa/dsa.cc",
+    "crypto/dsa/dsa_asn1.cc",
+    "crypto/ecdsa/ecdsa_asn1.cc",
+    "crypto/evp/p_mlkem.cc",
+    "crypto/md5/md5.cc", // G, R0, R1 and R2, which md4.cc has too
+    "crypto/pkcs8/pkcs8_x509.cc",
+    "crypto/trust_token/voprf.cc",
+};
+const ssl_alone = [_][]const u8{ "ssl/handshake_server.cc", "ssl/ssl_session.cc", "ssl/tls13_server.cc" };
+
 /// The artifact names, which checkLinkedC and the library's installed
 /// archive use: libboringssl_crypto.a and the others, never a bare
 /// libcrypto.a or libssl.a beside a system's.
@@ -88,6 +114,7 @@ pub fn build(
     optimize: std.builtin.OptimizeMode,
     sanitize_c: ?std.zig.SanitizeC,
     cxx: ?kit_build.CxxLibrary,
+    units: *std.Build.Step.Run,
     prepare: ?kit_build.PrepareC,
 ) ?Libraries {
     const upstream = b.lazyDependency("boringssl", .{}) orelse return null;
@@ -133,6 +160,10 @@ pub fn build(
     verifier.root_module.addCSourceFile(.{ .file = b.path(verifier_source), .flags = verifier_flags });
     verifier.root_module.linkLibrary(pki);
     verifier.root_module.linkLibrary(crypto);
+
+    kit_build.inUnits(crypto, units, &crypto_alone);
+    kit_build.inUnits(ssl, units, &ssl_alone);
+    kit_build.inUnits(pki, units, &.{});
 
     for ([_]*std.Build.Step.Compile{ crypto, ssl }) |lib| lib.installHeadersDirectory(upstream.path("include/openssl"), "openssl", .{});
     if (cxx == null) {
