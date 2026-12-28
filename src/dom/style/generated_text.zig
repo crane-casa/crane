@@ -948,8 +948,19 @@ const Walk = struct {
     /// own rule says is met, which could open a quotation.
     fn marker(self: *Walk, element: *Instance, numbered: bool) Error!void {
         const style = (try self.styleOf(element, "marker")) orelse return;
+        return self.writeMarker(element, .marker, style, numbered);
+    }
+
+    /// The marker of the ::before or the ::after of `element`, whose style is `around`.
+    noinline fn nestedMarker(self: *Walk, element: *Instance, which: layout_source.Pseudo, around: *const ComputedStyle) Error!void {
+        const held = (try engine_mod.styleUnder(element, layout_source.pseudoName(which), around, true)) orelse return;
+        defer held.release();
+        return self.writeMarker(element, which, held.style, true);
+    }
+
+    fn writeMarker(self: *Walk, element: *Instance, which: layout_source.Pseudo, style: *const ComputedStyle, numbered: bool) Error!void {
         const content = style.get(.content);
-        if (content == .content) return self.write(element, .marker, style, content.content);
+        if (content == .content) return self.write(element, which, style, content.content);
         if (!numbered or isKeyword(content, .none)) return;
         const number = switch (Marker.of(style)) {
             .number => |number| number,
@@ -960,7 +971,7 @@ const Walk = struct {
         const start = self.characters.items.len;
         self.kept.styles.pointer = pointerOf(style);
         try self.kept.styles.writeMarker(&self.characters, self.kept.allocator, if (at == none) 0 else self.counters.items[at].value, number.style, number.scope);
-        try self.keep(element, .marker, start, self.ends.items.len);
+        try self.keep(element, which, start, self.ends.items.len);
     }
 
     /// The ::before or the ::after of `element`. Whether it counts, or shows what is counted.
@@ -972,6 +983,7 @@ const Walk = struct {
         const counts = takesPart(style);
         const display = style.display();
         const resets = display.box != .contents and try self.change(style, display.list_item);
+        if (display.list_item and display.box != .contents) try self.nestedMarker(element, if (which == .before) .before_marker else .after_marker, style);
         try self.write(element, which, style, content.content);
         if (resets) self.settle();
         return counts;

@@ -525,7 +525,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         it.is_native = control_paint.isNative(asked.node, style, control.?);
         it.is_disabled = it.is_native and control_paint.isDisabled(asked.node);
     }
-    const is_marker = if (asked.pseudo) |name| std.mem.eql(u8, name, "marker") else false;
+    const is_marker = if (asked.pseudo) |name| std.mem.endsWith(u8, name, "marker") else false;
     switch (asked.what.part) {
         .canvas => try canvas(asked, style),
         .box => {
@@ -854,7 +854,7 @@ fn generated(asked: *const Asked, style: *const ComputedStyle) Error!void {
     var which: u32 = 0;
     for (if (content.alternate) |alternate| content.items[0..alternate] else content.items) |*item| {
         if (item.kind != .image) continue;
-        if (try generated_pictures.ofContent(document, item, layout_source.idOf(asked.node, if (std.mem.eql(u8, asked.pseudo.?, "before")) .before else if (std.mem.eql(u8, asked.pseudo.?, "after")) .after else .marker).id) == null) continue;
+        if (try generated_pictures.ofContent(document, item, layout_source.idOf(asked.node, layout_source.pseudoNamed(asked.pseudo.?)).id) == null) continue;
         defer which += 1;
         if (which != asked.what.picture) continue;
         const image = try pictureIn(asked, &it, item) orelse return;

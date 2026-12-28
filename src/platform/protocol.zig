@@ -3242,7 +3242,8 @@ pub const LayoutSource = extern struct {
     /// How the letters look that `node` shows, a Text or a box with generated text; false where nobody sees them (`visibility`). Asked as `paint` is. Optional: black.
     textLook: ?*const fn (context: ?*anyopaque, node: LayoutNode, out: *TextLook) callconv(.c) bool = null,
     /// The ::marker of list item `node`, `none` for one without: `children` leaves out one that stands outside of the item and moves nothing in it. Its style, its text and
-    /// what `paint` has for it are asked as those of any node. Asked as `paint` is. Optional.
+    /// what `paint` has for it are asked as those of any node. Asked as `paint` is; and of a ::before or an ::after that is a list item when its box is made, for which `children`
+    /// has nothing. Optional.
     markerOf: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNode = null,
     /// What a control says that `text` does not have: the hint in an empty field, the option that a drop-down box shows, the date in a field for one. False: nothing. It stands
     /// in the control's line (`textPlace`), in its own letters. Asked as `paint` is. Optional.

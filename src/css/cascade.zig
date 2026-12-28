@@ -647,7 +647,7 @@ fn appliesTo(pseudo: ?[]const u8) ?*const LonghandSet {
     const name = pseudo orelse return null;
     if (std.mem.eql(u8, name, "first-letter")) return &first_letter_longhands;
     if (std.mem.eql(u8, name, "first-line")) return &first_line_longhands;
-    if (std.mem.eql(u8, name, "marker")) return &marker_longhands;
+    if (std.mem.eql(u8, name, "marker") or std.mem.endsWith(u8, name, "::marker")) return &marker_longhands;
     return null;
 }
 

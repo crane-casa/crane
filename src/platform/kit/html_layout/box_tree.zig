@@ -3766,8 +3766,17 @@ pub const Builder = struct {
     /// Content 3 1.1).
     pub noinline fn write(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
+        const its = tree.get(index);
+        if (its.style.display.list_item and (its.node_kind == .before or its.node_kind == .after)) try self.markerIn(tree.insideOf(index), its.node);
         const content = self.reader.text(tree.get(index).node);
         return self.writeIn(tree.insideOf(index), content, style_mod.picturesOf(tree.nodeStyle(index)));
+    }
+
+    /// The marker of the pseudo-element `item`, a list item, whose box is `parent`: there is one for it as for an element's (CSS Pseudo 4 4.1).
+    noinline fn markerIn(self: *Builder, parent: Index, item: LayoutNode) Allocator.Error!void {
+        const source = self.reader.source;
+        const marker = (source.markerOf orelse return)(source.context, item);
+        if (marker.id != 0) try self.childOf(parent, marker, self.tree.get(parent).style);
     }
 
     fn writeIn(self: *Builder, index: Index, content: []const u8, pictures: []const platform.LayoutPicture) Allocator.Error!void {
