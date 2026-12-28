@@ -483,28 +483,10 @@ inline fn stringEqualsAscii(utf16_str: infra.String, ascii_str: []const u8) bool
     return true;
 }
 
-/// Check if MIME type essence equals given type and subtype (no allocation)
-///
-/// This is an optimized version that compares type and subtype directly
-/// without allocating memory for the concatenated essence string.
-///
-/// Spec: https://mimesniff.spec.whatwg.org/#mime-type-essence
-inline fn essenceEquals(mt: *const MimeType, type_str: []const u8, subtype_str: []const u8) bool {
-    return stringEqualsAscii(mt.type, type_str) and stringEqualsAscii(mt.subtype, subtype_str);
-}
-
 /// Minimize a supported MIME type (WHATWG MIME Sniffing §4.2)
 ///
 /// Returns a minimized representation of a supported MIME type.
 /// This is used by preload and other specifications.
-///
-/// Algorithm:
-/// 1. If mimeType is a JavaScript MIME type, return "text/javascript"
-/// 2. If mimeType is a JSON MIME type, return "application/json"
-/// 3. If mimeType's essence is "image/svg+xml", return "image/svg+xml"
-/// 4. If mimeType is an XML MIME type, return "application/xml"
-/// 5. If mimeType is supported by the user agent, return mimeType's essence
-/// 6. Return the empty string
 ///
 /// Caller owns returned memory.
 ///
@@ -513,48 +495,30 @@ pub fn minimizeSupportedMimeType(
     allocator: std.mem.Allocator,
     mime_type: *const MimeType,
 ) ![]const u8 {
+    const wide = try mime_type.essence(allocator);
+    defer allocator.free(wide);
+    // (A type and a subtype are HTTP tokens, which are ASCII.)
+    const essence = try infra.bytes.isomorphicEncode(allocator, wide);
+    defer allocator.free(essence);
+    return allocator.dupe(u8, minimizeEssence(essence));
+}
+
+/// The same of a MIME type's `essence`, in lowercase: BORROWED from it, or a constant.
+///
+/// 6. "Return the empty string" is for a type that the user agent does not support: all of them are, here.
+pub fn minimizeEssence(essence: []const u8) []const u8 {
     const predicates = @import("predicates.zig");
-
+    const equals = std.mem.eql;
     // 1. If mimeType is a JavaScript MIME type, return "text/javascript"
-    if (predicates.isJavaScriptMimeType(mime_type)) {
-        return try allocator.dupe(u8, "text/javascript");
-    }
-
+    if (predicates.isJavaScriptMimeTypeEssenceMatch(essence)) return "text/javascript";
     // 2. If mimeType is a JSON MIME type, return "application/json"
-    if (predicates.isJsonMimeType(mime_type)) {
-        return try allocator.dupe(u8, "application/json");
-    }
-
+    if (std.mem.endsWith(u8, essence, "+json") or equals(u8, essence, "application/json") or equals(u8, essence, "text/json")) return "application/json";
     // 3. If mimeType's essence is "image/svg+xml", return "image/svg+xml"
-    if (essenceEquals(mime_type, "image", "svg+xml")) {
-        return try allocator.dupe(u8, "image/svg+xml");
-    }
-
+    if (equals(u8, essence, "image/svg+xml")) return essence;
     // 4. If mimeType is an XML MIME type, return "application/xml"
-    if (predicates.isXmlMimeType(mime_type)) {
-        return try allocator.dupe(u8, "application/xml");
-    }
-
+    if (std.mem.endsWith(u8, essence, "+xml") or equals(u8, essence, "application/xml") or equals(u8, essence, "text/xml")) return "application/xml";
     // 5. If mimeType is supported by the user agent, return mimeType's essence
-    // Note: We assume all MIME types are "supported" since this is a library.
-    // The caller can check isSupportedByUserAgent separately if needed.
-    {
-        const type_utf8 = try infra.bytes.isomorphicEncode(allocator, mime_type.type);
-        defer allocator.free(type_utf8);
-
-        const subtype_utf8 = try infra.bytes.isomorphicEncode(allocator, mime_type.subtype);
-        defer allocator.free(subtype_utf8);
-
-        const essence = try allocator.alloc(u8, type_utf8.len + 1 + subtype_utf8.len);
-        @memcpy(essence[0..type_utf8.len], type_utf8);
-        essence[type_utf8.len] = '/';
-        @memcpy(essence[type_utf8.len + 1 ..], subtype_utf8);
-
-        return essence;
-    }
-
-    // 6. Return the empty string (unreachable in our implementation)
-    // return try allocator.dupe(u8, "");
+    return essence;
 }
 
 /// Check if a string is a valid MIME type string (WHATWG MIME Sniffing §4.3)

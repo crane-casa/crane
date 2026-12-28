@@ -1826,6 +1826,44 @@ fn checkStartupPrograms(b: *std.Build, inputs: []const std.Build.LazyPath, check
     }
 }
 
+/// Has `exe` link compiler_rt without what the system's C library has (`hostRuntime`), in the place of Zig's own. Zig puts that behind the C library on the
+/// link line, but it is one object: a program that needs any function of it has them all, and they go before a shared library's (GitHub #1220).
+fn systemRuntime(b: *std.Build, exe: *std.Build.Step.Compile) void {
+    exe.bundle_compiler_rt = false;
+    exe.root_module.addObjectFile(hostRuntime(b, exe.root_module.resolved_target.?));
+}
+
+/// Zig's compiler_rt without what a C library has: `memcpy`, `memset`, `memcmp`, the math library's
+/// (tools/release/host_runtime.zig). With the settings that Zig compiles its own with. An object; one for each target, whoever asks.
+fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyPath {
+    const arena = b.graph.arena;
+    const kept = b.fmt("host_runtime {s} {s}", .{ target.query.zigTriple(arena) catch @panic("OOM"), target.query.serializeCpuAlloc(arena) catch @panic("OOM") });
+    if (b.named_lazy_paths.get(kept)) |object| return object;
+    const write = b.addRunArtifact(b.addExecutable(.{ .name = "host_runtime", .root_module = b.createModule(.{ .root_source_file = b.path("tools/release/host_runtime.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }));
+    write.addFileArg(std.Build.LazyPath.zig_lib.path(b, "compiler_rt.zig"));
+    const root = write.addOutputFileArg("compiler_rt.zig");
+    write.addArg(kit_build.cLibraryOf(target.result));
+    const files = b.addWriteFiles();
+    _ = files.addCopyDirectory(std.Build.LazyPath.zig_lib.path(b, "compiler_rt"), "compiler_rt", .{ .include_extensions = &.{".zig"} });
+    const object = b.addObject(.{ .name = "compiler_rt", .root_module = b.createModule(.{
+        .root_source_file = files.addCopyFile(root, "compiler_rt.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+        .strip = true,
+        .pic = true,
+        .no_builtin = true,
+        .stack_check = false,
+        .stack_protector = false,
+        .sanitize_c = .off,
+    }) });
+    // Each function in a section of its own: a linker takes those that the program calls.
+    object.link_function_sections = true;
+    object.link_data_sections = true;
+    object.bundle_compiler_rt = false;
+    b.addNamedLazyPath(kept, object.getEmittedBin());
+    return object.getEmittedBin();
+}
+
 /// Fail `check` naming every Compile step reachable from the steps `roots`
 /// - through its dependencies and through the artifacts it links - that
 /// links a Compile artifact built for another CPU architecture or OS (lane
@@ -4808,6 +4846,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "release_steps", .module = releaseSteps(b, target, optimize) },
             .{ .name = "release_checks", .module = b.createModule(.{ .root_source_file = b.path("tools/release/release_checks.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_bundle_archive", .module = b.createModule(.{ .root_source_file = b.path("tools/release/bundle_archive.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_host_runtime", .module = b.createModule(.{ .root_source_file = b.path("tools/release/host_runtime.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_sentry", .module = b.createModule(.{ .root_source_file = b.path("tools/release/sentry.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_notes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/notes.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_changes", .module = b.createModule(.{ .root_source_file = b.path("tools/release/changes.zig"), .target = target, .optimize = optimize }) },
@@ -4838,6 +4877,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
+                    options.addOptionPath("host_runtime", hostRuntime(b, target));
                     // A small program through the whole way of a counted profile.
                     const counted = countedFixture(b, counted_profile_tool, target);
                     inline for (@typeInfo(CountedFixture).@"struct".field_names) |name| {
@@ -6190,9 +6230,10 @@ pub fn build(b: *std.Build) void {
     engine.link(b, crane_lib_release.root_module, engineRequest(crane_lib_release_modes));
     platform_build.linkArtifact(crane_lib_release.root_module, target);
     // A C program linking it with any toolchain needs the runtimes Zig's own
-    // linker would add (compiler-rt; the UBSan runtime when the C code is
-    // checked fully, as the release CLI bundles it).
-    crane_lib_release.bundle_compiler_rt = true;
+    // linker would add (compiler-rt, but for what the program's C library has;
+    // the UBSan runtime when the C code is checked fully, as the release CLI
+    // bundles it).
+    crane_lib_release.root_module.addObjectFile(hostRuntime(b, target));
     if (production_c.compilesFull()) crane_lib_release.bundle_ubsan_rt = true;
 
     // GitHub #116: the release library ships as ONE archive - Crane's
@@ -7143,7 +7184,11 @@ pub fn build(b: *std.Build) void {
         // ID where the platform gives one, which a crash log entry's
         // `Images:` line names and crash_handler_test.zig reads back from the
         // file. The install step is never run: nothing installs a fixture.
-        for (crash_fixtures) |fixture| platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
+        for (crash_fixtures) |fixture| {
+            platform_build.installDebugInfo(b, fixture, b.addInstallArtifact(fixture, .{}));
+            // And the C library as a shipped program has it.
+            systemRuntime(b, fixture);
+        }
         // The report fixture (lane cli3): the crash handler, the crash log
         // and the opt-in reporter wired as the front ends wire them, on the
         // testing platform, whose host requests reach loopback servers only.
@@ -10899,12 +10944,13 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     const lto = request.modes.linkTimeOptimization(kit_build.linkTimeOptimization(program.resolved_target.?.result)) orelse {
         const exe = b.addExecutable(.{ .name = request.name, .root_module = program });
         engine.link(b, program, request.link);
+        systemRuntime(b, exe);
         platform_build.layOut(exe);
         return .{ .exe = exe, .program = program, .lto = null };
     };
 
     const compiled = b.addExecutable(.{ .name = request.name, .root_module = program });
-    compiled.lto = kit_build.compiledForLink(program.resolved_target.?.result);
+    kit_build.compileForLink(compiled);
 
     const exe, const optimized = linkWhole(b, engine, request, compiled, request.name, request.counts);
     var made: Program = .{ .exe = exe, .program = program, .lto = lto, .counted = optimized.report };
@@ -10958,7 +11004,7 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
                 .link_libc = true,
                 .imports = &.{.{ .name = "options", .module = options.createModule() }},
             }) });
-            compiled.lto = kit_build.compiledForLink(for_target.result);
+            kit_build.compileForLink(compiled);
             return compiled;
         }
         fn program(owner: *std.Build, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, name: []const u8, counts: kit_build.Counts) Made {
@@ -10972,6 +11018,7 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
             exe.root_module.linkLibrary(library);
             linkArranged(exe, optimized);
             for (optimized.objects) |object| exe.root_module.addObjectFile(object);
+            systemRuntime(owner, exe);
             return .{ .exe = exe, .optimized = optimized };
         }
     };
@@ -11057,6 +11104,7 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
     });
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
+    systemRuntime(b, exe);
     platform_build.layOut(exe);
     return .{ exe, optimized };
 }

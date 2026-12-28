@@ -287,6 +287,8 @@ pub fn takeReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallbackInfo,
 /// as `takeReceiver` says.
 pub fn takeCopy(cache: *WrapperCache, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) callconv(hot) bool {
     const names = cache.names orelse return false;
+    // (V8 is not asked for the copy most of the time, and a test's collection has a place here as well: collects.h.)
+    if (comptime compared) ffi.v8_Isolate_Place(names.isolate);
     if (!names.ready(cache, record)) return false;
     // (The second may collect too, and has the next collection ask about the copy.)
     var object = layout.copyPrepared(names.isolate, prepared);

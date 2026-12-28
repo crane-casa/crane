@@ -762,7 +762,7 @@ pub const AsyncFetch = struct {
         self.transfer = self.fetches.scheduler.startStreaming(
             self.allocator,
             request,
-            .{ .context = self, .head = networkHead, .data = networkData, .end = networkEnd, .encoded = networkEncoded, .ended = networkEnded },
+            .{ .context = self, .head = networkHead, .data = networkData, .lent = networkLent, .end = networkEnd, .encoded = networkEncoded, .ended = networkEnded },
         ) catch |err| {
             self.awaiting_head = false;
             return err;
@@ -1092,6 +1092,15 @@ pub const AsyncFetch = struct {
             if (self.held == null) self.job.observeData(bytes);
             source.push(bytes);
         }
+    }
+
+    /// `networkData` of a buffer of the network's own.
+    fn networkLent(context: ?*anyopaque, lent: @import("../internal/body_pipe.zig").Lent) void {
+        const self: *AsyncFetch = @ptrCast(@alignCast(context.?));
+        const source = self.source orelse return lent.giveBack();
+        self.body_bytes += lent.bytes.len;
+        if (self.held == null) self.job.observeData(lent.bytes);
+        source.pushLent(lent);
     }
 
     fn networkEncoded(context: ?*anyopaque, total: u64) void {
