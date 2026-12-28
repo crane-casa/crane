@@ -955,6 +955,19 @@ test "xcode approval: an approved removal goes through in the main conversation 
     try std.testing.expect(applyApproval(checkBash("git push --force origin main", null), null, true) != null);
 }
 
+test "the shared temporary folder: a wildcard that is hardly a name is refused, one's own names may go" {
+    try expectDenied("rm -rf /tmp/n*", null);
+    try expectDenied("rm -rf /tmp/*", null);
+    try expectDenied("rm -rf /private/tmp/ab?", "lane-xhigh");
+    try expectDenied("cd /x; rm -f /tmp/mine.log /tmp/n-*", null);
+    try expectDenied("ssh linux-1 'rm -rf /var/tmp/[a-c]*'", null);
+    try expectAllowed("rm -rf /tmp/net691-*", null);
+    try expectAllowed("rm -rf /tmp/n /tmp/n1.py", null);
+    try expectAllowed("rm -rf /tmp/net691/* /private/tmp/claude-501/x/a*", null);
+    try expectAllowed("ls /tmp/n*; rm -f tmp/n*", null);
+    try expectAllowed("ls -d /tmp/n* && rm -f /tmp/net691-one.txt", null);
+}
+
 test "the pool's shared WPT tree: removing crane-work/main is refused; a lane's mirror or main's cache may go" {
     try expectDenied("ssh macos-3.local 'rm -rf ~/crane-work/main'", null);
     try expectDenied("rm -rf ~/crane-work/main/", null);
