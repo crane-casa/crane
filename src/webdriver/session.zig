@@ -627,20 +627,22 @@ pub const Session = struct {
         defer self.release();
         const window = try self.currentWindow();
         const id = window.id;
-        const asked = if (window.has_crashed) error.TabCrashed else self.command(window.session, "Page.close", "{}");
-        asked catch |err| switch (err) {
-            // It went first.
-            error.NoSuchWindow => {},
-            // There is no page to ask.
-            error.TabCrashed => {
-                const params = try std.fmt.allocPrint(self.allocator, "{{\"targetId\":\"{s}\"}}", .{window.target});
-                defer self.allocator.free(params);
-                try self.command("", "Target.closeTarget", params);
-            },
+        // (A page that has crashed already is asked nothing.)
+        if (!window.has_crashed) self.command(window.session, "Page.close", "{}") catch |err| switch (err) {
+            // It went first, or ends as it is asked.
+            error.NoSuchWindow, error.TabCrashed => {},
             else => return err,
         };
         const deadline: Deadline = .after(command_ms);
-        while (self.windowById(id) != null) {
+        var has_page = true;
+        while (self.windowById(id)) |its| {
+            if (has_page and its.has_crashed) {
+                has_page = false;
+                const params = try std.fmt.allocPrint(self.allocator, "{{\"targetId\":\"{s}\"}}", .{its.target});
+                defer self.allocator.free(params);
+                try self.command("", "Target.closeTarget", params);
+                continue;
+            }
             const left = deadline.leftNs() orelse return error.Timeout;
             _ = self.client.pumpNext(@min(left, std.time.ns_per_s)) catch |err| return errorOf(err);
         }
