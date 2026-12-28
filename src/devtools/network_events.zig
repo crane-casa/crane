@@ -19,6 +19,121 @@ const InternalRequest = fetch.internal.InternalRequest;
 const InternalResponse = fetch.internal.InternalResponse;
 const N = protocol.Network;
 
+/// The connection that a response came over, and when each part of it was over (GitHub #1302). OWNED copies.
+pub const Connection = struct {
+    /// The server's IP address, or its proxy's.
+    address: []u8 = &.{},
+    port: ?u16 = null,
+    /// 0: none. (Chrome's of a response from its cache.)
+    id: i64 = 0,
+    reused: bool = false,
+    /// The bytes of the response's head.
+    head_size: u32 = 0,
+    certificate: ?fetch.network.Certificate = null,
+    timing: N.ResourceTiming,
+
+    /// Of the answer `response` to a request that went out at `sent` (`monotonicSeconds`).
+    pub fn of(allocator: Allocator, response: *const fetch.network.NetworkResponse, sent: f64) Allocator.Error!Connection {
+        // Its phases, in milliseconds from `sent`: the network has them from when it
+        // took the request up. -1: a kept connection has none, as in Chrome.
+        const waited = response.queue_wait_ms;
+        const made = !response.connection_reused;
+        const secure = made and response.app_connect_time_ms > 0;
+        const dns_end = waited + response.dns_lookup_time_ms;
+        const connected = waited + response.connect_time_ms;
+        const first_byte = waited + response.time_to_first_byte_ms;
+        var self: Connection = .{
+            .port = response.remote_port,
+            .id = response.connection_id + 1,
+            .reused = response.connection_reused,
+            .head_size = response.head_size,
+            .timing = .{
+                .requestTime = sent,
+                .proxyStart = -1,
+                .proxyEnd = -1,
+                .dnsStart = if (made) waited else -1,
+                .dnsEnd = if (made) dns_end else -1,
+                .connectStart = if (made) dns_end else -1,
+                .connectEnd = if (made) @max(connected, if (secure) waited + response.app_connect_time_ms else 0) else -1,
+                .sslStart = if (secure) connected else -1,
+                .sslEnd = if (secure) waited + response.app_connect_time_ms else -1,
+                .workerStart = -1,
+                .workerReady = -1,
+                .workerFetchStart = -1,
+                .workerRespondWithSettled = -1,
+                .sendStart = waited + response.pretransfer_time_ms,
+                .sendEnd = waited + response.pretransfer_time_ms,
+                .pushStart = 0,
+                .pushEnd = 0,
+                .receiveHeadersStart = first_byte,
+                .receiveHeadersEnd = @max(first_byte, (monotonicSeconds() - sent) * std.time.ms_per_s),
+            },
+        };
+        errdefer self.deinit(allocator);
+        if (response.remote_ip) |ip| self.address = if (std.mem.indexOfScalar(u8, ip, ':') != null) try std.fmt.allocPrint(allocator, "[{s}]", .{ip}) else try allocator.dupe(u8, ip);
+        if (response.certificate) |*certificate| self.certificate = try certificate.clone(allocator);
+        return self;
+    }
+
+    pub fn deinit(self: *Connection, allocator: Allocator) void {
+        allocator.free(self.address);
+        if (self.certificate) |*certificate| certificate.deinit(allocator);
+        self.* = undefined;
+    }
+
+    fn details(self: *const Connection) ?N.SecurityDetails {
+        const certificate = self.certificate orelse return null;
+        return .{
+            .protocol = certificate.protocol,
+            .keyExchange = certificate.key_exchange,
+            .keyExchangeGroup = if (certificate.group.len != 0) certificate.group else null,
+            .cipher = certificate.cipher,
+            .mac = if (certificate.mac.len != 0) certificate.mac else null,
+            .certificateId = 0,
+            .subjectName = certificate.subject,
+            .sanList = certificate.names,
+            .issuer = certificate.issuer,
+            .validFrom = @floatFromInt(certificate.valid_from),
+            .validTo = @floatFromInt(certificate.valid_to),
+            .signedCertificateTimestampList = &.{},
+            .certificateTransparencyCompliance = .unknown,
+            .serverSignatureAlgorithm = if (certificate.signature_algorithm != 0) certificate.signature_algorithm else null,
+            .encryptedClientHello = certificate.encrypted_hello,
+        };
+    }
+};
+
+/// What the network has said of a request that is on its way, for the events that tell of its response.
+pub const Answered = struct {
+    /// When it went out (`monotonicSeconds`).
+    sent: f64 = 0,
+    connection: ?Connection = null,
+    /// The bytes of the head, which count with the body's in the end.
+    head_size: u32 = 0,
+
+    pub fn goes(self: *Answered, allocator: Allocator) void {
+        self.forget(allocator);
+        self.sent = monotonicSeconds();
+    }
+
+    pub fn comes(self: *Answered, allocator: Allocator, response: *const fetch.network.NetworkResponse) void {
+        if (self.connection) |*before| before.deinit(allocator);
+        self.connection = Connection.of(allocator, response, if (self.sent != 0) self.sent else monotonicSeconds()) catch null;
+        self.head_size = response.head_size;
+    }
+
+    /// The connection, the caller's from here on.
+    pub fn take(self: *Answered) ?Connection {
+        defer self.connection = null;
+        return self.connection;
+    }
+
+    pub fn forget(self: *Answered, allocator: Allocator) void {
+        if (self.connection) |*connection| connection.deinit(allocator);
+        self.* = .{};
+    }
+};
+
 /// A response's head, OWNED copies.
 pub const Head = struct {
     url: []u8,
@@ -37,6 +152,8 @@ pub const Head = struct {
     cached: bool = false,
     /// When it came, in milliseconds since 1970.
     received: f64 = 0,
+    /// What it came over; null: no network, or nothing is known.
+    connection: ?Connection = null,
 
     pub fn of(allocator: Allocator, response: *const InternalResponse) !Head {
         var headers: std.json.ObjectMap = .empty;
@@ -94,9 +211,11 @@ pub const Head = struct {
         allocator.free(self.charset);
         allocator.free(self.cache_name);
         freeHeaders(allocator, &self.headers);
+        if (self.connection) |*connection| connection.deinit(allocator);
     }
 
-    pub fn toResponse(self: *const Head, encoded_length: f64) N.Response {
+    pub fn toResponse(self: *const Head) N.Response {
+        const connection: ?*const Connection = if (self.connection) |*its| its else null;
         return .{
             .url = self.url,
             .status = self.status,
@@ -104,9 +223,13 @@ pub const Head = struct {
             .headers = .{ .object = self.headers },
             .mimeType = self.mime_type,
             .charset = self.charset,
-            .connectionReused = false,
-            .connectionId = 0,
-            .encodedDataLength = encoded_length,
+            .connectionReused = if (connection) |its| its.reused else false,
+            .connectionId = if (connection) |its| @floatFromInt(its.id) else 0,
+            .remoteIPAddress = if (connection) |its| (if (its.address.len != 0) its.address else null) else null,
+            .remotePort = if (connection) |its| (if (its.port) |port| port else null) else null,
+            .encodedDataLength = if (connection) |its| @floatFromInt(its.head_size) else 0,
+            .timing = if (connection) |its| its.timing else null,
+            .securityDetails = if (connection) |its| its.details() else null,
             .securityState = securityStateOf(self.url),
             .protocol = protocolOf(self.url, self.http_version),
             .fromServiceWorker = self.worker != null,

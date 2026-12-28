@@ -947,6 +947,16 @@ pub const FetchJob = struct {
     pub fn requestSentAgain(self: *FetchJob) void {
         if (self.network_request_is_preflight) return;
         if (self.cache_transaction) |*transaction| transaction.requestSent();
+        self.askForCertificate();
+    }
+
+    /// The waiting request brings its server's certificate, where somebody hears of it.
+    fn askForCertificate(self: *FetchJob) void {
+        const request = if (self.network_request) |*r| r else return;
+        const watched = self.watchedRequest() orelse return;
+        const o = self.observer() orelse return;
+        const hears = o.hears_certificate orelse return;
+        request.tells_certificate = hears(o.context, watched);
     }
 
     /// The driver hands the waiting network request to the network now:
@@ -956,6 +966,7 @@ pub const FetchJob = struct {
         // response (cache Transaction.requestSent) - after a DevTools hold
         // at the request stage, which the driver has asked by now.
         if (!self.network_request_is_preflight) if (self.cache_transaction) |*transaction| transaction.requestSent();
+        self.askForCertificate();
         const request = if (self.network_request) |*r| r else return;
         const watched = self.watchedRequest() orelse return;
         const o = self.observer() orelse return;

@@ -325,6 +325,10 @@ pub const LibcurlBackend = struct {
         /// network thread knows from it that the destination multiplexes
         /// before any response has come (Transfer.connectionSpeaksHttp2).
         connection_http2: bool = false,
+        /// `NetworkRequest.tells_certificate`, and what it asks for, read as the request goes
+        /// out: curl has let go of the connection when the transfer has ended. OWNED.
+        tells_certificate: bool = false,
+        certificate: ?backend.Certificate = null,
         /// How many times curl has sent the request on this transfer: its
         /// pre-request callback runs before each (`beforeEachRequest`). More
         /// than one when libcurl itself resent it - a REUSED connection's
@@ -408,7 +412,14 @@ pub const LibcurlBackend = struct {
             };
         }
 
+        /// The response's from here on.
+        fn takeCertificate(self: *CallbackContext) ?backend.Certificate {
+            defer self.certificate = null;
+            return self.certificate;
+        }
+
         fn deinit(self: *CallbackContext) void {
+            if (self.certificate) |*certificate| certificate.deinit(self.allocator);
             self.dropDecoder();
             self.dropInterim();
             self.response_body.deinit(self.allocator);
@@ -734,6 +745,7 @@ pub const LibcurlBackend = struct {
         // CURLE_ABORTED_BY_CALLBACK: a network error, with nothing sent.
         // Every other request keeps falling back to HTTP/1.1.
         ctx.require_http2 = request.require_http2;
+        ctx.tells_certificate = request.tells_certificate;
         ctx.reach = request.reach;
         if (request.network) |context| ctx.overrides = context.address_overrides;
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQFUNCTION, beforeEachRequest);
@@ -1228,6 +1240,9 @@ pub const Transfer = struct {
             .app_connect_time_ms = connection.app_connect_time_ms,
             .pretransfer_time_ms = connection.pretransfer_time_ms,
             .connection_reused = connection.connection_reused,
+            .connection_id = self.ctx.sent_on,
+            .head_size = @intCast(block.len),
+            .certificate = self.ctx.takeCertificate(),
             .queue_wait_ms = self.queue_wait_ms,
         };
     }
@@ -1487,6 +1502,9 @@ pub const Transfer = struct {
             .pretransfer_time_ms = connection.pretransfer_time_ms,
             .redirect_time_ms = @intFromFloat(redirect_time * 1000),
             .connection_reused = connection.connection_reused,
+            .connection_id = ctx.sent_on,
+            .head_size = @intCast(ctx.finalHeaderBlock().len),
+            .certificate = ctx.takeCertificate(),
             .queue_wait_ms = self.queue_wait_ms,
         };
     }
@@ -1913,6 +1931,10 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
     if (goes and !ctx.early) {
         ctx.requests_sent +|= 1;
         ctx.sent_on = kit_curl.multi.connectionId(ctx.easy.?);
+        if (ctx.tells_certificate) {
+            if (ctx.certificate) |*before| before.deinit(ctx.allocator);
+            ctx.certificate = kit_curl.tls_session.peerOf(@ptrCast(ctx.easy.?), ctx.allocator) catch null;
+        }
     }
     return if (goes) curl.c.CURL_PREREQFUNC_OK else it_ends;
 }

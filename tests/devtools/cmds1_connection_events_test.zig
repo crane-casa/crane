@@ -76,7 +76,7 @@ test "a client hears over which connection a response came, and how many bytes i
     // No network, no connection.
     from = fx.rec.log.items.len;
     try tab.expect("x", "fetch('data:,x').then(r => r.text())");
-    const data = cdp.at(fx.rec.at(try tab.hears("Network.responseReceived", from, &fetched_one)), "params.response").?;
+    const data = cdp.at(fx.rec.at(try tab.hears("Network.responseReceived", from, &.{.{ .path = "params.response.url", .equals = "data:,x" }})), "params.response").?;
     for ([_][]const u8{ "remoteIPAddress", "remotePort", "timing", "securityDetails" }) |name| try testing.expectEqual(null, cdp.at(data, name));
     try testing.expectEqual(0, try number(data, "connectionId"));
 }
