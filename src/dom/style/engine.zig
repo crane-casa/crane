@@ -6449,11 +6449,16 @@ const Known = struct {
         return rare;
     }
 
+    /// Whether the table is of what holds for `reader`: it was asked by it, or something was written down.
+    fn isEntered(reader: *const TreeStyleReader, rare: *const StyleEngine.Rare) bool {
+        // (Where the reads have their inputs prepared once, these are the same until the root has another style.)
+        return reader.restyles_entered and reader.prepared != null and rare.restyles.run == rare.paths.run;
+    }
+
     /// The outcomes are asked for, and written down, from here on for what these inputs are.
     fn enter(reader: *TreeStyleReader, prepared: *const Prepared, rare: *StyleEngine.Rare) void {
         const table = &rare.restyles;
-        // (Where the reads have their inputs prepared once, these are the same until the root has another style.)
-        if (reader.restyles_entered and reader.prepared != null and table.run == rare.paths.run) return;
+        if (isEntered(reader, rare)) return;
         table.enter(outcomeRules(prepared.engine, &prepared.key), rare.paths.run, outcomeInputs(prepared, reader.root), prepared.isLaidOut());
         reader.restyles_entered = true;
     }
@@ -6820,7 +6825,8 @@ noinline fn keepPseudoOutcome(res: *const Resolution, name: []const u8, state: *
     if (reads.beyond_path or reads.@"volatile" or res.beyond_path or !res.from_cache or res.own_blocks or res.starting) return;
     if (!isStill(state, cached) or own.@"volatile" or own.base != null or own.rendered != .yes or resolved.base != null or resolved.transitions_changed or !beginsNothing(resolved.style, had_event)) return;
     const rare = res.engine.rare orelse return;
-    // (Its element's style was looked for there, or written down: they are of these rules.)
+    // (Its element's style was looked for there, or written down: they are of these rules. Of other inputs the table may be yet: then its element's style, which is
+    // made of the inputs that hold, is another one than any that an element has once the ones before are back.)
     if (rare.restyles.rules != outcomeRules(res.engine, &res.key)) return;
     rare.restyles.keep(res.engine.allocator, runtime.BrowserScope.ofInstance(res.document), outcomeRoom(res.engine), &.{ .path = res.pseudo_path, .part = part, .parent = own.style, .last = cached.style, .was_rendered = cached.rendered }, &.{
         .style = resolved.style,
@@ -12053,6 +12059,8 @@ const UpdateWalk = struct {
             const known: ?restyle_memo.Outcome = if (builtin.mode == .debug) known: {
                 const reader = self.reader orelse break :known null;
                 if (reader.of_pseudos.path == match_sharing.unknown or !state.cached.?.generated.has(n)) break :known null;
+                // (Nobody may have asked the table in this update yet, and it is of the rules before then. A release does not ask it here.)
+                if (!Known.isEntered(reader, reader.prepared.?.engine.rare.?)) break :known null;
                 break :known Known.ofPseudo(&reader.prepared.?, element, state, restyle_memo.Key.Part.of(n) orelse break :known null, reader.of_pseudos.path);
             } else null;
             _ = resolvedStyleWith(element, n, self.filter, self.reader) catch |err| {
