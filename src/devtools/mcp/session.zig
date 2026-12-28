@@ -566,6 +566,8 @@ pub const Session = struct {
     /// The tools that are at work, each by its number (`beginWork`): what one of them may still have a pointer to stays.
     at_work: std.ArrayList(u64) = .empty,
     calls: u64 = 0,
+    /// How a tool that waits lets the server's other clients at the session (`Watcher.turns`). Null: it has the session to itself.
+    turns: ?Client.Turns = null,
     /// A tool makes an isolated context: another one that asks for it by its name waits for that.
     makes_context: bool = false,
     /// What the server says of its tools, once a client has asked
@@ -1471,7 +1473,7 @@ pub const Session = struct {
     pub fn beginWork(self: *Session) !u64 {
         try self.at_work.append(self.allocator, self.calls + 1);
         self.calls += 1;
-        self.client.turns = if (self.watcher) |watcher| watcher.turns() else null;
+        self.client.turns = self.turns;
         return self.calls;
     }
 

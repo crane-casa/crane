@@ -121,6 +121,9 @@ pub const Client = struct {
     sink: ?EventSink = null,
     /// Set while a tool is at work that may wait long (tools.zig `call`).
     turns: ?Turns = null,
+    /// How long a call waits for its answer before others have their turn: most answers are there by then. (A test has none, and others act
+    /// before each answer.)
+    own_turn_ms: u32 = 10,
     /// The answers that threads wait for whose turn it is not.
     expected: std.ArrayList(*Expected) = .empty,
     /// The program ends (`hangUp`).
@@ -190,12 +193,12 @@ pub const Client = struct {
         // Others may take this answer out of the queue once they have had their turn.
         var is_listed = false;
         defer if (is_listed) self.unlist(&mine);
-        var own_turn: Deadline = .after(own_turn_ms);
+        var own_turn: Deadline = .after(self.own_turn_ms);
         while (deadline.leftNs()) |left_ns| {
             if (abort.*) return error.Aborted;
             var text = mine.text;
             mine.text = null;
-            if (text == null) text = try self.receive(if (is_listed) 0 else @min(left_ns, slice_ns));
+            if (text == null and (is_listed or self.turns == null or self.own_turn_ms != 0)) text = try self.receive(if (is_listed) 0 else @min(left_ns, slice_ns));
             if (text) |its| {
                 if (Kept == TextResponse) {
                     if (try self.takeText(its, id)) |answer| return .{ .allocator = self.allocator, .text = answer };
@@ -208,7 +211,7 @@ pub const Client = struct {
             if (!is_listed) try self.expected.append(self.allocator, &mine);
             is_listed = true;
             self.rest(@min(left_ns, slice_ns));
-            own_turn = .after(own_turn_ms);
+            own_turn = .after(self.own_turn_ms);
         }
         return error.Timeout;
     }
@@ -458,9 +461,6 @@ pub const Client = struct {
         return null;
     }
 };
-
-/// How long a call waits for its answer before others have their turn: most answers are there by then.
-const own_turn_ms = 10;
 
 /// The longest single wait on the link: a call checks its deadline (and
 /// callOrAbort its abort flag) at least this often.
