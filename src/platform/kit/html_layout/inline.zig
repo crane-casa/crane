@@ -1983,6 +1983,8 @@ const Breaker = struct {
             if (rest <= 0) return;
         }
         var i = on_line.len;
+        // (Neither does a space between two of them.)
+        var before_one = false;
         while (i > 0 and rest > 0) : (i -= 1) {
             const p = &on_line[i - 1];
             switch (p.kind) {
@@ -1991,7 +1993,8 @@ const Breaker = struct {
                     if (!p.hangs and !p.collapsible) break;
                     const given = @min(rest, p.width);
                     // (An ideographic space keeps its width in all three: what is behind the letters of it is seen beyond the line's end.)
-                    if (!p.separator) p.width -= given;
+                    before_one = before_one or p.separator;
+                    if (!before_one) p.width -= given;
                     rest -= given;
                 },
                 .open, .close, .out_of_flow, .forced_break, .word_break => {},

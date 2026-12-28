@@ -4156,7 +4156,7 @@ pub const Builder = struct {
 
     fn takesRunIn(tree: *const Tree, index: Index) bool {
         const box = tree.get(index);
-        if (box.kind != .block or box.replaced != .no or box.node.id == 0 or isRunIn(box) or box.style.display.inner != .flow or box.html_role == .fieldset or box.html_role.isButton()) return false;
+        if (box.kind != .block or box.replaced != .no or box.node.id == 0 or isRunIn(box) or box.style.display.box != .normal or box.style.display.inner != .flow or box.html_role == .fieldset or box.html_role.isButton()) return false;
         var first = box.first_child;
         if (first != none and tree.get(first).kind == .anonymous_block) first = tree.get(first).first_child;
         return first == none or !isRunIn(tree.get(first));

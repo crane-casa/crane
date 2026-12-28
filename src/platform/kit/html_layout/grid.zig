@@ -1022,7 +1022,10 @@ pub const Grid = struct {
             if (self.has_subgrids) if (again) try self.handPlaces(item, 1) else if (self.ctx.tree.subgrids.getPtr(item.box)) |kept| {
                 kept.sides[1].known = false;
             };
-            const height = if (again) self.areaOf(item, 1) else if (in_rows and item.is_free and self.constraint == .none) null else self.mostOf(item, 1);
+            const height = if (again) self.areaOf(item, 1) else if (self.lanes != null and !in_rows)
+                // (4.4.1: along the lanes it is in all of the container.)
+                self.sides[1].size orelse if (self.constraint != .none) block.definiteHeight(self.ctx, self.index) else null
+            else if (in_rows and item.is_free and self.constraint == .none) null else self.mostOf(item, 1);
             self.ctx.known = .{ .box = self.index, .width = self.sides[0].size, .height = height, .quirk_height = height };
             self.current = item;
             self.asked_for = .widths;
@@ -2387,6 +2390,9 @@ pub const Grid = struct {
                 self.stretch(side);
                 side.add();
             }
+        } else if (self.constraint == .none and self.used > side.size.?) {
+            // (By its aspect ratio it is lower than what is in it, and as high as that: CSS Sizing 4 5.1.1.)
+            side.size = self.used;
         }
         self.alignTracks(side);
         if (self.lanes) |*lanes| {
