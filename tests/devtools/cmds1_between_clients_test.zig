@@ -289,7 +289,11 @@ test "what came behind an answer is recorded once its tool has made something of
     try testing.expect(taker.is_done);
     try testing.expectEqual(0, page.console.currentItems().len);
     session.client.turns = null;
-    _ = try session.client.pump(0);
+    const deadline: give_up.Deadline = .default();
+    while (page.console.currentItems().len == 0) {
+        try deadline.check("the message behind the answer");
+        _ = try session.client.pump(10);
+    }
     try testing.expectEqual(1, page.console.currentItems().len);
 }
 
