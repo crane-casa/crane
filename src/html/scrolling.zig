@@ -130,6 +130,8 @@ pub const Area = struct {
 pub fn reveal(node: *Instance, how: Reveal) Revealed {
     // What is around it has its contents first, where it skips them: that is where it will be.
     @import("relevant_contents.zig").reveal(node);
+    // (What `content-visibility: hidden` skips is shown to nobody, and nothing scrolls to it: Chrome 160, Firefox 162 and Safari 27.3.)
+    if (dom.style.content_visibility.isInSkipped(node)) return .no_box;
     // "Let target bounding border box be the box represented by the return value
     // of invoking Element's getBoundingClientRect()", and its scroll margin
     // (CSS Scroll Snap 1 4.3 and 5.1).
