@@ -927,7 +927,7 @@ pub fn main(init: std.process.Init) !u8 {
     };
 
     // The snapshot built into this executable (browser process.zig
-    // `own_snapshot`, GitHub #211), so a copied, moved or linked binary
+    // `ownSnapshot`, GitHub #211), so a copied, moved or linked binary
     // starts with it - never a file found beside it or in the current
     // directory, which may be any build's. A build that carries none says
     // why when the process starts.

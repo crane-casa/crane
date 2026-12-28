@@ -33,8 +33,7 @@ const host = @import("host");
 const process_start = @import("dom").process_start;
 /// The build graph's own engine startup data (build.zig
 /// ModuleConfig.startup_data): in a test build a module whose `path` says
-/// where the snapshot is that the graph's generator made
-/// (src/runtime/engine_startup_of_tests.zig); in a products' build
+/// where the snapshot of the graph's generator is; in a products' build
 /// the data built into the program (src/runtime/engine_startup_data.zig:
 /// `embedded`, or `none` saying why there is none; GitHub #211).
 const startup_data = @import("startup_data");
@@ -43,7 +42,7 @@ const log = std.log.scoped(.process);
 
 pub const Options = struct {
     /// The snapshot agents are made from. Null: this build's own
-    /// (`own_snapshot`) - in a product, the one built into the program, as
+    /// (`ownSnapshot`) - in a product, the one built into the program, as
     /// V8's and Node's are built into theirs (Snapshot::DefaultSnapshotBlob,
     /// SnapshotBuilder::GetEmbeddedSnapshotData); in a test build, the one
     /// its build graph made. Empty: none. A path: that file, which wins over
@@ -65,7 +64,7 @@ pub const Error = error{
     PlatformStartFailed,
     /// The engine would not start.
     EngineStartFailed,
-    /// This build's own snapshot (`own_snapshot`) could not be read or was
+    /// This build's own snapshot (`ownSnapshot`) could not be read or was
     /// refused - the engine said why. A test never runs without the snapshot
     /// its build made, and a program never without the one built into it:
     /// only a broken build has either refused.
@@ -79,9 +78,8 @@ pub const Error = error{
 pub const OwnSnapshot = union(enum) {
     /// A test build's: the file its build graph's generator made (build.zig
     /// ModuleConfig.startup_data), named by an absolute path - never one
-    /// found from the working directory. The link says it, and so no
-    /// constant is it (GitHub #1936).
-    file: *const fn () []const u8,
+    /// found from the working directory.
+    file: []const u8,
     /// A product's: the snapshot built into the program. Static data in the
     /// program's read-only segment, owned by nobody; the engine borrows it
     /// from the process's start to its end.
@@ -101,9 +99,7 @@ pub const OwnSnapshot = union(enum) {
 /// from another tree whose constructs table its stamp could not name
 /// (GitHub #105). Crane's programs then read the file beside themselves, so a
 /// moved binary lost it (GitHub #211); now each carries its own.
-pub const own_snapshot: OwnSnapshot = own: {
-    // hasdecl: startup_data in the test graph is src/runtime/engine_startup_of_tests.zig (engine_build.Engine.startupOfTests), which declares `path` pub
-    if (@hasDecl(startup_data, "path")) break :own .{ .file = &startup_data.path };
+const own_snapshot: OwnSnapshot = own: {
     // hasdecl: startup_data in a products' graph is src/runtime/engine_startup_data.zig (engine_build.ProductStartup), which declares `embedded` and `none` pub
     if (@hasDecl(startup_data, "embedded")) {
         break :own if (startup_data.embedded) |bytes| .{ .embedded = bytes } else .{ .absent = startup_data.none };
@@ -112,6 +108,14 @@ pub const own_snapshot: OwnSnapshot = own: {
     // module.
     break :own .{ .absent = "this build's engine starts from no startup data" };
 };
+
+/// The same, and in a test build the file that its link says (GitHub #1936).
+// inline: in a product the answer is the constant itself, as if nobody asked
+inline fn ownSnapshot() OwnSnapshot {
+    // hasdecl: startup_data in the test graph is src/runtime/engine_startup_of_tests.zig (engine_build.Engine.startupOfTests), which declares `path` pub
+    if (@hasDecl(startup_data, "path")) return .{ .file = startup_data.path() };
+    return own_snapshot;
+}
 
 /// The process, started. Held by the host from `init` to `deinit`.
 pub const Process = struct {
@@ -323,18 +327,18 @@ fn startEngine(start: *EngineStart, config_path: ?[]const u8) Error!void {
         // page.
         .host => |path| if (!start.offerFile(path)) {
             log.warn("{s} was not taken (the reason is above); starting from this build's own snapshot instead", .{path});
-            try startOwn(start, own_snapshot);
+            try startOwn(start, ownSnapshot());
         },
-        .own => try startOwn(start, own_snapshot),
+        .own => try startOwn(start, ownSnapshot()),
     }
 }
 
-/// Start the engine with this build's own snapshot (`own_snapshot`): taken,
+/// Start the engine with this build's own snapshot (`ownSnapshot`): taken,
 /// or the process does not start - only a broken build has its own refused.
 fn startOwn(start: *EngineStart, own: OwnSnapshot) Error!void {
     switch (own) {
-        .file => |path| if (!start.offerFile(path())) {
-            log.err("this test build's own snapshot {s} was not taken (unreadable, or refused for the reason above): a test never runs without the snapshot its build made", .{path()});
+        .file => |path| if (!start.offerFile(path)) {
+            log.err("this test build's own snapshot {s} was not taken (unreadable, or refused for the reason above): a test never runs without the snapshot its build made", .{path});
             return error.SnapshotRefused;
         },
         .embedded => |bytes| if (!start.offerEmbedded(bytes)) {
@@ -353,7 +357,7 @@ const SnapshotSource = union(enum) {
     none,
     /// The host's file, which wins over the build's own.
     host: []const u8,
-    /// This build's own (`own_snapshot`).
+    /// This build's own (`ownSnapshot`).
     own,
 };
 
@@ -388,7 +392,7 @@ test "a process starts from the host's file, none, or its build's own - never on
     // "" is none.
     try std.testing.expect(snapshotSource("") == .none);
     // No path: the build's own - built into a product, its graph's file in a
-    // test build (`own_snapshot`).
+    // test build (`ownSnapshot`).
     try std.testing.expect(snapshotSource(null) == .own);
 }
 
@@ -396,10 +400,10 @@ test "this build's own snapshot is its graph's file in a test build, named by an
     // src/browser's own tests are built in the test graph: the generator's
     // output in the build cache - never a path resolved from the working
     // directory - or, for an engine with no startup data, none and why.
-    switch (own_snapshot) {
+    switch (ownSnapshot()) {
         .file => |path| {
-            try std.testing.expect(std.fs.path.isAbsolute(path()));
-            try std.testing.expect(std.mem.endsWith(u8, path(), ".bin"));
+            try std.testing.expect(std.fs.path.isAbsolute(path));
+            try std.testing.expect(std.mem.endsWith(u8, path, ".bin"));
         },
         .absent => |why| try std.testing.expect(why.len > 0),
         // A test build never embeds its snapshot (build.zig
