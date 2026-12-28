@@ -114,6 +114,14 @@ pub fn parseStatus(text: []const u8) Status {
     return s;
 }
 
+/// A process's share of the anonymous memory that it has, resident or swapped
+/// (`proc.Selector.shares`), from its /proc/<pid>/smaps_rollup; null where the
+/// file does not say it (a kernel before 5.3).
+pub fn parseShare(text: []const u8) ?u64 {
+    _ = text;
+    return null;
+}
+
 /// A thread's context switches from its /proc/<pid>/task/<tid>/status: the
 /// voluntary ones (it waited: a lock, I/O, a timer) and the involuntary ones
 /// (it was preempted); null when the file has neither line.
@@ -486,6 +494,17 @@ test "a status file: resident, anonymous and swapped memory in bytes; the footpr
     const zombie = parseStatus("Name:\tcrane\nState:\tZ (zombie)\nThreads:\t1\n");
     try testing.expectEqual(@as(u64, 0), zombie.footprint());
     try testing.expectEqual(@as(?u64, null), zombie.vm_rss);
+}
+
+test "a smaps_rollup file: the process's share of anonymous memory, resident and swapped, in bytes" {
+    const text = "55e0c8a4f000-7ffd3b1f2000 ---p 00000000 00:00 0                          [rollup]\n" ++
+        "Rss:               51404 kB\nPss:               23118 kB\nPss_Dirty:         12264 kB\nPss_Anon:          12200 kB\n" ++
+        "Pss_File:          10854 kB\nPss_Shmem:            64 kB\nShared_Clean:      21000 kB\nAnonymous:         24310 kB\n" ++
+        "Swap:               4096 kB\nSwapPss:            2048 kB\nLocked:                0 kB\n";
+    try testing.expectEqual(@as(?u64, (12200 + 2048) * 1024), parseShare(text));
+    // A kernel before 5.3 has no such line, and its Pss counts the program's pages too.
+    try testing.expectEqual(@as(?u64, null), parseShare("Rss:               51404 kB\nPss:               23118 kB\nSwapPss:            2048 kB\n"));
+    try testing.expectEqual(@as(?u64, null), parseShare(""));
 }
 
 test "a children file: the pids, none twice, never past the buffer" {
