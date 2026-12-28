@@ -5079,6 +5079,14 @@ pub inline fn structuredSerializeWithTransfer(realm: Context, value: JSValue, tr
     return impl.structuredSerializeWithTransfer(realm, value, transfer_list, check, check_data, allocator);
 }
 
+/// What StructuredDeserialize gives in `realm` of what StructuredSerialize makes of `value` there, one after the other with nothing between and no transfer list
+/// (HTML 2.7.10 structuredClone), where the engine can make it of the value itself: plain data through and through - objects and arrays of the realm's own with
+/// nothing but data in them, texts, numbers, dates, and platform objects whose record needs nothing of the engine's. OWNED. Null for any other value, with nothing
+/// done that script can see and nothing thrown: it goes through its record. No script runs. An adapter may answer null for all.
+pub inline fn clonePlainData(realm: Context, value: JSValue) Error!?Owned {
+    return impl.clonePlainData(realm, value);
+}
+
 /// StructuredDeserializeWithTransfer into `realm` (targetRealm): its
 /// platform objects are made there. `transferred`: the transferred platform
 /// objects as their transfer-receiving steps made them in `realm` (step 3),

@@ -227,6 +227,9 @@ pub const DirectiveSet = struct {
     /// Map from directive name to directive
     items: std.StringArrayHashMapUnmanaged(Directive),
     allocator: std.mem.Allocator,
+    /// How many sets have `items`, this one among them (`share`). Null: this one alone, and it cannot be shared. Counted atomically: a request, with its copy of
+    /// its page's policies, may end on another thread.
+    holders: ?*std.atomic.Value(u32) = null,
 
     const Self = @This();
 
@@ -235,6 +238,22 @@ pub const DirectiveSet = struct {
             .items = .empty,
             .allocator = allocator,
         };
+    }
+
+    /// Nothing is added any more: copies may have the same directives.
+    pub fn finish(self: *Self) error{OutOfMemory}!void {
+        const holders = try self.allocator.create(std.atomic.Value(u32));
+        holders.* = .init(1);
+        self.holders = holders;
+    }
+
+    /// A copy of this set for memory of `allocator`, with the same directives: nobody changes them once they are parsed. Null where it needs its own, as this
+    /// one's memory is another's, which may end before the copy does.
+    pub fn share(self: *const Self, allocator: std.mem.Allocator) ?Self {
+        if (self.allocator.ptr != allocator.ptr or self.allocator.vtable != allocator.vtable) return null;
+        const holders = self.holders orelse return null;
+        _ = holders.fetchAdd(1, .monotonic);
+        return self.*;
     }
 
     /// Get directive by name
@@ -271,6 +290,10 @@ pub const DirectiveSet = struct {
     }
 
     pub fn deinit(self: *Self) void {
+        if (self.holders) |holders| {
+            if (holders.fetchSub(1, .acq_rel) != 1) return;
+            self.allocator.destroy(holders);
+        }
         var iter = self.items.iterator();
         while (iter.next()) |entry| {
             var directive = entry.value_ptr;

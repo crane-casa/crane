@@ -149,12 +149,13 @@ fn frameAtScale() !void {
     const released_before = try counter("reaction_pool_released");
     const p = try page(browser);
     try p.runScript("globalThis.done = false; globalThis.frame = document.createElement('iframe'); document.body.append(frame);");
+    // (The pull is an async function: its promise is script's, and what it leads to a function of the engine's.)
     try p.runScript(
         \\frame.contentWindow.eval(`
         \\  (async () => {
         \\    for (let k = 0; k < 2000; k++) {
         \\      let i = 0;
-        \\      await new ReadableStream({ pull(c) { c.enqueue(i++); if (i === 4) c.close(); } })
+        \\      await new ReadableStream({ async pull(c) { c.enqueue(i++); if (i === 4) c.close(); } })
         \\        .pipeThrough(new TransformStream()).pipeTo(new WritableStream());
         \\    }
         \\    parent.done = true;

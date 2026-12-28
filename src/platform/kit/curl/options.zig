@@ -377,9 +377,10 @@ pub fn connectAhead(handle: *anyopaque) bool {
 }
 
 /// The transfer on `handle` looks its server's name up, which its pool then knows for a while, and opens no socket: it ends as one that cannot connect. Nothing
-/// is looked up where a proxy does that.
+/// is looked up where a proxy does that. Where the pool has a connection that nobody uses, curl takes that, and needs no socket: only `connectAhead` keeps the
+/// request from going out on it.
 pub fn lookUpAhead(handle: *anyopaque) bool {
-    return curl_easy_setopt(handle, CURLOPT_OPENSOCKETFUNCTION, &opensNone) == 0;
+    return connectAhead(handle) and curl_easy_setopt(handle, CURLOPT_OPENSOCKETFUNCTION, &opensNone) == 0;
 }
 
 fn opensNone(_: ?*anyopaque, _: c_int, _: ?*anyopaque) callconv(.c) c_int {

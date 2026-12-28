@@ -36,6 +36,7 @@
 //!   pub fn layOut(exe: *std.Build.Step.Compile) void
 //!   pub fn needsStandIns(target: std.Build.ResolvedTarget) bool
 //!   pub fn addStandIns(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget) void
+//!   pub fn besidePatched(b: *std.Build, target: std.Build.ResolvedTarget) ?std.Build.LazyPath
 //!
 //! and, asked of the adapter a graph binds:
 //!
@@ -159,6 +160,7 @@ fn checkAdapter(comptime name: []const u8, comptime A: type) void {
     conforms(who, A, "layOut", fn (*std.Build.Step.Compile) void);
     conforms(who, A, "needsStandIns", fn (std.Build.ResolvedTarget) bool);
     conforms(who, A, "addStandIns", fn (*std.Build, *std.Build.Module, std.Build.ResolvedTarget) void);
+    conforms(who, A, "besidePatched", fn (*std.Build, std.Build.ResolvedTarget) ?std.Build.LazyPath);
     conforms(who, A, "bind", fn (*std.Build.Module, std.Build.ResolvedTarget, BindRequest) void);
     // hasdecl: A is each listed adapter's build file (`adapters`), whose
     // `facts` is pub - this check exists to fail the configure when it is not.
@@ -342,6 +344,16 @@ pub fn addStandIns(b: *std.Build, module: *std.Build.Module, target: std.Build.R
         const A = @field(adapters, name);
         if (A.ownsTarget(target.result)) return A.addStandIns(b, module, target);
     }
+}
+
+/// An object that a program for `target` is linked with too when a compiler that stays links and
+/// patches it (tools/llvm_parts/patched.zig), for what its linker cannot do yet; null: nothing.
+pub fn besidePatched(b: *std.Build, target: std.Build.ResolvedTarget) ?std.Build.LazyPath {
+    inline for (comptime std.meta.fieldNames(@TypeOf(adapters))) |name| {
+        const A = @field(adapters, name);
+        if (A.ownsTarget(target.result)) return A.besidePatched(b, target);
+    }
+    return null;
 }
 
 /// A check of the root build for targets of another system than the
