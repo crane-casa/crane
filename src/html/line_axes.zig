@@ -27,10 +27,10 @@ pub const LineAxes = enum {
         const hold = (dom.style.computedStyle(element, null) catch null) orelse return .across;
         defer hold.release();
         return switch (hold.style.keyword(.writing_mode)) {
-            .horizontal_tb => .across,
             .vertical_rl, .sideways_rl => .down_to_left,
             .vertical_lr => .down_to_right,
             .sideways_lr => .up_to_right,
+            else => .across,
         };
     }
 
