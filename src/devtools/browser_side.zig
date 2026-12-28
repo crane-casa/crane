@@ -55,7 +55,6 @@ const worker_relay = @import("worker_relay.zig");
 const frames = @import("frames.zig");
 const worker_inspection = @import("html").worker_inspection;
 const RemoteRenderer = @import("remote_renderer.zig").RemoteRenderer;
-const held_tab = @import("held_tab.zig");
 
 const log = std.log.scoped(.devtools);
 
@@ -157,17 +156,31 @@ pub const CrashKeep = struct {
         const listed: ?[]host_bridge.TabInfo = host_bridge.listTabs(browser, allocator) catch null;
         defer if (listed) |tabs| host_bridge.freeTabs(allocator, tabs);
         for (listed orelse &.{}) |t| {
+            var arena_state = std.heap.ArenaAllocator.init(allocator);
+            defer arena_state.deinit();
             // Saved first: the frames have gone with their documents, and the
             // steps of those that script made with them, so what is listed
-            // here is what the revived tab lists. (One that is not kept is
-            // loaded by its address.)
-            var saved = browser.saveSessionHistory(t.id, allocator) catch continue;
-            const kept = held_tab.listed(allocator, &saved) catch {
-                saved.deinit(allocator);
+            // here is what the revived tab lists.
+            var saved: ?host_bridge.Browser.SavedHistory = browser.saveSessionHistory(t.id, allocator) catch null;
+            defer if (saved) |*h| h.deinit(allocator);
+            const history = browser.navigationHistory(t.id, arena_state.allocator()) catch continue;
+            const entries = allocator.alloc(host_bridge.Browser.NavigationHistoryEntry, history.entries.len) catch continue;
+            var made: usize = 0;
+            for (history.entries, entries) |e, *out| {
+                out.* = copyEntry(allocator, e) catch break;
+                made += 1;
+            }
+            if (made < entries.len) {
+                for (entries[0..made]) |e| freeEntry(allocator, e);
+                allocator.free(entries);
+                continue;
+            }
+            self.tabs.append(allocator, .{ .tab = t.id, .entries = entries, .current = history.current, .window = @import("browser").viewport.windowBounds(browser.scope, t.id), .history = saved }) catch {
+                for (entries) |e| freeEntry(allocator, e);
+                allocator.free(entries);
                 continue;
             };
-            const one: Tab = .{ .tab = t.id, .entries = kept.entries, .current = kept.current, .window = @import("browser").viewport.windowBounds(browser.scope, t.id), .history = saved };
-            self.tabs.append(allocator, one) catch freeTab(allocator, one);
+            saved = null;
         }
         // A Profile's jar outlives the Browser; a Browser's own is copied.
         if (browser.scope.profile != null) {
@@ -177,6 +190,14 @@ pub const CrashKeep = struct {
             self.jar_owned = self.jar != null;
         }
         return self;
+    }
+
+    fn copyEntry(allocator: Allocator, e: host_bridge.Browser.NavigationHistoryEntry) Allocator.Error!host_bridge.Browser.NavigationHistoryEntry {
+        const url = try allocator.dupe(u8, e.url);
+        errdefer allocator.free(url);
+        const title = try allocator.dupe(u8, e.title);
+        errdefer allocator.free(title);
+        return .{ .id = e.id, .url = url, .title = title, .transition = e.transition, .user_typed_url = try allocator.dupe(u8, e.user_typed_url) };
     }
 
     fn freeEntry(allocator: Allocator, e: host_bridge.Browser.NavigationHistoryEntry) void {

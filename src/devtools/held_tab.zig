@@ -33,7 +33,6 @@ pub const max_bytes = 256 * 1024 * 1024;
 pub const HistoryChange = struct {
     top: u64,
     current_step: u32,
-    listed_step: u32,
     next_id: u64,
     /// All of its entries by their ids, in list order.
     order: []const u64,
@@ -83,7 +82,7 @@ pub const Teller = struct {
         self.said.deinit(allocator);
         self.said = said;
         self.version = version;
-        return .{ .top = described.top, .current_step = described.current_step, .listed_step = described.listed_step, .next_id = described.next_id, .order = order, .entries = entries.items, .nested = described.nested };
+        return .{ .top = described.top, .current_step = described.current_step, .next_id = described.next_id, .order = order, .entries = entries.items, .nested = described.nested };
     }
 };
 
@@ -96,7 +95,6 @@ pub const Held = struct {
     nested: []u8 = &.{},
     top: u64 = 0,
     current_step: u32 = 0,
-    listed_step: u32 = 0,
     next_id: u64 = 0,
     window: ?viewport.WindowBounds = null,
 
@@ -156,7 +154,6 @@ pub const Held = struct {
             .nested = nested,
             .top = change.top,
             .current_step = change.current_step,
-            .listed_step = change.listed_step,
             .next_id = change.next_id,
             .window = self.window,
         };
@@ -177,7 +174,7 @@ pub const Held = struct {
             if (entry.id != id) return error.Malformed;
         }
         const nested = try wire.decode(self.nested, arena, []const Description.DescribedNested);
-        return .of(allocator, &.{ .entries = entries, .nested = nested, .top = self.top, .current_step = self.current_step, .listed_step = self.listed_step, .next_id = self.next_id });
+        return .of(allocator, &.{ .entries = entries, .nested = nested, .top = self.top, .current_step = self.current_step, .next_id = self.next_id });
     }
 };
 
@@ -293,7 +290,7 @@ test "what is no change of a history that is held is refused, and what was held 
     try history.commitDocument(1, "http://a.test/2", null, "http://a.test", .push);
     _ = try expectHeld(&teller, &held, &history);
 
-    const none: HistoryChange = .{ .top = 1, .current_step = 0, .listed_step = 0, .next_id = 9, .order = &.{}, .entries = &.{}, .nested = &.{} };
+    const none: HistoryChange = .{ .top = 1, .current_step = 0, .next_id = 9, .order = &.{}, .entries = &.{}, .nested = &.{} };
     const first = held.order[0];
     for ([_]struct { []const u64, []const HistoryChange.Entry }{
         // One that nobody has said, one twice, one said twice, one that is not in the list.

@@ -534,7 +534,7 @@ pub const Saved = struct {
         for (self.entries, entries) |*entry, *out| out.* = try .of(entry, arena);
         const nested = try arena.alloc(Description.DescribedNested, self.nested.len);
         for (self.nested, nested) |*record, *out| out.* = .{ .navigable = record.navigable, .document_state = record.document_state, .name = record.name, .place = record.place };
-        return .{ .entries = entries, .nested = nested, .top = self.top, .current_step = self.current_step, .listed_step = self.current_step, .next_id = self.next_id };
+        return .{ .entries = entries, .nested = nested, .top = self.top, .current_step = self.current_step, .next_id = self.next_id };
     }
 
     /// The traversable's saved current entry: "get the target history entry"
@@ -591,9 +591,6 @@ pub const Description = struct {
     nested: []const DescribedNested,
     top: u64,
     current_step: u32,
-    /// The step whose entry the browser lists as the current one (`navigationEntries`): that of a
-    /// traversal which waits for its page, already.
-    listed_step: u32,
     next_id: u64,
 
     pub const DescribedNested = struct { navigable: u64, document_state: u64, name: []const u8, place: FramePlace };
@@ -1124,25 +1121,11 @@ pub const JointHistory = struct {
         return self.current_step;
     }
 
-    /// The step of the page that is shown, where the tab is made again whose process or whose Browser
-    /// has ended (`save`, `describe`): the running apply's targetStep as soon as a navigable that it
-    /// changes shows its new page, though step 20 comes in a task of its own, behind that page's first
-    /// scripts. A page that ends its process there is the one that a reload loads, as in all three
-    /// browsers, whose histories move with the commit (Chrome's NavigationControllerImpl::
-    /// RendererDidNavigate, Firefox's CanonicalBrowsingContext::SessionHistoryCommit, Safari's
-    /// WebBackForwardList).
-    fn committedStep(self: *const JointHistory) u32 {
-        const apply = self.apply orelse return self.current_step;
-        for (apply.current.keys()) |navigable| if (!self.held.contains(navigable)) return apply.target;
-        return self.current_step;
-    }
-
     /// "Apply the history step" step 8 begins for the queue item `token`,
     /// whose targetStep is `target`. One runs at a time: the queue runs one
     /// item at a time, and a commit made inside one settles it first
     /// (`settleApply`).
     pub fn beginApply(self: *JointHistory, token: u64, target: u32) void {
-        self.entries.version += 1;
         if (self.apply) |*running| running.deinit(self.allocator);
         self.apply = .{ .token = token, .target = target };
     }
@@ -1182,7 +1165,6 @@ pub const JointHistory = struct {
     /// one.
     pub fn abandonApply(self: *JointHistory, token: u64) void {
         if (!self.isApplying(token)) return;
-        self.entries.version += 1;
         self.apply.?.deinit(self.allocator);
         self.apply = null;
         self.releaseAllViews();
@@ -2817,8 +2799,7 @@ pub const JointHistory = struct {
             for (saved_nested) |*record| record.deinit(allocator);
             allocator.free(saved_nested);
         }
-        const shown = self.committedStep();
-        return .{ .entries = try entries.toOwnedSlice(allocator), .nested = saved_nested, .top = top, .current_step = self.usedStepAtOrBefore(shown) orelse shown, .next_id = self.next_id };
+        return .{ .entries = try entries.toOwnedSlice(allocator), .nested = saved_nested, .top = top, .current_step = self.usedStepAtOrBefore(self.current_step) orelse self.current_step, .next_id = self.next_id };
     }
 
     /// The history as `save` would save it now, described; it stays as it is. What a page's
@@ -2826,14 +2807,13 @@ pub const JointHistory = struct {
     /// that has not changed is described with the same bytes.
     pub fn describe(self: *JointHistory, arena: Allocator) !Description {
         const top = self.top_navigable orelse return error.NoTraversable;
-        const shown = self.committedStep();
         var entries: std.ArrayListUnmanaged(Described) = .empty;
         var current_step: ?u32 = null;
         var all = self.entries.all();
         while (all.next()) |entry| {
             if (entry.pending or !self.outlivesDocument(entry.navigable)) continue;
             try entries.append(arena, try .of(entry, arena));
-            if (entry.step <= shown) current_step = @max(current_step orelse 0, entry.step);
+            if (entry.step <= self.current_step) current_step = @max(current_step orelse 0, entry.step);
         }
         // The browser's record of a step goes on with another entry of it where the entry that has it
         // goes with its frame (`handOnRecord`).
@@ -2851,7 +2831,7 @@ pub const JointHistory = struct {
         // One that a script has made and that nothing has listed yet stands where it will be listed
         // (`listPending`), as the documents' views have it: the script may never come to its end. In all
         // three browsers the browser's process hears of it as the script makes it.
-        var at = shown;
+        var at = self.current_step;
         var record: Described.Record = if (self.stepRecord(at)) |it| .of(it) else .of(&.{});
         for (self.entries.pending.items) |entry| {
             const goes_on = self.outlivesDocument(entry.navigable);
@@ -2892,7 +2872,7 @@ pub const JointHistory = struct {
             } else continue;
             try nested.append(arena, .{ .navigable = of.navigable, .document_state = of.document_state, .name = of.name, .place = of.place });
         };
-        return .{ .entries = entries.items, .nested = nested.items, .top = top, .current_step = current_step orelse shown, .listed_step = if (at == shown) self.viewStep() else at, .next_id = self.next_id };
+        return .{ .entries = entries.items, .nested = nested.items, .top = top, .current_step = current_step orelse self.current_step, .next_id = self.next_id };
     }
 
     /// Whether the entries of `navigable` stay once its document has gone, and those of the
@@ -3335,7 +3315,6 @@ pub const JointHistory = struct {
     /// it.
     pub fn releaseView(self: *JointHistory, navigable: u64) void {
         const held = self.held.fetchSwapRemove(navigable) orelse return;
-        self.entries.version += 1;
         if (held.value == null) return;
         var i = self.held.count();
         while (i > 0) {

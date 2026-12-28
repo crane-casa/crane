@@ -17,7 +17,7 @@
 
 const runtime = @import("runtime");
 const html_core = @import("html_core");
-const giveWorkers = @import("emulated_region.zig").giveWorkers;
+const registriesOf = @import("emulated_region.zig").registriesOf;
 
 const BrowsingContext = html_core.window.browsing_context.BrowsingContext;
 const Owner = html_core.window.host_overrides.Owner;
@@ -28,6 +28,6 @@ const Owner = html_core.window.host_overrides.Owner;
 pub fn setOffLine(scope: *runtime.BrowserScope, traversable: *BrowsingContext, owner: Owner, off_line: bool) bool {
     const top = traversable.getTop();
     if (!top.host_overrides.setNetworkStateOffline(owner, off_line)) return false;
-    giveWorkers(scope, top.id, .{ .off_line = off_line });
+    for (registriesOf(scope)) |registry| if (registry) |r| r.setTabOffLine(top.id, off_line);
     return true;
 }

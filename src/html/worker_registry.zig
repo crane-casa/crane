@@ -90,25 +90,22 @@ pub const WorkerRegistry = struct {
         self.links.appendAssumeCapacity(link.retain());
     }
 
-    /// What a client gives a tab, or takes from it, for the tab's workers.
-    pub const Given = union(enum) {
-        /// Its time zone and its locale (html.emulated_region): a worker takes them between two of
-        /// its tasks, as Blink's do (TimeZoneController::SetIcuTimeZoneAndNotifyV8 and
-        /// LocaleController::UpdateLocale post to every worker thread).
-        region: @import("html_core").window.host_overrides.Region,
-        /// It is off line, or on line again (html.emulated_network): a worker hears of it in a task of
-        /// its own.
-        off_line: bool,
-    };
-
-    /// `given` is for each worker of the tab `tab`, nested ones too, from here on. Any thread.
-    pub fn give(self: *WorkerRegistry, tab: u64, given: Given) void {
+    /// The time zone and the locale of the tab `tab` are `region`'s from here: each
+    /// worker of it, nested ones too, takes them between two of its tasks, as Blink's
+    /// do (TimeZoneController::SetIcuTimeZoneAndNotifyV8 and
+    /// LocaleController::UpdateLocale post to every worker thread). Any thread.
+    pub fn setRegionOfTab(self: *WorkerRegistry, tab: u64, region: @import("html_core").window.host_overrides.Region) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        for (self.links.items) |link| if (link.tab == tab) switch (given) {
-            .region => |region| link.setRegion(region),
-            .off_line => |off_line| link.setTabOffLine(off_line),
-        };
+        for (self.links.items) |link| if (link.tab == tab) link.setRegion(region);
+    }
+
+    /// The tab `tab` is off line from here, or on line again: each worker of it, nested
+    /// ones too, hears of it in a task of its own. Any thread.
+    pub fn setTabOffLine(self: *WorkerRegistry, tab: u64, off_line: bool) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.links.items) |link| if (link.tab == tab) link.setTabOffLine(off_line);
     }
 
     /// The registered link of the worker that owns `link` - the one whose

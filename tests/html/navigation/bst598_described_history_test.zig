@@ -132,43 +132,6 @@ test "what a script has made of a history before it comes to its end is describe
     }
 }
 
-test "a history that is on its way to another step is saved at the page that is shown, and listed at the one that it goes to" {
-    const token = 7;
-    const At = struct {
-        version: u64 = 0,
-
-        fn expect(self: *@This(), h: *JointHistory, shown: u32, listed: u32) !void {
-            // (Who is told of a history looks at its version, and at nothing else.)
-            try testing.expect(h.entries.version != self.version);
-            self.version = h.entries.version;
-            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-            defer arena.deinit();
-            const described = try h.describe(arena.allocator());
-            try testing.expectEqual(.{ shown, listed }, .{ described.current_step, described.listed_step });
-            const saved = try h.save(arena.allocator());
-            try testing.expectEqual(shown, saved.current_step);
-        }
-    };
-    for ([_]bool{ true, false }) |comes| {
-        var h: JointHistory = .init(testing.allocator);
-        defer h.deinit();
-        try h.addInitialEntry(top, "http://a.test/0", null, "http://a.test");
-        for ([_][]const u8{ "http://a.test/1", "http://a.test/2" }) |url| try h.commitDocument(top, url, null, "http://a.test", .push);
-        var at: At = .{};
-        try at.expect(&h, 2, 2);
-        h.holdAllViews();
-        h.beginApply(token, 0);
-        h.setCurrentEntry(top, h.entryAt(top, 0).?.id);
-        try at.expect(&h, 2, 0);
-        // The page that it goes to is shown, or never comes.
-        if (comes) h.releaseView(top) else h.abandonApply(token);
-        try at.expect(&h, if (comes) 0 else 2, if (comes) 0 else 2);
-        if (!comes) continue;
-        h.endApply(token);
-        try at.expect(&h, 0, 0);
-    }
-}
-
 fn framesInOrder(described: joint.Description) joint.Description {
     const Frame = joint.Description.DescribedNested;
     std.mem.sort(Frame, @constCast(described.nested), {}, struct {
