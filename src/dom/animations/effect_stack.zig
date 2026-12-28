@@ -33,6 +33,7 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const css = @import("css");
 const model = @import("model.zig");
+pub const Link = model.Link;
 const hooks = @import("hooks.zig");
 const registry_mod = @import("registry.zig");
 const keyframes_mod = @import("keyframes.zig");
@@ -171,7 +172,7 @@ pub const TargetIndex = struct {
         while (it.next()) |entry| {
             const effects = &entry.value_ptr.effects;
             if (effects.items.len != 0) {
-                sorting.stable(model.Link, effects.items, context, lessThan);
+                if (effects.items.len > 1) sorting.stable(model.Link, effects.items, context, lessThan);
                 try self.addresses.append(allocator, entry.key_ptr.address);
                 continue;
             }
@@ -373,7 +374,7 @@ fn buildGiven(registry: *registry_mod.Registry, index: *TargetIndex) Allocator.E
             layoutHears(key);
             continue;
         }
-        sorting.stable(model.Link, stack.effects.items, {}, linkLessThan);
+        if (stack.effects.items.len > 1) sorting.stable(model.Link, stack.effects.items, {}, linkLessThan);
         const made_from = madeFrom(stack.effects.items);
         if (made_from == stack.made_from) continue;
         stack.made_from = made_from;
@@ -488,7 +489,8 @@ fn samePseudo(effect: *const model.Effect, pseudo: ?[]const u8) bool {
     return std.ascii.eqlIgnoreCase(bare, wanted);
 }
 
-fn effectsOf(element: *runtime.Instance) ?[]const model.Link {
+/// The effects on `element` and on its pseudo-elements, in their order: until the next change of one, or of what animates.
+pub fn effectsOf(element: *runtime.Instance) ?[]const Link {
     const registry = registry_mod.of(element.ctx) orelse return null;
     if (registry.animations.items.len == 0) return null;
     const index = current(registry) orelse return null;
@@ -712,8 +714,7 @@ fn levelOf(effect: *const model.Effect) Level {
 /// animations), as declarations for the cascade level `level`: typed entries
 /// of computed values, range-checked (Values 4 3.1). Null when no effect of
 /// that level applies. OWNED.
-pub fn animatedBlock(allocator: Allocator, element: *runtime.Instance, pseudo: ?[]const u8, base: *const ComputedStyle, cascader: Cascader, level: Level) Allocator.Error!?DeclarationBlock {
-    const effects = effectsOf(element) orelse return null;
+pub fn animatedBlock(allocator: Allocator, element: *runtime.Instance, effects: []const Link, pseudo: ?[]const u8, base: *const ComputedStyle, cascader: Cascader, level: Level) Allocator.Error!?DeclarationBlock {
     // 5.3.2: "the computed values of dependencies held by value must be
     // calculated first". Two rounds, as Blink's StyleCascade applies its
     // high-priority interpolations first: the properties other values
@@ -1228,16 +1229,16 @@ pub fn movesDisplay(element: *runtime.Instance, pseudo: ?[]const u8, style: *con
     return drives(element, pseudo, style, .display, null, null);
 }
 
-/// What the animations of (element, pseudo) make of its box by the properties that they are on, whatever the values of these are: "the user agent must act as if the will-change property ... on the element
+/// What those of an element's `effects` that are on it or on its `pseudo` make of the box by the properties that they are on, whatever the values of these are: "the user agent must act as if the will-change property ... on the element
 /// additionally includes all the properties animated by the animation" (CSS Animations 1 3; Web Animations 1 5.6). What is fixed in it it holds, as `will-change: transform` does, while one is current: a fixed
 /// box does not jump in the frames whose value is `none`. That it is a stacking context too moves nothing, and no style says it: who paints the page, or looks for what is at a point, asks for all of those at
 /// once (`makesLayer`). A page that lets a thousand items fade is not laid out for it (GitHub #1543).
 ///
 /// One that is over and fills holds nothing by that, as in Chrome 160, Firefox 162 and Safari 27.3, for all that it is in effect: a card that has come in with `transform: none` and `forwards` opens what covers the
 /// window from in there (docs/deviations.md).
-pub fn animated(element: *runtime.Instance, pseudo: ?[]const u8) css.computed_style.Animated {
+pub fn animated(effects: []const Link, pseudo: ?[]const u8) css.computed_style.Animated {
     var out: css.computed_style.Animated = .{};
-    for (effectsOf(element) orelse return out) |link| {
+    for (effects) |link| {
         const effect = liveEffect(link) orelse continue;
         const made = madeBy(effect);
         if (!made.holds() or !samePseudo(effect, pseudo) or !effect.isCurrent()) continue;
