@@ -8,6 +8,7 @@ const css = @import("css");
 const platform = @import("platform");
 const runtime = @import("runtime");
 const font_loading = @import("font_loading.zig");
+const hooks = @import("hooks.zig");
 const Rule = @import("rules.zig").Rule;
 
 const Allocator = std.mem.Allocator;
@@ -164,7 +165,8 @@ fn numbersOf(document: *runtime.Instance, family: []const u8, block: Block, name
         name: []const u8,
         found: ?[]const u32 = null,
 
-        pub fn visit(self: *@This(), rule: *Rule, _: *runtime.Instance) !void {
+        fn visit(context: *anyopaque, rule: *Rule) void {
+            const self: *@This() = @ptrCast(@alignCast(context));
             const its = &rule.data.font_feature_values.descriptors;
             const is_for = for (its.font_families.items) |one| {
                 if (one == .named and std.ascii.eqlIgnoreCase(one.named.name, self.family)) break true;
@@ -175,6 +177,6 @@ fn numbersOf(document: *runtime.Instance, family: []const u8, block: Block, name
         }
     };
     var find: Find = .{ .family = family, .block = block, .name = name };
-    @import("engine.zig").visitFeatureValues(document, &find) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+    hooks.visitFeatureValues(document, &find, Find.visit) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
     return if (find.found) |numbers| try arena.dupe(u32, numbers) else null;
 }

@@ -3980,11 +3980,14 @@ pub const Builder = struct {
     fn naturalOf(self: *Builder, node: LayoutNode, replaced: Replaced) Allocator.Error!platform.NaturalSize {
         return switch (replaced) {
             .image, .video, .image_input, .svg, .embed, .object => self.reader.naturalSize(node),
-            .canvas => .{
-                .has_width = true,
-                .has_height = true,
-                .width = try self.integer(node, "width") orelse 300,
-                .height = try self.integer(node, "height") orelse 150,
+            .canvas => natural: {
+                const own = self.reader.naturalSize(node);
+                break :natural if (own.has_width) own else .{
+                    .has_width = true,
+                    .has_height = true,
+                    .width = try self.integer(node, "width") orelse 300,
+                    .height = try self.integer(node, "height") orelse 150,
+                };
             },
             .text_input => .{ .width = try self.number(node, "size", 20) },
             // Which of them it is.
@@ -4007,11 +4010,15 @@ pub const Builder = struct {
     /// absent or invalid.
     fn integer(self: *Builder, node: LayoutNode, name: []const u8) Allocator.Error!?f64 {
         const raw = (try self.reader.attribute(node, name)) orelse return null;
-        const value = std.mem.trimStart(u8, raw, " \t\n\r\x0c");
+        var value = std.mem.trimStart(u8, raw, " \t\n\r\x0c");
+        // "(The "+" is ignored, but it is not conforming.)" And of the numbers with the other sign 0 alone is not less than 0.
+        const is_minus = std.mem.startsWith(u8, value, "-");
+        if (is_minus or std.mem.startsWith(u8, value, "+")) value = value[1..];
         var end: usize = 0;
         while (end < value.len and std.ascii.isDigit(value[end])) end += 1;
         if (end == 0) return null;
-        return @floatFromInt(std.fmt.parseInt(u32, value[0..end], 10) catch return null);
+        const parsed = std.fmt.parseInt(u32, value[0..end], 10) catch return null;
+        return if (is_minus and parsed != 0) null else @floatFromInt(parsed);
     }
 
     /// CSS 2 9.2.1.1's anonymous block boxes through the subtree of `index`.
