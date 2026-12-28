@@ -89,3 +89,15 @@ test "getBoundingClientRect: boxes of one height are as high as one another to t
     defer page.close();
     try page.expect("document.body.innerHTML = '<p style=\"margin: 0 0 100.68px; width: 33.3px; height: 50.84px\"></p>'.repeat(5); String(new Set([...document.querySelectorAll('p')].map((p) => p.getBoundingClientRect()).map((r) => r.width + ' ' + r.height)).size)", "1");
 }
+
+test "a text whose first line is in the next column begins that, however near it is to the last line of the one before" {
+    const page = try Page.open(page_html);
+    defer page.close();
+    try page.expect(
+        \\document.body.innerHTML = '<div style="font: 20px/1 monospace; width: 100px; height: 80px; columns: 2; column-gap: 0"><b style="display: inline-block; width: 50px; height: 40px; margin-top: 40px"></b> ef gh ij kl</div>';
+        \\globalThis.at = (i) => { const range = new Range(); range.setStart(document.querySelector('div').lastChild, i); range.setEnd(range.startContainer, i + 1); const r = range.getBoundingClientRect(); return [Math.round(r.x - document.querySelector('div').getBoundingClientRect().x), r.width === 0 ? 'none' : 'seen'].join(); };
+        \\'ready'
+    , "ready");
+    // (Chrome 160 and Firefox 162; Safari 27.3 has its lines' ends elsewhere, and the space so too.)
+    try page.expect("[0, 1, 2, 11].map(at).join(' ')", "50,none 50,seen 62,seen 62,seen");
+}

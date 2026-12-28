@@ -890,12 +890,37 @@ pub const Asked = struct {
             else => return false,
         };
         if (rect.x < last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack) return false;
+        if (self.tree.line_places.count() != 0 and self.areOnTwoLines(index, rect, before)) return false;
         if (box.kind == .text) return rect.y < last.y + last.height and last.y < rect.y + rect.height;
         // What a line has of the text is as high as `line-height` says where that is more than its letters, and no other line has a part of that: a sign at the top of a high line may be all over them.
         const style = self.tree.get(index).style;
         const leading = @max(0, style_mod.lineHeight(style, .of(style)) - rect.height);
         const top = rect.y - style_mod.leadingAbove(leading);
         return top < last.y + last.height - slack and last.y < top + rect.height + leading - slack;
+    }
+
+    /// Whether the end of what box `before` has on the lines of the block of box `index`, whose lines are in several columns, is on another one than `rect`, the beginning of the text of that. (One
+    /// column's lines stand beside another's, and the first of the next one right behind the last of this one.)
+    noinline fn areOnTwoLines(self: Asked, index: Index, rect: Rect, before: Index) bool {
+        const tree = self.tree;
+        const block = self.blockAround(index);
+        const places = tree.line_places.get(block) orelse return false;
+        const lines = tree.line_boxes.get(block) orelse return false;
+        const origin = tree.contentOrigin(block).scrolled(self.frame.scrolledBy(tree, tree.get(block).first_child));
+        const last = tree.get(before);
+        const rects = if (last.kind == .text) tree.fragmentsOf(last) else &.{};
+        const both = [2]Rect{ self.originOf(index).rect(rect), if (rects.len != 0) self.originOf(before).rect(rects[rects.len - 1]) else self.rectOf(before) };
+        const width = tree.sizeOf(block).width;
+        var found: [2]?usize = @splat(null);
+        for (&both, &found) |*one, *line_of| {
+            const x = one.x - origin.x;
+            const y = one.y + one.height / 2 - origin.y;
+            for (places[0..@min(places.len, lines.len)], lines[0..@min(places.len, lines.len)], 0..) |place, *line, n| {
+                if (y < place.y or y >= place.y + line.bottom - line.top or x < place.x - slack or x > place.x + width) continue;
+                line_of.* = n;
+            }
+        }
+        return found[0] != null and found[1] != null and found[0].? != found[1].?;
     }
 
     /// How far the negative margins of the inline boxes around box `index` on `side` may have the text beside it stand over it, a number below 0.

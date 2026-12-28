@@ -255,7 +255,7 @@ pub const Painter = struct {
         try self.markersBefore(index);
         try self.outlinesBefore(index);
         try self.one(index);
-        while (ends.len != 0 and ends.*[0].place == at) : (ends.* = ends.*[1..]) try self.tableEdges(ends.*[0].table);
+        while (ends.len != 0 and ends.*[0].place == at) : (ends.* = ends.*[1..]) try self.tableEdges(&ends.*[0]);
     }
 
     /// The background of the page is on what is printed on of each sheet, and goes on from one to the next, as in Chrome 160 and Firefox 162. (Safari 27.3 has it on the paper around that too.)
@@ -579,10 +579,12 @@ pub const Painter = struct {
         return true;
     }
 
-    const TableEnd = struct { place: usize, table: Index, depth: u32 };
+    /// `part`: a row or a cell that is painted by itself, behind which those borders come again that are on it.
+    const TableEnd = struct { place: usize, table: Index, part: ?Index = null, depth: u32 };
 
     /// The tables whose borders collapse (table_borders.zig), by the place in `order` behind which these are painted: the last box of a block in each, for they are over the backgrounds and the borders
-    /// of all of those, and under what floats in it and is on its lines (no text says so: Chrome 160, Firefox 162 and Safari 27.3). Of two that end there the inner one is first.
+    /// of all of those, and under what floats in it and is on its lines (no text says so: Chrome 160, Firefox 162 and Safari 27.3). Of two that end there the inner one is first. What is positioned
+    /// in the table, a cell or a row, comes later, and its background would hide them.
     fn tableEnds(self: *Painter, order: []const Index) Allocator.Error![]const TableEnd {
         const tree = self.tree;
         if (tree.collapsing.count() == 0) return &.{};
@@ -593,7 +595,12 @@ pub const Painter = struct {
             var at = index;
             while (at != box_tree.none) : (at = tree.get(at).parent) {
                 if (tree.collapsing.contains(at)) try ends.put(self.scratch(), at, .{ .place = place, .table = at, .depth = 0 });
-                if (hit_test.isInOnePlace(tree, at) or hit_test.layerOf(tree, at) != null) break;
+                if (hit_test.layerOf(tree, at) != null) {
+                    const own = tree.get(at).part();
+                    if (own != .none and own != .table) if (tree.tableOf(at)) |table| if (tree.collapsing.contains(table)) try ends.put(self.scratch(), at, .{ .place = place, .table = table, .part = at, .depth = 0 });
+                    break;
+                }
+                if (hit_test.isInOnePlace(tree, at)) break;
             }
         }
         const out = ends.values();
@@ -614,15 +621,17 @@ pub const Painter = struct {
         const table = self.tree.tableOf(header) orelse return;
         if (!self.tree.collapsing.contains(table)) return;
         try self.open(try self.under(header));
-        try self.edgesIn(table, header);
+        try self.edgesIn(table, .{ .in = header });
     }
 
-    fn tableEdges(self: *Painter, table: Index) Error!void {
-        return self.edgesIn(table, null);
+    fn tableEdges(self: *Painter, end: *const TableEnd) Error!void {
+        const part = end.part orelse return self.edgesIn(end.table, .all);
+        try self.open(try self.under(part));
+        return self.edgesIn(end.table, .{ .on = try self.placeOf(part) });
     }
 
-    /// Of all cells of `table`, or of those in `part` of it.
-    fn edgesIn(self: *Painter, table: Index, part: ?Index) Error!void {
+    /// Of all cells of `table`, of those in a part of it, or what is on a rectangle.
+    fn edgesIn(self: *Painter, table: Index, which: union(enum) { all, in: Index, on: Rect }) Error!void {
         const Places = struct {
             painter: *Painter,
             space: Turn,
@@ -653,10 +662,14 @@ pub const Painter = struct {
         const space = self.linesIn(table);
         for (try table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self, .space = space })) |*strip| {
             const box = self.tree.get(strip.box);
-            if (part) |own| if (!isIn(self.tree, strip.box, own)) continue;
+            if (which == .in and !isIn(self.tree, strip.box, which.in)) continue;
             const node = if (box.html_role == .turned) self.tree.get(box.parent).node else box.node;
             if (node.id == 0) continue;
             const at = space.rect(strip.rect);
+            if (which == .on) {
+                const area = &which.on;
+                if (at.x >= area.x + area.width or at.x + at.width <= area.x or at.y >= area.y + area.height or at.y + at.height <= area.y) continue;
+            }
             _ = try self.askOf(node, .{ .part = .edge, .box = at, .whole = at, .viewport = self.window(strip.box), .side = @intCast(space.side(strip.side)) });
         }
     }
