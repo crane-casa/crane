@@ -1,0 +1,184 @@
+//! A Window realm that waits for its context (engine.WindowRealmOptions.waits; GitHub #1981), asked of the adapter itself.
+//!
+//! - Guarded: whoever asks for the context has it made, once, and the Window that was there before is its global object.
+//! - Guarded: what an object kept for a script before the context is there after it, through collections, and what it let go of is the collector's.
+//! - Guarded: a realm that ends without a context frees what was kept for a script.
+//! - Guarded: a context that cannot be made for want of memory leaves the realm as it was, and the next one who asks gets it.
+
+const std = @import("std");
+const testing = std.testing;
+const test_process = @import("test_process.zig");
+const runtime = @import("runtime");
+const engine = @import("engine");
+const interfaces = @import("interfaces");
+
+const no_hooks: engine.HostHooks = .{};
+
+fn openAgent() !*engine.Agent {
+    test_process.start();
+    return engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &no_hooks, .host = null, .allocator = std.heap.c_allocator });
+}
+
+/// A realm that waits, and its Window. Everything of the realm's own is allocated with `allocator`.
+const Page = struct {
+    realm: runtime.Context,
+    window: *runtime.Instance,
+
+    fn open(agent: *engine.Agent, allocator: std.mem.Allocator) !Page {
+        var window: ?*runtime.Instance = null;
+        const Host = struct {
+            fn create(realm: runtime.Context, global_this: runtime.JSValue, host: ?*anyopaque) ?*runtime.Instance {
+                const made: *?*runtime.Instance = @ptrCast(@alignCast(host.?));
+                // There is no global yet.
+                if (global_this != .undefined) return null;
+                made.* = interfaces.Window.init(std.heap.c_allocator, realm) catch null;
+                return made.*;
+            }
+        };
+        const realm = try engine.createWindowRealm(&.{
+            .agent_cluster_cross_origin_isolated = true,
+            .agent = agent,
+            .allocator = allocator,
+            .from_snapshot = false,
+            .timer = null,
+            .origin = "https://waiting.test",
+            .create_global_object = Host.create,
+            .host = @ptrCast(&window),
+            .waits = true,
+        });
+        return .{ .realm = realm, .window = window.? };
+    }
+
+    fn close(self: Page) void {
+        engine.destroyWindowRealm(self.realm, .global_detached);
+    }
+
+    fn expect(self: Page, source: []const u8, expected: []const u8) !void {
+        const got = try engine.evaluateClassicScriptToString(self.realm, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = report });
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(expected, got);
+    }
+
+    fn report(_: ?*anyopaque, info: *const engine.ErrorInfo) void {
+        std.debug.print("reported: {s}\n", .{info.message});
+    }
+
+    fn collect(self: Page) !void {
+        const Collect = struct {
+            fn steps(data: ?*anyopaque) void {
+                engine.requestGarbageCollection(@ptrCast(@alignCast(data.?)));
+            }
+        };
+        try engine.performMicrotaskCheckpoint(self.realm.agent.?);
+        for (0..2) |_| try engine.runInRealm(self.realm, Collect.steps, self.realm.agent.?);
+    }
+};
+
+/// An object of a realm, which may be gone.
+const Watched = struct {
+    instance: *runtime.Instance,
+    generation: u64,
+
+    fn make(page: Page) !Watched {
+        const made = try interfaces.Headers.init(std.heap.c_allocator, page.realm);
+        return .{ .instance = made, .generation = runtime.SlabAllocator.generationOf(made) };
+    }
+
+    fn isThere(self: Watched) bool {
+        return runtime.SlabAllocator.generationOf(self.instance) == self.generation;
+    }
+};
+
+test "whoever asks a realm that waits for its context has it made, once" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const page = try Page.open(agent, std.heap.c_allocator);
+    defer page.close();
+    try testing.expect(page.realm.engine_ctx == null and page.realm.hasEngine());
+    try page.expect("window === globalThis && self === window && Object.prototype.toString.call(window)", "[object Window]");
+    const context = page.realm.engine_ctx.?;
+    try testing.expectEqual(context, page.realm.engineContext().?);
+    // The Window's wrapper is its global object.
+    const held = try engine.retainValue(page.realm, .{ .instance = page.window });
+    defer held.release();
+    const global = try engine.evaluateClassicScript(page.realm, .{ .utf8 = "window" }, "", null, .{ .report = Page.report });
+    defer global.release();
+    try testing.expect(engine.sameValue(page.realm, held.value, global.value));
+}
+
+test "what was kept for a script before the context is there after it" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const page = try Page.open(agent, std.heap.c_allocator);
+    defer page.close();
+    const kept: Watched = try .make(page);
+    const keeps: Watched = try .make(page);
+    const replaced: Watched = try .make(page);
+    const let_go: Watched = try .make(page);
+    // An owner that is itself kept, and one edge that was drawn before its owner's own.
+    try engine.traceChildChecked(keeps.instance, kept.instance, .{ .name = "kept" });
+    try engine.traceChildChecked(page.window, keeps.instance, .{ .name = "keeps" });
+    try engine.traceChildChecked(page.window, replaced.instance, .{ .name = "one" });
+    try engine.traceChildChecked(page.window, let_go.instance, .{ .name = "two" });
+    try testing.expect(engine.hasWrapper(kept.instance));
+    try engine.traceChildChecked(page.window, keeps.instance, .{ .name = "one" });
+    engine.forgetTracedChild(page.window, .{ .name = "two" });
+    // None of it has made the context.
+    try testing.expect(page.realm.engine_ctx == null);
+
+    try page.collect();
+    try testing.expect(page.realm.engine_ctx != null);
+    try testing.expect(kept.isThere() and keeps.isThere());
+    try testing.expect(!replaced.isThere() and !let_go.isThere());
+}
+
+test "a realm that ends without a context frees what was kept for a script" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    const page = try Page.open(agent, testing.allocator);
+    const kept: Watched = try .make(page);
+    const let_go: Watched = try .make(page);
+    try engine.traceChildChecked(page.window, kept.instance, .{ .name = "kept" });
+    try engine.traceChildChecked(page.window, let_go.instance, .{ .name = "let go" });
+    engine.forgetTracedChild(page.window, .{ .name = "let go" });
+    // One that its owner tears down itself.
+    const owned: Watched = try .make(page);
+    try engine.traceChildChecked(page.window, owned.instance, .{ .name = "owned" });
+    runtime.gc.releaseOwned(owned.instance);
+    const window: Watched = .{ .instance = page.window, .generation = runtime.SlabAllocator.generationOf(page.window) };
+    page.close();
+    try testing.expect(page.realm.engine_ctx == null and !page.realm.hasEngine());
+    try testing.expect(!kept.isThere() and !let_go.isThere() and !owned.isThere() and !window.isThere());
+}
+
+test "a realm whose context cannot be made waits on" {
+    const agent = try openAgent();
+    defer engine.destroyAgent(agent);
+    var left: usize = 0;
+    var failed: usize = 0;
+    while (failed < 2000) : (failed += 1) {
+        var failing: testing.FailingAllocator = .init(std.heap.c_allocator, .{});
+        {
+            const page = try Page.open(agent, failing.allocator());
+            defer page.close();
+            const kept: Watched = try .make(page);
+            try engine.traceChildChecked(page.window, kept.instance, .{ .name = "kept" });
+            failing.fail_index = failing.alloc_index + failed;
+            const made = page.realm.engineContext();
+            const met = failing.has_induced_failure;
+            failing.fail_index = std.math.maxInt(usize);
+            if (made == null) {
+                try testing.expect(page.realm.engine_ctx == null and page.realm.hasEngine() and kept.isThere());
+                try testing.expect(page.realm.engineContext() != null);
+            }
+            try page.collect();
+            try testing.expect(kept.isThere());
+            try page.expect("window === globalThis", "true");
+            if (!met) left += 1;
+        }
+        try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+        if (left > 0) break;
+    }
+    // Each allocation of the making failed once.
+    try testing.expect(left > 0 and failed > 0);
+}

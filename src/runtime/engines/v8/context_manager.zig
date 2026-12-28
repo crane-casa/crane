@@ -58,6 +58,7 @@ const fetch = @import("fetch");
 const iface_bindings_mod = @import("interface_bindings.zig");
 const helpers = @import("webidl").helpers;
 const shadow_realm = @import("shadow_realm.zig");
+const waiting_realm = @import("waiting_realm.zig");
 /// The agent records, where each agent's realms live (`Realms`).
 const protocol_agents = @import("protocol_agents.zig");
 const tombstones = @import("webidl").utils.tombstones;
@@ -70,8 +71,12 @@ pub const ContextEntry = struct {
     /// recorded. installForScope sets this before materializing interfaces;
     /// Window contexts, including snapshot-restored ones, use the default.
     exposure_scope: helpers.GlobalScope = .Window,
-    /// V8 context pointer (key)
-    v8_ctx: *v8.Context,
+    /// The realm's context. Null in one that waits for it, until it is made.
+    v8_ctx: ?*v8.Context,
+
+    /// What the realm keeps while it waits for its context (waiting_realm.zig);
+    /// null in every other.
+    waiting: ?*waiting_realm.WaitingRealm = null,
 
     /// Runtime context data (owned)
     runtime_ctx: runtime.ContextData,
@@ -525,6 +530,110 @@ pub fn getOrCreateWithExternalEventLoop(
     return &entry.runtime_ctx;
 }
 
+/// A realm's record without a context, which it gets later (`giveContext`): in
+/// its agent's map under a key of its own (`waitingKey`) until then, so that
+/// the agent's end finds it as it finds any other. On the agent's own thread.
+pub fn createWaiting(waiting: *waiting_realm.WaitingRealm, timer: ?runtime.TimerInterface, event_loop: ?@import("event_loop").EventLoop, allocator: std.mem.Allocator) !runtime.Context {
+    const state = currentRealms() orelse return error.NotInitialized;
+    var ctx_data = try runtime.ContextData.init(allocator, .{
+        .colored = false,
+        .show_timestamp = false,
+        .show_labels = false,
+        .timer = timer,
+        .event_loop = event_loop,
+    });
+    errdefer ctx_data.deinit();
+    ctx_data.engine_waits = &waiting_realm.make;
+    // As in getOrCreateWithExternalEventLoop.
+    ctx_data.agent = @ptrCast(v8.v8_Isolate_GetCurrent());
+    ctx_data.host_state = agentHostStateOf(ctx_data.agent);
+
+    const entry = try state.alloc().create(ContextEntry);
+    errdefer state.alloc().destroy(entry);
+    entry.* = .{
+        .v8_ctx = null,
+        .waiting = waiting,
+        .runtime_ctx = ctx_data,
+        .owns_context = true,
+        .event_loop = null,
+        .realm = null,
+        .parent_entry = null,
+        .children = .empty,
+        .allocator = allocator,
+    };
+    try reserveRetirement(state);
+    state.guard.beforeInsert(&state.contexts);
+    try state.contexts.put(state.alloc(), waitingKey(entry), entry);
+    return &entry.runtime_ctx;
+}
+
+/// The key of a realm that waits: no context's, whose keys are multiples of eight
+/// (v8_Context_GetRawAddress).
+fn waitingKey(entry: *const ContextEntry) usize {
+    return @intFromPtr(entry) | 1;
+}
+
+/// The entry of a realm that this file made the record of.
+pub fn entryOf(realm: runtime.Context) *ContextEntry {
+    return @fieldParentPtr("runtime_ctx", realm);
+}
+
+/// The key that `removeContextByKey` takes for `realm`, which waits.
+pub fn keyOfWaiting(realm: runtime.Context) usize {
+    return waitingKey(entryOf(realm));
+}
+
+/// `v8_ctx` is the context of `realm`, which waited for it: under its key in the
+/// agent's map from here, with a wrapper cache. A handle BORROWED from the
+/// realm's maker, as every Window realm's is. A failure leaves the realm as it
+/// was.
+pub fn giveContext(realm: runtime.Context, v8_ctx: *v8.Context) !void {
+    const state = currentRealms() orelse return error.NotInitialized;
+    const entry = entryOf(realm);
+    const key = @intFromPtr(v8.v8_Context_GetRawAddress(v8_ctx) orelse return error.InvalidContext);
+    const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
+    const cache = try entry.allocator.create(WrapperCache);
+    errdefer entry.allocator.destroy(cache);
+    cache.* = try WrapperCache.init(entry.allocator, v8_ctx);
+    state.guard.beforeInsert(&state.contexts);
+    try state.contexts.put(state.alloc(), key, entry);
+    if (state.contexts.remove(waitingKey(entry))) state.guard.noteRemoval(&state.contexts);
+    entry.v8_ctx = v8_ctx;
+    realm.engine_ctx = @ptrCast(v8_ctx);
+    realm.setV8WrapperCacheStorage(@ptrCast(cache));
+    noteRegistered(entry);
+}
+
+/// `giveContext` undone: something later could not be made, and `realm` waits
+/// again. No script has run in it, so its wrappers go and their objects stay.
+pub fn takeContextBack(realm: runtime.Context) void {
+    const state = currentRealms() orelse return;
+    const entry = entryOf(realm);
+    const key = @intFromPtr(v8.v8_Context_GetRawAddress(entry.v8_ctx.?) orelse invariant.fail(@src(), "a context that was registered has no key"));
+    if (entry.global_anchor) |ref| {
+        v8.v8_GlobalAnchor_Clear(ref);
+        v8.v8_GlobalAnchor_Dispose(ref);
+        entry.global_anchor = null;
+    }
+    entry.registered = false;
+    markInRealmMap(realm, false);
+    const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage().?));
+    cache.deinitWithoutCallbacks();
+    entry.allocator.destroy(cache);
+    realm.clearV8WrapperCacheStorage();
+    entry.interface_objects.deinit(entry.allocator);
+    if (entry.realm) |record| {
+        @import("realm_v8.zig").disposeIntrinsics(record);
+        record.intrinsics = .init();
+        record.engine_realm = null;
+    }
+    realm.engine_ctx = null;
+    entry.v8_ctx = null;
+    // The room of the key that it had.
+    invariant.assert(state.contexts.remove(key), @src());
+    state.contexts.putAssumeCapacity(waitingKey(entry), entry);
+}
+
 /// Get or create a runtime context for the given V8 context with full timer support
 ///
 /// If a runtime context already exists for this V8 context, returns it.
@@ -938,7 +1047,7 @@ fn deinitWindow(window: *runtime.Instance) void {
 /// (`currentGlobal`), and its wrapper cache is told.
 fn noteRegistered(entry: *ContextEntry) void {
     entry.registered = true;
-    v8.v8_Context_SetRealmEntry(entry.v8_ctx, entry);
+    v8.v8_Context_SetRealmEntry(entry.v8_ctx.?, entry);
     markInRealmMap(&entry.runtime_ctx, true);
 }
 
@@ -1180,6 +1289,10 @@ pub fn removeContextByKey(key: usize) void {
                 ctx_data.getAllocator().destroy(cache_ptr);
                 ctx_data.clearV8WrapperCacheStorage();
             }
+            // A realm that waited to its end has no cache: what its objects kept for a
+            // script goes here.
+            if (entry.waiting) |waiting| waiting.end();
+            entry.waiting = null;
             // With no cache left to answer for it: its teardown's engine
             // calls (traced edges, wrapper lookups) find none and do nothing,
             // its Pins dispose their handles in the agent still entered.
@@ -1545,7 +1658,7 @@ fn retireEntry(state: *Realms, entry: *ContextEntry) void {
     // the map no longer finds it, destroyChildContext returns at `destroying`,
     // and the drain in deinit frees only Zig state.
     if (entry.owns_v8_ctx) {
-        v8.v8_Context_Dispose(entry.v8_ctx);
+        v8.v8_Context_Dispose(entry.v8_ctx.?);
         entry.owns_v8_ctx = false;
     }
     if (entry.global_anchor) |ref| {
@@ -1556,6 +1669,7 @@ fn retireEntry(state: *Realms, entry: *ContextEntry) void {
     entry.interface_objects.deinit(entry.allocator);
     entry.runtime_ctx.clearV8WrapperCacheStorage();
     entry.runtime_ctx.engine_ctx = null;
+    entry.runtime_ctx.engine_waits = null;
     entry.runtime_ctx.engine_gone = true;
     // No move of the activity epoch (runtime.BrowserScope.activity_epoch): the
     // realm's Window was torn down first (removeContextByKey), which moved it.

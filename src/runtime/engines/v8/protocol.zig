@@ -1485,7 +1485,7 @@ pub fn createPromiseResolvedWithDictionary(realm: Context, shape: *const engine.
 }
 
 fn contextOf(realm: Context) ?*ffi.Context {
-    return @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    return @ptrCast(@alignCast(realm.engineContext() orelse return null));
 }
 
 pub fn createResolvedPromise(realm: Context, value: JSValue) Error!Owned {
@@ -1750,7 +1750,7 @@ pub fn hasWrapper(instance: *Instance) bool {
 /// A wrapper in `instance`'s own realm's cache - a node's, in its own slot
 /// (node_wrappers).
 fn hasOwnRealmWrapper(instance: *Instance) bool {
-    const cache = instance.ctx.getV8WrapperCacheStorage() orelse return false;
+    const cache = instance.ctx.getV8WrapperCacheStorage() orelse return @import("waiting_realm.zig").keeps(instance);
     if (instance.vtable.counted != null) return @import("node_wrappers.zig").hasWrapper(instance);
     return v8_engine.v8GetWrapperForInstance(cache, cache, instance) != null;
 }

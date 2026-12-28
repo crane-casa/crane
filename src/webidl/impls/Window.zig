@@ -1307,7 +1307,7 @@ pub fn setActiveWindowOnBrowsingContext(bc_ptr: *anyopaque, window_ptr: *anyopaq
 
 /// Set the V8 global object that this Window IS bound to (for cross-realm support)
 /// Called by context_manager.createWindowBoundToGlobal().
-pub fn setBoundV8Global(instance: *runtime.Instance, global: *anyopaque) void {
+pub fn setBoundV8Global(instance: *runtime.Instance, global: ?*anyopaque) void {
     if (getInternal(instance)) |internal| {
         internal.bound_v8_global = global;
     }

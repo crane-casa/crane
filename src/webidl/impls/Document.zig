@@ -4837,6 +4837,8 @@ fn lifecycleEndedLoadIsOver(document: *runtime.Instance) void {
     if (internal.active_parser_was_aborted or internal.load_aborted) endLoadWithoutEvent(document);
 }
 
+const StepsHold = @import("dom").node_holds.StepsHold;
+
 /// Only fetch-owner policy distinguishes provisional navigation here;
 /// parser cancellation and all other lifecycle steps remain shared.
 fn abortDocument(document: *runtime.Instance, for_navigation: bool) void {
@@ -4845,10 +4847,7 @@ fn abortDocument(document: *runtime.Instance, for_navigation: bool) void {
     if (getInternal(document)) |internal| internal.script_delivery_continuation_suppressed = true;
     const realm = document.ctx;
     const had_engine = realm.hasEngine();
-    const pin: ?engine.Owned = if (had_engine)
-        engine.retainValue(realm, .{ .instance = document }) catch return
-    else
-        null;
+    const pin: ?StepsHold = if (had_engine) StepsHold.take(document) catch return else null;
     defer if (pin) |held| held.release();
     const generation = runtime.SlabAllocator.generationOf(document);
     // "Abort a document" cancels its fetches, clearing script/resource
@@ -5796,7 +5795,7 @@ fn lifecycleIsUnloading(document: *runtime.Instance) bool {
 /// that claimed it, or the platform) answers.
 fn lifecycleFireBeforeUnload(document: *runtime.Instance, unload_prompt_shown: bool) BeforeUnloadResult {
     var call: BeforeUnloadCall = .{ .document = document, .unload_prompt_shown = unload_prompt_shown };
-    engine.runInRealm(document.ctx, BeforeUnloadCall.steps, &call) catch return .{};
+    engine.runStepsOf(document.ctx, BeforeUnloadCall.steps, &call) catch return .{};
     return call.result;
 }
 
@@ -5879,7 +5878,7 @@ fn fireBeforeUnload(document: *runtime.Instance, unload_prompt_shown: bool) Befo
 /// timers once this returns - or, for a kept document, suspends them.
 fn lifecycleUnload(document: *runtime.Instance, destroy: @import("dom").document_lifecycle.UnloadDestroy, timing: ?*@import("dom").document_lifecycle.UnloadTimingInfo) void {
     var call: UnloadCall = .{ .document = document, .destroy = destroy, .timing = timing };
-    engine.runInRealm(document.ctx, unloadSteps, &call) catch |err| {
+    engine.runStepsOf(document.ctx, unloadSteps, &call) catch |err| {
         log.debug("unload not run: {}", .{err});
     };
 }
