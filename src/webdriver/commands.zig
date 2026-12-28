@@ -90,11 +90,15 @@ pub fn handleCommand(ctx: CommandContext) !CommandResult {
             return handleAlert(ctx, session, parts[3]);
         }
 
-        // Every other session command but the timeouts first "handles any
-        // user prompts" (W3C WebDriver 16.2): an open prompt is dismissed and
-        // the command fails with "unexpected alert open" (the default
-        // unhandled prompt behaviour, "dismiss and notify").
-        if (!(parts.len == 3 and std.mem.eql(u8, parts[2], "timeouts"))) {
+        // Every other session command first "handles any user prompts" (W3C
+        // WebDriver 16.2): an open prompt is dismissed and the command fails
+        // with "unexpected alert open" (the default unhandled prompt
+        // behaviour, "dismiss and notify"). Not those that ask no page: the
+        // timeouts, Get Window Handle and Handles, and Switch To Window.
+        const asks_a_page = !(parts.len == 3 and std.mem.eql(u8, parts[2], "timeouts")) and
+            !(parts.len == 3 and std.mem.eql(u8, parts[2], "window") and ctx.method != .DELETE) and
+            !(parts.len == 4 and std.mem.eql(u8, parts[2], "window") and std.mem.eql(u8, parts[3], "handles"));
+        if (asks_a_page) {
             session.handleUserPrompts() catch |err| return refusal(ctx.allocator, session, err);
         }
 

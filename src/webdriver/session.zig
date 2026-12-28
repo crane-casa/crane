@@ -79,12 +79,8 @@ pub const Session = struct {
     /// The current top-level browsing context (11), by its handle. Null: it was closed, and no
     /// other was switched to.
     current: ?u64 = null,
-    /// The prompt that is open (16), and in which window.
-    prompt: ?Prompt = null,
-    /// A prompt opened since the command began that set this back.
+    /// A prompt opened in the current window since the command began that set this back.
     was_prompted: bool = false,
-    /// Send Alert Text's text for the open prompt (OWNED), which Accept Alert answers it with.
-    alert_text: ?[]u8 = null,
     /// There was no memory for something that a page said.
     is_deaf: bool = false,
     /// The message of the prompt that a command was refused for last (`refusedFor`). OWNED.
@@ -121,15 +117,16 @@ pub const Session = struct {
         }
     };
 
+    /// OWNED, all of it.
     const Prompt = struct {
-        /// The window's session. OWNED, as the texts are.
-        session: []u8,
         kind: []u8,
         message: []u8,
         default_text: []u8,
+        /// Send Alert Text's text, which Accept Alert answers it with.
+        typed: ?[]u8 = null,
 
         fn deinit(self: Prompt, allocator: Allocator) void {
-            for ([_][]u8{ self.session, self.kind, self.message, self.default_text }) |text| allocator.free(text);
+            for ([_][]u8{ self.kind, self.message, self.default_text, self.typed orelse &.{} }) |text| allocator.free(text);
         }
     };
 
@@ -139,6 +136,10 @@ pub const Session = struct {
         target: []u8,
         session: []u8,
         has_crashed: bool = false,
+        /// The prompt that is open in it (16).
+        prompt: ?Prompt = null,
+        /// The window on the same thread in whose prompt that thread stands, by its id: this one's page answers nothing either.
+        held_by: ?u64 = null,
         /// The remote end's current browsing context is the top-level one again from the next
         /// command on: after a navigation (10) and Switch To Window (11.3).
         starts_at_top: bool = false,
@@ -151,9 +152,15 @@ pub const Session = struct {
         has_moved: bool = false,
 
         fn destroy(self: *Window, allocator: Allocator) void {
+            self.dropPrompt(allocator);
             allocator.free(self.target);
             allocator.free(self.session);
             allocator.destroy(self);
+        }
+
+        fn dropPrompt(self: *Window, allocator: Allocator) void {
+            if (self.prompt) |prompt| prompt.deinit(allocator);
+            self.prompt = null;
         }
 
         /// "Wait for navigation to complete" (10.1), the page load strategy "normal": what was
@@ -232,7 +239,9 @@ pub const Session = struct {
     pub fn deinit(self: *Session) void {
         self.listener.stop();
         // Nothing of its page goes on while a prompt is open.
-        if (self.prompt != null) self.answerPrompt(false, "");
+        while (for (self.windows.items) |window| {
+            if (window.prompt != null) break window;
+        } else null) |window| self.answerPrompt(window, false, "");
         self.link.close();
         self.server.stop();
         self.pages.end();
@@ -247,7 +256,6 @@ pub const Session = struct {
         self.closed.deinit(self.allocator);
         for (self.windows.items) |window| window.destroy(self.allocator);
         self.windows.deinit(self.allocator);
-        self.dropPrompt();
         if (self.refused_text) |text| self.allocator.free(text);
     }
 
@@ -342,6 +350,7 @@ pub const Session = struct {
         @"Page.frameStoppedLoading",
         @"Page.javascriptDialogOpening",
         @"Page.javascriptDialogClosed",
+        @"Crane._craneHeld",
         @"Inspector.targetCrashed",
         @"Inspector.targetReloadedAfterCrash",
     };
@@ -401,34 +410,37 @@ pub const Session = struct {
                         else => {},
                     },
                 };
-                self.was_prompted = true;
-                self.dropPrompt();
-                self.prompt = try promptOf(self.allocator, params, window.session);
+                if (self.current == window.id) self.was_prompted = true;
+                window.dropPrompt(self.allocator);
+                window.prompt = try promptOf(self.allocator, params);
             },
-            .@"Page.javascriptDialogClosed" => if (self.prompt) |prompt| {
-                if (std.mem.eql(u8, prompt.session, session)) self.dropPrompt();
+            .@"Page.javascriptDialogClosed" => window.dropPrompt(self.allocator),
+            .@"Crane._craneHeld" => {
+                window.held_by = if (devtools.ids.parseFrameId(textOf(params, "by"))) |token| token.navigable_id else null;
+                if (window.held_by != null and self.current == window.id) self.was_prompted = true;
             },
             .@"Inspector.targetCrashed" => window.has_crashed = true,
             .@"Inspector.targetReloadedAfterCrash" => window.has_crashed = false,
         }
     }
 
-    fn promptOf(allocator: Allocator, params: Value, session: []const u8) Allocator.Error!Prompt {
-        var texts: [4][]u8 = undefined;
+    fn promptOf(allocator: Allocator, params: Value) Allocator.Error!Prompt {
+        var texts: [3][]u8 = undefined;
         var made: usize = 0;
         errdefer for (texts[0..made]) |text| allocator.free(text);
-        for ([_][]const u8{ session, textOf(params, "type"), textOf(params, "message"), textOf(params, "defaultPrompt") }, &texts) |text, *copy| {
+        for ([_][]const u8{ textOf(params, "type"), textOf(params, "message"), textOf(params, "defaultPrompt") }, &texts) |text, *copy| {
             copy.* = try allocator.dupe(u8, text);
             made += 1;
         }
-        return .{ .session = texts[0], .kind = texts[1], .message = texts[2], .default_text = texts[3] };
+        return .{ .kind = texts[0], .message = texts[1], .default_text = texts[2] };
     }
 
-    fn dropPrompt(self: *Session) void {
-        if (self.prompt) |prompt| prompt.deinit(self.allocator);
-        self.prompt = null;
-        if (self.alert_text) |text| self.allocator.free(text);
-        self.alert_text = null;
+    /// The window whose prompt holds the current one's page up: itself, or another one on the same thread.
+    fn held(self: *const Session) ?*Window {
+        const current = self.windowById(self.current orelse return null) orelse return null;
+        if (current.prompt != null) return current;
+        const other = self.windowById(current.held_by orelse return null) orelse return null;
+        return if (other.prompt != null) other else null;
     }
 
     /// A tab has opened, and waits until it is a window of the session.
@@ -454,7 +466,6 @@ pub const Session = struct {
 
     fn detached(self: *Session, session: []const u8) void {
         for (self.windows.items, 0..) |window, i| if (std.mem.eql(u8, window.session, session)) {
-            if (self.prompt) |prompt| if (std.mem.eql(u8, prompt.session, session)) self.dropPrompt();
             // (Its place is there since it opened.)
             return self.closed.appendAssumeCapacity(self.windows.orderedRemove(i));
         };
@@ -509,7 +520,7 @@ pub const Session = struct {
     /// The current page has done what the command before had it queue: it may have closed its window.
     fn settle(self: *Session) Error!void {
         const window = self.currentWindow() catch return;
-        if (window.has_crashed or self.prompt != null) return;
+        if (window.has_crashed or self.held() != null) return;
         self.was_prompted = false;
         var answer = self.client.callTextOrAbort(commands_in_pages.method, "{\"command\":\"" ++ @tagName(remote_end.Command.settle) ++ "\"}", window.session, settle_ms, &self.was_prompted) catch |err| return switch (err) {
             error.OutOfMemory, error.Closed => errorOf(err),
@@ -883,17 +894,21 @@ pub const Session = struct {
 
     fn handlePrompt(self: *Session) Error!void {
         // Steps 1 to 4.
-        const prompt = if (self.prompt) |*its| its else return;
+        const window = self.held() orelse return;
+        const prompt = &window.prompt.?;
         const kind = std.meta.stringToEnum(capabilities.PromptHandlers.Type, if (std.mem.eql(u8, prompt.kind, "beforeunload")) "beforeUnload" else prompt.kind) orelse .default;
         const how = self.wanted.prompts.of(kind);
         // Step 6 has the prompt's message, which step 5 may take away.
         const text = if (how.notify) try self.allocator.dupe(u8, prompt.message) else null;
-        // Step 5.
-        switch (how.handler) {
-            .accept => self.answerPrompt(true, if (kind == .prompt) prompt.default_text else ""),
-            .dismiss => self.answerPrompt(false, ""),
+        // Step 5. The standard has the current window's prompt alone. In another one's this page's thread stands as well, and in Chrome and
+        // Safari the client has no answer until its own patience ends. It hears so, and the prompt stays for whoever goes to its window;
+        // a client that has asked for prompts to be answered and not told of has this one answered too (docs/deviations.md).
+        const is_the_windows = window.id == self.current;
+        if (is_the_windows or !how.notify) switch (how.handler) {
+            .accept => self.answerPrompt(window, true, if (kind == .prompt) prompt.default_text else ""),
+            .dismiss => self.answerPrompt(window, false, ""),
             .ignore => {},
-        }
+        };
         // Steps 6 and 7.
         const message = text orelse return;
         if (self.refused_text) |old| self.allocator.free(old);
@@ -912,59 +927,57 @@ pub const Session = struct {
         return if (self.wanted.page_load_strategy == .normal) "load" else "DOMContentLoaded";
     }
 
-    /// The prompt goes. `text`: of a prompt()'s answer.
-    fn answerPrompt(self: *Session, accept: bool, text: []const u8) void {
-        // It has gone before the page is told: the page may open its next one before the answer to this command is here.
-        const prompt = self.prompt orelse return;
-        self.prompt = null;
+    /// The window's prompt goes, if there is one. `text`: of a prompt()'s answer.
+    fn answerPrompt(self: *Session, window: *Window, accept: bool, text: []const u8) void {
+        // It has gone before the page is told: the page may open its next one before the answer to this command is here. (`text` is its.)
+        const prompt = window.prompt orelse return;
+        window.prompt = null;
         defer prompt.deinit(self.allocator);
-        // (`text` may be it.)
-        const typed = self.alert_text;
-        self.alert_text = null;
-        defer if (typed) |its| self.allocator.free(its);
         const params = std.fmt.allocPrint(self.allocator, "{{\"accept\":{},\"promptText\":{f}}}", .{ accept, std.json.fmt(text, .{}) }) catch return;
         defer self.allocator.free(params);
-        self.command(prompt.session, "Page.handleJavaScriptDialog", params) catch {};
+        self.command(window.session, "Page.handleJavaScriptDialog", params) catch {};
     }
 
-    fn openPrompt(self: *Session) Error!*const Prompt {
+    /// The current window, which has a prompt open.
+    fn prompted(self: *Session) Error!*Window {
         try self.catchUp();
-        _ = try self.currentWindow();
-        return if (self.prompt) |*prompt| prompt else error.NoSuchAlert;
+        const window = try self.currentWindow();
+        return if (window.prompt == null) error.NoSuchAlert else window;
     }
 
     /// Dismiss Alert (16.3): an alert is acknowledged, a confirm or prompt answered "cancel".
     pub fn dismissAlert(self: *Session) Error!void {
         self.acquire();
         defer self.release();
-        const prompt = try self.openPrompt();
-        self.answerPrompt(std.mem.eql(u8, prompt.kind, "alert"), "");
+        const window = try self.prompted();
+        self.answerPrompt(window, std.mem.eql(u8, window.prompt.?.kind, "alert"), "");
     }
 
     /// Accept Alert (16.4): OK - a prompt with the text that Send Alert Text gave, else its default.
     pub fn acceptAlert(self: *Session) Error!void {
         self.acquire();
         defer self.release();
-        const prompt = try self.openPrompt();
-        self.answerPrompt(true, if (std.mem.eql(u8, prompt.kind, "prompt")) self.alert_text orelse prompt.default_text else "");
+        const window = try self.prompted();
+        const prompt = &window.prompt.?;
+        self.answerPrompt(window, true, if (std.mem.eql(u8, prompt.kind, "prompt")) prompt.typed orelse prompt.default_text else "");
     }
 
     /// Get Alert Text (16.5): the prompt's message, OWNED by `allocator`.
     pub fn alertText(self: *Session, allocator: Allocator) Error![]u8 {
         self.acquire();
         defer self.release();
-        return allocator.dupe(u8, (try self.openPrompt()).message);
+        return allocator.dupe(u8, (try self.prompted()).prompt.?.message);
     }
 
     /// Send Alert Text (16.6): only a prompt takes text; kept for Accept Alert.
     pub fn sendAlertText(self: *Session, text: []const u8) Error!void {
         self.acquire();
         defer self.release();
-        const prompt = try self.openPrompt();
+        const prompt = &(try self.prompted()).prompt.?;
         if (!std.mem.eql(u8, prompt.kind, "prompt")) return error.ElementNotInteractable;
         const copy = try self.allocator.dupe(u8, text);
-        if (self.alert_text) |old| self.allocator.free(old);
-        self.alert_text = copy;
+        if (prompt.typed) |old| self.allocator.free(old);
+        prompt.typed = copy;
     }
 };
 

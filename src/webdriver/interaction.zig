@@ -338,10 +338,11 @@ pub const ActionsRun = struct {
         // so released here (lane codegen1: dropped unreleased, its handle
         // kept that realm for the life of the process).
         scrollIntoView(element);
-        // Steps 6-7: in view and not obscured - without layout, a connected
-        // element is both.
+        // Steps 6 and 7: its container is in view, and nothing is before it.
+        const is_option = form_associated.isElementNamed(element, "option");
+        if (keptFromAClick(if (is_option) selectOf(element) orelse element else element)) |why| return why;
         // Step 8, an option element: its container is what is clicked.
-        if (form_associated.isElementNamed(element, "option")) return self.clickOption(element);
+        if (is_option) return self.clickOption(element);
         // Step 8, otherwise: a pointer source of its own (8.3-8.5), then
         // pointerMove to the element, pointerDown and pointerUp with button
         // 0, as one list of actions (8.7-8.16) - every mouse source moves the
@@ -371,8 +372,7 @@ pub const ActionsRun = struct {
         const state = self.remote.inputState(self.top) catch return out_of_memory;
         const modifiers = state.globalModifiers();
         // 8.1: "Let parent node be the element's container": its select.
-        var container = form_associated.parentOf(option) orelse return null;
-        if (form_associated.isElementNamed(container, "optgroup")) container = form_associated.parentOf(container) orelse return null;
+        const container = selectOf(option) orelse return null;
         // 8.2-8.5: mouseOver, mouseMove and mouseDown at it, then the
         // focusing steps.
         var mouse: user_input.Pointer = .{};
@@ -625,6 +625,39 @@ fn scrollIntoView(element: *Instance) void {
     if (interfaces.Element.call_scrollIntoView(element, .notPassed())) |result| {
         (engine.Owned{ .value = result }).release();
     } else |_| {}
+}
+
+/// The container of `option` (12.5.1): its select.
+fn selectOf(option: *Instance) ?*Instance {
+    const parent = form_associated.parentOf(option) orelse return null;
+    return if (form_associated.isElementNamed(parent, "optgroup")) form_associated.parentOf(parent) else parent;
+}
+
+/// Element Click, steps 6 and 7: why nobody could click `element`, as far as that is certain without the page's layout. That is its style: not
+/// rendered, not visible, not for a pointer; and by its box, one that is empty and has nothing in it, and one that is placed before the start of
+/// the page, where no scrolling goes. An element that is under another one is clicked all the same: where Crane's boxes are guessed, it would
+/// refuse what a person can click (docs/deviations.md).
+fn keptFromAClick(element: *Instance) ?Failure {
+    // An area is drawn by the picture that uses its map.
+    if (form_associated.isElementNamed(element, "area")) return null;
+    if (!(dom.style.engine.isBeingRenderedOrDelegating(element) catch return null)) return .{ .code = .element_not_interactable, .message = "the element is not displayed" };
+    const held = (dom.style.engine.computedStyle(element, null) catch return null) orelse return null;
+    defer held.release();
+    if (held.style.keyword(.visibility) != .visible) return .{ .code = .element_not_interactable, .message = "the element is not visible" };
+    // (It is in view, "given the pretense that its pointer events are not disabled", and what is there for a pointer is another element.)
+    if (held.style.keyword(.pointer_events) == .none) return .{ .code = .element_click_intercepted, .message = "the element takes no pointer events" };
+    if (isEmptyBox(element)) return .{ .code = .element_not_interactable, .message = "the element has no size" };
+    if (!isInReach(element)) return .{ .code = .element_not_interactable, .message = "no part of the element can be scrolled into view" };
+    return null;
+}
+
+/// Whether `element` has nothing in it and a box without a width or a height.
+fn isEmptyBox(element: *Instance) bool {
+    if ((interfaces.Node.get_firstChild(element) catch return false) != null) return false;
+    const rect = interfaces.Element.call_getBoundingClientRect(element) catch return false;
+    const generation = runtime.SlabAllocator.generationOf(rect);
+    defer rect.releaseIfUnwrapped(generation);
+    return (interfaces.DOMRect.get_width(rect) catch return false) <= 0 or (interfaces.DOMRect.get_height(rect) catch return false) <= 0;
 }
 
 /// Whether some of `element` is where the page can be scrolled to, by the box that it has.
