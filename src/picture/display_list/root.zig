@@ -27,6 +27,7 @@
 const std = @import("std");
 
 pub const Builder = @import("builder.zig").Builder;
+pub const BuildError = @import("builder.zig").Error;
 pub const Contour = @import("contour.zig").Contour;
 pub const halfCorner = @import("contour.zig").halfCorner;
 pub const Owned = @import("builder.zig").Owned;

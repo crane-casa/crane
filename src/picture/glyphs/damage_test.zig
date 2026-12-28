@@ -27,6 +27,29 @@ pub fn ask(allocator: std.mem.Allocator, data: []const u8, rand: std.Random, let
             for ([_]f32{ picture.left, picture.top, picture.width, picture.height }) |n| if (!std.math.isFinite(n)) return error.WidthIsNone;
             std.mem.doNotOptimizeAway(std.hash.Wyhash.hash(0, picture.file));
         }
+        if (glyphs.painted.has(&font, glyph)) {
+            var state: std.heap.ArenaAllocator = .init(allocator);
+            defer state.deinit();
+            var to: list.Builder = .init(allocator);
+            defer to.deinit();
+            const palettes = glyphs.coloured.Palettes.of(&font);
+            const Own = struct {
+                fn of(context: *const anyopaque, number: u16) ?list.Color {
+                    const own: *const ?glyphs.coloured.Palettes = @ptrCast(@alignCast(context));
+                    return if (own.*) |*its| its.colourOf(0, number) else null;
+                }
+            };
+            _ = glyphs.painted.write(state.allocator(), &font, glyph, rand.float(f32) * 100, .{ .x = 1, .y = 2 }, .{ .context = &palettes, .of = Own.of }, &to) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => return,
+            };
+            // (Whatever is in it, what is open is closed again.)
+            var owned = to.finish(.{ .x = 100, .y = 100 }) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.TooLarge => return,
+            };
+            owned.deinit();
+        }
         if (glyphs.coloured.layersOf(&font, glyph)) |found| {
             var all = found;
             const palettes = glyphs.coloured.Palettes.of(&font);
@@ -81,6 +104,7 @@ test "a font that is damaged at random ends nothing" {
         try made.emoji(arena, &try made.bitmaps(arena, 5)),
         try made.emoji(arena, &.{try made.strikes(arena, 15)}),
         try made.emoji(arena, &try made.layers(arena)),
+        try made.emoji(arena, &try made.painted(arena)),
     };
     for (0..1200) |i| {
         const font = fonts[i % fonts.len];

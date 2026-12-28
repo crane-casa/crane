@@ -8,6 +8,7 @@
 //! | glyf.zig | outlines of TrueType |
 //! | cff.zig | those of PostScript |
 //! | coloured.zig | letters in colours: small pictures, and layers of others |
+//! | painted.zig | letters that are drawings of others, with gradients, turns and blend modes |
 //! | ligatures.zig | one letter for several |
 //! | morx.zig | the same as Apple's own fonts have it |
 //! | substitutes.zig | one letter for another, where a style asks for it |
@@ -19,6 +20,7 @@
 
 pub const Font = @import("font.zig").Font;
 pub const coloured = @import("coloured.zig");
+pub const painted = @import("painted.zig");
 pub const facts = @import("facts.zig");
 pub const joining = @import("joining.zig");
 pub const marks = @import("marks.zig");
@@ -40,6 +42,7 @@ test {
     _ = @import("outline.zig");
     _ = @import("characters.zig");
     _ = @import("coloured.zig");
+    _ = @import("painted.zig");
     _ = @import("facts.zig");
     _ = @import("joining.zig");
     _ = @import("marks.zig");

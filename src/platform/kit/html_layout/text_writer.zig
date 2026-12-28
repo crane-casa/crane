@@ -1114,6 +1114,20 @@ pub const Writer = struct {
             };
         }
 
+        /// The colours of a letter that is a drawing (glyphs/painted.zig).
+        const OwnColours = struct {
+            palettes: ?*const glyphs.coloured.Palettes,
+            which: u16,
+            palette: ?*const platform.LayoutPalette,
+            text: dl.Color,
+
+            fn of(context: *const anyopaque, number_: u16) ?dl.Color {
+                const own: *const OwnColours = @ptrCast(@alignCast(context));
+                if (number_ == glyphs.coloured.Layer.of_text) return own.text;
+                return overridden(own.palette, number_) orelse (own.palettes orelse return null).colourOf(own.which, number_);
+            }
+        };
+
         /// 9.2.3: the last one that is said of a colour counts.
         fn overridden(asked: ?*const platform.LayoutPalette, number_: u16) ?dl.Color {
             const palette = asked orelse return null;
@@ -1132,8 +1146,9 @@ pub const Writer = struct {
             const to = writer.to;
             const font = letter.font.?;
             const file = &font.file;
-            const layers = glyphs.coloured.layersOf(file, letter.id);
-            const picture = if (layers == null) glyphs.coloured.pictureOf(file, letter.id, number(2 * letter.size)) orelse return false else null;
+            const is_painted = glyphs.painted.has(file, letter.id);
+            const layers = if (is_painted) null else glyphs.coloured.layersOf(file, letter.id);
+            const picture = if (is_painted) null else if (layers == null) glyphs.coloured.pictureOf(file, letter.id, number(2 * letter.size)) orelse return false else null;
             try self.end();
             const alpha = self.ink.fill.color.alpha;
             if (alpha == 0) return true;
@@ -1142,11 +1157,19 @@ pub const Writer = struct {
             // The letter of the text, which nobody sees: whoever reads the list finds it, and a PDF has it as one of its text.
             var run: dl.GlyphRun = .{ .font = font.index, .size = number(letter.size), .glyphs = try to.glyphsOf(&.{at}), .text = try to.textOf(letter.shown), .paint = .of(dl.Color.black.withAlpha(0)) };
             if (!self.is_shadow) try to.add(.glyphs, run);
-            if (picture) |its| {
+            // A shadow has the letter's alpha, and its own colour.
+            const shade = self.ink.fill.color;
+            const silhouette: dl.Filter = .{ .kind = .color_matrix, .numbers = .{ 0, 0, 0, 0, shade.red, 0, 0, 0, 0, shade.green, 0, 0, 0, 0, shade.blue, 0, 0, 0, alpha, 0 } };
+            if (is_painted) {
+                const palettes = glyphs.coloured.Palettes.of(file);
+                const colours: OwnColours = .{ .palettes = if (palettes) |*own| own else null, .which = if (palettes) |*own| numberOf(own, letter.palette) else 0, .palette = letter.palette, .text = shade.withAlpha(1) };
+                const is_apart = self.is_shadow or alpha < 1;
+                if (is_apart) try to.add(.layer, .{ .bounds = everywhere, .opacity = if (self.is_shadow) 1 else alpha, .filters = if (self.is_shadow) try to.filtersOf(&.{silhouette}) else .{} });
+                _ = try glyphs.painted.write(writer.scratch, file, letter.id, number(letter.size), .{ .x = number(x), .y = number(y) }, .{ .context = &colours, .of = OwnColours.of }, to);
+                if (is_apart) try to.pop();
+            } else if (picture) |its| {
                 if (try writer.pictureOfLetter(font, letter.id, its.file)) |found| {
-                    // A shadow has the picture's alpha, and its own colour.
-                    const shade = self.ink.fill.color;
-                    if (self.is_shadow) try to.add(.layer, .{ .bounds = everywhere, .filters = try to.filtersOf(&.{.{ .kind = .color_matrix, .numbers = .{ 0, 0, 0, 0, shade.red, 0, 0, 0, 0, shade.green, 0, 0, 0, 0, shade.blue, 0, 0, 0, alpha, 0 } }}) });
+                    if (self.is_shadow) try to.add(.layer, .{ .bounds = everywhere, .filters = try to.filtersOf(&.{silhouette}) });
                     const size = to.images.items[found];
                     try to.add(.image, .{
                         .image = found,

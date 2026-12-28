@@ -421,3 +421,82 @@ pub fn machine(arena: Allocator) ![]const u8 {
     }
     return out.all.items;
 }
+
+/// `COLR` of version 1 and `CPAL`, for letters 8 to 11: 8 is letter 1 in a gradient from the left to the right of it, the first stop of colour 0 and the last one of colour 1, and on that letter 2 in colour 0,
+/// half of it, turned by 90 degrees against the clock and 100 units further to the right; 9 is letter 1 all in a radial gradient, seen where letter 8 is; 10 is letter 1 in a gradient around its middle, cut off at
+/// the box from 0, -100 to 500, 700; 11 is itself, again and again.
+pub fn painted(arena: Allocator) ![2]Table {
+    const Node = struct {
+        arena: Allocator,
+
+        /// `head`, whose bytes at `at` say where `child` is: right behind it.
+        fn over(self: @This(), head: []const u8, at: usize, child: []const u8) ![]const u8 {
+            const out = try std.mem.concat(self.arena, u8, &.{ head, child });
+            std.mem.writeInt(u24, out[at..][0..3], @intCast(head.len), .big);
+            return out;
+        }
+
+        fn of(self: @This(), format: u8, numbers: []const i16) ![]const u8 {
+            var out: Bytes = .{ .arena = self.arena };
+            try out.put(&.{format});
+            // Where the child is, in each of those that have one.
+            if (format >= 4 and format != 11) try out.put(&.{ 0, 0, 0 });
+            try out.int(i16, numbers);
+            return out.all.items;
+        }
+
+        /// Of two stops, 0 and 1 (or `last`).
+        fn line(self: @This(), spread: u8, last: i16) ![]const u8 {
+            var out: Bytes = .{ .arena = self.arena };
+            try out.put(&.{ spread, 0, 2 });
+            try out.int(i16, &.{ 0, 0, 0x4000, last, 1, 0x4000 });
+            return out.all.items;
+        }
+    };
+    const node: Node = .{ .arena = arena };
+    const solid = try node.of(2, &.{ 0, 0x2000 });
+    const layers_ = [_][]const u8{
+        try node.over(try node.of(10, &.{1}), 1, try node.over(try node.of(4, &.{ 0, 0, 1000, 0, 0, 100 }), 1, try node.line(0, 0x4000))),
+        try node.over(try node.of(14, &.{ 100, 0 }), 1, try node.over(try node.of(24, &.{0x2000}), 1, try node.over(try node.of(10, &.{2}), 1, solid))),
+    };
+    const source = try node.over(try node.of(10, &.{1}), 1, try node.over(try node.of(6, &.{ 500, 300, 0, 500, 300, 400 }), 1, try node.line(1, 0x2000)));
+    // The mode is 5, `COMPOSITE_SRC_IN`: a place in 24 bits, the mode, and another place.
+    var both: Bytes = .{ .arena = arena };
+    try both.put(&.{ 32, 0, 0, 8, 5 });
+    try both.int(u24, &.{@intCast(8 + source.len)});
+    try both.put(source);
+    try both.put(&.{ 11, 0, 8 });
+    const letters = [_][]const u8{
+        &.{ 1, 2, 0, 0, 0, 0 },
+        both.all.items,
+        try node.over(try node.of(10, &.{1}), 1, try node.over(try node.of(8, &.{ 500, 300, -0x4000, 0x4000 }), 1, try node.line(0, 0x4000))),
+        &.{ 11, 0, 11 },
+    };
+    var base: Bytes = .{ .arena = arena };
+    try base.int(u32, &.{letters.len});
+    var at: u32 = 4 + 6 * letters.len;
+    for (letters, 8..) |letter, glyph| {
+        try base.int(u16, &.{@intCast(glyph)});
+        try base.int(u32, &.{at});
+        at += @intCast(letter.len);
+    }
+    for (letters) |letter| try base.put(letter);
+    var drawn: Bytes = .{ .arena = arena };
+    try drawn.int(u32, &.{ layers_.len, 12, @intCast(12 + layers_[0].len) });
+    for (layers_) |layer| try drawn.put(layer);
+    var clips: Bytes = .{ .arena = arena };
+    try clips.put(&.{1});
+    try clips.int(u32, &.{1});
+    try clips.int(u16, &.{ 10, 10 });
+    try clips.int(u24, &.{12});
+    try clips.put(&.{1});
+    try clips.int(i16, &.{ 0, -100, 500, 700 });
+    var colr: Bytes = .{ .arena = arena };
+    try colr.int(u16, &.{ 1, 0 });
+    try colr.int(u32, &.{ 0, 0 });
+    try colr.int(u16, &.{0});
+    const start: u32 = 34;
+    try colr.int(u32, &.{ start, @intCast(start + base.all.items.len), @intCast(start + base.all.items.len + drawn.all.items.len), 0, 0 });
+    for ([_][]const u8{ base.all.items, drawn.all.items, clips.all.items }) |part| try colr.put(part);
+    return .{ .{ "COLR", colr.all.items }, (try layers(arena))[1] };
+}

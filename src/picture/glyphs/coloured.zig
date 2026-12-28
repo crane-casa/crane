@@ -1,7 +1,6 @@
 //! Letters in colours (OpenType 1.9.1): small pictures (`CBDT` with `CBLC`, as most Linux systems have their emoji; `sbix`, as macOS has its), and layers of the font's other letters, each in a
 //! colour of a palette (`COLR` version 0, `CPAL`). It reads where they are; who has them drawn reads a picture itself, for the bytes of one are as strange as the rest of the file.
-//!
-//! TODO: the layers of `COLR` version 1, with gradients, turns and blend modes (GitHub #2087).
+//! (What version 1 of `COLR` has is in painted.zig.)
 
 const std = @import("std");
 const list = @import("display_list");
@@ -260,7 +259,7 @@ pub const Palettes = struct {
 
 /// Whether `font` has something in colours for `glyph`.
 pub fn has(font: *const Font, glyph: u16) bool {
-    return font.has_colours and (layersOf(font, glyph) != null or pictureOf(font, glyph, 16) != null);
+    return font.has_colours and (layersOf(font, glyph) != null or @import("painted.zig").has(font, glyph) or pictureOf(font, glyph, 16) != null);
 }
 
 const testing = std.testing;

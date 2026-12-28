@@ -664,10 +664,13 @@ pub fn inkOf(allocator: Allocator, browser: *platform.BrowserPlatform, style: *c
         error.BadFont => null,
     };
     var all: ?glyphs.Outline.Extent = null;
+    // (Where a letter stands that is a drawing of others: it is as large as the box that it is cut off at.)
+    var stands: ?dl.Point = null;
     var outline: glyphs.Outline = .{};
     for (list.commandsOf(list.main)) |command| switch (list.item(command)) {
         .glyphs => |run| {
             // (An emoji's own letter, beside what it is drawn as.)
+            stands = null;
             if (run.paint.kind == .color and run.paint.color.alpha == 0) continue;
             const font = if (fonts[run.font]) |*its| its else continue;
             for (dl.some(list.tables.glyph_ids, run.glyphs), dl.some(list.tables.glyph_places, run.glyphs)) |id, place| {
@@ -676,6 +679,11 @@ pub fn inkOf(allocator: Allocator, browser: *platform.BrowserPlatform, style: *c
                 const own = outline.extent() orelse continue;
                 all = around(all, .{ .least = .{ .x = own.least.x + place.x, .y = own.least.y + place.y }, .most = .{ .x = own.most.x + place.x, .y = own.most.y + place.y } });
             }
+        },
+        .transform => |m| stands = stands orelse .{ .x = m.e, .y = m.f },
+        .clip_rect => |clip| if (stands) |at| {
+            const on = &clip.shape.rect;
+            all = around(all, .{ .least = .{ .x = at.x + on.x, .y = at.y + on.y }, .most = .{ .x = at.x + on.x + on.width, .y = at.y + on.y + on.height } });
         },
         .image => |image| {
             const on = &image.target;
@@ -1117,7 +1125,9 @@ pub const Painter = struct {
                     .color => |color| color.alpha,
                     inline else => |other| other.alpha,
                 };
-                for (list.commandsOf(letters.commands)) |command| switch (list.item(command)) {
+                const commands = list.commandsOf(letters.commands);
+                var i: usize = 0;
+                while (i < commands.len) : (i += 1) switch (list.item(commands[i])) {
                     .image => |image| try canvas.drawImage(&.of(&list.images[image.image], image.source), &image.target, .smooth, .exact, alpha),
                     .glyphs => |run| {
                         const is_own = std.meta.eql(run.paint.color, own_paint);
@@ -1133,7 +1143,18 @@ pub const Painter = struct {
                             .line = if (letters.line) |*line| (if (is_own) line else null) else null,
                         }, if (is_own) paint.? else .{ .color = run.paint.color.withAlpha(run.paint.color.alpha * alpha) });
                     },
-                    else => {},
+                    // A letter that is a drawing of others (glyphs/painted.zig): what it holds is behind it, up to its end.
+                    else => if (commands[i].op.holds()) {
+                        const first = i;
+                        var open: usize = 1;
+                        while (open != 0 and i + 1 < commands.len) {
+                            i += 1;
+                            if (commands[i].op.holds()) open += 1 else if (commands[i].op == .pop) open -= 1;
+                        }
+                        if (alpha < 1) try canvas.beginLayer(&.{ .bounds = everywhere, .opacity = alpha, .list = list });
+                        try writing.player.?.play(.{ .start = letters.commands.start + @as(u32, @intCast(first)), .len = @intCast(i + 1 - first) });
+                        if (alpha < 1) try canvas.restore();
+                    },
                 };
             },
         };
