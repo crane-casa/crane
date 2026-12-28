@@ -118,7 +118,6 @@ const RendererProcess = struct {
     hooks: Hooks,
     /// Where it is asked for copies, until it is one.
     copier: ?platform.PageChannel,
-    copies: u32 = 0,
     /// What its Browser asks for what the pages of a browser context share.
     away: browser.shared_state.Away,
     /// What the first message said, for the process's life.
@@ -225,7 +224,6 @@ const RendererProcess = struct {
         // What a page makes when it first asks for a style is made once for all of them.
         @import("dom").style.ua_sheet.build();
         while (platform.waitForPageCopy(self.copier.?)) |stream| {
-            self.copies += 1;
             var asked: Copy = .{ .process = self, .stream = stream };
             self.host.?.call(&asked, Copy.run) catch break;
             platform.pageChannelClose(stream);
@@ -245,7 +243,7 @@ const RendererProcess = struct {
             // From here on this is a page's process as any other, prepared, with one thread. Its channel is where the
             // other's was.
             process.copier = null;
-            @import("engine").agentCopied(b.agent.?, process.copies);
+            if (!@import("engine").agentCopied(b.agent.?)) invariant.fail(@src(), "the process that is copied has drawn at random, and every copy would draw the same");
             _ = platform.spawnThread(.{ .name = .from("crane-page") }, readOn, process) catch platform.endProcess(1);
         }
 

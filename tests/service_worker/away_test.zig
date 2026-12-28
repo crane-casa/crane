@@ -78,7 +78,7 @@ const Browser = struct {
         self.ended.store(home, .release);
     }
 
-    fn scriptOf(manager: *Manager, plan: *const sw.registry.FetchPlan) sw.registry.FetchOutcome {
+    fn scriptOf(manager: *Manager, plan: *const sw.registry.FetchPlan) ?sw.registry.FetchOutcome {
         var outcome: sw.registry.FetchOutcome = .{ .has_updated_resources = true, .checked_network = true };
         const own = manager.allocator;
         const url = own.dupe(u8, plan.script_url) catch return .{ .failure = .network };

@@ -1196,6 +1196,62 @@ test "a process waits ready for the next tab, and one that was killed as it wait
     }
 }
 
+/// The next page's process is given the number that `target`'s has, as it comes again: as if as many processes had been made between the two as there are
+/// numbers for them.
+const SameNumber = struct {
+    target: []const u8,
+    is_over: std.Io.Event = .unset,
+
+    const Task = struct {
+        same: *SameNumber,
+
+        pub fn run(self: *const Task, server: *devtools.Server) void {
+            for (server.target_list.items) |t| if (t.type == .page and t.id.eql(self.same.target)) {
+                const first = t.context.side.remote.?.first_id;
+                while (devtools.renderer_messages.firstIdOf(server.processes_made) != first) server.processes_made += 1;
+            };
+            self.same.is_over.set(testing.io);
+        }
+    };
+};
+
+test "a request that a client holds at the browser's own session goes on in its page, however many pages came and went since an older one was opened" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    (try send(client, "Fetch.enable", "{}", "")).deinit();
+    var tabs: [2]Tab = undefined;
+    var made: usize = 0;
+    defer for (tabs[0..made]) |tab| tab.deinit();
+    var buffer: [256]u8 = undefined;
+    for (&tabs, [_][]const u8{ "/one", "/two" }, 9001..) |*tab, path, id| {
+        if (made == 1) {
+            var same: SameNumber = .{ .target = tabs[0].target };
+            if (!fixture.server.postTask(SameNumber.Task, .{ .same = &same })) return error.OutOfMemory;
+            same.is_over.waitUncancelable(testing.io);
+        }
+        tab.* = try .open(client, allocator);
+        made += 1;
+        var params: [80]u8 = undefined;
+        try client.sendText(try tab.commandText(&buffer, @intCast(id), "Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"http://127.0.0.1:{d}{s}\"}}", .{ site.listener.port(), path })));
+    }
+    // (Each page asks for its site's icon as well.)
+    for ([_][]const u8{ "/one", "/two" }) |path| {
+        const held = try client.waitNetworkEventFor("Fetch.requestPaused", .{ .url_suffix = path });
+        defer held.deinit();
+        errdefer std.debug.print("the request of {s} is {s}\n", .{ path, cdp.stringAt(held.value, "params.requestId").? });
+        (try send(client, "Fetch.continueRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\"}}", .{cdp.stringAt(held.value, "params.requestId").?}), "")).deinit();
+    }
+    for (tabs, [_][]const u8{ "one", "two" }, 9001..) |tab, text, id| {
+        (try client.answerTo(@intCast(id))).deinit();
+        try tab.expect(client, loaded ++ "document.body.textContent)", text);
+    }
+}
+
 /// Stands before the process that is copied, and keeps the number of its first copy to himself: as where that process ends in the moment in which it has
 /// made one.
 const NumberLost = struct {

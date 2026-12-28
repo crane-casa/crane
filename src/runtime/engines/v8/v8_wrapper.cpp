@@ -6444,6 +6444,9 @@ struct IsolateData {
     /// while this isolate is current.
     bool seeded = false;
     uint64_t random_seed = 0;
+    /// How often V8 has asked for a seed while this isolate was the current one: for
+    /// each random number generator that it makes (craneEntropySource).
+    uint32_t seeds_asked = 0;
     /// engine.AgentOptions.clock: the host's wall clock (ns since the epoch)
     /// that Date reads in this isolate, through CranePlatform's
     /// CurrentClockTimeMilli*. Null: the backend platform's clock. Set
@@ -12431,8 +12434,10 @@ double CranePlatform::CurrentClockTimeMillisecondsHighResolution() {
 /// its own entropy (arc4random_buf, /dev/urandom) exactly as with no
 /// callback at all.
 static bool craneEntropySource(unsigned char* buffer, size_t length) {
-    const IsolateData* record = isolateData(Isolate::TryGetCurrent());
-    if (!record || !record->seeded) return false;
+    IsolateData* record = isolateData(Isolate::TryGetCurrent());
+    if (!record) return false;
+    record->seeds_asked++;
+    if (!record->seeded) return false;
     for (size_t i = 0; i < length; i++) {
         buffer[i] = static_cast<unsigned char>(record->random_seed >> (8 * (i % 8)));
     }
@@ -12452,17 +12457,21 @@ std::shared_ptr<TaskRunner> CranePlatform::GetForegroundTaskRunner(Isolate* isol
     return runner;
 }
 
-/// `isolate`'s random numbers go on `steps` further than they stand: a copy of
-/// this process would draw the same ones as the next copy otherwise, and its
-/// pages' Math.random() with them (V8 15.7 src/numbers/math-random.cc seeds each
-/// realm's from the isolate's generator, which nothing public seeds again). A
-/// new symbol draws one (src/heap/factory.cc NewSymbolInternal).
-void v8_Isolate_StepRandomNumbers(Isolate* isolate, uint64_t steps) {
+/// Have `isolate` make its random number generator now, and whether it had none.
+/// V8 makes it at the first draw, with a seed of the system's, and nothing public
+/// gives it another one later (16.0.141.32 src/execution/isolate.cc, Isolate::
+/// random_number_generator); each realm's Math.random() has its seed from the next
+/// eight numbers of it (src/numbers/math-random.cc). So where a process had drawn
+/// before it was copied, all of its copies would go along one row of numbers, and a
+/// page in one would draw what an earlier one in another did. A new symbol draws one
+/// (src/heap/factory.cc, NewSymbolInternal).
+bool v8_Isolate_MakeRandomNumbers(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return false;
+    const uint32_t before = record->seeds_asked;
     HandleScope scope(isolate);
-    for (uint64_t i = 0; i < steps; i++) {
-        HandleScope each(isolate);
-        Symbol::New(isolate);
-    }
+    Symbol::New(isolate);
+    return record->seeds_asked != before;
 }
 
 /// Attach one OWNED wake target. On failure the caller retains ownership.
