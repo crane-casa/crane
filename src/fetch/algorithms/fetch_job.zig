@@ -2391,7 +2391,7 @@ pub const FetchJob = struct {
                 return;
             };
             self.dropDeferredTiming();
-            self.deferred_timing = .{ .facts = facts, .timing_info = copy };
+            self.deferred_timing = .{ .facts = facts, .timing_info = copy, .is_stored = response.cache_state == .local };
             return;
         }
         defer facts.deinit(self.allocator);
@@ -2413,7 +2413,9 @@ pub const FetchJob = struct {
         };
         self.deferred_timing = null;
         defer deferred.deinit(self.allocator);
-        deferred.timing_info.end_time = self.endTimeMs();
+        // (A stored response has its times from here, `finish`: the browser's process, which had
+        // all of it at once, said so before this one began to read it.)
+        deferred.timing_info.end_time = if (deferred.is_stored) http_fetch.getCurrentTimeMs() else self.endTimeMs();
         deferred.facts.setSizes(sizes);
         self.reportFacts(&deferred.facts, &deferred.timing_info);
     }
@@ -2674,6 +2676,8 @@ const TimingFacts = struct {
 const DeferredTiming = struct {
     facts: TimingFacts,
     timing_info: FetchTimingInfo,
+    /// The HTTP cache served the response on its own.
+    is_stored: bool,
 
     fn deinit(self: *DeferredTiming, allocator: Allocator) void {
         self.facts.deinit(allocator);
