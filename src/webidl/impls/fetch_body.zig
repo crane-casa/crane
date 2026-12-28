@@ -260,7 +260,7 @@ pub const Method = enum { array_buffer, blob, bytes, form_data, json, text };
 /// before script asked for its stream makes none (`consume`): the stream
 /// `body` answers afterwards is made as that read left it.
 /// What keeps a body's stream for the Request or the Response that has it (`Owner.pin`).
-pub const StreamPin = same_object.TracedAt(.{ .name = "body" });
+pub const StreamPin = same_object.TracedAt(.{ .name = "body", .field = 1 });
 
 pub const Owner = struct {
     instance: *runtime.Instance,
