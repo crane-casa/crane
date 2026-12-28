@@ -59,7 +59,7 @@ pub fn box(asked: *const Asked, own: *const shapes.Shapes) Error!void {
             any = any or side.isSeen();
         }
     }
-    if (any) try paint(asked.to, own.border, &sides);
+    if (any) try paint(asked, own.border, &sides);
 }
 
 /// Where its borders are, in black, whatever colour they have (`background-clip: border-area`).
@@ -68,7 +68,7 @@ pub fn stencil(asked: *const Asked, own: *const shapes.Shapes) Error!void {
     inline for (&sides, styles, asked.box.borders) |*side, style, width| {
         if (width > 0) side.* = .{ .width = width, .style = asked.style.keyword(style), .color = .black };
     }
-    return paint(asked.to, own.border, &sides);
+    return paint(asked, own.border, &sides);
 }
 
 /// Side `which` of the borders in the strip `asked.box`, as long as that is: one that two cells of a table share (Backgrounds 3 4.2: there `inset` is as `ridge`, and `outset` as
@@ -130,7 +130,7 @@ pub fn outline(of_piece: *const Asked) Error!void {
     if (style == .auto) return if (color.alpha == 0) {} else ring(asked, outlineOf(own.border, offset, 0), asked.style.get(.outline_color));
     const side: Side = .{ .width = width, .style = style, .color = color };
     if (!side.isSeen()) return;
-    try paint(asked.to, outlineOf(own.border, offset, width), &@splat(side));
+    try paint(asked, outlineOf(own.border, offset, width), &@splat(side));
 }
 
 /// The outer edge of an outline `width` wide that is `offset` away from `border`. "Negative values must cause the outline to shrink into the border box. Both the height and width of the outside of the shape
@@ -159,8 +159,8 @@ fn ring(asked: *const Asked, edge: shapes.Edge, given: css.style_values.Value) E
     const least: f32 = @min(3, @min(edge.rect.width, edge.rect.height) / 2);
     for (&shape.radii) |*radius| radius.* = .{ .x = @max(radius.x, least), .y = @max(radius.y, least) };
     const is_cut = try asked.box.cut(asked.to);
-    try paint(asked.to, shapes.around(shape, 2), &@splat(.{ .width = 1, .style = .solid, .color = outer }));
-    try paint(asked.to, shapes.around(shape, 1), &@splat(.{ .width = 2, .style = .solid, .color = inner }));
+    try paint(asked, shapes.around(shape, 2), &@splat(.{ .width = 1, .style = .solid, .color = outer }));
+    try paint(asked, shapes.around(shape, 1), &@splat(.{ .width = 2, .style = .solid, .color = inner }));
     if (is_cut) try asked.to.pop();
 }
 
@@ -196,8 +196,9 @@ fn stripesOf(side: *const Side, which: usize) [2]?Stripe {
 }
 
 /// The sides of a box whose outer edge is `outer`.
-fn paint(to: *dl.Builder, outer: shapes.Edge, sides: *const [4]Side) Error!void {
+fn paint(asked: *const Asked, outer: shapes.Edge, sides: *const [4]Side) Error!void {
     if (outer.rect.width <= 0 or outer.rect.height <= 0) return;
+    const to = asked.to;
     var widths: Sides = undefined;
     for (&widths, sides) |*width, *side| width.* = side.width;
     for (0..2) |k| {
@@ -238,11 +239,11 @@ fn paint(to: *dl.Builder, outer: shapes.Edge, sides: *const [4]Side) Error!void 
             if (!is_all) try to.pop();
         }
     }
-    try gapped(to, outer, sides, &widths);
+    try gapped(to, asked.zoom, outer, sides, &widths);
 }
 
 /// Dotted and dashed sides.
-fn gapped(to: *dl.Builder, given: shapes.Edge, sides: *const [4]Side, widths: *const Sides) Error!void {
+fn gapped(to: *dl.Builder, zoom: f32, given: shapes.Edge, sides: *const [4]Side, widths: *const Sides) Error!void {
     var any = false;
     var same = true;
     for (sides) |*side| {
@@ -252,7 +253,7 @@ fn gapped(to: *dl.Builder, given: shapes.Edge, sides: *const [4]Side, widths: *c
     if (!any) return;
     // A stroke is where it is, and the edges of a box are on whole pixels.
     var outer = given;
-    outer.rect = .of(@round(given.rect.x), @round(given.rect.y), @round(given.rect.x + given.rect.width) - @round(given.rect.x), @round(given.rect.y + given.rect.height) - @round(given.rect.y));
+    outer.rect = shapes.onPixels(given.rect, zoom);
     if (outer.isRound()) {
         var half: Sides = undefined;
         for (&half, widths) |*to_, width| to_.* = width / 2;

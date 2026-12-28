@@ -140,6 +140,13 @@ pub fn negative(sides: Sides) Sides {
     return out;
 }
 
+/// The sides of a box are on whole pixels, and what is placed in it is with them. `zoom`: how many px of the page one is here.
+pub fn onPixels(rect: dl.Rect, zoom: f32) dl.Rect {
+    const x = @floor(rect.x * zoom + 0.5);
+    const y = @floor(rect.y * zoom + 0.5);
+    return .{ .x = x / zoom, .y = y / zoom, .width = (@floor((rect.x + rect.width) * zoom + 0.5) - x) / zoom, .height = (@floor((rect.y + rect.height) * zoom + 0.5) - y) / zoom };
+}
+
 /// `rect` without so much on each side.
 pub fn inset(rect: dl.Rect, by: Sides) dl.Rect {
     const x = @as(f64, rect.x) + by[left];
