@@ -39,6 +39,11 @@ fn story(tab: Tab, from: usize, frame: []const u8) ![]const u8 {
     return out.items;
 }
 
+/// The tab is at `path`, at or after `from`.
+fn there(tab: Tab, from: usize, path: []const u8) !usize {
+    return tab.hears("Page.frameNavigated", from, &.{.{ .path = "params.frame.url", .equals = try tab.format("{s}{s}", .{ tab.fx.origin, path }) }});
+}
+
 test "a client hears when a page has scheduled a navigation of its own, and when that is over" {
     var fx: events.Fixture = .{};
     try fx.start(.{}, &pages);
@@ -61,10 +66,11 @@ test "a client hears when a page has scheduled a navigation of its own, and when
         const frame = cdp.stringAt(goes, "frameId").?;
         var next = from;
         if (one.does.len != 0) {
-            next = try tab.hears("Page.loadEventFired", from, &.{});
+            // (The page before this one may have its load event only now.)
+            next = try tab.hears("Page.loadEventFired", try there(tab, from, one.on), &.{});
             try tab.run(try tab.format("setTimeout(() => {{ {s} }})", .{one.does}));
         }
-        _ = try tab.hears("Page.frameNavigated", next, &.{.{ .path = "params.frame.url", .equals = try tab.format("{s}{s}", .{ fx.origin, one.ends }) }});
+        _ = try there(tab, next, one.ends);
         // (The first is the client's own way to the page.)
         const said = try story(tab, from, frame);
         try testing.expect(std.mem.startsWith(u8, said, "started\n"));
@@ -90,7 +96,7 @@ test "a navigation that a page has scheduled is over where the page stays" {
         errdefer std.debug.print("{s}: {s}\n", .{ one.on, one.does });
         const from = fx.rec.log.items.len;
         const goes = try tab.ok("Page.navigate", .{ .url = try tab.format("{s}{s}", .{ fx.origin, one.on }) });
-        _ = try tab.hears("Page.loadEventFired", from, &.{});
+        _ = try tab.hears("Page.loadEventFired", try there(tab, from, one.on), &.{});
         if (std.mem.eql(u8, one.on, "/late")) _ = try tab.hears("Page.frameScheduledNavigation", from, &.{});
         try tab.run(try tab.format("setTimeout(() => {{ {s} }})", .{one.does}));
         _ = try tab.hears("Page.frameClearedScheduledNavigation", from, &.{});

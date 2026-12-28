@@ -2350,6 +2350,10 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         navigateToFragment(integration, url, active_url, history_handling, options);
         return;
     }
+    // A document's script address, for the navigation observer (CDP frameScheduledNavigation).
+    if (navigate_steps.isJavascript(url) and options.traversal_entry == 0 and options.user_involvement != .browser_ui and !options.initial_insertion) {
+        observer.notify(browsing_context.navigables, .{ .navigable_id = browsing_context.id, .event = .{ .script_address = .{ .url = url, .reason = options.reason } } });
+    }
 
     // Step 16: "If navigable's parent is non-null, then set navigable's is
     // delaying load events to true." A popup has no parent.
@@ -7585,7 +7589,7 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     integration.setDocumentUrl(url);
     // The navigation observer: a same-document navigation (CDP
     // navigatedWithinDocument).
-    if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment, .initiator = if (options.user_involvement == .browser_ui) .browser_ui else .document } } });
+    if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment, .initiator = if (options.user_involvement == .browser_ui) .browser_ui else .document, .reason = if (options.user_involvement == .browser_ui) null else options.reason } } });
     // Steps 17-18: "Append the following session history synchronous
     // navigation steps involving navigable to traversable: finalize a
     // same-document navigation" (lane nav2 E). Deviation, stated ([ruling
