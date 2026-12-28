@@ -456,7 +456,7 @@ pub const Autospace = packed struct(u2) {
     alpha: bool = false,
     numeric: bool = false,
 
-    pub inline fn any(self: Autospace) bool {
+    pub fn any(self: Autospace) callconv(hot) bool {
         return @as(u2, @bitCast(self)) != 0;
     }
 

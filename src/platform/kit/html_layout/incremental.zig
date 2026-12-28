@@ -32,6 +32,7 @@
 //! again.
 
 const std = @import("std");
+const hot = @import("invariant").hot;
 const sorting = @import("sorting");
 const builtin = @import("builtin");
 const platform = @import("platform");
@@ -1273,7 +1274,7 @@ const Pass = struct {
     }
 
     /// Box `index` takes `read`, the style that its element has now, and the caller's reference on it: true where that makes another box (`check`).
-    inline fn takesStyle(self: *Pass, index: Index, read: *const LayoutStyle) Error!bool {
+    fn takesStyle(self: *Pass, index: Index, read: *const LayoutStyle) callconv(hot) Error!bool {
         const tree = self.tree;
         const new = if (index == tree.root) root: {
             defer tree.styles.release(self.allocator, read);

@@ -58,6 +58,7 @@ pub const Picturing = struct {
     /// The files that are drawings, read.
     drawings: std.AutoArrayHashMapUnmanaged(*const available_images.Encoded, *DrawingFile) = .empty,
     /// Those that a style names with an element of them, which is no mask: each is a picture as well.
+    // tombstones: short-lived - one picture's, in its arena.
     named: std.AutoHashMapUnmanaged(*const svg_resources.Resource, *DrawingFile) = .empty,
     waits: bool = false,
     /// The pictures that files bring with them, by the element that has each: held.

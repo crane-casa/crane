@@ -1895,7 +1895,7 @@ pub const Tree = struct {
     }
 
     /// What `index` was told as a subgrid, as a number; 0 for one that is none.
-    pub inline fn subgridNumber(self: *const Tree, index: Index) u64 {
+    pub fn subgridNumber(self: *const Tree, index: Index) callconv(hot) u64 {
         if (self.subgrids.count() == 0) return 0;
         return if (self.subgrids.getPtr(index)) |kept| kept.number() else 0;
     }
@@ -2265,7 +2265,7 @@ pub const Tree = struct {
     }
 
     /// Whether the rendered legend of a fieldset is in box `index`: it is one, or the turned box in one that has the border.
-    pub inline fn isFieldset(self: *const Tree, index: Index) bool {
+    pub fn isFieldset(self: *const Tree, index: Index) callconv(hot) bool {
         const role = self.get(index).html_role;
         return (role == .fieldset or role == .turned) and self.isFieldsetHere(index);
     }
@@ -2429,7 +2429,7 @@ pub const Tree = struct {
     }
 
     /// The turned box in box `index`, that holds all that is in it; none where its lines run as those around it.
-    pub inline fn turnedIn(self: *const Tree, index: Index) Index {
+    pub fn turnedIn(self: *const Tree, index: Index) callconv(hot) Index {
         if (!self.has_turned) return none;
         const first = self.get(index).first_child;
         return if (first != none and self.get(first).html_role == .turned) first else none;
@@ -2437,7 +2437,7 @@ pub const Tree = struct {
 
     /// The turned box in `index` where that has the border and the paddings of the element, and `index` has none: a table's captions stand outside of its
     /// border and a fieldset's legend on it, on the sides that their lines say (turn.zig `framesInside`). None for any other box.
-    pub inline fn framedIn(self: *const Tree, index: Index) Index {
+    pub fn framedIn(self: *const Tree, index: Index) callconv(hot) Index {
         const own = self.turnedIn(index);
         return if (own != none and turn_mod.framesInside(self.get(index).html_role, self.get(own).style.display.inner, self.get(index).style)) own else none;
     }
@@ -2491,13 +2491,13 @@ pub const Tree = struct {
     }
 
     /// The box that is around what box `index` holds: itself, or the turned one in it.
-    pub inline fn insideOf(self: *const Tree, index: Index) Index {
+    pub fn insideOf(self: *const Tree, index: Index) callconv(hot) Index {
         const own = self.turnedIn(index);
         return if (own == none) index else own;
     }
 
     /// How the space that box `index` is in lies on the page; of a turned box that of what is in it.
-    pub inline fn spaceOf(self: *const Tree, index: Index) Turn {
+    pub fn spaceOf(self: *const Tree, index: Index) callconv(hot) Turn {
         return @bitCast(self.get(index).style.space);
     }
 
@@ -2532,23 +2532,23 @@ pub const Origin = struct {
     turn: Turn = .{},
 
     /// Where `own` is on the page, whose position is from here.
-    pub inline fn rect(self: Origin, own: platform.Rect) platform.Rect {
+    pub fn rect(self: Origin, own: platform.Rect) callconv(hot) platform.Rect {
         const seen = self.seenRect(own);
         return if (self.turn.isNone()) seen else self.turn.rect(seen);
     }
 
     /// Where it is on the page as it is seen from the space.
-    pub inline fn seenRect(self: Origin, own: platform.Rect) platform.Rect {
+    pub fn seenRect(self: Origin, own: platform.Rect) callconv(hot) platform.Rect {
         return .{ .x = self.x + own.x, .y = self.y + own.y, .width = own.width, .height = own.height };
     }
 
     /// The same for who asks where all is as the space sees it.
-    pub inline fn asSeen(self: Origin) Origin {
+    pub fn asSeen(self: Origin) callconv(hot) Origin {
         return .{ .x = self.x, .y = self.y };
     }
 
     /// `point` of the page as the space sees it.
-    pub inline fn under(self: Origin, point: platform.Point) platform.Point {
+    pub fn under(self: Origin, point: platform.Point) callconv(hot) platform.Point {
         return if (self.turn.isNone()) point else self.turn.back().point(point);
     }
 
@@ -2563,12 +2563,12 @@ pub const Origin = struct {
     }
 
     /// Where the positions are from that are from the point `x` and `y` of these.
-    pub inline fn at(self: Origin, x: f64, y: f64) Origin {
+    pub fn at(self: Origin, x: f64, y: f64) callconv(hot) Origin {
         return .{ .x = self.x + x, .y = self.y + y, .turn = self.turn };
     }
 
     /// The same where it is seen, what is around it scrolled `by` so far.
-    pub inline fn scrolled(self: Origin, by: platform.Point) Origin {
+    pub fn scrolled(self: Origin, by: platform.Point) callconv(hot) Origin {
         const own = if (self.turn.isNone()) by else self.turn.back().point(by);
         return .{ .x = self.x - own.x, .y = self.y - own.y, .turn = self.turn };
     }

@@ -1048,7 +1048,7 @@ noinline fn turnedBaseline(tree: *const Tree, index: Index, outer: f64) ?f64 {
 
 /// Whether what is over the lines that box `index` is on lies behind them (`Turn.overIsLast`). All that stands on such a line is placed as on any other, from
 /// the over side, and then seen from the first one (`Line.fromFirst`).
-inline fn overIsLast(tree: *const Tree, index: Index) bool {
+fn overIsLast(tree: *const Tree, index: Index) callconv(hot) bool {
     return tree.has_turned and tree.spaceOf(index).overIsLast();
 }
 
@@ -1303,7 +1303,7 @@ const Breaker = struct {
     };
 
     /// Whether the line rather ends behind `p` than behind piece `last`, the best place before it: in no more boxes that avoid it.
-    inline fn isBetter(pieces: []const Piece, last: ?usize, p: *const Piece) bool {
+    fn isBetter(pieces: []const Piece, last: ?usize, p: *const Piece) callconv(hot) bool {
         return p.avoided == 0 or p.avoided <= pieces[last orelse return true].avoided;
     }
 

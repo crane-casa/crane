@@ -1777,7 +1777,6 @@ fn transformsIn(source: *Source, resolved: Resolved, style_values: *const Comput
     return own != null or contents != null;
 }
 
-/// The round corners of `id`'s box (LayoutSource.corners).
 /// Where the `offset-path` of a box has it (motion_path.zig).
 noinline fn motionOf(source: *Source, resolved: Resolved, style_values: *const ComputedStyle, reference: css.used_transform.Reference, box: *const platform.TransformBox) std.mem.Allocator.Error!?css.used_transform.Offset {
     const node = bridge.getNodeBase(resolved.node) orelse return null;
@@ -1789,14 +1788,13 @@ noinline fn motionOf(source: *Source, resolved: Resolved, style_values: *const C
     var around: motion_path.Around = .{ .border = rect(box.holder_border), .padding = rect(box.holder_padding), .content = rect(box.holder_content) };
     if (style_values.get(.offset_path).motion_path.data == .box) if (source.resolveRead(box.holder)) |holder| if (holder.pseudo == .none) {
         const held = source.heldStyleOf(box.holder, holder.node) catch return error.OutOfMemory;
-        if (held) |its| {
-            defer its.release();
-            around.corners = try css.used_corners.of(source.allocator, its.style, box.holder_border.width, box.holder_border.height);
-        }
+        defer if (held) |its| its.release();
+        if (held) |its| around.corners = try css.used_corners.of(source.allocator, its.style, box.holder_border.width, box.holder_border.height);
     };
     return motion_path.offsetOf(source.allocator, node, style_values, reference, &around) catch return error.OutOfMemory;
 }
 
+/// The round corners of `id`'s box (LayoutSource.corners).
 fn boxCorners(context: ?*anyopaque, id: LayoutNode, width: f64, height: f64, out: *platform.BoxCorners) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
