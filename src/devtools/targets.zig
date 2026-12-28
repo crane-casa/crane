@@ -74,7 +74,8 @@ pub const Context = struct {
     /// null when the context keeps one renderer (no Profile to share).
     profile: ?*host_bridge.Profile = null,
     /// The first renderer's: whether the server holds a reference to
-    /// `profile` (Target.createBrowserContext's), let go when it is freed.
+    /// `profile` (Target.createBrowserContext's), let go when the context is
+    /// disposed of.
     profile_owned: bool = false,
     /// The first renderer's: how many renderers the context may run (at
     /// least 1; 1 when it has no `profile`).

@@ -535,7 +535,8 @@ pub fn runImportedScript(ctx: runtime.Context, script: *const ImportedScript) an
     // "Create a classic script" step 4: a script with muted errors has
     // about:blank as its base URL - its response's URL is not to be exposed,
     // an import() in it included.
-    const record = try wctx.classicScript(if (script.muted) "about:blank" else script.url);
+    const record = try wctx.hostDefinedOf(if (script.muted) "about:blank" else script.url);
+    defer wctx.allocator.free(record);
 
     wctx.entered += 1;
     defer wctx.entered -= 1;
@@ -939,16 +940,6 @@ pub const WorkerHost = struct {
     /// keys owned, values a `*module_script.ModuleScript`, disposed with the
     /// realm.
     modules: std.StringHashMapUnmanaged(*anyopaque) = .empty,
-
-    /// The classic scripts run in the realm - the worker's own and each
-    /// importScripts() one - as the [[HostDefined]] an import() in them
-    /// names: their base URLs. They live as long as the realm, since a
-    /// function one defined can call import() at any time.
-    classic_scripts: std.ArrayListUnmanaged(*module_script.ClassicScript) = .empty,
-
-    /// The classic script every string timer handler runs as (one of
-    /// `classic_scripts`), made on first use (`timerScript`).
-    timer_script: ?*module_script.ClassicScript = null,
 
     /// The worker's module loader: its import()s' fetches - the module map's
     /// callback lists, HTML "fetch a single module script" steps 6-7 - and
@@ -1539,8 +1530,6 @@ pub const WorkerHost = struct {
         // turns (a fetch) reads it as gone.
         self.global_scope = null;
         engine.destroyWorkerRealm(realm, sweepFetches, &self.agent_host.fetches);
-        // Nothing can call import() in the realm any more.
-        self.freeClassicScripts();
     }
 
     /// Fetches still in flight for the realm release their promises, while the
@@ -1566,7 +1555,6 @@ pub const WorkerHost = struct {
         std.debug.assert(self.module_loader == null);
         std.debug.assert(self.modules.count() == 0);
         self.modules.deinit(self.allocator);
-        self.freeClassicScripts();
         if (self.inside_end) |end| end.discard();
         self.inside_end = null;
         self.policy_container.deinit();
@@ -1734,7 +1722,8 @@ pub const WorkerHost = struct {
     /// long as the realm lives.
     fn runScript(self: *Self, source: []const u8, url: []const u8, checkpoint_after: bool) !void {
         const realm = self.realm orelse return error.NoRealm;
-        const script = try self.classicScript(url);
+        const script = try self.hostDefinedOf(url);
+        defer self.allocator.free(script);
         self.entered += 1;
         defer self.entered -= 1;
         try engine.runClassicScript(realm, .{ .utf8 = source }, url, script, self.reporter());
@@ -1742,26 +1731,10 @@ pub const WorkerHost = struct {
         try engine.performMicrotaskCheckpoint(self.agent);
     }
 
-    /// A classic script whose base URL is `url` (copied), kept until the
-    /// realm's end.
-    fn classicScript(self: *Self, url: []const u8) !*module_script.ClassicScript {
-        const script = try self.allocator.create(module_script.ClassicScript);
-        errdefer self.allocator.destroy(script);
-        const base_url = try self.allocator.dupe(u8, url);
-        errdefer self.allocator.free(base_url);
-        script.* = .{ .base_url = base_url };
-        try self.classic_scripts.append(self.allocator, script);
-        return script;
-    }
-
-    fn freeClassicScripts(self: *Self) void {
-        for (self.classic_scripts.items) |script| {
-            self.allocator.free(script.base_url);
-            self.allocator.destroy(script);
-        }
-        self.classic_scripts.deinit(self.allocator);
-        self.classic_scripts = .empty;
-        self.timer_script = null;
+    /// What the engine is told of a classic script whose base URL is `url`, for the import()s in it: the caller's.
+    fn hostDefinedOf(self: *Self, url: []const u8) error{OutOfMemory}![]u8 {
+        const script: module_script.ReferencingScript = .{ .base_url = url };
+        return script.toHostDefined(self.allocator);
     }
 
     /// "Run a worker" onComplete step 10 for a classic worker: run the
@@ -2287,23 +2260,13 @@ pub const WorkerHost = struct {
     /// import() inside the string when the script that called setTimeout
     /// came from importScripts().
     fn runTimerString(self: *Self, realm: runtime.Context, source: []const u8) void {
-        const script = self.timerScript() catch return;
+        const script = self.hostDefinedOf(self.script_url) catch return;
+        defer self.allocator.free(script);
         engine.runClassicScript(realm, .{ .utf8 = source }, self.script_url, script, self.reporter()) catch |err| switch (err) {
             // Reported for the global scope already.
             error.ExceptionReported => {},
             else => log.debug("a timer's string handler did not run: {}", .{err}),
         };
-    }
-
-    /// The classic script every string timer handler runs as - its base URL
-    /// the worker's API base URL, its fetch options the defaults - made on
-    /// first use and kept with the realm's other classic scripts, since a
-    /// function the string defined can call import() at any time.
-    fn timerScript(self: *Self) !*module_script.ClassicScript {
-        if (self.timer_script) |script| return script;
-        const script = try self.classicScript(self.script_url);
-        self.timer_script = script;
-        return script;
     }
 };
 
@@ -3943,6 +3906,7 @@ const worker_hooks: engine.HostHooks = .{
     .ensureCanCompileWasmBytes = code_generation.hooks.ensureCanCompileWasmBytes,
     .agentClusterOf = @import("agent_clusters.zig").agentClusterOf,
     .crossOriginIsolatedCapability = @import("agent_clusters.zig").crossOriginIsolatedCapability,
+    .scriptPartition = @import("agent_clusters.zig").scriptPartitionOf,
     // WebAssembly Web API 2: compileStreaming and instantiateStreaming
     // ([Exposed=(Window,Worker)]), as a window agent's.
     .compilePotentialWebAssemblyResponse = if (webassembly_streaming.supported) webassembly_streaming.compilePotentialWebAssemblyResponse else null,
@@ -4083,20 +4047,15 @@ fn loadImportedModule(
     // one: its base URL is what the specifier resolves against. With none
     // (an event handler, eval, a setup script) it is the settings object's
     // API base URL: for a worker, its global scope's URL - its script's.
-    const base_url: []const u8 = switch (referrer) {
-        .module => |host_defined| if (module_script.scriptOf(realm, host_defined)) |script| script.base_url else self.script_url,
-        .script => |host_defined| module_script.classicScriptBaseUrl(host_defined),
-        .realm => self.script_url,
+    const referencing: ?module_script.ReferencingScript = switch (referrer) {
+        .script => |host_defined| .of(host_defined),
+        .realm => null,
     };
+    const base_url: []const u8 = if (referencing) |script| script.base_url else self.script_url;
     // Steps 5-6: fetchOptions - the default classic script fetch options,
     // or the new descendant script fetch options for referencingScript's;
     // step 14's referrer is referencingScript's base URL, "client" without
     // one.
-    const referencing: ?struct { options: module_script.FetchOptions, url: []const u8 } = switch (referrer) {
-        .module => |host_defined| if (module_script.scriptOf(realm, host_defined)) |script| .{ .options = script.descendantFetchOptions(), .url = script.base_url } else null,
-        .script => |host_defined| .{ .options = module_script.classicScriptOf(host_defined).descendantFetchOptions(), .url = base_url },
-        .realm => null,
-    };
 
     // Steps 7.1.4-7.1.5 (for the one request an import() makes): module type
     // allowed - "css" only where CSSStyleSheet is exposed, which a worker's
@@ -4119,9 +4078,9 @@ fn loadImportedModule(
     // URL in flight, and a failure leaves no module map entry. The import
     // finishes from a task of the worker's loop - or from a microtask, when
     // the whole graph is in the module map already.
-    var options: module_script.FetchOptions = if (referencing) |r| r.options else .{};
+    var options: module_script.FetchOptions = if (referencing) |script| script.descendantFetchOptions() else .{};
     options.integrity = env.resolveIntegrity(url);
-    self.startImport(url, module_type, options, if (referencing) |r| r.url else "", request) catch
+    self.startImport(url, module_type, options, if (referencing) |script| script.base_url else "", request) catch
         return finishImportWithTypeError(realm, request, "Failed to start module fetch");
 }
 

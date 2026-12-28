@@ -212,6 +212,7 @@ pub fn observerFor(side: *BrowserSide) observer.Observer {
         .bypass_cache = bypassCache,
         .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
+        .decides_requests = fetch_interception.decidesRequests,
         .web_socket = webSocket,
     };
 }
@@ -818,7 +819,8 @@ fn bypassServiceWorker(context: *anyopaque, request: *const InternalRequest) boo
 fn refusesRequest(context: *anyopaque, request: *const InternalRequest) bool {
     const side = sideOf(context) orelse return false;
     if (request.navigation_id != 0 or request.mode == .navigate) return false;
-    const who = attributed(side, request) orelse return false;
+    // One that nobody was told of is a page's connection ahead of its requests (fetch/algorithms/early_connection.zig), asked for by a Window that stands.
+    const who = attributed(side, request) orelse if (request.request_id == 0) attribute(side, request) orelse return false else return false;
     for (side.sessions.items) |s| {
         const state = &s.states.Network;
         if (s.tab != who.tab or !state.enabled) continue;

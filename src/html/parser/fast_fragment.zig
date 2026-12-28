@@ -10,7 +10,7 @@
 //! The engines:
 //! - Blink's html_document_parser_fastpath.cc (and WebKit's port, HTMLDocumentParserFastPath
 //!   .cpp) parse in ONE pass, building nodes as they go, and discard the fragment on a bail;
-//!   they keep to 17 tags so that a discarded node did nothing observable (no img).
+//!   they keep to a few tags so that a discarded node did nothing observable (no img).
 //! - Gecko's nsHtml5FragmentFastPath.cpp (Nightly; read, not copied - MPL) validates the whole
 //!   input into a token array first (Tokenize) and creates nodes only after (Build), so a
 //!   rejected input made nothing; it takes about 85 tags with content models instead of the
@@ -39,7 +39,14 @@
 //!   tbody needs no end tag; every other end tag - "</td>", "</tr>" - names the current
 //!   node. No caption, colgroup or col, no cell directly in a table, and no other element in
 //!   a table, a section or a row (those are the "in table" fix-ups).
-//! - Void elements (br, hr, wbr) take no end tag; "/>" only on a void element.
+//! - Void elements (br, hr, wbr, img, input) take no end tag; "/>" only on a void element.
+//! - Controls and images (GitHub #1972). A button holds flow content wherever it stands: it ends button scope, so nothing in it
+//!   closes a p element around it, and no button stands inside an open one ("in body", a "button" start tag, closes that). An
+//!   input's type may be any but Image, whose insertion steps ask for its picture. "Create an element for the token" step 13
+//!   gives none of them a form owner here: the form element pointer of a fragment parse is a form around the context element,
+//!   which is in another tree than the parser's own html element. A document's parse has a pointer of its own: a content run takes
+//!   them where that is null, and none where a form is open (`Base.controls`). Nor does a run take a Radio Button, which
+//!   unchecks the others of its group when it is inserted, and is the last checked one only if each is inserted in its turn.
 //! - Text with no NUL and no CR (newline normalization), character references each ending
 //!   in ";": a named one whose name with its ";" is in the table - the longest match the
 //!   tokenizer could make there (no name runs past a ";") - and numeric ones whose code point
@@ -53,7 +60,7 @@
 //! - No comment, DOCTYPE, CDATA, processing instruction or "</" of anything but an open tag;
 //!   at most `max_depth` open elements (the tree builder's bound is 512).
 //! The caller allows it only for a context element whose tokenizer state is the data state and
-//! whose insertion mode resets to "in body", or to a table's, a section's or a row's own
+//! whose insertion mode resets to "in body" - most of HTML's names - or to a table's, a section's or a row's own
 //! (`contextModel`): then the input's own nodes are in that model, as such an element's children.
 //!
 //! `Parser.run` (lane parse2 round 3) applies the same rules to a stretch of any input the
@@ -88,14 +95,13 @@ pub const max_depth = 128;
 pub const scratch_bytes = 4096;
 
 const a_tag = tag_name_intern.knownTagId("a");
-const body_tag = tag_name_intern.knownTagId("body");
+const button_tag = tag_name_intern.knownTagId("button");
+const input_tag = tag_name_intern.knownTagId("input");
 const table_tag = tag_name_intern.knownTagId("table");
 const tbody_tag = tag_name_intern.knownTagId("tbody");
 const thead_tag = tag_name_intern.knownTagId("thead");
 const tfoot_tag = tag_name_intern.knownTagId("tfoot");
 const tr_tag = tag_name_intern.knownTagId("tr");
-const td_tag = tag_name_intern.knownTagId("td");
-const th_tag = tag_name_intern.knownTagId("th");
 
 /// A table, a section or a row: its text is whitespace only, its children table parts.
 fn isTableModel(model: Model) bool {
@@ -139,6 +145,9 @@ pub const Spec = struct {
     formatting: bool = false,
     /// "In body", its start tag: "Set the frameset-ok flag to "not ok"".
     frameset_not_ok: bool = false,
+    /// A form-associated element that is no custom element (HTML 4.10.2: button, input and img of those here), which "create an
+    /// element for the token" may give the form of the form element pointer: a content run ends before it where there is one.
+    form_associated: bool = false,
     /// The models that take it as a child.
     parents: std.EnumSet(Model) = .empty,
 };
@@ -162,7 +171,7 @@ const supported = blk: {
     const flow_items = [_][]const u8{ "address", "article", "aside", "blockquote", "div", "figcaption", "figure", "footer", "header", "hgroup", "main", "nav", "section", "li", "dd", "dt" };
     const phrasing_holding_flow = [_][]const u8{ "p", "h1", "h2", "h3", "h4", "h5", "h6" };
     const phrasing_items = [_][]const u8{ "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var" };
-    var entries: [64]struct { name: []const u8, spec: Spec } = undefined;
+    var entries: [80]struct { name: []const u8, spec: Spec } = undefined;
     var n: usize = 0;
     for (flow_items) |name| {
         entries[n] = .{ .name = name, .spec = .{} };
@@ -183,6 +192,12 @@ const supported = blk: {
     entries[n + 4] = .{ .name = "wbr", .spec = .{ .is_void = true, .phrasing = true } };
     entries[n + 5] = .{ .name = "hr", .spec = .{ .is_void = true } };
     n += 6;
+    // Controls and images (GitHub #1972). A label is an "any other start tag".
+    entries[n] = .{ .name = "label", .spec = .{ .phrasing = true, .model = .phrasing } };
+    entries[n + 1] = .{ .name = "button", .spec = .{ .phrasing = true, .form_associated = true } };
+    entries[n + 2] = .{ .name = "input", .spec = .{ .is_void = true, .phrasing = true, .form_associated = true } };
+    entries[n + 3] = .{ .name = "img", .spec = .{ .is_void = true, .phrasing = true, .form_associated = true } };
+    n += 4;
     // Tables ([ruling parse2-14]): what each part holds is its model; td and th hold flow.
     entries[n] = .{ .name = "table", .spec = .{ .model = .table } };
     entries[n + 1] = .{ .name = "tbody", .spec = .{ .model = .section } };
@@ -196,7 +211,8 @@ const supported = blk: {
         for ([_][]const u8{ "a", "b", "code", "em", "i", "s", "small", "strong", "u" }) |name| {
             if (std.mem.eql(u8, entry.name, name)) entry.spec.formatting = true;
         }
-        for ([_][]const u8{ "li", "dd", "dt", "table", "br", "wbr", "hr" }) |name| {
+        // (But an input of type Hidden: `scanWith`.)
+        for ([_][]const u8{ "li", "dd", "dt", "table", "br", "wbr", "hr", "button", "input", "img" }) |name| {
             if (std.mem.eql(u8, entry.name, name)) entry.spec.frameset_not_ok = true;
         }
     }
@@ -231,15 +247,26 @@ pub fn specOf(tag: TagId) ?Spec {
 /// when the fast path does not take the context. In the fragment case "reset the insertion mode
 /// appropriately" (HTML 13.2.4.1) takes the context for its last node: a row, a section and a table
 /// give their own modes (steps 5, 6 and 9); a cell gives "in cell" only when it is not the last
-/// node (step 4), so it ends "in body" (step 15), as every other element the fast path makes, and
-/// body (step 12). The stack of open elements holds the parser's html element alone, which is
-/// special.
+/// node (step 4), so it ends "in body" (step 15), as body (step 12) and every element that no step names. The stack of open
+/// elements holds the parser's html element alone, which is special.
 pub fn contextModel(tag: TagId) ?Model {
-    if (tag == body_tag or tag == td_tag or tag == th_tag) return .flow;
-    const spec = specOf(tag) orelse return null;
-    if (spec.is_void) return null;
+    if (tag >= tag_name_intern.html_tag_names.len or other_contexts.has(tag)) return null;
+    const spec = specOf(tag) orelse return .flow;
     return if (isTableModel(spec.model)) spec.model else .flow;
 }
+
+/// The elements of HTML whose own children the fast path does not parse:
+/// - those a step of 13.4 or of the reset names: another first state of the tokenizer, another insertion mode, a template's
+///   contents;
+/// - a select, some of whose start tags close things in it by the context alone ("in body": input, hr), and a picture, whose
+///   children's insertion chooses its image;
+/// - the void elements, which nobody gives markup.
+const other_contexts = tag_name_intern.TagSet(&.{
+    "title",    "textarea", "style", "xmp",    "iframe",   "noembed",  "noframes", "script",  "noscript", "plaintext",
+    "template", "caption",  "html",  "head",   "frameset", "colgroup", "select",   "picture", "area",     "base",
+    "br",       "col",      "embed", "hr",     "img",      "input",    "link",     "meta",    "param",    "source",
+    "track",    "wbr",      "frame", "keygen", "basefont", "bgsound",
+});
 
 /// Whether a fragment parse with an HTML context element of this tag starts "in body" and may take
 /// the fast path.
@@ -267,6 +294,9 @@ pub const Base = struct {
     /// The list has an `a` element: an `a` start tag runs the adoption agency - it ends the
     /// run.
     open_a: bool = false,
+    /// A control or an image is only inserted here: no form would own it, no button is open that a button's start tag closes, and
+    /// no select, whose own an input is not.
+    controls: bool = true,
 };
 
 /// What `Parser.run` took.
@@ -294,6 +324,17 @@ pub const Parser = struct {
     /// Decoded text and lower-cased names, reserved before a parse and never moved while the
     /// slices into it are alive: a whole parse's are never longer than its input.
     bytes: std.ArrayListUnmanaged(u8) = .empty,
+    /// What the list holds that somebody asks of the list and not of its nodes. (Of a run's, what a token that it did not take
+    /// would have brought too.)
+    holds: Holds = .{},
+
+    pub const Holds = packed struct(u8) {
+        /// A control or an image, which a form it is put in holds (`Spec.form_associated`).
+        form_associated: bool = false,
+        /// An input of type Radio: its insertion steps are for its group, in whichever tree it is put.
+        radio: bool = false,
+        _: u6 = 0,
+    };
 
     pub fn init(allocator: Allocator) Parser {
         return .{ .allocator = allocator };
@@ -391,6 +432,7 @@ pub const Parser = struct {
     };
 
     fn reserve(self: *Parser, input_len: usize, max_bytes: usize) Allocator.Error!void {
+        self.holds = .{};
         if (input_len <= small_input and self.scratch.len >= scratch_bytes and self.nodes.capacity == 0) {
             const room = self.scratch.ptr;
             self.scratch_used = self.scratch.len;
@@ -429,6 +471,7 @@ pub const Parser = struct {
         var depth: usize = 0;
         var open_a: usize = @intFromBool(base.open_a);
         var open_formatting: usize = 0;
+        var open_button: usize = 0;
         var at: usize = start;
         var frameset_ok = true;
         // A run's end so far: the last token boundary, and what the lists held there.
@@ -471,6 +514,7 @@ pub const Parser = struct {
                 if (name.word != open.word) break :tokens false;
                 if (name.word == 0 and !std.ascii.eqlIgnoreCase(input[at + 2 .. name.end], tag_name_intern.tree_tag_names[open.tag])) break :tokens false;
                 if (open.tag == a_tag) open_a -= 1;
+                if (open.tag == button_tag) open_button -= 1;
                 if (open.spec.formatting) open_formatting -= 1;
                 depth -= 1;
                 at = end + 1;
@@ -504,6 +548,7 @@ pub const Parser = struct {
                 !(extent == .whole and depth == 0 and parent_model == .flow and (spec.parents.contains(.list_items) or spec.parents.contains(.dl_items)))) break :tokens false;
             const is_a = tag == a_tag;
             if (is_a and open_a != 0) break :tokens false;
+            if (spec.form_associated and (!base.controls or (tag == button_tag and open_button != 0))) break :tokens false;
             if (extent == .run and spec.formatting) {
                 if (base.formatting) break :tokens false;
                 // The fourth equal entry removes the first from the list, which a run that
@@ -536,15 +581,28 @@ pub const Parser = struct {
                 at = try self.attribute(extent, input, at, first_attribute) orelse break :tokens false;
                 attributes_end = at;
             }
+            var hidden = false;
+            if (spec.form_associated) {
+                self.holds.form_associated = true;
+                if (tag == input_tag) switch (inputType(self.attributes.items[first_attribute..])) {
+                    .image => break :tokens false,
+                    .radio => if (extent == .run) break :tokens false else {
+                        self.holds.radio = true;
+                    },
+                    .hidden => hidden = true,
+                    .other => {},
+                };
+            }
             const index: u32 = @intCast(self.nodes.items.len);
             if (!spec.is_void) {
                 if (depth == max_depth) break :tokens false;
                 stack[depth] = .{ .word = name.word, .node = index, .tag = tag, .spec = spec };
                 depth += 1;
                 if (is_a) open_a += 1;
+                if (tag == button_tag) open_button += 1;
                 if (spec.formatting) open_formatting += 1;
             }
-            if (spec.frameset_not_ok) frameset_ok = false;
+            if (spec.frameset_not_ok and !hidden) frameset_ok = false;
             try self.add(Node, &self.nodes, .{
                 .kind = .element,
                 .tag = tag,
@@ -722,6 +780,19 @@ pub const Parser = struct {
         return if (self.copy(buffer[0..len])) semicolon + 1 else null;
     }
 };
+
+const InputType = enum { image, radio, hidden, other };
+
+/// Whether an input with `attributes` is an Image Button, a Radio Button, hidden or of any other state: "type" is an enumerated
+/// attribute, so its keywords match ASCII case-insensitively (HTML 4.10.5, 2.3.3).
+fn inputType(attributes: []const Attribute) InputType {
+    for (attributes) |attribute| {
+        if (!std.mem.eql(u8, attribute.name, "type")) continue;
+        inline for (.{ InputType.image, .radio, .hidden }) |state| if (std.ascii.eqlIgnoreCase(attribute.value, @tagName(state))) return state;
+        break;
+    }
+    return .other;
+}
 
 /// Whether the "<" at `at` ends the character tokens before it, whatever comes after: it opens a
 /// tag, a comment or a DOCTYPE. A "<" alone and "</" at the input's end are characters

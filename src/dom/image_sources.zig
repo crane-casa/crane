@@ -61,8 +61,11 @@ pub const OutputBitmap = struct {
     allocator: std.mem.Allocator,
     width: u32 = 0,
     height: u32 = 0,
-    /// `width * height * 4` bytes, OWNED by `allocator`.
-    pixels: []u8 = &.{},
+    /// `width * height * 4` bytes, OWNED by `allocator`. Who changes them asks for them with `drawable`.
+    pixels: []const u8 = &.{},
+    /// What every pixel is while nobody has asked for `drawable` since all of them were cleared. A page clears its whole canvas before each frame, also one that
+    /// it has drawn nothing on.
+    cleared: ?Clear = null,
     /// Initially true; false once a source that is not origin-clean is drawn.
     /// Resizing does not reset it.
     origin_clean: bool = true,
@@ -75,8 +78,31 @@ pub const OutputBitmap = struct {
         @memset(pixels, 0);
         self.allocator.free(self.pixels);
         self.pixels = pixels;
+        self.cleared = .transparent;
         self.width = width;
         self.height = height;
+    }
+
+    /// The pixels, for one who writes them.
+    pub fn drawable(self: *OutputBitmap) []u8 {
+        self.cleared = null;
+        return @constCast(self.pixels);
+    }
+
+    /// What a cleared pixel is: "clearRect() always results in opaque black pixels" where the context has no alpha (HTML 4.12.5.1.2).
+    pub const Clear = enum {
+        transparent,
+        opaque_black,
+
+        pub fn pixel(self: Clear) [4]u8 {
+            return .{ 0, 0, 0, if (self == .transparent) 0 else 255 };
+        }
+    };
+
+    pub fn clear(self: *OutputBitmap, to: Clear) void {
+        if (self.cleared == to) return;
+        @memset(asPixels(self.drawable()), to.pixel());
+        self.cleared = to;
     }
 
     pub fn deinit(self: *OutputBitmap) void {
@@ -86,6 +112,11 @@ pub const OutputBitmap = struct {
         self.height = 0;
     }
 };
+
+/// RGBA bytes as pixels.
+pub fn asPixels(bytes: []u8) [][4]u8 {
+    return @as([*][4]u8, @ptrCast(bytes.ptr))[0..@divExact(bytes.len, 4)];
+}
 
 /// The natural size of a picture (HTML 4.8.4.3, "density-corrected"), and of one that has none its ratio (`platform.ImageMetadata.sizeless`).
 pub const Picture = struct {

@@ -1283,10 +1283,32 @@ pub const Tree = struct {
         self.invalidatePaintOrder(allocator);
         self.control = null;
         self.root = none;
+        // (A page whose root element has no box is laid out with nothing, and may go round once more.)
+        self.viewport_body = none;
     }
 
     pub fn get(self: *const Tree, index: Index) *Box {
         return &self.boxes.items[index];
+    }
+
+    /// Debug builds, and the tests: what is kept by a box's place has a place in it where no box is - none that was laid out last, or one that is gone, whose
+    /// place the next box takes. The name of the field, null where there is none. (GitHub #2054: the body whose overflow the viewport had was asked for among
+    /// no boxes.)
+    pub fn strayPlace(self: *const Tree) ?[]const u8 {
+        for ([_]Index{ self.root, self.viewport_body, if (self.control) |control| control.index else none }) |index| if (index != none and !self.isBox(index)) return "one box";
+        for (self.shared.items) |index| if (!self.isBox(index)) return "shared";
+        const by_place = .{
+            "line_tops",      "grid_lines",   "columns",     "line_boxes", "pieces",     "line_places", "across",   "answers", "offsets",    "content_ends",
+            "content_shifts", "legend_rooms", "rooms",       "trimmed",    "line_areas", "suppressed",  "naturals", "sticky",  "positioned", "markers",
+            "spans",          "collapsing",   "node_styles", "captions",   "drawings",
+        };
+        inline for (by_place) |name| for (@field(self, name).keys()) |index| if (!self.isBox(index)) return name;
+        for (self.by_node.values()) |index| if (!self.isBox(index)) return "by_node";
+        return null;
+    }
+
+    fn isBox(self: *const Tree, index: Index) bool {
+        return index < self.boxes.items.len and !self.boxes.items[index].flags.free;
     }
 
     /// What is known of item `index`; null for one that no container asked yet, and
@@ -1667,6 +1689,10 @@ pub const Tree = struct {
         // own box goes or its next static position replaces it.
         self.fragment_garbage += box.fragment_count;
         if (self.root == index) self.root = none;
+        // (It is measured before each read of its scroll sizes, and so is nobody's answer. But no place of a box that is gone is kept: `strayPlace`.)
+        if (self.control) |control| if (control.index == index) {
+            self.control = null;
+        };
         box.* = .{ .node = .none, .node_kind = .none, .kind = .text, .style = undefined, .flags = .{ .free = true } };
         // `add` made room for every slot.
         self.free.appendAssumeCapacity(index);

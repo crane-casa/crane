@@ -51,6 +51,7 @@ pub const FetchDispatch = struct {
         .redirect_received = redirectReceived,
         .bypass_service_worker = bypassServiceWorker,
         .refuses_request = refusesRequest,
+        .decides_requests = decidesRequests,
         .served_from_cache = servedFromCache,
         .watches = watches,
         .request_sent = requestSent,
@@ -149,6 +150,12 @@ pub const FetchDispatch = struct {
         const l = of(context).listener orelse return false;
         const call = l.refuses_request orelse return false;
         return call(l.context, request);
+    }
+
+    fn decidesRequests(context: *anyopaque) bool {
+        const l = of(context).listener orelse return false;
+        const call = l.decides_requests orelse return false;
+        return call(l.context);
     }
 
     fn webSocket(context: *anyopaque, id: u64, global: *anyopaque, event: network.observer.WebSocketEvent) u64 {
