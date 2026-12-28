@@ -91,6 +91,8 @@ pub const Checked = struct {
     cmap: ?Map = null,
     loca: ?[]const u8 = null,
     glyf: ?[]const u8 = null,
+    /// Checked by who reads it (`baseline`).
+    base: ?[]const u8 = null,
     outlines: Outlines,
 };
 
@@ -119,6 +121,7 @@ pub fn check(allocator: std.mem.Allocator, face: sfnt.Face) Error!Checked {
         .os2 = os2,
         .name = name,
         .cmap = cmap,
+        .base = face.find(tag("BASE")),
         .outlines = .truetype,
     };
 
@@ -620,6 +623,60 @@ fn checkFormat14(data: []const u8) Error!void {
                 last = code;
             }
         }
+    }
+}
+
+/// How high over the alphabetic baseline a font has another one for horizontal text, in its units ('hang', 'ideo': OpenType's baseline tags): of its default
+/// script, else of Latin, else of the first one. Null where BASE does not say it, or is damaged.
+pub fn baseline(base: []const u8, comptime which: *const [4]u8) ?i16 {
+    return readBaseline(base, tag(which)) catch null;
+}
+
+fn readBaseline(base: []const u8, which: u32) Error!?i16 {
+    // Header: version, horizAxisOffset. (0: the font has nothing for horizontal text.)
+    if (try bytes.u16At(base, 0) != 1) return null;
+    const axis: usize = try bytes.u16At(base, 4);
+    if (axis == 0) return null;
+    // Axis: the tags, and the scripts.
+    const tags = try bytes.u16At(base, axis);
+    const scripts = axis + try bytes.u16At(base, axis + 2);
+    if (tags == 0) return null;
+    const count = try bytes.u16At(base, axis + tags);
+    const place = for (0..count) |i| {
+        if (try bytes.u32At(base, axis + tags + 2 + 4 * i) == which) break i;
+    } else return null;
+    const script_count = try bytes.u16At(base, scripts);
+    if (script_count == 0) return null;
+    var chosen: usize = 0;
+    search: for ([_]u32{ tag("DFLT"), tag("latn") }) |wanted| for (0..script_count) |i| if (try bytes.u32At(base, scripts + 2 + 6 * i) == wanted) {
+        chosen = i;
+        break :search;
+    };
+    const script = scripts + try bytes.u16At(base, scripts + 2 + 6 * chosen + 4);
+    const values: usize = try bytes.u16At(base, script);
+    if (values == 0) return null;
+    // BaseValues: which is the script's own, how many, and where each is. A coordinate begins with its format, and all of them have the number behind that.
+    if (place >= try bytes.u16At(base, script + values + 2)) return null;
+    const coordinate: usize = try bytes.u16At(base, script + values + 4 + 2 * place);
+    if (coordinate == 0) return null;
+    return try bytes.i16At(base, script + values + coordinate + 2);
+}
+
+test "a font's baselines are its default script's, and a damaged table has none" {
+    // Two baselines; of two scripts the second is the default one.
+    const base = "\x00\x01\x00\x00\x00\x08\x00\x00" ++ // the header
+        "\x00\x04\x00\x0e" ++ "\x00\x02hangideo" ++ // the axis at 8, its tags at 12
+        "\x00\x02" ++ "cyrl\x00\x0e" ++ "DFLT\x00\x20" ++ // the scripts at 22
+        "\x00\x06\x00\x00\x00\x00" ++ "\x00\x00\x00\x02\x00\x08\x00\x08" ++ "\x00\x01\x00\x07" ++ // cyrl's at 36
+        "\x00\x06\x00\x00\x00\x00" ++ "\x00\x00\x00\x02\x00\x08\x00\x0c" ++ "\x00\x01\x02\x00" ++ "\x00\x01\xff\x80"; // DFLT's at 54
+    try std.testing.expectEqual(512, baseline(base, "hang"));
+    try std.testing.expectEqual(-128, baseline(base, "ideo"));
+    try std.testing.expectEqual(null, baseline(base, "math"));
+    for (0..base.len) |len| {
+        try std.testing.expectEqual(null, baseline(base[0..len], "ideo"));
+        var damaged: [base.len]u8 = base.*;
+        damaged[len] = 0xFF;
+        _ = baseline(&damaged, "hang");
     }
 }
 
