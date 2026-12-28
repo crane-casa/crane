@@ -13131,6 +13131,20 @@ pub fn visitPageRules(document: *runtime.Instance, context: anytype, comptime vi
     };
 }
 
+/// Whether some sheet of the document has a rule for a font.
+pub fn hasFontRules(document: *runtime.Instance) bool {
+    const Found = struct {
+        any: bool = false,
+
+        pub fn visit(self: *@This(), _: *@import("font_loading.zig").Rule, _: *runtime.Instance) !void {
+            self.any = true;
+        }
+    };
+    var found: Found = .{};
+    visitFontRules(document, &found) catch return false;
+    return found.any;
+}
+
 /// What `visitFontRules` visits is the same for as long as this is: every build of the active sheets, which are built here if
 /// they are not, moves it after which they may be others (`StyleEngine.faceRulesEpoch`).
 pub fn fontRulesVersion(document: *runtime.Instance) Error!u64 {

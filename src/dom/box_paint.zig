@@ -183,6 +183,9 @@ pub const Picturing = struct {
             const document = self.document.get() orelse return;
             @import("svg_use_shadow.zig").buildNow(document);
             target(context);
+            if (@import("style/engine.zig").hasFontRules(document)) if (@import("interfaces").Document.get_fonts(document)) |fonts| {
+                if (@import("style/hooks.zig").fontSetOf(fonts)) |set| set.takeBrought() catch {};
+            } else |_| {};
         }
 
         /// HTML 7.4.6.3: the element that the fragment of the picture's URL names is this document's target (`:target`), where nobody navigates to it.

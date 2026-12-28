@@ -128,3 +128,40 @@ fn letters() !void {
 test "a page's picture has its text as letters of a font" {
     try helpers.onFreshThread(letters);
 }
+
+fn broughtFonts() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    if (comptime platform.capabilities.font_decoding == .unsupported) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    const allocator = testing.allocator;
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, "tests/platform/fixtures/fonts/inter-headline.ttf", allocator, .limited(1 << 20));
+    defer allocator.free(bytes);
+    const encoder = std.base64.standard.Encoder;
+    const text = try allocator.alloc(u8, encoder.calcSize(bytes.len));
+    defer allocator.free(text);
+    const area: platform.Rect = .{ .width = width, .height = height };
+    var seen: [3][]u8 = @splat(&.{});
+    defer for (seen) |one| allocator.free(one);
+    // With no font, with one that is none, and with its own.
+    for (&seen, [_][]const u8{ "", "AAAA", encoder.encode(text, bytes) }) |*out, font| {
+        const write = try std.fmt.allocPrint(allocator,
+            \\document.documentElement.innerHTML = '<head></head><body style="margin: 0"></body>'; const drawing = new Image; document.body.append(drawing);
+            \\drawing.src = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><style>@font-face {{ font-family: own; src: url(nowhere.woff), url(data:font/ttf;base64,{s}) }}</style><text y="60" font-size="40" font-family="own, monospace">three</text></svg>`);
+        , .{font});
+        defer allocator.free(write);
+        try page.run(write);
+        try page.settle();
+        var picture = (try html.page_picture.of(try documentOf(page), area, allocator)) orelse return error.NoPicture;
+        defer picture.deinit();
+        out.* = try html.page_picture.pixels(&picture, area, 1, .white, allocator);
+    }
+    // (There is a text at all.)
+    try testing.expect(!std.mem.allEqual(u8, seen[0], 0xFF));
+    try testing.expectEqualSlices(u8, seen[0], seen[1]);
+    try testing.expect(!std.mem.eql(u8, seen[0], seen[2]));
+}
+
+test "a drawing that is a file has the letters of the font that it brings with it, and asks for no other" {
+    try helpers.onFreshThread(broughtFonts);
+}

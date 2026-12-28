@@ -3536,6 +3536,33 @@ pub const Set = struct {
         self.reconciled = rules;
     }
 
+    /// The fonts that the document's rules bring with them, at an address that is their data, are there at once, and no other is asked for: a drawing that is a picture loads nothing (SVG 2, "secure
+    /// static mode"), and nobody waits for it. (A font that has more than one source has the first of these that is one.)
+    pub fn takeBrought(self: *Set) !void {
+        if (platform.capabilities.font_decoding == .unsupported) return;
+        try self.reconcile();
+        const hold = engine.holdTeardowns(self.realm);
+        defer hold.release();
+        for (self.members.items) |member| {
+            if (!member.face.isLive()) continue;
+            const face = hooks.fontFaceOf(member.face.instance) orelse continue;
+            if (face.status != .unloaded or face.retired) continue;
+            var sources = (try parseSources(self.allocator, face.getDescriptor("src"))) orelse continue;
+            defer sources.deinit();
+            for (sources.items) |*source| {
+                const address = std.mem.trim(u8, source.value, " \t\n\r\x0C");
+                if (source.kind != .url or !std.ascii.startsWithIgnoreCase(address, "data:")) continue;
+                var read = (fetch.algorithms.processDataUrl(self.allocator, address) catch continue) orelse continue;
+                defer read.deinit();
+                var font: ?*LoadedFont = null;
+                defer if (font) |its| its.release();
+                if (try readFontData(self.allocator, read.body, "", &font) != .valid) continue;
+                try face.succeed(font);
+                break;
+            }
+        }
+    }
+
     /// The @font-face rules that a document's own sheets have, each once and held, in the order of the sheets.
     const RuleGathering = struct {
         allocator: Allocator,
