@@ -44,7 +44,8 @@ STATE = os.path.join(REPO, 'tmp', 'wpt-progress-state.json')
 # give - which files changed status since the previous generation. It lives
 # beside the report rather than in tmp/, so clearing scratch does not erase the
 # record of how the numbers got where they are. A regeneration in which nothing
-# moved does not add a row; it bumps `regenerations` on the last one.
+# moved does not add a row; it bumps `regenerations` on the last one. A whole run of
+# another commit does: the last row names the commit that all of its results are of.
 HISTORY = os.path.join(RESULTS, 'progress-history.json')
 HISTORY_SAMPLE = 15   # paths kept per movement bucket, so the file stays small
 
@@ -2237,6 +2238,16 @@ def generation_sources(worklist, records, cur, prev, last_idents, idents):
     return sorted(by.values(), key=lambda s_: (-s_['moved'], -s_['files'], s_['label']))
 
 
+def whole_run_of_another_commit(sources, measured, last):
+    """Whether one journal has all of the `measured` files with a result, at another commit than
+    the last generation's. The page names the commit that its results are of, so such a
+    run is a generation although nothing moved. A label may have more or fewer digits."""
+    if last is None or len(sources) != 1 or sources[0]['files'] != measured:
+        return False
+    commit, before = sources[0]['commit'] or '', last.get('head') or ''
+    return bool(commit) and not commit.startswith(before or '?') and not before.startswith(commit)
+
+
 def status_of(rec, path=None):
     """One word per file for the history diff: OK, UNRUN, EXEMPT, or the gating status."""
     if rec is None:
@@ -2490,7 +2501,9 @@ def record_generation(worklist, records, areas, previous_records=None, reference
         pass_changed = any(p in (prev_passes or {}) and prev_passes[p] != now for p, now in passes.items())
         last_crane = history['generations'][-1].get('crane') if history['generations'] else None
         if (not moves and subs == last_subs and not pass_changed and snap['sub_targeted'] == last_targeted
-                and (snap['crane'] == last_crane or not snap['crane']['files'])):
+                and (snap['crane'] == last_crane or not snap['crane']['files'])
+                and not whole_run_of_another_commit(sources, len(idents),
+                                                    history['generations'][-1] if history['generations'] else None)):
             # Nothing moved - no file changed standing and the subtest sums are
             # the same: not a new generation. Note the regeneration and keep
             # the map as it is. (Subtests that moved inside files that kept their
