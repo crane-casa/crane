@@ -13,7 +13,7 @@ pub const Said = struct {
 /// What `data` says of a picture that is `width` by `height` pixels in its file.
 pub fn read(data: []const u8, width: u32, height: u32) Said {
     var said: Said = .{};
-    const file: File = .of(data) orelse return said;
+    const file = File.of(data) orelse return said;
     // Of two resolutions that are no whole numbers each is a numerator over a denominator.
     var resolutions: [2]?f64 = .{ null, null };
     var unit: ?u32 = null;
