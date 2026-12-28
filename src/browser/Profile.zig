@@ -230,11 +230,13 @@ pub const Profile = struct {
 
     /// The Profile's thread under memory pressure: its HTTP cache gives
     /// memory back (HttpCache.releaseMemory, Chrome's
-    /// MemBackendImpl::OnReleaseMemory).
+    /// MemBackendImpl::OnReleaseMemory), and at a critical notice its heap
+    /// what is free in it, that among it (a Browser's own heap:
+    /// platform_events.zig `relieve`).
     fn releaseMemory(context: *anyopaque, level: platform.MemoryPressureLevel) void {
         const scope: *runtime.BrowserScope = @ptrCast(@alignCast(context));
-        const network = scope.existing(fetch.network.NetworkContext) orelse return;
-        if (network.http_cache) |cache| cache.releaseMemory(level);
+        if (scope.existing(fetch.network.NetworkContext)) |network| if (network.http_cache) |cache| cache.releaseMemory(level);
+        if (level == .critical) if (scope.existingHeapEngine()) |heap| heap.relieveSharedPressure();
     }
 
     /// NetworkContext.configureShared made the HTTP cache: its disk level in
