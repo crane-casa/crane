@@ -1669,7 +1669,8 @@ pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
         if (queue.running) |item| if (givesWay(item, .user)) abandonInto(queue, top, item, allocator, &ended);
     }
     const history = top.joint_history orelse return;
-    if (history.usedStepAtOrBefore(history.viewStep()) != step) {
+    // An entry that the page has just added has its step once the queue comes to it, before this traversal: the history is past `step` then.
+    if (history.usedStepAtOrBefore(history.viewStep()) != step or history.hasPendingPush()) {
         return traverse(top, allocator, .{ .step = step }, .{
             .cross_document_delta = changesDocument(top, history, step),
             .delta_navigable = top.id,
