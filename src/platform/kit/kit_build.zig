@@ -147,6 +147,11 @@ pub fn compiledForLink(target: std.Target) ?std.zig.LtoMode {
     return linkTimeOptimization(target);
 }
 
+/// Whose C library a program for `target` is linked with, as tools/release/host_runtime.zig is told it: what that library has is not taken from Zig.
+pub fn cLibraryOf(target: std.Target) []const u8 {
+    return @tagName(target.os.tag);
+}
+
 /// Has `compiled` make a program's code for `optimizeAtLink`, and nothing that its last link brings.
 ///
 /// Zig puts its compiler_rt into a program's code where that is all it is asked for: with `memcpy`, `memset`, `memcmp` and more of what the

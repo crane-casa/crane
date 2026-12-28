@@ -1783,7 +1783,7 @@ fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyPa
     const write = b.addRunArtifact(b.addExecutable(.{ .name = "host_runtime", .root_module = b.createModule(.{ .root_source_file = b.path("tools/release/host_runtime.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }));
     write.addFileArg(std.Build.LazyPath.zig_lib.path(b, "compiler_rt.zig"));
     const root = write.addOutputFileArg("compiler_rt.zig");
-    write.addArg(@tagName(target.result.os.tag));
+    write.addArg(kit_build.cLibraryOf(target.result));
     const files = b.addWriteFiles();
     _ = files.addCopyDirectory(std.Build.LazyPath.zig_lib.path(b, "compiler_rt"), "compiler_rt", .{ .include_extensions = &.{".zig"} });
     const object = b.addObject(.{ .name = "compiler_rt", .root_module = b.createModule(.{
