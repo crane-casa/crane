@@ -57,6 +57,9 @@ pub const Picturing = struct {
     images: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     /// The files that are drawings, read.
     drawings: std.AutoArrayHashMapUnmanaged(Shown, *DrawingFile) = .empty,
+    /// The ones that are as they are in their files, and whether those are asked for now: `image-orientation: none` (CSS Images 3 5.1).
+    stored: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
+    as_stored: bool = false,
     /// Those that a style names with an element of them, which is no mask: each is a picture as well.
     // tombstones: short-lived - one picture's, in its arena.
     named: std.AutoHashMapUnmanaged(*const svg_resources.Resource, *DrawingFile) = .empty,
@@ -133,6 +136,7 @@ pub const Picturing = struct {
             engine.runInRealm(file.owner.ctx, DrawingFile.read, file) catch {};
         };
         self.images.clearRetainingCapacity();
+        self.stored.clearRetainingCapacity();
         return true;
     }
 
@@ -188,6 +192,9 @@ pub const Picturing = struct {
         const root = file.root() orelse return;
         // 8.6: "A value of zero disables rendering of the element."
         if (svg_reflection.text(root.instance(), "viewBox", .animated)) |given| if (svg_values.parseViewBox(given)) |box| if (box.width == 0 or box.height == 0) return;
+        const as_stored = self.as_stored;
+        self.as_stored = false;
+        defer self.as_stored = as_stored;
         const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, file.file != null, self.drawing_host) catch return error.OutOfMemory) orelse return;
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
@@ -219,7 +226,7 @@ pub const Picturing = struct {
     /// The picture `image` that `element` of a drawing in `document` names.
     pub fn imageOf(self: *Picturing, element: *Instance, image_: *const available_images.Image, document: *Instance, to: *dl.Builder) Error!?box_picture.Picture {
         const encoded = image_.encoded orelse return null;
-        return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = image_.width, .height = image_.height }, .vector = image_.vector }, .encoded = @constCast(encoded) }, svg_resources.href(element) orelse "", document, to);
+        return self.pictureFrom(&.{ .size = .{ .metadata = .{ .width = image_.width, .height = image_.height, .is_sideways = image_.is_sideways }, .vector = image_.vector }, .encoded = @constCast(encoded) }, svg_resources.href(element) orelse "", document, to);
     }
 
     /// The picture that an feImage of `document` brings with it, or that its document has asked for; null for one of an element, and where it is not there.
@@ -234,9 +241,10 @@ pub const Picturing = struct {
             return drawn(try self.drawingFile(its.encoded, url, document) orelse return null);
         }
         const number_of_it = try self.decoded(its.encoded, to) orelse return null;
-        const width: f64 = @floatFromInt(size.width);
-        const height: f64 = @floatFromInt(size.height);
-        return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = number_of_it, .width = size.width, .height = size.height } } };
+        const across, const down = self.standing(.{ size.width, size.height }, size.is_sideways);
+        const width: f64 = @floatFromInt(across);
+        const height: f64 = @floatFromInt(down);
+        return .{ .width = width, .height = height, .ratio = if (height > 0) width / height else null, .what = .{ .pixels = .{ .image = number_of_it, .width = across, .height = down } } };
     }
 
     /// A picture that is a drawing, as large as its root says (SVG 2 7.12), which the image that a script reads has rounded and filled up.
@@ -252,12 +260,26 @@ pub const Picturing = struct {
         return if (picture.ratio) |ratio| .{ ratio * area[1], area[1] } else area;
     }
 
+    /// `size`, a picture's as its file has it turned, for who shows it now.
+    fn standing(self: *const Picturing, size: [2]u32, is_sideways: bool) [2]u32 {
+        return if (self.as_stored and is_sideways) .{ size[1], size[0] } else size;
+    }
+
+    fn naturalOf(self: *const Picturing, natural: platform.NaturalSize) box_picture.Natural {
+        const swaps = self.as_stored and natural.is_sideways;
+        return .{
+            .width = if (natural.has_width) (if (swaps) natural.height else natural.width) else null,
+            .height = if (natural.has_height) (if (swaps) natural.width else natural.height) else null,
+            .ratio = if (natural.ratio > 0) natural.ratio else null,
+        };
+    }
+
     /// The image of a file, decoded.
     pub fn decoded(self: *Picturing, file: *const available_images.Encoded, to: *dl.Builder) error{ OutOfMemory, TooLarge }!?u32 {
-        const entry = try self.images.getOrPut(self.keep, file);
+        const entry = try (if (self.as_stored) &self.stored else &self.images).getOrPut(self.keep, file);
         if (entry.found_existing) return entry.value_ptr.*;
         entry.value_ptr.* = null;
-        const its = file.decodeNow(self.keep, .srgb) catch |err| switch (err) {
+        const its = file.decodeNow(self.keep, self.as_stored) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
@@ -402,6 +424,9 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
 }
 
 fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
+    const as_stored = asked.picturing.as_stored;
+    asked.picturing.as_stored = style.keyword(.image_orientation) == .none;
+    defer asked.picturing.as_stored = as_stored;
     var it = asked.styled(style);
     const control = if (asked.pseudo == null) control_paint.kindOf(asked.node) else null;
     if (control != null) {
@@ -630,17 +655,19 @@ fn contents(asked: *const Asked, style: *const ComputedStyle) Error!void {
     if (data.name.is(.html, "video")) return filePicture(asked, style, image_sources.posterOf(asked.node) orelse return, attributeOf(data, "poster"));
     if (data.name.is(.html, "input")) return filePicture(asked, style, image_sources.buttonPicture(asked.node) orelse return missing(asked, style, image_sources.buttonInstead(asked.node)), attributeOf(data, "src"));
     const is_image = data.name.is(.html, "img");
-    if (is_image) if (image_sources.imageFile(asked.node)) |shown| if (shown.is_drawing or shown.encoded.moves()) {
-        const natural = (image_sources.imageSize(asked.node) orelse return).natural();
+    if (is_image) if (image_sources.imageFile(asked.node)) |shown| if (shown.is_drawing or shown.encoded.isSeenOtherwise(asked.picturing.as_stored)) {
+        const said = (image_sources.imageSize(asked.node) orelse return).natural();
+        const natural = asked.picturing.naturalOf(said);
+        const width, const height = asked.picturing.standing(shown.size, said.is_sideways);
         var it = asked.styled(style);
         return show(asked, &it, .{ .picture = .{
-            .width = if (natural.has_width) natural.width else null,
-            .height = if (natural.has_height) natural.height else null,
-            .ratio = if (natural.ratio > 0) natural.ratio else null,
+            .width = natural.width,
+            .height = natural.height,
+            .ratio = natural.ratio,
             .what = if (shown.is_drawing)
                 .{ .drawing = try asked.picturing.drawingFile(shown.encoded, shown.url, documentOf(asked.node) orelse return) orelse return }
             else
-                .{ .pixels = .{ .image = try asked.picturing.decoded(shown.encoded, asked.to) orelse return, .width = shown.size[0], .height = shown.size[1] } },
+                .{ .pixels = .{ .image = try asked.picturing.decoded(shown.encoded, asked.to) orelse return, .width = width, .height = height } },
         } });
     };
     const usability: image_sources.Usability = if (is_image) image_sources.imageUsability(asked.node, .srgb, .now) else if (data.name.is(.html, "canvas")) image_sources.canvasUsability(asked.node) else return;
@@ -670,16 +697,17 @@ fn attributeOf(data: anytype, name: []const u8) []const u8 {
 /// A picture that is kept as its file alone: the poster of a video, and what an image button shows. `url` is what the element calls it.
 fn filePicture(asked: *const Asked, style: *const ComputedStyle, image: *const available_images.Image, url: []const u8) Error!void {
     const encoded = image.encoded orelse return;
-    const natural = image_sources.Picture.of(image).natural();
+    const natural = asked.picturing.naturalOf(image_sources.Picture.of(image).natural());
+    const width, const height = asked.picturing.standing(.{ image.width, image.height }, image.is_sideways);
     var it = asked.styled(style);
     return show(asked, &it, .{ .picture = .{
-        .width = if (natural.has_width) natural.width else null,
-        .height = if (natural.has_height) natural.height else null,
-        .ratio = if (natural.ratio > 0) natural.ratio else null,
+        .width = natural.width,
+        .height = natural.height,
+        .ratio = natural.ratio,
         .what = if (image.vector)
             .{ .drawing = try asked.picturing.drawingFile(encoded, url, documentOf(asked.node) orelse return) orelse return }
         else
-            .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = image.width, .height = image.height } },
+            .{ .pixels = .{ .image = try asked.picturing.decoded(encoded, asked.to) orelse return, .width = width, .height = height } },
     } });
 }
 

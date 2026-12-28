@@ -2439,6 +2439,8 @@ pub const LayoutStyle = extern struct {
     /// another make a new line of columns below the first (`column-wrap`, 4.4), as far away as `row_gap`, which is 1em for `normal` too.
     column_height: f64 = std.math.nan(f64),
     columns_wrap: bool = false,
+    /// `image-orientation: none`: its picture is as the file has it (`NaturalSize.is_sideways`).
+    pictures_as_stored: bool = false,
     /// `display: -webkit-box`, whose items have no `align-self`: what they are aligned by is the container's alone.
     is_webkit_box: bool = false,
     /// `column-fill: auto`: one column is filled after the other. Else they are about as high as each other.
@@ -2778,6 +2780,8 @@ pub const NaturalSize = extern struct {
     /// `LayoutSource.text` answers for it, and its `style` is that of an
     /// ordinary element too (GitHub #1505).
     nested_content: bool = false,
+    /// Its width is the file's height, and the other way round, by the file's own word (`ImageMetadata.is_sideways`): not in a box that shows it as it is in the file.
+    is_sideways: bool = false,
     /// The size is that of a sign where a picture did not come (HTML 15.4.2):
     /// its ratio counts only where the style gives none. So the box is as high
     /// for its width as the picture's would have been (GitHub #1505).
@@ -4351,6 +4355,8 @@ pub const ImageLimits = extern struct {
     colors: Colors = .srgb,
     /// How long an animated picture has been played, in ms: it is as it is then. 0, its first frame, is the "default image" that HTML has a canvas and everybody else read.
     time: u64 = 0,
+    /// Whether the picture stands as its Exif data say that it is to be turned (CSS Images 3 5.1 `from-image`), and not as its rows are in the file.
+    is_turned: bool = true,
 
     pub const Colors = enum(u8) {
         /// The nearest that sRGB has.
@@ -4480,6 +4486,9 @@ pub const ImageMetadata = extern struct {
     lacks: Lacks = .nothing,
     /// The file may have several frames, one after the other: `ImageLimits.time` says which. (Its header says so, and no more is read.)
     moves: bool = false,
+    /// It is turned by a quarter for its Exif data, so that its width and its height are those of the file the other way round; and whether it is turned at all, or seen as in a mirror.
+    is_sideways: bool = false,
+    is_turned: bool = false,
 
     pub const Lacks = enum(u8) { nothing, width, height };
 };

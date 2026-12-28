@@ -54,28 +54,11 @@ pub fn jpegBy(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
     }
     // What the data does not reach is transparent black.
     @memset(output[@as(usize, rows) * width * 4 ..], 0);
-    if (orientation != 1) {
-        // EXIF/TIFF orientation, CSS Images 3 5.1's from-image default.
-        const oriented = try platform.DecodedImage.allocPixels(allocator, output.len);
-        const target_width = if (orientation >= 5) height else width;
-        for (0..height) |y| for (0..width) |x| {
-            const target_x = switch (orientation) {
-                2, 3 => width - 1 - x,
-                5, 8 => y,
-                6, 7 => height - 1 - y,
-                else => x,
-            };
-            const target_y = switch (orientation) {
-                3, 4 => height - 1 - y,
-                5, 6 => x,
-                7, 8 => width - 1 - x,
-                else => y,
-            };
-            @memcpy(oriented[(target_y * target_width + target_x) * 4 ..][0..4], output[(y * width + x) * 4 ..][0..4]);
-        };
+    // EXIF/TIFF orientation, CSS Images 3 5.1's from-image default.
+    if (limits.is_turned and orientation != 1) {
+        const oriented = try turned(allocator, output, &width, &height, orientation);
         platform.DecodedImage.freePixels(allocator, output);
         output = oriented;
-        if (orientation >= 5) std.mem.swap(u32, &width, &height);
     }
     return .{
         .width = width,
@@ -88,6 +71,38 @@ pub fn jpegBy(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
         },
         .empty = rows == 0,
     };
+}
+
+/// `pixels`, a picture of `width` by `height`, as Exif's `orientation` (TIFF 6.0, tag 274) has it stand: OWNED, and the two sizes are its own.
+pub fn turned(allocator: std.mem.Allocator, pixels: []const u8, width: *u32, height: *u32, orientation: u8) error{OutOfMemory}![]u8 {
+    const across = width.*;
+    const down = height.*;
+    const out = try platform.DecodedImage.allocPixels(allocator, pixels.len);
+    const target_width = if (orientation >= 5) down else across;
+    for (0..down) |y| for (0..across) |x| {
+        const target_x = switch (orientation) {
+            2, 3 => across - 1 - x,
+            5, 8 => y,
+            6, 7 => down - 1 - y,
+            else => x,
+        };
+        const target_y = switch (orientation) {
+            3, 4 => down - 1 - y,
+            5, 6 => x,
+            7, 8 => across - 1 - x,
+            else => y,
+        };
+        @memcpy(out[(target_y * target_width + target_x) * 4 ..][0..4], pixels[(y * across + x) * 4 ..][0..4]);
+    };
+    if (orientation >= 5) std.mem.swap(u32, width, height);
+    return out;
+}
+
+/// A picture of `width` by `height` in its file, which is turned so.
+pub fn metadataTurned(width: u32, height: u32, orientation: u8, limits: platform.ImageLimits) platform.ImageMetadata {
+    const is_sideways = orientation >= 5;
+    const swaps = is_sideways and limits.is_turned;
+    return .{ .width = if (swaps) height else width, .height = if (swaps) width else height, .is_sideways = is_sideways, .is_turned = orientation != 1 };
 }
 
 /// Whether jpeg_scan.zig made all of the picture's pixels. Where it did not the library has nothing less to do.
@@ -110,7 +125,7 @@ pub fn jpegMetadata(bytes: []const u8, limits: platform.ImageLimits) platform.Im
     defer c.crane_jpeg_close(codec);
     try checkLimits(width, height, limits);
     const orientation = c.crane_jpeg_orientation(codec);
-    return if (orientation >= 5) .{ .width = height, .height = width } else .{ .width = width, .height = height };
+    return metadataTurned(width, height, orientation, limits);
 }
 
 /// SVG, through Expat and NanoSVG.

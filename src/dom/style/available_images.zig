@@ -86,6 +86,7 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
         .sizeless = size.sizeless,
         .ratio = size.ratio,
         .lacks = size.lacks,
+        .is_sideways = size.is_sideways,
         .cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect,
         .encoded = encoded,
         // HTML decode() step 2.3: "decoding does not need to be performed
@@ -132,7 +133,7 @@ pub fn ofData(allocator: Allocator, address: []const u8) ?*Image {
     defer allocator.free(mime);
     const encoded = Encoded.create(allocator, read.body, mime) catch return null;
     defer encoded.release();
-    return Image.create(allocator, .{ .width = size.width, .height = size.height, .sizeless = size.sizeless, .ratio = size.ratio, .lacks = size.lacks, .cors_same_origin = true, .encoded = encoded, .vector = isVector(mime) }) catch null;
+    return Image.create(allocator, .{ .width = size.width, .height = size.height, .sizeless = size.sizeless, .ratio = size.ratio, .lacks = size.lacks, .is_sideways = size.is_sideways, .cors_same_origin = true, .encoded = encoded, .vector = isVector(mime) }) catch null;
 }
 
 /// How large an image is, for who keeps nothing else of it.
@@ -214,24 +215,26 @@ pub const Encoded = struct {
     /// Decode the pixels, with `allocator` (OWNED by the caller). Any
     /// thread: the platform's decodeImage is stateless.
     pub fn decode(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors) platform.ImageError!platform.DecodedImage {
-        return self.decodeAt(allocator, colors, 0);
+        return self.decodeBy(allocator, colors, 0, false);
     }
 
-    /// The same of an animated picture as somebody sees it now, and not of its first frame, which a canvas has of it.
-    pub fn decodeNow(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors) platform.ImageError!platform.DecodedImage {
-        return self.decodeAt(allocator, colors, platform.monotonicNow().ns / std.time.ns_per_ms -| self.came_at);
+    /// The same as somebody sees it now, in the colours of the screen: an animated picture has its first frame alone for a canvas. `as_stored`: `image-orientation: none`.
+    pub fn decodeNow(self: *const Encoded, allocator: Allocator, as_stored: bool) platform.ImageError!platform.DecodedImage {
+        return self.decodeBy(allocator, .srgb, platform.monotonicNow().ns / std.time.ns_per_ms -| self.came_at, as_stored);
     }
 
-    fn decodeAt(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors, time: u64) platform.ImageError!platform.DecodedImage {
+    fn decodeBy(self: *const Encoded, allocator: Allocator, colors: platform.ImageLimits.Colors, time: u64, as_stored: bool) platform.ImageError!platform.DecodedImage {
         var limits = image_limits;
         limits.colors = colors;
         limits.time = time;
+        limits.is_turned = !as_stored;
         return platform.decodeImage(allocator, platform.Str.from(self.mime), platform.Bytes.from(self.bytes), limits);
     }
 
-    /// Whether it may be an animated picture.
-    pub fn moves(self: *const Encoded) bool {
-        return (platform.decodeImageMetadata(platform.Str.from(self.mime), platform.Bytes.from(self.bytes), image_limits) catch return false).moves;
+    /// Whether somebody may see something else than the first frame, turned as the file says.
+    pub fn isSeenOtherwise(self: *const Encoded, as_stored: bool) bool {
+        const said = platform.decodeImageMetadata(platform.Str.from(self.mime), platform.Bytes.from(self.bytes), image_limits) catch return false;
+        return said.moves or as_stored and said.is_turned;
     }
 };
 
@@ -255,6 +258,7 @@ pub const Image = struct {
     sizeless: bool = false,
     ratio: f64 = 0,
     lacks: platform.ImageMetadata.Lacks = .nothing,
+    is_sideways: bool = false,
     /// The decoded pixels, the decode's own allocation, adopted with no copy;
     /// empty while it has none: not decoded yet, a decode that failed, or gone
     /// for others (`Pixels`).
@@ -311,6 +315,7 @@ pub const Image = struct {
         sizeless: bool = false,
         ratio: f64 = 0,
         lacks: platform.ImageMetadata.Lacks = .nothing,
+        is_sideways: bool = false,
         /// Decoded pixels, adopted on success; or none, with `encoded`.
         pixels: []u8 = &.{},
         cors_same_origin: bool,
@@ -333,6 +338,7 @@ pub const Image = struct {
             .sizeless = data.sizeless,
             .ratio = data.ratio,
             .lacks = data.lacks,
+            .is_sideways = data.is_sideways,
             .pixels = data.pixels,
             .cors_same_origin = data.cors_same_origin,
             .status = data.status,

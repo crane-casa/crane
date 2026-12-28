@@ -311,6 +311,35 @@ pub fn said(arena: std.mem.Allocator, file: []const u8) error{OutOfMemory}!image
     return if (read.end == .invalid) .nothing else .{ .icc = room[0..read.len] };
 }
 
+/// How the picture is to be turned, by its Exif data (11.3.4.5): 1 where it has none that say it. The chunk stands anywhere, behind the image data too, whose bytes are not looked at. (Chrome 160,
+/// Firefox 162 and Safari 27.3 turn it by one there as well; the older way, Exif in a text chunk, is no browser's.)
+pub fn orientation(file: []const u8) u8 {
+    var at: usize = signature.len;
+    while (at + 12 <= file.len) {
+        const length = std.mem.readInt(u32, file[at..][0..4], .big);
+        if (file.len - at - 12 < length) return 1;
+        if (std.mem.eql(u8, file[at + 4 ..][0..4], "eXIf")) return exifOrientation(file[at + 8 ..][0..length]);
+        at += 12 + @as(usize, length);
+    }
+    return 1;
+}
+
+/// The orientation that the first directory of `data`, a TIFF file, says (TIFF 6.0 2, tag 274).
+fn exifOrientation(data: []const u8) u8 {
+    if (data.len < 8) return 1;
+    const order: std.builtin.Endian = if (std.mem.startsWith(u8, data, "II*\x00")) .little else if (std.mem.startsWith(u8, data, "MM\x00*")) .big else return 1;
+    const from = std.mem.readInt(u32, data[4..8], order);
+    if (from > data.len or data.len - from < 2) return 1;
+    const entries = data[from + 2 ..];
+    for (0..@min(std.mem.readInt(u16, data[from..][0..2], order), entries.len / 12)) |i| {
+        const entry = entries[i * 12 ..][0..12];
+        if (std.mem.readInt(u16, entry[0..2], order) != 274) continue;
+        const value = std.mem.readInt(u16, entry[8..10], order);
+        return if (value >= 1 and value <= 8) @intCast(value) else 1;
+    }
+    return 1;
+}
+
 /// The curves and the primaries of a profile stand in its first few thousand bytes.
 const most_of_profile = 1 << 18;
 

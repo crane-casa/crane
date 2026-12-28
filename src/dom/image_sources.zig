@@ -375,15 +375,16 @@ pub const Picture = struct {
     sizeless: bool = false,
     ratio: f64 = 0,
     lacks: platform.ImageMetadata.Lacks = .nothing,
+    is_sideways: bool = false,
 
     pub fn of(image: *const available_images.Image) Picture {
-        return .{ .width = @floatFromInt(image.width), .height = @floatFromInt(image.height), .sizeless = image.sizeless, .ratio = image.ratio, .lacks = image.lacks };
+        return .{ .width = @floatFromInt(image.width), .height = @floatFromInt(image.height), .sizeless = image.sizeless, .ratio = image.ratio, .lacks = image.lacks, .is_sideways = image.is_sideways };
     }
 
     /// ... as a layout asks for it. One with neither a size nor a ratio is as wide as the default and as high, but nothing holds the two together.
     pub fn natural(self: Picture) platform.NaturalSize {
         if (!self.sizeless) return switch (self.lacks) {
-            .nothing => .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height, .ratio = if (self.width > 0 and self.height > 0) 0 else self.ratio },
+            .nothing => .{ .has_width = true, .has_height = true, .width = self.width, .height = self.height, .ratio = if (self.width > 0 and self.height > 0) 0 else self.ratio, .is_sideways = self.is_sideways },
             .width => .{ .has_height = true, .height = self.height },
             .height => .{ .has_width = true, .width = self.width },
         };

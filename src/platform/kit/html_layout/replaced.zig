@@ -304,6 +304,7 @@ fn dropDownHeight(style: *const platform.LayoutStyle, font: text_metrics.Font) f
 /// kind, and what size containment leaves of it.
 pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     var natural = uncontained(box, own);
+    if (natural.is_sideways and box.style.pictures_as_stored) std.mem.swap(f64, &natural.width, &natural.height);
     if (box.style.space != 0 or box.style.writing_mode != .horizontal_tb) natural = turn.turnNatural(natural, box.style, box.replaced.isControl());
     return if (box.style.size_containment == .none) natural else containedSize(box, natural);
 }

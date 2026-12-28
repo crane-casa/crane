@@ -484,6 +484,9 @@ pub const Painter = struct {
         const element = node.instance();
         const image = image_sources.svgPicture(element) orelse try picturing.broughtBy(element) orelse return;
         const document = node.documentInstance() orelse return;
+        const as_stored = picturing.as_stored;
+        picturing.as_stored = style.keyword(.image_orientation) == .none;
+        defer picturing.as_stored = as_stored;
         const own = try picturing.imageOf(element, image, document, self.to) orelse return;
         const around = (try self.drawing.bounds(node, .identity, .{ .fill = true })) orelse return;
         const box: Rect = .{ .x = around.left, .y = around.top, .width = around.right - around.left, .height = around.bottom - around.top };
