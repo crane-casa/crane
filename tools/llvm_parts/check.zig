@@ -27,6 +27,7 @@
 
 const std = @import("std");
 const bitstream = @import("bitstream.zig");
+const split = @import("split.zig");
 const Allocator = std.mem.Allocator;
 
 /// A part, and which of the file's entries those of its tables are.
@@ -523,6 +524,13 @@ pub const Checker = struct {
         @memset(self.defined_by, 0);
     }
 
+    /// Takes `number` as a part that was compared before and is the same: what it defines is said by
+    /// whoever knows the part of each value. A constant without a name is in each part that names
+    /// it, and may be in this one.
+    pub fn takeKnown(self: *Checker, number: u32, splitter: *const split.Splitter) void {
+        for (splitter.named.items, self.defined) |n, *times| times.* += @intFromBool(n.part == number or n.part == split.everywhere);
+    }
+
     /// Takes what the parts that `other` compared define.
     pub fn join(self: *Checker, other: *const Checker) void {
         for (self.defined, other.defined) |*times, more| times.* += more;
@@ -814,7 +822,7 @@ pub const Checker = struct {
         const taken: ?[]const u32 = if (numbers.part) |part| (if (id == block.groups) part.groups else part.lists) else null;
         var i: usize = 0;
         while (try items.record()) |record| : (i += 1) {
-            const values = record.values;
+            var values = record.values;
             const not_known: Wrong = .{ "attributes that are not known, or of nothing", i };
             if (id == block.lists) {
                 if (!inFile(&lists, record, numbers)) return not_known;
@@ -822,22 +830,36 @@ pub const Checker = struct {
                 // Their own number first, by which the lists have them.
                 if (record.code != 3 or values.len < 2 or values[0] != i) return not_known;
                 values[0] = numbers.inFile('g', values[0]) orelse return not_known;
+                // That nothing counts how often a function runs, for coverage (76) or a profile (85), is in
+                // no part, but for a set that says nothing else.
                 var at: usize = 2;
-                while (at < values.len) switch (values[at]) {
-                    0 => at += 2,
-                    1 => at += 3,
-                    // Texts, each up to a 0.
-                    3, 4 => |text| {
-                        at += 1;
-                        for (2..@intCast(text)) |_| at = 1 + (std.mem.indexOfScalarPos(u64, values, at, 0) orelse return not_known);
-                    },
-                    6 => {
-                        if (at + 2 >= values.len) return not_known;
-                        values[at + 2] = numbers.inFile('t', values[at + 2]) orelse return not_known;
-                        at += 3;
-                    },
-                    else => return not_known,
-                };
+                var kept: usize = 2;
+                while (at < values.len) {
+                    const from = at;
+                    switch (values[at]) {
+                        0 => at += 2,
+                        1 => at += 3,
+                        // Texts, each up to a 0.
+                        3, 4 => |text| {
+                            at += 1;
+                            for (2..@intCast(text)) |_| at = 1 + (std.mem.indexOfScalarPos(u64, values, at, 0) orelse return not_known);
+                        },
+                        6 => {
+                            if (at + 2 >= values.len) return not_known;
+                            values[at + 2] = numbers.inFile('t', values[at + 2]) orelse return not_known;
+                            at += 3;
+                        },
+                        else => return not_known,
+                    }
+                    if (at > values.len) return not_known;
+                    if (values[from] == 0 and (values[from + 1] == 76 or values[from + 1] == 85)) continue;
+                    std.mem.copyForwards(u64, values[kept..], values[from..at]);
+                    kept += at - from;
+                }
+                if (kept > 2 and kept < values.len) {
+                    if (taken != null) return .{ "a function is said to be counted by nothing", i };
+                    values = values[0..kept];
+                }
             }
             if (!try self.same(list, if (taken) |t| placeOf(t, i) else null, hashOf(id, std.mem.sliceAsBytes(values)))) return .{ "attributes are others", i };
             if (taken == null and !isLikeFirst(list.items, if (id == block.groups) self.alike.groups else self.alike.lists)) return .{ "attributes are said to be others", i };

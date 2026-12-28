@@ -279,7 +279,7 @@ pub const StartupRequest = struct {
     /// (`ProductStartup.none`) - exactly one of the two.
     products: ProductStartup,
     /// Where the adapter lists every file of its startup data a program
-    /// reads when it starts - the tests' copy and the installed one. The
+    /// reads when it starts - the tests' copy first, and the installed one. The
     /// root build declares each an input of every Run step that runs an
     /// executable the engine was linked into, so a step whose executable
     /// did not change still runs again when the startup data did, instead
@@ -595,21 +595,21 @@ pub const Engine = struct {
     /// by a name that the link finds in an object of its own
     /// (src/runtime/engine_startup_of_tests.zig says why). `target`: the test
     /// programs'.
-    pub fn startupOfTests(b: *std.Build, options: *std.Build.Step.Options, target: std.Build.ResolvedTarget) *std.Build.Module {
+    pub fn startupOfTests(b: *std.Build, options: *std.Build.Step.Options, target: std.Build.ResolvedTarget) StartupOfTests {
         const files = b.addWriteFiles();
         const said = b.createModule(.{
             .root_source_file = files.add("startup_data_path.zig", b.fmt(
                 \\const bytes = {d};
                 \\const path = @import("startup").path;
                 \\
-                \\export const crane_startup_data_of_tests: [bytes]u8 = said: {{
+                \\export const {s}: [bytes]u8 = said: {{
                 \\    if (path.len > bytes) @compileError("the path of the engine's startup data is too long (src/runtime/engine_startup_of_tests.zig, path_bytes): " ++ path);
                 \\    var text: [bytes]u8 = @splat('/');
                 \\    @memcpy(text[bytes - path.len ..], path);
                 \\    break :said text;
                 \\}};
                 \\
-            , .{@import("engine_startup_of_tests.zig").path_bytes})),
+            , .{ StartupOfTests.path_bytes, StartupOfTests.name })),
             .target = target,
             .strip = true,
             // Zig's own back end puts constants with addresses beside it that nobody reads, and a thread-checked program on Linux, which is loaded anywhere, is linked with none that
@@ -619,9 +619,22 @@ pub const Engine = struct {
         said.addImport("startup", options.createModule());
         // Rooted at a copy, as the products' is (`ProductStartup.create`).
         const module = b.createModule(.{ .root_source_file = files.addCopyFile(b.path("src/runtime/engine_startup_of_tests.zig"), "engine_startup_of_tests.zig") });
-        module.addObject(b.addObject(.{ .name = "startup_data_path", .root_module = said }));
-        return module;
+        const object = b.addObject(.{ .name = "startup_data_path", .root_module = said });
+        module.addObject(object);
+        return .{ .module = module, .object = object };
     }
+
+    /// `startupOfTests`: the module, and the object that is linked with it.
+    pub const StartupOfTests = struct {
+        module: *std.Build.Module,
+        /// The path of the startup data, under `name`; null where the engine has none.
+        object: ?*std.Build.Step.Compile = null,
+
+        /// As src/runtime/engine_startup_of_tests.zig declares it.
+        pub const name = "crane_startup_data_of_tests";
+        /// And how long it is there: a shorter path has "/" in front.
+        pub const path_bytes = @import("engine_startup_of_tests.zig").path_bytes;
+    };
 
     /// The startup data built into every product (`ProductStartup`), made
     /// for `addStartupData` to fill: an engine with no startup data says so

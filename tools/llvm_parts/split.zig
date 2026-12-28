@@ -168,7 +168,7 @@ const Named = struct {
 };
 /// Where some bytes are.
 const Place = struct { at: u64 = 0, len: u64 = 0 };
-const everywhere = std.math.maxInt(u32);
+pub const everywhere = std.math.maxInt(u32);
 pub const nowhere = everywhere - 1;
 /// It is like another, which is there for it.
 const as_another = everywhere - 2;
@@ -247,7 +247,7 @@ pub fn nothing(arena: Allocator, text: []const u8) Error![]const u8 {
 
 /// A block whose head was read: its number, how many bits the numbers in it have, and where
 /// its first and the first after it are.
-const Entered = struct { block: u64, width: u7, at: usize, end: usize };
+pub const Entered = struct { block: u64, width: u7, at: usize, end: usize };
 
 /// Reads the head of a block, whose number (1) was read.
 pub fn enter(reader: *Reader) Error!Entered {
@@ -353,7 +353,7 @@ const Numbers = struct {
 };
 
 /// A block of the file with a record for each entry of a table.
-const Table = struct {
+pub const Table = struct {
     /// Where the record of each entry begins; of a type with a name, the name's.
     at: std.ArrayList(usize) = .empty,
     in: ?Entered = null,
@@ -371,7 +371,7 @@ const Type = struct {
 };
 
 /// The body of a function, whose value number it has, and the part that it is in.
-const Body = struct { in: Entered, of: u32 = 0, part: u32 = 0 };
+pub const Body = struct { in: Entered, of: u32 = 0, part: u32 = 0 };
 
 /// What stands in the module, in its order.
 const Piece = struct {
@@ -604,7 +604,7 @@ pub const Splitter = struct {
         self.order = order.items;
     }
 
-    fn nameOf(self: *const Splitter, value: usize) []const u8 {
+    pub fn nameOf(self: *const Splitter, value: usize) []const u8 {
         const name = self.named.items[value].name;
         return self.names.?.text[@intCast(name.at)..][0..@intCast(name.len)];
     }
@@ -908,7 +908,7 @@ pub const Splitter = struct {
     }
 
     /// The blocks whose abbreviations stand before all bodies.
-    fn inBodies(self: *Splitter) [4]struct { u64, *bitstream.Abbreviations } {
+    pub fn inBodies(self: *Splitter) [4]struct { u64, *bitstream.Abbreviations } {
         return .{ .{ block.function, &self.of_bodies }, .{ block.names_in_body, &self.of_names }, .{ block.metadata, &self.of_metadata }, .{ block.metadata_of_instructions, &self.of_attachments } };
     }
 
@@ -1042,7 +1042,7 @@ pub const Splitter = struct {
                 try records.ofType(self.entry.items, self);
             },
             .group => {
-                try self.read(&self.groups, id);
+                try self.readGroup(id);
                 try records.ofGroup(self.entry.items, self);
             },
             .list => {
@@ -1105,10 +1105,16 @@ pub const Splitter = struct {
     }
 
     /// Reads entry `id` of a table into `entry`.
-    fn read(self: *Splitter, table: *Table, id: u64) Error!void {
+    pub fn read(self: *Splitter, table: *Table, id: u64) Error!void {
         if (id >= table.at.items.len) return error.Malformed;
         self.reader.at = table.at.items[@intCast(id)];
         try table.abbreviations.read(&self.reader, self.reader.bits(table.in.?.width), self.arena, &self.entry);
+    }
+
+    /// The same for a set of attributes.
+    pub fn readGroup(self: *Splitter, id: u64) Error!void {
+        try self.read(&self.groups, id);
+        try records.withoutMarks(&self.entry);
     }
 
     /// The same for a type. A name of its own stands before it.
@@ -1118,7 +1124,7 @@ pub const Splitter = struct {
     }
 
     /// Reads a record of the metadata's block into `entry`. Its abbreviation.
-    fn readMetadata(self: *Splitter, at: usize) Error!u64 {
+    pub fn readMetadata(self: *Splitter, at: usize) Error!u64 {
         self.reader.at = at;
         const abbreviation = self.reader.bits(self.metadata.in.?.width);
         try self.metadata.abbreviations.read(&self.reader, abbreviation, self.arena, &self.entry);
@@ -1288,7 +1294,7 @@ pub const Splitter = struct {
                 const in = self.groups.in.?;
                 const inner_head = try enterBlock(w, width, in.block, in.width);
                 for (self.mine.groups.taken.items, 0..) |id, i| {
-                    try self.read(&self.groups, id);
+                    try self.readGroup(id);
                     self.entry.items[1] = i;
                     try records.ofGroup(self.entry.items, InTable{ .splitter = self });
                     try record(w, in.width, self.entry.items);
@@ -1403,7 +1409,7 @@ pub const Splitter = struct {
     }
 
     /// A text of the metadata as the parts have it.
-    fn textOf(self: *const Splitter, i: u32) []const u8 {
+    pub fn textOf(self: *const Splitter, i: u32) []const u8 {
         const place = self.texts.items[i];
         return self.names.?.in_metadata.get(i) orelse self.reader.bytes[@intCast(place.at)..][0..@intCast(place.len)];
     }

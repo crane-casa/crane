@@ -105,6 +105,33 @@ On arm64 Linux and on macOS a Debug build has no debug information by default. W
 
 What a crash or a failed test says then has no names, and a line of it says which option gives them: `-Dstrip-programs=false` for a program, `-Dstrip-tests=false` for a test file. `-Dllvm-parts=<n>` sets the number of the parts; with 0 the compiler makes the program in one process as it does everywhere else.
 
+### A compiler that stays
+
+Whoever changes a line and wants to know whether the tests still pass gets the answer in seconds with `-Dstay`. The build leaves the compiler of each test program behind when it ends, and the next build asks it:
+
+```bash
+zig build test-launch -j4 -Dspec=dom -Dstay                                       # once: as long as ever
+zig build test-launch -j4 -Dspec=dom -Dstay -- --filter='remove_child_test*'      # after each edit
+```
+
+What stands after `--` is given to the test launcher. `-Dtest-filter` does the same, but another option is another configuration of the build, which takes longer than the change.
+
+The compiler takes a change up where it was, in a second or two. The tests of `src/dom`, from the save to the linked programs, in the middle of sixty commits of one week in December 2026 that were taken back and put again one after the other, on machines that had other work too:
+
+| | without `-Dstay` | with it | a mistake is told |
+| :--- | :--- | :--- | :--- |
+| Linux x86_64 | 1,049 billion instructions | 5 billion, 1.4 seconds | after 1.6 seconds |
+| Linux arm64 | 1,099 billion instructions | 93 billion, 10 seconds | after 3 seconds |
+| macOS arm64 | 1,177 billion instructions | 169 billion, 8 seconds | after 4 seconds |
+
+A change of the build itself begins the programs from nothing, and on x86_64 one of a C or C++ file too.
+
+- **On Linux x86_64** the compiler makes the machine code itself, and puts the changed functions into the program that it linked before (`tools/llvm_parts/patched.zig`). The program has the names of its functions, and a trace may say wrong lines: the launcher says so when a test fails.
+- **On arm64 and on macOS** LLVM makes the code. It gets the parts of the program that are others, one to four of 64, and the program is linked anew.
+- **It holds memory:** about 3 GB for the tests of `dom`, 6 for those of `html`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than eight stay in one cache.
+- **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program sixteen times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
+- **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
+
 ## Getting V8
 
 Crane links V8 16.0.141.32 (commit `01ea1430edb0`). [`building-v8.md`](building-v8.md) has the details: Chromium's `libc++`, ICU's data, Temporal's Rust, Chromium's Linux sysroot and the glibc floor, and the ELF `SHT_CREL` relocations Zig's linker needs stripped.
