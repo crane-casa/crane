@@ -1318,7 +1318,10 @@ pub const EventLoop = struct {
         if (self.deferred_teardown) |queue| queue.dead_objects.letGo();
         // The lists queries keep of their documents, first: what they held is
         // returned with the rest ([ruling sel667-49]).
-        if (self.scope) |scope| dom.query_index.releaseAll(scope);
+        if (self.scope) |scope| {
+            dom.query_index.releaseAll(scope);
+            dom.style.restyle_memo.releaseAll(scope);
+        }
         if (!self.memory_gate.idleReleaseMayStart()) return;
         self.letGoOfCaches();
         if (self.memory_gate.release(.idle)) self.memory_idle.released();

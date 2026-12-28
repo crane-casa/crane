@@ -2326,6 +2326,34 @@ test "a body put before the first one: the other's overflow is its own from then
     try testing.expectEqual(@as(f64, 200), f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
 }
 
+test "no place of a box is kept once the root element has none (GitHub #2054)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var container = sized(test_tree.block(), 300, 20);
+    container.size_container = true;
+    _ = try f.tree.element(body, "div", container);
+    // (The viewport's.)
+    f.tree.at(body).style.overflow_x = .hidden;
+    f.tree.at(body).style.overflow_y = .auto;
+    try f.start();
+    const shown = f.tree.at(html).style.display;
+    for (0..3) |_| {
+        try testing.expect(f.doc().tree.viewport_body != @import("box_tree.zig").none);
+        f.tree.at(html).style.display = .{ .box = .none };
+        f.restyled(html);
+        try f.expectWhole();
+        try testing.expectEqual(@as(?[]const u8, null), f.doc().tree.strayPlace());
+        // And one round more, as where the size of the container was still to be told.
+        f.restyled(html);
+        try f.expectWhole();
+        f.tree.at(html).style.display = shown;
+        f.restyled(html);
+        try f.expectWhole();
+        try testing.expectEqual(@as(?[]const u8, null), f.doc().tree.strayPlace());
+    }
+}
+
 test "a body holds the margins and the floats in it where its overflow is its own, and that follows the root element's style and the bodies before it (CSS Overflow 3 3.1.4; GitHub #1469)" {
     var f = try Fixture.init();
     defer f.deinit();
