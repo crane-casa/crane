@@ -27,7 +27,8 @@ pub fn open(asked: *const Asked) Error!u32 {
     const below = if (asked.is_root) dl.Range{} else try filtersOf(asked, style.get(.backdrop_filter));
     // (What a mask leaves is cut out of a sheet of its own.)
     const is_apart = opacity != 1 or mode != .normal or filters.len != 0 or below.len != 0 or isCut(asked);
-    const root_: dl.Layer.BackdropRoot = if (is_apart) .is else if (isRoot(style)) .alone else .passes;
+    // (The canvas is the root element's own, and what is on it is on the canvas's sheet; it has a name in view transitions, by the browser's own sheet.)
+    const root_: dl.Layer.BackdropRoot = if (is_apart) .is else if (!asked.is_root and isRoot(style)) .alone else .passes;
     if (root_ == .passes and style.keyword(.isolation) != .isolate) return 0;
     // "First any filter effect is applied, then any clipping, masking and opacity" (Filter Effects 1 5): the sheet of the filters lies on that of the others.
     const is_split = isSplit(asked);
