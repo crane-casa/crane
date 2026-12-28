@@ -110,6 +110,7 @@ fn dumpDocument(ctx: *Context, target: *Page, params_json: []const u8, uid: ?[]c
         error.Closed => return ctx.fail("The page is closed.", .{}),
         error.PageCrashed => return error.PageCrashed,
         error.PageClosed => return error.PageClosed,
+        error.DialogOpen => return error.DialogOpen,
     };
     errdefer answer.deinit();
     if (answer.errorMessage()) |message| {

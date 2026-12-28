@@ -479,7 +479,7 @@ fn waitForNavigation(ctx: *Context, page: *Page, deadline: Deadline, timeout: u3
     const Navigated = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed;
+            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.dialog != null;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Navigated{ .page = page }, Navigated.done)) return navigationTimeout(ctx, timeout);
@@ -562,7 +562,7 @@ pub fn waitForNext(ctx: *Context, page: *Page, never_came: bool, deadline: Deadl
     const Over = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.start != .loads or self.page.closed or self.page.crashed;
+            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.dialog != null;
         }
     };
     if (try starts(ctx.session, page)) if (!try ctx.session.waitUntil(deadline.leftMs(), Over{ .page = page }, Over.done)) return navigationTimeout(ctx, timeout);
@@ -581,10 +581,11 @@ pub fn waitForLoad(ctx: *Context, page: *Page, deadline: Deadline, timeout: u32)
     const Loaded = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            // A dialog that blocks the load is waited out, as Puppeteer's
-            // LifecycleWatcher does: the navigation times out and the dialog
-            // stays for handle_dialog.
-            return self.page.new_document == .loaded or self.page.closed or self.page.crashed;
+            // A page that opens a dialog before it has loaded loads no
+            // further until that is answered, by who waits here: the answer
+            // names it (GitHub #1848). Puppeteer's LifecycleWatcher waits its
+            // time out.
+            return self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.dialog != null;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Loaded{ .page = page }, Loaded.done)) return navigationTimeout(ctx, timeout);
