@@ -901,7 +901,7 @@ pub const Layout = struct {
                 if (doc.containers.swapRemove(node.id)) tell(src.context, document, node, false, 0, 0);
                 continue;
             }
-            const size = contentSize(box);
+            const size = contentSize(tree, index);
             try doc.said.put(self.allocator, node.id, {});
             const known = try doc.containers.getOrPut(self.allocator, node.id);
             if (known.found_existing and known.value_ptr.width == size.width and known.value_ptr.height == size.height) continue;
@@ -923,15 +923,21 @@ pub const Layout = struct {
         return doc.reports.items.len != 0 or doc.reports_overflowed;
     }
 
-    /// A width or a height that is of what is in the box is nobody's to ask, and
-    /// 0 here.
-    fn contentSize(box: *const box_tree.Box) platform.Size {
-        const border = box.border();
-        // (As wide as it is on the page, whichever way the lines there run.)
-        return @as(box_tree.Turn, @bitCast(box.style.space)).size(.{
-            .width = if (!style.holdsWidth(box.style)) 0 else @max(0, box.width - border[style.left] - border[style.right] - box.padding[style.left] - box.padding[style.right]),
-            .height = if (!style.holdsHeight(box.style)) 0 else @max(0, box.height - border[style.top] - border[style.bottom] - box.padding[style.top] - box.padding[style.bottom]),
+    /// How large the content box of size container `index` is on the page. A width or a height that is of what is in the box is nobody's to ask, and
+    /// 0 here. The room that a fieldset's legend takes of it counts as the box's: a legend may be so many of its container's units high (Chrome 160).
+    fn contentSize(tree: *const box_tree.Tree, index: box_tree.Index) platform.Size {
+        const box = tree.get(index);
+        const framed = tree.framedIn(index);
+        const at = if (framed == box_tree.none) index else framed;
+        const own = tree.get(at);
+        const border = own.border();
+        // (As large as it is on the page, whichever way the lines there run.)
+        const size = tree.spaceOf(at).size(.{
+            .width = own.width - border[style.left] - border[style.right] - own.padding[style.left] - own.padding[style.right],
+            .height = own.height - border[style.top] - border[style.bottom] - own.padding[style.top] - own.padding[style.bottom] + tree.legendRoom(at),
         });
+        const holds = tree.spaceOf(index).size(.{ .width = @floatFromInt(@intFromBool(style.holdsWidth(box.style))), .height = @floatFromInt(@intFromBool(style.holdsHeight(box.style))) });
+        return .{ .width = if (holds.width == 0) 0 else @max(0, size.width), .height = if (holds.height == 0) 0 else @max(0, size.height) };
     }
 
     /// A pass of `doc` succeeded: it is current, and every other document's

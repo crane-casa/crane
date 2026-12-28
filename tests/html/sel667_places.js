@@ -1,7 +1,8 @@
 // Where some boxes are that a web test of Chrome 160, Firefox 162 and Safari 27.3 has by a picture alone (GitHub #717; tests/html/sel667_places_test.zig; a browser runs it as it stands). Each row is a
 // page's body, and the border box of each element with a `t`, from the page's corner. Nothing in them is a letter.
 globalThis.placesRows = () => {
-  // (A box on a line.)
+  // (A box on a line, and a fieldset that is a size container.)
+  const set = (s, legend, t) => `<fieldset style="container-type: size; height: 100px; width: 100px; border: 10px solid; padding: 0; margin: 0; ${s}"><legend t=${t}l style="padding: 0; ${legend}"></legend><div t=${t} style="height: 50cqh; width: 100cqw"></div></fieldset>`;
   const box = (t, w, h, s = '') => `<i t=${t} style="display: inline-block; width: ${w}px; height: ${h}px; vertical-align: top; ${s}"></i>`;
   const canvas = (w, h, s) => `<canvas t=c width=${w} height=${h} style="${s}"></canvas>`;
   return {
@@ -55,6 +56,8 @@ globalThis.placesRows = () => {
     'a zoom of a box with a border': ['<div t=a style="zoom: 2; width: 10px; height: 10px; border: 1px solid"><div t=b style="width: 50%; height: 3px; zoom: 1.5"></div></div>', 'a=0,0,24,24 | b=2,2,10,9'],
     'a shape that is as large as its box': [`<div style="width: 100px; line-height: 0"><div style="float: left; width: 40px; height: 40px; shape-outside: circle(50%)"></div>${box('a', 10, 5)}<br>${box('b', 10, 30)}</div>`, 'a=33.2,0,10,5 | b=40,5,10,30'],
     'an inline box with a picture whose margin takes back room': [`<div t=a style="font-size: 10px; line-height: 0; width: 100px">${box('b', 10, 10, 'margin-bottom: -5px')}${box('c', 10, 10)}</div>`, 'a=0,0,100,10 | b=0,0,10,10 | c=10,0,10,10'],
+    'a fieldset that its legend and its contents are measured by': [set('', 'width: 5px; height: 30px', 'a') + set('box-sizing: border-box', 'width: 5px; height: 50cqh', 'b'), 'al=10,0,5,30 | a=10,30,100,50 | bl=10,120,5,40 | b=10,160,80,40'],
+    'one whose lines go down': [set('writing-mode: vertical-rl', 'height: 5px; width: 30px', 'a') + set('writing-mode: vertical-lr; box-sizing: border-box', 'height: 5px; width: 50cqw', 'b'), 'al=90,10,30,5 | a=-10,10,100,50 | bl=0,130,40,5 | b=40,130,80,40'],
   };
 };
 globalThis.placesOf = (html) => {
