@@ -526,9 +526,19 @@ fn waitUntil(fd: c.fd_t, events: i16) void {
     _ = c.poll(&one, one.len, -1);
 }
 
+/// Whoever reads waits in `poll` (`waitUntil`), not in recv: on macOS because the descriptor does not
+/// wait (`no_wait`), on Linux by this. A socket has one queue there of who waits for it, and recv
+/// leaves it for whatever happens to the socket, the other end's taking of a message too, so that the reader of
+/// a channel that is written to at the same end woke twice for each message (net/unix/af_unix.c,
+/// unix_stream_data_wait and unix_write_space; read December 28, 2026), each time for some 7,000
+/// instructions of the system's. poll leaves it for what it asked for alone. Counted, for 1,000 messages that
+/// went the other way: in recv 1,000 needless wake-ups on Linux 7.0 and none on macOS 27.3, in poll
+/// none on either.
+const read_flags: u32 = if (is_linux) c.MSG.DONTWAIT else 0;
+
 pub fn pageChannelRead(channel: PageChannel, buffer: []u8) Error!usize {
     while (true) {
-        const got = c.recv(fdOf(channel), buffer.ptr, buffer.len, 0);
+        const got = c.recv(fdOf(channel), buffer.ptr, buffer.len, read_flags);
         if (got >= 0) return @intCast(got);
         switch (lastError()) {
             .INTR => continue,
