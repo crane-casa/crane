@@ -20,6 +20,7 @@ pub const Message = channel.Message;
 pub const CallId = channel.CallId;
 pub const End = channel.End;
 pub const max_frame = channel.max_frame;
+pub const most_said = channel.most_said;
 
 test {
     _ = wire;

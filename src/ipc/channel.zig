@@ -69,9 +69,15 @@ pub const Service = enum(u16) {
 /// Which end this is.
 pub const Side = enum { browser, page };
 
-/// The longest message: Chrome's limit for one of Mojo's (mojo/core/configuration.h
-/// max_message_num_bytes, 256 MB). What may be longer goes in pieces.
+/// The longest message, as Firefox's (ipc/chromium/src/chrome/common/ipc_channel.h
+/// kMaximumMessageSize; read December 27, 2026). What may be longer goes in pieces. (Chrome 160 and WebKit have
+/// no such number: they put into shared memory what is longer than 64 KB, mojo/public/cpp/base/
+/// big_buffer.h, or than 4 KB, Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp.)
 pub const max_frame: usize = 256 << 20;
+
+/// The longest that a page's process says: what the browser passes on of it to another one
+/// has room for what the browser says with it.
+pub const most_said: usize = max_frame - (1 << 20);
 
 /// How much may wait in the browser for a page's process to read it.
 pub const most_waiting: usize = 512 << 20;
@@ -202,7 +208,8 @@ pub const Channel = struct {
         OutOfMemory,
         /// The other process has gone, or went while it was asked.
         Gone,
-        /// Nobody hears that service there, or it could not answer.
+        /// Nobody hears that service there, or it could not answer; or the question or the
+        /// answer has no room in a message.
         Refused,
     };
 
@@ -306,8 +313,25 @@ pub const Channel = struct {
         _ = self.write(.refusal, service, call_id, "");
     }
 
+    /// The longest that is said to `side`.
+    fn longestTo(side: Side) usize {
+        return if (side == .browser) most_said else max_frame;
+    }
+
+    /// A message of `length` bytes, which has no room in one. What may be so long goes in pieces, and what a
+    /// script or a client gives a length to is looked at before; this is for what nobody thought of. The browser lets go of
+    /// the process that would hear it, and of no other, and a call that has such an answer is refused. A
+    /// page's process ends here: its report says who spoke.
+    fn tooLong(self: *Channel, kind: Kind, service: Service, call_id: CallId, length: usize) bool {
+        if (self.side == .page) invariant.fail(@src(), "a page's process says more at once than a message has room for");
+        log.warn("{d} MB are too much for a message to a page's process ({s})", .{ length >> 20, @tagName(service) });
+        if (kind == .answer) return self.write(.refusal, service, call_id, "");
+        self.finish(.closed);
+        return false;
+    }
+
     fn write(self: *Channel, kind: Kind, service: Service, call_id: CallId, payload: []const u8) bool {
-        invariant.assert(payload.len <= max_frame, @src());
+        if (payload.len > longestTo(if (self.side == .page) .browser else .page)) return self.tooLong(kind, service, call_id, payload.len);
         const header: Header = .{ .length = @intCast(payload.len), .service = @backingInt(service), .kind = @backingInt(kind), .call = @backingInt(call_id) };
         const head = std.mem.asBytes(&header);
         const total = head.len + payload.len;
@@ -392,6 +416,7 @@ pub const Channel = struct {
     /// reads: it would wait for itself.
     pub fn call(self: *Channel, service: Service, bytes: []const u8, allocator: Allocator) CallError![]u8 {
         if (self.side == .browser) invariant.fail(@src(), "the browser does not wait for a page");
+        if (bytes.len > most_said) return error.Refused;
         var waiting: Call = .{ .allocator = allocator };
         const id = id: {
             lock(&self.calling);
@@ -464,7 +489,7 @@ pub const Channel = struct {
             var wants: usize = @sizeOf(Header);
             while (have - at >= @sizeOf(Header)) {
                 const header = std.mem.bytesToValue(Header, buffer[at..][0..@sizeOf(Header)]);
-                if (header.length > max_frame) return self.refusedMessage("longer than any may be", header.service);
+                if (header.length > longestTo(self.side)) return self.refusedMessage("longer than any may be", header.service);
                 wants = @sizeOf(Header) + header.length;
                 if (have - at < wants) break;
                 self.dispatch(header, buffer[at + @sizeOf(Header) ..][0..header.length]) catch |err| switch (err) {
@@ -767,7 +792,7 @@ test "a page's process that says what is no message is cut off" {
     var no_kind = good;
     no_kind.kind = 4;
     var too_long = good;
-    too_long.length = max_frame + 1;
+    too_long.length = most_said + 1;
     var an_answer = good;
     an_answer.kind = @backingInt(Kind.answer);
     an_answer.call = 1;
