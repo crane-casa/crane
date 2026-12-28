@@ -105,6 +105,14 @@ On arm64 Linux and on macOS a Debug build has no debug information by default. W
 
 What a crash or a failed test says then has no names, and a line of it says which option gives them: `-Dstrip-programs=false` for a program, `-Dstrip-tests=false` for a test file. `-Dllvm-parts=<n>` sets the number of the parts; with 0 the compiler makes the program in one process as it does everywhere else.
 
+### The C libraries, sixteen files at a time
+
+What the compiler does for a small C file is mostly to read the headers. So the files of BoringSSL, mbedTLS, curl, libwebp and dav1d are compiled in units: a file that includes sixteen of them is compiled as one (`inUnits` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig)). Some stand alone, in a list beside each library: a file that gives a name of its own to another thing than a file before it, and one that says to the system's headers what it wants of them, by a macro before the first one.
+
+A new version of a library may bring one more of either. The first kind does not compile, and the error names it. The second kind compiles and gets other functions than it asks for, without a word, so `zig build check-c-files`, one of the lints, looks for it.
+
+V8's wrapper, one large C++ file, is compiled once for all programs of a Debug build.
+
 ## Getting V8
 
 Crane links V8 16.0.141.32 (commit `01ea1430edb0`). [`building-v8.md`](building-v8.md) has the details: Chromium's `libc++`, ICU's data, Temporal's Rust, Chromium's Linux sysroot and the glibc floor, and the ELF `SHT_CREL` relocations Zig's linker needs stripped.
