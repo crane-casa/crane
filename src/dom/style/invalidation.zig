@@ -522,7 +522,7 @@ const Argument = struct {
     /// are now. (Of the ones it had before, the change of them told.)
     fn isAskedOf(self: *const Argument, element: *NodeBase) bool {
         if (self.anchors.whole or (self.hosts and element.is_shadow_host)) return true;
-        const probe: Probe = .of(&.{&self.anchors});
+        var probe: Probe = .of(&.{&self.anchors}, element);
         return probe.carriedBy(element);
     }
 };
