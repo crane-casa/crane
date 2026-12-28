@@ -1990,7 +1990,8 @@ const Breaker = struct {
                     if (p.skipped) continue;
                     if (!p.hangs and !p.collapsible) break;
                     const given = @min(rest, p.width);
-                    p.width -= given;
+                    // (An ideographic space keeps its width in all three: what is behind the letters of it is seen beyond the line's end.)
+                    if (!p.separator) p.width -= given;
                     rest -= given;
                 },
                 .open, .close, .out_of_flow, .forced_break, .word_break => {},
@@ -1998,7 +1999,7 @@ const Breaker = struct {
             }
         }
         const right_end = measure(on_line, from);
-        if (!wrapped) line.width = right_end;
+        if (!wrapped) line.width = @min(right_end, @max(right_edge, right_end - (behindLine(on_line) orelse .{ 0, false })[0]));
     }
 
     /// CSS Text 3 6.4 `text-align: justify`: what room is left on a line that the text goes on behind goes to the spaces between its words, as much to each; on the last one, and

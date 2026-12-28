@@ -12,7 +12,6 @@
 const std = @import("std");
 const platform = @import("platform");
 const sorting = @import("sorting");
-const block = @import("block.zig");
 const flex = @import("flex.zig");
 const grid_mod = @import("grid.zig");
 const subgrid = @import("subgrid.zig");
@@ -90,7 +89,7 @@ pub const Lanes = struct {
         self.restart();
     }
 
-    fn restart(self: *Lanes) void {
+    pub fn restart(self: *Lanes) void {
         @memset(self.running, 0);
         self.end = 0;
         self.cursor = if (self.reversed) self.running.len else 0;
@@ -359,32 +358,10 @@ pub const Lanes = struct {
         across.tracks[0].limit = across.tracks[0].base;
     }
 
-    /// 5: how wide the lanes of a container with rows are with items as wide as their contents need, at the least and at the most.
-    pub fn widths(self: *Lanes, grid: *Grid) Allocator.Error!block.Intrinsic {
-        var out: block.Intrinsic = .{};
-        for ([_]*f64{ &out.min, &out.max }, 0..) |to, k| {
-            self.restart();
-            for (grid.items) |*item| {
-                self.choose(grid, item);
-                try self.take(grid, item, if (k == 0) item.outer.min else item.outer.max);
-            }
-            to.* = self.end;
-        }
-        out.max = @max(out.min, out.max);
-        return out;
-    }
-
-    /// The tracks have their sizes, and all lanes their length: in rows the items have their places now, and each item what is free behind it.
+    /// The tracks have their sizes, all items their places, and all lanes their length: each item has what is free behind it.
     pub fn settle(self: *Lanes, grid: *Grid) Allocator.Error!void {
         const s = self.side;
         if (s == 1) {
-            self.restart();
-            const width = grid.sides[0].size orelse 0;
-            for (grid.items) |*item| {
-                const margins = style_mod.margins(grid.ctx.tree.get(item.box).style, width);
-                self.choose(grid, item);
-                try self.take(grid, item, grid.ctx.tree.itemOf(item.box).?.measured.width + (margins[3] orelse 0) + (margins[1] orelse 0));
-            }
             self.setLength(grid);
             grid.alignTracks(&grid.sides[0]);
         }

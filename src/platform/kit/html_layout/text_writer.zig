@@ -568,6 +568,8 @@ pub const Writer = struct {
                 return .{ .{ .font = its, .drawing = drawing }, its.file.glyphOf(character) };
             },
             .installed => |face| {
+                // (Nobody sees a space, which a font may have as a letter without a line, or not at all: that of ideographs is in no font here.)
+                if (text_metrics.coveredBy(face, character) == null) return null;
                 var drawing = BuiltIn.of(face, style);
                 if (!look.may_embolden) drawing.embolden = 0;
                 if (!look.may_lean) drawing.slant = 0;
@@ -577,8 +579,6 @@ pub const Writer = struct {
                     const glyph = its.file.glyphOf(character);
                     if (glyph != 0) return .{ .{ .font = its, .drawing = .{ .index = its.index, .slant = drawing.slant, .embolden = drawing.embolden } }, glyph };
                 }
-                // (Nobody sees a space, whoever has none: that of ideographs is in no font here.)
-                if (text_metrics.coveredBy(face, character) == null) return null;
                 // The frame that a font has for what it has not, so that somebody sees that there is a letter: all three browsers have one.
                 const its = try self.builtInFont(.dejavu_sans);
                 return .{ .{ .font = its, .drawing = .{ .index = its.index } }, 0 };
