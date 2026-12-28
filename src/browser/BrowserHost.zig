@@ -330,6 +330,9 @@ pub const BrowserHost = struct {
     /// again, and for how long at most (`renewTabAbort`).
     pub const abort_renew_ms: i64 = 50;
     pub const abort_renew_for_ms: i64 = 3000;
+    /// What an abort may take until it stops a microtask checkpoint that does not end by itself
+    /// (`ScriptAbort.microtask_bound_ns`), asked again as often as that.
+    pub const abort_takes_ms: i64 = @divExact(ScriptAbort.microtask_bound_ns, std.time.ns_per_ms) + 2 * abort_renew_ms;
 
     /// Start a Browser on a thread of its own, made with `config` (BORROWED
     /// until this returns: Browser.init runs while the caller waits). The

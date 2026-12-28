@@ -238,6 +238,7 @@ test "a page's texts that hold half of a surrogate pair reach its client as they
     const evaluated = try std.fmt.allocPrint(allocator, "{{\"returnByValue\":true,\"expression\":{f}}}", .{std.json.fmt(texts, .{})});
     defer allocator.free(evaluated);
     const commands = [_]struct { []const u8, []const u8 }{
+        .{ "Page.enable", "{}" },
         .{ "Runtime.enable", "{}" },
         .{ "Log.enable", "{}" },
         .{ "Network.enable", "{}" },
@@ -249,10 +250,12 @@ test "a page's texts that hold half of a surrogate pair reach its client as they
         .{ "DOMSnapshot.captureSnapshot", "{\"computedStyles\":[\"content\"]}" },
         .{ "Accessibility.getFullAXTree", "{}" },
         .{ "Page.getNavigationHistory", "{}" },
+        // Behind this one, the page that comes again.
         .{ "Page.reload", "{}" },
         .{ "Runtime.evaluate", "{\"expression\":\"Object.keys(localStorage)[0] + history.state\"}" },
     };
-    for (commands, 5000..) |command, id| {
+    const last = commands.len - 1;
+    for (commands[0..last], 5000..) |command, id| {
         const text = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"method\":\"{s}\",\"params\":{s},\"sessionId\":\"{s}\"}}", .{ id, command[0], command[1], tab.session });
         defer allocator.free(text);
         try client.sendText(text);
@@ -265,6 +268,10 @@ test "a page's texts that hold half of a surrogate pair reach its client as they
         try testing.expect(std.unicode.utf8ValidateSlice(text));
         if (std.ascii.findIgnoreCase(text, "\\ud800") != null) halves += 1;
         if (std.mem.indexOf(u8, text, "targetCrashed") != null) return error.PageEnded;
+        if (std.mem.startsWith(u8, text, "{\"method\":\"Page.loadEventFired\"")) {
+            var again: [200]u8 = undefined;
+            try client.sendText(try tab.commandText(&again, 5000 + last, commands[last][0], commands[last][1]));
+        }
         if (!std.mem.startsWith(u8, text, "{\"id\":50")) continue;
         answers += 1;
         if (std.mem.indexOf(u8, text, "\"error\":") != null or std.mem.indexOf(u8, text, "exceptionDetails") != null) {
