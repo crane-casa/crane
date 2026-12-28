@@ -49,6 +49,8 @@ test {
     _ = @import("painted.zig");
     _ = @import("facts.zig");
     _ = @import("joining.zig");
+    _ = @import("arabic_marks.zig");
+    _ = @import("bidi.zig");
     _ = @import("compositions.zig");
     _ = @import("marks.zig");
     _ = @import("morx.zig");
