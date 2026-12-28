@@ -824,11 +824,16 @@ test "the history is at the page that a step back waits for, and its tab, crashe
     const no_store = "Cache-Control: no-store\r\n";
     for (ways) |way| {
         errdefer std.debug.print("\nthe pages have {t}\n", .{way});
-        const site = try events.Site.start(testing.allocator, &.{ .{ "/one", "<!doctype html><title>one</title>", no_store }, .{ "/two", "<!doctype html><title>two</title>", no_store } });
+        const site = try events.Site.start(testing.allocator, &.{
+            .{ "/one", "<!doctype html><title>one</title>", no_store },
+            // It fills the heap by itself, as its request is answered: what a client asks of the page meanwhile waits behind the step back.
+            .{ "/two", "<!doctype html><title>two</title><script>if (performance.navigation.type !== 1) fetch('/go').then(() => { const keep = []; for (;;) keep.push(new Array(8192).fill(0)); });</script>", no_store },
+            .{ "/go", "", no_store },
+        });
         defer site.stop();
+        site.holdToo("/go");
         const f = try Fixture.start(testing.allocator, 2, way);
         defer f.stop();
-        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
         var url_buffer: [64]u8 = undefined;
         const t = try f.newTarget(try std.fmt.bufPrint(&url_buffer, "http://127.0.0.1:{d}/one", .{site.listener.port()}), null);
         defer testing.allocator.free(t);
@@ -840,11 +845,13 @@ test "the history is at the page that a step back waits for, and its tab, crashe
         try evaluateOn(f.client, a, "document.title", "two");
         try testing.expectEqualStrings("1 of 2 two", try whereHistoryIs(f.client, a, &buffer));
 
+        testing.allocator.free(try site.takeAsked(testing.allocator));
         site.hold("/one");
         (try send(f.client, "Runtime.evaluate", "{\"expression\":\"history.back()\"}", a)).deinit();
-        try testing.expect(site.awaitHeld());
+        try testing.expect(site.awaitAsked("/one"));
         try testing.expectEqualStrings("0 of 2 one", try whereHistoryIs(f.client, a, &buffer));
-        _ = try f.crash(f.client, a, t, 1);
+        site.letGoOf("/go");
+        (try f.client.waitEvent("Inspector.targetCrashed")).deinit();
         try testing.expectEqualStrings("1 of 2 two", try whereHistoryIs(f.client, a, &buffer));
         site.letGo();
         (try send(f.client, "Page.reload", "{}", a)).deinit();
