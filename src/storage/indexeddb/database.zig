@@ -385,8 +385,10 @@ pub const IDBDatabase = struct {
     }
 
     /// Release a heap-allocated wrapper's owner lease. The final transaction
-    /// releases the allocation if the wrapper was collected first.
+    /// releases the allocation if the wrapper was collected first. It has one
+    /// owner: who has `retain`ed it lets go with `deinit`.
     pub fn releaseHeapOwnership(self: *Self) void {
+        invariant.assert(!self.destroy_on_release, @src());
         self.destroy_on_release = true;
         self.deinit();
     }
