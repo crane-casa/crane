@@ -3118,11 +3118,11 @@ const BesideFloats = struct {
         self.* = .{};
         if (floats.at_left == 0 and floats.at_right == 0) return width;
         if (box.replaced == .no and !establishesBfc(tree, box)) return width;
-        // Its margins are under the floats.
+        // Its margins are under the floats, but for one that is less than nothing: that draws it over them.
         const margins = style_mod.margins(style, 0);
         const at_left = margins[left] orelse 0;
         const at_right = margins[right] orelse 0;
-        return width - at_left - at_right + @max(floats.at_left, at_left) + @max(floats.at_right, at_right);
+        return width - @max(0, at_left) - @max(0, at_right) + @max(floats.at_left, at_left) + @max(floats.at_right, at_right);
     }
 };
 
