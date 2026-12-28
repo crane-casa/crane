@@ -215,12 +215,16 @@ fn without(list: *dl.List, commands: []dl.Command, i: usize) void {
 }
 
 test "no memory at any moment: nothing is left of what was drawn" {
+    // Each of the first allocations fails in turn, and of the later ones another few each time; all of them where many lists were asked for.
+    const all = testing.environ.getPosix("CRANE_LISTS") != null;
+    var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = seeds.random();
     for (dl.samples.all) |sample| {
         var owned = try sample.make(testing.allocator);
         defer owned.deinit();
         // (What an arena asks for to be quicker may be refused and nobody hears of it: a picture is then as good.)
         var i: usize = 0;
-        while (true) : (i += 1) {
+        while (true) : (i += if (all or i < 16) 1 else 1 + random.uintLessThan(usize, i / 4)) {
             var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = i });
             const picture = raster.draw(failing.allocator(), &owned.list, .{ .width = 40, .height = 20, .scale = 0.2 }) catch |err| {
                 try testing.expectEqual(error.OutOfMemory, err);
