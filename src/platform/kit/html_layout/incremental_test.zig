@@ -6489,6 +6489,14 @@ test "a fuzz round that once differed (version 53): a vertical box with a ratio 
     try fuzzRoundWith(0xf2c3499d31e630fa, 53, .{ .marks = true, .changes = 40 });
 }
 
+test "a fuzz round that once differed (version 53): the line of a vertical item of a grid was asked in another height than its width (GitHub #1431)" {
+    try fuzzRoundWith(0xf31beadb409ada, 53, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 37): what a vertical item of a column says in percent counted for nothing when it was asked the first time (GitHub #1431)" {
+    try fuzzRoundWith(0x7813d8f3eec76974, 37, .{ .marks = true, .changes = 3 });
+}
+
 test "a fuzz round that once differed (version 34): the cells of a table in a grid were asked how wide they are with the height of the table around them, and the grid read what they had said last (GitHub #512)" {
     try fuzzRoundWith(0xb1bd85be6a4dff54, 34, .{ .marks = true, .changes = 3 });
 }

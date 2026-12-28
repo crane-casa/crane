@@ -609,6 +609,10 @@ const Flex = struct {
             tree.showAll(child);
             if (tree.get(child).out_of_flow.isApart()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
+            // (Its turned box is asked for the room along its lines before anything else is: `wholeOf`.)
+            if (tree.has_turned) if (tree.turnedIn(child) != box_tree.none) {
+                _ = try tree.keepItem(ctx.allocator, tree.turnedIn(child));
+            };
             self.items[i] = self.describe(child);
             if (self.items[i].order != self.items[0].order) in_order = false;
             if (self.items[i].collapsed) self.collapses = true;
@@ -1409,8 +1413,8 @@ const Flex = struct {
         const style = self.ctx.tree.get(item.box).style;
         if (style_mod.contentSize(style, style.width, self.width, item.extra_width) != null) return false;
         const record = self.ctx.tree.itemOf(item.box).?;
-        // (And one whose lines go down is as wide as they are many, where they are of another length now.)
-        return style.aspect_ratio > 0 or record.widths_by_height or (self.goesDown(item) and @abs(record.measured.height - item.main - item.frame_height) > 0.001);
+        // (And one whose lines go down is as wide as they are many at the length that they have now.)
+        return style.aspect_ratio > 0 or record.widths_by_height or self.goesDown(item);
     }
 
     /// Whether the size of `item` across its line is asked: it makes that of the

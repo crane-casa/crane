@@ -377,6 +377,8 @@ const Item = struct {
     /// `safe`.
     place: [2]Place = .{ .start, .start },
     safe: [2]bool = .{ false, false },
+    /// How high its area was, where that was known, when it was asked how wide it is.
+    asked_in: ?f64 = null,
     fill: [2]Fill = .{ .never, .never },
     /// Which of its margins are automatic.
     auto: [4]bool = @splat(false),
@@ -643,6 +645,7 @@ const Grid = struct {
             if (if (again) !item.by_height else !self.asksAcross(item)) continue;
             if (self.ctx.tree.get(item.box).replaced != .no) _ = try self.ctx.tree.naturalOf(self.ctx.reader, item.box);
             const height = if (again) self.areaOf(item, 1) else self.mostOf(item, 1);
+            item.asked_in = height;
             self.ctx.known = .{ .box = self.index, .width = self.sides[0].size, .height = height, .quirk_height = height };
             self.current = item;
             self.asked_for = .widths;
@@ -2002,6 +2005,11 @@ const Grid = struct {
             const pad = style_mod.paddings(box.style, 0);
             const border = box.border();
             const around = (margin[left] orelse 0) + (margin[right] orelse 0) + border[left] + border[right] + pad[left] + pad[right];
+            // (In the height that it was asked in for that.)
+            const known = self.ctx.known;
+            defer self.ctx.known = known;
+            const height = item.asked_in orelse self.mostOf(item, 1);
+            self.ctx.known = .{ .box = self.index, .width = self.sides[0].size, .height = height, .quirk_height = height };
             _ = try turned.widths(self.ctx, item.box, .{ .baseline = self.baselineAsked(item), .width = @max(0, item.own.max - around) });
         };
         const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
