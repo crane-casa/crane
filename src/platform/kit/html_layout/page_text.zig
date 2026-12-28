@@ -705,6 +705,15 @@ pub const Asked = struct {
         return if (shown == all.len) std.math.inf(f64) else self.originOf(index).y + all[shown].y - slack;
     }
 
+    /// Those of `lines`, text `index`'s, that a line-clamp container does not cut off. (A line that begins or ends with a line break alone has no rectangle, and one that ends with a hyphen two.)
+    pub fn uncut(self: Asked, index: Index, lines: []const Line) []const Line {
+        if (self.tree.suppressed.count() == 0) return lines;
+        const cut = self.cutOf(index);
+        var count: usize = 0;
+        while (count < lines.len and lines[count].top < cut) count += 1;
+        return lines[0..count];
+    }
+
     const Side = enum { start, end };
 
     /// Before `leaf`, or behind it.
@@ -1176,7 +1185,7 @@ pub const Drawn = struct {
 
     pub fn of(asked: Asked, index: Index) Allocator.Error!Drawn {
         const all = try asked.linesOf(index);
-        const lines = all[0..@min(all.len, if (asked.tree.suppressed.count() == 0) all.len else asked.tree.shownFragments(index).len)];
+        const lines = asked.uncut(index, all);
         return .{ .text = box_tree.shownOf(asked.tree, asked.reader, index), .style = asked.tree.get(index).style, .lines = lines };
     }
 
@@ -1396,7 +1405,7 @@ pub const Cuts = struct {
                     one.* = .{ .first = 0, .last = 0, .left = rect.x, .right = rect.x + rect.width, .top = rect.y, .height = rect.height, .baseline = rect.height };
                     break :whole one[0..1];
                 };
-                const shown = if (is_text) @min(all.len, tree.shownFragments(at).len) else if (tree.isSuppressed(at)) 0 else all.len;
+                const shown = if (is_text) self.asked.uncut(at, all).len else if (tree.isSuppressed(at)) 0 else all.len;
                 if (all.len != 0) {
                     // (Everything from here on is cut off.)
                     is_last = shown < all.len;
