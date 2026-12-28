@@ -258,6 +258,7 @@ pub const Fixture = struct {
         // (Of this layout alone: the next pass is held to it again that every size is said
         // before what it decides is read.)
         defer self.tree.all_told = false;
+        try whole.holdTo(TestTree.document, self.doc());
         const fresh = whole.ensure(TestTree.document) orelse return error.NoLayout;
         if (self.doc().tree.lays_out_skipped) {
             // What is skipped has boxes too, once one was asked for.
@@ -3174,6 +3175,47 @@ test "what moves into a size container has its new style there, and not in the p
     // Said once: how wide the container is by what is beside it now.
     try testing.expectEqual(told + 1, f.tree.times_told);
     try testing.expectEqual(@as(u64, 1), f.layout.full_passes);
+}
+
+test "a size container that is too high for its room beside a float for what is in it by its own size is told twice how large it is, and is not offered that room again (GitHub #2074)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var float = sized(test_tree.block(), 258, 198);
+    float.float = .left;
+    _ = try f.tree.element(body, "div", float);
+    // (Below that one, and as wide as the page.)
+    float = sized(test_tree.block(), 800, 60);
+    float.float = .left;
+    _ = try f.tree.element(body, "div", float);
+    const above = try f.tree.element(body, "div", sized(test_tree.block(), null, 172));
+    var style = sizeContainer(null);
+    style.display.inner = .flow_root;
+    style.min_height = platform.LayoutLength.fixed(26);
+    const container = try f.tree.element(body, "div", style);
+    var square = test_tree.block();
+    square.aspect_ratio = 1;
+    const inside = try ofContainer(&f, container, 10, square);
+    f.tree.at(inside).style.height = .{};
+    try f.start();
+    try f.expectWhole();
+    try testing.expectEqual(platform.Rect{ .x = 800, .y = 172, .width = 0, .height = 26 }, try f.rect(container));
+    try testing.expectEqual(@as(f64, 0), (try f.rect(inside)).height);
+    // Of the first room, and of none.
+    try testing.expectEqual(@as(u64, 2), f.tree.times_told);
+    // What it is in is laid out again, and nothing in it: it says so without a word.
+    f.inserted(above, try f.tree.element(above, "div", sized(test_tree.block(), null, 5)));
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 0), (try f.rect(container)).width);
+    try testing.expectEqual(@as(u64, 2), f.tree.times_told);
+    // There is room for it from higher up on.
+    f.tree.at(above).style.height = platform.LayoutLength.fixed(100);
+    f.restyled(above);
+    try f.expectWhole();
+    const now = try f.rect(container);
+    try testing.expectEqual([3]f64{ 258, 100, 542 }, [3]f64{ now.x, now.y, now.width });
+    try testing.expectApproxEqAbs(@as(f64, 54.2), now.height, 1e-9);
+    try testing.expectEqual(@as(u64, 3), f.tree.times_told);
 }
 
 test "what moves into a new element of its level, in a document with a size container, has there what was said of what is in it before (GitHub #1366)" {
@@ -6359,6 +6401,10 @@ test "fuzz (version 4, with lines beside floats): what stands on them reaches do
 test "fuzz (version 51): boxes whose first or last line ends with its letters, in one another, in columns, beside floats and across: every box is where the whole layout has it (GitHub #1495)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1495);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 51, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "a fuzz round that once differed (version 31): a size container beside a float went round to the limit of a pass, and was another one than in the whole layout (GitHub #2074)" {
+    try fuzzRoundWith(0xda89ff64000f9c0b, 31, .{ .marks = true });
 }
 
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
