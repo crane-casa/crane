@@ -10390,6 +10390,7 @@ const CraneModules = struct {
     glyphs: *std.Build.Module,
     plain: *std.Build.Module,
     raster: *std.Build.Module,
+    pdf: *std.Build.Module,
     box_picture: *std.Build.Module,
     sorting: *std.Build.Module,
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
@@ -12508,6 +12509,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .glyphs = glyphs_mod,
         .plain = plain_mod,
         .raster = raster_mod,
+        .pdf = pdf_mod,
         .box_picture = box_picture_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
