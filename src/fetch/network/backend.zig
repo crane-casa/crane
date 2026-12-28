@@ -421,7 +421,7 @@ pub const NetworkResponse = struct {
     /// Whether connection was reused from pool
     connection_reused: bool = false,
     /// The number of its connection, from 0, among those of the network's thread; -1: none.
-    connection_id: i64 = -1,
+    connection_id: i32 = -1,
     /// How many bytes its head was, status line and all.
     head_size: u32 = 0,
     /// Who the server is, where the request `tells_certificate` and there is TLS. OWNED.

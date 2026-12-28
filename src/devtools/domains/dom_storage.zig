@@ -28,14 +28,15 @@ const events = dom.storage_events;
 
 pub const State = struct { enabled: bool = false };
 
-pub const Carry = State;
+/// What the browser keeps for the tab's next page (page_domains.Kept).
+pub const Kept = State;
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    carry.* = session.states.DOMStorage;
+pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
+    return session.states.DOMStorage;
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    if (carry.enabled) listen(session) catch {};
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    if (kept.enabled) listen(session) catch {};
 }
 
 pub fn enable(session: *PageSession, _: S.enable.Params) !S.enable.Result {

@@ -648,12 +648,12 @@ pub fn waitsForReload(method: []const u8) bool {
     return !answeredInBrowser(method) and !answered_after_crash.has(method);
 }
 
-/// Whether a command to a page waits while the page stands in a dialog. What the server does itself does not, nor what the page's
-/// session answers from what it keeps (server.zig `handleMessage`, `goesBesideDialogs`; browser_target.zig `WindowTask`).
+/// Whether a command to a page waits while the page stands in a dialog. What the server does itself does not, nor what needs nothing of the
+/// page (server.zig `handleMessage`, `goesBesideDialogs`; browser_target.zig `WindowTask`).
 pub fn waitsForDialog(method: []const u8) bool {
     if (std.mem.startsWith(u8, method, "Browser.")) return std.mem.eql(u8, method, "Browser.setContentsSize") or std.mem.eql(u8, method, "Browser.setWindowBounds");
     for ([_][]const u8{ "Target.", "IO." }) |domain| if (std.mem.startsWith(u8, method, domain)) return false;
-    return !beside_a_dialog.has(method);
+    return !beside_a_dialog.has(method) and !goesBesideDialogs(method);
 }
 
 /// Whether a command takes the page elsewhere: away from a dialog of its own, but not by the thread that stands in another page's.
@@ -662,6 +662,7 @@ pub fn navigates(method: []const u8) bool {
     return false;
 }
 
+/// Of those that `goesBesideDialogs` does not name.
 const beside_a_dialog = setOf(&.{
     "Fetch.continueRequest",
     "Fetch.continueResponse",
@@ -671,12 +672,11 @@ const beside_a_dialog = setOf(&.{
     "Fetch.getResponseBody",
     "Memory.simulatePressureNotification",
     "Page.addScriptToEvaluateOnNewDocument",
-    "Page.getNavigationHistory",
     "Page.handleJavaScriptDialog",
     "Page.navigate",
     "Page.navigateToHistoryEntry",
     "Page.reload",
-    "Page.removeScriptToEvaluateOnNewDocument",
+    "Page.stopLoading",
     "Runtime.terminateExecution",
     "Storage.clearCookies",
     "Storage.getCookies",
@@ -849,6 +849,13 @@ test "what a browser handler takes and lets through has its params decoded in th
     for ([_][]const u8{ "Runtime.evaluate", "DOM.getDocument", "Page.getFrameTree", "Page.navigate", "Target.getTargets", "Fetch.continueRequest" }) |method| {
         try testing.expect(!decodedInBrowser(method));
     }
+}
+
+test "what goes beside a page's dialog does not wait for it" {
+    for ([_][]const u8{ "Network.getCookies", "Page.bringToFront", "Page.getNavigationHistory", "Page.removeScriptToEvaluateOnNewDocument", "Page.stopLoading", "Page.navigate", "WebAuthn.enable", "Browser.getWindowForTarget", "Target.getTargets" }) |method| {
+        try testing.expect(!waitsForDialog(method));
+    }
+    for ([_][]const u8{ "Runtime.evaluate", "DOM.getDocument", "Fetch.disable", "Input.dispatchMouseEvent", "Browser.setWindowBounds" }) |method| try testing.expect(waitsForDialog(method));
 }
 
 test "the record holds a navigable while any of its navigations is in flight, and forgets a navigable that went" {
