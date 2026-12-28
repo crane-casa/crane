@@ -48,8 +48,12 @@
 //! its containers. The baseline is `key count | reasons`, the reasons copied
 //! from the sites' lines by `--update` (never edited by hand), and only goes
 //! down: `zig build lint-traced-edges -- --update` refuses to record an
-//! increase. `-- --list` prints every site with its line and reason. When the
-//! count reaches 0 the void helpers go, and the checked operations take their
+//! increase, and a key that the baseline lacks. A site that only MOVED - into
+//! a holder that several share, into another file - keeps its line with
+//! `-- --update "--moved=<old key>:<new key>"` ([ruling raster-1]): the old key
+//! is gone from the source, the new one is there as often and for the same
+//! reason (`carry`); anything else is refused as an increase is. `-- --list`
+//! prints every site with its line and reason. When the count reaches 0 the void helpers go, and the checked operations take their
 //! names (ruling traceerr1-3).
 
 const std = @import("std");
@@ -428,6 +432,37 @@ pub fn decide(gpa: std.mem.Allocator, sites: []const Site, current: *const Count
     return decision;
 }
 
+const moved_flag = "--moved=";
+
+/// A site under another key than it was: `--moved=<from>:<to>`.
+pub const Move = struct {
+    from: []const u8,
+    to: []const u8,
+
+    pub fn parse(text: []const u8) ?Move {
+        const colon = std.mem.indexOfScalar(u8, text, ':') orelse return null;
+        const move: Move = .{ .from = std.mem.trim(u8, text[0..colon], " "), .to = std.mem.trim(u8, text[colon + 1 ..], " ") };
+        if (move.from.len == 0 or move.to.len == 0 or std.mem.indexOfScalar(u8, move.to, ':') != null) return null;
+        return move;
+    }
+};
+
+/// Gives the line of `move.from` in `baseline` to `move.to`, where the site is
+/// the same one in another place: gone from the source there, and here as often
+/// and for the same reason. Else nothing is changed, and the answer says what
+/// is not so.
+pub fn carry(gpa: std.mem.Allocator, baseline: *Counts, current: *const Counts, move: Move) !?[]const u8 {
+    const before = baseline.get(move.from) orelse return "the baseline has no line of the old key";
+    if (baseline.contains(move.to)) return "the baseline has a line of the new key already";
+    if (current.contains(move.from)) return "the old key is still in the source";
+    const now = current.get(move.to) orelse return "the new key is not in the source";
+    if (now.count != before.count) return "the two are not as many";
+    if (!std.mem.eql(u8, now.reasons, before.reasons)) return "the two do not have the same reason";
+    try baseline.put(gpa, move.to, before);
+    _ = baseline.remove(move.from);
+    return null;
+}
+
 fn scanDir(arena: std.mem.Allocator, io: std.Io, current: *Counts, sites: *std.ArrayList(Site)) !void {
     var dir = std.Io.Dir.cwd().openDir(io, scanned_root, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => return,
@@ -473,7 +508,7 @@ fn siteLessThan(_: void, a: Site, b: Site) bool {
 }
 
 fn usage() noreturn {
-    std.debug.print("usage: lint_traced_edges [--update | --list]\n", .{});
+    std.debug.print("usage: lint_traced_edges [--update [--moved=<old key>:<new key>]... | --list]\n", .{});
     std.process.exit(2);
 }
 
@@ -485,6 +520,7 @@ pub fn main(init: std.process.Init) !void {
 
     var update = false;
     var list = false;
+    var moves: std.ArrayList(Move) = .empty;
     var args = try init.minimal.args.iterateAllocator(arena);
     defer args.deinit();
     _ = args.next();
@@ -493,8 +529,11 @@ pub fn main(init: std.process.Init) !void {
             update = true;
         } else if (std.mem.eql(u8, arg, "--list")) {
             list = true;
+        } else if (std.mem.startsWith(u8, arg, moved_flag)) {
+            try moves.append(arena, Move.parse(try arena.dupe(u8, arg[moved_flag.len..])) orelse usage());
         } else usage();
     }
+    if (moves.items.len > 0 and !update) usage();
 
     var current: Counts = .empty;
     var sites: std.ArrayList(Site) = .empty;
@@ -522,12 +561,21 @@ pub fn main(init: std.process.Init) !void {
         else => return err,
     };
     var baseline_storage: Counts = .empty;
+    if (moves.items.len > 0 and text == null) usage();
     const baseline: ?*const Counts = if (text) |t| blk: {
         baseline_storage = parseBaseline(arena, t) catch |err| {
             try out.print("traced-edges: {s} is malformed ({s}): every line is `key count | reasons`.\n", .{ baseline_path, @errorName(err) });
             try out.flush();
             std.process.exit(1);
         };
+        for (moves.items) |move| {
+            if (try carry(arena, &baseline_storage, &current, move)) |why| {
+                try out.print("traced-edges: `{s}` did not move to `{s}`: {s}. Nothing is recorded.\n", .{ move.from, move.to, why });
+                try out.flush();
+                std.process.exit(1);
+            }
+            try out.print("traced-edges: moved {s}\n                 to {s}\n", .{ move.from, move.to });
+        }
         break :blk &baseline_storage;
     } else null;
     const decision = try decide(arena, sites.items, &current, baseline, update);
@@ -868,6 +916,45 @@ test "--update only ever lowers the baseline: an increase or a new key is refuse
     try testing.expect(!checked.fails());
     try testing.expect(!checked.write);
     try testing.expectEqual(@as(usize, 1), checked.lowered);
+}
+
+test "a site that moved keeps its line with --moved, and what only looks like one is refused" {
+    const from = "src/a.zig State to_node";
+    const to = "src/shared.zig Holder to_node";
+    const same: Entry = .{ .count = 1, .reasons = "a count back is a cycle" };
+    const Case = struct { now: []const struct { []const u8, Entry }, move: []const u8 = from ++ ":" ++ to, refused: ?[]const u8 };
+    for ([_]Case{
+        .{ .now = &.{.{ to, same }}, .refused = null },
+        .{ .now = &.{ .{ to, same }, .{ from, same } }, .refused = "the old key is still in the source" },
+        .{ .now = &.{}, .refused = "the new key is not in the source" },
+        .{ .now = &.{.{ to, .{ .count = 2, .reasons = same.reasons } }}, .refused = "the two are not as many" },
+        .{ .now = &.{.{ to, .{ .count = 1, .reasons = "drawn once" } }}, .refused = "the two do not have the same reason" },
+        .{ .now = &.{.{ to, same }}, .move = "src/b.zig State to_node:" ++ to, .refused = "the baseline has no line of the old key" },
+        .{ .now = &.{.{ "src/c.zig f traceChild", same }}, .move = from ++ ":src/c.zig f traceChild", .refused = "the baseline has a line of the new key already" },
+    }) |case| {
+        var baseline: Counts = .empty;
+        defer baseline.deinit(testing.allocator);
+        try baseline.put(testing.allocator, from, same);
+        try baseline.put(testing.allocator, "src/c.zig f traceChild", .{ .count = 1, .reasons = "r" });
+        var current: Counts = .empty;
+        defer current.deinit(testing.allocator);
+        for (case.now) |one| try current.put(testing.allocator, one[0], one[1]);
+        const why = try carry(testing.allocator, &baseline, &current, Move.parse(case.move).?);
+        if (case.refused) |text| {
+            try testing.expectEqualStrings(text, why.?);
+            try testing.expect(baseline.contains(from));
+            try testing.expectEqual(2, baseline.count());
+        } else {
+            try testing.expectEqual(null, why);
+            try testing.expect(!baseline.contains(from));
+            try testing.expectEqualStrings(same.reasons, baseline.get(to).?.reasons);
+            // Then it is as if it had stood there always, and still no key more is taken.
+            const sites = [_]Site{testSite(to, "to-node: a count back is a cycle")};
+            const decision = try decide(testing.allocator, &sites, &current, &baseline, true);
+            try testing.expect(!decision.fails() and decision.write);
+        }
+    }
+    for ([_][]const u8{ "", ":", "a", "a:", ":b", "a:b:c" }) |text| try testing.expectEqual(null, Move.parse(text));
 }
 
 test {
