@@ -329,6 +329,9 @@ pub const RemoteRenderer = struct {
     /// a word - it was ended as it waited ready, or it could not start - so another one is told the
     /// same (`takeOver`). Under `lines_lock`; null: it is not kept, or no more. Each OWNED.
     told: ?std.ArrayListUnmanaged([]u8) = .empty,
+    /// Of the waiters that it was told of last (`tellWaiters`); null: of none, and it knows of none. The
+    /// devtools thread's.
+    waiters: ?u64 = null,
     /// The tabs that the browser named there (`makeTab`) and has not heard the making of. Under `lines_lock`.
     to_come: std.ArrayListUnmanaged(TabId) = .empty,
     /// What its process said of each of its tabs, for the next page of it, and for a client that asks
@@ -634,6 +637,14 @@ pub const RemoteRenderer = struct {
         if (!kept or self.ends.load(.acquire)) return error.BrowserGone;
     }
 
+    /// Who waits for a new worker of its process, where that is news there. The devtools thread.
+    pub fn tellWaiters(self: *RemoteRenderer, waiters: worker_relay.WorkerDoor.Waiters) void {
+        const hash = waiters.hash();
+        if (hash == self.waiters orelse (worker_relay.WorkerDoor.Waiters{}).hash()) return;
+        self.tell(.{ .worker_waiters = waiters }) catch return;
+        self.waiters = hash;
+    }
+
     fn keepTold(self: *RemoteRenderer, what: messages.ToPage) bool {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
@@ -685,6 +696,7 @@ pub const RemoteRenderer = struct {
         std.mem.swap(@TypeOf(self.to_come), &self.to_come, &gone.to_come);
         std.mem.swap(@TypeOf(self.holders), &self.holders, &gone.holders);
         self.last_line = gone.last_line;
+        if (gone.waiters) |waiters| self.waiters = waiters;
         // (One that takes none of it goes too, and is heard of.)
         for (said.items) |bytes| {
             told.appendAssumeCapacity(bytes);

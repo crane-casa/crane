@@ -2195,35 +2195,51 @@ pub const Server = struct {
     /// shared and service workers' through browser sessions. A worker reads
     /// them as its script is about to run (WorkerRelay `starting`; ruling
     /// cdpworker1-5, option a).
+    ///
+    /// Each session is looked at once, and a page's process hears what is new to
+    /// it: a tab that opens is nothing to the thousand that are there.
     pub fn updateWorkerHolds(self: *Server) void {
+        var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const Tabs = std.ArrayListUnmanaged(worker_relay.WorkerDoor.TabWaiters);
+        const Origins = std.ArrayListUnmanaged([]const u8);
+        // Of the renderers that have somebody who waits.
+        var tabs: std.AutoArrayHashMapUnmanaged(*targets.Context, Tabs) = .empty;
+        var origins: std.AutoArrayHashMapUnmanaged(*targets.Context, Origins) = .empty;
+        var shared: u32 = 0;
+        var service: u32 = 0;
+        // (No memory: a worker starts unheld, and its client is told so.)
+        for (self.sessions.items) |s| {
+            if (!s.auto_attach.enabled or !s.auto_attach.wait_for_debugger) continue;
+            switch (s.kind) {
+                .browser => if (s.target == null) {
+                    if (s.auto_attach.filter.matches(.shared_worker)) shared += 1;
+                    if (s.auto_attach.filter.matches(.service_worker)) service += 1;
+                },
+                .page, .worker => if (s.target) |t| {
+                    if (s.auto_attach.filter.matches(.worker)) if (tabs.getOrPutValue(arena, t.context, .empty)) |at| {
+                        at.value_ptr.append(arena, .{ .tab = t.tab, .count = 1 }) catch {};
+                    } else |_| {};
+                    // A page session waits for its origin's service
+                    // workers too (pageHasOriginOf).
+                    if (s.kind == .page and s.auto_attach.filter.matches(.service_worker)) if (worker_relay.originOf(t.url)) |origin| {
+                        if (origins.getOrPutValue(arena, t.context, .empty)) |at| at.value_ptr.append(arena, origin) catch {} else |_| {}
+                    };
+                },
+                .tab => {},
+            }
+        }
         for (self.contexts.items) |c| {
             if (c.disposed) continue;
-            var tabs: std.ArrayList(worker_relay.WorkerDoor.TabWaiters) = .empty;
-            defer tabs.deinit(self.allocator);
-            var shared: u32 = 0;
-            var service: u32 = 0;
-            var origins: std.ArrayList([]const u8) = .empty;
-            defer origins.deinit(self.allocator);
-            for (self.sessions.items) |s| {
-                if (!s.auto_attach.enabled or !s.auto_attach.wait_for_debugger) continue;
-                switch (s.kind) {
-                    .browser => if (s.target == null) {
-                        if (s.auto_attach.filter.matches(.shared_worker)) shared += 1;
-                        if (s.auto_attach.filter.matches(.service_worker)) service += 1;
-                    },
-                    .page, .worker => if (s.target) |t| {
-                        if (t.context == c and s.auto_attach.filter.matches(.worker)) tabs.append(self.allocator, .{ .tab = t.tab, .count = 1 }) catch {};
-                        // A page session waits for its origin's service
-                        // workers too (pageHasOriginOf).
-                        if (s.kind == .page and mayRunServiceWorkersOf(c, t) and s.auto_attach.filter.matches(.service_worker)) {
-                            if (worker_relay.originOf(t.url)) |o| origins.append(self.allocator, o) catch {};
-                        }
-                    },
-                    .tab => {},
-                }
-            }
-            c.door.setWaiters(tabs.items, shared, service, origins.items);
-            if (c.side.remote) |remote| remote.tell(.{ .worker_waiters = .{ .tabs = tabs.items, .shared = shared, .service = service, .origins = origins.items } }) catch {};
+            var its: Origins = origins.get(c) orelse .empty;
+            // Those of the pages of all processes, for one of the workers.
+            if (c.workers != 0) for (origins.keys(), origins.values()) |other, of| {
+                if (other != c and other.group() == c.group()) its.appendSlice(arena, of.items) catch {};
+            };
+            const waiters: worker_relay.WorkerDoor.Waiters = .{ .tabs = if (tabs.get(c)) |of| of.items else &.{}, .shared = shared, .service = service, .origins = its.items };
+            c.door.setWaiters(waiters);
+            if (c.side.remote) |remote| remote.tellWaiters(waiters);
         }
     }
 

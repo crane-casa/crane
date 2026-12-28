@@ -202,7 +202,7 @@ pub const ToPage = union(enum) {
     /// A client ended it (Target.closeTarget).
     close_worker: u64,
     /// How many sessions will wait for a new worker (WorkerDoor.setWaiters).
-    worker_waiters: struct { tabs: []const WorkerDoor.TabWaiters, shared: u32, service: u32, origins: []const []const u8 },
+    worker_waiters: WorkerDoor.Waiters,
 
     /// Say when the page's thread comes to this (`ToBrowser.passed`), ahead of what
     /// its page has queued.

@@ -360,7 +360,7 @@ const RendererProcess = struct {
                 defer relay.release();
                 relay.closeWorker();
             },
-            .worker_waiters => |w| self.door.?.setWaiters(w.tabs, w.shared, w.service, w.origins),
+            .worker_waiters => |waiters| self.door.?.setWaiters(waiters),
 
             .marker => |number| try Marker.post(self, host, number),
             .abort_script => |tab| host_bridge.abortTabScript(host, tab),

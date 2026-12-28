@@ -279,12 +279,12 @@ pub const WorkerDoor = struct {
 
     /// Devtools thread: the sessions that will wait for new workers, as now
     /// counted. A tab missing from `tabs` has none.
-    pub fn setWaiters(self: *WorkerDoor, tabs: []const TabWaiters, shared: u32, service: u32, origins: []const []const u8) void {
+    pub fn setWaiters(self: *WorkerDoor, waiters: Waiters) void {
         self.lock();
         defer self.unlock();
         if (self.closed) return;
         self.clearOrigins();
-        for (origins) |origin| {
+        for (waiters.origins) |origin| {
             if (self.origin_waiters.getPtr(origin)) |count| {
                 count.* += 1;
                 continue;
@@ -294,7 +294,7 @@ pub const WorkerDoor = struct {
             self.origin_waiters.put(self.allocator, key, 1) catch self.allocator.free(key);
         }
         self.tab_waiters.clearRetainingCapacity();
-        for (tabs) |t| {
+        for (waiters.tabs) |t| {
             const entry = self.tab_waiters.getOrPut(self.allocator, t.tab) catch {
                 // No memory: this tab's new workers start unheld - their
                 // sessions are told waitingForDebugger false, as is true.
@@ -302,9 +302,25 @@ pub const WorkerDoor = struct {
             };
             entry.value_ptr.* = if (entry.found_existing) entry.value_ptr.* + t.count else t.count;
         }
-        self.shared_waiters = shared;
-        self.service_waiters = service;
+        self.shared_waiters = waiters.shared;
+        self.service_waiters = waiters.service;
     }
+
+    /// The sessions that will wait for a new worker: a dedicated one's by its tab, a service
+    /// worker's by the origin of their pages too. A tab may be there more than once, and an origin.
+    pub const Waiters = struct {
+        tabs: []const TabWaiters = &.{},
+        shared: u32 = 0,
+        service: u32 = 0,
+        origins: []const []const u8 = &.{},
+
+        /// For who tells another process of them: whether they are the ones that it has.
+        pub fn hash(self: Waiters) u64 {
+            var hasher: std.hash.Wyhash = .init(0);
+            std.hash.autoHashStrat(&hasher, self, .DeepRecursive);
+            return hasher.final();
+        }
+    };
 
     pub const TabWaiters = struct { tab: u64, count: u32 };
 
@@ -898,7 +914,7 @@ test "a door that is closed opens no relay and holds nothing" {
     const link = try html.WorkerLink.create(std.testing.allocator, owner);
     defer link.release();
     const tabs = [_]WorkerDoor.TabWaiters{.{ .tab = 7, .count = 1 }};
-    door.setWaiters(&tabs, 0, 0, &.{});
+    door.setWaiters(.{ .tabs = &tabs });
 
     const opened = door.htmlDoor().vtable.open(door, .{ .kind = .dedicated, .script_url = "https://a.test/w.js", .tab = 7, .parent = 0, .link = link }).?;
     try std.testing.expectEqual(@as(usize, 1), sink.posts);
