@@ -13,7 +13,8 @@ const Text = @import("text_metrics.zig").Text;
 const Allocator = std.mem.Allocator;
 
 pub const Reader = struct {
-    source: platform.LayoutSource,
+    /// Borrowed, of who made this one: it has a function for each thing that is asked, and every part of a pass has a reader.
+    source: *const platform.LayoutSource,
     /// Where child lists and copies go: the layout pass's scratch arena,
     /// reset when the pass is done.
     scratch: Allocator,
@@ -168,7 +169,7 @@ pub const Reader = struct {
 };
 
 /// The source's revision of `document`, read once per 6.9 call.
-pub fn revision(source: platform.LayoutSource, document: LayoutNode) platform.LayoutRevision {
+pub fn revision(source: *const platform.LayoutSource, document: LayoutNode) platform.LayoutRevision {
     var out: platform.LayoutRevision = .{};
     source.revision(source.context, document, &out);
     return out;
