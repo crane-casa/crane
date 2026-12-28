@@ -47,9 +47,10 @@ const Liar = struct {
 
     const most_told = 24;
 
-    fn of(page: platform.PageChannel, to_browser: platform.PageChannel, seed: u64) Liar {
-        var prng: std.Random.DefaultPrng = .init(seed);
-        const honest = prng.random().uintLessThan(u32, 200);
+    /// By chance, as `seed` has it. Null: he is honest but for his claim (`claims`).
+    fn of(page: platform.PageChannel, to_browser: platform.PageChannel, seed: ?u64) Liar {
+        var prng: std.Random.DefaultPrng = .init(seed orelse 0);
+        const honest = if (seed == null) std.math.maxInt(u32) else prng.random().uintLessThan(u32, 200);
         return .{ .page = page, .browser = to_browser, .honest = honest, .one_in = prng.random().intRangeAtMost(u32, 3, 60), .prng = prng };
     }
 
@@ -248,7 +249,7 @@ const Fixture = struct {
     waits: std.atomic.Value(bool) = .init(false),
     /// `liar` is there.
     stands: std.atomic.Value(bool) = .init(false),
-    seed: u64,
+    seed: ?u64,
     liar: Liar,
     profile: *browser.Profile,
     server: *devtools.Server,
@@ -256,7 +257,7 @@ const Fixture = struct {
     target: [32]u8,
     session: [32]u8,
 
-    fn start(self: *Fixture, who: @FieldType(Fixture, "who"), seed: u64) !void {
+    fn start(self: *Fixture, who: @FieldType(Fixture, "who"), seed: ?u64) !void {
         const allocator = testing.allocator;
         self.* = .{ .who = who, .seed = seed, .site = undefined, .liar = undefined, .profile = undefined, .server = undefined, .client = undefined, .target = undefined, .session = undefined };
         self.site = try events.Site.start(allocator, &site_pages);
@@ -562,11 +563,10 @@ const Claimed = struct {
 /// the other page sees anything of it.
 fn withClaim(claim: Claim) !void {
     var fixture: Fixture = undefined;
-    try fixture.start(.page, 0);
+    try fixture.start(.page, null);
     defer fixture.stop();
     errdefer std.debug.print("{t}\n", .{claim});
     const client = fixture.client;
-    fixture.liar.honest = std.math.maxInt(u32);
     var params: [200]u8 = undefined;
     const made = try client.call("Target.createTarget", try std.fmt.bufPrint(&params, "{{\"url\":\"http://127.0.0.1:{d}/honest\"}}", .{fixture.site.listener.port()}), "");
     defer made.deinit();
