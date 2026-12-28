@@ -828,8 +828,6 @@ pub const DatabaseRelay = struct {
         }
         var next = try self.definitionsAfter(transaction, its.changes, reads);
         errdefer next.deinit(self.server.allocator);
-        // One more for the directory.
-        try reads.changes.ensureUnusedCapacity(allocator, its.changes.len + 1);
         for (its.changes) |change| {
             if (change.key.len != 0 and change.key[0] == backing_store.tag_schema) continue;
             if (change.key.len == head_length or !isOf(transaction, change.key)) return error.Malformed;
@@ -847,11 +845,9 @@ pub const DatabaseRelay = struct {
         job.post();
     }
 
+    /// (A page says its changes in the order of their keys: each goes behind the last.)
     fn appendChange(reads: *backing_store.Transaction, key: []const u8, value: ?[]const u8) Allocator.Error!void {
-        const allocator = reads.gpa();
-        const owned_key = try allocator.dupe(u8, key);
-        errdefer allocator.free(owned_key);
-        try reads.changes.append(allocator, .{ .key = owned_key, .value = if (value) |bytes| try allocator.dupe(u8, bytes) else null });
+        return if (value) |bytes| reads.put(key, bytes) else reads.delete(key);
     }
 
     /// What the definitions among `changes` make of the database's, and those rows into `reads`'
