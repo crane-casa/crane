@@ -170,6 +170,8 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
     const most = if (tree.get(index).part() == .cell) fixed(style, &style.max_height, style_mod.sizingExtra(style, pad, style.border, false)) orelse std.math.inf(f64) else std.math.inf(f64);
     const by_contents = @max(wants.min, @min(wants.max, inside, most));
     if (known_room != null or !(style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent)) return by_contents;
+    // (An item of a grid is in its area, which has no height yet: as if it had said nothing. Chrome 160, Firefox 162 and Safari 27.3.)
+    if (tree.get(index).parent != box_tree.none and tree.get(tree.get(index).parent).isGridContainer()) return by_contents;
     // "In such cases a percentage of the containing block's inline size cannot be defined [...] an additional constraint is used as a fallback in place of the available inline space for calculations
     // that require a definite available inline space" (7.3.1): a part of the same room. (So have it Chrome 160, Firefox 162 and Safari 27.3.)
     const extra = style_mod.sizingExtra(style, pad, style.border, false);

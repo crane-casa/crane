@@ -56,6 +56,8 @@ grid-template-columns: none
 grid-template-rows: none
 grid-template-areas: none
 fit-tolerance: normal
+grid-lanes-direction: normal
+grid-lanes-pack: normal
 accent-color: auto
 box-sizing: content-box
 caret-animation: auto
@@ -226,13 +228,14 @@ text-wrap-style: auto
 text-justify: auto
 hyphenate-limit-lines: no-limit
 text-group-align: none
-text-autospace: normal
+text-autospace: no-autospace
 text-spacing-trim: normal
 word-space-transform: none
 hanging-punctuation: none
 text-align: start
 text-align-last: auto
 white-space-trim: none
+wrap-inside: auto
 text-decoration-line: none
 text-decoration-style: solid
 text-decoration-color: rgb(0, 0, 0)
@@ -262,6 +265,7 @@ reading-order: 0
 column-count: auto
 column-width: auto
 column-height: auto
+column-wrap: auto
 column-fill: balance
 column-span: none
 column-rule-color: rgb(0, 0, 0)
