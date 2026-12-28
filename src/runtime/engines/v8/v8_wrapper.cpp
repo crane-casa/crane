@@ -17615,6 +17615,7 @@ struct PlatformClone {
     const Global<Value>* (*make)(void* data, const Global<Value>* object);
 };
 
+extern "C++" {
 class PlainClone {
 public:
     static constexpr uint32_t kMostObjects = 1024;
@@ -17847,6 +17848,7 @@ private:
     uint32_t made_places_ = 0;
     List<Local<Value>, 32> made_;
 };
+}
 
 /// Whether MapFacts and PropertyFacts say of this V8's objects what a clone asks them,
 /// tried once an isolate on objects whose facts are known: one with a number that has a
