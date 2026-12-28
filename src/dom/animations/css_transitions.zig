@@ -1118,6 +1118,7 @@ pub fn styleEnded(element: *runtime.Instance, state: *element_style.ElementStyle
         ask = true;
     }
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    registry_mod.sweepsNext(document);
     if (ask) registry_mod.requestFrameFor(document) else registry_mod.mayBeSeen(document);
 }
 
