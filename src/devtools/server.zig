@@ -4906,3 +4906,10 @@ test "Browser.getVersion's revision is @<commit> for a hex commit, empty when th
     const defaults: Options = .{ .default_host = undefined };
     try std.testing.expectEqualStrings(comptime revisionOf(build_options.crane_git_sha), defaults.revision);
 }
+
+test "a crash that nobody hears of any more, for the server has ended, takes along what was kept of the page" {
+    const keep = try std.testing.allocator.create(browser_side.CrashKeep);
+    keep.* = .{ .allocator = std.testing.allocator };
+    var task: TargetEventTask = .{ .side = undefined, .event = .{ .crashed = keep } };
+    task.drop(std.testing.allocator);
+}
