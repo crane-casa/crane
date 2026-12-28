@@ -11324,6 +11324,9 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
         var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
         defer documents.deinit(allocator);
         var canceled = false;
+        const asked_already = bc.asks_to_close;
+        bc.asks_to_close = true;
+        defer bc.asks_to_close = asked_already;
         // At most one unload prompt per check: each document is told
         // whether one was shown (the steps to fire beforeunload's
         // unloadPromptShown).

@@ -55,6 +55,8 @@ pub const PendingPrompt = struct {
     tab: u64 = 0,
     navigable: u64 = 0,
     kind: Kind = .alert,
+    /// `Opening.closing`.
+    closing: bool = false,
     /// OWNED copies, for a host that reads the prompt from another thread
     /// (WebDriver's Get Alert Text).
     message: []u8 = &.{},
@@ -101,7 +103,7 @@ pub const PendingPrompt = struct {
     }
 
     /// Open a prompt: its serial.
-    fn begin(self: *PendingPrompt, tab: u64, navigable: u64, kind: Kind, message: []const u8, default_prompt: []const u8) Allocator.Error!u64 {
+    fn begin(self: *PendingPrompt, tab: u64, navigable: u64, kind: Kind, closing: bool, message: []const u8, default_prompt: []const u8) Allocator.Error!u64 {
         // (An empty copy allocates nothing, and frees as nothing.)
         const message_copy = try self.allocator.dupe(u8, message);
         errdefer self.allocator.free(message_copy);
@@ -114,6 +116,7 @@ pub const PendingPrompt = struct {
         self.tab = tab;
         self.navigable = navigable;
         self.kind = kind;
+        self.closing = closing;
         self.message = message_copy;
         self.default_prompt = default_copy;
         return self.serial;
@@ -157,6 +160,15 @@ pub const PendingPrompt = struct {
         self.unlock();
         if (serial == 0 or open_tab != tab) return false;
         return self.answerSerial(serial, accept, text);
+    }
+
+    /// Tab `tab` is left as `how` says: its open prompt, if it is in the way of that, is answered no. Any thread.
+    pub fn leave(self: *PendingPrompt, tab: u64, how: user_prompts.Leave) bool {
+        self.lock();
+        const serial = self.serial;
+        const in_the_way = serial != 0 and self.tab == tab and how.answers(self.kind, self.closing);
+        self.unlock();
+        return in_the_way and self.answerSerial(serial, false, "");
     }
 
     /// The host's door to the open prompt (`Opening.answer`).
@@ -265,6 +277,7 @@ pub fn show(allocator: Allocator, window: *runtime.Instance, kind: Kind, message
     const bc = dom.browser_state.browsingContextOf(window);
     const navigable: u64 = if (bc) |b| b.id else 0;
     const tab: u64 = if (bc) |b| b.getTop().id else 0;
+    const about_close = kind == .beforeunload and if (bc) |b| b.getTop().asks_to_close else false;
 
     // Normalize newlines (and optionally truncate: Crane shows it whole).
     const normalized = normalizeNewlines(allocator, message) catch return .{ .accepted = false };
@@ -273,7 +286,7 @@ pub fn show(allocator: Allocator, window: *runtime.Instance, kind: Kind, message
     defer allocator.free(default_normalized);
 
     pending.pause = pause;
-    const serial = pending.begin(tab, navigable, kind, normalized, default_normalized) catch return .{ .accepted = false };
+    const serial = pending.begin(tab, navigable, kind, about_close, normalized, default_normalized) catch return .{ .accepted = false };
 
     // WebDriver BiDi "user prompt opened": the Browser's hosts hear it; one
     // that will answer claims it. Its handler is "none" - shown to the user,
@@ -285,6 +298,7 @@ pub fn show(allocator: Allocator, window: *runtime.Instance, kind: Kind, message
         .tab = tab,
         .navigable = navigable,
         .kind = kind,
+        .closing = about_close,
         .message = normalized,
         .default_prompt = default_normalized,
         .url = url,

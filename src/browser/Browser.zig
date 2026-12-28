@@ -1935,6 +1935,12 @@ pub const Browser = struct {
         return outcome;
     }
 
+    /// Whether navigation `id` (`navigateNavigable`'s `started`) is on its way still: it has not ended, and has not brought its document.
+    pub fn hasNavigation(self: *Browser, id: u64) bool {
+        const navigables = @import("dom").browser_state.existingNavigablesIn(self.scope) orelse return false;
+        return navigables.navigation(id) != null;
+    }
+
     /// HTML "reload" traversable `id`'s navigable, as the browser's reload
     /// button does: with userInvolvement "browser UI", so "reload" step 1 -
     /// the navigation API's navigate event, which the page could cancel - is

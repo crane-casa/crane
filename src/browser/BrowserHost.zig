@@ -730,6 +730,16 @@ pub const BrowserHost = struct {
         return pending.answerForTab(tab, accept, prompt_text);
     }
 
+    /// Tab `tab` is left as `how` says, and a dialog that it stands in, and that is in the way of
+    /// that, is answered no. Any thread.
+    pub fn leaveUserPrompt(self: *BrowserHost, tab: Browser.TabId, how: @import("html").navigation.user_prompts.Leave) bool {
+        self.lockEnd();
+        defer self.unlockEnd();
+        const scope = self.scope orelse return false;
+        const pending = @import("html").simple_dialogs.pendingOf(scope) orelse return false;
+        return pending.leave(tab, how);
+    }
+
     /// The simple dialog open now, copied into `allocator` (WebDriver's Get
     /// Alert Text, its unhandled prompt behaviour), or null. Any thread.
     pub fn userPromptOf(self: *BrowserHost, allocator: std.mem.Allocator) !?@import("html").simple_dialogs.Info {

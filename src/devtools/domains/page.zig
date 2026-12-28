@@ -190,7 +190,7 @@ fn isHeardByAnother(session: *PageSession) bool {
     return false;
 }
 
-/// Whether the dialog is one that opened while a client was taking its tab elsewhere, and is answered already
+/// Whether the dialog is one that opened while a client was leaving its tab, and is answered already
 /// (browser_side.zig `Departures`).
 fn isUnheard(session: *PageSession) bool {
     const side = session.side orelse return false;
@@ -759,7 +759,12 @@ pub fn navigate(session: *PageSession, params: P.navigate.Params, reply: Reply(P
     };
     const frame_id = session.frameId(navigable);
     switch (outcome) {
-        .started => |navigation_id| try s.pending.append(session.allocator, .{ .navigation_id = navigation_id, .navigable = navigable, .reply = reply }),
+        .started => |navigation_id| {
+            try s.pending.append(session.allocator, .{ .navigation_id = navigation_id, .navigable = navigable, .reply = reply });
+            // That call asks the page whether it may be left: the navigation may have ended in it - its user stays, another has taken its
+            // place, its frame has gone - when none of the waiting ones was it yet (GitHub #1864).
+            if (!browser.hasNavigation(navigation_id)) answerPending(session, navigation_id, .network_error, "net::ERR_ABORTED");
+        },
         .same_document => reply.ok(.{ .frameId = frame_id.slice() }),
         // Refused, or a javascript: address's (Chrome 160 answers those so whatever the script
         // does): a client must not take it for one that has gone through.
@@ -972,8 +977,8 @@ pub fn resetNavigationHistory(session: *PageSession, params: P.resetNavigationHi
 /// does (Server.closePage): this is for a tab that was not made yet when it was sent.
 pub fn close(session: *PageSession, params: P.close.Params) !P.close.Result {
     _ = params;
-    const browser = session.browser orelse return .{};
-    _ = @import("../browser_target.zig").PageCloseTask.close(session.side.?, browser, session.tab);
+    if (session.browser == null) return .{};
+    @import("../browser_target.zig").CloseTabTask.ask(session.side.?, session.tab, null);
     return .{};
 }
 

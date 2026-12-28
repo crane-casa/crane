@@ -77,6 +77,10 @@ const StubHost = struct {
         _ = .{ self, tab };
         return false;
     }
+    pub fn leaveUserPrompt(self: *StubHost, tab: TabId, how: DialogLeave) bool {
+        _ = .{ self, tab, how };
+        return false;
+    }
     pub fn postSessionMessageBesideDialogs(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
         return self.post(ctx, run, drop);
     }
@@ -350,6 +354,14 @@ pub const DialogAnswer = if (have_host_events and @hasDecl(browser.host_events, 
 pub fn answerUserPrompt(host: *BrowserHost, tab: TabId, accept: bool, prompt_text: []const u8) ?bool {
     if (comptime @hasDecl(BrowserHost, "answerUserPrompt")) return host.answerUserPrompt(tab, accept, prompt_text);
     return null;
+}
+
+/// How a client's command leaves a tab, for a dialog that is in the way of that.
+pub const DialogLeave = browser.host_events.DialogLeave;
+
+/// `tab` is left as `how` says, from ANY thread: the dialog that it stands in, if it is in the way of that, is answered no.
+pub fn leaveUserPrompt(host: *BrowserHost, tab: TabId, how: DialogLeave) void {
+    _ = host.leaveUserPrompt(tab, how);
 }
 
 /// Dismiss the simple dialog open in the Browser, if any (any thread): the

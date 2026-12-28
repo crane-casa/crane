@@ -240,7 +240,7 @@ const RendererProcess = struct {
                 .session_message => browser_target.CloseTabTask.postAt(side, t.tab, .session_message, t.prompt_unload),
             },
             .tab_closes => |tab| browser_side.TabClosesTask.post(side, tab),
-            .close_page => |c| browser_target.PageCloseTask.post(side, c.tab, .{ .context = try Marker.create(self, c.marker), .run = Marker.run, .drop = Marker.drop }),
+            .close_page => |c| browser_target.CloseTabTask.ask(side, c.tab, .{ .context = try Marker.create(self, c.marker), .run = Marker.run, .drop = Marker.drop }),
             .activate_tab => |tab| browser_target.ActivateTabTask.post(side, tab),
             .stop_loading => |tab| browser_target.StopLoadingTask.post(side, tab),
             .release_tab => |t| server.ReleaseTask.postTo(side, t.tab, t.page_opened_it),
