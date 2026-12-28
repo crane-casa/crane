@@ -168,3 +168,31 @@ fn expectRows(setup: []const u8, expected: []const [2][]const u8) !void {
 test "parse2_canvas_text: a canvas says how wide a text is, and where its letters are (GitHub #1442)" {
     try helpers.onFreshThread(measured);
 }
+
+/// Whether two ways to draw come to the same pixels, which are some; web-platform-tests html/canvas/element/text/{direction-rtl,fillText-bidi-*}.html and
+/// 2d.text.fontVariantCaps.after.reset.font.html, which Chrome 160, Firefox 162 and Safari 27.3 pass but for this: `inherit` of a style sheet's direction, Safari.
+fn bothWays() !void {
+    try expectRows(
+        \\globalThis.drawn = (steps) => {
+        \\  const c = document.createElement('canvas').getContext('2d');
+        \\  c.font = '20px sans-serif', c.textAlign = 'left', steps(c);
+        \\  return c.getImageData(0, 0, 300, 150).data;
+        \\};
+        \\globalThis.same = (one, other) => {
+        \\  const a = drawn(one), b = drawn(other);
+        \\  return !a.some((byte) => byte) ? 'nothing drawn' : String(a.every((byte, i) => byte === b[i]));
+        \\};
+    , &.{
+        .{ "same((c) => { c.direction = 'rtl'; c.fillText('Hello World!', 10, 40) }, (c) => c.fillText('!Hello World', 10, 40))", "true" },
+        .{ "same((c) => { c.direction = 'rtl'; c.textAlign = 'start'; c.fillText('Hello!', 200, 40) }, (c) => { c.textAlign = 'right'; c.fillText('!Hello', 200, 40) })", "true" },
+        .{ "same((c) => c.fillText('abc \\u202E123\\u202C def', 10, 40), (c) => c.fillText('abc 321 def', 10, 40))", "true" },
+        // (Letters that nothing draws would come out the same.)
+        .{ "same((c) => c.fillText('abc', 10, 40), (c) => c.fillText('abd', 10, 40))", "false" },
+        .{ "same((c) => { c.fontVariantCaps = 'small-caps'; c.font = '19px serif'; c.fillText('Hello', 10, 40) }, (c) => { c.font = '19px serif'; c.fillText('Hello', 10, 40) })", "true" },
+        .{ "(() => { const c = document.createElement('canvas').getContext('2d'); c.fontVariantCaps = 'small-caps', c.fontStretch = 'condensed', c.fontKerning = 'none', c.font = '9px serif'; return [c.fontVariantCaps, c.fontStretch, c.fontKerning].join() })()", "normal,normal,none" },
+    });
+}
+
+test "parse2_canvas_text: a canvas's text goes both ways, and a new font has the capitals of its own" {
+    try helpers.onFreshThread(bothWays);
+}

@@ -3298,6 +3298,7 @@ pub fn installedTextStyle(style_values: *const ComputedStyle) LayoutStyle {
     var out: LayoutStyle = .{};
     fillFont(.{ .style = style_values }, &out);
     out.text_transform = .none;
+    out.direction = if (style_values.keyword(.direction) == .rtl) .rtl else .ltr;
     return out;
 }
 
