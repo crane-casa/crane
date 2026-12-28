@@ -74,3 +74,15 @@ test "a page's service worker answers it while its own script is looked at again
     try page.expect("worker", asked);
     fx.site.letGo();
 }
+
+test "a browser that ends while a service worker's script is on its way keeps nothing of it" {
+    var fx: events.Fixture = .{};
+    try fx.start(.{}, &pages);
+    // (Whoever has allocated something and not freed it by now fails the test.)
+    defer fx.stop();
+    const page: Tab = .first(&fx);
+    try page.go("/page");
+    fx.site.hold("/slow/service.js");
+    try page.run("navigator.serviceWorker.register('/slow/service.js', { scope: '/slow/' })");
+    if (!fx.site.awaitHeld()) return error.NotAskedFor;
+}
