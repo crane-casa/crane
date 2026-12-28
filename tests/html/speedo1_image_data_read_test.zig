@@ -40,10 +40,10 @@ fn readInALoop() !void {
     try page.run(
         \\const context = document.createElement('canvas').getContext('2d'); context.fillRect(0, 0, 10, 10);
         \\globalThis.kinds = { made: () => new ImageData(10, 10), given: () => new ImageData(new Uint8ClampedArray(400), 10), read: () => context.getImageData(0, 0, 10, 10),
-        \\  blank: () => context.createImageData(10, 10), copied: () => structuredClone(context.getImageData(0, 0, 10, 10)) };
+        \\  blank: () => context.createImageData(10, 10), floats: () => new ImageData(10, 10, { pixelFormat: 'rgba-float16' }), copied: () => structuredClone(context.getImageData(0, 0, 10, 10)) };
         \\globalThis.sum = d => { let s = 0; for (let j = 0; j < 400; j++) s += d.data[j]; return s; };
     );
-    inline for (.{ .{ "made", "0" }, .{ "given", "0" }, .{ "read", "25500" }, .{ "blank", "0" }, .{ "copied", "25500" } }) |kind| {
+    inline for (.{ .{ "made", "0" }, .{ "given", "0" }, .{ "read", "25500" }, .{ "blank", "0" }, .{ "floats", "0" }, .{ "copied", "25500" } }) |kind| {
         try page.run("globalThis.image = kinds." ++ kind[0] ++ "();");
         const before = try leaves(page);
         try answers(page, kind[1], "String(sum(image))");
