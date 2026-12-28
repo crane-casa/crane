@@ -2878,6 +2878,8 @@ pub const LayoutFace = struct {
     hanging: ?f32 = null,
     ideographic: ?f32 = null,
     ideographic_over: ?f32 = null,
+    ideographic_ink_over: ?f32 = null,
+    ideographic_ink_under: ?f32 = null,
     mathematical: ?f32 = null,
     alphabetic: f32 = 0,
     /// unicode-range.
@@ -2918,7 +2920,7 @@ pub const LayoutFace = struct {
     /// Whether a text is as wide in the two, and its lines as high.
     pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
         if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.wants_bold != b.wants_bold or a.wants_lean != b.wants_lean or a.has_small_capitals != b.has_small_capitals or a.ranges.len != b.ranges.len) return false;
-        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic", "ideographic_over", "mathematical", "alphabetic" }) |length| if (@field(a, length) != @field(b, length)) return false;
+        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic", "ideographic_over", "ideographic_ink_over", "ideographic_ink_under", "mathematical", "alphabetic" }) |length| if (@field(a, length) != @field(b, length)) return false;
         for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
         return true;
     }
@@ -4707,6 +4709,9 @@ pub const FontMetrics = extern struct {
     ideographic_baseline: FontUnits = .{},
     /// The ideographic-over one, which is an em over that where the font has the one alone, and that of mathematics.
     ideographic_over_baseline: FontUnits = .{},
+    /// How far the ink of its ideographs goes, over the alphabetic baseline both.
+    ideographic_ink_over: FontUnits = .{},
+    ideographic_ink_under: FontUnits = .{},
     mathematical_baseline: FontUnits = .{},
     /// The alphabetic one itself, over where the letters stand that they are all counted from. Absent: there.
     alphabetic_baseline: FontUnits = .{},

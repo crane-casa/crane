@@ -60,6 +60,8 @@ pub const Face = struct {
     ideographic: ?f64 = null,
     /// ... and the ideographic-over and the mathematical one; and where the alphabetic one is over where the letters stand, which a font may say too.
     ideographic_over: ?f64 = null,
+    ideographic_ink_over: ?f64 = null,
+    ideographic_ink_under: ?f64 = null,
     mathematical: ?f64 = null,
     alphabetic: f64 = 0,
     /// The advance of an average character (OS/2 xAvgCharWidth), and how wide a

@@ -3273,6 +3273,7 @@ fn fillFont(computed: Read, out: *LayoutStyle) void {
     if (adjust == .font_size_adjust) if (adjust.font_size_adjust.aspect) |aspect| if (aspect == .number) {
         out.font_size_adjust = aspect.number;
         out.font_size_adjust_by = switch (adjust.font_size_adjust.metric) {
+            .ch_height => unreachable,
             inline else => |metric| @field(platform.LayoutFontMeasure, @tagName(metric)),
         };
     };
