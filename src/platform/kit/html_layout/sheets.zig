@@ -16,7 +16,6 @@
 const std = @import("std");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
-const style_mod = @import("style.zig");
 
 const Allocator = std.mem.Allocator;
 const Index = box_tree.Index;
@@ -70,6 +69,46 @@ pub const Sheets = struct {
     /// What is printed on of sheet `n`, as the lines of the page have it.
     pub fn areaOf(self: *const Sheets, n: u32) Rect {
         return .{ .y = @as(f64, @floatFromInt(n)) * self.step(), .width = self.width, .height = self.height };
+    }
+};
+
+/// What is painted on more than one sheet.
+pub const Copies = struct {
+    tree: *const Tree,
+    sheets: *const Sheets,
+
+    /// That is box `box`, with what is in it, on `count` of them; `tall` where it goes on from one to the next, and else it is the same on each.
+    pub const Many = struct { box: Index, count: u32, tall: ?Sheets.Tall = null };
+
+    /// How far one of them is from where the layout has it, and what is seen of that; null: all of it.
+    pub const One = struct { n: u32, by: platform.Point, area: ?Rect };
+
+    pub fn of(self: Copies, index: Index) ?Many {
+        const tree = self.tree;
+        const has_tall = self.sheets.tall.count() != 0;
+        if (!tree.has_fixed and !has_tall) return null;
+        var out: ?Many = null;
+        var at = index;
+        while (at != box_tree.none) : (at = tree.get(at).parent) {
+            if (tree.get(at).out_of_flow == .fixed) out = .{ .box = at, .count = self.sheets.count };
+            if (out == null and has_tall) if (self.sheets.tall.get(at)) |tall| {
+                out = .{ .box = at, .count = tall.more + 1, .tall = tall };
+            };
+        }
+        return out;
+    }
+
+    pub fn one(self: Copies, many: Many, n: u32) One {
+        const down = @as(f64, @floatFromInt(n)) * if (many.tall == null) self.sheets.step() else self.sheets.gap;
+        const by = self.tree.page.rect(.{ .y = down });
+        const area: ?Rect = if (many.tall) |tall| area: {
+            // (Beside what is printed on it is seen as anything else is that sticks out.)
+            var own = self.sheets.areaOf(tall.first + n);
+            own.x -= platform.max_layout_length;
+            own.width += 2 * platform.max_layout_length;
+            break :area self.tree.page.rect(own);
+        } else null;
+        return .{ .n = n, .by = .{ .x = by.x, .y = by.y }, .area = area };
     }
 };
 

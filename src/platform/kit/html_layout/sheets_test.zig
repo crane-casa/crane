@@ -134,6 +134,12 @@ test "what the page holds is on the sheet that it comes to, and from below on th
     try expect("<div t=a style=\"position:absolute;top:250px;height:10px;width:10px\"></div><div t=b style=\"position:absolute;bottom:0;height:10px;width:10px\"></div><div t=c style=\"position:absolute;top:90px;height:30px;width:10px\"></div>", "a=2:0,50,10,10 b=0:0,90,10,10 c=0:0,90,10,10 c=1:0,0,10,20 3");
 }
 
+test "a fixed box is on every sheet, and what is higher than one goes on from one to the next" {
+    try expect("<div t=f style=\"position:fixed;top:5px;width:10px;height:10px\"><div t=g style=\"height:5px\"></div></div><div t=a style=\"height:150px\"></div>", "a=0:0,0,200,100 a=1:0,0,200,50 f=0:0,5,10,10 g=0:0,5,10,5 f=1:0,5,10,10 g=1:0,5,10,5 2");
+    // Nothing is above it on its first one, and what is behind it stands below its end.
+    try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"display:inline-block;width:10px;height:250px;vertical-align:top\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,10 b=1:0,0,10,100 b=2:0,0,10,100 b=3:0,0,10,50 c=3:0,50,200,10 4");
+}
+
 test "a scroll container is parted" {
     try expect("<div t=a style=\"overflow:hidden\"><div t=b style=\"height:150px\"></div></div>", "a=0:0,0,200,100 a=1:0,0,200,50 b=0:0,0,200,100 b=1:0,0,200,50 2");
 }

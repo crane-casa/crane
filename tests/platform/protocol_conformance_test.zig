@@ -136,8 +136,9 @@ test "conformance: the bound platform matches every operation" {
     // tracks of a grid container are; GitHub #512); 293 since devtoolsWriteOrWake
     // (6.12: a write to a pipe that a stop can end; GitHub #1872); 295 since
     // displayList (6.9: what there is to be seen of a page; GitHub #717); 296 since
-    // textGlyphs (6.9: the letters of a canvas's text; GitHub #717).
-    try testing.expectEqual(@as(usize, 296), count);
+    // textGlyphs (6.9: the letters of a canvas's text; GitHub #717); 297 since
+    // printList (6.9: a page on sheets of paper; GitHub #717).
+    try testing.expectEqual(@as(usize, 297), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

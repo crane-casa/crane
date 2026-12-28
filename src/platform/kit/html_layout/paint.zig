@@ -33,6 +33,7 @@ const Corners = corners_mod.Corners;
 const DocumentLayout = @import("root.zig").DocumentLayout;
 const Turn = @import("turn.zig").Turn;
 const Reader = @import("source.zig").Reader;
+const sheets_mod = @import("sheets.zig");
 
 const dl = platform.display_list;
 const Allocator = std.mem.Allocator;
@@ -59,6 +60,8 @@ pub const Painter = struct {
     /// Writes the letters, on the same list.
     text: text_writer.Writer,
     cuts: page_text.Cuts,
+    /// On paper: which of them is painted now, of what is seen on several sheets (sheets.zig).
+    copy: ?sheets_mod.Copies.One = null,
     /// The document's layout, for the text of a control, and who has the memory of that.
     doc: *DocumentLayout,
     doc_allocator: Allocator,
@@ -80,6 +83,8 @@ pub const Painter = struct {
             group,
             /// Its overflow.
             clip,
+            /// What is seen on several sheets of paper, on the one that is number `box`.
+            sheet,
         };
 
         fn is(a: *const Held, b: *const Held) bool {
@@ -95,19 +100,80 @@ pub const Painter = struct {
     pub fn page(self: *Painter, given: []const Index) Error!void {
         if (self.tree.root == box_tree.none) return;
         const order = try self.byDepth(given);
-        const root = self.tree.root;
-        _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
         const last = try self.lastCells(order);
-        for (order, 0..) |index, at| {
-            try self.replacedBefore(index);
-            try self.outlinesBefore(index);
-            try self.one(index);
-            // The borders that two cells share are over the backgrounds of both, and under what is in them.
-            if (last.get(at)) |table| try self.tableEdges(table);
+        if (self.tree.sheets) |sheets| {
+            try self.canvasOfSheets(sheets);
+            try self.onSheets(sheets, order, &last);
+        } else {
+            const root = self.tree.root;
+            _ = try self.ask(root, .canvas, self.canvas, .{ .whole = try self.placeOf(root) });
+            for (order, 0..) |_, at| try self.oneOf(order, at, &last);
         }
         try self.replacedBefore(null);
         try self.outlinesBefore(null);
         try self.close(0);
+    }
+
+    const LastCells = std.AutoHashMapUnmanaged(usize, Index);
+
+    fn oneOf(self: *Painter, order: []const Index, at: usize, last: *const LastCells) Error!void {
+        const index = order[at];
+        try self.replacedBefore(index);
+        try self.outlinesBefore(index);
+        try self.one(index);
+        // The borders that two cells share are over the backgrounds of both, and under what is in them.
+        if (last.get(at)) |table| try self.tableEdges(table);
+    }
+
+    /// The background of the page is on what is printed on of each sheet, and goes on from one to the next, as in Chrome 160 and Firefox 162. (Safari 27.3 has it on the paper around that too.)
+    noinline fn canvasOfSheets(self: *Painter, sheets: *const sheets_mod.Sheets) Error!void {
+        const root = self.tree.root;
+        const lines = self.tree.page;
+        const pieces = self.tree.piecesOf(root);
+        // As the page's lines have it.
+        var whole = seenFrom(lines, try self.placeOf(root));
+        if (pieces) |all| {
+            whole.height = 0;
+            for (all) |*piece| whole.height += piece.height;
+        }
+        const from = whole.y;
+        for (0..sheets.count) |n| {
+            const area = sheets.areaOf(@intCast(n));
+            whole.y = from + area.y - @as(f64, @floatFromInt(n)) * sheets.height;
+            _ = try self.ask(root, .canvas, lines.rect(area), .{ .whole = lines.rect(whole) });
+        }
+    }
+
+    /// `order` on sheets of paper: what is seen on several is painted for each of them, one after the other.
+    noinline fn onSheets(self: *Painter, sheets: *const sheets_mod.Sheets, order: []const Index, last: *const LastCells) Error!void {
+        const copies: sheets_mod.Copies = .{ .tree = self.tree, .sheets = sheets };
+        var at: usize = 0;
+        while (at < order.len) {
+            const many = copies.of(order[at]) orelse {
+                try self.oneOf(order, at, last);
+                at += 1;
+                continue;
+            };
+            var end = at + 1;
+            while (end < order.len) : (end += 1) if (copies.of(order[end])) |other| {
+                if (other.box != many.box) break;
+            } else break;
+            try self.replacedBefore(order[at]);
+            try self.outlinesBefore(order[at]);
+            // (What waits for its turn behind all of these is on no sheet more than once.)
+            const waiting = .{ self.replaced_blocks, self.outlines };
+            defer self.replaced_blocks, self.outlines = waiting;
+            self.replaced_blocks, self.outlines = .{ .empty, .empty };
+            defer self.copy = null;
+            for (0..many.count) |n| {
+                self.copy = copies.one(many, @intCast(n));
+                for (at..end) |k| try self.oneOf(order, k, last);
+                try self.replacedBefore(null);
+                try self.outlinesBefore(null);
+                try self.close(0);
+            }
+            at = end;
+        }
     }
 
     /// `order` with the boxes of each 3D rendering context from the farthest to the nearest: "the final value of the accumulated transforms of the elements is used to compute a depth", by which the planes
@@ -642,6 +708,7 @@ pub const Painter = struct {
         }
         var out: std.ArrayList(Held) = .empty;
         var loose: std.ArrayList(Held) = .empty;
+        if (self.copy) |*copy| try out.append(allocator, .{ .kind = .sheet, .box = copy.n });
         while (around.pop()) |outer| {
             const box = tree.get(outer);
             // (A text has the style of its element, which is around it.)
@@ -697,6 +764,7 @@ pub const Painter = struct {
                     held.opened = try self.ask(index, .group, place, .{ .whole = place });
                 },
                 .clip => try self.addClip(index),
+                .sheet => held.opened = try self.addSheet(&self.copy.?),
             }
             try self.held.append(self.scratch(), held);
         }
@@ -712,6 +780,12 @@ pub const Painter = struct {
             }
             for (0..held.opened) |_| try self.to.pop();
         }
+    }
+
+    fn addSheet(self: *Painter, copy: *const sheets_mod.Copies.One) Error!u32 {
+        if (copy.area) |area| try self.to.add(.clip_rect, .{ .rect = .of(number(area.x), number(area.y), number(area.width), number(area.height)) });
+        try self.to.add(.transform, .{ .e = number(copy.by.x), .f = number(copy.by.y) });
+        return if (copy.area == null) 1 else 2;
     }
 
     fn addMatrix(self: *Painter, matrix: *const [16]f64) Error!void {
