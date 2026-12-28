@@ -185,8 +185,8 @@ fn roomFor(ctx: *const block.Context, index: Index, own: Index, around: [2]?f64)
     // (One that is absolutely positioned has what its insets leave.)
     const known = if (tree.get(index).out_of_flow.isPositioned()) ctx.placing.room_down else around[1];
     const room = known orelse roomAround(tree, ctx.viewport, index);
-    // (A change of that is looked for: `checkRooms`.)
-    tree.itemOf(own).?.measured.available_height = if (known == null) room else std.math.nan(f64);
+    // (A change of that is looked for, incremental.zig `markRooms`: whatever it was asked since in a room that is known, what it said without one may be kept around it.)
+    if (known == null) tree.itemOf(own).?.measured.available_height = room;
     const basis = around[0] orelse 0;
     const margins = style_mod.margins(style, basis);
     const pad = style_mod.paddings(style, basis);
@@ -225,7 +225,7 @@ fn lineWithin(ctx: *block.Context, index: Index, own: Index, around: [2]?f64) Al
 
 /// "An additional constraint is used as a fallback in place of the available inline space [...] the smallest of": the largest height that the containing
 /// block says, that of the nearest box around it that scrolls, or the largest one that this says, and the window's (7.3.1). Each of them is a length that
-/// the page says, so that no layout has a part in it; which box says one may be another after a change, and is looked for again then (`checkRooms`).
+/// the page says, so that no layout has a part in it; which box says one may be another after a change, and is looked for again then (incremental.zig `markRooms`).
 pub noinline fn roomAround(tree: *const Tree, viewport: platform.Size, index: Index) f64 {
     var crosses = tree.spaceOf(index).crosses;
     var room = if (crosses) viewport.width else viewport.height;

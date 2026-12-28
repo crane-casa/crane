@@ -2505,7 +2505,10 @@ const Pass = struct {
             if (box.html_role != .turned or box.flags.free) continue;
             const item = tree.itemOf(tree.turnedIn(box.parent)) orelse continue;
             const room = item.measured.available_height;
-            if (!std.math.isNan(room) and room != turned.roomAround(tree, self.ctx.viewport, box.parent)) try self.markLayout(box.parent);
+            if (std.math.isNan(room) or room == turned.roomAround(tree, self.ctx.viewport, box.parent)) continue;
+            // (Nobody may ask that again.)
+            item.measured.available_height = std.math.nan(f64);
+            try self.markLayout(box.parent);
         }
     }
 
