@@ -3421,6 +3421,8 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     };
     const indent = computed.get(.text_indent);
     out.text_indent = try calculations.size(if (indent == .indent) indent.indent.offset else indent);
+    out.indent_hangs = indent == .indent and indent.indent.flags.hanging;
+    out.indents_each = indent == .indent and indent.indent.flags.each_line;
     out.text_align = switch (computed.keyword(.text_align)) {
         .end => .end,
         .left, ._webkit_left => .left,

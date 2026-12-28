@@ -4541,6 +4541,8 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.letter_spacing = parent.letter_spacing;
     style.word_spacing = parent.word_spacing;
     style.text_indent = parent.text_indent;
+    style.indent_hangs = parent.indent_hangs;
+    style.indents_each = parent.indents_each;
     if (parent.text_indent.step_count != 0) {
         style.steps = parent.steps;
         style.step_count = parent.step_count;

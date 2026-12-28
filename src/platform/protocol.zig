@@ -2279,6 +2279,10 @@ pub const LayoutStyle = extern struct {
     /// A rule is for its ::first-line (`LayoutSource.onFirstLine`).
     has_first_line: bool = false,
     text_indent: LayoutLength = LayoutLength.fixed(0),
+    /// `hanging`: the lines have it that have none without the word, and the others none.
+    indent_hangs: bool = false,
+    /// `each-line`: a line behind a forced break has it as the first one.
+    indents_each: bool = false,
     text_align: TextAlign = .start,
     /// Of the last line of a block, and of one that a line break ends.
     text_align_last: TextAlignLast = .auto,
