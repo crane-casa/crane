@@ -134,6 +134,33 @@ fn contextGoes(pages_in: PagesIn) !void {
     }
 }
 
+test "what a page sends as its context goes, or its tab, arrives where the network is slow" {
+    for (all_ways) |pages_in| {
+        errdefer std.debug.print("the pages have {t}\n", .{pages_in});
+        try sentSlowly(pages_in);
+    }
+}
+
+fn sentSlowly(pages_in: PagesIn) !void {
+    var fx: events.Fixture = .{ .own_processes = pages_in == .processes, .close_wait_ms = give_up.floor_ms };
+    try fx.start(.{}, &pages);
+    defer fx.stop();
+    const browser: Tab = .browser(&fx);
+    for ([_][]const u8{ "Target.disposeBrowserContext", "Target.closeTarget" }) |method| {
+        errdefer std.debug.print("{s}\n", .{method});
+        const context = if (std.mem.eql(u8, method, "Target.disposeBrowserContext")) cdp.stringAt(try browser.ok("Target.createBrowserContext", .{}), "browserContextId").? else null;
+        const page = try Tab.first(&fx).opened("/tells?2", context);
+        // No request of the page leaves sooner than this, and its Browser is through with its end long before.
+        _ = try page.ok("Network.enable", .{});
+        _ = try page.ok("Network.emulateNetworkConditions", .{ .offline = false, .latency = 1000, .downloadThroughput = -1, .uploadThroughput = -1 });
+        _ = if (context) |id| try browser.ok(method, .{ .browserContextId = id }) else try browser.ok(method, .{ .targetId = page.target });
+        for (States[0].tells) |name| {
+            if (!fx.site.awaitAsked(try page.format("{s}?2", .{name}))) return error.ThePageHeardNothing;
+        }
+        testing.allocator.free(try fx.site.takeAsked(testing.allocator));
+    }
+}
+
 test "who asks for the script that keeps a page from its end stops none of the handlers of that end" {
     var fx: events.Fixture = .{ .close_wait_ms = give_up.floor_ms };
     try fx.start(.{}, &pages);

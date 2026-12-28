@@ -389,7 +389,11 @@ pub const Fixture = struct {
         if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {
             @field(options, "unread_limit") = limit;
         };
-        if (self.close_wait_ms) |wait| options.close_wait_ms = wait;
+        if (self.close_wait_ms) |wait| {
+            options.close_wait_ms = wait;
+            // What its handlers send has as long to leave.
+            if (@hasField(browser_mod.BrowserConfig, "send_wait_ms")) @field(options.context_config, "send_wait_ms") = @intCast(wait);
+        }
         self.server = try devtools.Server.start(allocator, options);
         errdefer self.server.stop();
         const arena = self.arena_state.allocator();
