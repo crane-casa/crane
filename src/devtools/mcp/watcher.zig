@@ -10,6 +10,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const Session = @import("session.zig").Session;
+const Client = @import("client.zig").Client;
 const LocalLink = @import("../server.zig").LocalLink;
 const Request = @import("protocol.zig").Request;
 const Feed = @import("feed.zig").Feed;
@@ -27,6 +28,8 @@ pub const Watcher = struct {
     clock: TickClock,
     /// Held by whoever uses the session: a message of a client's while it is handled, and this thread while it looks.
     lock: std.Io.Mutex = .init,
+    /// How many wait for it.
+    wanting: std.atomic.Value(u32) = .init(0),
     /// Who has subscribed to what.
     feed: Feed,
     /// Told, without any of the locks, that a subscriber has something to take. The transport's.
@@ -77,6 +80,8 @@ pub const Watcher = struct {
     }
 
     pub fn acquire(self: *Watcher) void {
+        _ = self.wanting.fetchAdd(1, .acq_rel);
+        defer _ = self.wanting.fetchSub(1, .acq_rel);
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
     }
 
@@ -112,6 +117,27 @@ pub const Watcher = struct {
         if (idle) |its| its.run(its.context) catch return error.Cancelled;
         if (most_ms <= 0 or self.stopping.load(.acquire)) return;
         futexIo().futexWaitTimeout(u32, &self.looked.raw, seen, .{ .duration = .{ .raw = .fromMilliseconds(@min(most_ms, longest_rest_ms)), .clock = .awake } }) catch {};
+    }
+
+    /// For a tool that waits for an answer, or for something that it looks for itself: the lock is given back until a page says
+    /// something, or for `ms`, 0 for no longer than others want it.
+    pub fn turns(self: *Watcher) Client.Turns {
+        return .{
+            .context = self,
+            .give = struct {
+                fn give(context: *anyopaque, ms: i64) void {
+                    const watcher: *Watcher = @ptrCast(@alignCast(context));
+                    // An answer that somebody hands over from here on ends the wait.
+                    const moment = watcher.link.now();
+                    watcher.release();
+                    defer watcher.acquire();
+                    if (watcher.stopping.load(.acquire)) return;
+                    if (ms > 0) watcher.link.awaitMessage(moment, @as(u64, @intCast(ms)) * std.time.ns_per_ms);
+                    // A lock goes to whoever is quick, and the pages may speak all the time: who waited has it first.
+                    if (watcher.wanting.load(.acquire) != 0) platform.sleepThread(std.time.ns_per_ms);
+                }
+            }.give,
+        };
     }
 
     /// Calls that rest look again: one of them was taken back.

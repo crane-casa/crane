@@ -159,12 +159,15 @@ pub const Response = struct {
         try out.appendSlice(self.arena, self.downloads);
         // The page's emulation, in McpResponse's order.
         if (self.page) |page| try emulationLines(self.arena, &page.emulation, &out);
-        if (self.page) |page| if (!page.closed) if (page.dialog) |dialog| {
+        if (self.page) |page| if (!page.closed) if (page.standsIn()) |holder| {
+            const dialog = holder.dialog.?;
+            // Another page's has to be answered there (`Page.held_by`).
+            const on, const with = if (holder == page) .{ "", "" } else .{ try std.fmt.allocPrint(self.arena, " on page {d}", .{holder.id}), try std.fmt.allocPrint(self.arena, " with pageId {d}", .{holder.id}) };
             const default_value = if (std.mem.eql(u8, dialog.type, "prompt"))
                 try std.fmt.allocPrint(self.arena, " (default value: \"{s}\")", .{dialog.default_prompt})
             else
                 "";
-            try out.append(self.arena, try std.fmt.allocPrint(self.arena, "# Open dialog\n{s}: {s}{s}.\nCall handle_dialog to handle it before continuing.", .{ dialog.type, dialog.message, default_value }));
+            try out.append(self.arena, try std.fmt.allocPrint(self.arena, "# Open dialog{s}\n{s}: {s}{s}.\nCall handle_dialog{s} to handle it before continuing.", .{ on, dialog.type, dialog.message, default_value, with }));
         };
         if (self.include_pages) try self.pagesSection(session, &out);
         if (self.snapshot_file) |file| {
@@ -251,11 +254,13 @@ pub const Response = struct {
             if (e.forced_colors) |value| try o.put(a, "forcedColors", .{ .string = value });
             if (e.prefers_contrast) |value| try o.put(a, "prefersContrast", .{ .string = value });
             if (e.prefers_reduced_motion) |value| try o.put(a, "prefersReducedMotion", .{ .string = value });
-            if (!page.closed) if (page.dialog) |dialog| {
+            if (!page.closed) if (page.standsIn()) |holder| {
+                const dialog = holder.dialog.?;
                 var d: std.json.ObjectMap = .empty;
                 try d.put(a, "type", .{ .string = dialog.type });
                 try d.put(a, "message", .{ .string = dialog.message });
                 try d.put(a, "defaultValue", .{ .string = dialog.default_prompt });
+                if (holder != page) try d.put(a, "pageId", .{ .integer = holder.id });
                 try o.put(a, "dialog", .{ .object = d });
             };
         }
