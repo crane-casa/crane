@@ -1315,7 +1315,8 @@ const FinalizeItem = struct {
 };
 
 /// dom.navigation_api.entriesRemoved for a traversable, by id, in a task on
-/// its loop. Not queued (no loop, no memory): no dispose event fires.
+/// its loop, once the kept pages of the entries that are gone have gone too.
+/// Not queued (no loop, no memory): no dispose event fires.
 const EntriesRemovedTask = struct {
     navigables: *Navigables,
     top_id: u64,
@@ -1337,8 +1338,19 @@ const EntriesRemovedTask = struct {
         const navigables = self.navigables;
         const id = self.top_id;
         self.allocator.destroy(self);
+        {
+            // The pages of theirs that the back/forward cache keeps go, as with a push of another document.
+            const top = navigables.byId(id) orelse return;
+            const history = top.joint_history orelse return;
+            if (top.getActiveWindow()) |window| dom.bfcache.pruneIn(@ptrCast(@alignCast(window)), @ptrCast(top), @ptrCast(history), &hasDocumentState);
+        }
         const top = navigables.byId(id) orelse return;
         dom.navigation_api.entriesRemoved(@ptrCast(top));
+    }
+
+    fn hasDocumentState(context: *anyopaque, document_state: u64) bool {
+        const history: *JointHistory = @ptrCast(@alignCast(context));
+        return history.hasDocumentState(document_state);
     }
 
     fn drop(context: ?*anyopaque) void {

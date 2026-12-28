@@ -24,10 +24,11 @@ const host_bridge = @import("host_bridge.zig");
 const JointHistory = joint_history.JointHistory;
 const Description = joint_history.Description;
 
-/// How many entries a page may have the browser hold, and how many bytes for them: more than any
-/// history has (its own limits are lower), so what goes past them is no history.
-pub const max_entries = 4096;
+/// How many bytes a page may have the browser hold for its history, `entry_cost` for each entry beside its own: more than any
+/// history has, so what goes past them is none. A tab keeps `joint_history.max_steps` steps, and a page has as many entries in one as it has frames.
 pub const max_bytes = 256 * 1024 * 1024;
+/// About what the lists of `Held` take for one entry.
+const entry_cost = 128;
 
 /// What has changed of a tab's session history since the last word of it.
 pub const HistoryChange = struct {
@@ -45,7 +46,7 @@ pub const HistoryChange = struct {
     pub const Entry = struct { id: u64, bytes: []const u8 };
 
     pub fn wireCheck(self: *const HistoryChange) bool {
-        return self.order.len <= max_entries and self.entries.len <= self.order.len;
+        return self.entries.len <= self.order.len;
     }
 };
 
@@ -139,7 +140,7 @@ pub const Held = struct {
         for (change.order) |id| {
             if (seen.getOrPutAssumeCapacity(id).found_existing) return error.Malformed;
             const said: []const u8 = entries.get(id) orelse if (self.entries.get(id)) |before| before else return error.Malformed;
-            bytes += said.len;
+            bytes += entry_cost + said.len;
         }
         for (change.entries) |said| if (!seen.contains(said.id)) return error.Malformed;
         if (bytes > max_bytes) return error.Malformed;
