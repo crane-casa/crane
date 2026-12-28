@@ -93,8 +93,12 @@ Medians of five starts, small pages, each of a site of its own, all processes of
 | reading `document.cookie`, microseconds | 0.57 | 0.15 | 1.70 | not asked | not asked |
 | `fetch()` of 200 bytes from the same machine, microseconds | 87 | 109 | 1,180 | not asked | not asked |
 | a page of 181 files, millions of instructions, the system's among them | 436 | 455 | 4,379 | 13,832 | 3,222 (Crane there 505) |
+| a service worker that runs, MB more | 6.2; its own 1.7 | 7.9; its own 2.4 | 3.2; its own 2.3 | 19.0; its own 17.4 | not asked |
+| a `fetch()` that a service worker answers, thousands of instructions, without the system's | 349 | 405 | 2,257 | not asked | not asked |
 
 "Copied" is what the trial is to show: it is worked out from the contents of the waiting process's memory.
+
+A service worker: a second page, of a site of its own, whose worker has answered a fetch of it, against the same page without one. "Its own" is what comes from no file; the rest is the program's code that it is the first to touch. In Chrome it runs in the page's process, in Firefox and in Crane with processes in another one. Without work it ends after half a minute, and its process with it.
 
 **On macOS** a process of its own costs more than on Linux: 8.5 MB for a small page, of which the engine's heap has 2.2, Crane's and the engine's own blocks 2.5, and what Apple's libraries write as they start 1. It was 12 before the constants stopped being written at each start (GitHub #1219) and before such a process had one pool of blocks for all processors (`MallocSpaceEfficient`). Footprint of all processes, medians, small pages, each of a site of its own:
 

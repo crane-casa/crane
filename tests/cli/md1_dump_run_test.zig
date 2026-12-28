@@ -235,8 +235,11 @@ test "runDump: a page that goes for a document which never comes is dumped as it
     const site = try Site.start(testing.allocator, &.{
         .{ .path = "/nothing", .status = 204 },
         .{ .path = "/slow", .hang = true },
+        .{ .path = "/asked", .count_of = "/slow" },
         .{ .path = "/one", .body = "<!doctype html><h1>One</h1><script>onload = () => { location = '/nothing'; };</script>" },
-        .{ .path = "/two", .body = "<!doctype html><h1>Two</h1><script>onload = () => { location = '/slow'; setTimeout(() => stop(), 20); };</script>" },
+        // (It stops the load once the server has been asked.)
+        .{ .path = "/two", .body = "<!doctype html><h1>Two</h1><script>const before = new XMLHttpRequest();" ++
+            "onload = async () => { before.open('GET', '/asked', false); before.send(); location = '/slow'; while (await (await fetch('/asked')).text() === before.responseText) {} stop(); };</script>" },
     });
     defer site.stop();
     const one = try site.url(testing.allocator, "/one");
