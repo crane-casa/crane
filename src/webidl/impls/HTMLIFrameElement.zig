@@ -3576,6 +3576,16 @@ fn startFetch(record: *Navigation) void {
         if (commitsSynchronously(record)) return commitPopulatedResponse(record.navigables, record.id, .synchronous);
         return queueCommit(record);
     }
+    // The address of a new tab, which the browser serves itself: an empty page,
+    // as a new tab's about:blank is (GitHub #2027). HTML "attempt to create a
+    // non-fetch scheme document" step 4 leaves it to a browser which of these
+    // schemes it has something to show for. Whoever drives the browser goes
+    // there, and the history of a tab that was there; for a page it is another
+    // program's address, as every other of the scheme is (`handOff` below).
+    if (navigate_steps.isNewTabPage(url) and (record.browser_initiated or record.traversal_entry != 0) and record.integration.iframe_element == null) {
+        record.response = htmlResponse(allocator, url, "") catch navigation_fetch.networkErrorResult(allocator, url) catch return endNavigation(record.navigables, record.id);
+        return queueCommit(record);
+    }
 
     // Deviation, stated: a frame's navigation to a URL that two of its
     // ancestors already show, fragments excluded, is canceled here, as the
