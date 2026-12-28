@@ -1519,6 +1519,8 @@ const Moving = struct {
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, piece));
             try places.append(self.scratch, here);
             here = one.to;
+            // (What the box is in may have a header above that, and the box itself one in it.)
+            if (self.filling.list.repeats.items.len != 0) here.y = self.filling.list.headroom(i);
         }
         try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, @min(remains, runner.ends[unit.link].y - here.y)));
         try places.append(self.scratch, here);
@@ -1528,7 +1530,21 @@ const Moving = struct {
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, 0));
             try places.append(self.scratch, here);
         }
+        for (self.filling.list.repeats.items) |*one| if (one.table == i) try self.repeatHeader(all, one);
         try self.keepPieces(unit.box, rects.items, places.items, .{ .x = unit.x, .y = unit.top });
+    }
+
+    /// The header of a table is on each sheet that begins with some of what is behind it in the table.
+    noinline fn repeatHeader(self: *Moving, all: []const column_units.Break, one: *const column_units.List.Repeat) Allocator.Error!void {
+        const units = self.filling.list.units.items;
+        const table = &units[one.table];
+        try self.filling.learn();
+        const begins = self.filling.runner.places[self.filling.begun.get(one.header) orelse return];
+        for (all) |*own| if (own.unit > one.last and own.unit <= table.link) {
+            const y = self.filling.list.headroom(one.table);
+            const by = self.filling.absolute(.{ .row = own.to.row, .column = own.to.column, .y = y }) - self.filling.absolute(begins);
+            try self.tree.sheets.?.repeat(one.header, by);
+        };
     }
 
     /// Whether the box that begins with unit `i` does not go on to the end of a column that ends above unit `next`: a group of rows between two of them, and

@@ -147,6 +147,17 @@ test "a fixed box is on every sheet, and what is higher than one goes on from on
     try expect("<div t=a style=\"height:10px\"></div><div t=b style=\"display:inline-block;width:10px;height:250px;vertical-align:top\"></div><div t=c style=\"height:10px\"></div>", "a=0:0,0,200,10 c=3:0,50,200,10 b=1:0,0,10,100 b=2:0,0,10,100 b=3:0,0,10,50 4");
 }
 
+test "the header of a table is on each sheet that the table goes on on" {
+    const style = "style=\"padding:0;height:30px\"";
+    const table = "<table t=t style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:20px\"></td></tr></thead><tbody>" ++
+        "<tr><td t=a " ++ style ++ "></td></tr><tr><td t=b " ++ style ++ "></td></tr><tr><td t=c " ++ style ++ "></td></tr></tbody></table><div t=d style=\"height:10px\"></div>";
+    try expect(table, "t=0:0,0,100,80 t=1:0,0,100,50 d=1:0,50,200,10 h=0:0,0,100,20 h=1:0,0,100,20 a=0:0,20,100,30 b=0:0,50,100,30 c=1:0,20,100,30 2");
+    // None is alone at the end of a sheet.
+    try expect("<div t=e style=\"height:75px\"></div>" ++ table, "e=0:0,0,200,75 t=1:0,0,100,80 t=2:0,0,100,50 d=2:0,50,200,10 h=1:0,0,100,20 h=2:0,0,100,20 a=1:0,20,100,30 b=1:0,50,100,30 c=2:0,20,100,30 3");
+    // One that takes more than a quarter of the sheet is there once.
+    try expect("<table style=\"border-spacing:0;width:100px\"><thead t=h><tr><td style=\"padding:0;height:30px\"></td></tr></thead><tbody><tr><td t=a style=\"padding:0;height:50px\"></td></tr><tr><td t=b style=\"padding:0;height:50px\"></td></tr></tbody></table>", "h=0:0,0,100,30 a=0:0,30,100,50 b=1:0,0,100,50 2");
+}
+
 test "a page that is wider than the paper is on larger sheets, if it may be" {
     const page = "<div t=a style=\"width:300px;height:10px\"></div><div t=b style=\"height:120px\"></div>";
     try expect(page, "a=0:0,0,300,10 b=0:0,10,200,90 b=1:0,0,200,30 2");

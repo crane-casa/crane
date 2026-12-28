@@ -168,6 +168,7 @@ pub const Painter = struct {
             for (0..many.count) |n| {
                 self.copy = copies.one(many, @intCast(n));
                 for (at..end) |k| try self.oneOf(order, k, last);
+                if (n != 0 and many.down != null) try self.edgesOfHeader(many.box);
                 try self.replacedBefore(null);
                 try self.outlinesBefore(null);
                 try self.close(0);
@@ -321,7 +322,20 @@ pub const Painter = struct {
         return out;
     }
 
+    /// The borders of a header that is said again, in a table whose cells share theirs.
+    fn edgesOfHeader(self: *Painter, header: Index) Error!void {
+        const table = self.tree.tableOf(header) orelse return;
+        if (!self.tree.collapsing.contains(table)) return;
+        try self.open(try self.under(header));
+        try self.edgesIn(table, header);
+    }
+
     fn tableEdges(self: *Painter, table: Index) Error!void {
+        return self.edgesIn(table, null);
+    }
+
+    /// Of all cells of `table`, or of those in `part` of it.
+    fn edgesIn(self: *Painter, table: Index, part: ?Index) Error!void {
         const Places = struct {
             painter: *const Painter,
 
@@ -332,11 +346,18 @@ pub const Painter = struct {
         const space = self.linesIn(table);
         for (try table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self })) |*strip| {
             const box = self.tree.get(strip.box);
+            if (part) |own| if (!self.isIn(strip.box, own)) continue;
             const node = if (box.html_role == .turned) self.tree.get(box.parent).node else box.node;
             if (node.id == 0) continue;
             const at = space.rect(strip.rect);
             _ = try self.askOf(node, .{ .part = .edge, .box = at, .whole = at, .viewport = self.window(), .side = @intCast(space.side(strip.side)) });
         }
+    }
+
+    fn isIn(self: *const Painter, index: Index, outer: Index) bool {
+        var at = index;
+        while (at != box_tree.none) : (at = self.tree.get(at).parent) if (at == outer) return true;
+        return false;
     }
 
     /// Whether the borders of box `index` are drawn with its table's (`tableEdges`).
@@ -708,9 +729,14 @@ pub const Painter = struct {
         }
         var out: std.ArrayList(Held) = .empty;
         var loose: std.ArrayList(Held) = .empty;
-        if (self.copy) |*copy| try out.append(allocator, .{ .kind = .sheet, .box = copy.n });
         while (around.pop()) |outer| {
             const box = tree.get(outer);
+            // (What is around that is moved is where it is, and holds what is moved.)
+            if (self.copy) |*copy| if (copy.box == outer) {
+                try out.appendSlice(allocator, loose.items);
+                loose.clearRetainingCapacity();
+                try out.append(allocator, .{ .kind = .sheet, .box = copy.n });
+            };
             // (A text has the style of its element, which is around it.)
             if (box.kind == .text) continue;
             if (tree.any_moved and self.matrices().around(outer, .own) != null) {

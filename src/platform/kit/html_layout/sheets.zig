@@ -7,7 +7,7 @@
 //! - Two boxes of nobody's around the root element (`put`). The outer one is the container of columns. The inner one holds what the initial containing block does, so that a box 2,000 px
 //!   down is on the third sheet; what is placed by its bottom is placed on the first one.
 //! - What a browser parts on paper alone: a scroll container, for nobody can scroll there.
-//! - What is seen more than once (`Copies`): a fixed box, on every sheet, and what is higher than a sheet and has no place for a break, a picture mostly, which goes on in the next one.
+//! - What is seen more than once (`Copies`): a fixed box, on every sheet, the header of a table on each that it goes on on, and what is higher than a sheet and has no place for a break, a picture mostly, which goes on in the next one.
 //!
 //! Blink's fragmentainers are the page areas of a PaginatedRootLayoutAlgorithm (pagination_utils.cc), Gecko's an nsPageSequenceFrame with an nsPageFrame for each; both repeat fixed boxes, and move a
 //! picture that is too high for a sheet to one of its own and go on below its last piece. WebKit cuts the page where it has laid it out as on a screen (RenderView::computePageRects
@@ -38,12 +38,16 @@ pub const Sheets = struct {
     /// How many there are.
     count: u32 = 1,
     tall: std.AutoArrayHashMapUnmanaged(Index, Tall) = .empty,
+    /// The headers of tables that are said again, and how much further down each time.
+    headers: std.AutoArrayHashMapUnmanaged(Index, std.ArrayList(f64)) = .empty,
 
     /// What is higher than a sheet has room for and is not parted: which one it begins on, and how many it goes on in.
     pub const Tall = struct { first: u32, more: u32 };
 
     pub fn deinit(self: *Sheets) void {
         self.tall.deinit(self.allocator);
+        for (self.headers.values()) |*all| all.deinit(self.allocator);
+        self.headers.deinit(self.allocator);
     }
 
     /// The layout begins again.
@@ -51,6 +55,13 @@ pub const Sheets = struct {
         self.container, self.page = .{ box_tree.none, box_tree.none };
         self.count = 1;
         self.tall.clearRetainingCapacity();
+        for (self.headers.values()) |*all| all.clearRetainingCapacity();
+    }
+
+    pub fn repeat(self: *Sheets, header: Index, by: f64) Allocator.Error!void {
+        const entry = try self.headers.getOrPut(self.allocator, header);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        try entry.value_ptr.append(self.allocator, by);
     }
 
     pub fn step(self: *const Sheets) f64 {
@@ -83,29 +94,35 @@ pub const Copies = struct {
     tree: *const Tree,
     sheets: *const Sheets,
 
-    /// That is box `box`, with what is in it, on `count` of them; `tall` where it goes on from one to the next, and else it is the same on each.
-    pub const Many = struct { box: Index, count: u32, tall: ?Sheets.Tall = null };
+    /// That is box `box`, with what is in it, on `count` of them; `tall` where it goes on from one to the next, and else it is the same on each: a fixed one on all, and one `down` so far.
+    pub const Many = struct { box: Index, count: u32, tall: ?Sheets.Tall = null, down: ?[]const f64 = null };
 
-    /// How far one of them is from where the layout has it, and what is seen of that; null: all of it.
-    pub const One = struct { n: u32, by: platform.Point, area: ?Rect };
+    /// Number `n` of box `box`: how far it is from where the layout has it, and what is seen of that; null: all of it.
+    pub const One = struct { box: Index, n: u32, by: platform.Point, area: ?Rect };
 
     pub fn of(self: Copies, index: Index) ?Many {
         const tree = self.tree;
-        const has_tall = self.sheets.tall.count() != 0;
-        if (!tree.has_fixed and !has_tall) return null;
+        const sheets = self.sheets;
+        const has_tall = sheets.tall.count() != 0;
+        const has_headers = sheets.headers.count() != 0;
+        if (!tree.has_fixed and !has_tall and !has_headers) return null;
         var out: ?Many = null;
         var at = index;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
-            if (tree.get(at).out_of_flow == .fixed) out = .{ .box = at, .count = self.sheets.count };
-            if (out == null and has_tall) if (self.sheets.tall.get(at)) |tall| {
+            if (tree.get(at).out_of_flow == .fixed) out = .{ .box = at, .count = sheets.count };
+            if (out != null) continue;
+            if (has_tall) if (sheets.tall.get(at)) |tall| {
                 out = .{ .box = at, .count = tall.more + 1, .tall = tall };
+            };
+            if (has_headers) if (sheets.headers.get(at)) |all| if (all.items.len != 0) {
+                out = .{ .box = at, .count = @intCast(all.items.len + 1), .down = all.items };
             };
         }
         return out;
     }
 
     pub fn one(self: Copies, many: Many, n: u32) One {
-        const down = @as(f64, @floatFromInt(n)) * if (many.tall == null) self.sheets.step() else self.sheets.gap;
+        const down = if (many.down) |all| (if (n == 0) 0 else all[n - 1]) else @as(f64, @floatFromInt(n)) * if (many.tall == null) self.sheets.step() else self.sheets.gap;
         const by = self.tree.page.rect(.{ .y = down });
         const area: ?Rect = if (many.tall) |tall| area: {
             // (Beside what is printed on it is seen as anything else is that sticks out.)
@@ -114,7 +131,7 @@ pub const Copies = struct {
             own.width += 2 * platform.max_layout_length;
             break :area self.tree.page.rect(own);
         } else null;
-        return .{ .n = n, .by = .{ .x = by.x, .y = by.y }, .area = area };
+        return .{ .box = many.box, .n = n, .by = .{ .x = by.x, .y = by.y }, .area = area };
     }
 };
 
