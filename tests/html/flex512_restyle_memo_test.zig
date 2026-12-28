@@ -72,18 +72,19 @@ const steps = 60;
 
 fn pagesAgree() !void {
     if (builtin.mode != .debug) return error.SkipZigTest;
-    const made = try helpers.Page.open();
-    defer made.close();
-    const taken = try helpers.Page.open();
-    defer taken.close();
     var random = std.Random.DefaultPrng.init(testing.random_seed);
-    try made.run(fuzz);
-    try taken.run(fuzz);
     var known: usize = 0;
     for (0..most_rounds) |round| {
         if (round >= rounds and known != 0) break;
         const seed = random.random().int(u32);
         errdefer std.debug.print("seed {d}\n", .{seed});
+        // (Documents of their own: one in which nothing was known for a while asks for it more and more rarely.)
+        const made = try helpers.Page.open();
+        defer made.close();
+        const taken = try helpers.Page.open();
+        defer taken.close();
+        try made.run(fuzz);
+        try taken.run(fuzz);
         var buffer: [64]u8 = undefined;
         const begin = try std.fmt.bufPrint(&buffer, "start({d}); read(false)", .{seed});
         try made.run(begin);
@@ -99,7 +100,7 @@ fn pagesAgree() !void {
             defer testing.allocator.free(b);
             try testing.expectEqualStrings(a, b);
         }
-        known = (try rareOf(taken)).known_restyles;
+        known += (try rareOf(taken)).known_restyles;
     }
     try testing.expect(known != 0);
 }

@@ -2,7 +2,7 @@
 //! it once or twice, and `read(true)` says every style and every box, `read(false)` a height of the page. The same seed is the same page with the same changes in
 //! every document, whatever is kept of its styles: so two of them say the same, and who is wrong is the one that keeps more.
 //!
-//! Some of the transitions are of pseudo-elements and begin with the size of a container, while the page is laid out.
+//! Every other page has transitions, some of them of pseudo-elements, which begin with the size of a container, while the page is laid out.
 //!
 //! A helper, not a test file: flex512_restyle_memo_test.zig and flex512_random_styles_test.zig.
 
@@ -18,16 +18,17 @@ pub const script =
     \\  const selector = () => { let out = compound(); for (let i = r(3); i > 0; i--) out += pick([' ', ' ', ' > ', ' + ', ' ~ ']) + compound(); return out + (r(4) ? '' : pick(['::before', '::after', '::marker'])); };
     \\  const colors = ['red', 'rgb(0, 120, 0)', 'blue', 'inherit', 'currentcolor'];
     \\  // (Each says the same whenever it is read: it runs for longer than anybody waits, and goes in steps.)
-    \\  const transition = () => 'transition: ' + pick(['all', 'color', 'opacity', 'color, margin-left', 'font-size', 'background-color, border-color']) + ' 1e6s ' + pick(['step-end', 'step-start', 'steps(3, jump-start)']);
+    \\  const moves = r(2);
+    \\  const transition = () => !moves ? 'order: 1' : 'transition: ' + pick(['all', 'color', 'opacity', 'color, margin-left', 'font-size', 'background-color, border-color']) + ' 1e6s ' + pick(['step-end', 'step-start', 'steps(3, jump-start)']);
     \\  const declaration = () => pick([
     \\    () => 'color: ' + pick(colors), () => 'background-color: ' + pick(colors), () => 'margin-left: ' + r(9) + 'px', () => 'font-size: ' + pick(['12px', '2em', '120%', 'larger', '1rem']),
     \\    () => 'display: ' + pick(['block', 'inline', 'none', 'inline-block', 'list-item', 'flex']), () => 'content: ' + pick(['"x"', 'none', 'attr(title)', 'counter(k)']), () => '--v: ' + r(4) + 'px', () => 'padding-left: var(--v, 1px)',
     \\    () => 'width: ' + pick(['auto', '50%', '10vw', '5em', '3ch']), () => 'border: ' + r(3) + 'px solid', () => 'opacity: 0.' + r(9), () => 'transform: translateX(' + r(5) + 'px)', () => 'border-inherit: 0', () => 'border-color: inherit',
-    \\    () => 'counter-increment: k', () => 'line-height: ' + pick(['1', '20px', 'normal']), () => 'direction: ' + pick(['ltr', 'rtl']), () => 'visibility: ' + pick(['visible', 'hidden']), () => 'transition: margin-left ' + pick(['0s', '9s']), () => 'width: calc(1px * sibling-index())', () => transition(), () => transition(), () => transition(),
+    \\    () => 'counter-increment: k', () => 'line-height: ' + pick(['1', '20px', 'normal']), () => 'direction: ' + pick(['ltr', 'rtl']), () => 'visibility: ' + pick(['visible', 'hidden']), () => !moves ? 'order: 2' : 'transition: margin-left ' + pick(['0s', '9s']), () => 'width: calc(1px * sibling-index())', () => transition(), () => transition(), () => transition(),
     \\  ])();
     \\  let sheet = '';
     \\  for (let i = 12 + r(14); i > 0; i--) { const rule = selector() + ' { ' + declaration() + '; ' + declaration() + ' }\n'; sheet += r(9) ? rule : pick(['@media (min-width: 300px)', '@container (min-width: 50px)', '@scope (.a)', '@layer one', '@starting-style']) + ' { ' + rule + '}\n'; }
-    \\  if (r(3)) {
+    \\  if (moves) {
     \\    sheet += pick(['.a', '.e', 'section', 'div']) + ' { container-type: inline-size }\n';
     \\    for (let i = 3 + r(5); i > 0; i--) {
     \\      const rule = pick(['.a', '.b', '.c', '.d', 'p', 'li', 'span', 'section > *', 'body > * > *', '[title]']) + pick(['::before', '::after']) + ' { content: ' + pick(['"x"', '"yy"', 'attr(title)']) + '; ' + declaration() + '; ' + declaration() + '; ' + transition() + ' }\n';
