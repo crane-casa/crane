@@ -324,8 +324,32 @@ pub const Writer = struct {
         return if (other < font.file.glyph_count) other else glyph;
     }
 
+    /// `row` with the marks on each letter of Arabic in the order in which they are put onto it: by their combining classes, and before all others those that change the letter (Unicode's UTR #53,
+    /// "Arabic Mark Rendering"), whichever way they are written.
+    fn marksInOrder(self: *Writer, row: []const page_text.Drawn.Letter) Error![]const page_text.Drawn.Letter {
+        const marks = glyphs.arabic_marks;
+        var out: ?[]page_text.Drawn.Letter = null;
+        var from: usize = 0;
+        while (from < row.len) {
+            var end = from;
+            while (end < row.len and marks.classOf(row[end].character) != 0) end += 1;
+            const start = from;
+            from = @max(end, from + 1);
+            if (end < start + 2) continue;
+            const own = out orelse try self.scratch.dupe(page_text.Drawn.Letter, row);
+            out = own;
+            sorting.stable(page_text.Drawn.Letter, own[start..end], {}, struct {
+                fn isBefore(_: void, a: page_text.Drawn.Letter, b: page_text.Drawn.Letter) bool {
+                    return marks.placeOf(a.character) < marks.placeOf(b.character);
+                }
+            }.isBefore);
+        }
+        return out orelse row;
+    }
+
     /// The letters of a line, which stand in it as the text has them. Several that a page's font has one for are one (page_fonts.zig `unitsOfWord`, `ofOne`).
-    fn placeRow(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, all: *std.ArrayList(Placed)) Error!void {
+    fn placeRow(self: *Writer, given: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, all: *std.ArrayList(Placed)) Error!void {
+        const row = try self.marksInOrder(given);
         // Of the letter that marks stand on, with those that do already.
         var base: ?[4]f64 = null;
         // That letter among `all`.
@@ -521,13 +545,14 @@ pub const Writer = struct {
         const font = mark.font orelse return false;
         const gpos = font.file.table("GPOS") catch return false;
         const last = letters.len - 1;
+        const moved = font.file.movedMarks();
         for ([_]usize{ last, under }, [_]glyphs.marks.On{ .mark, .letter }) |at, on| {
             const base = &letters[at];
             if (on == .mark and last == under or base.font != font) continue;
-            const place = glyphs.marks.placeOf(gpos, base.id, mark.id, on) orelse continue;
+            const place = glyphs.marks.placeOf(gpos, base.id, mark.id, on, if (moved) |*its| its else null) orelse continue;
             const em = mark.size / font.file.units_per_em;
-            mark.x = base.x + @as(f64, @floatFromInt(place[0])) * em;
-            mark.y = base.y - @as(f64, @floatFromInt(place[1])) * em;
+            mark.x = base.x + place[0] * em;
+            mark.y = base.y - place[1] * em;
             return true;
         }
         return false;
@@ -703,16 +728,14 @@ pub const Writer = struct {
     }
 
     /// Where the font of the first of the letters has the upper edge of its line under them, below the baseline, and how thick that is (`post`), in em; null where it says nothing.
-    ///
-    /// APPROXIMATION: what a variable font says of it by its axes (`MVAR`) is not read.
     fn underlineOf(placed: []const Placed) ?[2]f64 {
         const file = for (placed) |*letter| {
             if (letter.font) |its| break &its.file;
         } else return null;
         const post = file.table("post") catch return null;
         if (post.len < 12) return null;
-        const place: f64 = @floatFromInt(std.mem.readInt(i16, post[8..10], .big));
-        const thick: f64 = @floatFromInt(std.mem.readInt(i16, post[10..12], .big));
+        const place = @as(f64, @floatFromInt(std.mem.readInt(i16, post[8..10], .big))) + file.metricDelta("undo");
+        const thick = @as(f64, @floatFromInt(std.mem.readInt(i16, post[10..12], .big))) + file.metricDelta("unds");
         return if (thick > 0) .{ -place / file.units_per_em, thick / file.units_per_em } else null;
     }
 
@@ -1138,7 +1161,7 @@ pub const Writer = struct {
             const shown = letter.text.slice();
             self.shown = shown;
             self.has_guessed = false;
-            const turns = letter.turn != 0;
+            const turns = letter.turn != 0 or letter.wider != 1 or letter.taller != 1;
             if (turns) {
                 try run.end();
                 try self.to.add(.transform, turnedAt(letter));
@@ -1168,9 +1191,9 @@ pub const Writer = struct {
 
     fn turnedAt(letter: *const platform.LetterWriter.PlacedLetter) dl.Matrix {
         const way = std.math.degreesToRadians(letter.turn);
-        const c = number(@cos(way));
-        const s = number(@sin(way));
-        return .{ .a = c, .b = s, .c = -s, .d = c, .e = number(letter.x), .f = number(letter.y) };
+        const c = @cos(way);
+        const s = @sin(way);
+        return .{ .a = number(c * letter.wider), .b = number(s * letter.wider), .c = number(-s * letter.taller), .d = number(c * letter.taller), .e = number(letter.x), .f = number(letter.y) };
     }
 
     const Ink = platform.LetterWriter.Ink;

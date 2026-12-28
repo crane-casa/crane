@@ -140,6 +140,12 @@ const pages = [_]struct { []const u8, []const Pixel }{
     // Markers: as wide on the page as a stroke that is so, and where a closed path turns straight back.
     .{ "<svg width=100 height=100><marker id=m refY=5 markerWidth=10 markerHeight=10><rect width=10 height=10 fill=#0000ff /></marker><path d='M0 5H1' vector-effect=non-scaling-stroke stroke=#ff0000 stroke-width=6 marker-start='url(#m)' transform='scale(10)'/></svg>", &.{ .{ 55, 25, 0x0000FF }, .{ 55, 75, 0x0000FF }, .{ 65, 50, 0xFFFFFF } } },
     .{ "<svg width=100 height=100><marker id=m markerWidth=100 markerHeight=50 markerUnits=userSpaceOnUse orient=auto refX=50 refY=50><path d='M50,-5L105,50h-110z' fill=#0000ff /></marker><g marker-start='url(#m)'><path d='M50,0v50z'/><path d='M100,50h-50z'/></g></svg>", &.{ .{ 50, 10, 0x0000FF }, .{ 90, 50, 0x0000FF }, .{ 10, 50, 0xFFFFFF }, .{ 50, 90, 0xFFFFFF } } },
+    // A text that is as long as it says, its letters too.
+    .{ "<svg width=150 height=50 style='font: 40px monospace'><text y=36 textLength=100 lengthAdjust=spacingAndGlyphs>\u{2588}</text></svg>", &.{ .{ 5, 25, 0x000000 }, .{ 95, 25, 0x000000 }, .{ 105, 25, 0xFFFFFF } } },
+    // A length without its unit is one in an attribute, and not in what a variable has for it.
+    .{ "<svg width=100 height=50 style='--a: 40; --b: 40px'><rect width=40 height=20 fill=#0000ff /><rect y=20 width='var(--a)' height=20 fill=#ff0000 /><rect x=50 width='var(--b)' height=20 fill=#0000ff /></svg>", &.{ .{ 20, 10, 0x0000FF }, .{ 20, 30, 0xFFFFFF }, .{ 70, 10, 0x0000FF } } },
+    // The order that fill, stroke and markers are painted in.
+    .{ "<svg width=60 height=60><marker id=m overflow=visible markerUnits=userSpaceOnUse><rect x=-10 y=-10 width=20 height=20 fill=#0000ff /></marker><path d='M20 20H50V50H20z' marker-start='url(#m)' fill=#00ff00 stroke=#ff0000 stroke-width=10 paint-order='stroke markers'/></svg>", &.{ .{ 27, 27, 0x00FF00 }, .{ 17, 17, 0x0000FF }, .{ 40, 17, 0xFF0000 }, .{ 40, 22, 0x00FF00 } } },
     // Gradients: two circles that are one, and an inch of a box; HTML in a foreignObject, which `requiredExtensions` may ask for; the opacity of a part of a text.
     .{ "<svg width=200 height=50><radialGradient id=a r=100 fr=100><stop stop-color=#0000ff /><stop stop-color=#0000ff offset=1 /></radialGradient><rect width=50 height=50 fill='url(#a)'/><linearGradient id=b x2=1in><stop stop-color=#0000ff /><stop offset=1 stop-color=#00ff00 /></linearGradient><rect x=50 width=50 height=50 fill='url(#b)'/><switch><foreignObject x=100 width=50 height=50 requiredExtensions='http://www.w3.org/1999/xhtml'><div style='height: 50px; background: #00ff00'></div></foreignObject><rect x=100 width=50 height=50 fill=#ff0000 /></switch></svg>", &.{ .{ 25, 25, 0x0000FF }, .{ 51, 25, 0x0000FF }, .{ 125, 25, 0x00FF00 } } },
     .{ "<svg width=200 height=50 style='font: 40px monospace'><text y=36>\u{2588}<tspan style='opacity: 0.5'>\u{2588}</tspan></text></svg>", &.{ .{ 10, 25, 0x000000 }, .{ 36, 25, 0x7F7F7F } } },
@@ -196,6 +202,19 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     .{ "<style>dialog { margin: 45px 70px; border: 0; padding: 0; width: 60px; height: 60px; background: #ff0000 } ::backdrop { background: #00ff00 }</style><div style='position: relative; z-index: 9; width: 200px; height: 150px; background: #0000ff'></div><dialog></dialog>", "document.querySelector('dialog').showModal()", &.{ .{ 5, 5, 0x00FF00 }, .{ 100, 75, 0xFF0000 } } },
     .{ "<div id=s style='width: 60px; height: 60px; overflow: hidden'><div style='height: 100px; background: #ff0000'></div><div style='height: 100px; background: #0000ff'></div></div>", "document.querySelector('#s').scrollTop = 70", &.{ .{ 30, 10, 0xFF0000 }, .{ 30, 50, 0x0000FF }, .{ 30, 70, 0xFFFFFF } } },
     .{ "<div style='transform: scale(0)'><dialog style='margin: 0; border: 0; padding: 0; width: 60px; height: 60px; background: #ff0000'></dialog></div>", "document.querySelector('dialog').showModal()", &.{.{ 30, 30, 0xFF0000 }} },
+    // What a drawing has the lengths of the viewport and the colours of the page of: as large as it is shown, and as dark as it is where it is.
+    .{ "<img style='display: block; width: 60px; height: 60px' src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><rect width='50vw' height='50vh' fill='red'/></svg>\">", "", &.{ .{ 25, 25, 0xFF0000 }, .{ 35, 35, 0xFFFFFF } } },
+    .{ "<style>div { width: 60px; height: 60px; background: url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>%3Cstyle>rect { fill: red } @media (prefers-color-scheme: dark) { rect { fill: blue } }%3C/style><rect width='60' height='60'/></svg>\") }</style><div></div><div style='color-scheme: dark'></div>", "", &.{ .{ 30, 30, 0xFF0000 }, .{ 30, 90, 0x0000FF } } },
+    // Two turns about two axes, in one space: the outer one is of a box that is positioned, or that an animation turns.
+    .{ "<style>.f { position: absolute; top: 0; left: 50px; width: 40px; height: 40px; transform: rotateY(180deg); transform-style: preserve-3d } .b { background: linear-gradient(90deg, #ff0000 50%, #0000ff 50%); transform: rotateY(180deg); position: absolute; top: 0; left: 0; width: 60px; height: 60px; backface-visibility: hidden }</style><div class=f><div class=b></div></div>", "", &.{ .{ 35, 30, 0xFF0000 }, .{ 85, 30, 0x0000FF }, .{ 100, 30, 0xFFFFFF } } },
+    .{ "<style>.f { width: 40px; height: 40px; transform-style: preserve-3d } .b { background: linear-gradient(90deg, #ff0000 50%, #0000ff 50%); transform: translateX(-60px); position: absolute; top: 0; left: 0; width: 60px; height: 40px }</style><div class=f><div class=b></div></div>", "document.querySelector('.f').animate([{ transform: 'rotate(180deg)' }, { transform: 'rotate(180deg)' }], 1e6).currentTime = 100", &.{ .{ 55, 30, 0x0000FF }, .{ 85, 30, 0xFF0000 } } },
+    // A box in two columns that is moved is so in pieces, and what is around it is one: inverted once.
+    .{ "<div style='background: #ffff00; width: 100px; height: 60px; backdrop-filter: invert(1)'><div style='columns: 2; column-gap: 0; width: 100px; height: 30px; column-fill: auto'><div style='height: 60px; transform: translateX(5px); background: #00ff00'></div></div></div>", "", &.{ .{ 25, 15, 0x00FF00 }, .{ 25, 45, 0xFFFF00 } } },
+    .{ "<div style='background: #ff0000; width: 100px; height: 60px'><div style='width: 100px; height: 60px; backdrop-filter: invert(1)'><div style='columns: 2; column-gap: 0; width: 100px; height: 30px; column-fill: auto'><div style='height: 60px; transform: translateX(5px); background: #00ff00'></div></div></div></div>", "", &.{ .{ 25, 15, 0x00FF00 }, .{ 25, 45, 0x00FFFF } } },
+    // A page that is a drawing shows what is in its svg element.
+    .{ "<iframe style='border: 0; display: block; width: 100px; height: 100px' src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><rect width='100' height='100' fill='red'/></svg>\"></iframe>", "", &.{ .{ 20, 20, 0xFF0000 }, .{ 60, 60, 0xFFFFFF } } },
+    // An image without its address shows nothing.
+    .{ "<svg style='display: block' width=60 height=60><rect width=60 height=60 fill=#0000ff /><image width=60 height=60 href=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'><rect width='60' height='60' fill='red'/></svg>\" /></svg>", "document.querySelector('image').removeAttribute('href')", &.{.{ 30, 30, 0x0000FF }} },
     // An element that shows a picture from now on.
     .{ "<style>#t { content: none } #t.is { content: url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'><rect width='60' height='60' fill='red'/></svg>\") }</style><div id=t>this is not seen</div>", "const t = document.querySelector('#t'); t.offsetWidth; t.className = 'is'", &.{ .{ 30, 5, 0xFF0000 }, .{ 30, 55, 0xFF0000 }, .{ 90, 30, 0xFFFFFF } } },
     .{ "<canvas width=60 height=60 style='display: block'></canvas>", "const to = document.querySelector('canvas').getContext('2d'); to.fillStyle = '#ff0000'; to.fillRect(10, 10, 20, 20); to.globalAlpha = 0.5; to.fillRect(40, 10, 10, 10)", &.{ .{ 5, 5, 0xFFFFFF }, .{ 20, 20, 0xFF0000 }, .{ 45, 15, 0xFF7F7F } } },
@@ -208,6 +227,7 @@ fn wrongPixels(page: helpers.Page, markup: []const u8, script: []const u8, pixel
     defer testing.allocator.free(write);
     try page.run(write);
     if (script.len != 0) {
+        try page.settle();
         const steps = try std.fmt.allocPrint(testing.allocator, "{{ {s} }}", .{script});
         defer testing.allocator.free(steps);
         try page.run(steps);
@@ -367,6 +387,8 @@ fn joinedLetters() !void {
     for ([_][2][]const u8{
         .{ "\u{62A}\u{641}\u{627}\u{62D}\u{629}", "<b>\u{62A}</b><b>\u{641}</b><i><b>\u{627}</b></i><b>\u{62D}</b>\u{629}" },
         .{ "\u{639}\u{644}\u{627}\u{639}", "\u{639}<b>\u{644}</b>\u{627}\u{639}" },
+        // (Two marks on one letter, written the one way and the other.)
+        .{ "\u{628}\u{654}\u{670}", "\u{628}\u{670}\u{654}" },
         .{ "\u{639}\u{639}\u{639}", "\u{639}\u{200D}<b>\u{200D}\u{639}\u{200D}</b>\u{200D}\u{639}" },
     }) |row| {
         const whole: Word = try .of(page, row[0]);

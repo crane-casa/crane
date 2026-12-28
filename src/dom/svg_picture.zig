@@ -510,20 +510,45 @@ pub const Painter = struct {
         var room: canvas_path.Path = .{};
         defer room.deinit(drawing.allocator);
         const commands = (try drawing.commandsOf(node, kind, style, &room)) orelse return;
-        // 13.8: "paint-order: normal: the element is painted with the standard order of painting operations: the fill is painted first, then its stroke and finally its markers".
-        const stroke_first = strokeIsFirst(style);
-        if (stroke_first) try self.stroke(node, style, commands);
-        // "line elements are never filled" (10.5).
-        if (kind != .line) if (try self.paintOf(node, style, .fill, .fill_opacity)) |with| {
-            const path = try box_paint.pathOf(self.to, commands);
-            const rule = if (self.as_clip) style.keyword(.clip_rule) else style.keyword(.fill_rule);
-            try self.to.add(.fill_path, .{ .path = path, .rule = if (rule == .evenodd) .evenodd else .nonzero, .paint = with });
+        for (paintOrder(style)) |part| switch (part) {
+            // "line elements are never filled" (10.5).
+            .fill => if (kind != .line) if (try self.paintOf(node, style, .fill, .fill_opacity)) |with| {
+                const path = try box_paint.pathOf(self.to, commands);
+                const rule = if (self.as_clip) style.keyword(.clip_rule) else style.keyword(.fill_rule);
+                try self.to.add(.fill_path, .{ .path = path, .rule = if (rule == .evenodd) .evenodd else .nonzero, .paint = with });
+            },
+            .stroke => try self.stroke(node, style, commands),
+            .markers => if (!self.in_marker) try self.markers(node, kind, style),
         };
-        if (!stroke_first) try self.stroke(node, style, commands);
-        if (!self.in_marker) try self.markers(node, kind, style);
     }
 
-    /// The markers of a shape (13.7), over its stroke.
+    const Part = enum { fill, stroke, markers };
+
+    /// 13.8: "paint-order: normal: the element is painted with the standard order of painting operations: the fill is painted first, then its stroke and finally its markers", and those that are named come
+    /// before the others.
+    fn paintOrder(style: *const ComputedStyle) [3]Part {
+        const value = style.get(.paint_order);
+        var names = std.mem.tokenizeScalar(u8, switch (value) {
+            .keyword => |keyword| keyword.name(),
+            .text => |text| text.bytes,
+            else => "",
+        }, ' ');
+        var out: [3]Part = undefined;
+        var count: usize = 0;
+        while (names.next()) |name| if (std.meta.stringToEnum(Part, name)) |part| {
+            out[count] = part;
+            count += 1;
+            if (count == out.len) return out;
+        };
+        const named = count;
+        for (std.enums.values(Part)) |part| if (std.mem.indexOfScalar(Part, out[0..named], part) == null) {
+            out[count] = part;
+            count += 1;
+        };
+        return out;
+    }
+
+    /// The markers of a shape (13.7).
     fn markers(self: *Painter, node: *NodeBase, kind: svg_geometry.Kind, style: *const ComputedStyle) Error!void {
         const drawing = self.drawing;
         const all = try drawing.markersOf(node, kind, style);
@@ -554,9 +579,9 @@ pub const Painter = struct {
         const element = node.instance();
         const image = image_sources.svgPicture(element) orelse try picturing.broughtBy(element) orelse return;
         const document = node.documentInstance() orelse return;
-        const as_stored = picturing.as_stored;
-        picturing.as_stored = style.keyword(.image_orientation) == .none;
-        defer picturing.as_stored = as_stored;
+        const before = .{ picturing.as_stored, picturing.is_dark };
+        picturing.as_stored, picturing.is_dark = .{ style.keyword(.image_orientation) == .none, style.flags.used_color_scheme == .dark };
+        defer picturing.as_stored, picturing.is_dark = before;
         const own = try picturing.imageOf(element, image, document, self.to) orelse return;
         const around = (try self.drawing.bounds(node, .identity, .{ .fill = true })) orelse return;
         const box: Rect = .{ .x = around.left, .y = around.top, .width = around.right - around.left, .height = around.bottom - around.top };
@@ -641,9 +666,9 @@ pub const Painter = struct {
             const turn = letter.rotation(text.mode);
             const way = std.math.degreesToRadians(turn);
             // From where its place is, with its own up as up: its baseline, and one that stands upright in a vertical line has that in its middle.
-            const down = if (letter.upright) (letter.advance + run.ascent - run.descent) / 2 else run.drop;
+            const down = if (letter.upright) (letter.advance + letter.longer * (run.ascent - run.descent)) / 2 else run.drop;
             const across = if (letter.upright) (run.ascent - run.descent) / 2 - run.drop - run.size / 2 else 0;
-            all[count] = .{ .text = .from(own), .x = letter.x + across * @cos(way) - down * @sin(way), .y = letter.y + across * @sin(way) + down * @cos(way), .turn = turn };
+            all[count] = .{ .text = .from(own), .x = letter.x + across * @cos(way) - down * @sin(way), .y = letter.y + across * @sin(way) + down * @cos(way), .turn = turn, .wider = if (letter.upright) 1 else letter.longer, .taller = if (letter.upright) letter.longer else 1 };
             count += 1;
         }
         if (count == 0) return;
@@ -680,9 +705,8 @@ pub const Painter = struct {
     }
 
     fn strokeIsFirst(style: *const ComputedStyle) bool {
-        const value = style.get(.paint_order);
-        if (value == .decoration_keywords and value.decoration_keywords.count != 0) return value.decoration_keywords.items[0] == .stroke;
-        return value == .keyword and value.keyword == .stroke;
+        const order = paintOrder(style);
+        return std.mem.indexOfScalar(Part, &order, .stroke).? < std.mem.indexOfScalar(Part, &order, .fill).?;
     }
 
     fn stroke(self: *Painter, node: *NodeBase, style: *const ComputedStyle, commands: []const canvas_path.Command) Error!void {

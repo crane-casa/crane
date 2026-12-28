@@ -71,6 +71,8 @@ pub const Picturing = struct {
     /// The ones that are as they are in their files, and whether those are asked for now: `image-orientation: none` (CSS Images 3 5.1).
     stored: std.AutoHashMapUnmanaged(*const anyopaque, ?u32) = .empty,
     as_stored: bool = false,
+    /// The used color scheme of the box that is painted: what a drawing in it is shown on.
+    is_dark: bool = false,
     /// Those that a style names with an element of them, which is no mask: each is a picture as well.
     // tombstones: short-lived - one picture's, in its arena.
     named: std.AutoHashMapUnmanaged(*const svg_resources.Resource, *DrawingFile) = .empty,
@@ -273,6 +275,8 @@ pub const Picturing = struct {
         const as_stored = self.as_stored;
         self.as_stored = false;
         defer self.as_stored = as_stored;
+        // (A document that several pictures name a part of is no picture of a size.)
+        if (file.file != null) style_engine.setDrawing(file.document.get() orelse return, .{ .width = at.width, .height = at.height }, self.is_dark, documentOf(file.owner) orelse file.owner) catch return error.OutOfMemory;
         const its = (svg_geometry.Drawing.beginFile(allocator, root, .{ at.width, at.height }, file.file != null, self.drawing_host) catch return error.OutOfMemory) orelse return;
         defer its.end();
         try to.add(.clip_rect, .{ .shape = .{ .rect = at } });
@@ -520,9 +524,9 @@ pub fn paint(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
 }
 
 fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
-    const as_stored = asked.picturing.as_stored;
-    asked.picturing.as_stored = style.keyword(.image_orientation) == .none;
-    defer asked.picturing.as_stored = as_stored;
+    const before = .{ asked.picturing.as_stored, asked.picturing.is_dark };
+    asked.picturing.as_stored, asked.picturing.is_dark = .{ style.keyword(.image_orientation) == .none, style.flags.used_color_scheme == .dark };
+    defer asked.picturing.as_stored, asked.picturing.is_dark = before;
     var it = asked.styled(style);
     const control = if (asked.pseudo == null) control_paint.kindOf(asked.node) else null;
     if (control != null) {

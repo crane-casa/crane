@@ -102,6 +102,8 @@ pub const Letter = struct {
     x: f64 = 0,
     y: f64 = 0,
     turn: f64 = 0,
+    /// By how much it is longer on the line than its font has it (`lengthAdjust: spacingAndGlyphs`).
+    longer: f64 = 1,
     /// Off the end of its path: it is drawn nowhere.
     hidden: bool = false,
 
@@ -496,6 +498,7 @@ const Setter = struct {
             for (letters, along) |*letter, *at| {
                 at.* = least + (at.* - least) * scale;
                 letter.advance *= scale;
+                letter.longer *= scale;
             }
         } else {
             // "Each resolved descendant node is treated as if it were a single typographic character".
@@ -662,6 +665,7 @@ test "textLength spreads the letters, or stretches them, and what is behind goes
     try set(testing.allocator, &stretched, &.{.{ .end = 4, .length = 100, .stretches = true }}, .horizontal);
     try expectAt(&stretched, &.{ .{ 0, 0 }, .{ 25, 0 }, .{ 50, 0 }, .{ 75, 0 } });
     try testing.expectEqual(25, stretched[3].advance);
+    try testing.expectEqual(2.5, stretched[3].longer);
 }
 
 test "a part with a textLength of its own is one letter to the one around it" {

@@ -13216,7 +13216,25 @@ pub fn setPicture(document: *runtime.Instance, size: @import("platform").Size, p
     (try engine.ensureRare()).paper = .{ .size = size, .page = page, .is_printed = false };
 }
 
-const Paper = struct { size: @import("platform").Size, page: *runtime.Instance, is_printed: bool = true };
+/// `document`, which no window shows, is a drawing in a picture that is as large as `size` now, on a page or a part of one that is dark or is not: its lengths of the viewport and its media queries are of that
+/// (Media Queries 5 11.5: `prefers-color-scheme` of an SVG image is the used color scheme of the element that shows it).
+pub fn setDrawing(document: *runtime.Instance, size: @import("platform").Size, is_dark: bool, page: *runtime.Instance) Error!void {
+    const engine = hooks.engineOf(document) orelse return;
+    const paper = &(try engine.ensureRare()).paper;
+    if (paper.*) |*own| {
+        if (!own.is_laid_out) own.size = size;
+        own.is_dark = is_dark;
+    } else paper.* = .{ .size = size, .page = page, .is_printed = false, .is_laid_out = false, .is_dark = is_dark };
+}
+
+pub const Paper = struct {
+    size: @import("platform").Size,
+    page: *runtime.Instance,
+    is_printed: bool = true,
+    /// It has boxes, as a page has.
+    is_laid_out: bool = true,
+    is_dark: bool = false,
+};
 
 /// Whether `document` is for paper (`setPaper`).
 pub fn isPrinted(document: *runtime.Instance) bool {
@@ -13224,9 +13242,16 @@ pub fn isPrinted(document: *runtime.Instance) bool {
     return ((engine.rare orelse return false).paper orelse return false).is_printed;
 }
 
+/// How large the page is that `document` is laid out as, which no window shows; null for any other.
 pub fn paperOf(document: *runtime.Instance) ?@import("platform").Size {
+    const paper = placeOf(document) orelse return null;
+    return if (paper.is_laid_out) paper.size else null;
+}
+
+/// Where `document` is shown that no window shows, on paper or in a picture; null for any other.
+pub fn placeOf(document: *runtime.Instance) ?Paper {
     const engine = hooks.engineOf(document) orelse return null;
-    return ((engine.rare orelse return null).paper orelse return null).size;
+    return (engine.rare orelse return null).paper;
 }
 
 /// CSSOM View 4.2 "evaluate media queries and report changes" for

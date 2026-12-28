@@ -2293,6 +2293,8 @@ pub const Drawing = struct {
 
     /// Where what is in `node`, whose viewport is `place`, is seen: null for one that shows all of it, and endless on an axis on which it does.
     pub fn clipOf(self: *Drawing, node: *NodeBase, place: Rect) Error!?Rect {
+        // (A page that is a drawing shows what is in its svg element and no more, though `overflow` of that is the window's: Chrome 160, Firefox 162 and Safari 27.3.)
+        if (node == self.svg) if (node.parent_node) |around| if (around.node_type == NodeBase.DOCUMENT_NODE) return place;
         const held = (try self.styleOf(node)) orelse return null;
         defer held.release();
         return clipBy(held.style, place);

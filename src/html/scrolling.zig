@@ -135,7 +135,7 @@ pub fn reveal(node: *Instance, how: Reveal) Revealed {
     // (CSS Scroll Snap 1 4.3 and 5.1).
     const box = boxOf(node) orelse return .no_box;
     // (What `content-visibility: hidden` skips is shown to nobody, and nothing scrolls to it: Chrome 160, Firefox 162 and Safari 27.3.)
-    if (documentOf(node)) |document| if (dom.layout_source.skipsAnything(document) and dom.style.content_visibility.isInSkipped(node)) return .no_box;
+    if (documentOf(node)) |document| if (dom.layout_source.skipsAnything(document) and dom.style.content_visibility.isInSkipped(node, .hidden)) return .no_box;
     var area = box;
     if (how.part) |part| {
         area = .{ .left = box.left + part.x, .top = box.top + part.y, .right = box.left + part.x + part.width, .bottom = box.top + part.y + part.height };

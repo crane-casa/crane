@@ -157,10 +157,11 @@ fn styleMediaValues(instance: *runtime.Instance) @import("css").media_queries.Me
     const window = (get_defaultView(instance) catch null) orelse {
         var values: @import("css").media_queries.MediaValues = .{};
         values.scripting = .none;
-        // (What is printed in the margins of a sheet: html.print_margins; a drawing in a picture that has HTML in it: dom.box_paint.)
-        if (@import("dom").style.paperOf(instance)) |paper| {
-            if (@import("dom").style.isPrinted(instance)) values.media_type = .print;
-            values.width, values.height = .{ paper.width, paper.height };
+        // (What is printed in the margins of a sheet: html.print_margins; a drawing in a picture: dom.box_paint.)
+        if (@import("dom").style.placeOf(instance)) |place| {
+            if (place.is_printed) values.media_type = .print;
+            values.width, values.height = .{ place.size.width, place.size.height };
+            if (place.is_dark) values.prefers_color_scheme = .dark;
         }
         return values;
     };

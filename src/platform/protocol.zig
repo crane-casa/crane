@@ -3417,6 +3417,9 @@ pub const LetterWriter = extern struct {
         x: f64,
         y: f64,
         turn: f64 = 0,
+        /// By how much it is wider than its font has it, and higher, from there.
+        wider: f64 = 1,
+        taller: f64 = 1,
     };
 
     pub const Ink = extern struct {

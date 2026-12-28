@@ -316,7 +316,8 @@ pub const Painter = struct {
             try self.replacedBefore(null);
             try self.markersBefore(null);
             try self.outlinesBefore(null);
-            try self.close(0);
+            // (What all of them are under is one: a group that is seen through a filter is so once.)
+            for (self.held.items, 0..) |*held, k| if (held.kind == .sheet) break try self.close(k);
         }
         return end;
     }
@@ -1382,11 +1383,10 @@ pub const Painter = struct {
             if (tree.any_moved and !is_piece and self.matrices().around(outer, .own) != null) {
                 try out.appendSlice(allocator, loose.items);
                 loose.clearRetainingCapacity();
-                // (The matrix of one in the space of the box around it has that one's in it.)
-                if (out.items.len != 0) {
-                    const last = &out.items[out.items.len - 1];
-                    if (last.kind == .transform and self.sharesSpace(outer, last.box)) _ = out.pop();
-                }
+                // (The matrix of one in the space of the box around it has that one's in it. Between the two there may be the group of that box, which is seen through nothing.)
+                var before = out.items.len;
+                while (before != 0 and out.items[before - 1].kind == .group) before -= 1;
+                if (before != 0 and out.items[before - 1].kind == .transform and self.sharesSpace(outer, out.items[before - 1].box)) _ = out.orderedRemove(before - 1);
                 try out.append(allocator, .{ .kind = .transform, .box = outer });
             }
             if ((tree.isLayered(outer) or box.out_of_flow.isPositioned()) and box.node.id != 0) {

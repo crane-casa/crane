@@ -67,6 +67,7 @@ pub const reportMediaQueryChanges = engine.reportMediaQueryChanges;
 pub const page_rules = @import("page_rules.zig");
 pub const setPaper = engine.setPaper;
 pub const paperOf = engine.paperOf;
+pub const placeOf = engine.placeOf;
 pub const setPicture = engine.setPicture;
 pub const isPrinted = engine.isPrinted;
 pub const scopeSheets = engine.scopeSheets;

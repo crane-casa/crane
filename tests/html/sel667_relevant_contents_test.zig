@@ -39,6 +39,7 @@ const answers = [_][2][]const u8{
     .{ "a line", "20 true" },
     .{ "containment", "17 0 none auto" },
     .{ "into view, from it", "true 310 true 310" },
+    .{ "into view, before anybody has looked", "true" },
     .{ "a frame in it", "waits" },
 };
 
