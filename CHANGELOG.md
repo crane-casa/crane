@@ -9,59 +9,305 @@ A release's version is build.zig.zon's `.version`, the one place it is written
 
 ## [Unreleased]
 
-### Added
+## [0.2.0] - 2026-12-28
 
-- **`crane_version()`** in `include/crane.h`: libcrane's version,
-  build.zig.zon's `.version`, as a static string (#492).
+Crane knows where things are on a page now. It lays a document out closely
+enough for what a person's or an agent's hands do: clicks at a point, scrolling,
+drag and drop, menus, sliders, text selection. It still draws no pixels.
+It runs on V8 16.0.141.32.
 
-### Changed
+### New for agents and command lines
 
-- The build's public Zig module `whatwg` (`src/root.zig`, every module) is
-  `crane-specs`: no public name says the project's old name, whatwg, any
-  more (#519).
+- **A page as HTML, Markdown or a list of links.** `crane --dump-dom URL` prints
+  the document as it stands after its scripts, `--html-dump=markdown` what the
+  page shows, `--html-dump=links` its links. Several addresses at once, `--json`,
+  a selector, and what to wait for: [docs/cli.md](docs/cli.md) (#465).
+- **Three more MCP tools:** `get_page_markdown`, `list_page_links`, and
+  `list_downloads` for the files that a page has downloaded (#707).
+  `evaluate_script` takes a `timeout` for the script and its promise (#708), and
+  a tool says at once when its page has crashed, and how to bring it back (#831).
+- **An agent can wait for what happens on a page** (#1494): the MCP tool
+  `wait_for_event` waits for the first of several things - a console message, an
+  answer, a WebSocket message, an element, a dialog, a download - and says which
+  it was. A client that subscribes to a page's console, requests or document
+  hears when they change.
+- **`--wait-until=networkidle`**, without waiting for a page's icon (#529, #572).
+- **One line installs the newest nightly** beside the release:
+  `curl -fsSL https://crane.casa/install-nightly | bash`.
 
-### Removed
+### New for Playwright, Puppeteer and DevTools clients
 
-- From libcrane (`libcrane.a`, shipped by 0.1.0, whose header `crane.h`
-  declared none of them; #519): `whatwg_runtime_init` and
-  `whatwg_runtime_shutdown` (use `crane_process_init` and
-  `crane_process_shutdown`), `whatwg_browser_create`, `_destroy`,
-  `_navigate` and `_evaluate` (use `crane_browser_create`,
-  `crane_browser_destroy`, `crane_tab_create`, `crane_tab_navigate` and
-  `crane_tab_evaluate`), `whatwg_interface_count` (it returned a fixed 800),
-  and its copies of the platform backend's 41 `whatwg_platform_*` functions
-  and 31 `WHATWG_CAP_*` constants (below).
-- The platform backend's C API: libwhatwg (static and shared, the `lib`
-  build step) and `include/whatwg.h`, `whatwg_backend.h` and
-  `whatwg_types.h` - its 41 `whatwg_platform_*` functions, 31
-  `WHATWG_CAP_*` constants and the capability VTables they took, and the
-  header's `whatwg_context_*` calls and `whatwg_free`, which no library ever
-  exported. Nothing read a platform backend: `crane.h` is Crane's C API, its
-  Browsers and tabs do what the context calls promised, and each Browser
-  runs its own event loop on a thread of its own (#519).
-- The Swift and Kotlin bindings (`bindings/swift`: the `WhatWG` package and
-  `CWhatWG.xcframework`, with `include/module.modulemap`; `bindings/kotlin`:
-  the `com.whatwg` library and its JNI bridge), their workflows and their
-  integration guides, with the capability implementation guide: SwiftUI
-  apps use the separate SwiftUI engine (#519).
-- libwhatwg_full and the `lib-full` build step (the same library as
-  libcrane, the `crane-lib` step), and the stub `whatwg` executable with the
-  `run` step (#519).
-- libcrane's `whatwg_version()` export, which no header declared: it is
-  `crane_version()` now (#492).
-- `whatwg_version_string()` from `include/whatwg.h`, which no library ever
-  exported, with the Swift binding's `WhatWGPlatform.version` (it returned a
-  fixed "0.1.0-dev") and the Kotlin binding's `WhatWGPlatform.version`, which
-  called it (#492); the bindings themselves went with #519, above.
+- **Drag, drop and touch** (#720): `locator.dragTo()`, `locator.drop()` with
+  files and texts, `locator.tap()`, `page.touchscreen`, `page.mouse.wheel()`
+  and Puppeteer's drag calls.
+- **Downloads** (#707): `page.on('download')` and Puppeteer's
+  `downloadBehavior`, with the file's name, its progress and `cancel()`.
+- **What a context is given** (#718, #1001): `timezoneId`, `locale` for numbers,
+  dates, sorting and letters' case too (#1306, #1668), `permissions`,
+  `javaScriptEnabled: false`, `bypassCSP`, `serviceWorkers: 'block'`, a proxy
+  with a password (#1288), and Puppeteer's calls for the same.
+- **Phones** (#1280): with `isMobile` a page is laid out as wide as its
+  `<meta name="viewport">` says. In a tab that emulates one `window.orientation`
+  and `orientationchange` work (#1310).
+- **More pages take the mouse and the keys** that a client sends: text typed into
+  CodeMirror 5, jQuery UI's draggable, sortable and slider (#1673), and a click on
+  a web component's button whose label is slotted text (#1677). An agent with
+  Chrome's DevTools MCP server answers a page's dialogs (#1686).
+- **A client is always answered:** `page.goto()` to a `javascript:` address or in a
+  popup that its opener takes elsewhere (#1849, #1850), a tool or a navigation on a
+  page that stands in a dialog (#1897, #1933, #1951).
+- **WebSockets** (#1300) with their frames, and with the headers and the user agent
+  that a client has set (#1706), in pages and workers;
+  `worker.evaluate()` (#1258); and what a popup asks for from its first request on
+  goes through the routes and headers of its context (#1245).
+- **What CORS, a Content Security Policy or X-Frame-Options blocks** is in the
+  console with the reason (#1344), over MCP too.
+- **Playwright's code generator and Inspector** work with Crane (#1001).
+- **More of the protocol:** the CSS and DOMSnapshot domains (#503),
+  `Network.setBlockedURLs` (#706), `DOM.getNodeForLocation` (#719),
+  `Network.loadNetworkResource`, `Performance.getMetrics` (#1001),
+  `Network.clearBrowserCache` (#195) and `CSS.forceStartingStyle` (#769).
+  Frames, navigations and pages that Back shows again have their events, in the
+  order that clients wait for (#885, #567, #449).
+- **WebDriver** turns the wheel (#1246), and Navigate To and Refresh answer on a
+  page whose script never yields (#645, #684).
+
+### New on the page
+
+- **Geometry** (#53): `getBoundingClientRect()`, `offsetTop`, `scrollHeight`,
+  `elementFromPoint()`, `getComputedStyle()` widths, ResizeObserver and
+  IntersectionObserver answer from an approximate layout of blocks, lines, flex
+  containers, grids and tables (#512), columns (#1372), floats, positioned and
+  sticky boxes, lists, form controls, list boxes with their options (#1403), the
+  legend of a fieldset (#1432) and SVG drawings, with transforms in two and three
+  dimensions
+  (#513), the metrics of the page's own fonts, lines that end where Unicode and
+  CSS say, Hebrew and Arabic in their order (#1324), and container queries by size
+  (#1046). What is at a point is what would be painted last there (#1267). Of the
+  boxes that Chrome 160, Firefox 162 and Safari 27.3 put at the same place, within
+  4 px, on 36 saved pages, Crane puts 87 of 100 there
+  too.
+- **Scrolling:** by script, wheel, keys, a finger, a `#fragment` and the focus,
+  in the page, in frames and in elements with `overflow: auto` (#635, #640, #989,
+  #1019, #1028). Back and a reload show the place where the reader was (#990).
+- **Typing and pointing:** a click puts the caret at its letter, a double click
+  selects a word (#1132); the arrows, Home, End and `Selection.modify()` move by
+  lines (#1151); undo and redo (#1034); keys, presses and drags on sliders,
+  number, date and time fields (#997, #1035, #1077); context menus (#996);
+  popover buttons (#224).
+- **Forms by keys** (#1690, #1691, #1692, #1693): Enter and Space open a file or a
+  color field, Enter in a checkbox submits the form, and list boxes and closed
+  selects have their arrows, letters, Shift and Control.
+- **Lazy images and frames load by their distance** from the viewport (#635): only
+  those that a reader comes near are fetched.
+- **Popovers, dialogs and menus fade out as they close** (#1523): an element stays
+  until the transition of its `display` has ended.
+- **Links and forms as a reader uses them:** Ctrl, Cmd or Shift and a click, and
+  the middle button, open a tab (#1260); the links of an image map can be clicked
+  (#1282); Tab reaches a box that scrolls (#1278).
+
+### New in the web platform
+
+- **CSS:** custom functions with `@function` and `inherit()` (#482, #603), the
+  prefixed names of the Compatibility Standard (#1094), `font-size-adjust`
+  (#1421), `text-box-trim` (#1495), `content-visibility: auto`, which skips what is
+  off screen (#1396), `stretch` and `-webkit-fill-available` (#1395), `align-content` for
+  blocks (#1390) and `contain-intrinsic-size: auto` (#1397).
+- **Scheduling and measuring:** `scheduler.postTask()` and `scheduler.yield()`,
+  Long Tasks (#58).
+- **Privacy and security:** partitioned cookies (#235), connections and caches
+  kept apart by site and by credentials (#611, #627), opaque-response blocking
+  (#569), `Clear-Site-Data` for storage and cookies (#1169).
+- **SVG:** `getBBox()`, `getTotalLength()`, `getComputedTextLength()` and the
+  other methods that measure a drawing (#1096, #1167), `getIntersectionList()` and
+  its kin (#1420); `<animateMotion>`, animations that begin and end by events, by
+  one another and by links, and what a `<use>` shows of them (#1194, #1195, #1197,
+  #1419).
+- **Also:** WebP and AVIF pictures (#171), icon files (`.ico`, `.cur`) as pictures
+  (#1502), `measureText()` of a canvas (#1442), exceptions that say what was wrong
+  (#1359), pointer lock (#1095), Web Crypto's `raw-secret`, `getPublicKey()` and
+  `SubtleCrypto.supports()` (#728), `document.caretPositionFromPoint()` (#1143),
+  `new FontFace()` in workers (#977), `navigator.webdriver` (#165).
+
+### The C library
+
+- `crane_version()` (#492); `crane_tab_evaluate_with_options()`, with a time of
+  its own for each call (#545); events when a page's network comes to rest
+  (`CRANE_EVENT_NETWORK_ALMOST_IDLE`, `CRANE_EVENT_NETWORK_IDLE`, #529); and
+  options for the back/forward cache (#591), for `navigator.webdriver` (#165) and
+  for the local network (#1168). A program built for 0.1.0 needs no change: new
+  options stand at the end of their structs.
+- `CRANE_EVENT_NAVIGATION_ABORTED` says why a navigation ended (#531, #535), and
+  a page's own script ends no more what the embedder has begun (#985).
+
+### Breaking
+
+- **The local network needs a permission** (#1168): a page of the public web
+  reaches this machine and the network around it, where a router or a development
+  server trusts whoever asks, only with `loopback-network` or `local-network`
+  granted (CDP `Browser.grantPermissions`, WebDriver's Set Permission). Chrome 160
+  and Firefox 163 ask for it too, Safari 27.3 does not.
+  `--disable-features=LocalNetworkAccessChecks` lets every page through. Pages of
+  this machine or of the local network are not held back.
+- **Names without a feature are gone** (#145, #1605, #1617): `ontouchstart` and its
+  kin where no touch is emulated, `XSLTProcessor`, `GroupEffect` and
+  `SequenceEffect`, and what was left of portals, fenced frames and CSS regions. A
+  page that asks for one takes its other way; each comes back when the feature
+  works.
+- **The old C platform API is gone** (#519): libwhatwg, `whatwg.h`,
+  `whatwg_backend.h` and `whatwg_types.h`, the `whatwg_*` functions that 0.1.0's
+  libcrane had beside `crane.h`'s, and the Swift and Kotlin bindings. `crane.h`
+  is Crane's C API: `whatwg_runtime_init` is `crane_process_init`,
+  `whatwg_browser_navigate` is `crane_tab_navigate`, and so on.
+- **The Zig module `whatwg`** is `crane-specs` (#519).
+- **A profile directory says its form** (#1699): a Crane that comes to a later one's,
+  in a form that it does not know, changes nothing in it and says which Crane used
+  it last. In C that is `CRANE_ERR_PROFILE_TOO_NEW`, in Zig `error.ProfileTooNew`.
+
+### Performance
+
+- **The release is optimized with counts of what pages run** (#790), and on Linux
+  as one program (#746): the same page takes 11% fewer instructions.
+- **Starting** (#1976, #1977, #1979, #2007, #2008): style sheets, tool definitions
+  and a window's members are made when something asks for them.
+- **Memory of the program itself** (#1704, #1868): what runs together lies together
+  in it, so on x86-64 Linux a browser that waits for its first client holds less than
+  23 MB, where 0.1.0 holds 34. What the network has finished with goes back to the
+  system (#2079).
+- **What pages do most:** `innerHTML` and the parser (#651), restyling (#1086,
+  #667), queries (#551, #934), events (#657), streams and fetch bodies (#652),
+  computed styles (#598, #918), `new URL()` (#829), custom elements and shadow
+  roots (#758, #1123), and elements that a script makes and drops (#650).
+- **Scripts:** a text that a page compiles again costs less (#1391):
+  `new Function(text)` takes 10,000 instructions in place of 71,000, an `eval()` of
+  2.6 KB 48,000 in place of 550,000. Large scripts and modules, and those that a page
+  preloads, are parsed beside the page's thread (#1369, #1986, #2002), and one that
+  several frames of a site load is compiled once (#1973).
+- **Pages with many frames** (#1461, #1460), with animated icons (#1479), with
+  animations that are over (#1598), with many transitions that start together
+  (#1543), and with many font families in their texts (#1367).
+- **Styles after a change:** a class or a theme that changes many elements finds
+  their earlier styles again (#1983), a rule with many classes is found by its
+  rarest (#1597), and an insertion restyles no more than it reaches on a page with
+  many `:has()` rules (#1929).
+- **Long pages:** the time for sorting, filtering or refilling a list no longer
+  grows with the square of its rows (#821, #847, #945).
+- **An idle Crane sleeps** (#201, #59), and memory goes back to the system at a
+  critical notice (#590, #781).
+- **Pictures** are decoded by several threads and in fewer steps (#1175, #1982).
+- **Brotli bodies** are read by a decoder of Crane's own (#2012), and clearing or
+  filling a whole canvas is one write (#1974).
+- **Loads:** a request waits no longer behind its host's busy connections when
+  the page needs it first (#523, #561), and two requests for one address share
+  one download (#570). Connections are kept for a page that comes back (#1681), and
+  those that a page announces with `preconnect` are open when it needs them (#1984).
+  A page with a request that stays open sleeps until something comes (#1285).
+- What each test takes in time, memory, instructions and cycles, round by round:
+  [performance](https://crane-casa.github.io/crane/performance/).
 
 ### Fixed
 
-- `THIRD_PARTY_NOTICES.md` names two components V8's archives compile in that
-  0.1.0's notices missed - LLVM libc's math functions (Apache-2.0 with LLVM
-  Exceptions, and its legacy University of Illinois/NCSA license) and the
-  port of CPython's list sort behind `Array.prototype.sort` (the PSF License)
-  - with their full license texts; the notices are now held to a license
-  manifest the V8 build writes (#493).
+- **A damaged compressed answer or web font no longer writes outside of the
+  browser's memory** (#1595). 0.1.0 has Brotli 1.2.0 (CVE-2026-111497); 0.2.0 reads
+  Brotli with a decoder of its own, and packs with 1.2.1.
+- **The workers of a page run, and its memory stays where it is, while no MCP
+  client is there** (#1509). In 0.1.0 a page that `crane` opens with its default
+  options has a worker that waits until an MCP client calls a tool, and grows by
+  about a megabyte a second when it logs or fetches a lot.
+  `--mcp-port=off` avoids both there.
+- **`--blockedUrlPattern` and `--allowedUrlPattern` hold for every request of a
+  page:** for popups and shared workers (#1514), WebSockets, reports, service
+  workers' scripts and downloads (#1534). In 0.1.0 these go through.
+- **A worker that has closed itself and goes on, or that reads a stream without an
+  end, ends when it is told to** (#1587): by `worker.terminate()` and by the end of a
+  tab or of the browser. Some loops still do not: see the known limitations.
+- **The browser's own end is quick and whole:** a signal ends `crane --mcp` at once,
+  whatever a page or a tool does (#1844, #2053), and the cookies of the last half
+  minute are in the profile, after a crash too (#1852).
+- **A page loads although a frame in it went nowhere** (#460), or a picture stands at
+  an address of the local network that it may not reach (#2057).
+- **A click on a `mailto:` or `tel:` link no longer loses the page** (#1926).
+- **Back leads to where the page was** when it is asked for from an event of a
+  navigation (#1896), and after signing out no longer shows a page that said
+  `Cache-Control: no-store` (#1550).
+- **Browser contexts give back all they had** when a client disposes of them (#1880,
+  #1885): after some 2,000 of them crane could open no page any more.
+- **IndexedDB no longer fills the disk** (#1902), and a transaction with thousands of
+  requests does not slow down as it grows (#2001).
+- **A server's certificate is refused** when its key, or that of an authority above
+  it, is on the list of keys that nobody should trust (#1609).
+- **A radio button that another one turns off loses the style of `:checked`**
+  (#1424). In 0.1.0 tabs and star ratings made of radio buttons show two as
+  chosen.
+- **IndexedDB keeps what a page wrote** as it goes away (#1471): a draft that is
+  saved in `pagehide`, a token that is stored before the next page, a frame or a
+  worker that ends when its last request has succeeded. An upgrade that is cut off
+  leaves the old version whole (#1581), and `versionchange` reaches a connection
+  that a page keeps only in its listener (#1547).
+- **The load event waits for background images and web fonts** (#1418), and
+  `window.stop()` ends a load within the call (#1444, #1446).
+- **Messages, uploads and sockets arrive:** a `MessagePort` that a page let go of
+  loses no message (#1544), an upload over HTTP/2 goes on while another request
+  waits (#1633), a request on a connection that the server closes goes out again
+  (#1669, #1682), and a page's WebSocket to its own server is no longer told to it
+  as another site's (#1753).
+- **Scripts:** an entry of an import map that ends in a slash (#1517), a script
+  element with `src` that runs its file though a script has set its `text`
+  (#1383), and `Notification.requestPermission()`, which answers (#1464).
+- **Pages that ended the browser:** with a damaged font file (#1530), with an SVG
+  picture that has a number too large (#1535), by moving a frame whose own script
+  changes the page as it goes (#1532), by navigating again while a navigation is
+  being committed (#1537), with a worker that uses the storage or Cache Storage as
+  the tab closes (#1536, #1568), by taking out two frames at once (#1604) or the
+  frames of a page that has gone (#2098), with a small SVG drawing (#1566, #1573),
+  with a colour attribute that ends in half of a character (#1761), with a service
+  worker (#1821), in one way each through
+  fetches and the Cache API (#1811, #1812), IndexedDB (#1832), `history` (#1833) and
+  the layout (#2054), by a garbage collection at a bad moment (#1645), with very
+  deep trees, templates and shadow trees (#792, #796, #836), at the memory limit
+  (#1231, #1243), with very large buffers (#1941, #1955) or a full heap while code is
+  compiled (#1964), with two pipes on one signal (#819), with a malformed heap
+  snapshot (#639).
+- **Clients that ended the browser:** with a number far out of range (#1860), by
+  leaving while a command stands (#1867), by closing a page that stands at a
+  breakpoint (#1840, #1842), or by commands of the debugger (#1940).
+- **Memory that stayed** with each navigation (#673), each isolated world
+  (#693), dropped query results (#321), templates (#779) and streams (#814), and
+  what a page says to a client that has stopped to read (#1872).
+- **Navigation:** the last address given wins, by hand or by a tool, also while
+  Back still loads (#933, #942, #985); `javascript:` links and forms (#954);
+  `history.state` written as a page is left (#1006).
+- **Sites behind an HTTP proxy** keep the headers of their first response
+  (#1288).
+- `THIRD_PARTY_NOTICES.md` names two components that 0.1.0's notices missed: LLVM
+  libc's math functions and the port of CPython's list sort (#493).
+- And 585 more: [the closed issues of
+  0.2](https://github.com/crane-casa/crane/issues?q=is%3Aissue+milestone%3A0.2+is%3Aclosed).
+
+### Results at release
+
+- Measured at the release commit: Web Platform Tests generation 264, 2,010,476 of
+  2,026,110 WPT subtests passing (99.23%) across 20,638 files. 269 files
+  block: they time out, end with an error or pass none of their subtests. None
+  crashes. 0.1 had no file that blocks; the list has 5,480 files more now, most of
+  them about layout ([results](https://crane-casa.github.io/crane/)).
+
+### Known limitations
+
+- **No pixels of a page:** there are no screenshots. A canvas fills rectangles and
+  copies pictures, but draws no shapes, lines or text.
+- **The layout is approximate.** Arabic and Hindi letters are measured one by one,
+  CSS anchors and `shape-outside` place nothing, and justified text is not spread.
+  Vertical writing is laid out in horizontal lines: what is on the page is found,
+  but not where it stands.
+- **Some endless loops cannot be ended by a client** (#1613), and a page that uses
+  memory without end can end the browser with all its tabs, as in 0.1.0 (#1612). A
+  process for each page is to answer both (#691).
+- **Pictures** have their sizes and their data in PNG, JPEG, GIF, BMP, WebP, AVIF
+  and SVG, on macOS and Linux alike. JPEG XL is not read.
+- **Media decoders are the host's.** Crane decodes no audio or video of its own.
+- WebMCP, HTTP/3, WebTransport, WebRTC, WebGL, WebGPU and the Web Speech API are
+  planned for 0.5.
 
 ## [0.1.0] - 2026-12-15
 
@@ -852,5 +1098,6 @@ None
 
 Not applicable - initial implementation.
 
-[Unreleased]: https://github.com/crane-casa/crane/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/crane-casa/crane/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/crane-casa/crane/releases/tag/v0.2.0
 [0.1.0]: https://github.com/crane-casa/crane/releases/tag/v0.1.0
