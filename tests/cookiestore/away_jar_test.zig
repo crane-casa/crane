@@ -247,3 +247,126 @@ test "whoever reads and changes the browser's jar himself finds what a page has 
         try expectHeader(&two.away, seen, "");
     }
 }
+
+/// What a script reads in the page's process, beside what it would read in one process, where `jar` is.
+fn expectSame(jar: *CookieJar, away: *CookieJar, options: cookiestore.RetrieveOptions) !void {
+    const said = try cookiestore.generateCookieHeader(testing.allocator, jar, options);
+    defer testing.allocator.free(said);
+    try expectHeader(away, options, said);
+}
+
+test "a page that sets one cookie again and again, and reads it each time, asks the browser for it once" {
+    var two: Two = undefined;
+    try two.start();
+    defer two.stop();
+    const seen: cookiestore.RetrieveOptions = .{ .host = "www.example.com", .path = "/", .is_secure = true };
+    const network: cookiestore.StoreOptions = .{ .is_secure = true, .host = "www.example.com", .http_only_allowed = true };
+    for ([_][]const u8{ "sid=s; HttpOnly", "first=1", "a-longer-path=2; Path=/" }) |line| _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.jar, line, "/", network);
+    var line: [64]u8 = undefined;
+    var text: [64]u8 = undefined;
+    // (As many digits, and more.)
+    for (0..1000) |i| {
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, try std.fmt.bufPrint(&line, "count= {d} ; path=/", .{i * i}), "/", secure);
+        try expectHeader(&two.away, seen, try std.fmt.bufPrint(&text, "first=1; a-longer-path=2; count={d}", .{i * i}));
+    }
+    // Each line is said, and there was one question.
+    try testing.expectEqual(1001, two.page.sent.load(.monotonic));
+    try testing.expectEqual(1, two.browser.sent.load(.monotonic));
+    two.channel.catchUp();
+    try expectSame(&two.jar, &two.away, seen);
+    try testing.expectEqual(4, two.jar.cookies.items.len);
+
+    // Several by turns are asked for once each.
+    const before = two.page.sent.load(.monotonic);
+    for (0..100) |i| for ([_][]const u8{ "a", "bb", "ccc" }) |name| {
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, try std.fmt.bufPrint(&line, "{s}={d}; Max-Age=1000", .{ name, i * 7 }), "/", secure);
+        const said = try cookiestore.generateCookieHeader(testing.allocator, &two.away, seen);
+        defer testing.allocator.free(said);
+        try testing.expect(std.mem.indexOf(u8, said, try std.fmt.bufPrint(&text, "; {s}={d}", .{ name, i * 7 })) != null);
+    };
+    try testing.expectEqual(before + 300 + 3, two.page.sent.load(.monotonic));
+    two.channel.catchUp();
+    try expectSame(&two.jar, &two.away, seen);
+}
+
+test "a line that the browser took before, and another now, is what the browser makes of it" {
+    const network: cookiestore.StoreOptions = .{ .is_secure = true, .host = "www.example.com", .http_only_allowed = true };
+    var insecure = secure;
+    insecure.is_secure = false;
+    // What comes between two of the page's lines, and what the second is then: refused, for a cookie that script may not replace, or
+    // that is Secure; and taken, for one that has gone meanwhile and comes last from then on.
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "own=hidden; HttpOnly; Path=/", "first=1" },
+        .{ "own=secure; Secure; Domain=example.com", "own=1; first=1" },
+        .{ "own=; Max-Age=0; Path=/", "first=1; own=2" },
+        .{ "own=theirs; Path=/", "own=2; first=1" },
+    }) |step| {
+        var two: Two = undefined;
+        try two.start();
+        defer two.stop();
+        const seen: cookiestore.RetrieveOptions = .{ .host = "www.example.com", .path = "/", .is_secure = false };
+        for ([_][]const u8{ "own=0; path=/", "first=1; path=/" }) |line| _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, line, "/", insecure);
+        try expectHeader(&two.away, seen, "own=0; first=1");
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "own=1; path=/", "/", insecure);
+        try expectHeader(&two.away, seen, "own=1; first=1");
+        two.channel.catchUp();
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.jar, step[0], "/", network);
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, "own=2; path=/", "/", insecure);
+        // (Whatever has come by now of what the browser says: it is known behind this.)
+        two.channel.catchUp();
+        try expectHeader(&two.away, seen, step[1]);
+        try expectSame(&two.jar, &two.away, seen);
+    }
+}
+
+test "whatever a page, its server and other pages set, a page's process reads what it would read beside the jar" {
+    const seed = testing.random_seed;
+    errdefer std.debug.print("the steps are drawn with seed {d}\n", .{seed});
+    var prng: std.Random.DefaultPrng = .init(seed);
+    const random = prng.random();
+    var two: Two = undefined;
+    try two.start();
+    defer two.stop();
+    // The same in one process.
+    var alone: CookieJar = .init(testing.allocator);
+    defer alone.deinit();
+
+    const hosts = [_][]const u8{ "www.example.com", "example.com" };
+    const paths = [_][]const u8{ "/", "/a/b" };
+    const names = [_][]const u8{ "a", "b", "__Host-c", "" };
+    const attributes = [_][]const u8{ "", "; path=/", "; Path=/a", "; domain=example.com; path=/", "; Secure", "; Secure; Path=/", "; SameSite=Strict", "; Max-Age=0", "; max-age=9000", "; Max-Age=0; Path=/", "; HttpOnly", "; domain=com" };
+    var line: [128]u8 = undefined;
+    var from_the_copy: usize = 0;
+    // The document that sets and reads is the same one for a while, and so are the name and the attributes.
+    var host = hosts[0];
+    var path = paths[0];
+    var is_secure = true;
+    var name = names[0];
+    var attribute = attributes[1];
+    for (0..10_000) |_| {
+        switch (random.uintLessThan(u8, 40)) {
+            0 => host = hosts[random.uintLessThan(usize, hosts.len)],
+            1 => path = paths[random.uintLessThan(usize, paths.len)],
+            2 => is_secure = random.boolean(),
+            3...5 => name = names[random.uintLessThan(usize, names.len)],
+            6...8 => attribute = attributes[random.uintLessThan(usize, attributes.len)],
+            else => {},
+        }
+        const from_network = random.uintLessThan(u8, 12) == 0;
+        const text = try std.fmt.bufPrint(&line, "{s}={d}{s}", .{ name, random.uintLessThan(u32, if (random.boolean()) 10 else 100_000), if (from_network) attributes[random.uintLessThan(usize, attributes.len)] else attribute });
+        const options: cookiestore.StoreOptions = .{ .is_secure = is_secure, .host = host, .http_only_allowed = from_network };
+        if (from_network) {
+            // (After what the page has said, and before it says more: in one process they have an order.)
+            two.channel.catchUp();
+            _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.jar, text, path, options);
+            two.channel.catchUp();
+        } else _ = try cookiestore.parseAndStoreCookie(testing.allocator, &two.away, text, path, options);
+        _ = try cookiestore.parseAndStoreCookie(testing.allocator, &alone, text, path, options);
+        if (random.uintLessThan(u8, 4) == 0) continue;
+        const before = two.page.sent.load(.monotonic);
+        try expectSame(&alone, &two.away, .{ .host = host, .path = path, .is_secure = is_secure });
+        from_the_copy += @intFromBool(two.page.sent.load(.monotonic) == before);
+    }
+    // (Of about 7,500 texts.)
+    try testing.expect(from_the_copy > 1_000);
+}
