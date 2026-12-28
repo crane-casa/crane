@@ -144,6 +144,9 @@ test "a stacking context is a sheet of its own where something in it is mixed wi
     const mixed = try tree.element(between, "div", blends);
     const beside = try tree.element(body, "div", placed(sized(test_tree.block(), 50, 50), 1));
     var buffer: [64]u8 = undefined;
+    const dbg = try p.lines();
+    defer testing.allocator.free(dbg);
+    std.debug.print("DBG {d} {d} {d}\n{s}\n", .{ context, between, mixed, dbg });
     try testing.expectEqualStrings("layer", try p.around(context, &buffer));
     try testing.expectEqualStrings("layer", try p.around(mixed, &buffer));
     try testing.expectEqualStrings("", try p.around(beside, &buffer));
