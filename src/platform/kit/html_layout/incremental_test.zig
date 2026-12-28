@@ -6461,6 +6461,11 @@ test "fuzz (version 51): boxes whose first or last line ends with its letters, i
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 51, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "fuzz rounds that once differed (versions 34 and 51): the unseen box of a details element that has none itself had the lines of an older style of that (GitHub #1431)" {
+    try fuzzRoundWith(0xcac7cd7147694787, 34, .{ .marks = false, .changes = 3 });
+    try fuzzRoundWith(0xf70659a6a81e7c0, 51, .{ .marks = true, .changes = 40 });
+}
+
 test "a fuzz round that once differed (version 53): how wide a vertical table is was kept with no word of the room that it was asked in, and was read in another (GitHub #1431)" {
     try fuzzRoundWith(0xc6306e9253113d21, 53, .{});
 }

@@ -109,7 +109,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         tree.itemOf(own).?.across = question;
     }
     // (Of a list box as many rows as it shows: the boxes are as that layout left them, or as the last one did that asked the same.)
-    var width = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else tree.itemOf(own).?.across.width;
+    const contents = if (tree.get(index).html_role == .list_box) list_box.heightOf(tree, index) else tree.itemOf(own).?.across.width;
+    var width = contents;
     // (A ratio makes the width of the lines' length, and that is by what is in them: CSS Sizing 4 5.1. Of a height that is known it is made elsewhere.)
     if (style.aspect_ratio > 0 and known_line == null) {
         const pad = style_mod.paddings(style, 0);
@@ -122,6 +123,8 @@ pub noinline fn widths(ctx: *block.Context, index: Index, asked: ?Asked) Allocat
         tree.itemOf(own).?.offered = given;
         _ = try block.layoutBlockLevel(ctx, own, was, .normal);
     }
+    // (Of one that says its width only a table is asked: at the least what its rows need, whatever the ratio makes of its lines.)
+    if (style.aspect_ratio > 0 and style_mod.resolve(style, style.width, around[0]) != null) return .{ .min = contents, .max = @max(contents, width) };
     return block.evenly(width);
 }
 

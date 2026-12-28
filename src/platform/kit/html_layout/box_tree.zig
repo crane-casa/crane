@@ -3721,16 +3721,26 @@ pub const Builder = struct {
         run.children = parts[0..first];
     }
 
+    /// `style`, of a box of nobody in a details element, has its lines as `parent` does that it is in. (That is the element's own box, but where its `display` is `contents`.
+    /// APPROXIMATION: a `writing-mode` of such a one says nothing then, where each of its two slots would be a box with lines of its own.)
+    fn lieAsAround(self: *const Builder, style: *LayoutStyle, parent: Index) void {
+        const around = self.tree.get(parent).style;
+        style.writing_mode = around.writing_mode;
+        style.space = around.space;
+    }
+
     /// The box of a details element's contents, `run`'s, made after what comes before it.
     fn enterContents(self: *Builder, run: *Run) Allocator.Error!void {
         const style = run.style;
         if (run.legend) {
             var legend = anonymousStyle(style);
             legend.line_if_empty = true;
+            self.lieAsAround(&legend, run.parent);
             const legend_style = try self.tree.styles.intern(self.allocator, &legend);
             _ = try self.append(run.parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = legend_style });
         }
         var contents = anonymousStyle(style);
+        self.lieAsAround(&contents, run.parent);
         if (!style.details_open) {
             contents.content_visibility_hidden = true;
             contents.size_containment = .size;

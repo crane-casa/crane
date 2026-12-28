@@ -1375,7 +1375,7 @@ pub const Midway = struct {
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         // (It is as wide as its columns need, or as its rows do, whatever width it has.)
-        if (holds_table) content_width = @max(content_width, leastOfTurned(tree, index, &sizes.?));
+        if (holds_table) content_width = @max(content_width, sizes.?.min);
         // (The lines of a turned box are as long as the box around it says, which asks what is in it: turned.zig.)
         if (sizes != null or box.html_role == .turned) box.flags.shrink = true;
         level.grid_width = content_width;
@@ -3195,14 +3195,6 @@ pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     return outerOf(ctx, index, if (asks) &sizes else null);
 }
 
-/// How narrow a table may be whose rows go across, where `sizes` was asked of it: what these need, not what an aspect ratio makes of its lines where it says how wide it is.
-fn leastOfTurned(tree: *const Tree, index: Index, sizes: *const Intrinsic) f64 {
-    const style = tree.get(index).style;
-    if (style.aspect_ratio <= 0 or style.width.kind != .length) return sizes.min;
-    const own = &tree.itemOf(tree.turnedIn(index)).?.across;
-    return if (std.math.isNan(own.width)) sizes.min else own.width;
-}
-
 /// `intrinsicOuter` of a box whose contents' widths are `sizes`, if they are asked for.
 noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic) Intrinsic {
     const box = ctx.tree.get(index);
@@ -3237,10 +3229,7 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
         inner.min = within(style, inner.min, null, extra, held, 0);
         inner.max = within(style, inner.max, null, extra, held, std.math.inf(f64));
         // (As wide as its rows make it, whatever width it has: `layoutBlockLevel`.)
-        if (holdsTable(ctx.tree, index)) {
-            const least = leastOfTurned(ctx.tree, index, sizes.?);
-            inner = .{ .min = @max(inner.min, least), .max = @max(inner.max, least) };
-        }
+        if (holdsTable(ctx.tree, index)) inner = .{ .min = @max(inner.min, sizes.?.min), .max = @max(inner.max, sizes.?.min) };
     }
     return .{ .min = inner.min + frame + outer_margins, .max = inner.max + frame + outer_margins };
 }

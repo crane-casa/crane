@@ -1067,7 +1067,9 @@ const Flex = struct {
         const record = tree.itemOf(item.box).?;
         var out: Contents = undefined;
         if (across) {
-            out = .{ .least = record.least, .most = record.most, .suggested = record.least };
+            // (A table whose rows go across counts with what its ratio makes of its lines: turned.zig `widths`.)
+            const least_width = if (box.style.aspect_ratio > 0 and block.holdsTable(tree, item.box)) record.most else record.least;
+            out = .{ .least = least_width, .most = record.most, .suggested = least_width };
         } else {
             const height = record.measured.contents;
             const lines: block.Intrinsic = (if (block.crossesLines(box.style)) try turned.linesOf(self.ctx, item.box) else null) orelse block.evenly(height);
