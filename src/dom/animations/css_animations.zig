@@ -1186,8 +1186,7 @@ pub fn flushPendingStyle(animation: *model.Animation) void {
     const bare: ?[]const u8 = if (state.pseudo.len != 0) std.mem.trimStart(u8, state.pseudo, ":") else null;
     style_engine.resolveStyle(element, bare) catch {};
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    sweep(document);
-    @import("css_transitions.zig").sweep(document);
+    registry_mod.sweep(document);
 }
 
 /// flushPendingStyle for the animation `effect` belongs to (getTiming,

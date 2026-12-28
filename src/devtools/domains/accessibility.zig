@@ -879,16 +879,16 @@ test "numbers serialize as integers when they are whole" {
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// InspectorAccessibilityAgent's state: enabled.
-pub const Carry = struct { enabled: bool = false };
+pub const Kept = struct { enabled: bool = false };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    carry.enabled = session.states.Accessibility.enabled;
+pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
+    return .{ .enabled = session.states.Accessibility.enabled };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    if (carry.enabled) _ = enable(session, .{}) catch {};
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    if (kept.enabled) _ = enable(session, .{}) catch {};
 }

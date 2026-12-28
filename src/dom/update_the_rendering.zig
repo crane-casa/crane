@@ -648,8 +648,7 @@ pub fn styleAsItLoads(document: *runtime.Instance) void {
 fn recalculateStyles(context: ?*anyopaque) void {
     const document: *runtime.Instance = @ptrCast(@alignCast(context orelse return));
     style_engine.recalculateStyles(document);
-    @import("animations/css_transitions.zig").sweep(document);
-    @import("animations/css_animations.zig").sweep(document);
+    animations.sweep(document);
 }
 
 const style_engine = @import("style/engine.zig");

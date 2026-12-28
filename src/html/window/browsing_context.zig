@@ -150,6 +150,12 @@ pub fn reserveContextId() u64 {
     return @atomicRmw(u64, &next_context_id, .Add, 1, .monotonic);
 }
 
+/// The ids that this process draws begin at `first`: in a page's process (GitHub #691),
+/// whose tabs the browser's process names from its own. Before any is drawn.
+pub fn startContextIdsAt(first: u64) void {
+    @atomicStore(u64, &next_context_id, first, .monotonic);
+}
+
 // ============================================================================
 // Sandboxing - HTML Standard §7.1.5
 // ============================================================================
