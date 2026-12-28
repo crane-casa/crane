@@ -2026,13 +2026,15 @@ fn foreignObjects(context: ?*anyopaque, id: LayoutNode, size: platform.Size, out
     if (node == document) return 1;
     var found: std.ArrayList(svg_geometry.Drawing.Foreign) = .empty;
     defer found.deinit(source.allocator);
-    foreignIn(source.allocator, node, size, &found) catch {
+    // (The drawing is in px of its own, and what is in a foreignObject in those of the page: it has the zoom itself.)
+    const zoom = @import("zoom.zig").used(node.instance());
+    foreignIn(source.allocator, node, .{ .width = size.width / zoom, .height = size.height / zoom }, &found) catch {
         noteOutOfMemory(source);
         return 0;
     };
     for (found.items[0..@min(found.items.len, capacity)], out) |*one, *box| {
         const m = &one.matrix;
-        box.* = .{ .node = idOf(one.node.instance(), .none), .width = one.width, .height = one.height, .matrix = .{ .a = m.a, .b = m.b, .c = m.c, .d = m.d, .e = m.e, .f = m.f } };
+        box.* = .{ .node = idOf(one.node.instance(), .none), .width = one.width * zoom, .height = one.height * zoom, .matrix = .{ .a = m.a, .b = m.b, .c = m.c, .d = m.d, .e = m.e * zoom, .f = m.f * zoom } };
     }
     return @intCast(found.items.len);
 }

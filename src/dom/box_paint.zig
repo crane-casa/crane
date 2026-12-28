@@ -26,6 +26,7 @@ const generated_text = @import("style/generated_text.zig");
 const available_images = @import("style/available_images.zig");
 const resource_loading = @import("style/resource_loading.zig");
 const style_engine = @import("style/engine.zig");
+const svg_fragments = @import("svg_fragments.zig");
 const svg_resources = @import("style/svg_resources.zig");
 const svg_filter = @import("svg_filter.zig");
 const svg_geometry = @import("svg_geometry.zig");
@@ -169,7 +170,16 @@ pub const Picturing = struct {
             const self: *DrawingFile = @ptrCast(@alignCast(context.?));
             _ = svg_resources.parseDocument(self.owner.ctx.allocator, self.owner, self.owner.ctx, self.file.?.bytes, self.file.?.mime, self.url, &self.document) catch {};
             // (No task of this document ever runs.)
-            if (self.document.get()) |document| @import("svg_use_shadow.zig").buildNow(document);
+            const document = self.document.get() orelse return;
+            @import("svg_use_shadow.zig").buildNow(document);
+            // HTML 7.4.6.3: the element that the fragment of the picture's URL names is this document's target (`:target`), where nobody navigates to it.
+            const base = self.root() orelse return;
+            const mark = std.mem.indexOfScalar(u8, self.url, '#') orelse return;
+            if (self.url.len == mark + 1) return;
+            const fragment = self.owner.ctx.allocator.dupe(u8, self.url[mark + 1 ..]) catch return;
+            defer self.owner.ctx.allocator.free(fragment);
+            const target = svg_fragments.elementById(base, fragment) orelse svg_fragments.elementById(base, std.Uri.percentDecodeInPlace(fragment)) orelse return;
+            @import("target_element.zig").set(document, target.registeredInstance());
         }
     };
 
