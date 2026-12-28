@@ -157,6 +157,11 @@ pub const BrowserConfig = struct {
     /// --no-startup-window): it has no tab until one is made (`createTab`), and
     /// goes on without, as any Browser does once its last tab has closed.
     first_page: bool = true,
+    /// How long the Browser's end waits at most for what its pages want sent, whatever becomes of them, to leave (`leave`, `deinit`): time
+    /// for the address, the connection and the handshake of a far server. Chrome gives such requests no time when it closes, or up to five
+    /// seconds where an administrator says so (its policy FetchKeepaliveDurationSecondsOnShutdown): it closes when somebody closes it, long
+    /// after the page was read, and a run of crane's ends as soon as the page is printed, and a client's context as soon as its test is over.
+    send_wait_ms: u32 = 1000,
     /// Initial URL to navigate to (optional)
     initial_url: ?[]const u8 = null,
     /// Enable debug logging
@@ -991,15 +996,6 @@ pub const Browser = struct {
         return browser;
     }
 
-    /// How long `leave` waits at most for what its pages want sent: time for
-    /// the address, the connection and the handshake of a far server. Chrome
-    /// gives such requests no time when it closes, or up to five seconds
-    /// where an administrator says so (its policy
-    /// FetchKeepaliveDurationSecondsOnShutdown): it closes when somebody
-    /// closes it, long after the page was read, and a run of crane's ends as
-    /// soon as the page is printed.
-    const send_limit_ms = 1000;
-
     /// The Browser's end where its process ends right behind it: a program's
     /// that printed its page, or was told to go (tools/crane.zig, GitHub
     /// #1106). `deinit` takes every page apart first, object by object, which
@@ -1009,7 +1005,7 @@ pub const Browser = struct {
     /// Here only what is there after the process is seen to: the workers end,
     /// which may be writing; what they and the pages want sent whatever becomes
     /// of them has left (AgentFetches.sendKept) - a beacon, a fetch with
-    /// keepalive, a fetchLater(), which a page's end sends - or `send_limit_ms`
+    /// keepalive, a fetchLater(), which a page's end sends - or `config.send_wait_ms`
     /// have gone by; what the stores have pending is written, with the Profile's
     /// where this Browser is its last holder; whoever waits on another thread
     /// for what it asked of the Browser is told that it is gone. As at `deinit`
@@ -1027,7 +1023,7 @@ pub const Browser = struct {
             registry.terminateAll();
             registry.joinThoseThatEnd();
         }
-        self.agent_host.fetches.sendKept(send_limit_ms);
+        self.agent_host.fetches.sendKept(self.config.send_wait_ms);
         self.failPendingEvaluations();
         @import("dom").indexeddb.browserLeaves(self.scope);
         // As at `deinit`: this Browser's own writes, then its stores'.
@@ -1058,6 +1054,9 @@ pub const Browser = struct {
             registry.terminateAll();
             registry.joinAll();
         }
+        // What the pages want sent whatever becomes of them leaves, as at `leave`: a client that has closed a tab, or disposed of its
+        // context, does not lose the beacon of its `pagehide` (GitHub #1549). (A crashed one's agent answers nothing any more.)
+        if (self.crashed() == null) self.agent_host.fetches.sendKept(self.config.send_wait_ms);
         // The pages the back/forward cache keeps leave first: their realms
         // are children of the page's (which would end them), and their
         // eviction needs the loop, which ends below.

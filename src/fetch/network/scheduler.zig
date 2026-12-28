@@ -1466,6 +1466,8 @@ pub const NetworkThread = struct {
     /// An agent asked whether a request has left (NetworkScheduler.
     /// requestHasLeft): each turn looks from then on.
     tells_sent: std.atomic.Value(bool) = .init(false),
+    /// Who waits in `sendKept`: the word that is 1 once they all have left. BORROWED, under `mutex`.
+    kept_have_left: std.atomic.Value(?*std.atomic.Value(u32)) = .init(null),
     /// The thread's loop turns: a test's probe that an idle thread does not
     /// spin (ruling netthread1-1 (b)).
     turns: std.atomic.Value(u64) = .init(0),
@@ -1612,6 +1614,44 @@ pub const NetworkThread = struct {
         self.multi.wakeup();
     }
 
+    /// Wait until each request that goes on when its page's process has gone (`Relayed.keepalive`) has left, to its last byte, for at most
+    /// `limit_ms`: the Profile that they belong to ends, and what is not with the system by then is lost. Nobody waits for an answer. Any
+    /// other thread, one at a time.
+    pub fn sendKept(self: *NetworkThread, limit_ms: u32) void {
+        var have_left: std.atomic.Value(u32) = .init(0);
+        self.waitFor(&have_left);
+        self.multi.wakeup();
+        const until = nowNs() + @as(u64, limit_ms) * std.time.ns_per_ms;
+        while (have_left.load(.acquire) == 0) {
+            const now = nowNs();
+            if (now >= until) break;
+            futexIo().futexWaitTimeout(u32, &have_left.raw, 0, .{ .duration = .{ .raw = .fromNanoseconds(until - now), .clock = .awake } }) catch {};
+        }
+        // Under the lock: the thread is done with the word.
+        self.waitFor(null);
+    }
+
+    fn waitFor(self: *NetworkThread, word: ?*std.atomic.Value(u32)) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.kept_have_left.store(word, .release);
+    }
+
+    /// `sendKept` hears of it, if none is left. The thread's, after each turn.
+    fn noteKept(self: *NetworkThread) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const word = self.kept_have_left.load(.monotonic) orelse return;
+        if (self.incoming.items.len != 0) return;
+        for (self.driving.items) |ex| {
+            if (ex.ended != null or !(if (ex.relayed) |its| its.keepalive else false)) continue;
+            const transfer = ex.transfer orelse continue;
+            if (!transfer.requestHasLeft()) return;
+        }
+        word.store(1, .release);
+        futexIo().futexWake(u32, &word.raw, std.math.maxInt(u32));
+    }
+
     /// Look at what the agents asked (a cancel, a pause, a drained buffer)
     /// now. Any thread.
     pub fn poke(self: *NetworkThread) void {
@@ -1660,6 +1700,10 @@ pub const NetworkThread = struct {
                 if (self.publishAll()) again = true;
             }
             if (self.tells_sent.load(.acquire)) self.noteSent();
+            if (self.kept_have_left.load(.acquire) != null) {
+                @branchHint(.unlikely);
+                self.noteKept();
+            }
             if (self.options.tidier) |tidier| {
                 const now = nowNs();
                 if (now >= tidier.due_ns.load(.acquire)) tidier.tidy(tidier.context, now);
