@@ -511,6 +511,17 @@ pub const Collector = struct {
                     continue;
                 }
                 if (is_newline or first == ' ' or first == '\t' or first == 0x0c) {
+                    // (No letter of ASCII is as wide as one of Chinese.)
+                    if (i != 0 and data[i - 1] >= 0x80 and style.white_space_collapse == .collapse) if (line_breaks.unbroken(data, i)) |end| {
+                        // What comes behind it stands right behind what is before it.
+                        if (it.start != null) try self.wordEnds(&it, data, i, false, 0);
+                        if (it.stands) {
+                            self.last = it.ended;
+                            self.around = box.parent;
+                        }
+                        i = end;
+                        continue;
+                    };
                     // (Under `line-break: anywhere` a line may end before a space that takes up room too, CSS Text 3 5.2.)
                     if (it.start != null) try self.wordEnds(&it, data, i, wrap and rules.strictness == .anywhere and spaces_as_letters, 0);
                     if (!collapse) {
@@ -1407,7 +1418,7 @@ const Breaker = struct {
     stack: block.Stack,
     parent_top: *box_tree.Strut,
     /// That margin without any of theirs.
-    own_top: box_tree.Strut,
+    own_top: box_tree.Strut = .{},
     /// The first line that a line-clamp container cuts off: that one and all after it.
     cut: ?usize = null,
     /// The directions that the lines run in, where some letters run the other way (`Collector.turns`).
