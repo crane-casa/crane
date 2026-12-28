@@ -255,7 +255,7 @@ pub const Painter = struct {
         try self.markersBefore(index);
         try self.outlinesBefore(index);
         try self.one(index);
-        while (ends.len != 0 and ends.*[0].place == at) : (ends.* = ends.*[1..]) try self.tableEdges(ends.*[0].table);
+        while (ends.len != 0 and ends.*[0].place == at) : (ends.* = ends.*[1..]) try self.tableEdges(&ends.*[0]);
     }
 
     /// The background of the page is on what is printed on of each sheet, and goes on from one to the next, as in Chrome 160 and Firefox 162. (Safari 27.3 has it on the paper around that too.)
@@ -316,7 +316,8 @@ pub const Painter = struct {
             try self.replacedBefore(null);
             try self.markersBefore(null);
             try self.outlinesBefore(null);
-            try self.close(0);
+            // (What all of them are under is one: a group that is seen through a filter is so once.)
+            for (self.held.items, 0..) |*held, k| if (held.kind == .sheet) break try self.close(k);
         }
         return end;
     }
@@ -559,9 +560,7 @@ pub const Painter = struct {
             self.replaced_blocks, self.outlines, self.parted = .{ .empty, .empty, .empty };
             self.again = .{ .box = box, .by = by, .around = around };
             for (order) |index| {
-                var at = index;
-                while (at != box_tree.none and at != box) at = tree.get(at).parent;
-                if (at == box_tree.none or !self.isAround(around, try self.under(index))) continue;
+                if (!tree.isHeldIn(index, box) or !self.isAround(around, try self.under(index))) continue;
                 try self.replacedBefore(index);
                 try self.outlinesBefore(index);
                 try self.one(index);
@@ -579,10 +578,12 @@ pub const Painter = struct {
         return true;
     }
 
-    const TableEnd = struct { place: usize, table: Index, depth: u32 };
+    /// `part`: a row or a cell that is painted by itself, behind which those borders come again that are on it.
+    const TableEnd = struct { place: usize, table: Index, part: ?Index = null, depth: u32 };
 
     /// The tables whose borders collapse (table_borders.zig), by the place in `order` behind which these are painted: the last box of a block in each, for they are over the backgrounds and the borders
-    /// of all of those, and under what floats in it and is on its lines (no text says so: Chrome 160, Firefox 162 and Safari 27.3). Of two that end there the inner one is first.
+    /// of all of those, and under what floats in it and is on its lines (no text says so: Chrome 160, Firefox 162 and Safari 27.3). Of two that end there the inner one is first. What is positioned
+    /// in the table, a cell or a row, comes later, and its background would hide them.
     fn tableEnds(self: *Painter, order: []const Index) Allocator.Error![]const TableEnd {
         const tree = self.tree;
         if (tree.collapsing.count() == 0) return &.{};
@@ -593,7 +594,12 @@ pub const Painter = struct {
             var at = index;
             while (at != box_tree.none) : (at = tree.get(at).parent) {
                 if (tree.collapsing.contains(at)) try ends.put(self.scratch(), at, .{ .place = place, .table = at, .depth = 0 });
-                if (hit_test.isInOnePlace(tree, at) or hit_test.layerOf(tree, at) != null) break;
+                if (hit_test.layerOf(tree, at) != null) {
+                    const own = tree.get(at).part();
+                    if (own != .none and own != .table) if (tree.tableOf(at)) |table| if (tree.collapsing.contains(table)) try ends.put(self.scratch(), at, .{ .place = place, .table = table, .part = at, .depth = 0 });
+                    break;
+                }
+                if (hit_test.isInOnePlace(tree, at)) break;
             }
         }
         const out = ends.values();
@@ -614,15 +620,17 @@ pub const Painter = struct {
         const table = self.tree.tableOf(header) orelse return;
         if (!self.tree.collapsing.contains(table)) return;
         try self.open(try self.under(header));
-        try self.edgesIn(table, header);
+        try self.edgesIn(table, .{ .in = header });
     }
 
-    fn tableEdges(self: *Painter, table: Index) Error!void {
-        return self.edgesIn(table, null);
+    fn tableEdges(self: *Painter, end: *const TableEnd) Error!void {
+        const part = end.part orelse return self.edgesIn(end.table, .all);
+        try self.open(try self.under(part));
+        return self.edgesIn(end.table, .{ .on = try self.placeOf(part) });
     }
 
-    /// Of all cells of `table`, or of those in `part` of it.
-    fn edgesIn(self: *Painter, table: Index, part: ?Index) Error!void {
+    /// Of all cells of `table`, of those in a part of it, or what is on a rectangle.
+    fn edgesIn(self: *Painter, table: Index, which: union(enum) { all, in: Index, on: Rect }) Error!void {
         const Places = struct {
             painter: *Painter,
             space: Turn,
@@ -653,10 +661,14 @@ pub const Painter = struct {
         const space = self.linesIn(table);
         for (try table_borders.strips(self.tree, self.doc_allocator, self.scratch(), table, Places{ .painter = self, .space = space })) |*strip| {
             const box = self.tree.get(strip.box);
-            if (part) |own| if (!isIn(self.tree, strip.box, own)) continue;
+            if (which == .in and !isIn(self.tree, strip.box, which.in)) continue;
             const node = if (box.html_role == .turned) self.tree.get(box.parent).node else box.node;
             if (node.id == 0) continue;
             const at = space.rect(strip.rect);
+            if (which == .on) {
+                const area = &which.on;
+                if (at.x >= area.x + area.width or at.x + at.width <= area.x or at.y >= area.y + area.height or at.y + at.height <= area.y) continue;
+            }
             _ = try self.askOf(node, .{ .part = .edge, .box = at, .whole = at, .viewport = self.window(strip.box), .side = @intCast(space.side(strip.side)) });
         }
     }
@@ -900,6 +912,8 @@ pub const Painter = struct {
             const box = tree.get(at);
             if (box.kind == .text) continue;
             if (all.isFlattened(at) or !is_apart and all.isTurnedAway(at)) return true;
+            // (What is in the top layer is seen from the viewport alone.)
+            if (box.isTopLayer()) break;
             if (box.node.id != 0) is_apart = all.isInSpace(at) and (is_apart or box.style.transformed or box.style.holds == .transformable);
         }
         return false;
@@ -1016,7 +1030,7 @@ pub const Painter = struct {
                 if (try self.behindCells(index, &.{place})) |cells| {
                     // (All of a cell that goes on in the next row has the background of its own one: Chrome 160 and Firefox 162.)
                     const is_beyond = cells.width > 0 and (cells.x < place.x - 0.5 or cells.y < place.y - 0.5 or cells.x + cells.width > place.x + place.width + 0.5 or cells.y + cells.height > place.y + place.height + 0.5);
-                    try self.cutOut(index, try self.ask(index, part, place, .{ .whole = place, .cells = if (is_beyond) cells else .{} }));
+                    try self.cutOut(index, try self.ask(index, part, place, .{ .whole = place, .cells = if (is_beyond) cells else .{}, .shadow_apart = true }));
                     return self.to.pop();
                 }
             }
@@ -1073,7 +1087,7 @@ pub const Painter = struct {
             if (in_first) |on_first| if (i == 0) {
                 self.reader.onLine(self.tree.first_lines.getPtr(on_first.line).?);
             } else if (i == on_first.count) self.reader.onLine(null);
-            try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(if (box.style.frames_each_piece) piece else whole), .begins = box.style.frames_each_piece or i == sides[@intFromBool(goes_back)], .ends = box.style.frames_each_piece or i == sides[@intFromBool(!goes_back)], .on_lines = on_lines != space.crosses }));
+            try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(if (box.style.frames_each_piece) piece else whole), .begins = box.style.frames_each_piece or i == sides[@intFromBool(goes_back)], .ends = box.style.frames_each_piece or i == sides[@intFromBool(!goes_back)], .on_lines = on_lines != space.crosses, .shadow_apart = is_behind }));
         }
         if (is_behind) try self.to.pop();
     }
@@ -1094,7 +1108,7 @@ pub const Painter = struct {
     }
 
     /// A background of a row, a column or a group of them, which is at `place`, is seen behind its cells, and not between them (CSS 2 17.5.1: "the background of the table shows through" there): the
-    /// clip is opened, and the answer is all that its cells are in. Null for a box that has none, and for any other.
+    /// clip is opened, and the answer is all that its cells are in. Null for a box that has none, and for any other. Its shadows, which are around all of it, are painted before that.
     ///
     /// `places`: its pieces.
     fn behindCells(self: *Painter, index: Index, places: []const Rect) Error!?Rect {
@@ -1103,7 +1117,9 @@ pub const Painter = struct {
         const of_columns = part == .column or part == .column_group;
         if (part != .row and part != .row_group and !of_columns) return null;
         const nowhere: Rect = .{};
-        if (try self.ask(index, .look, nowhere, .{ .whole = nowhere }) & @as(u32, platform.BoxToPaint.Part.background) == 0) return null;
+        const look = try self.ask(index, .look, nowhere, .{ .whole = nowhere });
+        if (look & @as(u32, platform.BoxToPaint.Part.background) == 0) return null;
+        if (look & @as(u32, platform.BoxToPaint.Part.shadows) != 0) for (places) |place| try self.cutOut(index, try self.ask(index, .shadow, place, .{ .whole = place }));
         const within = if (of_columns) tree.tableOf(index) orelse return null else index;
         // As the table's lines have them.
         const space = self.linesIn(within);
@@ -1264,7 +1280,7 @@ pub const Painter = struct {
         return self.alongPage(space);
     }
 
-    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{}, in_pieces: bool = false, cells: Rect = .{} };
+    const Piece = struct { whole: Rect, begins: bool = true, ends: bool = true, on_lines: bool = false, gap: Rect = .{}, in_pieces: bool = false, cells: Rect = .{}, shadow_apart: bool = false };
 
     /// How many commands the source left open.
     fn ask(self: *Painter, index: Index, part: platform.BoxToPaint.Part, place: Rect, piece: Piece) Error!u32 {
@@ -1283,6 +1299,7 @@ pub const Painter = struct {
             .gap = piece.gap,
             .cells = piece.cells,
             .in_pieces = piece.in_pieces,
+            .shadow_apart = piece.shadow_apart,
             .has_edges = part == .box and self.hasEdges(index),
             .viewport = self.window(index),
             .scrolled = if (part == .box and fragments.isScrollContainer(self.tree, index)) self.scrolledArea(index, place) else .{},
@@ -1366,11 +1383,10 @@ pub const Painter = struct {
             if (tree.any_moved and !is_piece and self.matrices().around(outer, .own) != null) {
                 try out.appendSlice(allocator, loose.items);
                 loose.clearRetainingCapacity();
-                // (The matrix of one in the space of the box around it has that one's in it.)
-                if (out.items.len != 0) {
-                    const last = &out.items[out.items.len - 1];
-                    if (last.kind == .transform and self.sharesSpace(outer, last.box)) _ = out.pop();
-                }
+                // (The matrix of one in the space of the box around it has that one's in it. Between the two there may be the group of that box, which is seen through nothing.)
+                var before = out.items.len;
+                while (before != 0 and out.items[before - 1].kind == .group) before -= 1;
+                if (before != 0 and out.items[before - 1].kind == .transform and self.sharesSpace(outer, out.items[before - 1].box)) _ = out.orderedRemove(before - 1);
                 try out.append(allocator, .{ .kind = .transform, .box = outer });
             }
             if ((tree.isLayered(outer) or box.out_of_flow.isPositioned()) and box.node.id != 0) {
@@ -1683,8 +1699,21 @@ pub const Painter = struct {
     fn fieldLines(self: *Painter, index: Index, inside: Rect, shown: *const control_text.Asked.Shown, look: *platform.TextLook) Error!void {
         const font: text_metrics.Font = .of(shown.style);
         var lines: page_text.Drawn = .{ .text = shown.text, .style = shown.style, .lines = shown.lines };
+        const space = self.linesOfControl(index);
         try self.to.add(.clip_rect, .{ .shape = .{ .rect = rectOf(inside) } });
-        try self.writeAlong(self.linesOfControl(index), &lines, &font, shown.style, look);
+        var ends: ?page_text.Drawn = null;
+        if (look.cut_end.len != 0 and shown.lines.len == 1) {
+            const seen = seenFrom(space, inside);
+            const padding = space.sidesIn(f64, self.paddingsOf(index));
+            const words = look.cut_end.slice();
+            const line = try self.scratch().dupe(page_text.Line, shown.lines);
+            if (page_text.cutLine(&line[0], shown.text, shown.style, words, seen.x + padding[3], seen.x + seen.width - padding[1])) |x| {
+                lines.lines = line;
+                ends = try .writtenBothWays(words, shown.style, x, line[0].top + line[0].baseline, shown.style.direction == .rtl, self.scratch());
+            }
+        }
+        try self.writeAlong(space, &lines, &font, shown.style, look);
+        if (ends) |*end| try self.writeAlong(space, end, &font, shown.style, look);
         return self.to.pop();
     }
 
@@ -1723,6 +1752,7 @@ pub const Painter = struct {
             // (The text of a pseudo-element is there until the next one is read.)
             text.text.shown = try self.scratch().dupe(u8, text.text.shown);
             self.text.beside = self.lettersBeside(index, text.text.shown);
+            text.beside = self.text.beside;
         }
         defer self.text.beside = .{ 0, 0 };
         const start = self.tree.startOf(index);
@@ -2033,7 +2063,7 @@ pub const Painter = struct {
         const place = seenFrom(space, try self.placeOf(block));
         const border = space.sidesIn(f64, self.bordersOf(block));
         const padding = space.sidesIn(f64, self.paddingsOf(block));
-        try cuts.read(block, place.x + border[3] + padding[3], place.x + place.width - border[1] - padding[1], cut_end, clamp_end);
+        try cuts.read(block, place.x + border[3] + padding[3], place.x + place.width - border[1] - padding[1], cut_end, clamp_end, look.clamps_by_letter);
         if (!is_seen or cuts.ends.items.len == 0) return;
         const style = tree.get(block).style;
         const font: text_metrics.Font = .of(style);

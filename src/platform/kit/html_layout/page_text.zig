@@ -21,7 +21,7 @@
 
 const std = @import("std");
 const platform = @import("platform");
-const bidi = @import("bidi.zig");
+const bidi = @import("glyphs").bidi;
 const box_tree = @import("box_tree.zig");
 const columns = @import("columns.zig");
 const first_letter = @import("first_letter.zig");
@@ -890,12 +890,37 @@ pub const Asked = struct {
             else => return false,
         };
         if (rect.x < last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack) return false;
+        if (self.tree.line_places.count() != 0 and self.areOnTwoLines(index, rect, before)) return false;
         if (box.kind == .text) return rect.y < last.y + last.height and last.y < rect.y + rect.height;
         // What a line has of the text is as high as `line-height` says where that is more than its letters, and no other line has a part of that: a sign at the top of a high line may be all over them.
         const style = self.tree.get(index).style;
         const leading = @max(0, style_mod.lineHeight(style, .of(style)) - rect.height);
         const top = rect.y - style_mod.leadingAbove(leading);
         return top < last.y + last.height - slack and last.y < top + rect.height + leading - slack;
+    }
+
+    /// Whether the end of what box `before` has on the lines of the block of box `index`, whose lines are in several columns, is on another one than `rect`, the beginning of the text of that. (One
+    /// column's lines stand beside another's, and the first of the next one right behind the last of this one.)
+    noinline fn areOnTwoLines(self: Asked, index: Index, rect: Rect, before: Index) bool {
+        const tree = self.tree;
+        const block = self.blockAround(index);
+        const places = tree.line_places.get(block) orelse return false;
+        const lines = tree.line_boxes.get(block) orelse return false;
+        const origin = tree.contentOrigin(block).scrolled(self.frame.scrolledBy(tree, tree.get(block).first_child));
+        const last = tree.get(before);
+        const rects = if (last.kind == .text) tree.fragmentsOf(last) else &.{};
+        const both = [2]Rect{ self.originOf(index).rect(rect), if (rects.len != 0) self.originOf(before).rect(rects[rects.len - 1]) else self.rectOf(before) };
+        const width = tree.sizeOf(block).width;
+        var found: [2]?usize = @splat(null);
+        for (&both, &found) |*one, *line_of| {
+            const x = one.x - origin.x;
+            const y = one.y + one.height / 2 - origin.y;
+            for (places[0..@min(places.len, lines.len)], lines[0..@min(places.len, lines.len)], 0..) |place, *line, n| {
+                if (y < place.y or y >= place.y + line.bottom - line.top or x < place.x - slack or x > place.x + width) continue;
+                line_of.* = n;
+            }
+        }
+        return found[0] != null and found[1] != null and found[0].? != found[1].?;
     }
 
     /// How far the negative margins of the inline boxes around box `index` on `side` may have the text beside it stand over it, a number below 0.
@@ -1168,6 +1193,8 @@ pub const Drawn = struct {
     text: Text,
     style: *const LayoutStyle,
     lines: []const Line,
+    /// `Letters.beside`.
+    beside: [2]u21 = .{ 0, 0 },
     /// Where it is: the line, the letters that are left on it, and what is left of the last one's, which may show as several.
     line: usize = 0,
     letters: ?Letters = null,
@@ -1298,6 +1325,7 @@ pub const Drawn = struct {
             }
             if (self.letters == null) {
                 self.letters = lettersOf(line, self.style, self.text);
+                self.letters.?.beside = self.beside;
                 self.begins_line = true;
             }
             const before = self.letters.?.at;
@@ -1400,15 +1428,16 @@ pub const Cuts = struct {
         to: f64,
         cut_end: []const u8,
         clamp_end: []const u8,
+        by_letter: bool,
         /// The floats in the block.
         floats: std.ArrayList(Rect) = .empty,
     };
 
-    pub fn read(self: *Cuts, block: Index, from: f64, to: f64, cut_end: []const u8, clamp_end: []const u8) Allocator.Error!void {
+    pub fn read(self: *Cuts, block: Index, from: f64, to: f64, cut_end: []const u8, clamp_end: []const u8, by_letter: bool) Allocator.Error!void {
         const tree = self.asked.tree;
         const scratch = self.asked.reader.scratch;
         self.ends.clearRetainingCapacity();
-        var how: How = .{ .style = tree.get(block).style, .from = from, .to = to, .cut_end = cut_end, .clamp_end = clamp_end };
+        var how: How = .{ .style = tree.get(block).style, .from = from, .to = to, .cut_end = cut_end, .clamp_end = clamp_end, .by_letter = by_letter };
         var it = tree.children(block);
         while (it.next()) |child| if (tree.get(child).out_of_flow.isFloat()) {
             const box = tree.get(child);
@@ -1612,7 +1641,8 @@ pub const Cuts = struct {
                 least = @min(least, if (is_turned_block) to - left else right - from);
             }
         }
-        const most = if (is_clamped) try self.wrapped(rows, from, to, room, is_turned_block) else @max(room, least);
+        // (After `-webkit-line-clamp` a word may be cut off anywhere, as in Chrome 160, Firefox 162 and Safari 27.3; `line-clamp` ends between two words, as its text has it.)
+        const most = if (is_clamped and !how.by_letter) try self.wrapped(rows, from, to, room, is_turned_block) else @max(room, least);
         var baseline = first.top + first.baseline;
         // (The spaces that end a text are before what comes in the next one.)
         var behind_space: f64 = 0;
@@ -1664,6 +1694,32 @@ pub const Cuts = struct {
     }
 };
 
+/// Cuts off `line` of `text` where it is longer than from `from` to `to`, so that `words` have room behind what is left of it (`text-overflow` of a field, CSS UI 4 5.2): where they begin then. Null where it is
+/// not longer, or no letter has room beside them.
+pub fn cutLine(line: *Line, text: Text, style: *const LayoutStyle, words: []const u8, from: f64, to: f64) ?f64 {
+    const is_rtl = style.direction == .rtl;
+    const hair = 1.0 / 64.0;
+    if ((if (is_rtl) to - line.left else line.right - from) <= to - from + hair) return null;
+    const wide = Font.of(style).width(words);
+    var letters = lettersOf(line, style, text);
+    var kept: ?Line = null;
+    while (letters.next()) |letter| {
+        const left = if (isTurned(line)) turned(line, letter.right) else letter.left;
+        const right = if (isTurned(line)) turned(line, letter.left) else letter.right;
+        if ((if (is_rtl) to - left else right - from) > to - from - wide + hair) continue;
+        if (kept == null) {
+            kept = line.*;
+            kept.?.first = @intCast(letter.from);
+            kept.?.left, kept.?.right = .{ left, right };
+        }
+        kept.?.last = @intCast(letters.at);
+        kept.?.left, kept.?.right = .{ @min(kept.?.left, left), @max(kept.?.right, right) };
+    }
+    line.* = kept orelse return null;
+    line.hyphen = 0;
+    return if (is_rtl) line.left - wide else line.right;
+}
+
 /// `lines` of a control's `text`, which its layout has from left to right, as they are seen: where a text goes both ways, a line for each part of one that goes the same way, one behind the other
 /// from the left (UAX #9). In `scratch`.
 ///
@@ -1706,6 +1762,7 @@ pub fn bothWays(text: Text, style: *const LayoutStyle, lines: []const Line, scra
             const own = try scratch.dupe(bidi.Level, levels[i..end]);
             // L1: the spaces that it ends with.
             var k = own.len;
+            if (style.white_space_collapse == .break_spaces) k = 0;
             while (k > 0 and bidi.isTrailing(characters.items[i + k - 1].class)) : (k -= 1) own[k - 1] = base;
             const order = try scratch.alloc(u32, own.len);
             bidi.reorder(own, order);

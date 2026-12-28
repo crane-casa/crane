@@ -171,3 +171,11 @@ globalThis.turnedTracks = () => {
   at.remove();
   return out;
 };
+// Where it takes a scroller to a box whose scroll margin is its parent's, which says it in its own `style` attribute.
+globalThis.smallInherited = () => {
+  const at = smallAt('<div style="width: 100px; height: 100px; overflow: hidden; scroll-margin-top: 20px"><div style="height: 200px"></div><p style="margin: 0; height: 10px; scroll-margin-top: inherit"></p><div style="height: 200px"></div></div>');
+  at.firstChild.children[1].scrollIntoView();
+  const said = at.firstChild.scrollTop;
+  at.remove();
+  return String(said);
+};

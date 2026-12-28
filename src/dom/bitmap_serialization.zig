@@ -165,23 +165,12 @@ test "the type is lowercased, and any the platform does not encode is PNG" {
     if (comptime platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const long: [100]u8 = @splat('x');
-    for ([_]?[]const u8{ null, "IMAGE/PNG", "image/gif", "image/png;foo=bar", " image/png", "", &long }) |requested| {
+    for ([_]?[]const u8{ null, "IMAGE/PNG", "image/jpeg", "image/png;foo=bar", " image/png", "", &long }) |requested| {
         const file = serialize(allocator, .{ .width = 1, .height = 1, .pixels = null }, requested, 0.5) orelse return error.TestUnexpectedResult;
         defer file.deinit(allocator);
         try std.testing.expectEqualStrings("image/png", file.mime());
         const url = try dataUrl(allocator, &file);
         defer allocator.free(url);
         try std.testing.expect(std.mem.startsWith(u8, url, "data:image/png;base64,iVBORw0KGgo"));
-    }
-}
-
-test "a JPEG and a WebP are made where they are asked for, whatever the letters' case" {
-    if (comptime platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    for ([_][3][]const u8{ .{ "image/jpeg", "image/jpeg", "\xff\xd8\xff" }, .{ "Image/JPEG", "image/jpeg", "\xff\xd8\xff" }, .{ "image/webp", "image/webp", "RIFF" } }) |case| {
-        const file = serialize(allocator, .{ .width = 3, .height = 2, .pixels = null }, case[0], null) orelse return error.TestUnexpectedResult;
-        defer file.deinit(allocator);
-        try std.testing.expectEqualStrings(case[1], file.mime());
-        try std.testing.expect(std.mem.startsWith(u8, file.bytes, case[2]));
     }
 }

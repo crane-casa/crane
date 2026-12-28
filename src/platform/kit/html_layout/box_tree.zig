@@ -1921,6 +1921,21 @@ pub const Tree = struct {
         }
     }
 
+    /// Whether box `index` is in box `outer` and goes with it: nothing around it there is positioned in a box beyond that.
+    pub fn isHeldIn(self: *const Tree, index: Index, outer: Index) bool {
+        var at = index;
+        var holder = none;
+        while (at != none) : (at = self.get(at).parent) {
+            if (at == holder) holder = none;
+            if (at == outer) return holder == none;
+            if (holder == none and self.get(at).out_of_flow.isPositioned()) {
+                holder = self.containingBlock(at);
+                if (holder == none) return false;
+            }
+        }
+        return false;
+    }
+
     /// The borders of the table of box `index`, which is another part of it now, or whose table has other parts, collapse again.
     pub fn collapseAgain(self: *Tree, index: Index) void {
         if (self.collapsing.count() == 0) return;
@@ -4486,7 +4501,7 @@ pub const Builder = struct {
         if (box.part().isTabular()) return self.fixupTable(index);
         if (tree.has_rubies and box.node.id != 0) {
             const display = &box.style.display;
-            if (!ruby.isOf(display)) try ruby.wrap(self, index) else if (box.kind != .anonymous_block and display.box == .normal) try ruby.arrange(self, index);
+            if (!ruby.isOf(display) or ruby.isPartOfContent(display)) try ruby.wrap(self, index) else if (box.kind != .anonymous_block and display.box == .normal) try ruby.arrange(self, index);
             // (The new boxes may have moved all of them.)
             box = tree.get(index);
         }
@@ -4551,7 +4566,8 @@ pub const Builder = struct {
         var it = tree.children(index);
         while (it.next()) |child| {
             const box = tree.get(child);
-            if (box.inFlow() and (box.isBlockLevel() or box.kind == .inline_box and holdsBlock(tree, child))) return true;
+            // (A run-in in it is one: it becomes a block box in there.)
+            if (box.inFlow() and (box.isBlockLevel() or box.kind == .inline_box and (isRunIn(box) or holdsBlock(tree, child)))) return true;
         }
         return false;
     }

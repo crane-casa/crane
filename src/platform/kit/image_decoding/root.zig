@@ -132,3 +132,7 @@ fn mimeEssence(mime: []const u8) []const u8 {
     const end = std.mem.indexOfScalar(u8, mime, ';') orelse mime.len;
     return std.mem.trim(u8, mime[0..end], " \t\r\n");
 }
+
+test {
+    _ = @import("animation.zig");
+}

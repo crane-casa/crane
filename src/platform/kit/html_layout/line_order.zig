@@ -15,7 +15,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const sorting = @import("sorting");
 const platform = @import("platform");
-const bidi = @import("bidi.zig");
+const bidi = @import("glyphs").bidi;
 const block = @import("block.zig");
 const box_tree = @import("box_tree.zig");
 const first_line = @import("first_line.zig");
@@ -364,7 +364,7 @@ pub const Placing = struct {
                 try self.mark(piece);
                 if (std.mem.lastIndexOfScalar(Index, self.open.items, piece.box)) |place_of| _ = self.open.orderedRemove(place_of);
             },
-            .word, .space => if (!piece.skipped and !self.isControl(piece)) try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = piece.trails }),
+            .word, .space => if (!piece.skipped and !self.isControl(piece)) try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = piece.trails and self.ctx.tree.get(piece.box).style.white_space_collapse != .break_spaces }),
             // (Its box is the `<wbr>`'s, which has nothing else in it.)
             .word_break => try self.leaves.append(self.scratch, .{ .piece = i, .empty = piece.box, .trails = true }),
             .atomic => try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = false }),
@@ -380,6 +380,7 @@ pub const Placing = struct {
             if (self.boxes.get(box).?.first_leaf == self.leaves.items.len) try self.leaves.append(self.scratch, .{ .piece = own.end, .empty = box, .trails = true });
         }
         // UAX #9 L1: the white space that ends the line has the paragraph's level.
+        // DEPARTURE (docs/deviations.md): not under `white-space: break-spaces`, where a space is as any letter.
         //
         // An inline box that has nothing on the line is no white space. It is where what comes after it begins, and that may be on the next line: between two
         // words that run the other way than the paragraph it stays with them. So it is in Firefox and Safari, and Chrome has it at the other end of the line.

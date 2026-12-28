@@ -87,8 +87,9 @@ pub fn isInIrrelevant(element: *runtime.Instance) bool {
     return false;
 }
 
-/// Whether `element` is in the contents of something that skips them now, a closed details too (HTML 15.5.4), by the styles that were made last: none is made for the question.
-pub fn isInSkipped(element: *runtime.Instance) bool {
+/// Whether `element` is in the contents of something that skips them now, a closed details too (HTML 15.5.4), by the styles that were made last: none is made for the question. `by`: also one that skips them
+/// until somebody looks there (`auto`), or `hidden` alone.
+pub fn isInSkipped(element: *runtime.Instance, comptime by: enum { any, hidden }) bool {
     const engine = @import("engine.zig");
     const instance_bridge = @import("../instance_bridge.zig");
     const details_contents = @import("../details_contents.zig");
@@ -98,6 +99,7 @@ pub fn isInSkipped(element: *runtime.Instance) bool {
         at = engine.flatTreeParentElement(at) orelse return false;
         const state = @import("element_style.zig").existingOf(at) orelse continue;
         const cached = state.cached orelse continue;
+        if (by == .hidden and cached.style.keyword(.content_visibility) != .hidden) continue;
         if (skipsNow(at, cached.style)) return true;
     }
 }

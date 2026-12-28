@@ -10,6 +10,7 @@ const Glyf = @import("glyf.zig").Table;
 const Cff = @import("cff.zig").Table;
 const variations = @import("variations.zig");
 const ligatures = @import("ligatures.zig");
+const marks = @import("marks.zig");
 const morx = @import("morx.zig");
 const substitutes = @import("substitutes.zig");
 pub const Feature = substitutes.Feature;
@@ -191,6 +192,33 @@ pub const Font = struct {
             .advance = try bytes.u16At(self.hmtx, 4 * @as(usize, @min(glyph, self.metrics - 1))),
             .bearing = try bytes.i16At(self.hmtx, if (glyph < self.metrics) 4 * @as(usize, glyph) + 2 else 4 * @as(usize, self.metrics) + 2 * others),
         };
+    }
+
+    /// What its axes add to a number that it has once for all letters, one of `MVAR` ("undo": how far below the baseline the line under them is), in its units.
+    pub fn metricDelta(self: *const Font, tag: *const [4]u8) f32 {
+        return if (self.place.isOwn()) 0 else self.metricDeltaIn(tag) catch 0;
+    }
+
+    fn metricDeltaIn(self: *const Font, tag: *const [4]u8) bytes.Error!f32 {
+        const mvar = try self.table("MVAR");
+        const size: usize = try bytes.u16At(mvar, 6);
+        if (size < 8) return error.BadFont;
+        for (0..try bytes.u16At(mvar, 8)) |i| {
+            const row = try bytes.some(mvar, 12 + size * i, 8);
+            if (!std.mem.eql(u8, row[0..4], tag)) continue;
+            const store: variations.Store = try .of(mvar, try bytes.u16At(mvar, 10), self.place.count);
+            return @round(try store.delta(&self.place, try bytes.u16At(row, 4), try bytes.u16At(row, 6)));
+        }
+        return 0;
+    }
+
+    /// Where the points move that marks stand on; null where they do not.
+    pub fn movedMarks(self: *const Font) ?marks.Moved {
+        if (self.place.isOwn()) return null;
+        const gdef = self.table("GDEF") catch return null;
+        if ((bytes.u32At(gdef, 0) catch return null) < 0x10003) return null;
+        const at = bytes.u32At(gdef, 14) catch return null;
+        return if (at == 0) null else .{ .store = variations.Store.of(gdef, at, self.place.count) catch return null, .place = &self.place };
     }
 
     /// The bytes of a table, for who puts the font into another file.

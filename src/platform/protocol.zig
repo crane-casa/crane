@@ -1648,8 +1648,10 @@ pub inline fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*Browse
 
 /// Read ahead what takes long to read of the trust store, on a thread of its
 /// own: `systemTrustAnchors` then finds it, or waits for what is left of it.
-/// For a program that knows it will speak TLS, or most likely will: a client
-/// has come. The thread, OWNED until `joinThread`, for the one who asks first;
+/// For a program that knows it will speak TLS: it was started for an https
+/// page, or a transfer to an https server begins (fetch/network/
+/// trust_ahead.zig). The thread, OWNED until `joinThread`, for the one who
+/// asks first;
 /// null for every other, and on a platform whose store is read in no time.
 /// Any thread.
 pub inline fn readTrustAnchorsAhead() ?Thread {
@@ -2320,8 +2322,9 @@ pub const LayoutStyle = extern struct {
     text_wrap_mode: TextWrapMode = .wrap,
     text_wrap_style: TextWrapStyle = .auto,
     /// `text-emphasis`: there is a mark half as large as the letters over each of them, or under it, for which a line has room: "as if the emphasis marks were ruby annotations"
-    /// (CSS Text Decoration 3 3.4). What marks they are is `TextLook.emphasis`.
+    /// (CSS Text Decoration 3 3.4). `emphasis_mark` is the character that they are, for it may be in another font than the letters.
     emphasis: Emphasis = .none,
+    emphasis_mark: u32 = 0,
     /// `ruby-position: under` (CSS Ruby 1 4.1): what the box says of a base stands under it.
     ruby_under: bool = false,
     /// `ruby-align` (4.3): how the narrower of a base and what is said of it stands beside the other.
@@ -3316,6 +3319,8 @@ pub const BoxToPaint = extern struct {
     side: u8 = 0,
     /// The borders of the box are drawn apart, as its `edge`s and those of its neighbours.
     has_edges: bool = false,
+    /// Of a `box`: its outer shadows are there already (`shadow`).
+    shadow_apart: bool = false,
     /// Of a `group_end`: the box is in several pieces, on lines or in columns, and each of them has a mask of its own (`mask`).
     in_pieces: bool = false,
 
@@ -3340,17 +3345,20 @@ pub const BoxToPaint = extern struct {
         has_outline = 8,
         /// The lines in the gaps of a grid, a flex or a multi-column container (`column-rule` and `row-rule`, CSS Gap Decorations 1). `box` is its content box, where that is scrolled to now.
         rules = 9,
-        /// What of a part of a table is to be seen: nothing is written, and the answer is `background` for one that has a background, and `hides` for a cell that shows nothing where nothing is in it
-        /// (`empty-cells`). From bit `ranks` on four bits for each side: how strong the style of its border is where two that are as wide meet, 0 for none, 1 for `inset` and 8 for `double` (CSS Tables 3
+        /// What of a part of a table is to be seen: nothing is written, and the answer is `background` for one that has a background, `shadows` for one with outer shadows, and `hides` for a cell that
+        /// shows nothing where nothing is in it (`empty-cells`). From bit `ranks` on four bits for each side: how strong the style of its border is where two that are as wide meet, 0 for none, 1 for `inset` and 8 for `double` (CSS Tables 3
         /// 3.7.1.2).
         look = 10,
         /// The mask of one piece of a box that is in several, on the sheet that its `group_end` has left open (CSS Masking 1 7.7: a mask is placed as a background is, `box-decoration-break` and all).
         mask = 11,
         /// Of an element's box on paper (`printList`), with that of each block and picture on the lines of an inline box: where it leads to, and what its place is called. Nothing is seen of that.
         link = 12,
+        /// The outer shadows of a part of a table, which are around all of it, where the rest of it is seen behind its cells alone (`shadow_apart`).
+        shadow = 13,
 
         pub const background: i32 = 1;
         pub const hides: i32 = 2;
+        pub const shadows: i32 = 4;
         pub const ranks = 8;
     };
 };
@@ -3411,6 +3419,14 @@ pub const LetterWriter = extern struct {
         x: f64,
         y: f64,
         turn: f64 = 0,
+        /// By how much it is wider than its font has it, and higher, from there.
+        wider: f64 = 1,
+        taller: f64 = 1,
+        /// It runs from right to left: it begins at its right end, which is where it is said to be then.
+        goes_left: bool = false,
+        /// The letters before it and behind it in its text, which it may be joined to; 0 for none.
+        before: u32 = 0,
+        behind: u32 = 0,
     };
 
     pub const Ink = extern struct {
@@ -3465,6 +3481,8 @@ pub const TextLook = extern struct {
     /// "…", or words of the page's. Nothing: they end where they are cut. (A block that nobody sees says it as well.)
     cut_end: Str = .empty,
     clamp_end: Str = .empty,
+    /// That last line is cut off behind any letter, and not between two words (`-webkit-line-clamp`).
+    clamps_by_letter: bool = false,
     part_count: u32 = 0,
     /// The language of the text (BCP 47), empty where nothing says it: which of the machine's fonts has its ideographs (`FallbackRequest.language`).
     language: Str = .empty,

@@ -1209,13 +1209,48 @@ pub fn buttonBit(button: u3) u16 {
     };
 }
 
-/// The inclusive ancestors of `node`, innermost first.
-fn ancestors(node: *Instance, out: []*Instance) usize {
+/// The inclusive ancestors of an element, innermost first, as they are now: whoever hears of the pointer may change the tree. All of them, however many
+/// there are: the ones around two elements are told by their outer ends (GitHub #2103). `var chain: Ancestors = .{}; defer chain.deinit();`
+const Ancestors = struct {
+    room: [64]*Instance = undefined,
+    len: usize = 0,
+    /// Where there are more than have room. OWNED.
+    more: []*Instance = &.{},
+    allocator: std.mem.Allocator = undefined,
+
+    fn take(self: *Ancestors, element: *Instance) void {
+        self.len = depthOf(element);
+        var into: []*Instance = self.room[0..@min(self.len, self.room.len)];
+        if (self.len > self.room.len) {
+            self.allocator = element.ctx.allocator;
+            // (Without memory the innermost are told.)
+            if (self.allocator.alloc(*Instance, self.len)) |more| {
+                self.more = more;
+                into = more;
+            } else |_| self.len = self.room.len;
+        }
+        var current: ?*Instance = element;
+        for (into) |*slot| {
+            slot.* = current.?;
+            current = parentOf(slot.*);
+        }
+    }
+
+    fn deinit(self: *Ancestors) void {
+        if (self.more.len > 0) self.allocator.free(self.more);
+    }
+
+    fn items(self: *const Ancestors) []const *Instance {
+        return if (self.more.len > 0) self.more else self.room[0..self.len];
+    }
+};
+
+/// How many inclusive ancestors `node` has that are elements, up to the first that is none.
+fn depthOf(node: *Instance) usize {
     var count: usize = 0;
     var current: ?*Instance = node;
     while (current) |n| : (current = parentOf(n)) {
-        if (!isElement(n) or count == out.len) break;
-        out[count] = n;
+        if (!isElement(n)) break;
         count += 1;
     }
     return count;
@@ -1296,31 +1331,37 @@ fn fireBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers
 /// outermost first; leave and enter stop at the deepest ancestor that the two
 /// share.
 const Boundaries = struct {
-    old_chain: [64]*Instance = undefined,
-    new_chain: [64]*Instance = undefined,
-    old_len: usize,
-    new_len: usize,
+    old: Ancestors = .{},
+    new: Ancestors = .{},
     common: usize = 0,
 
     fn between(self: *Boundaries, old: ?*Instance, new: ?*Instance) void {
-        self.old_len = if (old) |element| ancestors(element, &self.old_chain) else 0;
-        self.new_len = if (new) |element| ancestors(element, &self.new_chain) else 0;
-        self.common = 0;
-        while (self.common < self.old_len and self.common < self.new_len and
-            self.old_chain[self.old_len - 1 - self.common] == self.new_chain[self.new_len - 1 - self.common]) self.common += 1;
+        if (old) |element| self.old.take(element);
+        if (new) |element| self.new.take(element);
+        const from = self.old.items();
+        const to = self.new.items();
+        while (self.common < from.len and self.common < to.len and from[from.len - 1 - self.common] == to[to.len - 1 - self.common]) self.common += 1;
+    }
+
+    fn deinit(self: *Boundaries) void {
+        self.old.deinit();
+        self.new.deinit();
     }
 
     fn left(self: *const Boundaries) []const *Instance {
-        return self.old_chain[0 .. self.old_len - self.common];
+        const from = self.old.items();
+        return from[0 .. from.len - self.common];
     }
 
     fn entered(self: *const Boundaries) []const *Instance {
-        return self.new_chain[0 .. self.new_len - self.common];
+        const to = self.new.items();
+        return to[0 .. to.len - self.common];
     }
 };
 
 fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, lost: bool) void {
-    var way: Boundaries = .{ .old_len = 0, .new_len = 0 };
+    var way: Boundaries = .{};
+    defer way.deinit();
     way.between(old, new);
     if (old) |element| {
         if (!lost) _ = firePointerEvent(element, "pointerout", pointer, modifiers, -1, 0, new);
@@ -1334,7 +1375,8 @@ fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, mo
 }
 
 fn fireMouseBoundaries(pointer: *const Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, lost: bool) void {
-    var way: Boundaries = .{ .old_len = 0, .new_len = 0 };
+    var way: Boundaries = .{};
+    defer way.deinit();
     way.between(old, new);
     if (old) |element| {
         if (!lost) _ = fireMouseEvent(element, "mouseout", modifiers, 0, pointer, 0, new);
@@ -1790,12 +1832,17 @@ fn textControlAncestor(node: *Instance) ?*Instance {
 /// The nearest common inclusive ancestor of `a` and `b`, or null (different
 /// trees).
 fn commonAncestor(a: *Instance, b: *Instance) ?*Instance {
-    var a_chain: [64]*Instance = undefined;
-    const a_len = ancestors(a, &a_chain);
-    var current: ?*Instance = b;
-    while (current) |n| : (current = parentOf(n)) {
-        if (!isElement(n)) return null;
-        if (std.mem.indexOfScalar(*Instance, a_chain[0..a_len], n) != null) return n;
+    const of_a = depthOf(a);
+    const of_b = depthOf(b);
+    var x: *Instance = a;
+    var y: *Instance = b;
+    for (0..of_a -| of_b) |_| x = parentOf(x) orelse return null;
+    for (0..of_b -| of_a) |_| y = parentOf(y) orelse return null;
+    // As many are around the one as around the other.
+    for (0..@min(of_a, of_b)) |_| {
+        if (x == y) return x;
+        x = parentOf(x) orelse return null;
+        y = parentOf(y) orelse return null;
     }
     return null;
 }
@@ -2298,13 +2345,11 @@ fn touchPressed(point: *Pointer, modifiers: Modifiers) void {
     // A touch does not hover: it enters its target as it touches it.
     processPendingPointerCapture(point, target, modifiers);
     _ = firePointerEventOnly(target, "pointerover", point, modifiers, -1, 0, null);
-    var chain: [64]*Instance = undefined;
-    const len = ancestors(target, &chain);
-    var i = len;
-    while (i > 0) {
-        i -= 1;
-        _ = firePointerEventOnly(chain[i], "pointerenter", point, modifiers, -1, 0, null);
-    }
+    var chain: Ancestors = .{};
+    defer chain.deinit();
+    chain.take(target);
+    var inward = std.mem.reverseIterator(chain.items());
+    while (inward.next()) |element| _ = firePointerEventOnly(element, "pointerenter", point, modifiers, -1, 0, null);
     // A listener of the boundary events ended the document (it removed or
     // navigated its frame): the contact went with it
     // (`inFullyActiveDocument`).
@@ -2409,9 +2454,10 @@ fn endTouchPointer(point: *Pointer, hit: *Instance, modifiers: Modifiers, cancel
     // A touch does not hover: it leaves as it lifts.
     if (isReachable(target)) {
         _ = firePointerEventOnly(target, "pointerout", point, modifiers, -1, 0, null);
-        var chain: [64]*Instance = undefined;
-        const len = ancestors(target, &chain);
-        for (chain[0..len]) |element| _ = firePointerEventOnly(element, "pointerleave", point, modifiers, -1, 0, null);
+        var chain: Ancestors = .{};
+        defer chain.deinit();
+        chain.take(target);
+        for (chain.items()) |element| _ = firePointerEventOnly(element, "pointerleave", point, modifiers, -1, 0, null);
     }
     if (activePointersOf(target)) |pointers| pointer_capture.deactivate(pointers, point.pointer_id);
 }
@@ -2599,26 +2645,18 @@ fn legacyMouseMoveTo(point: *Pointer, target: *Instance, modifiers: Modifiers) v
     const previous = liveTarget(point.legacy_mouse);
     point.legacy_mouse = Weak.of(target);
     if (previous == target) return;
-    var old_chain: [64]*Instance = undefined;
-    var new_chain: [64]*Instance = undefined;
-    const old_len = if (previous) |p| (if (isConnected(p)) ancestors(p, &old_chain) else 0) else 0;
-    const new_len = ancestors(target, &new_chain);
-    var common: usize = 0;
-    while (common < old_len and common < new_len and
-        old_chain[old_len - 1 - common] == new_chain[new_len - 1 - common]) : (common += 1)
-    {}
-    if (old_len != 0) {
-        _ = fireMouseEvent(old_chain[0], "mouseout", modifiers, 0, point, 0, target);
-        for (old_chain[0 .. old_len - common]) |element| _ = fireMouseEvent(element, "mouseleave", modifiers, 0, point, 0, target);
+    const old: ?*Instance = if (previous) |element| (if (isConnected(element)) element else null) else null;
+    var way: Boundaries = .{};
+    defer way.deinit();
+    way.between(old, target);
+    if (old) |element| {
+        _ = fireMouseEvent(element, "mouseout", modifiers, 0, point, 0, target);
+        for (way.left()) |each| _ = fireMouseEvent(each, "mouseleave", modifiers, 0, point, 0, target);
     }
     if (!isReachable(target)) return;
-    const related = if (old_len != 0) old_chain[0] else null;
-    _ = fireMouseEvent(target, "mouseover", modifiers, 0, point, 0, related);
-    var i = new_len - common;
-    while (i > 0) {
-        i -= 1;
-        _ = fireMouseEvent(new_chain[i], "mouseenter", modifiers, 0, point, 0, related);
-    }
+    _ = fireMouseEvent(target, "mouseover", modifiers, 0, point, 0, old);
+    var entered = std.mem.reverseIterator(way.entered());
+    while (entered.next()) |each| _ = fireMouseEvent(each, "mouseenter", modifiers, 0, point, 0, old);
 }
 
 // ============================================================================
@@ -4214,9 +4252,10 @@ pub fn suppressPointerStream(pointer: *Pointer, modifiers: Modifiers) void {
     implicitlyReleaseCapture(pointer, target, modifiers);
     if (isReachable(target)) {
         _ = firePointerEventOnly(target, "pointerout", pointer, modifiers, -1, 0, null);
-        var chain: [64]*Instance = undefined;
-        const len = ancestors(target, &chain);
-        for (chain[0..len]) |element| _ = firePointerEventOnly(element, "pointerleave", pointer, modifiers, -1, 0, null);
+        var chain: Ancestors = .{};
+        defer chain.deinit();
+        chain.take(target);
+        for (chain.items()) |element| _ = firePointerEventOnly(element, "pointerleave", pointer, modifiers, -1, 0, null);
     }
     if (nodeDocument(target)) |document| dom.pointer_states.set(document, .hovered, null);
     pointer.stream_ended = true;

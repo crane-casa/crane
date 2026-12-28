@@ -2529,6 +2529,38 @@ pub fn emphasisIsUnder(computed: *const ComputedStyle, node: ?*NodeBase) bool {
     return isOneOf(parts.first(), &.{ "zh", "yue", "wuu", "cmn", "hak", "nan", "gan", "hsn", "lzh" });
 }
 
+/// CSS Text Decoration 4 3.1: `filled` where nothing is said of that, and a `circle` where no shape is (in a horizontal text). Of a string its first character.
+pub fn emphasisMark(value: css.style_values.Value) u21 {
+    var is_open = false;
+    var shape: css.style_values.Keyword = .circle;
+    switch (value) {
+        .text => |own| {
+            // utf-8: a token of a style sheet
+            var letters = std.unicode.Utf8View.initUnchecked(std.mem.trim(u8, own.bytes, "\"")).iterator();
+            return letters.nextCodepoint() orelse 0;
+        },
+        .keyword => |keyword| if (keyword == .none) return 0 else if (keyword == .open) {
+            is_open = true;
+        } else if (keyword != .filled) {
+            shape = keyword;
+        },
+        .decoration_keywords => |all| for (all.items[0..all.count]) |keyword| switch (keyword) {
+            .open => is_open = true,
+            .filled => {},
+            else => shape = keyword,
+        },
+        else => return 0,
+    }
+    const marks: [2]u21 = switch (shape) {
+        .dot => .{ 0x2022, 0x25E6 },
+        .double_circle => .{ 0x25C9, 0x25CE },
+        .triangle => .{ 0x25B2, 0x25B3 },
+        .sesame => .{ 0xFE45, 0xFE46 },
+        else => .{ 0x25CF, 0x25CB },
+    };
+    return marks[@intFromBool(is_open)];
+}
+
 fn documentOf(node: *NodeBase) ?*Instance {
     return (node.getNodeDocument() orelse return null).registeredInstance();
 }
@@ -3577,7 +3609,10 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         else => .space_around,
     };
     const emphasis = computed.get(.text_emphasis_style);
-    if (emphasis != .keyword or emphasis.keyword != .none) out.emphasis = if (emphasisIsUnder(computed.style, null)) .under else .over;
+    if (emphasis != .keyword or emphasis.keyword != .none) {
+        out.emphasis = if (emphasisIsUnder(computed.style, null)) .under else .over;
+        out.emphasis_mark = emphasisMark(emphasis);
+    }
     const trim = computed.get(.white_space_trim);
     for (if (trim == .text_values) trim.text_values.items else &[_]Value{trim}) |item| if (item == .keyword) switch (item.keyword) {
         .discard_before => out.trims_before = true,

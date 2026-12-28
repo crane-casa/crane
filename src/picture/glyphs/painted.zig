@@ -9,6 +9,8 @@
 
 const std = @import("std");
 const list = @import("display_list");
+const invariant = @import("invariant");
+const sorting = @import("sorting");
 const bytes = @import("bytes.zig");
 const coloured = @import("coloured.zig");
 const Font = @import("font.zig").Font;
@@ -72,7 +74,7 @@ pub fn write(arena: Allocator, font: *const Font, glyph: u16, size: f32, at: Poi
     var walk: Walk = .{ .arena = arena, .font = font, .colr = tree.colr, .size = size, .colours = colours, .to = to };
     try to.add(.transform, .{ .a = 1, .b = 0, .c = 0, .d = 1, .e = at.x, .f = at.y });
     walk.letter(glyph, tree.paint) catch |err| switch (err) {
-        error.BadFont => unreachable,
+        error.BadFont => invariant.fail(@src(), "the same drawing was read to its end just now"),
         else => |other| return other,
     };
     try to.pop();
@@ -326,7 +328,7 @@ const Walk = struct {
             const color = self.colours.of(self.colours.context, try u16At(record, 2)) orelse list.Color.black.withAlpha(0);
             stop.* = .{ .offset = try f2dot14At(record, 0), .color = color.withAlpha(color.alpha * std.math.clamp(try f2dot14At(record, 4), 0, 1)) };
         }
-        std.mem.sort(list.Stop, stops, {}, struct {
+        sorting.stable(list.Stop, stops, {}, struct {
             fn before(_: void, a: list.Stop, b: list.Stop) bool {
                 return a.offset < b.offset;
             }

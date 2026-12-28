@@ -185,8 +185,6 @@ fn throwStepFailure(err: anyerror, comptime verb: []const u8, identifier: []cons
 fn write(data: ?*anyopaque, object: *ffi.Value, serializer: *ffi.ValueSerializer) callconv(.c) bool {
     const host: *Host = @ptrCast(@alignCast(data orelse return false));
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return false;
-    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return false;
-    defer ffi.v8_Context_Dispose(context);
 
     const instance = conversions.platformObjectOf(object) orelse {
         // Step 20 for a platform object with no instance (held_objects.zig),
@@ -222,7 +220,10 @@ fn write(data: ?*anyopaque, object: *ffi.Value, serializer: *ffi.ValueSerializer
 
     // Step 26.3: the serialization steps, given value, serialized and
     // forStorage.
-    var serialized = runtime.SerializationRecord.init(host.allocator, host.for_storage);
+    // (A Blob's fields and a File's fit into the first of its memory, which is here.)
+    var buffer: [512]u8 = undefined;
+    var memory: std.heap.BufferFirstAllocator = .init(&buffer, host.allocator);
+    var serialized = runtime.SerializationRecord.init(memory.allocator(), host.for_storage);
     if (host.write_attachments) |slot| {
         serialized.attachments = .{ .allocator = host.attachments_allocator orelse host.allocator, .slot = slot };
     }
@@ -242,6 +243,9 @@ fn write(data: ?*anyopaque, object: *ffi.Value, serializer: *ffi.ValueSerializer
     // StructuredSerializeInternal(subValue, forStorage, memory) on this same
     // serializer - so with the same memory as the rest of the graph.
     ffi.v8_ValueSerializer_WriteUint32(serializer, @intCast(serialized.sub_values.items.len));
+    if (serialized.sub_values.items.len == 0) return true;
+    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return false;
+    defer ffi.v8_Context_Dispose(context);
     for (serialized.sub_values.items) |sub_value| {
         const handle = value_operations.ownHandle(isolate, context, sub_value) catch {
             throwDataCloneError("{s} object could not be cloned.", .{type_string});
@@ -251,6 +255,48 @@ fn write(data: ?*anyopaque, object: *ffi.Value, serializer: *ffi.ValueSerializer
         if (!ffi.v8_ValueSerializer_WriteValue(serializer, handle)) return false;
     }
     return true;
+}
+
+/// PlatformClone.make: the clone in `host.realm` of the platform object that `object` is, by its interface's own steps, one after the other: the record that the first
+/// ones fill is what the second ones read. Null, with nothing thrown, for one that is not [Serializable], whose steps fail, or whose record has sub-serializations, which
+/// are values of the engine's.
+fn clone(data: ?*anyopaque, object: *const ffi.Value) callconv(.c) ?*const ffi.Value {
+    const host: *Host = @ptrCast(@alignCast(data orelse return null));
+    const instance = conversions.platformObjectOf(@constCast(object)) orelse return null;
+    const steps = stepsFor(instance.vtable.name) orelse return null;
+    var buffer: [512]u8 = undefined;
+    var memory: std.heap.BufferFirstAllocator = .init(&buffer, host.allocator);
+    var serialized = runtime.SerializationRecord.init(memory.allocator(), false);
+    const slot = host.write_attachments.?;
+    serialized.attachments = .{ .allocator = host.allocator, .slot = slot };
+    defer serialized.deinit();
+    steps.serialize(instance, &serialized) catch return null;
+    if (serialized.sub_values.items.len != 0) return null;
+    var record: runtime.DeserializationRecord = .{ .bytes = serialized.bytes.items, .version = .current, .sub_values = &.{}, .attachments = slot.* };
+    const made = steps.deserialize(&record, host.realm) catch return null;
+    const generation = runtime.SlabAllocator.generationOf(made);
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse {
+        made.releaseIfUnwrapped(generation);
+        return null;
+    };
+    const wrapper = conversions.instanceToV8Checked(isolate, made) catch {
+        made.releaseIfUnwrapped(generation);
+        return null;
+    };
+    if (!ffi.v8_Value_IsObject(wrapper)) {
+        // Its interface is not exposed in the realm: the steps through the record say so.
+        made.releaseIfUnwrapped(generation);
+        return null;
+    }
+    return wrapper;
+}
+
+/// `engine.clonePlainData`'s value, a handle, in `realm`, the current one, whose handles `isolate` has. OWNED, or null.
+pub fn clonePlainData(isolate: *ffi.Isolate, realm: runtime.Context, value: *const ffi.Value) ?*ffi.Value {
+    var attachments: ?*runtime.SerializedAttachments = null;
+    defer if (attachments) |a| a.release();
+    var host: Host = .{ .realm = realm, .for_storage = false, .allocator = realm.allocator, .write_attachments = &attachments };
+    return ffi.v8_Value_ClonePlainData(isolate, value, &.{ .data = &host, .make = &clone });
 }
 
 fn readUint32(deserializer: *ffi.ValueDeserializer) ?u32 {
@@ -274,7 +320,8 @@ fn readRaw(deserializer: *ffi.ValueDeserializer, length: u64) ?[]const u8 {
 }
 
 /// HostObjectSteps.read: HTML StructuredDeserialize for a platform object,
-/// from step 22 on (V8 does steps 1-2 and 23 - memory).
+/// from step 22 on (V8 does steps 1-2 and 23 - memory). The wrapper is the
+/// wrapper cache's, BORROWED: V8 takes it at once.
 fn read(data: ?*anyopaque, deserializer: *ffi.ValueDeserializer) callconv(.c) ?*ffi.Value {
     const host: *Host = @ptrCast(@alignCast(data orelse return null));
     const malformed = "DataCloneError: a platform object's serialized record is malformed.";
@@ -344,12 +391,7 @@ fn read(data: ?*anyopaque, deserializer: *ffi.ValueDeserializer) callconv(.c) ?*
         instance.releaseIfUnwrapped(generation);
         return null;
     };
-    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse {
-        instance.releaseIfUnwrapped(generation);
-        return null;
-    };
-    defer ffi.v8_Context_Dispose(context);
-    const wrapper = value_operations.ownHandle(isolate, context, .{ .instance = instance }) catch {
+    const wrapper = conversions.instanceToV8Checked(isolate, instance) catch {
         instance.releaseIfUnwrapped(generation);
         throwDeserializationError("DataCloneError: {s} object could not be deserialized.", .{interface_name});
         return null;
@@ -357,7 +399,6 @@ fn read(data: ?*anyopaque, deserializer: *ffi.ValueDeserializer) callconv(.c) ?*
     if (!ffi.v8_Value_IsObject(wrapper)) {
         // Step 22.2: the interface has no interface object in targetRealm to
         // make an instance of - it is not exposed there.
-        ffi.v8_Global_Dispose(wrapper);
         instance.releaseIfUnwrapped(generation);
         throwDeserializationError("DataCloneError: {s} is not exposed in the target realm.", .{interface_name});
         return null;
@@ -369,7 +410,7 @@ fn read(data: ?*anyopaque, deserializer: *ffi.ValueDeserializer) callconv(.c) ?*
 /// StructuredDeserialize step 2 for a transferred platform object's data
 /// holder: memory's value for it - the object its transfer-receiving steps
 /// made in the target realm (StructuredDeserializeWithTransfer step 3.5) - as
-/// its wrapper there. OWNED Global; null with an exception pending. A
+/// its wrapper there. BORROWED from the wrapper cache, as `read`'s; null with an exception pending. A
 /// reference past the objects the caller received is no serialization of a
 /// message it was given: DataCloneError.
 fn readTransferred(host: *Host, deserializer: *ffi.ValueDeserializer) ?*ffi.Value {
@@ -382,9 +423,7 @@ fn readTransferred(host: *Host, deserializer: *ffi.ValueDeserializer) ?*ffi.Valu
         return null;
     }
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return null;
-    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return null;
-    defer ffi.v8_Context_Dispose(context);
-    return value_operations.ownHandle(isolate, context, .{ .instance = host.transferred[index] }) catch {
+    return conversions.instanceToV8Checked(isolate, host.transferred[index]) catch {
         throwDeserializationError("DataCloneError: a transferred object could not be received.", .{});
         return null;
     };

@@ -192,7 +192,11 @@ const UpdateMicrotask = struct {
 fn updateNow(instance: *runtime.Instance) void {
     const internal = Registry.get(instance) orelse return;
     const source = resources.href(instance) orelse {
-        if (internal.loader) |loader| loader.cancel();
+        // Without an address it has no picture either.
+        if (internal.loader) |loader| {
+            _ = loader.forget();
+            loader.answered = false;
+        }
         return;
     };
     if (internal.loader == null) internal.loader = images.Loader.create(instance) catch return;

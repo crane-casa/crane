@@ -1927,6 +1927,8 @@ const legacy_aliases = .{
     .{ "-webkit-mask-image", Property{ .longhand = .mask_image } },
     .{ "-webkit-mask-origin", Property{ .longhand = .mask_origin } },
     .{ "-webkit-mask-position", Property{ .longhand = .mask_position } },
+    // (Of no text, and in Chrome 160, Firefox 162 and Safari 27.3.)
+    .{ "-webkit-clip-path", Property{ .longhand = .clip_path } },
     .{ "-webkit-mask-repeat", Property{ .longhand = .mask_repeat } },
     .{ "-webkit-mask-size", Property{ .longhand = .mask_size } },
     .{ "-webkit-mask-box-image", Property{ .shorthand = .mask_border } },
@@ -2046,6 +2048,7 @@ test "a legacy name alias is the property it names" {
     try std.testing.expectEqual(Property{ .longhand = .appearance }, lookup("-webkit-appearance").?);
     try std.testing.expectEqual(Property{ .longhand = .appearance }, lookup("-WEBKIT-APPEARANCE").?);
     try std.testing.expectEqual(Property{ .longhand = .filter }, lookup("-webkit-filter").?);
+    try std.testing.expectEqual(Property{ .longhand = .clip_path }, lookup("-webkit-clip-path").?);
     try std.testing.expectEqual(Property{ .shorthand = .transition }, lookup("-WEBKIT-TRANSITION").?);
     try std.testing.expectEqual(@as(?Property, null), lookup("-webkit-not-a-property"));
 }

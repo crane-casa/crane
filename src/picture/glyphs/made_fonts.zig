@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const list = @import("display_list");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
 pub const Table = struct { *const [4]u8, []const u8 };
@@ -267,7 +268,7 @@ pub fn emoji(arena: Allocator, tables: []const Table) ![]const u8 {
     try gsub.int(u16, &.{ 1, 4, 4, 0, 1, 8 });
     // Each first letter, in the order of their numbers, has one that begins with it.
     const order = [_]usize{ 3, 2, 1, 0 };
-    std.debug.assert(order.len == emoji_joined.len);
+    invariant.assert(order.len == emoji_joined.len, @src());
     const start: u16 = 6 + 2 * order.len;
     try gsub.int(u16, &.{ 1, start, order.len });
     var at: u16 = start + 4 + 2 * order.len;

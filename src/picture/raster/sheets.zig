@@ -47,6 +47,14 @@ pub const Sheet = struct {
         return self.pixels[@as(usize, @intCast(y - self.box.top)) * width ..][@intCast(from - self.box.left)..@intCast(to - self.box.left)];
     }
 
+    /// From the first pixel of so many rows to the last of them, with what is beside them in between: the next row begins as many pixels on as the sheet is wide.
+    pub fn block(self: *const Sheet, y: i32, rows: usize, from: i32, to: i32) pixels.Pixels {
+        if (rows == 0 or to <= from) return &.{};
+        const width = self.box.width();
+        const start = @as(usize, @intCast(y - self.box.top)) * width + @as(usize, @intCast(from - self.box.left));
+        return self.pixels[start..][0 .. (rows - 1) * width + @as(usize, @intCast(to - from))];
+    }
+
     /// Whoever draws in `box`, or reads there, asks for it first: a part that nobody asked for before is cleared.
     pub fn ready(self: *const Sheet, box: Box) void {
         const parts = self.parts orelse return;
@@ -191,7 +199,7 @@ pub fn neededFor(list: ?*const dl.List, filters: []const dl.Filter, matrix: *con
     var i = filters.len;
     while (i > 0) {
         i -= 1;
-        box = neededForOne(list, &filters[i], matrix, box);
+        box = neededForOne(list, &filters[i], matrix, box).near(out);
     }
     return box;
 }
@@ -244,6 +252,7 @@ pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet
     const scales = matrix.scales();
     const some = sheet.used().within(neededFor(list, filters, matrix, out));
     sheet.ready(some);
+    if (areOfColors(filters)) return recolored(allocator, sheet, filters, usedOf(sheet, some), out);
     var now: Plane = try .init(scratch, usedOf(sheet, some));
     {
         var y = now.box.top;
@@ -260,7 +269,7 @@ pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet
                 const across = sigmaOf(n[0], scales.x);
                 const down = sigmaOf(n[1], scales.y);
                 const reach = [2]i32{ blurs.reachOf(across), blurs.reachOf(down) };
-                now = try now.on(scratch, now.box.wider(reach[0], reach[1]).within(needed.wider(reach[0], reach[1])));
+                now = try now.on(scratch, now.box.wider(reach[0], reach[1]).within(needed.wider(reach[0], reach[1]).near(needed)));
                 try blurs.blur(Exact, allocator, now.data, now.box.width(), now.box.height(), across, down);
             },
             .color_matrix => {
@@ -274,7 +283,7 @@ pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet
                 const by = offsetOf(one, matrix);
                 const wide = blurs.reachOf(across);
                 const high = blurs.reachOf(down);
-                const box = now.box.moved(by[0], by[1]).wider(wide, high).within(needed.wider(wide, high));
+                const box = now.box.moved(by[0], by[1]).wider(wide, high).within(needed.wider(wide, high).near(needed));
                 const dark = pixels.multiplied(.{ .red = n[4], .green = n[5], .blue = n[6], .alpha = n[7] });
                 const amounts = try allocator.alloc(f32, box.width() * box.height());
                 defer allocator.free(amounts);
@@ -305,6 +314,41 @@ pub fn filtered(allocator: Allocator, list: ?*const dl.List, sheet: *const Sheet
         to.* = pixels.rounded(color);
     };
     return own;
+}
+
+/// Each pixel becomes what it is by itself: all of these are `grayscale`, `invert`, `opacity` and the like.
+fn areOfColors(filters: []const dl.Filter) bool {
+    for (filters) |*one| if (one.kind != .color_matrix) return false;
+    return true;
+}
+
+/// What such ones make of a sheet that has something in `used`. A page has the same colour in many pixels beside one another: what became of the last one is known.
+fn recolored(allocator: Allocator, sheet: *const Sheet, filters: []const dl.Filter, used: Box, out: Box) Allocator.Error!Sheet {
+    const nothing = throughAll(filters, 0);
+    // One that makes a colour of nothing does so everywhere.
+    const own: Sheet = blk: {
+        const box = if (nothing != 0) out else used.within(out);
+        break :blk .{ .box = box, .pixels = try pixels.alloc(allocator, box.width() * box.height()) };
+    };
+    const both = own.box.within(used);
+    if (nothing != 0) pixels.set(own.pixels, nothing);
+    var last: Pixel = 0;
+    var is_now = nothing;
+    var y = both.top;
+    while (y < both.bottom) : (y += 1) for (own.row(y, both.left, both.right), sheet.row(y, both.left, both.right)) |*to, pixel| {
+        if (pixel != last) {
+            last = pixel;
+            is_now = throughAll(filters, pixel);
+        }
+        to.* = is_now;
+    };
+    return own;
+}
+
+fn throughAll(filters: []const dl.Filter, pixel: Pixel) Pixel {
+    var color = pixels.exact(pixel);
+    for (filters) |*one| color = colored(&one.numbers, color);
+    return pixels.rounded(color);
 }
 
 fn colored(numbers: *const [20]f32, color: Exact) Exact {

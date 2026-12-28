@@ -289,3 +289,13 @@ fn onTheSlottedOne() !void {
 test "nor on the random page whose slotted text no update came to" {
     try helpers.onFreshThread(onTheSlottedOne);
 }
+
+/// The sheets of the page had changed, and the update came to elements with a ::before before it came to one whose style is looked for in the table of outcomes
+/// (restyle_memo.zig): that table was of the sheets before.
+fn whereASheetHasChanged() !void {
+    try onPageOf(1183484999);
+}
+
+test "nor on the random page whose sheet had changed when the update came to a ::before" {
+    try helpers.onFreshThread(whereASheetHasChanged);
+}

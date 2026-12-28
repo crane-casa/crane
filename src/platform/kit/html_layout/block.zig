@@ -3752,14 +3752,15 @@ pub const Stand = struct {
 
 /// That of `item`, `size` large on `axis`, in `container`: `own` is its baseline (`Tree.baselineOf`), NaN for none. One without, or whose lines do not lie
 /// along those of the others, has it made of its border box (9.1, "synthesize baselines"): on the side under them; of one whose lines go by their middle that is where the text has it
-/// ("synthesize the central baseline"), but not of one that has no line, for which it is that side as well (Chrome 160 and Firefox 162, and WPT
-/// css-grid/alignment/self-baseline/grid-self-baseline-changes-grid-area-size-009.html).
+/// ("synthesize the central baseline"), but of one without a line it is that side where the lines of `container` do not (Chrome 160 and Firefox 162, and WPT
+/// css-grid/alignment/self-baseline/grid-self-baseline-changes-grid-area-size-009.html, css-flexbox/baseline-synthesis-001.html).
 pub fn standOf(tree: *const Tree, container: Index, item: Index, axis: Axis, own: f64, size: f64) Stand {
     const style = tree.get(item).style;
     const turn: Turn = .of(style.writing_mode);
     if (turn.crosses == (axis == .across)) {
         const is_opposite = if (axis == .across) turn.from_right else turn.from_below;
         if (!std.math.isNan(own)) return .{ .at = if (style_mod.isScrollContainer(style)) @min(@max(0, own), size) else own, .is_opposite = is_opposite };
+        if (tree.get(container).style.letters != .along_lines) return .{ .at = size / 2, .is_opposite = is_opposite };
         // (Of a control too, which has no turned box in it.)
         const over_is_last = turn.within(tree.spaceOf(item)).overIsLast();
         return .{ .at = if (is_opposite == over_is_last) size else 0, .is_opposite = is_opposite };

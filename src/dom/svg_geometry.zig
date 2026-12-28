@@ -25,6 +25,7 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const available_images = @import("style/available_images.zig");
+const bidi = @import("glyphs").bidi;
 const canvas_path = @import("canvas_path.zig");
 const document_animations = @import("smil/document_animations.zig");
 const motion = @import("smil/motion.zig");
@@ -2228,7 +2229,8 @@ pub const Drawing = struct {
     fn goesOn(text: *const svg_text.Text, before: usize, i: usize) bool {
         const next = text.letters[i];
         const its_end = text.letters[before].endOf(text.mode);
-        return before + 1 == i and next.turn == text.letters[before].turn and @abs(its_end[0] - next.x) < 1e-6 and @abs(its_end[1] - next.y) < 1e-6;
+        const its_start = next.startOf(text.mode);
+        return before + 1 == i and next.turn == text.letters[before].turn and @abs(its_end[0] - its_start[0]) < 1e-6 and @abs(its_end[1] - its_start[1]) < 1e-6;
     }
 
     /// The box around a side of a letter's glyph cell, where a caret stands: before it, or behind it.
@@ -2293,6 +2295,8 @@ pub const Drawing = struct {
 
     /// Where what is in `node`, whose viewport is `place`, is seen: null for one that shows all of it, and endless on an axis on which it does.
     pub fn clipOf(self: *Drawing, node: *NodeBase, place: Rect) Error!?Rect {
+        // (A page that is a drawing shows what is in its svg element and no more, though `overflow` of that is the window's: Chrome 160, Firefox 162 and Safari 27.3.)
+        if (node == self.svg) if (node.parent_node) |around| if (around.node_type == NodeBase.DOCUMENT_NODE) return place;
         const held = (try self.styleOf(node)) orelse return null;
         defer held.release();
         return clipBy(held.style, place);
@@ -2506,7 +2510,7 @@ pub const Drawing = struct {
             // `clipMatrix` says the same of a use element.
             const at: Point = if (self.kindOf(node) == .use) try self.placeIn(node) else .{ .x = 0, .y = 0 };
             break :of .{ .x = at.x, .y = at.y, .width = size[0], .height = size[1] };
-        } else ((try self.bounds(node, .identity, .{ .stroke = shape.box == .stroke_box or shape.box == .border_box })) orelse return .nonzero).rect();
+        } else ((try self.bounds(node, .identity, .{ .stroke = shape.box == null or shape.box == .stroke_box or shape.box == .border_box })) orelse return .nonzero).rect();
         return try clip_shapes.outline(self.allocator, shape, .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }, path);
     }
 
@@ -2690,7 +2694,13 @@ pub const Drawing = struct {
         const vertices = try canvas_path.verticesOf(self.allocator, path.commands.items);
         defer self.allocator.free(vertices);
         var around: Around = .{ .drawing = self, .node = node };
-        const width = try self.strokeLength(style.get(.stroke_width), .{ .diagonal = &around });
+        var width = try self.strokeLength(style.get(.stroke_width), .{ .diagonal = &around });
+        // (As wide on the page as it says, whatever is around it, and so is what goes by it.)
+        if (style.keyword(.vector_effect) == .non_scaling_stroke) {
+            const m = try self.matrixOf(node, .page);
+            const by = @sqrt(@abs(m.a * m.d - m.b * m.c));
+            if (by > 0) width /= by;
+        }
         var out: std.ArrayList(PlacedMarker) = .empty;
         errdefer out.deinit(self.allocator);
         for (vertices, 0..) |vertex, i| {
@@ -2736,6 +2746,13 @@ const TextCollector = struct {
     spans: std.ArrayList(svg_text.Text.Span) = .empty,
     parts: std.ArrayList(svg_text.Part) = .empty,
     levels: std.ArrayList(Level) = .empty,
+    /// The characters that each letter begins with, and what `unicode-bidi` stands for between them (CSS Writing Modes 4 2.4.3): of which letter each is, `none` for one of the latter.
+    characters: std.ArrayList(bidi.Character) = .empty,
+    letter_of: std.ArrayList(u32) = .empty,
+    turns: bool = false,
+    /// Of the text element: `unicode-bidi: plaintext`, and an override.
+    is_plain: bool = false,
+    overrides: bool = false,
     /// The lists of the attributes, and the paths.
     said: std.heap.ArenaAllocator,
     /// A space that may collapse does so with what the last character was: another such space, or the start of the text.
@@ -2763,7 +2780,7 @@ const TextCollector = struct {
     fn deinit(self: *TextCollector) void {
         const allocator = self.drawing.allocator;
         for (self.levels.items) |level| level.held.release();
-        inline for (.{ "letters", "from", "units", "runs", "spans", "parts", "levels" }) |name| @field(self, name).deinit(allocator);
+        inline for (.{ "letters", "from", "units", "runs", "spans", "parts", "levels", "characters", "letter_of" }) |name| @field(self, name).deinit(allocator);
         self.said.deinit();
     }
 
@@ -2781,7 +2798,8 @@ const TextCollector = struct {
             const level = &self.levels.items[self.levels.items.len - 1];
             const child = (if (level.child) |seen| seen.next_sibling else level.node.firstChild()) orelse {
                 const done = self.levels.pop().?;
-                done.held.release();
+                defer done.held.release();
+                if (self.levels.items.len != 0) try self.turn(done.held.style, .end);
                 const end: u32 = @intCast(self.letters.items.len);
                 self.parts.items[done.part].end = end;
                 if (done.span) |span| self.spans.items[span].end = end;
@@ -2809,6 +2827,7 @@ const TextCollector = struct {
 
     /// The text of the letters that were collected, set, in memory of `arena`.
     fn finish(self: *TextCollector, arena: Allocator) Error!*const svg_text.Text {
+        try self.setLevels();
         try svg_text.set(self.drawing.allocator, self.letters.items, self.parts.items, self.mode);
         try self.units.append(self.drawing.allocator, self.unit);
         const text = try arena.create(svg_text.Text);
@@ -2832,7 +2851,12 @@ const TextCollector = struct {
         const stands = Drawing.displayed(held.style, kind);
         if (stands == .away or !self.drawing.conditionsHold(node)) return held.release();
         const around = self.levels.getLastOrNull();
-        if (around == null) self.mode = modeOf(held.style);
+        if (around == null) {
+            self.mode = modeOf(held.style);
+            self.is_plain = held.style.keyword(.unicode_bidi) == .plaintext;
+            // (An override of the text element is of all that is in it.)
+            if (held.style.keyword(.unicode_bidi) == .bidi_override or held.style.keyword(.unicode_bidi) == .isolate_override) self.overrides = true;
+        }
         const size = lengthOf(held.style, .font_size);
         const first: u32 = @intCast(self.letters.items.len);
         var part: svg_text.Part = .{
@@ -2857,6 +2881,43 @@ const TextCollector = struct {
             .raise = (if (around) |its| its.raise else 0) + try self.raiseOf(held.style, if (around) |its| its.size else size),
             .size = size,
         });
+        if (around != null) try self.turn(held.style, .begin);
+    }
+
+    /// The controls that `unicode-bidi` stands for at an end of an element with `style`.
+    fn turn(self: *TextCollector, style: *const ComputedStyle, at: enum { begin, end }) Error!void {
+        const is_rtl = style.keyword(.direction) == .rtl;
+        const controls: [2]bidi.Class, const count: usize = switch (style.keyword(.unicode_bidi)) {
+            .embed => .{ .{ if (at == .end) .pdf else if (is_rtl) .rle else .lre, .bn }, 1 },
+            .bidi_override => .{ .{ if (at == .end) .pdf else if (is_rtl) .rlo else .lro, .bn }, 1 },
+            .isolate => .{ .{ if (at == .end) .pdi else if (is_rtl) .rli else .lri, .bn }, 1 },
+            .isolate_override => .{ if (at == .end) .{ .pdf, .pdi } else if (is_rtl) .{ .fsi, .rlo } else .{ .fsi, .lro }, 2 },
+            .plaintext => .{ .{ if (at == .end) .pdi else .fsi, .bn }, 1 },
+            else => return,
+        };
+        self.turns = self.turns or is_rtl;
+        for (controls[0..count]) |class| try self.say(.{ .class = class }, no_letter);
+    }
+
+    const no_letter = std.math.maxInt(u32);
+
+    fn say(self: *TextCollector, character: bidi.Character, letter: u32) Error!void {
+        try self.characters.append(self.drawing.allocator, character);
+        try self.letter_of.append(self.drawing.allocator, letter);
+    }
+
+    /// Gives each letter its level (UAX #9): the text is one paragraph, whose direction is the text element's.
+    fn setLevels(self: *TextCollector) Error!void {
+        const part = &(if (self.parts.items.len == 0) return else self.parts.items[0]);
+        if (!self.turns and !part.rtl) return;
+        var scratch: std.heap.ArenaAllocator = .init(self.drawing.allocator);
+        defer scratch.deinit();
+        const levels = try scratch.allocator().alloc(bidi.Level, self.characters.items.len);
+        const base: bidi.Level = if (self.is_plain) bidi.firstStrong(self.characters.items) orelse @intFromBool(part.rtl) else @intFromBool(part.rtl);
+        try bidi.resolve(scratch.allocator(), self.characters.items, base, levels);
+        for (self.letter_of.items, levels) |letter, its| if (letter < self.letters.items.len) {
+            self.letters.items[letter].level = its;
+        };
     }
 
     /// What the attributes of `node` say of its letters (11.2.1, 11.8.2).
@@ -3034,6 +3095,8 @@ const TextCollector = struct {
                 // The next one is as far under it as the letters are high (T1 has no vertical metrics: APPROXIMATION).
                 if (letter.upright) letter.advance = level.size + lengthOf(style, .letter_spacing) + if (first_character == ' ' or first_character == 0xA0) lengthOf(style, .word_spacing) else 0;
             }
+            self.turns = self.turns or bidi.turns(first_character);
+            try self.say(if (self.overrides) .{ .class = if (self.parts.items[0].rtl) .r else .l } else .of(first_character), @intCast(self.letters.items.len));
             try self.letters.append(allocator, letter);
             try self.from.append(allocator, .{ .run = @intCast(self.runs.items.len - 1), .first = places.items[start], .end = places.items[at - 1] + 1 });
             try self.units.append(allocator, self.unit);

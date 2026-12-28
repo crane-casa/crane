@@ -4,7 +4,7 @@
 // Firefox's for `text-top`, for `baseline-shift: super` and `sub`, for a list with a trailing comma, for letters behind the end of a path, and for
 // what a stroke has in getBBox(). A text whose spaces are kept does not wrap, as Chrome has it. And in one case both say what is not so: the point
 // half a pixel before a letter is not on it. The two rows in `serif` are as high as the font says its letters are, as in Safari 27.3; Chrome counts whole
-// pixels of the size that they are drawn in, and Firefox has a wider box of its own (GitHub #1664). Bidirectional text is not here: the layout of a page has none yet.
+// pixels of the size that they are drawn in, and Firefox has a wider box of its own (GitHub #1664).
 //   start: getStartPositionOfChar() of each index, end: getEndPositionOfChar(), cell: getExtentOfChar(), turn: getRotationOfChar()
 const r = v => typeof v === 'number' ? Math.round(v * 10) / 10 + 0 : v, pt = p => r(p.x) + ',' + r(p.y), box = b => [b.x, b.y, b.width, b.height].map(r).join(' ');
 const each = (t, f, by) => Array.from({ length: t.getNumberOfChars() }, (_, i) => f(i)).join(by);
@@ -140,6 +140,7 @@ const cases = [
   ['not rendered', '<defs><text id=t y=100>AB</text></defs><text id=u y=100 style="display:none">AB</text>', { inDefs: [() => q('#t').getNumberOfChars() + ' ' + q('#t').getComputedTextLength() + ' ' + box(q('#t').getBBox()), '2 200 0 20 200 100'], none: [() => q('#u').getNumberOfChars() + ' ' + q('#u').getComputedTextLength() + ' ' + box(q('#u').getBBox()), '0 0 0 0 0 0'], detached: [() => { const e = q('#t').cloneNode(true); return e.getNumberOfChars() + ' ' + e.getComputedTextLength(); }, '0 0'] }],
   ['rtl', '<text id=t x=500 y=100 direction=rtl>AB</text>', { start: [() => starts(q('#t')), '300,100 400,100'], end: [() => ends(q('#t')), '400,100 500,100'] }],
   ['rtl, anchor end', '<text id=t x=500 y=100 direction=rtl text-anchor=end>AB</text>', { start: [() => starts(q('#t')), '500,100 600,100'] }],
+  ['letters from right to left', '<text id=t x=500 y=100>A<tspan style="unicode-bidi: bidi-override; direction: rtl">BC</tspan>D</text>', { start: [() => starts(q('#t')), '500,100 800,100 700,100 800,100'], end: [() => ends(q('#t')), '600,100 700,100 600,100 900,100'], cell: [() => cells(q('#t')), '500 20 100 100 / 700 20 100 100 / 600 20 100 100 / 800 20 100 100'] }],
   ['a use of a text', '<defs><text id=t x=10 y=100>AB</text></defs><use id=u href="#t" x=5 y=7 />', { bbox: [() => box(q('#u').getBBox()), '15 27 200 100'], client: [() => box(q('#u').getBoundingClientRect()), '15 27 200 100'], hit: [() => at(50, 50), 'u'] }],
   ['clipped by a text', '<clipPath id=c><text y=100>A</text></clipPath><rect id=r width=300 height=300 clip-path="url(#c)"/>', { inside: [() => at(50, 50), 'r'], outside: [() => at(150, 50), 'svg'] }],
   ['mousing over the edge', '<text id=t x=10.5 y=100.5>A</text>', { left: [() => at(10, 50), 'svg'], right: [() => at(110, 50), 't'], inside: [() => at(11, 50), 't'] }],

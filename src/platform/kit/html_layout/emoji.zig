@@ -3,9 +3,10 @@
 
 const std = @import("std");
 const glyphs = @import("glyphs");
+const invariant = @import("invariant");
+const hot = invariant.hot;
 const platform = @import("platform");
 const line_break_classes = @import("line_break_classes.zig");
-const hot = @import("invariant").hot;
 
 const Emojis = platform.LayoutStyle.Emojis;
 
@@ -61,7 +62,7 @@ pub const Sequence = struct {
     }
 };
 
-/// Whether `cp` may go on with an emoji, whatever is before it. (A text's measure asks it of each character that is no letter of Latin.)
+/// Whether `cp` may go on with an emoji, whatever is before it. (A text's measure asks this of each character that is no letter of Latin.)
 pub fn mayGoOn(cp: u21) callconv(hot) bool {
     return cp == joiner or cp == key_cap or (cp >= as_text and (cp <= as_picture or cp >= 0x1F1E6));
 }
@@ -83,7 +84,7 @@ pub fn said(emojis: Emojis, all: []const u21, room: *[3]u21) []const u21 {
     if (!is_key and (all.len != 1 or !hasTwoLooks(all[0]))) return all;
     const as_it_is: u21 = if (!is_key and isPictureAlone(all[0])) as_picture else as_text;
     room.* = .{ all[0], switch (emojis) {
-        .normal => unreachable,
+        .normal => invariant.fail(@src(), "asked of `normal`, which was answered above"),
         .text => as_text,
         .emoji => as_picture,
         .unicode => as_it_is,
