@@ -93,6 +93,8 @@ pub const Checked = struct {
     glyf: ?[]const u8 = null,
     /// Checked by who reads it (`baseline`).
     base: ?[]const u8 = null,
+    /// `FontMetrics.has_colours`.
+    has_colours: bool = false,
     outlines: Outlines,
 };
 
@@ -122,6 +124,7 @@ pub fn check(allocator: std.mem.Allocator, face: sfnt.Face) Error!Checked {
         .name = name,
         .cmap = cmap,
         .base = face.find(tag("BASE")),
+        .has_colours = face.find(tag("CBDT")) != null or face.find(tag("sbix")) != null or face.find(tag("COLR")) != null,
         .outlines = .truetype,
     };
 

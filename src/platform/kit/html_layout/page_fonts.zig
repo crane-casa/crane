@@ -10,6 +10,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
+const emoji = @import("emoji.zig");
 const font_kerning = @import("font_kerning.zig");
 const joining = @import("glyphs").joining;
 
@@ -301,16 +302,44 @@ pub const PageFonts = struct {
         };
     }
 
-    /// Whether one of the page's own fonts has each of `all`, but what nobody sees.
-    pub fn hasAll(self: *PageFonts, all: []const u21) bool {
+    /// In which font of the page's own the characters `all` of an emoji are shown, which are more than one.
+    pub const Emoji = union(enum) {
+        /// In that of the first of them, as that character is by itself: the others say how it is to look, and it does.
+        alone,
+        /// In this one, as one letter where it has one.
+        page: *const platform.LayoutFace,
+        /// In none.
+        none,
+    };
+
+    /// CSS Fonts 4 5.3: a selector says whether the emoji is to be a picture in colours, and a font that has it so goes before one that has it otherwise, wherever the two are in the list. Chrome 160 and
+    /// Firefox 162; Safari 27.3 takes the first that has the character. (APPROXIMATION: a font with letters in colours has all of its emoji so.)
+    pub fn ofEmoji(self: *PageFonts, all: []const u21) Emoji {
+        const wanted: enum { picture, text, any } = switch (all[1]) {
+            emoji.as_picture => .picture,
+            emoji.as_text => .text,
+            else => .any,
+        };
+        const is_one = all.len == 2 and wanted != .any;
         const first = self.fontOf(all[0]);
-        if (first != .page) return false;
-        for (all[1..]) |character| {
-            if (text_metrics.isIgnorable(character)) continue;
-            const other = self.fontOf(character);
-            if (other != .page or other.page != first.page) return false;
-        }
+        if (first == .page and isIn(first.page, all) and (wanted == .any or first.page.has_colours == (wanted == .picture))) return if (is_one) .alone else .{ .page = first.page };
+        if (wanted != .any) for (self.list) |font| {
+            if (font == .page and font.page.has_colours == (wanted == .picture) and isIn(font.page, all)) return .{ .page = font.page };
+        };
+        // (Those of the machine are in colours: none of the page's is for such a one.)
+        if (wanted == .picture or first != .page or !isIn(first.page, all)) return .none;
+        return if (is_one) .alone else .{ .page = first.page };
+    }
+
+    /// Whether `face` has each of `all`, but what nobody sees.
+    fn isIn(face: *const platform.LayoutFace, all: []const u21) bool {
+        for (all) |character| if (!text_metrics.isIgnorable(character) and (!face.isFor(character) or face.advances.of(character) == null)) return false;
         return true;
+    }
+
+    /// The advance of `character` in `face`, one of the list's, in 1/2048 em.
+    pub fn unitsIn(face: *const platform.LayoutFace, character: u21) u16 {
+        return scaled(face, face.advances.of(character) orelse 0);
     }
 
     /// The installed font that the list ends with.
@@ -415,13 +444,13 @@ pub const TestFonts = struct {
 
     fn ignore(_: *LayoutFonts) void {}
 
-    const Of = struct { units: u16, from: u8 = 0, to: u8 = 0xFF, scale: f32 = 1, behind: u8 = 0, ranges: []const platform.LayoutFace.Range = &.{.{ .first = 0, .last = 0x10FFFF }}, pairs: platform.FontPairs = .{}, ligatures: platform.FontLigatures = .{}, takes: bool = true };
+    const Of = struct { units: u16, from: u8 = 0, to: u8 = 0xFF, scale: f32 = 1, behind: u8 = 0, ranges: []const platform.LayoutFace.Range = &.{.{ .first = 0, .last = 0x10FFFF }}, pairs: platform.FontPairs = .{}, ligatures: platform.FontLigatures = .{}, takes: bool = true, has_colours: bool = false };
 
     pub fn init(self: *TestFonts, of: []const Of) void {
         for (of, 0..) |one, i| {
             for (&self.pages[i][0], 0..) |*units, character| units.* = if (character >= one.from and character <= one.to) one.units else platform.FontAdvances.absent;
             self.advances[i] = .{ .tops = &.{1}, .pages = &self.pages[i], .average = 900, .widest = 3000, .pairs = one.pairs, .ligatures = one.ligatures };
-            self.faces[i] = .{ .advances = &self.advances[i], .scale = one.scale, .ascent = one.scale, .descent = 0.25 * one.scale, .line_gap = 0, .x_height = 0.5, .cap_height = 0.7, .ranges = one.ranges, .behind = one.behind, .font = &self.pages[i], .ligatures = one.takes };
+            self.faces[i] = .{ .advances = &self.advances[i], .scale = one.scale, .ascent = one.scale, .descent = 0.25 * one.scale, .line_gap = 0, .x_height = 0.5, .cap_height = 0.7, .ranges = one.ranges, .behind = one.behind, .has_colours = one.has_colours, .font = &self.pages[i], .ligatures = one.takes };
         }
         self.fonts = .{ .faces = self.faces[0..of.len], .functions = &functions, .allocator = testing.allocator };
     }
@@ -456,6 +485,21 @@ test "a character is as wide as in the first font of the list that is for it and
     try testing.expectEqual(arial.advance('A') + 1000, font.width("Av"));
     // The same face each time.
     try testing.expectEqual(font.face, Font_.of(&style).face);
+}
+
+test "an emoji that says how it is to look is in the first font that has it so (CSS Fonts 4 5.3)" {
+    // (The copyright sign is one, by itself a letter.)
+    const plain, const picture, const text = .{ "\u{A9}", "\u{A9}\u{FE0F}", "\u{A9}\u{FE0E}" };
+    for ([_]bool{ false, true }) |is_first| {
+        var fonts: TestFonts = undefined;
+        fonts.init(&.{ .{ .units = if (is_first) 2500 else 1000, .has_colours = is_first }, .{ .units = if (is_first) 1000 else 2500, .has_colours = !is_first } });
+        defer fonts.deinit();
+        const style = fonts.style("");
+        const font: text_metrics.Font = .of(&style);
+        try testing.expectEqual(@as(f64, if (is_first) 2500 else 1000), font.width(plain));
+        try testing.expectEqual(2500, font.width(picture));
+        try testing.expectEqual(1000, font.width(text));
+    }
 }
 
 test "a page's font is drawn larger by size-adjust, and says how high its lines are" {

@@ -415,6 +415,7 @@ fn layoutFace(arena: Allocator, face: *const font_loading.Face, font: *const Loa
         .ranges = own,
         .behind = behind,
         .font = font,
+        .has_colours = metrics.has_colours,
     };
 }
 

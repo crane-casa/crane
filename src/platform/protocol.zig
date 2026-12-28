@@ -2951,6 +2951,8 @@ pub const LayoutFace = struct {
     has_small_capitals: bool = false,
     /// As the style names it.
     family: []const u8 = "",
+    /// `FontMetrics.has_colours`.
+    has_colours: bool = false,
 
     pub const Range = struct {
         first: u21,
@@ -4819,6 +4821,8 @@ pub const FontMetrics = extern struct {
     mathematical_baseline: FontUnits = .{},
     /// The alphabetic one itself, over where the letters stand that they are all counted from. Absent: there.
     alphabetic_baseline: FontUnits = .{},
+    /// It has letters in colours of their own (`CBDT`, `sbix`, `COLR`): pictures, as those of emoji are.
+    has_colours: bool = false,
 };
 
 /// One face: what it says it is and its metrics. The four names are the

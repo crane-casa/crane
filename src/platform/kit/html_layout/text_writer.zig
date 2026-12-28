@@ -412,13 +412,17 @@ pub const Writer = struct {
             end = next;
         }
         const all: []const u21 = if (sequence.count == 0) &.{first.character} else sequence.slice();
-        if (font.face.page) |page| if (owner == .page) {
-            // (One of the page's own that has all of it, in colours or not.)
-            if (!page.hasAll(all)) {} else if (all.len == 1 or all.len == 2 and all[1] == emoji.as_picture) return null else {
-                const its = try self.pageFont(owner.page) orelse return null;
-                const glyph = emoji.glyphOf(&its.file, all) orelse return null;
-                return .{ .font = its, .glyph = glyph, .scale = owner.page.scale, .length = end - begins, .face = owner.page };
-            }
+        if (font.face.page) |page| if (all.len == 1) {
+            // (As any other letter of a font of the page's own.)
+            if (owner == .page) return null;
+        } else switch (page.ofEmoji(all)) {
+            .alone => return null,
+            .page => |own| {
+                const its = try self.pageFont(own) orelse return null;
+                const glyph = emoji.glyphOf(&its.file, all) orelse if (all.len == 2) its.file.glyphOf(all[0]) else return null;
+                return .{ .font = its, .glyph = glyph, .scale = own.scale, .length = end - begins, .face = own };
+            },
+            .none => {},
         };
         if (!emoji.isInColours(all)) return null;
         const its = try self.emojiFont(all[0]) orelse return null;

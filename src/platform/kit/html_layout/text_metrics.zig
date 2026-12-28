@@ -1001,8 +1001,11 @@ noinline fn unitsOfEmoji(face: *const Face, all: []const u21) ?u16 {
     if (face.base) |base| return if (face.how == .upright) 2048 else unitsOfEmoji(base, all);
     if (face.page) |page| {
         // (APPROXIMATION: that a page's own font which has each of them has a letter for all, as wide as that for the first.)
-        if (page.hasAll(all)) return if (all.len > 2 or all[1] != emoji.as_picture) page.unitsOf(all[0]) else null;
-        return unitsOfEmoji(page.ending(), all);
+        return switch (page.ofEmoji(all)) {
+            .alone => null,
+            .page => |own| PageFonts.unitsIn(own, all[0]),
+            .none => unitsOfEmoji(page.ending(), all),
+        };
     }
     if (face.square) return null;
     return if (emoji.isInColours(all)) machine_fonts.unitsOfEmoji(all) else unitsAsText(face, all[0]);
