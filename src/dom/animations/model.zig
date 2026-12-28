@@ -912,7 +912,7 @@ pub const Animation = struct {
     pub fn settle(self: *Animation) void {
         // Every change to an animation ends here: the effect values may
         // have moved (effect_stack.component).
-        if (self.effectModel()) |effect| registry.effectChanged(effect) else registry.noEffectChanged(self.instance.ctx);
+        if (self.effectModel()) |effect| registry.effectChanged(effect) else registry.noEffectChanged(self);
         self.attend();
     }
 

@@ -212,6 +212,8 @@ pub const protocol = struct {
         c.resident_memory = .native;
         // Reserved address space for each Browser's heap (6.11): kit/posix.
         c.address_space = .native;
+        // A thread's class of service (6.4): kit/posix.
+        c.thread_qos = posix.thread_qos;
         // The remote debugging transport (6.12): kit/posix's loopback
         // listener and inherited pipes.
         if (devtools_transport_built_in) c.devtools_transport = .native;
