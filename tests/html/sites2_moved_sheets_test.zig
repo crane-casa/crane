@@ -1,4 +1,4 @@
-//! A style element that is taken out and put in again has another sheet, of the
+//! GitHub #2032: a style element that is taken out and put in again has another sheet, of the
 //! same text.
 //!
 //! What the server of a site sends of its components has a style element beside
@@ -74,64 +74,82 @@ test "style elements that are moved in their order make no style of the page ane
     try helpers.onFreshThread(movedInTheirOrder);
 }
 
-/// Sheets that all name some of eight classes, in a tree, moved in every way there is: each element has what the last sheet that names its class says.
-fn movedAnyhow() !void {
+fn movedInAShadowTree() !void {
     const page = try helpers.Page.open();
     defer page.close();
+    // A shadow tree's registrations are the document's too (css-properties-values-api-1 "Why Registration Is Not Scoped"): the last one of a name counts.
     try page.run(
-        \\let seed = 20261227;
-        \\const next = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
-        \\function check(tree, home, place, first) {
-        \\  let made = 0;
-        \\  const text = () => {
-        \\    made++;
-        \\    let out = '';
-        \\    for (let c = 0; c < 8; c++) if (next(3) === 0) out += '.k' + c + ' { color: rgb(' + made + ', ' + c + ', 1) }\n';
-        \\    // One in ten is in a layer, below those in none.
-        \\    return next(10) === 0 ? '@layer base {' + out + '}' : out;
-        \\  };
-        \\  const boxes = [];
-        \\  for (let c = 0; c < 8; c++) { const box = document.createElement('div'); box.className = 'k' + c; place.append(box); boxes.push(box); }
-        \\  for (let i = 0; i < 9; i++) { const style = document.createElement('style'); style.textContent = text(); home.append(style); }
-        \\  const look = (step) => {
-        \\    for (let c = 0; c < 8; c++) {
-        \\      let want = 'rgb(0, 0, 0)', layered = true;
-        \\      for (const style of tree.querySelectorAll('style')) {
-        \\        const found = new RegExp('\\.k' + c + ' \\{ color: (rgb[^}]*\\)) ').exec(style.textContent);
-        \\        if (!found) continue;
-        \\        const inLayer = style.textContent.startsWith('@layer');
-        \\        if (inLayer && !layered) continue;
-        \\        want = found[1]; layered = inLayer;
-        \\      }
-        \\      const has = getComputedStyle(boxes[c]).color;
-        \\      if (has !== want) throw new Error(first + ', step ' + step + ', .k' + c + ': ' + has + ' and not ' + want);
-        \\    }
-        \\  };
-        \\  look('none');
-        \\  for (let step = 0; step < 150; step++) {
-        \\    for (let times = 1 + next(3); times > 0; times--) {
-        \\      const styles = [...home.querySelectorAll('style')];
-        \\      const one = styles[next(styles.length)], before = styles[next(styles.length)];
-        \\      switch (next(6)) {
-        \\        case 0: home.append(one); break;
-        \\        case 1: if (one !== before) home.insertBefore(one, before); break;
-        \\        case 2: home.moveBefore(one, before); break;
-        \\        case 3: home.insertBefore(one.cloneNode(true), before); if (styles.length > 9) before.remove(); break;
-        \\        case 4: { const at = one.nextSibling; one.remove(); home.insertBefore(one, at); break; }
-        \\        case 5: if (next(3) === 0) one.textContent = text(); else home.prepend(one); break;
-        \\      }
-        \\    }
-        \\    look(step);
-        \\  }
-        \\}
-        \\check(document, document.head, document.body, 'the document');
-        \\const host = document.createElement('section'); document.body.append(host);
-        \\const root = host.attachShadow({ mode: 'open' });
-        \\const home = document.createElement('div'); root.append(home);
-        \\check(root, home, root, 'a shadow tree');
+        \\const host = document.createElement('div'); document.body.append(host); const root = host.attachShadow({ mode: 'open' });
+        \\const said = (size) => `<style>@property --v { syntax: '<length>'; inherits: false; initial-value: ${size}px }</style>`;
+        \\root.innerHTML = said(6) + said(7) + '<p></p>';
+        \\const is = (want, when) => { const got = getComputedStyle(document.documentElement).getPropertyValue('--v'); if (got !== want) throw new Error(`${got} for ${want} ${when}`); };
+        \\is('7px', 'at first'); root.moveBefore(root.firstChild, root.lastChild); is('6px', 'after a move'); root.insertBefore(root.firstChild, root.lastChild); is('7px', 'after one that takes it out');
+        \\const six = new CSSStyleSheet(), seven = new CSSStyleSheet(); six.replaceSync(said(6).slice(7, -8)); seven.replaceSync(said(7).slice(7, -8)); root.innerHTML = '<p></p>';
+        \\root.adoptedStyleSheets = [six, seven]; is('7px', 'of two that are adopted'); root.adoptedStyleSheets = [seven, six]; is('6px', 'of the two turned round'); root.adoptedStyleSheets = [seven, six, seven]; is('7px', 'of one that is there twice');
+        \\root.adoptedStyleSheets = [six, seven, seven, six]; is('6px', 'of both twice');
     );
 }
 
-test "sheets that are moved, copied and written to give each element what the last of them says" {
-    try helpers.onFreshThread(movedAnyhow);
+test "sheets of a shadow tree that change their order say what they say to the document in the new one" {
+    try helpers.onFreshThread(movedInAShadowTree);
+}
+
+/// In the first of two frames `step()` moves, copies, replaces, writes to, turns off or takes out style elements, in the head, in the body and in a shadow tree, and
+/// reads a style now and then. `holds()` has a copy of its whole document put into the second frame, and compares every style. The texts are few, so that many
+/// sheets have the same.
+const random_page =
+    \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
+    \\const frame = () => { const f = document.createElement('iframe'); f.style.width = '600px'; document.body.append(f); return f.contentWindow; };
+    \\const own = frame(), other = frame(), doc = own.document, classes = ['a', 'b', 'c', 'd'];
+    \\const value = () => one([() => `color: rgb(${next(9)}, 0, 0)`, () => `padding: ${next(9)}px`, () => `--v: ${next(9)}px`, 'margin-left: var(--v)', () => `font-size: ${10 + next(5)}px`, () => `background-color: rgb(0, ${next(9)}, 0)`, () => `color: rgb(0, 0, ${next(9)}) !important`,
+    \\  () => `animation: ${one(['k', 'l'])} 1s paused`, 'color: inherit', 'padding: revert-layer']);
+    \\const say = () => { const v = value(); return typeof v === 'function' ? v() : v; };
+    \\const rule = (inside) => `${one(inside ? [':host', '::slotted(.a)', '.a', '.b'] : [':root', 'body > .a', '.a', '.b', '.c', '.a .b', '.b::before', '.c + .a', '.d', '.d', '*'])} { ${say()}; ${say()}; content: 'x' }`;
+    \\const text = (inside) => { const rules = Array.from({ length: 1 + next(3) }, () => rule(inside)).join('\n');
+    \\  return one([rules, rules, rules, rules, rules, () => `@layer ${one(['one', 'two'])} { ${rules} }`, () => `@layer two, one; ${rules}`, () => `@media (min-width: ${one([100, 5000])}px) { ${rules} }`, () => `@keyframes ${one(['k', 'l'])} { from { opacity: 0.${1 + next(8)} } } ${rules}`,
+    \\    () => `@property --v { syntax: '<length>'; inherits: ${one(['true', 'false'])}; initial-value: ${next(9)}px } ${rules}`, () => `@scope (.a) { ${rules} }`]); };
+    \\const made = (inside) => { const t = text(inside); return typeof t === 'function' ? t() : t; };
+    \\const texts = Array.from({ length: 9 }, () => made(false)), inner = Array.from({ length: 5 }, () => made(true)), textOf = (e) => next(3) ? one(e.getRootNode() === doc ? texts : inner) : made(e.getRootNode() !== doc);
+    \\const tree = (d) => { const e = doc.createElement(one(['div', 'p', 'b'])); if (next(4)) e.className = one(classes); for (let k = d ? 1 + next(3) : 0; k > 0; k--) e.append(tree(d - 1)); return e; };
+    \\for (let k = 0; k < 5; k++) doc.body.append(tree(2)); const host = doc.createElement('div'); host.className = 'a'; host.append(tree(1)); doc.body.append(host);
+    \\const root = host.attachShadow({ mode: 'open', clonable: true }); root.append(tree(2), doc.createElement('slot'));
+    \\const style = (at, inside) => { const s = doc.createElement('style'); s.textContent = one(inside ? inner : texts); at.append(s); }; for (let k = 0; k < 8; k++) style(next(4) ? doc.head : doc.body, false); for (let k = 0; k < 4; k++) style(root, true);
+    \\const all = (of) => { const found = []; const walk = (e) => { if (e.localName !== 'style') found.push(e); if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c); for (const c of e.children) walk(c); }; walk(of.documentElement); return found; };
+    \\const read = (view) => all(view.document).map((e) => { const s = view.getComputedStyle(e), b = view.getComputedStyle(e, '::before'); return [e.localName + '.' + e.className, ...['color', 'paddingTop', 'marginLeft', 'fontSize', 'backgroundColor', 'opacity'].map((p) => s[p]), s.getPropertyValue('--v'), b.color, b.marginLeft, b.content].join(); });
+    \\const look = () => { switch (next(4)) { case 0: own.getComputedStyle(one(all(doc))).color; break; case 1: doc.body.offsetHeight; break; case 2: read(own); break; } };
+    \\globalThis.last = []; globalThis.step = () => { last = []; for (let k = 1 + next(4); k > 0; k--) { const inside = !next(3), tree = inside ? root : doc, styles = [...tree.querySelectorAll('style')], s = one(styles), to = one(styles), home = inside ? root : next(3) ? doc.head : doc.body, what = next(10);
+    \\  switch (what) { case 0: home.append(s); break; case 1: if (s !== to) to.before(s); break; case 2: to.parentNode.moveBefore(s, to); break; case 3: to.before(s.cloneNode(true)); if (styles.length > 9) to.remove(); break;
+    \\    case 4: { const at = s.nextSibling, from = s.parentNode; s.remove(); from.insertBefore(s, at); break; } case 5: s.replaceWith(s.cloneNode(true)); break; case 6: s.textContent = textOf(s); break; case 7: for (const each of styles) home.append(each); break;
+    \\    case 8: if (next(3)) { const at = s.nextSibling, from = s.parentNode; s.remove(); s.textContent = textOf(to); from.insertBefore(s, at); } else if (styles.length > 3) s.remove(); break;
+    \\    case 9: if (s.sheet.cssRules.length && next(2)) s.sheet.deleteRule(0), s.textContent = [...s.sheet.cssRules].map((r) => r.cssText).join('\n'); else if (s.hasAttribute('media')) s.removeAttribute('media'); else s.media = 'print'; break; }
+    \\  last.push(what + (inside ? ' inside' : '')); look(); } };
+    \\globalThis.holds = () => { const kept = read(own), copy = doc.documentElement.cloneNode(true), to = other.document; to.replaceChild(copy, to.documentElement); const anew = read(other);
+    \\  if (kept.length !== anew.length) return `${kept.length} elements, and ${anew.length} in the copy`; const at = kept.findIndex((k, i) => k !== anew[i]); return at < 0 ? 'ok' : `${at}: ${kept[at]} FOR ${anew[at]} after ${last.join(' and ')} IN ${doc.documentElement.outerHTML.slice(0, 4000)} WITH ${root.innerHTML.slice(0, 2000)}`; };
+    \\read(own); }
+;
+
+fn asInACopy() !void {
+    const a = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x20320);
+    for (0..8) |_| {
+        const seed = prng.random().int(u31) | 1;
+        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
+        const page = try helpers.Page.open();
+        defer page.close();
+        var number: [16]u8 = undefined;
+        const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
+        defer a.free(script);
+        try page.run(script);
+        for (0..60) |round| {
+            errdefer std.debug.print("round {d}\n", .{round});
+            try page.run("step();");
+            const said = try page.evaluate("holds()");
+            defer a.free(said);
+            try std.testing.expectEqualStrings("ok", said);
+        }
+    }
+}
+
+test "on random pages whose style elements are moved, copied and written to every style is the one that a copy of the page has" {
+    try helpers.onFreshThread(asInACopy);
 }
