@@ -122,6 +122,7 @@ The compiler takes a change up where it was, in a second or two. The tests of `s
 | :--- | :--- | :--- | :--- |
 | Linux x86_64 | 1,049 billion instructions | 5 billion, 1.4 seconds | after 1.6 seconds |
 | Linux arm64 | 1,099 billion instructions | 93 billion, 10 seconds | after 3 seconds |
+| macOS arm64 | 1,177 billion instructions | 169 billion, 8 seconds | after 4 seconds |
 
 A change of the build itself begins the programs from nothing, and on x86_64 one of a C or C++ file too.
 
