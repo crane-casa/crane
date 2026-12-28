@@ -206,7 +206,7 @@ test "the runtime's typeId gives distinct types distinct identities, in every bu
 
     // And the brand check built on it: a chain holds its own levels, not a
     // stranger with the same shape.
-    const chain = comptime runtime.ancestorsOf(First);
+    const chain = comptime runtime.ancestorsOf(First).entries();
     try std.testing.expectEqual(runtime.typeId(First), chain[0].id);
     for (chain) |level| try std.testing.expect(level.id != runtime.typeId(Second));
 }
@@ -219,7 +219,7 @@ test "the runtime's typeId gives distinct types distinct identities, in every bu
 /// The levels of the runtime's own table of `State`, as `ancestorsOf` has them while it makes it.
 fn levelsOf(comptime State: type) [runtime.depthOf(State) + 1]runtime.Level {
     var out: [runtime.depthOf(State) + 1]runtime.Level = undefined;
-    for (&out, comptime runtime.ancestorsOf(State), 0..) |*level, entry, i| level.* = .{ .entry = entry, .depth = out.len - 1 - i };
+    for (&out, comptime runtime.ancestorsOf(State).entries(), 0..) |*level, entry, i| level.* = .{ .entry = entry, .depth = out.len - 1 - i };
     return out;
 }
 

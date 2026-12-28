@@ -92,28 +92,27 @@ pub const Instance = struct {
     /// ANY instance's ancestry is fixed by `T` alone. The table lists the instance's own
     /// state, then each `base` down to the root, so the entries after `T`'s are exactly
     /// `T`'s own base chain - `T` sits `depthOf(T)` entries from the end, a comptime
-    /// number. That entry's id is the brand check, as it was for the scan; a Debug build
-    /// also scans and asserts the two agree (`stateByScan`). It serves every
-    /// `getState`/`stateAs` site - every impl's `_internal` read and runtime.OwnState.
+    /// number. That entry's id is the brand check, as it was for the scan. That the two
+    /// agree, for a State that is in the table and for one that is not, is proven where
+    /// each table is made (`ancestorsOf`, `faultOf`), so no read asks it again: a Debug
+    /// build did at every one, an eighth of all that tests/html did (GitHub #2043). It
+    /// serves every `getState`/`stateAs` site - every impl's `_internal` read and
+    /// runtime.OwnState.
     pub fn stateAs(self: *const Instance, comptime T: type) callconv(hot) ?*T {
         const depth = comptime depthOf(T);
-        const ancestors = self.vtable.ancestors;
-        const found: ?*T = found: {
-            if (ancestors.len <= depth) break :found null;
-            const a = ancestors[ancestors.len - 1 - depth];
-            if (a.id != typeId(T)) break :found null;
-            // An interface this instance implements with no State of its
-            // own (`Ancestor.absent`). Only a State that says a derived
-            // State may leave it out can be one (`ancestorsOf` refuses any
-            // other), so no other `T` pays the test.
-            if (comptime mayBeAbsent(T)) {
-                if (a.offset == Ancestor.absent) break :found null;
-            }
-            const bytes: [*]u8 = @ptrCast(self.state);
-            break :found @ptrCast(@alignCast(bytes + a.offset));
-        };
-        if (@import("builtin").mode == .debug) invariant.assert(found == self.stateByScan(T), @src());
-        return found;
+        const ancestors = self.vtable.ancestors.entries();
+        if (ancestors.len <= depth) return null;
+        const a = ancestors[ancestors.len - 1 - depth];
+        if (a.id != typeId(T)) return null;
+        // An interface this instance implements with no State of its
+        // own (`Ancestor.absent`). Only a State that says a derived
+        // State may leave it out can be one (`ancestorsOf` refuses any
+        // other), so no other `T` pays the test.
+        if (comptime mayBeAbsent(T)) {
+            if (a.offset == Ancestor.absent) return null;
+        }
+        const bytes: [*]u8 = @ptrCast(self.state);
+        return @ptrCast(@alignCast(bytes + a.offset));
     }
 
     /// Whether this instance implements the interface whose generated State
@@ -124,23 +123,9 @@ pub const Instance = struct {
     /// what an object IS, `stateAs` to read its state.
     pub fn implements(self: *const Instance, comptime T: type) callconv(hot) bool {
         const depth = comptime depthOf(T);
-        const ancestors = self.vtable.ancestors;
+        const ancestors = self.vtable.ancestors.entries();
         if (ancestors.len <= depth) return false;
         return ancestors[ancestors.len - 1 - depth].id == typeId(T);
-    }
-
-    /// `stateAs` by scanning the whole ancestry: the oracle a Debug build checks the
-    /// one-entry read against.
-    fn stateByScan(self: *const Instance, comptime T: type) ?*T {
-        const want = typeId(T);
-        for (self.vtable.ancestors) |a| {
-            if (a.id == want) {
-                if (a.offset == Ancestor.absent) return null;
-                const bytes: [*]u8 = @ptrCast(self.state);
-                return @ptrCast(@alignCast(bytes + a.offset));
-            }
-        }
-        return null;
     }
 
     /// Initialize a new instance with consolidated lifecycle management
@@ -358,10 +343,36 @@ pub const Ancestor = struct {
 pub const Level = struct { entry: Ancestor, depth: usize };
 
 /// What is wrong with an ancestry of `levels`, innermost first; null when nothing is.
+///
+/// With nothing wrong, a scan of the table for a State and the one read that `stateAs` makes find the same. The read looks at the place that
+/// is as far from the table's end as the State is deep. If the State is in the table, it is there (its depth is its place) and nowhere else
+/// (it is in it once), so the scan stops at that same entry. If it is not, another State's id is at that place, or the table ends before.
 pub fn faultOf(levels: []const Level) ?[]const u8 {
-    _ = levels;
+    if (levels.len == 0) return "it has no State, not its own";
+    for (levels, 0..) |level, i| {
+        if (level.depth != levels.len - 1 - i) return "a State is not at its place, as many entries from the end as it has States below it";
+        for (levels[0..i]) |before| if (before.entry.id == level.entry.id) return "a State is in it twice";
+    }
     return null;
 }
+
+/// An interface's state ancestry, innermost first. `ancestorsOf` makes one, and nobody else can: the entries are behind a pointer to a type
+/// that has no values, so a table that is written out by hand does not compile. That every table is a proven one (`faultOf`) is what
+/// `stateAs`, `implements` and dom.node_steps' `Kind` go by: they read one entry.
+pub const Ancestry = struct {
+    proven: *const Proven,
+    len: usize,
+
+    const Proven = opaque {};
+    const nothing: [0]Ancestor = .{};
+
+    /// A vtable's that has no State, and answers for none: one that a test writes by hand.
+    pub const none: Ancestry = .{ .proven = @ptrCast(&nothing), .len = 0 };
+
+    pub inline fn entries(self: Ancestry) []const Ancestor {
+        return @as([*]const Ancestor, @ptrCast(@alignCast(self.proven)))[0..self.len];
+    }
+};
 
 /// Whether a derived State may leave `State` out (`Ancestor.absent`): the
 /// generated State says so (`may_be_absent`, from its impl's InternalState;
@@ -391,13 +402,17 @@ pub fn depthOf(comptime State: type) usize {
 /// check reads, and every State keeps its place from the end. Such a State
 /// must be the root of its own chain and allow it (`mayBeAbsent`), so
 /// `stateAs` tests for it only where it reads such a State.
-pub fn ancestorsOf(comptime State: type) []const Ancestor {
+///
+/// The build ends here if a table is one in which that read would not find what
+/// a scan finds (`faultOf`).
+pub fn ancestorsOf(comptime State: type) Ancestry {
     comptime {
-        var list: []const Ancestor = &.{};
+        var list: []const Level = &.{};
         var Cur: type = State;
         var off: usize = 0;
         while (true) {
-            list = list ++ [_]Ancestor{.{ .id = typeId(Cur), .offset = off }};
+            // (The State's own depth is by this very table: as many as come after it.)
+            list = list ++ [_]Level{.{ .entry = .{ .id = typeId(Cur), .offset = off }, .depth = if (Cur == State) undefined else depthOf(Cur) }};
             if (!@hasField(Cur, "base")) break;
             const Base = @FieldType(Cur, "base");
             if (Base == void) {
@@ -407,13 +422,19 @@ pub fn ancestorsOf(comptime State: type) []const Ancestor {
                     @compileError(@typeName(Absent) ++ " is not nested by " ++ @typeName(Cur) ++ " and has a base State of its own: only a chain's root State can be left out");
                 if (!mayBeAbsent(Absent))
                     @compileError(@typeName(Absent) ++ " is not nested by " ++ @typeName(Cur) ++ ", and its impl does not allow it: its InternalState must declare `pub const may_be_absent = true` (every reader of that State then expects `stateAs` to answer null for such an instance)");
-                list = list ++ [_]Ancestor{.{ .id = typeId(Absent), .offset = Ancestor.absent }};
+                list = list ++ [_]Level{.{ .entry = .{ .id = typeId(Absent), .offset = Ancestor.absent }, .depth = depthOf(Absent) }};
                 break;
             }
             off += @offsetOf(Cur, "base");
             Cur = Base;
         }
-        return list;
+        var levels = list[0..list.len].*;
+        levels[0].depth = levels.len - 1;
+        if (faultOf(&levels)) |what| @compileError("the ancestry of " ++ @typeName(State) ++ ": " ++ what);
+        var made: [levels.len]Ancestor = undefined;
+        for (&made, levels) |*entry, level| entry.* = level.entry;
+        const table = made;
+        return .{ .proven = @ptrCast(&table), .len = table.len };
     }
 }
 
@@ -445,7 +466,7 @@ pub const VTable = struct {
 
     /// This interface's state ancestry, innermost first. Empty until codegen emits
     /// it, which is why `stateAs` reports "unknown" rather than guessing.
-    ancestors: []const Ancestor = &.{},
+    ancestors: Ancestry = .none,
 
     /// Size and alignment of this interface's state.
     ///
