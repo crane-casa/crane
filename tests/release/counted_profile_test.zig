@@ -42,6 +42,25 @@ fn functionIn(file: []const u8, name: []const u8) !?u64 {
     return null;
 }
 
+/// Whether a program's file, of Linux or of macOS, has the function `name`.
+fn hasFunction(file: []const u8, name: []const u8) !bool {
+    const macho = std.macho;
+    if (std.mem.readInt(u32, file[0..4], .little) != macho.MH_MAGIC_64) return try functionIn(file, name) != null;
+    const head = std.mem.bytesToValue(macho.mach_header_64, file[0..@sizeOf(macho.mach_header_64)]);
+    var at: usize = @sizeOf(macho.mach_header_64);
+    for (0..head.ncmds) |_| {
+        const command = std.mem.bytesToValue(macho.load_command, file[at..][0..@sizeOf(macho.load_command)]);
+        if (command.cmd == .SYMTAB) {
+            const table = std.mem.bytesToValue(macho.symtab_command, file[at..][0..@sizeOf(macho.symtab_command)]);
+            // C's underscore stands before each.
+            var names = std.mem.splitScalar(u8, file[table.stroff..][0..table.strsize], 0);
+            while (names.next()) |each| if (std.mem.cutPrefix(u8, each, "_")) |own| if (std.mem.eql(u8, own, name)) return true;
+        }
+        at += command.cmdsize;
+    }
+    return false;
+}
+
 fn functionAt(file: []const u8, name: []const u8) !u64 {
     return try functionIn(file, name) orelse {
         std.debug.print("the program has no function {s}\n", .{name});
@@ -181,4 +200,29 @@ test "what nothing in a program calls of a C library is not in the program" {
     const file = try std.Io.Dir.cwd().readFileAlloc(testing.io, program, state.allocator(), .limited(64 << 20));
     try testing.expect(try functionIn(file, "counted_library_unasked") != null);
     try testing.expectEqual(null, try functionIn(file, "counted_library_uncalled"));
+}
+
+test "a function that is inline for its speed alone is in each of its callers, where the optimizer would leave it out" {
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const file = try std.Io.Dir.cwd().readFileAlloc(testing.io, program, state.allocator(), .limited(64 << 20));
+    try testing.expect(try hasFunction(file, "counted_program.unasked"));
+    try testing.expect(!try hasFunction(file, "counted_program.mix"));
+}
+
+test "a check that fails in such a copy names its own line" {
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const refused = try std.process.run(arena, testing.io, .{ .argv = &.{ program, "mix" } });
+    try testing.expect(refused.term == .signal);
+    try testing.expect(std.mem.indexOf(u8, refused.stderr, "index out of bounds: index 1000, len 1000") != null);
+    const source = @embedFile("counted_program.zig");
+    const line = 1 + std.mem.countScalar(u8, source[0..std.mem.indexOf(u8, source, "// the check that `mix` fails").?], '\n');
+    testing.expect(std.mem.indexOf(u8, refused.stderr, try std.fmt.allocPrint(arena, "counted_program.zig:{d}:", .{line})) != null) catch |err| {
+        std.debug.print("line {d} is not in\n{s}\n", .{ line, refused.stderr });
+        return err;
+    };
 }

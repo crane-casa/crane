@@ -7,6 +7,7 @@
 //!   counted_program refuse               the same, with a length that a check in that loop refuses
 //!   counted_program library              what its library makes of the numbers (counted_library.c), and the last of them
 //!   counted_program never                what no run asks for that a profile is made of
+//!   counted_program mix                  a length that a check in a copied function refuses (`mix`)
 
 const std = @import("std");
 const edited = @import("options").edited;
@@ -33,8 +34,12 @@ pub fn main(init: std.process.Init) !u8 {
         try std.Io.File.stdout().writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "{d} {d}\n", .{ counted_library(&numbers, @intCast(len)), step(len, &numbers[len - 1], 1) }));
         return 0;
     }
-    if (args.len == 2 and std.mem.eql(u8, args[1], "never")) return unasked(len) + counted_library_unasked(@intCast(len));
+    if (args.len == 2 and std.mem.eql(u8, args[1], "never")) {
+        const mixed = mix(&numbers, len) ^ mix(numbers[1..], len - 1);
+        return unasked(len) + counted_library_unasked(@intCast(len)) + @intFromBool(mixed == 0);
+    }
     if (args.len > 1) len += 1;
+    if (args.len == 2 and std.mem.eql(u8, args[1], "mix")) return @intFromBool(mix(&numbers, len) == 0);
     var sum: u64 = 0;
     for (0..2000) |round| sum +%= sumOf(&numbers, len, round);
     try std.Io.File.stdout().writeStreamingAll(init.io, try std.fmt.bufPrint(&line, "{d}\n", .{sum}));
@@ -46,6 +51,20 @@ extern fn counted_library_unasked(len: u32) u8;
 
 comptime {
     @export(&step, .{ .name = "counted_step", .visibility = .hidden });
+}
+
+/// As src/base/invariant.zig has it where the build has LLVM copy such functions.
+const hot: std.builtin.CallingConvention = .auto;
+
+/// Three calls of it, which no run reaches that is counted: an optimizer that is left to
+/// judge copies something as long as this into none of them.
+fn mix(numbers: []const u32, len: usize) callconv(hot) u64 {
+    var mixed: u64 = 0xcbf29ce484222325;
+    for (0..len) |i| {
+        const number = numbers[i]; // the check that `mix` fails
+        inline for (0..32) |k| mixed = std.math.rotl(u64, (mixed ^ number) *% (0x100000001b3 + 2 * k), 7 + k);
+    }
+    return mixed;
 }
 
 /// What no run asks for.
