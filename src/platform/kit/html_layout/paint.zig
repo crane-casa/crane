@@ -333,10 +333,10 @@ pub const Painter = struct {
         if (kept.area.width <= 0) return;
         const space = tree.spaceOf(tree.insideOf(under_.line));
         const place = space.rect(tree.contentOrigin(under_.line).scrolled(self.frame.scrolledBy(tree, index)).asSeen().rect(kept.area));
-        defer self.reader.onFirstLine(&.{});
-        for (kept.blocks.items, 1..) |block, count| {
-            self.reader.onFirstLine(kept.blocks.items[0..count]);
-            const opened = try self.askOf(block, .{ .part = .box, .box = place, .whole = place, .viewport = self.window(), .on_lines = !space.crosses });
+        defer self.reader.onLine(null);
+        for (1..kept.blocks.items.len + 1) |count| {
+            self.reader.onFirstLine(kept, count);
+            const opened = try self.askOf(kept.holder, .{ .part = .box, .box = place, .whole = place, .viewport = self.window(), .on_lines = !space.crosses });
             for (0..opened) |_| try self.to.pop();
         }
     }
@@ -492,7 +492,7 @@ pub const Painter = struct {
         const sides = if (on_lines) sidesOf(pieces, is_turned) else [2]usize{ 0, pieces.len -| 1 };
         var before: f64 = 0;
         const in_first = if (on_lines and self.tree.under.count() != 0) self.tree.under.getPtr(index) else null;
-        defer if (in_first != null) self.reader.onFirstLine(&.{});
+        defer if (in_first != null) self.reader.onLine(null);
         for (pieces, 0..) |piece, i| {
             // All of them in one row, of which this piece is where it stands.
             if (is_turned) before = length - before - piece.width;
@@ -503,8 +503,8 @@ pub const Painter = struct {
             const goes_back = if (on_lines != space.crosses) space.from_right else space.from_below;
             // (On the first line of a block it may look otherwise.)
             if (in_first) |on_first| if (i == 0) {
-                self.reader.onFirstLine(self.tree.first_lines.getPtr(on_first.line).?.blocks.items);
-            } else if (i == on_first.count) self.reader.onFirstLine(&.{});
+                self.reader.onLine(self.tree.first_lines.getPtr(on_first.line).?);
+            } else if (i == on_first.count) self.reader.onLine(null);
             try self.cutOut(index, try self.ask(index, part, space.rect(piece), .{ .whole = space.rect(whole), .begins = i == sides[@intFromBool(goes_back)], .ends = i == sides[@intFromBool(!goes_back)], .on_lines = on_lines != space.crosses }));
         }
     }
@@ -954,9 +954,8 @@ pub const Painter = struct {
         // (Behind that, which asks for the look of the block.)
         if (text.takeFirst()) |on_first| {
             var first = on_first;
-            const kept = self.tree.first_lines.getPtr(self.tree.under.get(index).?.line).?;
-            self.reader.onFirstLine(kept.blocks.items);
-            defer self.reader.onFirstLine(&.{});
+            self.reader.onLine(self.tree.first_lines.getPtr(self.tree.under.get(index).?.line).?);
+            defer self.reader.onLine(null);
             try self.lettersOf(index, &first);
             if (text.lines.len == 0) return;
         }

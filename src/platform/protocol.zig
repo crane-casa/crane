@@ -3074,9 +3074,10 @@ pub const LayoutSource = extern struct {
     /// The style of the ::first-letter of `block`, an element with `LayoutStyle.first_letter`, where the letter is in `around`, whose style it inherits from: the element that the letter's text is in, or a
     /// pseudo-element of it (CSS Pseudo 4 2.2). The node of the letter's box: `style`, `paint` and all that is asked of a node answer for that from here on. None: it looks as what is around it.
     letterStyle: ?*const fn (context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode = null,
-    /// What is asked from here on is asked of what stands on a line that is the first one of `blocks`, elements with `LayoutStyle.has_first_line`, the outermost first (CSS Pseudo 4 2.1). The innermost
-    /// one's own style is that of the line then, with the backgrounds of its ::first-line, and that of a node in it inherits from this. With no blocks everything is asked as before.
-    onFirstLine: ?*const fn (context: ?*anyopaque, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void = null,
+    /// What is asked from here on is asked of what stands on the first line in element `holder`, which is the first formatted one of `blocks` too, elements with `LayoutStyle.has_first_line`, the outermost
+    /// first (CSS Pseudo 4 2.1). The style of `holder` is that of the line then: its own with what each of their ::first-line says, the backgrounds of the innermost one's among that, and nothing of its box.
+    /// That of a node in it inherits from this. With no blocks everything is asked as before.
+    onFirstLine: ?*const fn (context: ?*anyopaque, holder: LayoutNode, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void = null,
     /// Where the box of `node`, one with `LayoutStyle.transformed`, and what is in
     /// it are seen (CSS Transforms 1 and 2; GitHub #513): two matrices about the
     /// corner of its border box, which `box` says how large it is. False: neither

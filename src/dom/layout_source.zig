@@ -353,8 +353,7 @@ pub const Source = struct {
 
     /// The style that `element`, or its pseudo-element `pseudo`, has on the first line that is asked of; null where it is not in the block of that.
     fn styleOnLine(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
-        const blocks = self.line.blocks.items;
-        const block = (self.resolveRead(blocks[blocks.len - 1]) orelse return null).node;
+        const block = (self.resolveRead(self.line.holder) orelse return null).node;
         const own = pseudo orelse return self.elementOnLine(element, block);
         const is_letter = std.mem.eql(u8, own, pseudoName(.first_letter));
         if (!is_letter and !std.mem.eql(u8, own, pseudoName(.before)) and !std.mem.eql(u8, own, pseudoName(.after))) return null;
@@ -364,7 +363,7 @@ pub const Source = struct {
         return style_engine.styleUnder(element, own, above.style);
     }
 
-    /// `element` in `block`, or this itself: "the first-line pseudo-element ... inherits" from the block as the innermost of those that have one there, and what is on the line from that.
+    /// `element` in `block`, which has the line, or this itself: each ::first-line is in that ("<P><P::first-line>", 2.1.1), the outermost one's around the others, and what is on the line inherits from them.
     fn elementOnLine(self: *Source, element: *Instance, block: *Instance) style_engine.Error!?style_engine.HeldStyle {
         const line = &self.line;
         if (line.styles.get(element)) |known| return held_style.hold(element.ctx, known.style);
@@ -1191,15 +1190,17 @@ fn letterStyle(context: ?*anyopaque, block: LayoutNode, around: LayoutNode, out:
     return if (style(context, node, out)) node else .none;
 }
 
-/// What is asked is asked of the first line of `blocks` (LayoutSource.onFirstLine).
-fn onFirstLine(context: ?*anyopaque, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void {
+/// What is asked is asked of the first line in `holder`, with the ::first-line of `blocks` (LayoutSource.onFirstLine).
+fn onFirstLine(context: ?*anyopaque, holder: LayoutNode, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void {
     const source = sourceOf(context);
     source.line.leave();
+    source.line.holder = holder;
     if (count != 0) source.line.blocks.appendSlice(source.allocator, blocks.?[0..count]) catch noteOutOfMemory(source);
 }
 
-/// The blocks that the line which is asked of is the first one of, the outermost first, and the styles that were made for it: held until another one is asked of.
+/// The element that has the line which is asked of, the blocks that it is the first one of, the outermost first, and the styles that were made for it: held until another one is asked of.
 pub const Line = struct {
+    holder: LayoutNode = .none,
     blocks: std.ArrayList(LayoutNode) = .empty,
     /// What each ::first-line says that there is, in that order.
     layers: std.ArrayList(Layer) = .empty,

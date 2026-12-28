@@ -134,7 +134,7 @@ pub const TestTree = struct {
     /// What was shown for a text last, and where in it each byte's letter is (`shownTextOf`).
     shown: std.ArrayList(u8) = .empty,
     /// The block whose first line is asked of (`onFirstLine`).
-    line_of: ?u64 = null,
+    line_of: ?[2]u64 = null,
     starts: std.ArrayList(u32) = .empty,
     /// How often a transform was asked for (LayoutSource.transform), and the corners
     /// of a box (LayoutSource.corners).
@@ -309,21 +309,23 @@ pub const TestTree = struct {
         };
     }
 
-    fn onFirstLine(context: ?*anyopaque, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void {
-        of(context).line_of = if (count == 0) null else blocks.?[count - 1].id;
+    fn onFirstLine(context: ?*anyopaque, holder: LayoutNode, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void {
+        of(context).line_of = if (count == 0) null else .{ holder.id, blocks.?[count - 1].id };
     }
 
     /// The style of `n`, which is `style` anywhere else, on the line that is asked of: what it has from the block there is the ::first-line's.
     fn onLine(self: *TestTree, n: *const Node, style: LayoutStyle) LayoutStyle {
-        const begins = self.at(self.line_of orelse return style);
-        const line = begins.line orelse return style;
-        if (n == begins) return line.*;
+        const holder, const whose = self.line_of orelse return style;
+        const its = self.at(whose);
+        const line = its.line orelse return style;
         const here = box_tree.anonymousStyle(&style);
-        const around = box_tree.anonymousStyle(&begins.style);
+        const around = box_tree.anonymousStyle(&self.at(holder).style);
+        const before = box_tree.anonymousStyle(&its.style);
         const there = box_tree.anonymousStyle(line);
         var out = style;
         inline for (@typeInfo(LayoutStyle).@"struct".field_names) |field| {
-            if (std.meta.eql(@field(here, field), @field(around, field))) @field(out, field) = @field(there, field);
+            const is_said = !std.meta.eql(@field(before, field), @field(there, field));
+            if (is_said and (n == self.at(holder) or std.meta.eql(@field(here, field), @field(around, field)))) @field(out, field) = @field(there, field);
         }
         return out;
     }

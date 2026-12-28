@@ -28,7 +28,8 @@ pub const Under = struct { style: *const LayoutStyle, count: u32, line: Index };
 
 /// Of the block container whose first line it is, by its box (`Tree.first_lines`).
 pub const Kept = struct {
-    /// The elements that have a ::first-line there, the outermost first.
+    /// The element that the line is in, and those that have a ::first-line there, the outermost first.
+    holder: platform.LayoutNode = .none,
     blocks: std.ArrayList(platform.LayoutNode) = .empty,
     /// The block itself, then the texts and the inline boxes in it: each with the style that it has not now. The first `count` may be on the line.
     boxes: std.ArrayList(Styled) = .empty,
@@ -89,7 +90,11 @@ pub fn arrange(b: *Builder) Allocator.Error!void {
         if (!box.style.has_first_line or box.node_kind != .element or box.kind == .text or box.replaced != .no or box.isItemContainer()) continue;
         const line = lineIn(tree, at) orelse continue;
         const kept = try tree.first_lines.getOrPut(b.allocator, line);
-        if (!kept.found_existing) kept.value_ptr.* = .{};
+        if (!kept.found_existing) {
+            var around = line;
+            while (tree.get(around).node.id == 0) around = tree.get(around).parent;
+            kept.value_ptr.* = .{ .holder = tree.get(around).node };
+        }
         try kept.value_ptr.blocks.append(b.allocator, box.node);
     }
     for (tree.first_lines.keys(), tree.first_lines.values()) |line, *kept| try style(b, line, kept);
@@ -112,10 +117,10 @@ fn lineIn(tree: *const Tree, index: Index) ?Index {
 
 fn style(b: *Builder, line: Index, kept: *Kept) Allocator.Error!void {
     const tree = b.tree;
-    b.reader.onFirstLine(kept.blocks.items);
-    defer b.reader.onFirstLine(&.{});
+    b.reader.onLine(kept);
+    defer b.reader.onLine(null);
     var by_box: std.AutoHashMapUnmanaged(Index, *const LayoutStyle) = .empty;
-    const own = try styleOf(b, tree.get(line).style, kept.blocks.items[kept.blocks.items.len - 1]) orelse return;
+    const own = try styleOf(b, tree.get(line).style, kept.holder) orelse return;
     try kept.boxes.append(b.allocator, .{ .box = line, .style = own });
     try by_box.put(b.reader.scratch, line, own);
     var at = tree.get(line).first_child;

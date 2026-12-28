@@ -868,11 +868,11 @@ noinline fn layoutWithFirst(ctx: *block.Context, scratch: Allocator, first: *fir
     var breaker: Breaker = undefined;
     var at: usize = 0;
     {
-        ctx.reader.onFirstLine(first.blocks.items);
+        ctx.reader.onLine(first);
         first.set(tree, true);
         defer {
             first.set(tree, false);
-            ctx.reader.onFirstLine(&.{});
+            ctx.reader.onLine(null);
         }
         try there.collect(index);
         if (there.pieces.items.len == 0) return;
@@ -2766,11 +2766,11 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
 /// How wide a block with another first line is, `own` without that: at the most as wide as all of it on that one, unless a line break ends it.
 noinline fn withFirst(ctx: *block.Context, scratch: Allocator, index: Index, first: *first_line.Kept, own: block.Intrinsic, pieces: []const Piece) Allocator.Error!block.Intrinsic {
     first.begin(ctx.tree);
-    ctx.reader.onFirstLine(first.blocks.items);
+    ctx.reader.onLine(first);
     first.set(ctx.tree, true);
     defer {
         first.set(ctx.tree, false);
-        ctx.reader.onFirstLine(&.{});
+        ctx.reader.onLine(null);
     }
     var collector: Collector = .{ .ctx = ctx, .allocator = scratch, .available = .{ .width = 0, .height = null }, .container_width = 0 };
     try flatten(&collector, index);

@@ -94,10 +94,16 @@ pub const Reader = struct {
         return node;
     }
 
-    /// What is asked from here on is of what stands on the first line of `blocks`, or anywhere if there are none (LayoutSource.onFirstLine).
-    pub fn onFirstLine(self: Reader, blocks: []const LayoutNode) void {
+    /// What is asked from here on is of what stands on `line`, a first one, with the ::first-line of as many of its blocks as `count`, or anywhere if that is null (LayoutSource.onFirstLine).
+    pub fn onFirstLine(self: Reader, line: ?*const @import("first_line.zig").Kept, count: usize) void {
         const tell = self.source.onFirstLine orelse return;
-        tell(self.source.context, blocks.ptr, @intCast(blocks.len));
+        const its = line orelse return tell(self.source.context, .none, null, 0);
+        tell(self.source.context, its.holder, its.blocks.items.ptr, @intCast(@min(count, its.blocks.items.len)));
+    }
+
+    /// The same with all of them.
+    pub fn onLine(self: Reader, line: ?*const @import("first_line.zig").Kept) void {
+        self.onFirstLine(line, std.math.maxInt(usize));
     }
 
     /// The pass's number for what `style` would answer for `node`

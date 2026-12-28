@@ -829,8 +829,8 @@ pub const Asked = struct {
     /// What is shown for the text of box `index` on the first line that it stands on, which has the style of `under`: in the scratch.
     fn shownUnder(self: Asked, index: Index, under: *const first_line.Under) Allocator.Error!Text {
         const kept = self.tree.first_lines.getPtr(under.line) orelse return box_tree.shownOf(self.tree, self.reader, index);
-        self.reader.onFirstLine(kept.blocks.items);
-        defer self.reader.onFirstLine(&.{});
+        self.reader.onLine(kept);
+        defer self.reader.onLine(null);
         const text = box_tree.shownIn(self.tree, self.reader, index, under.style);
         const scratch = self.reader.scratch;
         const starts: ?[*]const u32 = if (text.starts) |own| (try scratch.dupe(u32, own[0 .. text.own.len + 1])).ptr else null;

@@ -1101,9 +1101,8 @@ fn linesOf(source: *Source, picturing: *Picturing, scratch: Allocator, element: 
 /// they go no farther.
 fn addBlockLines(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance) Error!bool {
     if (!source.line.isOn()) return false;
-    const blocks = source.line.blocks.items;
     const id = layout_source.idOf(element, .none);
-    if (blocks[blocks.len - 1].id != id.id) return false;
+    if (source.line.holder.id != id.id) return false;
     const layers = source.line.layers.items;
     var i = layers.len -| 1;
     while (i > 0) {
