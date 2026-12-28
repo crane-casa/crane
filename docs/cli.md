@@ -85,7 +85,6 @@ A client gets all that it asks for, at its own pace: a heap snapshot of any size
 
 ```bash
 crane --dump-dom https://example.com                      # the HTML, as Chrome's headless --dump-dom
-crane --screenshot=page.png https://example.com           # a picture of what the window shows, as Chrome's headless --screenshot
 crane --html-dump=markdown https://example.com            # the page as Markdown
 crane --html-dump=markdown --html-markdown-mode=fit URL   # the main content only
 crane --html-dump=markdown,links --html-markdown-mode=fit URL   # content and every link, one load
@@ -97,12 +96,6 @@ With `--html-dump=<formats>` (`html`, `markdown` and/or `links`, comma-separated
 A run ends when its output is written. What the page stored is in the profile by then (`--user-data-dir`), and what it and its workers want sent whatever becomes of them has left: `navigator.sendBeacon()`, a `fetch()` with `keepalive`, a `fetchLater()`. The run waits for such a request, not for its answer, and for one second at most. Everything else is given back with the process; `--check-leaks` takes the page apart first and says what is left. A browser that serves ends the same way, by SIGTERM, SIGINT or `Browser.close`.
 
 The exit status is 1 when any page failed to load.
-
-`--screenshot[=<file>]` writes a picture of what the window shows, once the page is ready: a PNG, or a JPEG or a WebP where the file's name ends in `.jpg`, `.jpeg` or `.webp`; `screenshot.png` where no file is named. The window's size is `--window-size=<width>,<height>` or `--viewport=<width>x<height>`. Of several URLs the first has its picture. It goes with the dumps or alone. For a whole page, an element or a part, ask a running Crane: `Page.captureScreenshot` over DevTools, `take_screenshot` over MCP.
-
-`--print-to-pdf[=<file>]` writes the page as it is on paper, a PDF: Letter sheets with a centimetre free on each side, backgrounds printed, the page's headings as a table of contents; `output.pdf` where no file is named. Another paper, other margins, some of the sheets: `Page.printToPDF` over DevTools.
-
-A page is drawn with its own fonts and with those that are built into Crane, which stand for Arial, Times, Courier and the others of their measures. Only a character that none of these has - Chinese, Japanese, Korean, Hindi, Thai and most other scripts - is drawn in a font of the machine: on macOS the one that the system names, on Linux one from `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.fonts` and `~/.local/share/fonts` (a container has none until a package such as `fonts-noto-cjk` is installed). What no font has is an empty frame. `--no-system-fonts` asks no font of the machine, for a picture that is the same everywhere.
 
 ### When and how
 

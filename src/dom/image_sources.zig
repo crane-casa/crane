@@ -21,13 +21,9 @@ const typedefs = @import("typedefs");
 const Hook = @import("hook.zig").Hook;
 const image_bitmaps = @import("image_bitmaps.zig");
 const canvas_2d = @import("canvas_2d.zig");
-const canvas_colors = @import("canvas_colors.zig");
-const canvas_drawing = @import("canvas_drawing.zig");
-const canvas_filters = @import("canvas_filters.zig");
 const canvas_path = @import("canvas_path.zig");
 const platform = @import("platform");
 const available_images = @import("style/available_images.zig");
-pub const Encoded = available_images.Encoded;
 
 /// Pixels a context can draw: `width` x `height`, RGBA8, rows top down.
 /// BORROWED for the call that asked: the source's owner keeps them.
@@ -40,58 +36,11 @@ pub const ImageSource = struct {
     /// A decoded image is straight alpha; a canvas bitmap is premultiplied
     /// (4.12.5.7).
     alpha: enum { straight, premultiplied },
-    /// The colour space of the numbers.
-    space: canvas_colors.Space = .srgb,
-    /// The picture of an element that has none of its pixels here yet (`When.later`): `pixels` is empty.
-    later: ?Later = null,
     /// 4.12.5.1.9 "an object image is not origin-clean if ...": false for an
     /// img whose image data is CORS-cross-origin, and for a canvas whose
     /// bitmap's origin-clean flag is false.
     origin_clean: bool,
-    /// The file that a decoded image is of, where its numbers mean something else than
-    /// sRGB there: they were made sRGB's, or `space` says what they are (GitHub #2011).
-    file: ?*const available_images.Encoded = null,
 };
-
-/// When somebody wants the pixels of a picture: a drawing that nobody looks at yet needs none of them.
-pub const When = enum { now, later };
-
-/// A picture to be decoded when it is painted.
-pub const Later = struct {
-    image: *available_images.Image,
-    /// Its agent's, which counts what decoded pictures take.
-    scope: *runtime.BrowserScope,
-    steps: *const Steps,
-
-    /// An image tells the engine what it keeps: whoever has none has no pictures of elements either, and a list of what was drawn names none of the engine's code.
-    pub const Steps = struct {
-        /// The picture, decoded where it is not; null where it cannot be.
-        source: *const fn (self: Later) ?ImageSource,
-        retain: *const fn (image: *available_images.Image) *available_images.Image,
-        release: *const fn (image: *available_images.Image) void,
-    };
-
-    const own: Steps = .{ .source = sourceOf, .retain = available_images.Image.retain, .release = available_images.Image.release };
-
-    pub fn source(self: Later) ?ImageSource {
-        return self.steps.source(self);
-    }
-
-    fn sourceOf(self: Later) ?ImageSource {
-        const image = self.image;
-        if (!image.decodeNow(self.scope) or image.pixels.len == 0) return null;
-        return .{ .width = image.width, .height = image.height, .pixels = image.pixels, .alpha = .straight, .space = if (image.space == .display_p3) .display_p3 else .srgb, .origin_clean = image.cors_same_origin, .file = if (image.converted or image.space != .srgb) image.encoded else null };
-    }
-};
-
-/// The usability of `image`, a picture that is there (4.12.5.1.9): of a browser's `scope`, for a canvas in `space`.
-pub fn usabilityOf(image: *available_images.Image, scope: *runtime.BrowserScope, space: canvas_colors.Space, when: When) Usability {
-    if (space == .display_p3 or space == .display_p3_linear) image.widen();
-    const later: Later = .{ .image = image, .scope = scope, .steps = &Later.own };
-    // A canvas draws the pixels now: decoded here when nothing has yet. A decode that failed outright draws nothing.
-    if (when == .now) return if (later.source()) |source| .{ .good = source } else .bad;
-    return .{ .good = .{ .width = image.width, .height = image.height, .pixels = &.{}, .alpha = .straight, .origin_clean = image.cors_same_origin, .later = later } };
-}
 
 /// HTML "check the usability of the image argument" (4.12.5.1.9), with the
 /// image a good one draws.
@@ -112,254 +61,55 @@ pub const OutputBitmap = struct {
     allocator: std.mem.Allocator,
     width: u32 = 0,
     height: u32 = 0,
-    /// `width * height * 4` bytes, OWNED by `allocator`.
-    /// None before somebody has asked for them, by `painted`, which everybody does who reads or writes any.
-    pixels: []u8 = &.{},
-    /// Whatever `pixels` has, every one is transparent black, or black where the bitmap `is_opaque`: under what `drawing` has.
-    is_blank: bool = true,
-    /// What was drawn since (canvas_drawing.zig), and the colour space of all of it.
-    drawing: canvas_drawing.Drawing,
-    /// `colorType` "float16". `pixels` has the nearest bytes then, which is what is drawn on, and `halves` the pixels themselves.
-    is_precise: bool = false,
-    halves: [][4]f16 = &.{},
-    /// "The alpha component of every pixel in the bitmap must be fixed to 1.0" (4.12.5.1.2, `alpha` false).
-    is_opaque: bool = false,
+    /// `width * height * 4` bytes, OWNED by `allocator`. Who changes them asks for them with `drawable`.
+    pixels: []const u8 = &.{},
+    /// What every pixel is while nobody has asked for `drawable` since all of them were cleared. A page clears its whole canvas before each frame, also one that
+    /// it has drawn nothing on.
+    cleared: ?Clear = null,
     /// Initially true; false once a source that is not origin-clean is drawn.
     /// Resizing does not reset it.
     origin_clean: bool = true,
-    /// Of an OffscreenCanvas's that a canvas element shows (dom.canvas_frames).
-    shown_by: ?Watcher = null,
-
-    /// Who hears that something else is on the bitmap.
-    pub const Watcher = struct { context: *anyopaque, changed: *const fn (context: *anyopaque) void };
-
-    pub fn init(allocator: std.mem.Allocator) OutputBitmap {
-        return .{ .allocator = allocator, .drawing = .{ .allocator = allocator } };
-    }
 
     /// Resize to `width` x `height` of transparent black (the canvas's "set
     /// bitmap dimensions" step 2).
-    pub fn resize(self: *OutputBitmap, width: u32, height: u32) void {
-        self.clear();
-        if (width != self.width or height != self.height) self.freePixels();
+    pub fn resize(self: *OutputBitmap, width: u32, height: u32) error{OutOfMemory}!void {
+        const len = std.math.mul(usize, std.math.mul(usize, width, height) catch return error.OutOfMemory, 4) catch return error.OutOfMemory;
+        const pixels = try self.allocator.alloc(u8, len);
+        @memset(pixels, 0);
+        self.allocator.free(self.pixels);
+        self.pixels = pixels;
+        self.cleared = .transparent;
         self.width = width;
         self.height = height;
     }
 
-    /// Every pixel is as at the beginning, and nothing of what was drawn is ever painted.
-    pub fn clear(self: *OutputBitmap) void {
-        self.drawing.forget();
-        self.is_blank = true;
-        self.changed();
+    /// The pixels, for one who writes them.
+    pub fn drawable(self: *OutputBitmap) []u8 {
+        self.cleared = null;
+        return @constCast(self.pixels);
     }
 
-    /// It is not what it was: who shows it hears of that.
-    pub fn changed(self: *OutputBitmap) void {
-        if (self.shown_by) |watcher| watcher.changed(watcher.context);
-    }
+    /// What a cleared pixel is: "clearRect() always results in opaque black pixels" where the context has no alpha (HTML 4.12.5.1.2).
+    pub const Clear = enum {
+        transparent,
+        opaque_black,
 
-    /// Whether nothing is on it: what is drawn of it then changes nothing.
-    pub fn isTransparent(self: *const OutputBitmap) bool {
-        return self.is_blank and self.drawing.isEmpty() and !self.is_opaque;
-    }
-
-    /// The pixels, `width * height * 4` bytes, as all that was drawn has made them; until something is drawn, for who reads them or writes some.
-    pub fn painted(self: *OutputBitmap) error{OutOfMemory}![]u8 {
-        const len = @as(usize, self.width) * self.height * 4;
-        if (len == 0) return &.{};
-        if (self.pixels.len == 0) self.pixels = try platform.DecodedImage.allocPixels(self.allocator, len);
-        if (self.is_precise and self.halves.len == 0) self.halves = try self.allocator.alloc([4]f16, len / 4);
-        if (self.is_blank) {
-            @memset(self.pixels, 0);
-            if (self.is_opaque) self.close();
-            @memset(self.halves, .{ 0, 0, 0, if (self.is_opaque) 1 else 0 });
-            self.is_blank = false;
+        pub fn pixel(self: Clear) [4]u8 {
+            return .{ 0, 0, 0, if (self == .transparent) 0 else 255 };
         }
-        if (self.drawing.isEmpty()) return self.pixels;
-        if (!self.is_precise) try self.drawing.paintOn(self) else {
-            const before = try self.allocator.dupe(u8, self.pixels);
-            defer self.allocator.free(before);
-            const colors = try self.drawing.plainColors(self.allocator);
-            defer self.allocator.free(colors);
-            try self.drawing.paintOn(self);
-            self.keepHalves(asPixels(before), colors);
-        }
-        return self.pixels;
-    }
+    };
 
-    /// Each pixel that is another one than `before` is what was drawn there. The drawing is made in bytes, so it has their precision; but where it left one of
-    /// `colors` as it is, that is the pixel.
-    fn keepHalves(self: *OutputBitmap, before: []const [4]u8, colors: []const [4]f32) void {
-        for (self.halves, asPixels(self.pixels), before) |*half, now, was| {
-            if (@as(u32, @bitCast(now)) == @as(u32, @bitCast(was))) continue;
-            var channels: [4]f32 = undefined;
-            for (&channels, now) |*channel, byte| channel.* = canvas_colors.numberOf(byte);
-            for (colors) |color| {
-                const bytes: [4]u8 = .{ canvas_colors.byteOf(color[0]), canvas_colors.byteOf(color[1]), canvas_colors.byteOf(color[2]), 255 };
-                if (@as(u32, @bitCast(bytes)) == @as(u32, @bitCast(now))) channels = color;
-            }
-            for (half, channels) |*to, channel| to.* = @floatCast(channel);
-        }
-    }
-
-    pub fn space(self: *const OutputBitmap) canvas_colors.Space {
-        return self.drawing.space;
-    }
-
-    /// What somebody draws of it. (With no memory for the pixels it is as if nothing had been drawn.)
-    pub fn source(self: *OutputBitmap) ImageSource {
-        return .{
-            .width = self.width,
-            .height = self.height,
-            .pixels = if (self.isTransparent()) &.{} else self.painted() catch &.{},
-            .alpha = .premultiplied,
-            .space = self.space(),
-            .origin_clean = self.origin_clean,
-        };
-    }
-
-    /// Something in the colours of `of` is painted on the pixels at once, by `paint`, not by the list: they are there, and are what it makes of them.
-    pub fn paintNow(self: *OutputBitmap, of: canvas_colors.Space, context: anytype, comptime paint: fn (@TypeOf(context), *OutputBitmap) error{OutOfMemory}!void) error{OutOfMemory}!void {
-        self.changed();
-        if (!self.is_precise) return paint(context, self);
-        const before = try self.allocator.dupe(u8, self.pixels);
-        defer self.allocator.free(before);
-        const own = self.space();
-        if (of != .display_p3 or (own != .srgb and own != .srgb_linear)) {
-            try paint(context, self);
-            return self.keepHalves(asPixels(before), &.{});
-        }
-        // Its space has no bytes for some of these colours, but its halves are numbers that go beyond it: so it is painted in the other space.
-        var there: canvas_colors.Exact = .{ .from = own, .to = of };
-        for (asPixels(self.pixels), self.halves) |*pixel, half| pixel.* = nearest(&there, half);
-        const as_it_was = try self.allocator.dupe(u8, self.pixels);
-        defer self.allocator.free(as_it_was);
-        self.drawing.space = of;
-        defer self.drawing.space = own;
-        errdefer @memcpy(self.pixels, before);
-        try paint(context, self);
-        var back: canvas_colors.Exact = .{ .from = of, .to = own };
-        var same: canvas_colors.Exact = .{ .from = own, .to = own };
-        for (asPixels(self.pixels), self.halves, asPixels(as_it_was), asPixels(before)) |*pixel, *half, was, first| {
-            if (@as(u32, @bitCast(pixel.*)) == @as(u32, @bitCast(was))) {
-                pixel.* = first;
-                continue;
-            }
-            const straight = canvas_colors.divided(pixel.*);
-            const alpha = canvas_colors.numberOf(straight[3]);
-            const color = back.of(.{ canvas_colors.numberOf(straight[0]), canvas_colors.numberOf(straight[1]), canvas_colors.numberOf(straight[2]) });
-            half.* = .{ @floatCast(color[0] * alpha), @floatCast(color[1] * alpha), @floatCast(color[2] * alpha), @floatCast(alpha) };
-            pixel.* = nearest(&same, half.*);
-        }
-    }
-
-    /// The bytes of a pixel, multiplied by its alpha as it is.
-    fn nearest(to: *canvas_colors.Exact, half: [4]f16) [4]u8 {
-        const alpha: f32 = half[3];
-        if (!(alpha > 0)) return @splat(0);
-        const color = to.of(.{ half[0] / alpha, half[1] / alpha, half[2] / alpha });
-        return canvas_colors.multiplied(.{ canvas_colors.byteOf(color[0]), canvas_colors.byteOf(color[1]), canvas_colors.byteOf(color[2]), canvas_colors.byteOf(alpha) });
-    }
-
-    /// The pixels from `left`, `top` on, `width` in each row of `out`, whose rows are as many as it has room for: not multiplied by their alpha, in the space `to`, and
-    /// transparent black where the bitmap has none (HTML 4.12.5.1.16, getImageData()).
-    pub fn read(self: *OutputBitmap, left: i64, top: i64, width: usize, out: canvas_colors.Data, to: canvas_colors.Space) error{OutOfMemory}!void {
-        switch (out) {
-            inline else => |all| @memset(all, @splat(0)),
-        }
-        const pixels: []const [4]u8 = if (self.isTransparent()) &.{} else asPixels(try self.painted());
-        if (pixels.len == 0) return;
-        var converter = canvas_colors.Converter.init(self.space(), to);
-        var exact: canvas_colors.Exact = .{ .from = self.space(), .to = to };
-        // The columns that both have.
-        const first: usize = @intCast(std.math.clamp(-left, 0, @as(i64, @intCast(width))));
-        const end: usize = @intCast(std.math.clamp(self.width - left, 0, @as(i64, @intCast(width))));
-        if (first >= end) return;
-        for (0..out.len() / width) |row| {
-            const y = top + @as(i64, @intCast(row));
-            if (y < 0 or y >= self.height) continue;
-            const from = @as(usize, @intCast(y)) * self.width + @as(usize, @intCast(left + @as(i64, @intCast(first))));
-            const at = row * width + first;
-            const count = end - first;
-            if (self.is_precise) {
-                for (self.halves[from..][0..count], at..) |half, i| {
-                    const alpha: f32 = half[3];
-                    const color = if (alpha == 0) @as([3]f32, @splat(0)) else exact.of(.{ half[0] / alpha, half[1] / alpha, half[2] / alpha });
-                    switch (out) {
-                        .bytes => |bytes| bytes[i] = .{ canvas_colors.byteOf(color[0]), canvas_colors.byteOf(color[1]), canvas_colors.byteOf(color[2]), canvas_colors.byteOf(alpha) },
-                        .halves => |halves| halves[i] = .{ @floatCast(color[0]), @floatCast(color[1]), @floatCast(color[2]), half[3] },
-                    }
-                }
-                continue;
-            }
-            switch (out) {
-                .bytes => |bytes| for (bytes[at..][0..count], pixels[from..][0..count]) |*to_, pixel| {
-                    const own = canvas_colors.divided(pixel);
-                    to_.* = if (converter) |*its| its.straight(own) else own;
-                },
-                .halves => |halves| for (halves[at..][0..count], pixels[from..][0..count]) |*to_, pixel| {
-                    const own = canvas_colors.divided(pixel);
-                    const color = exact.of(.{ canvas_colors.numberOf(own[0]), canvas_colors.numberOf(own[1]), canvas_colors.numberOf(own[2]) });
-                    to_.* = .{ @floatCast(color[0]), @floatCast(color[1]), @floatCast(color[2]), @floatCast(canvas_colors.numberOf(own[3])) };
-                },
-            }
-        }
-    }
-
-    /// The part of `data` that begins at `from` in it, each row `stride` behind the one before, onto the bitmap at `x`, `y`: `width` by `height`, all of it on the bitmap
-    /// (HTML "put pixels from an ImageData onto a bitmap").
-    pub fn write(self: *OutputBitmap, data: canvas_colors.Data, of: canvas_colors.Space, from: usize, stride: usize, x: usize, y: usize, width: usize, height: usize) error{OutOfMemory}!void {
-        const pixels = asPixels(try self.painted());
-        self.changed();
-        var converter = canvas_colors.Converter.init(of, self.space());
-        var exact: canvas_colors.Exact = .{ .from = of, .to = self.space() };
-        for (0..height) |row| {
-            const at = (y + row) * self.width + x;
-            const start = from + row * stride;
-            for (pixels[at..][0..width], start.., at..) |*pixel, i, place| {
-                var color: [4]f32 = undefined;
-                switch (data) {
-                    .bytes => |bytes| {
-                        var own = if (converter) |*its| its.straight(bytes[i]) else bytes[i];
-                        // "The putImageData() method effectively ignores every fourth byte in its input" where there is no alpha (4.12.5.1.2).
-                        if (self.is_opaque) own[3] = 255;
-                        pixel.* = canvas_colors.multiplied(own);
-                        if (!self.is_precise) continue;
-                        const channels = exact.of(.{ canvas_colors.numberOf(bytes[i][0]), canvas_colors.numberOf(bytes[i][1]), canvas_colors.numberOf(bytes[i][2]) });
-                        color = channels ++ .{canvas_colors.numberOf(own[3])};
-                    },
-                    .halves => |halves| {
-                        const half = halves[i];
-                        color = exact.of(.{ finite(half[0]), finite(half[1]), finite(half[2]) }) ++ .{if (self.is_opaque) 1 else std.math.clamp(finite(half[3]), 0, 1)};
-                        pixel.* = canvas_colors.multiplied(.{ canvas_colors.byteOf(color[0]), canvas_colors.byteOf(color[1]), canvas_colors.byteOf(color[2]), canvas_colors.byteOf(color[3]) });
-                    },
-                }
-                if (self.is_precise) self.halves[place] = .{ @floatCast(color[0] * color[3]), @floatCast(color[1] * color[3]), @floatCast(color[2] * color[3]), @floatCast(color[3]) };
-            }
-        }
-    }
-
-    fn finite(half: f16) f32 {
-        return if (std.math.isFinite(half)) half else 0;
-    }
-
-    /// No pixel lets anything through.
-    pub fn close(self: *OutputBitmap) void {
-        var i: usize = 3;
-        while (i < self.pixels.len) : (i += 4) self.pixels[i] = 255;
+    pub fn clear(self: *OutputBitmap, to: Clear) void {
+        if (self.cleared == to) return;
+        @memset(asPixels(self.drawable()), to.pixel());
+        self.cleared = to;
     }
 
     pub fn deinit(self: *OutputBitmap) void {
-        self.drawing.deinit();
-        self.freePixels();
-        self.* = undefined;
-    }
-
-    fn freePixels(self: *OutputBitmap) void {
-        platform.DecodedImage.freePixels(self.allocator, self.pixels);
+        self.allocator.free(self.pixels);
         self.pixels = &.{};
-        self.allocator.free(self.halves);
-        self.halves = &.{};
+        self.width = 0;
+        self.height = 0;
     }
 };
 
@@ -411,9 +161,8 @@ pub const Instead = enum {
 /// The steps each owner installs.
 pub const Implementation = struct {
     /// HTMLImageElement: its usability as an image source.
-    image_usability: ?*const fn (image: *runtime.Instance, canvas_colors.Space, When) Usability = null,
+    image_usability: ?*const fn (image: *runtime.Instance) Usability = null,
     /// HTMLImageElement: the natural size of its image, where there is one to show.
-    image_file: ?*const fn (*runtime.Instance) ?File = null,
     image_size: ?*const fn (image: *runtime.Instance) ?Picture = null,
     /// HTMLImageElement: what stands there where there is none.
     image_instead: ?*const fn (image: *runtime.Instance) Instead = null,
@@ -423,8 +172,6 @@ pub const Implementation = struct {
     dimension_source: ?*const fn (image: *runtime.Instance) ?*runtime.Instance = null,
     /// SVGImageElement: the width and the height of its picture, once that is there.
     svg_picture: ?*const fn (image: *runtime.Instance) ?*const available_images.Image = null,
-    /// ... and its usability as an image source.
-    svg_usability: ?*const fn (image: *runtime.Instance, canvas_colors.Space, When) Usability = null,
     /// HTMLInputElement: the same of an image button (HTML 4.10.5.1.19).
     button_picture: ?*const fn (input: *runtime.Instance) ?*const available_images.Image = null,
     button_instead: ?*const fn (input: *runtime.Instance) Instead = null,
@@ -435,16 +182,10 @@ pub const Implementation = struct {
     poster: ?*const fn (video: *runtime.Instance) ?*const available_images.Image = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
     canvas_usability: ?*const fn (canvas: *runtime.Instance) Usability = null,
-    /// ... the size of its bitmap where that is not what its attributes say: it shows an OffscreenCanvas's (dom.canvas_frames).
-    canvas_shown_size: ?*const fn (canvas: *runtime.Instance) ?[2]u32 = null,
-    /// ... and a new one, which it takes.
-    show_frame: ?*const fn (canvas: *runtime.Instance, frame: *image_bitmaps.Bitmap) void = null,
     /// ImageBitmap: its usability as an image source - its bitmap data.
     image_bitmap_usability: ?*const fn (image_bitmap: *runtime.Instance) Usability = null,
     /// OffscreenCanvas: its usability as an image source - its bitmap.
     offscreen_canvas_usability: ?*const fn (canvas: *runtime.Instance) Usability = null,
-    /// ... and that something else is on it, for a context whose bitmap is not an `OutputBitmap`.
-    offscreen_canvas_changed: ?*const fn (canvas: *runtime.Instance) void = null,
     /// ImageBitmap: its transfer steps (dom.image_bitmaps).
     image_bitmap_transfer: ?image_bitmaps.ImageBitmapSteps = null,
     /// OffscreenCanvas: its transfer steps (dom.image_bitmaps).
@@ -461,26 +202,11 @@ pub const Implementation = struct {
     /// CanvasRenderingContext2D: "set bitmap dimensions" steps 1 and 2 -
     /// reset the context to its default state and resize its output bitmap.
     set_bitmap_dimensions: ?*const fn (context: *runtime.Instance, width: u32, height: u32) anyerror!void = null,
-    /// ... and the `filter` elements that its `filter` names.
-    canvas_filters: ?canvas_filters.Step = null,
-    /// ImageBitmapRenderingContext: its output bitmap.
-    bitmap_renderer: ?BitmapRendererSteps = null,
     /// Path2D: its path, or null for an object that is not a Path2D.
     path2d_path: ?*const fn (path: *runtime.Instance) ?*canvas_path.Owned = null,
-    /// CanvasPattern: what it paints with; null for an object that is not a pattern.
-    pattern: ?*const fn (pattern: *runtime.Instance) ?canvas_2d.Pattern = null,
-    /// CanvasGradient: its geometry and its stops; null for an object that is not a gradient.
-    gradient: ?*const fn (gradient: *runtime.Instance) ?canvas_2d.GradientStyle = null,
-};
-
-/// What an ImageBitmapRenderingContext's canvas asks of it (HTML 4.12.5.2).
-pub const BitmapRendererSteps = struct {
-    /// Its output bitmap.
-    source: *const fn (context: *runtime.Instance) ImageSource,
-    /// "If the context's bitmap mode is set to blank, run the steps to set an ImageBitmapRenderingContext's output bitmap": the canvas has another size.
-    resized: *const fn (context: *runtime.Instance, width: u32, height: u32) error{OutOfMemory}!void,
-    /// Its output bitmap, which has nothing on it from here on (transferToImageBitmap(), steps 3 and 4). OWNED by the caller.
-    take: *const fn (context: *runtime.Instance) error{OutOfMemory}!*image_bitmaps.Bitmap,
+    /// CanvasPattern: whether it is marked as not origin-clean
+    /// (createPattern step 7); null for an object that is not a pattern.
+    pattern_not_origin_clean: ?*const fn (pattern: *runtime.Instance) ?bool = null,
 };
 
 // process-wide: hook table written only by its owners at process start (B0); immutable while Browsers run, comptime in B9
@@ -513,28 +239,17 @@ pub fn installOffscreenContextSteps(steps: canvas_2d.OffscreenSteps) void {
 }
 
 pub fn installImageElement(
-    usability: *const fn (*runtime.Instance, canvas_colors.Space, When) Usability,
+    usability: *const fn (*runtime.Instance) Usability,
     size: *const fn (*runtime.Instance) ?Picture,
     instead: *const fn (*runtime.Instance) Instead,
     update_image_data: *const fn (*runtime.Instance) void,
     dimension_source: *const fn (*runtime.Instance) ?*runtime.Instance,
-    file: *const fn (*runtime.Instance) ?File,
 ) void {
     implementation.installField("image_usability", usability);
     implementation.installField("image_size", size);
     implementation.installField("image_instead", instead);
     implementation.installField("update_image_data", update_image_data);
     implementation.installField("dimension_source", dimension_source);
-    implementation.installField("image_file", file);
-}
-
-/// A picture's file and its URL, whose fragment may say what of it is shown (svg_view.zig). BORROWED.
-pub const File = struct { encoded: *available_images.Encoded, url: []const u8, is_drawing: bool, size: [2]u32 };
-
-/// The file of an img element's image; null for one that shows none, or that was made of pixels.
-pub fn imageFile(image: *runtime.Instance) ?File {
-    const step = implementation.read().image_file orelse return null;
-    return step(image);
 }
 
 /// HTML relevant mutations: the source element notifies following img
@@ -552,9 +267,8 @@ pub fn dimensionSource(image: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// SVGImageElement's installHooks.
-pub fn installSvgImageElement(picture: *const fn (*runtime.Instance) ?*const available_images.Image, usability: *const fn (*runtime.Instance, canvas_colors.Space, When) Usability) void {
+pub fn installSvgImageElement(picture: *const fn (*runtime.Instance) ?*const available_images.Image) void {
     implementation.installField("svg_picture", picture);
-    implementation.installField("svg_usability", usability);
 }
 
 /// The picture of `image`, an SVG image element, BORROWED; null while it has none.
@@ -618,40 +332,16 @@ pub fn buttonInstead(input: *runtime.Instance) Instead {
     return step(input);
 }
 
-pub fn installCanvasElement(
-    usability: *const fn (*runtime.Instance) Usability,
-    shown_size: *const fn (*runtime.Instance) ?[2]u32,
-    show_frame: *const fn (*runtime.Instance, *image_bitmaps.Bitmap) void,
-) void {
+pub fn installCanvasElement(usability: *const fn (*runtime.Instance) Usability) void {
     implementation.installField("canvas_usability", usability);
-    implementation.installField("canvas_shown_size", shown_size);
-    implementation.installField("show_frame", show_frame);
-}
-
-/// The size of the bitmap of `canvas`, a canvas element, where it shows an OffscreenCanvas's: its attributes do not say it. Null for any other.
-pub fn canvasShownSize(canvas: *runtime.Instance) ?[2]u32 {
-    const step = implementation.read().canvas_shown_size orelse return null;
-    return step(canvas);
 }
 
 pub fn installContext2D(
     attach_context: *const fn (*runtime.Instance, *runtime.Instance, u32, u32, canvas_2d.Settings) anyerror!void,
     set_bitmap_dimensions: *const fn (*runtime.Instance, u32, u32) anyerror!void,
-    filters: canvas_filters.Step,
 ) void {
-    implementation.installField("canvas_filters", filters);
     implementation.installField("attach_context", attach_context);
     implementation.installField("set_bitmap_dimensions", set_bitmap_dimensions);
-}
-
-/// ImageBitmapRenderingContext's installHooks.
-pub fn installBitmapRenderer(steps: BitmapRendererSteps) void {
-    implementation.installField("bitmap_renderer", steps);
-}
-
-/// The steps of the context of a canvas whose context mode is bitmaprenderer.
-pub fn bitmapRenderer() BitmapRendererSteps {
-    return implementation.read().bitmap_renderer.?;
 }
 
 /// Path2D's installHooks.
@@ -660,13 +350,8 @@ pub fn installPath2D(path_of: *const fn (*runtime.Instance) ?*canvas_path.Owned)
 }
 
 /// CanvasPattern's installHooks.
-pub fn installCanvasPattern(pattern: *const fn (*runtime.Instance) ?canvas_2d.Pattern) void {
-    implementation.installField("pattern", pattern);
-}
-
-/// CanvasGradient's installHooks.
-pub fn installCanvasGradient(gradient: *const fn (*runtime.Instance) ?canvas_2d.GradientStyle) void {
-    implementation.installField("gradient", gradient);
+pub fn installCanvasPattern(not_origin_clean: *const fn (*runtime.Instance) ?bool) void {
+    implementation.installField("pattern_not_origin_clean", not_origin_clean);
 }
 
 /// `path`'s path when it is a Path2D; null for anything else (or when no
@@ -676,31 +361,19 @@ pub fn path2dPath(path: *runtime.Instance) ?*canvas_path.Owned {
     return step(path);
 }
 
-/// What `pattern`, a CanvasPattern, paints with; null for anything else.
-pub fn patternOf(pattern: *runtime.Instance) ?canvas_2d.Pattern {
-    const step = implementation.read().pattern orelse return null;
-    return step(pattern);
-}
-
-/// The geometry and the stops of `gradient`, a CanvasGradient; null for anything else.
-pub fn gradientOf(gradient: *runtime.Instance) ?canvas_2d.GradientStyle {
-    const step = implementation.read().gradient orelse return null;
-    return step(gradient);
+/// Whether `pattern`, a CanvasPattern, is marked as not origin-clean; false
+/// for anything else.
+pub fn patternIsNotOriginClean(pattern: *runtime.Instance) bool {
+    const step = implementation.read().pattern_not_origin_clean orelse return false;
+    return step(pattern) orelse false;
 }
 
 pub fn installImageBitmap(usability: *const fn (*runtime.Instance) Usability) void {
     implementation.installField("image_bitmap_usability", usability);
 }
 
-pub fn installOffscreenCanvas(usability: *const fn (*runtime.Instance) Usability, changed: *const fn (*runtime.Instance) void) void {
+pub fn installOffscreenCanvas(usability: *const fn (*runtime.Instance) Usability) void {
     implementation.installField("offscreen_canvas_usability", usability);
-    implementation.installField("offscreen_canvas_changed", changed);
-}
-
-/// `canvas`, an OffscreenCanvas, has something else on its bitmap.
-pub fn offscreenCanvasChanged(canvas: *runtime.Instance) void {
-    const step = implementation.read().offscreen_canvas_changed orelse return;
-    step(canvas);
 }
 
 /// An ImageBitmap's usability; an InvalidStateError when no owner installed
@@ -730,11 +403,10 @@ pub fn imageInstead(image: *runtime.Instance) Instead {
 }
 
 /// An img element's usability; `bad` when no owner installed one. A good one
-/// has its pixels, decoded here where nothing has yet: in sRGB, or with all the
-/// colours that its file has, where `space`, which it is drawn in, has more.
-pub fn imageUsability(image: *runtime.Instance, space: canvas_colors.Space, when: When) Usability {
+/// has its pixels, decoded here where nothing has yet.
+pub fn imageUsability(image: *runtime.Instance) Usability {
     const steps = implementation.read().image_usability orelse return .bad;
-    return steps(image, space, when);
+    return steps(image);
 }
 
 /// A canvas element's usability; `bad` when no owner installed one.
@@ -745,14 +417,16 @@ pub fn canvasUsability(canvas: *runtime.Instance) Usability {
 
 /// "Check the usability of the image argument" (4.12.5.1.9) for a
 /// CanvasImageSource, switching on its type; null for a VideoFrame, which no
-/// owner answers yet (TODO: its display size and [[Detached]]). A video's
-/// readyState is not modelled past HAVE_NOTHING: bad. `space` and `when`: of an element's
-/// picture (`imageUsability`).
-pub fn canvasImageUsability(image: typedefs.CanvasImageSource, space: canvas_colors.Space, when: When) ?Usability {
+/// owner answers yet (TODO: its display size and [[Detached]]). An SVG image
+/// element is "not fully decodable" - Crane does not fetch its href yet
+/// (TODO: SVG image loading, an img's twin), so its image never becomes
+/// available - and is bad, as an img not yet loaded is. A video's
+/// readyState is not modelled past HAVE_NOTHING: bad.
+pub fn canvasImageUsability(image: typedefs.CanvasImageSource) ?Usability {
     return switch (image) {
         .htmlor_svgimage_element => |element| switch (element) {
-            .htmlimage_element => |img| imageUsability(img, space, when),
-            .svgimage_element => |svg| if (implementation.read().svg_usability) |usability| usability(svg, space, when) else .bad,
+            .htmlimage_element => |img| imageUsability(img),
+            .svgimage_element => .bad,
         },
         .htmlcanvas_element => |canvas| canvasUsability(canvas),
         .image_bitmap => |image_bitmap| imageBitmapUsability(image_bitmap),

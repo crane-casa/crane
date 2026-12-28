@@ -29,7 +29,6 @@ const script = @import("script.zig");
 const input = @import("input.zig");
 const interaction = @import("interaction.zig");
 const state_commands = @import("state_commands.zig");
-const printing = @import("printing.zig");
 const bidi = @import("bidi.zig");
 const bidi_log = @import("bidi_log.zig");
 
@@ -62,10 +61,6 @@ pub const Command = enum {
     get_window_rect,
     set_window_rect,
     minimize_window,
-    // 17.1-17.2
-    take_screenshot,
-    print_page,
-    take_element_screenshot,
     // 12.4.9-12.4.10
     get_computed_role,
     get_computed_label,
@@ -317,18 +312,9 @@ pub const RemoteEnd = struct {
             .get_element_shadow_root => self.getElementShadowRoot(request, completion),
             .execute_script => script.execute(self, request, completion, false),
             .execute_async_script => script.execute(self, request, completion, true),
-            .get_window_rect => state_commands.window(self, .get_rect, .null, completion),
-            .set_window_rect => state_commands.window(self, .set_rect, request.parameters, completion),
-            .minimize_window => state_commands.window(self, .minimize, .null, completion),
-            .take_screenshot => state_commands.screenshot(self, null, completion),
-            .print_page => printing.print(self, request.parameters, completion),
-            .take_element_screenshot => {
-                _ = self.currentBrowsingContext() orelse return failWith(completion, no_such_window);
-                state_commands.screenshot(self, switch (self.knownElement(request.id)) {
-                    .node => |node| node,
-                    .failure => |f| return failWith(completion, f),
-                }, completion);
-            },
+            .get_window_rect => state_commands.window(self, .get_rect, completion),
+            .set_window_rect => state_commands.window(self, .set_rect, completion),
+            .minimize_window => state_commands.window(self, .minimize, completion),
             .get_computed_role => state_commands.computedAccessibility(self, true, request.id, completion),
             .get_computed_label => state_commands.computedAccessibility(self, false, request.id, completion),
             .element_click, .element_send_keys => {

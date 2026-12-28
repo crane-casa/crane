@@ -523,8 +523,6 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
     switch (rest.len) {
         1 => {
             if (method == .POST and is(u8, rest[0], "frame")) return .{ .command = .switch_to_frame };
-            if (method == .GET and is(u8, rest[0], "screenshot")) return .{ .command = .take_screenshot };
-            if (method == .POST and is(u8, rest[0], "print")) return .{ .command = .print_page };
             if (method == .POST and is(u8, rest[0], "element")) return .{ .command = .find_element };
             if (method == .POST and is(u8, rest[0], "elements")) return .{ .command = .find_elements };
             if (is(u8, rest[0], "cookie")) {
@@ -558,7 +556,6 @@ fn routeRemote(method: std.http.Method, rest: []const []const u8) ?RemoteRoute {
                 if (method == .GET and is(u8, rest[2], "shadow")) return .{ .command = .get_element_shadow_root, .id = id };
                 if (method == .POST and is(u8, rest[2], "click")) return .{ .command = .element_click, .id = id };
                 if (method == .POST and is(u8, rest[2], "value")) return .{ .command = .element_send_keys, .id = id };
-                if (method == .GET and is(u8, rest[2], "screenshot")) return .{ .command = .take_element_screenshot, .id = id };
                 if (method == .GET and is(u8, rest[2], "computedrole")) return .{ .command = .get_computed_role, .id = id };
                 if (method == .GET and is(u8, rest[2], "computedlabel")) return .{ .command = .get_computed_label, .id = id };
             }
@@ -591,9 +588,6 @@ test "the remote end commands' URI templates route (W3C WebDriver 11.6-11.7, 12.
         .{ .method = .POST, .rest = &.{ "element", "e1", "value" }, .command = .element_send_keys, .id = "e1" },
         .{ .method = .GET, .rest = &.{ "element", "e1", "computedrole" }, .command = .get_computed_role, .id = "e1" },
         .{ .method = .GET, .rest = &.{ "element", "e1", "computedlabel" }, .command = .get_computed_label, .id = "e1" },
-        .{ .method = .GET, .rest = &.{"screenshot"}, .command = .take_screenshot },
-        .{ .method = .POST, .rest = &.{"print"}, .command = .print_page },
-        .{ .method = .GET, .rest = &.{ "element", "e1", "screenshot" }, .command = .take_element_screenshot, .id = "e1" },
         .{ .method = .GET, .rest = &.{ "window", "rect" }, .command = .get_window_rect },
         .{ .method = .POST, .rest = &.{ "window", "rect" }, .command = .set_window_rect },
         .{ .method = .POST, .rest = &.{ "window", "minimize" }, .command = .minimize_window },

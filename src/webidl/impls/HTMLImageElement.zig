@@ -722,7 +722,7 @@ pub fn installHooks() void {
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
-    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource, shownFile);
+    dom.image_sources.installImageElement(imageUsability, shownSize, insteadOfImage, updateTheImageData, dimensionSource);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -766,23 +766,27 @@ fn roundedCss(value: f64) u32 {
 
 /// HTML "check the usability of the image argument" for an img, and its
 /// image, with its pixels, when good.
-fn imageUsability(instance: *runtime.Instance, space: dom.canvas_colors.Space, when: dom.image_sources.When) dom.image_sources.Usability {
+fn imageUsability(instance: *runtime.Instance) dom.image_sources.Usability {
     const image = switch (usableImage(instance)) {
         .image => |image| image,
         .bad => return .bad,
         .invalid_state => return .invalid_state,
     };
-    // "Not origin-clean if image's current request's image data is
-    // CORS-cross-origin."
-    return dom.image_sources.usabilityOf(image, runtime.BrowserScope.ofInstance(instance), space, when);
-}
-
-/// The file of the image that the element shows (dom.image_sources `imageFile`).
-fn shownFile(instance: *runtime.Instance) ?dom.image_sources.File {
-    const internal = getInternal(instance) orelse return null;
-    if (internal.current.state != .completely_available) return null;
-    const image = internal.current.image orelse return null;
-    return .{ .encoded = image.encoded orelse return null, .url = internal.current.url, .is_drawing = image.vector, .size = .{ image.width, image.height } };
+    // A canvas draws the pixels now: decoded here when nothing has yet
+    // (available_images.Image.decodeNow) [ruling imgdecode1-1]. A decode
+    // that failed outright draws nothing.
+    if (!image.decodeNow(runtime.BrowserScope.ofInstance(instance))) return .bad;
+    return .{
+        .good = .{
+            .width = image.width,
+            .height = image.height,
+            .pixels = image.pixels,
+            .alpha = .straight,
+            // "Not origin-clean if image's current request's image data is
+            // CORS-cross-origin."
+            .origin_clean = image.cors_same_origin,
+        },
+    };
 }
 
 /// How large the image is that the element shows, for a layout: nothing is decoded. One that its source names no more stays until the next

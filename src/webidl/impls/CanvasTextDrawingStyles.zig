@@ -129,10 +129,12 @@ pub fn set_lang(instance: *runtime.Instance, value: runtime.DOMString) anyerror!
 /// supporting property-independent style sheet syntax like 'inherit'), and
 /// the resulting font must be assigned to the context ... If the new value
 /// is syntactically incorrect ..., then it must be ignored, without
-/// assigning a new font value" (dom.canvas_2d.Context2D.setFont).
+/// assigning a new font value" (dom.canvas_2d.parseFont).
 pub fn set_font(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     const state = try stateOf(instance);
-    try state.setFont(value.asSlice(), dom.canvas_2d.styleSourceOf(instance));
+    const font = (try dom.canvas_2d.parseFont(state.allocator, value.asSlice(), dom.canvas_2d.elementOf(instance))) orelse return;
+    defer state.allocator.free(font);
+    try state.drawing.setText(state.allocator, "font", font, dom.canvas_2d.DrawingState.initial_font);
 }
 
 /// Setter for textAlign: the new value.

@@ -19,7 +19,6 @@
 //! | POST | /frame, /frame/parent | Switch To Frame, Switch To Parent Frame |
 //! | GET, POST | /window/rect | Get Window Rect, Set Window Rect |
 //! | POST | /window/minimize | Minimize Window |
-//! | GET | /screenshot, /element/{id}/screenshot | Take Screenshot, Take Element Screenshot |
 //! | POST | /element, /elements | Find Element(s) |
 //! | GET | /element/active | Get Active Element |
 //! | POST | /element/{id}/element(s) | Find Element(s) From Element |
@@ -78,7 +77,6 @@ test {
     _ = @import("session.zig");
     _ = @import("protocol.zig");
     _ = @import("commands.zig");
-    _ = @import("printing.zig");
     _ = @import("node_references.zig");
     _ = @import("retrieval.zig");
     _ = @import("keys.zig");

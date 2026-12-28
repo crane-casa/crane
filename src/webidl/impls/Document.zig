@@ -305,11 +305,6 @@ fn buildMediaValues(instance: *runtime.Instance, window: *runtime.Instance, scri
             .reduce => .reduce,
         };
     };
-    // A page that is printed is on paper, with all of its frames, whatever the host says of the screen (html.page_print).
-    if (@import("dom").browser_state.browsingContextOf(window)) |bc| if (bc.getTop().printing) |area| {
-        values.media_type = .print;
-        if (bc.parent == null) values.width, values.height = .{ area.width, area.height };
-    };
     // Media Queries 5 12.5: "embedded documents such as iframes automatically match the color scheme of the parent document rather than the user's preference": the scheme that the frame's
     // element is shown in (Chrome 160, Firefox 162 and Safari 27.3; css-color-adjust/rendering/dark-color-scheme/color-scheme-iframe-preferred*.html).
     if (@import("html").focus.containerOf(instance)) |container| if (@import("dom").style.computedStyle(container, null) catch null) |held| {

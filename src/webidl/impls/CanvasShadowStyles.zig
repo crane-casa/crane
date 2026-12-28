@@ -74,7 +74,6 @@ pub fn get_shadowBlur(instance: *runtime.Instance) anyerror!f64 {
 /// transparent black).
 pub fn get_shadowColor(instance: *runtime.Instance) anyerror!runtime.DOMString {
     const state = try stateOf(instance);
-    if (state.drawing.shadow_text) |said| return runtime.DOMString.initDupe(instance.ctx.allocator, said);
     const text = try dom.canvas_2d.serializeColor(instance.ctx.allocator, state.drawing.shadow_color);
     defer instance.ctx.allocator.free(text);
     return runtime.DOMString.initDupe(instance.ctx.allocator, text);
@@ -111,8 +110,10 @@ pub fn set_shadowBlur(instance: *runtime.Instance, value: f64) anyerror!void {
 /// value, if that is an element; otherwise null. 2. Let parsedValue be the
 /// result of parsing the given value with context if non-null. 3. If
 /// parsedValue is failure, then return. 4. Set this's shadow color to
-/// parsedValue."
+/// parsedValue." (Parsing with the element: see dom.canvas_2d.parseColor
+/// for currentcolor.)
 pub fn set_shadowColor(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     const state = try stateOf(instance);
-    try state.setShadowColor(value.asSlice(), dom.canvas_2d.styleSourceOf(instance));
+    const parsed = dom.canvas_2d.parseColor(value.asSlice()) orelse return; // 2-3.
+    state.drawing.shadow_color = parsed; // 4.
 }

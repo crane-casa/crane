@@ -267,11 +267,6 @@ pub const Options = struct {
     /// headless `--dump-dom` (html), in the order given.
     html_dump: [max_dump_formats]DumpFormat = undefined,
     html_dump_count: usize = 0,
-    /// `--screenshot=<file>`: a picture of what the window shows, as a PNG file, or as a JPEG or a
-    /// WebP where the file's name says so (GitHub #717). `screenshot.png` where no file is named.
-    screenshot: ?[]const u8 = null,
-    /// `--print-to-pdf=<file>`: the page on paper, as Chrome prints it with `--no-pdf-header-footer`. `output.pdf` where no file is named.
-    print_to_pdf: ?[]const u8 = null,
     /// `--html-dump-selector=<css>`: dump only the first element it matches.
     html_dump_selector: ?[]const u8 = null,
     /// `--html-dump-max-bytes=<n>`: a soft cap on each dump.
@@ -317,7 +312,7 @@ pub const Options = struct {
 
     /// Whether a dump is asked for: the run is `runDump`'s.
     pub fn dumping(self: *const Options) bool {
-        return self.html_dump_count > 0 or self.screenshot != null or self.print_to_pdf != null;
+        return self.html_dump_count > 0;
     }
 
     /// The formats asked for, in order.
@@ -1224,15 +1219,6 @@ fn takeDumpFlag(args: []const []const u8, index: *usize, options: *Options, bad:
             const format = std.meta.stringToEnum(DumpFormat, std.mem.trim(u8, name, " ")) orelse return error.InvalidHtmlDump;
             try addDumpFormat(options, format);
         }
-        return true;
-    }
-    // As in Chrome: `=` and a file, or nothing, never the next argument.
-    if (std.mem.eql(u8, arg, "--screenshot") or std.mem.startsWith(u8, arg, "--screenshot=")) {
-        options.screenshot = if (arg.len > "--screenshot=".len) arg["--screenshot=".len..] else "screenshot.png";
-        return true;
-    }
-    if (std.mem.eql(u8, arg, "--print-to-pdf") or std.mem.startsWith(u8, arg, "--print-to-pdf=")) {
-        options.print_to_pdf = if (arg.len > "--print-to-pdf=".len) arg["--print-to-pdf=".len..] else "output.pdf";
         return true;
     }
     if (try takeFlagValue(args, index, "--html-dump-selector")) |value| {
@@ -2186,21 +2172,6 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
             code = 1;
             try err_out.print("{s}: {s}: HTTP status {d}\n", .{ program, page.requested, status });
         }
-        if (options.screenshot) |path| if (page == &pages[0]) {
-            if (!crashed) browser_mod.page_picture.settle(browser, tab) catch {};
-            browser_mod.page_picture.writeTraversable(browser, tab, path, allocator, .{ .mime_type = pictureType(path) }) catch |err| {
-                try err_out.print("{s}: --screenshot={s}: {t}\n", .{ program, path, err });
-                code = 1;
-            };
-        };
-        if (options.print_to_pdf) |path| if (page == &pages[0]) {
-            if (!crashed) browser_mod.page_print.settle(browser, tab) catch {};
-            if (!crashed) browser_mod.page_picture.settle(browser, tab) catch {};
-            browser_mod.page_print.writeTraversable(browser, tab, path, allocator, .{ .has_backgrounds = true, .is_of_page = true }) catch |err| {
-                try err_out.print("{s}: --print-to-pdf={s}: {t}\n", .{ program, path, err });
-                code = 1;
-            };
-        };
         if (options.json) {
             if (!try writeJsonPage(allocator, browser, out, err_out, program, &options, page, status)) code = 1;
             continue;
@@ -2227,14 +2198,6 @@ pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Optio
     return code;
 }
 
-/// The type of a picture that goes to `path`, by its name.
-fn pictureType(path: []const u8) []const u8 {
-    const extension = std.fs.path.extension(path);
-    for ([_][2][]const u8{ .{ ".jpg", "image/jpeg" }, .{ ".jpeg", "image/jpeg" }, .{ ".webp", "image/webp" } }) |known| {
-        if (std.ascii.eqlIgnoreCase(extension, known[0])) return known[1];
-    }
-    return "image/png";
-}
 
 /// Whether `mime_type` (a Content-Type value) is text/markdown: its
 /// essence, ASCII case-insensitive.

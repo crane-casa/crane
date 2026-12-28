@@ -62,7 +62,7 @@ fn finite(values: [4]f64) bool {
 pub fn call_clearRect(instance: *runtime.Instance, x: f64, y: f64, w: f64, h: f64) anyerror!void {
     const state = try stateOf(instance);
     if (!finite(.{ x, y, w, h })) return;
-    try dom.canvas_2d.clearRect(state, x, y, w, h);
+    dom.canvas_2d.clearRect(state, x, y, w, h);
 }
 
 /// Operation: fillRect (HTML 4.12.5.1.14).
@@ -72,7 +72,7 @@ pub fn call_clearRect(instance: *runtime.Instance, x: f64, y: f64, w: f64, h: f6
 pub fn call_fillRect(instance: *runtime.Instance, x: f64, y: f64, w: f64, h: f64) anyerror!void {
     const state = try stateOf(instance);
     if (!finite(.{ x, y, w, h })) return;
-    try dom.canvas_2d.fillRect(state, x, y, w, h);
+    dom.canvas_2d.fillRect(state, x, y, w, h);
 }
 
 /// Operation: strokeRect (HTML 4.12.5.1.14).
@@ -83,5 +83,5 @@ pub fn call_fillRect(instance: *runtime.Instance, x: f64, y: f64, w: f64, h: f64
 pub fn call_strokeRect(instance: *runtime.Instance, x: f64, y: f64, w: f64, h: f64) anyerror!void {
     const state = try stateOf(instance);
     if (!finite(.{ x, y, w, h })) return;
-    try dom.canvas_2d.strokeRect(state, x, y, w, h);
+    dom.canvas_2d.strokeRect(state, x, y, w, h);
 }

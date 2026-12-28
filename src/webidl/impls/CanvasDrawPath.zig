@@ -4,10 +4,10 @@
 //! stroke and clip steps over the intended path - the current default path,
 //! or a Path2D transformed by the current transformation matrix - of
 //! whichever 2D context includes this mixin (dom.canvas_2d holds its
-//! state). What fill and stroke draw is kept as a list until somebody asks
-//! for pixels (dom.canvas_drawing); clip changes the clipping region, which
-//! is drawing state; isPointInPath and isPointInStroke are the path's
-//! geometry (dom.canvas_path).
+//! state). Crane 0.1 has no rasterizer (the user's ruling on GitHub #221):
+//! fill and stroke run every step up to painting and paint nothing; clip
+//! changes the clipping region, which is drawing state; isPointInPath and
+//! isPointInStroke are the path's geometry (dom.canvas_path).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -74,6 +74,30 @@ pub fn call_beginPath(instance: *runtime.Instance) anyerror!void {
     (try stateOf(instance)).path.clear();
 }
 
+/// The fill steps given context, a Path2D-or-null path and a fill rule:
+/// "fill all the subpaths of the intended path for path, using context's
+/// fill style, and using the fill rule indicated by fillRule. Open subpaths
+/// must be implicitly closed when being filled (without affecting the
+/// actual subpaths)" - painting, subject to shadows, global alpha, the
+/// clipping region and the compositing operator. That is the renderer's,
+/// and Crane 0.1 has none: nothing is painted, and neither the current
+/// default path nor the Path2D is changed.
+fn fillSteps(state: *dom.canvas_2d.Context2D, path: ?*dom.canvas_path.Owned, fill_rule: enums.CanvasFillRule) void {
+    _ = state;
+    _ = path;
+    _ = fill_rule;
+}
+
+/// The stroke steps given context and a Path2D-or-null path: "trace the
+/// intended path for path, using context's line styles ..., and then fill
+/// the resulting path using context's stroke style, using the nonzero
+/// winding rule" - painting, which is the renderer's (`fillSteps`): nothing
+/// is painted.
+fn strokeSteps(state: *dom.canvas_2d.Context2D, path: ?*dom.canvas_path.Owned) void {
+    _ = state;
+    _ = path;
+}
+
 /// The clip steps given context, a Path2D-or-null path and a fill rule:
 /// "create a new clipping region by calculating the intersection of
 /// context's current clipping region and the area described by the
@@ -94,23 +118,23 @@ fn clipSteps(state: *dom.canvas_2d.Context2D, path: ?*dom.canvas_path.Owned, fil
 /// Operation: fill(fillRule) - "the fill steps given this, null, and
 /// fillRule".
 pub fn call_fill(instance: *runtime.Instance, fillRule: webidl.Opt(enums.CanvasFillRule)) anyerror!void {
-    try dom.canvas_2d.fill(try stateOf(instance), null, ruleOf(fillRule));
+    fillSteps(try stateOf(instance), null, ruleOf(fillRule));
 }
 
 /// Operation: fill(path, fillRule) - "the fill steps given this, path, and
 /// fillRule".
 pub fn call_fill__1(instance: *runtime.Instance, path: *runtime.Instance, fillRule: webidl.Opt(enums.CanvasFillRule)) anyerror!void {
-    try dom.canvas_2d.fill(try stateOf(instance), &(try pathOf(path)).path, ruleOf(fillRule));
+    fillSteps(try stateOf(instance), try pathOf(path), ruleOf(fillRule));
 }
 
 /// Operation: stroke() - "the stroke steps given this and null".
 pub fn call_stroke(instance: *runtime.Instance) anyerror!void {
-    try dom.canvas_2d.stroke(try stateOf(instance), null);
+    strokeSteps(try stateOf(instance), null);
 }
 
 /// Operation: stroke(path) - "the stroke steps given this and path".
 pub fn call_stroke__1(instance: *runtime.Instance, path: *runtime.Instance) anyerror!void {
-    try dom.canvas_2d.stroke(try stateOf(instance), &(try pathOf(path)).path);
+    strokeSteps(try stateOf(instance), try pathOf(path));
 }
 
 /// Operation: clip(fillRule) - "the clip steps given this, null, and

@@ -1,5 +1,5 @@
 //! Lane mcp-tools1: Batch 6 & remaining MCP tools completeness tests:
-//! - tools that Crane has no part for yet (`screencast_start`, `screencast_stop`,
+//! - needs-renderer tools (`take_screenshot`, `screencast_start`, `screencast_stop`,
 //!   `performance_start_trace`, `performance_stop_trace`, `performance_analyze_insight`)
 //!   + Chrome-only `lighthouse_audit` returning `"disabled"`; `click_at` hits the HTML
 //!   headless renderer's estimated boxes (#511)
@@ -81,6 +81,7 @@ test "needs-renderer tools return a clear missing-renderer MCP tool error" {
     defer h.stop();
 
     const cases = [_]struct { name: []const u8, args: []const u8 }{
+        .{ .name = "take_screenshot", .args = "{\"pageId\":1}" },
         .{ .name = "screencast_start", .args = "{\"pageId\":1}" },
         .{ .name = "screencast_stop", .args = "{\"pageId\":1}" },
         .{ .name = "performance_start_trace", .args = "{\"pageId\":1}" },
@@ -155,17 +156,11 @@ test "slim mode lists only navigate, evaluate, screenshot and runs without pageI
     try testing.expect(!ev.is_error);
     try testing.expectEqualStrings("{\"title\":\"Slim\",\"n\":42}", ev.text);
 
-    // screenshot answers with the file that it made, a PNG of its own.
-    if (comptime platform.capabilities.layout != .unsupported and platform.capabilities.image_encoding != .unsupported) {
-        const ss = try h.tool("screenshot", "{}");
-        try testing.expect(!ss.is_error);
-        const path = std.mem.trim(u8, ss.text, "\n");
-        defer std.Io.Dir.cwd().deleteTree(testing.io, std.fs.path.dirname(path).?) catch {};
-        try testing.expect(std.mem.endsWith(u8, path, "/screenshot.png"));
-        const file = try std.Io.Dir.cwd().readFileAlloc(testing.io, path, testing.allocator, .unlimited);
-        defer testing.allocator.free(file);
-        try testing.expect(std.mem.startsWith(u8, file, "\x89PNG"));
-    }
+    // screenshot returns clean missing-renderer error.
+    const ss = try h.tool("screenshot", "{}");
+    try testing.expect(ss.is_error);
+    try testing.expect(std.mem.indexOf(u8, ss.text, "renderer") != null);
+    try testing.expect(std.mem.indexOf(u8, ss.text, "screenshot") != null);
 }
 
 test "mock_network and remove_network_mock: file body, upstream URL, diagnostics, validation, and deactivation" {

@@ -59,10 +59,10 @@ const StyleValue = typedefs.DOMStringOrCanvasGradientOrCanvasPattern;
 /// style is a CSS color, then return the serialization of that color with
 /// HTML-compatible serialization requested. Return this's fill (stroke)
 /// style" - the very CanvasGradient or CanvasPattern it was set to.
-fn styleValue(instance: *runtime.Instance, style: dom.canvas_2d.Style, said: ?[]const u8) !StyleValue {
+fn styleValue(instance: *runtime.Instance, style: dom.canvas_2d.Style) !StyleValue {
     switch (style) {
         .color => |color| {
-            const text = if (said) |own| try instance.ctx.allocator.dupe(u8, own) else try dom.canvas_2d.serializeColor(instance.ctx.allocator, color);
+            const text = try dom.canvas_2d.serializeColor(instance.ctx.allocator, color);
             // The binding takes the string (an owned DOMString a union
             // returns is freed once its value is made).
             return .{ .domstring = runtime.DOMString.initOwned(text) };
@@ -79,14 +79,16 @@ fn styleValue(instance: *runtime.Instance, style: dom.canvas_2d.Style, said: ?[]
 /// object's toString is called, and null, a number or an Element are strings
 /// that parse as no colour: Chrome 157, Firefox 159 and Safari 27 alike,
 /// probe tmp/probes/bind1-nullmember/report-g3.txt, 2026-11-24).
-fn setStyle(instance: *runtime.Instance, state: *dom.canvas_2d.Context2D, kind: dom.canvas_2d.StyleKind, value: StyleValue) !void {
+fn setStyle(state: *dom.canvas_2d.Context2D, kind: dom.canvas_2d.StyleKind, value: StyleValue) !void {
     switch (value) {
         // 1. If the given value is a string:
         .domstring => |text| {
-            // 1.1-1.2. Parse the value, with the canvas element as context.
+            // 1.1-1.2. Parse the value (with the canvas element as context;
+            //          see dom.canvas_2d.parseColor for currentcolor).
             // 1.3. If parsedValue is failure, then return.
+            const parsed = dom.canvas_2d.parseColor(text.asSlice()) orelse return;
             // 1.4. Set this's fill (stroke) style to parsedValue. 1.5. Return.
-            try state.setColor(kind, text.asSlice(), dom.canvas_2d.styleSourceOf(instance));
+            try state.setStyle(kind, .{ .color = parsed });
         },
         // 3. Set this's fill (stroke) style to the given value.
         .canvas_gradient => |gradient| try state.setStyle(kind, .{ .gradient = gradient }),
@@ -97,9 +99,7 @@ fn setStyle(instance: *runtime.Instance, state: *dom.canvas_2d.Context2D, kind: 
             //    false. (After step 3 here: the flag is set only once the
             //    style was, as the steps' order has it when step 3 cannot
             //    fail - keeping the pattern can, and then nothing changed.)
-            if (dom.image_sources.patternOf(pattern)) |own| if (!own.origin_clean) {
-                state.bitmap.origin_clean = false;
-            };
+            if (dom.image_sources.patternIsNotOriginClean(pattern)) state.bitmap.origin_clean = false;
         },
     }
 }
@@ -107,23 +107,23 @@ fn setStyle(instance: *runtime.Instance, state: *dom.canvas_2d.Context2D, kind: 
 /// Getter for strokeStyle (HTML 4.12.5.1.10).
 pub fn get_strokeStyle(instance: *runtime.Instance) anyerror!StyleValue {
     const state = try stateOf(instance);
-    return styleValue(instance, state.drawing.stroke_style, state.drawing.stroke_text);
+    return styleValue(instance, state.drawing.stroke_style);
 }
 
 /// Getter for fillStyle (HTML 4.12.5.1.10).
 pub fn get_fillStyle(instance: *runtime.Instance) anyerror!StyleValue {
     const state = try stateOf(instance);
-    return styleValue(instance, state.drawing.fill_style, state.drawing.fill_text);
+    return styleValue(instance, state.drawing.fill_style);
 }
 
 /// Setter for strokeStyle (HTML 4.12.5.1.10).
 pub fn set_strokeStyle(instance: *runtime.Instance, value: StyleValue) anyerror!void {
-    try setStyle(instance, try stateOf(instance), .stroke, value);
+    try setStyle(try stateOf(instance), .stroke, value);
 }
 
 /// Setter for fillStyle (HTML 4.12.5.1.10).
 pub fn set_fillStyle(instance: *runtime.Instance, value: StyleValue) anyerror!void {
-    try setStyle(instance, try stateOf(instance), .fill, value);
+    try setStyle(try stateOf(instance), .fill, value);
 }
 
 /// A new CanvasGradient of `gradient`'s kind and geometry, in this's
@@ -163,7 +163,7 @@ pub fn call_createPattern(instance: *runtime.Instance, image: typedefs.CanvasIma
     // 1. Let usability be the result of checking the usability of image.
     //    (An InvalidStateError is the check's own.) An SVG image element and
     //    a VideoFrame have no usability step yet (dom.image_sources).
-    const usability = dom.image_sources.canvasImageUsability(image, if (dom.canvas_2d.stateOf(instance)) |state| state.bitmap.space() else .srgb, .now) orelse return error.NotSupportedError;
+    const usability = dom.image_sources.canvasImageUsability(image) orelse return error.NotSupportedError;
     const source = switch (usability) {
         .good => |good| good,
         // 2. If usability is bad, then return null.
@@ -180,12 +180,8 @@ pub fn call_createPattern(instance: *runtime.Instance, image: typedefs.CanvasIma
     //    the repetition behavior given by repetition.
     // 7. If image is not origin-clean, then mark pattern as not origin-clean.
     // 8. Return pattern.
-    const copy = try dom.canvas_drawing.PatternImage.copyOf(instance.ctx.allocator, source);
-    errdefer if (copy) |own| own.release();
-    return try interfaces.CanvasPattern.initWith(instance.ctx.allocator, instance.ctx, .{ .pattern = dom.canvas_2d.Pattern{
-        .image = copy,
+    return try interfaces.CanvasPattern.initWith(instance.ctx.allocator, instance.ctx, .{
         .repetition = behavior,
-        .transform = .identity,
-        .origin_clean = source.origin_clean,
-    } });
+        .not_origin_clean = !source.origin_clean,
+    });
 }

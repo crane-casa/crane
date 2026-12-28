@@ -13,9 +13,6 @@ const engine = @import("engine");
 const dom = @import("dom");
 const same_object = @import("dom").same_object;
 const reflection = @import("dom").reflection;
-const html = @import("html");
-const Bitmap = dom.image_bitmaps.Bitmap;
-const CanvasHolder = dom.image_bitmaps.CanvasHolder;
 
 const log = std.log.scoped(.html_canvas);
 
@@ -25,9 +22,10 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// HTML 4.12.5: the canvas context mode (webgl, webgl2 and webgpu are not
-/// modelled: getContext answers null for them).
-const ContextMode = enum { none, @"2d", bitmaprenderer, placeholder };
+/// HTML 4.12.5: the canvas context mode (placeholder, bitmaprenderer,
+/// webgl, webgl2 and webgpu are not modelled: getContext answers null for
+/// them).
+const ContextMode = enum { none, @"2d" };
 
 /// A canvas's context mode and its rendering context. Its bitmap is the
 /// context's output bitmap ("they are shared", the 2D context creation
@@ -54,10 +52,6 @@ pub const InternalState = struct {
     /// same_object.KeptChild), as Blink's HTMLCanvasElement::Trace visits
     /// context_. Read through `context`.
     context_kept: same_object.KeptChild = .{},
-    /// What a placeholder shows: the last frame of its OffscreenCanvas (dom.canvas_frames), OWNED. Null: none has come, and it is transparent black.
-    shown: ?*Bitmap = null,
-    /// The size of that.
-    size: [2]u32 = .{ 0, 0 },
 
     pub const embedded_in_state = true;
 
@@ -73,8 +67,6 @@ pub const InternalState = struct {
     /// bitmap with it (GH #411: an orphan's 2D context kept its bitmap past
     /// its Browser's end).
     pub fn deinit(self: *InternalState) void {
-        if (self.shown) |frame| frame.destroy();
-        self.shown = null;
         if (self.context()) |made| self.context_kept.releaseOwned(made);
     }
 };
@@ -94,32 +86,6 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
 
 /// The context's edge from its canvas.
 const context_slot: engine.TracedSlot = .{ .name = "getContext" };
-
-/// The size of the bitmap: of a placeholder its OffscreenCanvas's, as of the last frame, and of any other what its attributes say.
-fn sizeOf(instance: *runtime.Instance) struct { u32, u32 } {
-    if (shownSize(instance)) |size| return .{ size[0], size[1] };
-    const width, const height = bitmapSize(instance);
-    return .{ width, height };
-}
-
-fn shownSize(instance: *runtime.Instance) ?[2]u32 {
-    const internal = internalOf(instance) orelse return null;
-    return if (internal.mode == .placeholder) internal.size else null;
-}
-
-/// A frame of the OffscreenCanvas. "The placeholder canvas element's natural size will only be updated during the OffscreenCanvas's relevant agent's event loop's update the
-/// rendering steps" (4.12.5.3): now. Its attributes say the new size too, as in Chrome and Firefox (web-platform-tests' offscreencanvas.resize.html): HTML has a page no other way to
-/// hear of it.
-fn showFrame(instance: *runtime.Instance, frame: *Bitmap) void {
-    const internal = internalOf(instance) orelse return frame.destroy();
-    if (internal.mode != .placeholder) return frame.destroy();
-    if (internal.shown) |before| before.destroy();
-    internal.shown = frame;
-    const before = internal.size;
-    internal.size = .{ frame.width, frame.height };
-    if (before[0] != frame.width) reflection.set(u32, instance, .{ .name = "width", .default = 300 }, frame.width) catch {};
-    if (before[1] != frame.height) reflection.set(u32, instance, .{ .name = "height", .default = 150 }, frame.height) catch {};
-}
 
 /// The width and height content attributes' numeric values: the rules for
 /// parsing non-negative integers, with the defaults 300 and 150 for a
@@ -148,7 +114,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// source.
 pub fn installHooks() void {
     dom.attribute_change_steps.install("canvas", InternalState.node_steps.attribute_changed.?);
-    dom.image_sources.installCanvasElement(canvasUsability, shownSize, showFrame);
+    dom.image_sources.installCanvasElement(canvasUsability);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -161,33 +127,30 @@ const Stepped = enum { width, height };
 /// nothing.
 fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, _: ?[]const u8) void {
     const internal = internalOf(element) orelse return;
+    if (internal.mode != .@"2d") return;
     const context = internal.context() orelse return;
     const width, const height = bitmapSize(element);
-    switch (internal.mode) {
-        .none, .placeholder => {},
-        .@"2d" => dom.image_sources.setBitmapDimensions(context, width, height) catch {},
-        .bitmaprenderer => dom.image_sources.bitmapRenderer().resized(context, width, height) catch {},
-    }
+    dom.image_sources.setBitmapDimensions(context, width, height) catch {};
 }
 
 /// HTML "check the usability of the image argument" for a canvas: a zero
 /// dimension is an InvalidStateError; otherwise its bitmap.
 fn canvasUsability(instance: *runtime.Instance) dom.image_sources.Usability {
-    const width, const height = sizeOf(instance);
+    const width, const height = bitmapSize(instance);
     if (width == 0 or height == 0) return .invalid_state;
-    return .{ .good = bitmapOf(instance) };
-}
-
-/// This canvas element's bitmap: its context's output bitmap ("they are shared"), or with no context transparent black of the size that its attributes say, which
-/// nothing stores (`pixels` empty): drawing it changes no pixel and keeps the target origin-clean.
-fn bitmapOf(instance: *runtime.Instance) dom.image_sources.ImageSource {
-    if (internalOf(instance)) |internal| if (internal.shown) |frame| return frame.source() else if (internal.context()) |context| switch (internal.mode) {
-        .none, .placeholder => {},
-        .@"2d" => if (dom.image_sources.outputBitmap(context)) |bitmap| return bitmap.source(),
-        .bitmaprenderer => return dom.image_sources.bitmapRenderer().source(context),
+    if (internalOf(instance)) |internal| if (internal.mode == .@"2d") if (internal.context()) |context| if (dom.image_sources.outputBitmap(context)) |bitmap| {
+        return .{ .good = .{
+            .width = bitmap.width,
+            .height = bitmap.height,
+            .pixels = bitmap.pixels,
+            .alpha = .premultiplied,
+            .origin_clean = bitmap.origin_clean,
+        } };
     };
-    const width, const height = sizeOf(instance);
-    return .{ .width = width, .height = height, .pixels = &.{}, .alpha = .premultiplied, .origin_clean = true };
+    // No context: a transparent black bitmap that nothing stores (no
+    // pixels) - drawing it changes no pixel and keeps the target
+    // origin-clean; createImageBitmap copies it as transparent black.
+    return .{ .good = .{ .width = width, .height = height, .pixels = &.{}, .alpha = .premultiplied, .origin_clean = true } };
 }
 
 /// Constructor implementation
@@ -209,18 +172,13 @@ pub fn get_height(instance: *runtime.Instance) anyerror!u32 {
 
 /// Setter for width: reflection of an unsigned long with the default 300 -
 /// a value above 2147483647 sets the default. The attribute's change steps
-/// set the bitmap dimensions. "When setting the value of the width or height
-/// IDL attribute, if the context mode of the canvas element is set to
-/// placeholder, the user agent must throw an "InvalidStateError"
-/// DOMException and leave the attribute's value unchanged."
+/// set the bitmap dimensions.
 pub fn set_width(instance: *runtime.Instance, value: u32) anyerror!void {
-    if (shownSize(instance) != null) return error.InvalidStateError;
     try reflection.set(u32, instance, .{ .name = "width", .default = 300 }, value);
 }
 
 /// Setter for height: as width's, with the default 150.
 pub fn set_height(instance: *runtime.Instance, value: u32) anyerror!void {
-    if (shownSize(instance) != null) return error.InvalidStateError;
     try reflection.set(u32, instance, .{ .name = "height", .default = 150 }, value);
 }
 
@@ -235,60 +193,78 @@ pub fn call_captureStream(instance: *runtime.Instance, frameRequestRate: webidl.
 /// Returns a rendering context for the canvas, or null if the contextId is not supported.
 /// Per HTML spec: https://html.spec.whatwg.org/multipage/canvas.html#dom-canvas-getcontext
 ///
-/// Not modelled, stated: the other context types, which answer null as an
-/// unsupported value does.
+/// Not modelled, stated: `options` (the CanvasRenderingContext2DSettings:
+/// alpha, colorSpace, colorType, willReadFrequently - a context is an opaque-
+/// capable sRGB unorm8 one), and the other context types, which answer null
+/// as an unsupported value does.
 pub fn call_getContext(instance: *runtime.Instance, contextId: runtime.DOMString, options: webidl.Opt(runtime.JSValue)) anyerror!?typedefs.RenderingContext {
-    const kinds = std.StaticStringMap(ContextMode).initComptime(.{ .{ "2d", .@"2d" }, .{ "bitmaprenderer", .bitmaprenderer }, .{ "webgl", .none }, .{ "webgl2", .none }, .{ "webgpu", .none } });
-    const asked = kinds.get(contextId.asSlice()) orelse return null;
-    // Of a placeholder: "Throw an "InvalidStateError" DOMException", for each kind that there is.
-    if (shownSize(instance) != null) return error.InvalidStateError;
-    if (asked == .none) return null;
-    const kept = if (internalOf(instance)) |internal| kept: {
-        if (internal.mode == .none) break :kept null;
-        // One of another kind: null.
-        if (internal.mode != asked) return null;
+    if (!std.mem.eql(u8, contextId.asSlice(), "2d")) return null;
+    const kept = if (internalOf(instance)) |internal| switch (internal.mode) {
+        // "2d" in the none mode: the 2D context creation algorithm, then the
+        // mode is 2d.
+        .none => null,
         // "Return the same object as was returned the last time the method
         // was invoked with this same first argument."
-        break :kept internal.context();
+        .@"2d" => internal.context(),
     } else null;
     const context = kept orelse made: {
-        const width, const height = bitmapSize(instance);
         // 1. Let settings be the result of converting options to the
-        //    dictionary type of the context's settings. (This can throw an
-        //    exception.) Absent, options is null: every member its default.
-        const context = if (asked == .@"2d") context: {
-            const settings: dom.canvas_2d.Settings = if (options.wasPassed())
-                try dom.canvas_2d.convertSettings(engine.currentRealm() orelse instance.ctx, options.getValue(), instance.ctx.allocator)
-            else
-                .{};
-            const context = try interfaces.CanvasRenderingContext2D.init(instance.ctx.allocator, instance.ctx);
-            errdefer interfaces.CanvasRenderingContext2D.deinit(context);
-            try dom.image_sources.attachContext(context, instance, width, height, settings);
-            break :context context;
-        } else try interfaces.ImageBitmapRenderingContext.initWith(instance.ctx.allocator, instance.ctx, .{
-            .canvas = instance,
-            .width = width,
-            .height = height,
-            .alpha = try dom.canvas_2d.convertAlpha(engine.currentRealm() orelse instance.ctx, options.getOrDefault(.jsNull), instance.ctx.allocator),
-        });
+        //    dictionary type CanvasRenderingContext2DSettings. (This can
+        //    throw an exception.) Absent, options is null: every member
+        //    its default.
+        const settings: dom.canvas_2d.Settings = if (options.wasPassed())
+            try dom.canvas_2d.convertSettings(engine.currentRealm() orelse instance.ctx, options.getValue(), instance.ctx.allocator)
+        else
+            .{};
+        const context = try interfaces.CanvasRenderingContext2D.init(instance.ctx.allocator, instance.ctx);
+        errdefer interfaces.CanvasRenderingContext2D.deinit(context);
+        const width, const height = bitmapSize(instance);
+        try dom.image_sources.attachContext(context, instance, width, height, settings);
         const internal = internalOf(instance) orelse first: {
             const own = try Own.create(instance);
             own.* = .{};
             break :first own;
         };
         internal.context_kept.made(context);
-        internal.mode = asked;
+        internal.mode = .@"2d";
         break :made context;
     };
     try internalOf(instance).?.context_kept.handOut(instance, context, context_slot);
-    return if (asked == .@"2d") .{ .canvas_rendering_context2d = context } else .{ .image_bitmap_rendering_context = context };
+    return typedefs.RenderingContext{ .canvas_rendering_context2d = context };
 }
 
-/// What a file is made of; null for a canvas that has no pixels.
-fn serializable(bitmap: dom.image_sources.ImageSource) ?dom.bitmap_serialization.Bitmap {
-    if (bitmap.width == 0 or bitmap.height == 0) return null;
-    return .{ .width = bitmap.width, .height = bitmap.height, .pixels = if (bitmap.pixels.len == 0) null else bitmap.pixels, .space = bitmap.space };
-}
+/// This canvas element's bitmap: its 2D context's output bitmap, or - with
+/// no context - transparent black of the width and height attributes' size,
+/// origin-clean (nothing has been drawn on it).
+const CanvasBitmap = struct {
+    width: u32,
+    height: u32,
+    /// Premultiplied RGBA8, BORROWED from the context; null for transparent
+    /// black.
+    pixels: ?[]const u8,
+    origin_clean: bool,
+
+    fn of(instance: *runtime.Instance) CanvasBitmap {
+        if (internalOf(instance)) |internal| if (internal.mode == .@"2d") if (internal.context()) |context| {
+            if (dom.image_sources.outputBitmap(context)) |bitmap| return .{
+                .width = bitmap.width,
+                .height = bitmap.height,
+                .pixels = bitmap.pixels,
+                .origin_clean = bitmap.origin_clean,
+            };
+        };
+        const width, const height = bitmapSize(instance);
+        return .{ .width = width, .height = height, .pixels = null, .origin_clean = true };
+    }
+
+    fn hasPixels(self: CanvasBitmap) bool {
+        return self.width != 0 and self.height != 0;
+    }
+
+    fn serializable(self: CanvasBitmap) dom.bitmap_serialization.Bitmap {
+        return .{ .width = self.width, .height = self.height, .pixels = self.pixels };
+    }
+};
 
 /// The `type` argument, when given (its IDL default "image/png" counts as
 /// given: the serialization's PNG either way).
@@ -315,17 +291,17 @@ fn qualityArgument(quality: webidl.Opt(runtime.JSValue)) ?f64 {
 /// Spec: https://html.spec.whatwg.org/multipage/canvas.html#dom-canvas-todataurl
 pub fn call_toDataURL(instance: *runtime.Instance, @"type": webidl.Opt(runtime.DOMString), quality: webidl.Opt(runtime.JSValue)) anyerror!runtime.USVString {
     const allocator = instance.ctx.allocator;
-    const bitmap = bitmapOf(instance);
+    const bitmap = CanvasBitmap.of(instance);
     // 1. "If this canvas element's bitmap's origin-clean flag is set to
     //    false, then throw a "SecurityError" DOMException."
     if (!bitmap.origin_clean) return error.SecurityError;
     // 2. "If this canvas element's bitmap has no pixels (i.e. either its
     //    horizontal dimension or its vertical dimension is zero), then
     //    return the string "data:,"."
-    const pixels = serializable(bitmap) orelse return allocator.dupe(u8, "data:,");
+    if (!bitmap.hasPixels()) return allocator.dupe(u8, "data:,");
     // 3. "Let file be a serialization of this canvas element's bitmap as a
     //    file, passing type and quality if given."
-    const file = dom.bitmap_serialization.serialize(allocator, pixels, typeArgument(@"type"), qualityArgument(quality)) orelse {
+    const file = dom.bitmap_serialization.serialize(allocator, bitmap.serializable(), typeArgument(@"type"), qualityArgument(quality)) orelse {
         // 4. "If file is null, then return "data:,"."
         return allocator.dupe(u8, "data:,");
     };
@@ -351,7 +327,7 @@ pub fn call_toBlob(instance: *runtime.Instance, _callback: callbacks.BlobCallbac
     var callback_owned = true;
     defer if (callback_owned) callback.release();
     const allocator = instance.ctx.allocator;
-    const bitmap = bitmapOf(instance);
+    const bitmap = CanvasBitmap.of(instance);
     // 1. "If this canvas element's bitmap's origin-clean flag is set to
     //    false, then throw a "SecurityError" DOMException."
     if (!bitmap.origin_clean) return error.SecurityError;
@@ -359,8 +335,8 @@ pub fn call_toBlob(instance: *runtime.Instance, _callback: callbacks.BlobCallbac
     //    ..., then set result to a copy of this canvas element's bitmap."
     // 4.1. "If result is non-null, then set result to a serialization of
     //    result as a file with type and quality if given" (stated above).
-    const file: ?dom.bitmap_serialization.File = if (serializable(bitmap)) |pixels|
-        dom.bitmap_serialization.serialize(allocator, pixels, typeArgument(@"type"), qualityArgument(quality))
+    const file: ?dom.bitmap_serialization.File = if (bitmap.hasPixels())
+        dom.bitmap_serialization.serialize(allocator, bitmap.serializable(), typeArgument(@"type"), qualityArgument(quality))
     else
         null;
     var file_owned = true;
@@ -441,7 +417,7 @@ const BlobTask = struct {
         // 4.2.2. "Invoke callback with « result » and "report"" - its
         // generated invoker converts the Blob? (null, or its wrapper).
         const returned = callbacks.call.BlobCallback.invoke(realm, &self.callback, .undefined, .{ .blob = blob }, .{
-            .report = html.report_exception.realmReporter(realm),
+            .report = @import("html").report_exception.realmReporter(realm),
         }, self.allocator) catch |err| {
             log.debug("toBlob: the callback was not invoked: {s}", .{@errorName(err)});
             return;
@@ -453,38 +429,8 @@ const BlobTask = struct {
     }
 };
 
-/// Operation: transferControlToOffscreen (HTML 4.12.5).
-///
-/// Steps 2, 3, 5 and 6 - its size, its placeholder canvas element, its inherited language and its inherited direction - are what a transferred
-/// OffscreenCanvas has of its data holder.
+/// Operation: transferControlToOffscreen
 pub fn call_transferControlToOffscreen(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    // 1. "If this canvas element's context mode is not set to none, throw an InvalidStateError DOMException."
-    if (internalOf(instance)) |internal| if (internal.mode != .none) return error.InvalidStateError;
-    const width, const height = bitmapSize(instance);
-    const allocator = instance.ctx.allocator;
-    const node = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
-    const holder = try allocator.create(CanvasHolder);
-    holder.* = .{
-        .allocator = allocator,
-        .width = width,
-        .height = height,
-        .direction = switch (html.form_associated.directionality(instance)) {
-            .ltr => .ltr,
-            .rtl => .rtl,
-        },
-    };
-    errdefer holder.destroy();
-    holder.language = try allocator.dupe(u8, dom.selector_matching.languageOf(node));
-    holder.placeholder = try dom.canvas_frames.Placeholder.create(instance);
-    const internal = internalOf(instance) orelse first: {
-        const own = try Own.create(instance);
-        own.* = .{};
-        break :first own;
-    };
-    const offscreen = try interfaces.OffscreenCanvas.initWith(allocator, instance.ctx, .{ .transferred = holder });
-    // 4. "Set this canvas element's context mode to placeholder."
-    internal.mode = .placeholder;
-    internal.size = .{ width, height };
-    // 7. "Return offscreenCanvas."
-    return offscreen;
+    _ = instance;
+    return error.NotImplemented;
 }

@@ -3600,20 +3600,15 @@ const picture_parts = [_]struct { name: []const u8, root: []const u8, imports: [
     .{ .name = "sorting", .root = "src/base/sorting.zig" },
     .{ .name = "display_list", .root = "src/picture/display_list/root.zig" },
     .{ .name = "glyphs", .root = "src/picture/glyphs/root.zig", .imports = &.{"display_list"} },
-    .{ .name = "plain", .root = "src/picture/plain/root.zig", .imports = &.{ "sorting", "display_list", "glyphs" } },
-    .{ .name = "raster", .root = "src/picture/raster/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain" } },
-    .{ .name = "pdf", .root = "src/picture/pdf/root.zig", .imports = &.{ "sorting", "display_list", "glyphs", "plain", "raster" } },
     .{ .name = "png_writer", .root = "src/platform/kit/image_encoding/png.zig", .imports = &.{"sorting"} },
     .{ .name = "font_advances", .root = "src/platform/kit/html_layout/font_advances.zig" },
     .{ .name = "built_in_faces", .root = "tools/fonts/make_built_in_faces.zig", .imports = &.{ "glyphs", "font_advances" } },
-    .{ .name = "picture_judge", .root = "tools/picture_judge/main.zig", .imports = &.{ "display_list", "plain", "raster", "pdf", "png_writer" } },
 };
 
-fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module, box_picture: *std.Build.Module) void {
-    const all = b.step("picture-test", "Run the tests of the parts of a page's picture alone (src/picture, tools/picture_judge)");
-    const judge = b.step("picture-judge", "Build the judge of Crane's pictures alone (zig-out/bin/picture_judge)");
+fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, invariant: *std.Build.Module) void {
+    const all = b.step("picture-test", "Run the tests of the parts of a page's picture alone (src/picture)");
     var modules: [picture_parts.len]*std.Build.Module = undefined;
-    // For the tests, and in the judge's own mode for its program.
+    // For the tests, and in its own mode for the program.
     for ([_]?std.builtin.OptimizeMode{ null, .ReleaseSafe }) |mode| {
         const checks = if (mode == null) invariant else b.createModule(.{ .root_source_file = b.path("src/base/invariant.zig"), .target = target, .optimize = mode });
         for (picture_parts, &modules) |part, *module| {
@@ -3625,7 +3620,6 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         }
         for (picture_parts, modules) |part, module| {
             if (mode != null) {
-                if (std.mem.eql(u8, part.name, "picture_judge")) judge.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "picture_judge", .root_module = module }), .{}).step);
                 if (std.mem.eql(u8, part.name, "built_in_faces")) {
                     const make = b.addRunArtifact(b.addExecutable(.{ .name = "built_in_faces", .root_module = module }));
                     make.setCwd(b.path("."));
@@ -3643,16 +3637,11 @@ fn addPictureParts(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
             b.step(b.fmt("picture-test-{s}", .{part.name}), b.fmt("Run {s}'s tests alone", .{part.root})).dependOn(&run.step);
         }
     }
-    // The one that knows styles, with the modules of `css`'s own graph.
-    const run = addSuiteRun(b, launch, b.addTest(.{ .root_module = box_picture }), "src-box_picture", null);
-    test_step.dependOn(&run.step);
-    all.dependOn(&run.step);
-    b.step("picture-test-box", "Run src/picture/box's tests alone").dependOn(&run.step);
 }
 
 /// Give every module reachable from `roots` the parts of a page's picture (`picture_parts`), which `of` has in fields of their names.
 fn importPicture(b: *std.Build, roots: []const *std.Build.Module, of: anytype) void {
-    inline for (.{ "display_list", "glyphs", "plain", "raster", "pdf" }) |name| importInEveryModule(b, roots, name, @field(of, name));
+    inline for (.{ "display_list", "glyphs" }) |name| importInEveryModule(b, roots, name, @field(of, name));
 }
 
 /// tools/release/steps.zig: a release's steps in their order, which take from tools/docs_paths.zig what a document is.
@@ -8036,8 +8025,8 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_geo_compare_tests.step);
     b.step("geo-compare-test", "Run tools/geo_compare's tests alone").dependOn(&run_geo_compare_tests.step);
 
-    // What a page's picture is made of (src/picture/, docs/research/screenshots-and-pdf.md; GitHub #717), and the judge of it (tools/picture_judge/).
-    addPictureParts(b, launch, test_step, target, testing_graph.invariant, testing_graph.box_picture);
+    // What a page's picture is made of (src/picture/, docs/research/screenshots-and-pdf.md; GitHub #717).
+    addPictureParts(b, launch, test_step, target, testing_graph.invariant);
 
     // Small random pages laid out by Chrome and by Crane, each whose boxes differ
     // made as small as it can be (tools/random_pages.zig; GitHub #53). A tool: std
@@ -10460,10 +10449,6 @@ const CraneModules = struct {
     /// src/base/sorting.zig: Crane's own sorts (GitHub #302).
     display_list: *std.Build.Module,
     glyphs: *std.Build.Module,
-    plain: *std.Build.Module,
-    raster: *std.Build.Module,
-    pdf: *std.Build.Module,
-    box_picture: *std.Build.Module,
     sorting: *std.Build.Module,
     /// src/base/calculation.zig: the functions of CSS's calculations, which its
     /// values and the layout both work out (GitHub #1047).
@@ -11119,14 +11104,9 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .target = target,
     });
 
-    // What a page's picture is made of (`picture_parts`; GitHub #717): what the layout writes, what is read of a font, and what draws it.
+    // What a page's picture is made of (`picture_parts`; GitHub #717): what the layout writes, and what is read of a font.
     const display_list_mod = graphModule(b, public, "display_list", .{ .root_source_file = b.path("src/picture/display_list/root.zig"), .target = target });
     const glyphs_mod = graphModule(b, public, "glyphs", .{ .root_source_file = b.path("src/picture/glyphs/root.zig"), .target = target });
-    const plain_mod = graphModule(b, public, "plain", .{ .root_source_file = b.path("src/picture/plain/root.zig"), .target = target });
-    const raster_mod = graphModule(b, public, "raster", .{ .root_source_file = b.path("src/picture/raster/root.zig"), .target = target });
-    const pdf_mod = graphModule(b, public, "pdf", .{ .root_source_file = b.path("src/picture/pdf/root.zig"), .target = target });
-    // (What is seen of a box, from its computed style: Crane's own side of it, and so none of the platform's modules has it.)
-    const box_picture_mod = graphModule(b, public, "box_picture", .{ .root_source_file = b.path("src/picture/box/root.zig"), .target = target });
 
     const infra_mod = graphModule(b, public, "infra", .{
         .root_source_file = b.path("src/infra/root.zig"),
@@ -11422,8 +11402,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     css_mod.addImport("quirks", quirks_mod);
     // The CSSOM's model (src/dom/cssom.zig) holds a sheet's parsed rules.
     dom_mod.addImport("css", css_mod);
-    box_picture_mod.addImport("css", css_mod);
-    dom_mod.addImport("box_picture", box_picture_mod);
 
     // Selector module (CSS Selectors Level 4 implementation)
     const selector_mod = graphModule(b, public, "selector", .{
@@ -12567,7 +12545,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
-    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod, .plain = plain_mod, .raster = raster_mod, .pdf = pdf_mod });
+    importPicture(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, &.{ .display_list = display_list_mod, .glyphs = glyphs_mod });
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
@@ -12585,10 +12563,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .calculation = calculation_mod,
         .display_list = display_list_mod,
         .glyphs = glyphs_mod,
-        .plain = plain_mod,
-        .raster = raster_mod,
-        .pdf = pdf_mod,
-        .box_picture = box_picture_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
         .storage = storage_mod,

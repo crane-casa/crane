@@ -8,6 +8,12 @@
 //! bytes per pixel for "rgba-unorm8", a Float16Array of four halves for
 //! "rgba-float16" - in the colour space `colorSpace`.
 //!
+//! Float16Array: V8 13.1 has it behind a flag that is still off (the
+//! reflection lane's queue item 10), and the engine protocol has no view type
+//! for it. Until it is on, an ImageData that would make one fails with a
+//! NotSupportedError; one given a Float16Array cannot be reached, because the
+//! binding cannot recognise one. Nothing is faked.
+//!
 //! ImageData is [Serializable] (HTML 2.7.1): its serialization steps below
 //! sub-serialize its data.
 
@@ -184,20 +190,20 @@ fn initialize(
         // Step 2.1: "a new Uint8ClampedArray object" over "a new ArrayBuffer"
         // of "4 × rows × pixelsPerRow bytes", zero offset, its whole length.
         // AllocateArrayBuffer zeroes it: transparent black.
-        // Step 2.2: "a new Float16Array object", of 8 bytes for each pixel.
-        ._rgba_unorm8_, ._rgba_float16_ => {
-            const kind: ArrayKind = if (pixel_format == ._rgba_unorm8_) .uint8_clamped else .float16;
-            const numbers = std.math.mul(usize, @as(usize, rows) * 4, pixels_per_row) catch return error.RangeError;
-            const length = if (kind == .float16) std.math.mul(usize, numbers, 2) catch return error.RangeError else numbers;
+        ._rgba_unorm8_ => {
+            const length = std.math.mul(usize, @as(usize, rows) * 4, pixels_per_row) catch return error.RangeError;
             // Step 2.3: "If the storage ArrayBuffer could not be allocated,
             // then rethrow the RangeError thrown by JavaScript."
             const buffer = engine.allocateArrayBuffer(realm, length) catch return error.RangeError;
             defer buffer.release();
-            const view = engine.createArrayBufferView(realm, if (kind == .float16) .float16_array else .uint8_clamped_array, buffer.borrow(), 0, numbers) catch return error.RangeError;
+            const view = engine.createArrayBufferView(realm, .uint8_clamped_array, buffer.borrow(), 0, length) catch return error.RangeError;
             defer view.release();
             internal.data = engine.keepValueTracedFor(owner, realm, view.value) catch return error.RangeError;
-            internal.data_kind = kind;
+            internal.data_kind = .uint8_clamped;
         },
+        // Step 2.2: a new Float16Array - which this engine cannot make yet
+        // (see the file comment).
+        ._rgba_float16_ => return error.NotSupportedError,
     }
     // Steps 3-5: width, height, pixel format.
     internal.width = pixels_per_row;
