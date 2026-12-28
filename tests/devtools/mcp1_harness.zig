@@ -7,6 +7,7 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
 const mcp = devtools.mcp;
+const page_ways = @import("page_ways.zig");
 
 const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true });
 
@@ -21,8 +22,8 @@ pub const Harness = struct {
     options: mcp.server.Options = .{},
     /// The browser the server drives.
     config: browser_mod.BrowserConfig = .{},
-    /// With `.processes` there is no `host`, and `profile` is the browser context's.
-    way: @import("page_ways.zig").Way = .threads,
+    /// With `.processes` there is no `host` (`browserHost`), and `profile` is the browser context's.
+    way: page_ways.Way = page_ways.of_fixtures,
     /// The test ends those processes itself, by signals (tests/test_runner/runner.zig).
     ends_on_purpose: bool = false,
     profile: *browser_mod.Profile = undefined,
@@ -54,6 +55,11 @@ pub const Harness = struct {
         }
         self.arena.deinit();
         testing.expect(self.gpa.deinit() == .ok) catch @panic("leak");
+    }
+
+    /// The Browser that the pages are in, for a test that looks into it.
+    pub fn browserHost(self: *const Harness) !*browser_mod.BrowserHost {
+        return page_ways.inside(browser_mod.BrowserHost, if (self.way == .processes) null else self.host);
     }
 
     /// The server's session, for this thread alone until `letGo`: the server

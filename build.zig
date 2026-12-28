@@ -5213,7 +5213,11 @@ pub fn build(b: *std.Build) void {
         if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "devtools")) {
             const devtools_tests = addModuleTestWithEngine(b, testing_graph.devtools, target, tests_engine_link);
             test_step.dependOn(&addSuiteRun(b, launch, devtools_tests, "src-devtools", null).step);
+            // In which way the tests' browsers have their pages, where the fixture can have both (tests/devtools/page_ways.zig).
+            const page_ways_options = b.addOptions();
+            page_ways_options.addOption(bool, "processes", b.option(bool, "page-processes", "Run the remote end's tests with a process for each page, those that look into no Browser of their own (GitHub #691)") orelse false);
             const devtools_imports = [_]std.Build.Module.Import{
+                .{ .name = "page_ways_options", .module = page_ways_options.createModule() },
                 .{ .name = "devtools", .module = testing_graph.devtools },
                 .{ .name = "browser", .module = testing_graph.browser },
                 .{ .name = "engine", .module = testing_graph.engine },
