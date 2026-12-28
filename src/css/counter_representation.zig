@@ -47,6 +47,8 @@ const Style = struct {
     ranges: ?[]const [2]i64 = null,
     pad: Weighted = .{ .weight = 0, .symbol = "" },
     fallback: []const u8 = "decimal",
+    /// How an additive system goes on past 9,999.
+    myriads: ?*const Myriads = null,
 
     /// Whether the value is in the style's range (3.5).
     fn includes(self: *const Style, value: Value) bool {
@@ -54,7 +56,7 @@ const Style = struct {
             .cyclic, .numeric, .fixed => true,
             .alphabetic, .symbolic, .ethiopic => value >= 1,
             .additive => value >= 0,
-            .chinese => value >= -9999 and value <= 9999,
+            .chinese => true,
         };
         return for (ranges) |range| {
             if (value >= range[0] and value <= range[1]) break true;
@@ -72,7 +74,6 @@ const Style = struct {
         const start = out.items.len;
         if (!try self.writeInitial(out, allocator, value)) return false;
         const length = characters(out.items[start..]);
-        // 3.6 counts grapheme clusters; these are characters. (No predefined style that pads has one of several.)
         const sign = if (signed) characters(self.negative[0]) + characters(self.negative[1]) else 0;
         const missing = self.pad.weight -| @as(u32, @intCast(@min(length + sign, longest)));
         if (length + missing * characters(self.pad.symbol) > longest) return false;
@@ -117,6 +118,7 @@ const Style = struct {
                 }
             },
             .additive => {
+                if (self.myriads) |myriads| if (rest > 9999) return myriads.write(self, out, allocator, rest);
                 for (self.additive) |pair| {
                     if (rest == 0) {
                         // Zero has a symbol of its own, or none.
@@ -140,9 +142,50 @@ const Style = struct {
     }
 };
 
+/// How many there are as a reader counts them, for `pad` ("grapheme clusters", 3.6).
 fn characters(text: []const u8) usize {
-    return std.unicode.utf8CountCodepoints(text) catch text.len;
+    if (std.unicode.utf8CountCodepoints(text)) |count| if (count == text.len) return count else |_| return text.len;
+    var clusters = @import("intl").segmenter.GraphemeIterator.init(text);
+    var count: usize = 0;
+    while (clusters.next() != null) count += 1;
+    return count;
 }
+
+/// The Japanese and the Korean styles past 9,999 (7.1.2, which is optional): each group of four digits as the style writes it alone, with the sign of the ten thousands or of the hundred millions behind it.
+///
+/// Chrome and Safari have such a range for some of the seven styles, Firefox for none; here all have it.
+const Myriads = struct {
+    marks: [2][]const u8,
+    /// Between two groups.
+    space: []const u8 = "",
+    /// The ten thousand has no digit of one before its sign: 萬 (but 一億).
+    drops_one: bool = false,
+
+    fn write(self: *const Myriads, style: *const Style, out: *std.ArrayList(u8), allocator: Allocator, value: u32) Allocator.Error!bool {
+        const start = out.items.len;
+        for ([_]u32{ 100_000_000, 10_000, 1 }, 0..) |unit, i| {
+            const group = value / unit % 10_000;
+            if (group == 0) continue;
+            if (out.items.len != start) try out.appendSlice(allocator, self.space);
+            if (!(self.drops_one and i == 1 and group == 1 and value < 100_000_000) and !try style.writeInitial(out, allocator, @intCast(group))) return false;
+            if (i < 2) try out.appendSlice(allocator, self.marks[1 - i]);
+        }
+        return true;
+    }
+
+    const all = [_]struct { []const u8, Myriads }{
+        .{ "japanese-informal", .{ .marks = .{ "万", "億" } } },
+        .{ "japanese-formal", .{ .marks = .{ "萬", "億" } } },
+        .{ "korean-hangul-formal", .{ .marks = .{ "만", "억" }, .space = " " } },
+        .{ "korean-hanja-informal", .{ .marks = .{ "萬", "億" }, .space = " ", .drops_one = true } },
+        .{ "korean-hanja-formal", .{ .marks = .{ "萬", "億" }, .space = " " } },
+    };
+
+    fn of(name: []const u8) ?*const Myriads {
+        for (&all) |*known| if (std.mem.eql(u8, known[0], name)) return &known[1];
+        return null;
+    }
+};
 
 const decimal: Style = .{ .system = .numeric, .symbols = &.{ "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" } };
 
@@ -151,34 +194,43 @@ const Chinese = struct {
     digits: [10][]const u8,
     /// Of the tens, the hundreds and the thousands.
     markers: [3][]const u8,
+    /// Of the ten thousands and of the hundred millions.
+    groups: [2][]const u8,
     informal: bool,
     minus: []const u8,
 
-    /// The algorithm's steps 1 and 3 to 6, for a value up to 9,999.
+    /// The algorithm's steps 1 and 3 to 6, and those of 7.1.2 past 9,999, which is optional (Chrome and Safari have it too).
     fn write(self: *const Chinese, out: *std.ArrayList(u8), allocator: Allocator, value: u32) Allocator.Error!void {
         if (value == 0) return out.appendSlice(allocator, self.digits[0]);
         const start = out.items.len;
         var zero = false;
-        for ([_]u32{ 1000, 100, 10, 1 }, 0..) |unit, i| {
-            const digit = value / unit % 10;
-            if (digit == 0) {
-                // Trailing zeros go, and others come to one.
-                zero = out.items.len != start;
-                continue;
+        for ([_]u32{ 100_000_000, 10_000, 1 }, 0..) |size, g| {
+            const group = value / size % 10_000;
+            for ([_]u32{ 1000, 100, 10, 1 }, 0..) |unit, i| {
+                const digit = group / unit % 10;
+                if (digit == 0) {
+                    // Trailing zeros go, and others come to one.
+                    zero = out.items.len != start;
+                    continue;
+                }
+                if (zero) try out.appendSlice(allocator, self.digits[0]);
+                zero = false;
+                // Ten to nineteen are written without the one of the ten.
+                if (!(self.informal and unit == 10 and group < 20)) try out.appendSlice(allocator, self.digits[digit]);
+                if (unit != 1) try out.appendSlice(allocator, self.markers[2 - i]);
             }
-            if (zero) try out.appendSlice(allocator, self.digits[0]);
+            if (group == 0 or g == 2) continue;
+            try out.appendSlice(allocator, self.groups[1 - g]);
+            // (Those behind the last digit of a group are trailing ones.)
             zero = false;
-            // Ten to nineteen are written without the one of the ten.
-            if (!(self.informal and unit == 10 and value < 20)) try out.appendSlice(allocator, self.digits[digit]);
-            if (unit != 1) try out.appendSlice(allocator, self.markers[2 - i]);
         }
     }
 
     const informal_digits: [10][]const u8 = .{ "零", "一", "二", "三", "四", "五", "六", "七", "八", "九" };
-    const simplified_informal: Chinese = .{ .digits = informal_digits, .markers = .{ "十", "百", "千" }, .informal = true, .minus = "负" };
-    const traditional_informal: Chinese = .{ .digits = informal_digits, .markers = .{ "十", "百", "千" }, .informal = true, .minus = "負" };
-    const simplified_formal: Chinese = .{ .digits = .{ "零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖" }, .markers = .{ "拾", "佰", "仟" }, .informal = false, .minus = "负" };
-    const traditional_formal: Chinese = .{ .digits = .{ "零", "壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖" }, .markers = .{ "拾", "佰", "仟" }, .informal = false, .minus = "負" };
+    const simplified_informal: Chinese = .{ .digits = informal_digits, .markers = .{ "十", "百", "千" }, .groups = .{ "万", "亿" }, .informal = true, .minus = "负" };
+    const traditional_informal: Chinese = .{ .digits = informal_digits, .markers = .{ "十", "百", "千" }, .groups = .{ "萬", "億" }, .informal = true, .minus = "負" };
+    const simplified_formal: Chinese = .{ .digits = .{ "零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖" }, .markers = .{ "拾", "佰", "仟" }, .groups = .{ "万", "亿" }, .informal = false, .minus = "负" };
+    const traditional_formal: Chinese = .{ .digits = .{ "零", "壹", "貳", "參", "肆", "伍", "陸", "柒", "捌", "玖" }, .markers = .{ "拾", "佰", "仟" }, .groups = .{ "萬", "億" }, .informal = false, .minus = "負" };
 
     fn style(comptime set: *const Chinese) Style {
         return .{ .system = .{ .chinese = set }, .negative = .{ set.minus, "" }, .suffix = "、", .fallback = "cjk-decimal" };
@@ -303,7 +355,25 @@ pub const Styles = struct {
         defer parsed.deinit();
         var data = try descriptors.fromOwn(self.arena.child_allocator, &parsed.items[0]) orelse return null;
         defer data.deinit();
-        return try self.fromData(a, &data, scope, depth);
+        var style = try self.fromData(a, &data, scope, depth);
+        style.myriads = Myriads.of(name);
+        if (style.myriads != null) style.ranges = &.{.{ std.math.minInt(Value), std.math.maxInt(Value) }};
+        return style;
+    }
+
+    /// Whether the page's style `name` extends itself, by others or none: "all of the counter styles participating in the cycle must be treated as if they were extending the decimal counter style
+    /// instead" (3.1.7). One that extends one of them is not among them.
+    fn isInRing(self: *const Styles, name: []const u8, scope: u64) bool {
+        const page = self.page orelse return false;
+        var at = name;
+        for (0..64) |_| {
+            const data = page.find(page.context, at, scope) orelse return false;
+            const system = data.get(.system);
+            if (!std.mem.startsWith(u8, system, "extends ")) return false;
+            at = std.mem.trim(u8, system["extends ".len..], " ");
+            if (std.mem.eql(u8, at, name)) return true;
+        }
+        return false;
     }
 
     /// The style that a rule defines (3). Of a descriptor that is a calculation without a value here, the initial one stands.
@@ -312,9 +382,8 @@ pub const Styles = struct {
         var words: std.mem.TokenIterator(u8, .scalar) = std.mem.tokenizeScalar(u8, data.get(.system), ' ');
         const system = std.meta.stringToEnum(descriptors.Algorithm, words.next() orelse "symbolic") orelse .symbolic;
         switch (system) {
-            // 3.1.7: what it leaves out is as in the other one. Styles that extend one another in a ring, and one that is not there, are
-            // `decimal`.
-            .extends => style = if (depth < 32) (try self.styleOf(words.next() orelse "decimal", scope, depth + 1) orelse &decimal).* else decimal,
+            // 3.1.7: what it leaves out is as in the other one, or as in `decimal` where that is not there.
+            .extends => style = if (depth < 32 and !self.isInRing(data.name, scope)) (try self.styleOf(words.next() orelse "decimal", scope, depth + 1) orelse &decimal).* else decimal,
             .fixed => style.system = .{ .fixed = std.fmt.parseInt(i64, words.next() orelse "1", 10) catch 1 },
             inline else => |tag| style.system = @field(System, @tagName(tag)),
         }
@@ -460,6 +529,12 @@ test "a value in each kind of predefined style" {
         .{ "japanese-informal", 111, "百十一" },
         .{ "japanese-formal", -10, "マイナス壱拾" },
         .{ "korean-hangul-formal", 21, "이십일" },
+        .{ "korean-hangul-formal", -12345, "마이너스 일만 이천삼백사십오" },
+        .{ "korean-hanja-informal", 10001, "萬 一" },
+        .{ "korean-hanja-informal", 100000000, "一億" },
+        .{ "korean-hanja-informal", 110000000, "一億 千萬" },
+        .{ "japanese-informal", 100010100, "一億一万百" },
+        .{ "japanese-formal", 1000000, "壱百萬" },
         .{ "nothing-of-the-kind", 3, "3" },
     }) |case| try expectWritten(&styles, case[0], case[1], case[2]);
 }
@@ -481,7 +556,12 @@ test "the Chinese longhand styles and ethiopic-numeric, as their algorithms give
         .{ "trad-chinese-formal", -23, "負貳拾參" },
         .{ "trad-chinese-informal", -11, "負十一" },
         .{ "cjk-ideographic", 9000, "九千" },
-        .{ "simp-chinese-informal", 10000, "一〇〇〇〇" },
+        .{ "simp-chinese-informal", 10000, "一万" },
+        .{ "simp-chinese-informal", 10010, "一万零十" },
+        .{ "simp-chinese-informal", 100001000, "一亿零一千" },
+        .{ "trad-chinese-informal", 100100000, "一億零十萬" },
+        .{ "trad-chinese-informal", 110000000, "一億一千萬" },
+        .{ "simp-chinese-formal", -2147483648, "负贰拾壹亿肆仟柒佰肆拾捌万叁仟陆佰肆拾捌" },
         .{ "ethiopic-numeric", 1, "፩" },
         .{ "ethiopic-numeric", 100, "፻" },
         .{ "ethiopic-numeric", 78010092, "፸፰፻፩፼፺፪" },
@@ -533,6 +613,8 @@ test "a page's own rules: each descriptor, extends, rings of them, and a name th
         \\@counter-style thumbs { system: fixed 5; symbols: A B; fallback: some; }
         \\@counter-style one { system: extends other; suffix: "1"; }
         \\@counter-style other { system: extends one; suffix: "2"; }
+        \\@counter-style beside { system: extends one; prefix: "0"; }
+        \\@counter-style marked { system: alphabetic; symbols: a\0304  a\0301; pad: 3 o; suffix: ""; }
         \\@counter-style lower-roman { system: cyclic; symbols: "r"; }
         \\@counter-style round { system: fixed; symbols: "x"; fallback: again; }
         \\@counter-style again { system: fixed; symbols: "y"; fallback: round; }
@@ -552,10 +634,12 @@ test "a page's own rules: each descriptor, extends, rings of them, and a name th
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(testing.allocator);
     for ([_]struct { []const u8, Value, []const u8 }{
-        .{ "signed", 1, "<___1>" }, .{ "some", 1, "a! " },                 .{ "decimal", 9, "9. " },
+        .{ "signed", 1, "<___1>" },            .{ "some", 1, "a! " },                 .{ "decimal", 9, "9. " },
+        .{ "one", 1, "11" },                   .{ "other", 1, "12" },                 .{ "beside", 1, "011" },
+        .{ "marked", 4, "oa\u{304}a\u{301}" },
         .{ "disc", 1, "• " },
         .{ "cjk-decimal", 1, "一、" },
-        .{ "unknown", 2, "2. " },   .{ "symbols(cyclic \"-\")", 2, "- " },
+        .{ "unknown", 2, "2. " },              .{ "symbols(cyclic \"-\")", 2, "- " },
         .{ "ethiopic-numeric", 2, "፪/ " },
     }) |case| {
         out.clearRetainingCapacity();
