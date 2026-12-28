@@ -734,6 +734,22 @@ pub const BrowserFetch = struct {
         for (self.entries.items, 0..) |e, i| if (e.session == session) return i;
         return null;
     }
+
+    /// `job`, which `session` held in another process, went with its worker there (GitHub #691). Any thread.
+    pub fn noteAborted(self: *BrowserFetch, session: *const anyopaque, job: u64) void {
+        self.lock();
+        defer self.unlock();
+        if (self.find(session)) |i| self.entries.items[i].noteAborted(job);
+    }
+
+    /// Whether `job`, which `session` held, went with its worker, and what is decided of it is answered here
+    /// (`decideBrowser`).
+    pub fn wasAborted(self: *BrowserFetch, session: *const anyopaque, job: u64) bool {
+        self.lock();
+        defer self.unlock();
+        const entry = &self.entries.items[self.find(session) orelse return false];
+        return std.mem.indexOfScalar(u64, entry.aborted[0..entry.aborted_len], job) != null;
+    }
 };
 
 /// Where one session of the browser target holds requests: in the relays of `doors` and the tables of
@@ -786,6 +802,7 @@ pub const BrowserInterceptor = struct {
     /// Note `job`, which a worker's end took from it (locked by the caller).
     pub fn noteAborted(self: *BrowserInterceptor, job: u64) void {
         for (self.aborted[0..self.aborted_len]) |j| if (j == job) return;
+        if (self.link.away) |away| away.aborted(away.context, away.line, job);
         self.aborted[self.aborted_next] = job;
         self.aborted_next = (self.aborted_next + 1) % aborted_capacity;
         if (self.aborted_len < aborted_capacity) self.aborted_len += 1;

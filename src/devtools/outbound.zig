@@ -419,6 +419,10 @@ pub const SessionLink = struct {
         /// `hold` and `letGo`: the other process knows whether the session has sessions on workers, and holds
         /// what this one says from here on.
         hold: *const fn (context: *anyopaque, line: u64, holds: bool) void,
+        /// The request of the interception job `job`, which this session held, went with its worker, and this process may go
+        /// too: the other answers what the client still decides of it (fetch_interception.BrowserInterceptor.aborted). Any
+        /// thread.
+        aborted: *const fn (context: *anyopaque, line: u64, job: u64) void,
     };
 
     /// The session's Network domain was enabled, or disabled.

@@ -378,7 +378,7 @@ const RendererProcess = struct {
     /// its number there. OWNED.
     fn linkOf(self: *RendererProcess, line: Line, session_id: []const u8, is_local: bool) Allocator.Error!*outbound.SessionLink {
         const link: *outbound.SessionLink = try .create(self.allocator, self.nobody, session_id);
-        link.away = .{ .context = self, .line = line, .say = say, .say_paused = sayPaused, .cookies_of = askCookies, .hears_network = hearNetwork, .hold = sayCommits };
+        link.away = .{ .context = self, .line = line, .say = say, .say_paused = sayPaused, .cookies_of = askCookies, .hears_network = hearNetwork, .hold = sayCommits, .aborted = sayAborted };
         link.is_local = is_local;
         return link;
     }
@@ -597,6 +597,12 @@ const RendererProcess = struct {
     fn sayCommits(context: *anyopaque, line: Line, holds: bool) void {
         const self: *RendererProcess = @ptrCast(@alignCast(context));
         self.tell(.{ .commits = .{ .line = line, .holds = holds } });
+    }
+
+    /// SessionLink.away's.
+    fn sayAborted(context: *anyopaque, line: Line, job: u64) void {
+        const self: *RendererProcess = @ptrCast(@alignCast(context));
+        self.tell(.{ .aborted = .{ .line = line, .job = job } });
     }
 
     /// SessionLink.away's.

@@ -378,9 +378,9 @@ pub const RemoteRenderer = struct {
         tab: TabId,
         /// A session on the worker of this number.
         worker: u64,
-        /// One on the browser's own target that holds the process's requests, by a link of its own; and one that holds none
-        /// any more, and is owed answers still.
-        holder: enum { holds, holds_none },
+        /// One on the browser's own target that holds the process's requests, by a link of its own: the session, compared and
+        /// never dereferenced (`holders`). Null: it holds none any more, and is owed answers still.
+        holder: ?*const anyopaque,
         /// The browser's own session waits for one answer, to this command, and the line is let go of with it.
         command: i64,
     };
@@ -851,7 +851,7 @@ pub const RemoteRenderer = struct {
             lock(&self.lines_lock);
             defer unlock(&self.lines_lock);
             // What is owed to it comes still (`ToBrowser.holds_none`), and no event.
-            if (self.lines.getPtr(line)) |waiting| waiting.whose = .{ .holder = .holds_none };
+            if (self.lines.getPtr(line)) |waiting| waiting.whose = .{ .holder = null };
         }
         self.tell(.{ .hold_for = .{ .line = line, .session_id = its.sessionId(), .is_local = its.is_local, .held = held } }) catch {};
     }
@@ -862,7 +862,7 @@ pub const RemoteRenderer = struct {
         defer own.release();
         own.is_local = its.is_local;
         own.tracks = true;
-        const line = try self.addLine(own, .{ .holder = .holds });
+        const line = try self.addLine(own, .{ .holder = session });
         self.holders.putAssumeCapacity(session, line);
         return line;
     }
@@ -1019,9 +1019,20 @@ pub const RemoteRenderer = struct {
                     lock(&self.lines_lock);
                     defer unlock(&self.lines_lock);
                     const waiting = self.lines.getPtr(line) orelse return;
-                    if (waiting.whose != .holder or waiting.whose.holder != .holds_none) return error.Malformed;
+                    if (waiting.whose != .holder or waiting.whose.holder != null) return error.Malformed;
                 }
                 self.dropLine(line);
+            },
+            .aborted => |a| {
+                if (!self.gave(a.job)) return error.Malformed;
+                const session = session: {
+                    lock(&self.lines_lock);
+                    defer unlock(&self.lines_lock);
+                    const waiting = self.lines.getPtr(a.line) orelse return;
+                    if (waiting.whose != .holder) return error.Malformed;
+                    break :session waiting.whose.holder orelse return;
+                };
+                self.side.worker_door.?.browser_fetch.noteAborted(session, a.job);
             },
             .cookies_of => |asked| try self.answerCookies(arena_state.allocator(), asked),
             .worker_created => |w| try self.workerCreated(w),
@@ -1341,11 +1352,11 @@ pub const RemoteRenderer = struct {
                 .event => |name| if (std.mem.startsWith(u8, name, "Target.") or std.mem.startsWith(u8, name, "Browser.")) return error.Malformed,
                 .failure => {},
             },
-            .holder => |now| switch (said) {
+            .holder => |holds| switch (said) {
                 .answer => |id| if (!link.answered(id)) return,
                 .event => |name| {
                     if (!std.mem.startsWith(u8, name, "Fetch.")) return error.Malformed;
-                    if (now == .holds_none) return;
+                    if (holds == null) return;
                 },
                 .failure => return error.Malformed,
             },

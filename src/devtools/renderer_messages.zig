@@ -259,6 +259,8 @@ pub const ToBrowser = union(enum) {
     cookies_of: struct { line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8 },
     /// `line` holds nothing here any more, and all that it asked is answered.
     holds_none: Line,
+    /// A request that the session `line` held went with its worker (SessionLink.Away.aborted).
+    aborted: struct { line: Line, job: u64 },
     /// `line`'s tab shows another page from here on, and what this says of it waits until the devtools thread has
     /// heard of that (`navigated`, which follows): it ends the session's own on the workers of the last page first.
     /// Not `holds`: `navigated` does not follow.

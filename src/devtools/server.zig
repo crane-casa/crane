@@ -2263,10 +2263,12 @@ pub const Server = struct {
 
     /// The process that holds the request which `command`, one of Fetch's, is about, for a session of the
     /// browser target.
-    fn remoteHolding(self: *Server, command: *const json_rpc.Command) ?*RemoteRenderer {
+    fn remoteHolding(self: *Server, session: *const targets.Session, command: *const json_rpc.Command) ?*RemoteRenderer {
         if (command.params != .object) return null;
         const given = command.params.object.get("requestId") orelse return null;
         const id = if (given == .string) fetch_interception.parseId(given.string) orelse return null else return null;
+        // (One that went with its worker is answered here, whether its process is there or not.)
+        if (self.browser_fetch.wasAborted(session, id.job)) return null;
         for (self.contexts.items) |c| if (!c.disposed) if (c.side.remote) |remote| if (remote.gave(id.job)) return remote;
         return null;
     }
@@ -2733,7 +2735,7 @@ pub const Server = struct {
                 return sayToPage(session, &command, .at_once, raw);
             };
         }
-        if (session.kind == .browser and fetch_interception.isDevtoolsThreadCommand(command.method)) if (self.remoteHolding(&command)) |remote| {
+        if (session.kind == .browser and fetch_interception.isDevtoolsThreadCommand(command.method)) if (self.remoteHolding(session, &command)) |remote| {
             remote.grantCookies(fetch_domain.cookiesSetBy(arena, command.params));
             if (remote.decideFor(session, command.id, raw)) return;
         };
