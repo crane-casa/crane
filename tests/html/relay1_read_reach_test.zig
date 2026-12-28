@@ -266,6 +266,9 @@ test "toggle: one card's colour-only class change, then a read, reads no style i
     try testing.expectEqual(before.layouts, after.layouts);
     try testing.expectEqual(before.rechecks_full, after.rechecks_full);
     try testing.expect(after.rechecks_skipped > before.rechecks_skipped);
+    // The card's and its title's, not the title's link's.
+    errdefer std.debug.print("{d} style checks for {d} ops\n", .{ after.rechecks_skipped - before.rechecks_skipped, ops });
+    try testing.expect(after.rechecks_skipped <= before.rechecks_skipped + 2 * ops);
 }
 
 // ---------------------------------------------------------------------------
