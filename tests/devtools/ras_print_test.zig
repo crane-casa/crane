@@ -208,9 +208,9 @@ test "the boxes that a page has in its margins are printed, with the number of e
     defer fx.stop();
     try page.go("/report");
     const expected = [_][]const u8{
-        "one\n1\n/\niii\nCover\n\"r\" & <b>\n",
-        "two\nReport\n2\n/\niii\nverso\nPage \n2\n",
-        "three\nReport\n3\n/\niii\nPage \n3\n\"r\" & <b>\n",
+        "one\n1/iii\nCover\n\"r\" & <b>\n",
+        "two\nReport\n2/iii\nverso\nPage 2\n",
+        "three\nReport\n3/iii\nPage 3\n\"r\" & <b>\n",
     };
     {
         const pdf = try file(page, .{});
@@ -226,7 +226,7 @@ test "the boxes that a page has in its margins are printed, with the number of e
         defer testing.allocator.free(pdf);
         var texts: Texts = try .of(pdf);
         defer texts.deinit();
-        try testing.expectEqualStrings("two\nH\nReport\n2\n/\niii\nverso\nPage \n2\n", texts.pages[0]);
+        try testing.expectEqualStrings("two\nH\nReport\n2/iii\nverso\nPage 2\n", texts.pages[0]);
     }
 }
 
