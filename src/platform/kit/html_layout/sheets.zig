@@ -104,20 +104,41 @@ pub const Sheets = struct {
     }
 };
 
-/// What is painted on more than one sheet.
+/// What is painted more than once: on paper what is on several sheets, and anywhere a box in several columns whose pieces a transform moves each by itself.
 pub const Copies = struct {
     tree: *const Tree,
-    sheets: *const Sheets,
+    /// Null: it is no paper.
+    sheets: ?*const Sheets,
 
     /// That is box `box`, with what is in it, on `count` of them; `tall` where it goes on from one to the next, and else it is the same on each: a fixed one on all, and one `down` so far.
-    pub const Many = struct { box: Index, count: u32, tall: ?Sheets.Tall = null, down: ?[]const f64 = null };
+    /// `in_pieces`: each time what is of it in one of its columns.
+    pub const Many = struct { box: Index, count: u32, tall: ?Sheets.Tall = null, down: ?[]const f64 = null, in_pieces: bool = false };
 
     /// Number `n` of box `box`: how far it is from where the layout has it, and what is seen of that; null: all of it.
-    pub const One = struct { box: Index, n: u32, by: platform.Point, area: ?Rect };
+    pub const One = struct { box: Index, n: u32, by: platform.Point = .{}, area: ?Rect = null, in_pieces: bool = false };
+
+    /// "Such effects are applied per fragment: for example, rotation applied to a fragmented box will calculate a rotation origin for each fragment and independently rotate that fragment around its
+    /// origin" (CSS Fragmentation 3 5.5): the outermost such box that box `index` is in, or is.
+    fn movedInPieces(self: Copies, index: Index) ?Many {
+        const tree = self.tree;
+        if (!tree.any_moved or tree.pieces.count() == 0) return null;
+        var out: ?Many = null;
+        var at = index;
+        while (at != box_tree.none) : (at = tree.get(at).parent) {
+            if (!tree.get(at).isTransformed()) continue;
+            const pieces = tree.piecesOf(at) orelse continue;
+            if (pieces.len > 1) out = .{ .box = at, .count = @intCast(pieces.len), .in_pieces = true };
+        }
+        return out;
+    }
 
     pub fn of(self: Copies, index: Index) ?Many {
+        const sheets = self.sheets orelse return self.movedInPieces(index);
+        return self.onSheets(sheets, index) orelse self.movedInPieces(index);
+    }
+
+    fn onSheets(self: Copies, sheets: *const Sheets, index: Index) ?Many {
         const tree = self.tree;
-        const sheets = self.sheets;
         const has_tall = sheets.tall.count() != 0;
         const has_headers = sheets.headers.count() != 0;
         if (!tree.has_fixed and !has_tall and !has_headers) return null;
@@ -137,13 +158,14 @@ pub const Copies = struct {
     }
 
     pub fn one(self: Copies, many: Many, n: u32) One {
-        const sheets = self.sheets;
+        if (many.in_pieces) return .{ .box = many.box, .n = n, .in_pieces = true };
+        const sheets = self.sheets.?;
         const steps = @as(f64, @floatFromInt(n)) * sheets.step();
         const down = if (many.down) |all| (if (n == 0) 0 else all[n - 1]) else if (many.tall) |tall| steps - (sheets.heightBefore(tall.first + n) - sheets.heightBefore(tall.first)) else steps;
         const by = self.tree.page.rect(.{ .y = down });
         const area: ?Rect = if (many.tall) |tall| area: {
             // (Beside what is printed on it is seen as anything else is that sticks out.)
-            var own = self.sheets.areaOf(tall.first + n);
+            var own = sheets.areaOf(tall.first + n);
             own.x -= platform.max_layout_length;
             own.width += 2 * platform.max_layout_length;
             break :area self.tree.page.rect(own);

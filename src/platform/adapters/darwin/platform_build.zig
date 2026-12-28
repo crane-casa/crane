@@ -316,3 +316,9 @@ pub fn needsStandIns(target: std.Build.ResolvedTarget) bool {
 pub fn addStandIns(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget) void {
     _ = .{ b, module, target };
 }
+
+/// No program of this system is patched (tools/llvm_parts/patched.zig).
+pub fn besidePatched(b: *std.Build, target: std.Build.ResolvedTarget) ?std.Build.LazyPath {
+    _ = .{ b, target };
+    return null;
+}

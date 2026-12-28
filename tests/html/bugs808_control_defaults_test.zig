@@ -63,6 +63,9 @@ fn values() !void {
         .{ "same(['<meter></meter>', '<progress></progress>'], 'display vertical-align block-size box-sizing padding')", "inline-block|-4px|20px|border-box|0px" },
         .{ "[of('<meter></meter>', 'width'), of('<progress></progress>', 'width')].join()", "100px,200px" },
         // One that is not to be used.
+        .{ "same(['<button disabled>x</button>', '<input disabled>', '<input type=submit disabled>', '<select disabled></select>', '<textarea disabled></textarea>'], 'border-top-color')", "rgba(118, 118, 118, 0.3)" },
+        .{ "same(['<button disabled>x</button>', '<input disabled>', '<input type=submit disabled>', '<textarea disabled></textarea>'], 'background-color')", "rgba(239, 239, 239, 0.3)" },
+        .{ "same(['<input type=checkbox disabled>', '<input type=range disabled>'], 'background-color')", "rgba(0, 0, 0, 0)" },
         .{ "same(['<button disabled>x</button>', '<input disabled>', '<input type=submit disabled>', '<select disabled></select>', '<textarea disabled></textarea>'], 'color')", "rgb(128, 128, 128)" },
         // In a dark page.
         .{ "document.documentElement.style.colorScheme = 'dark'; const all = ['<input>', '<textarea></textarea>', '<select></select>', '<button>x</button>'].map(m => of(m, 'border-top-color background-color color')).join(); document.documentElement.style.colorScheme = ''; all", "rgb(133, 133, 133)|rgb(59, 59, 59)|rgb(255, 255, 255),rgb(133, 133, 133)|rgb(59, 59, 59)|rgb(255, 255, 255),rgb(133, 133, 133)|rgb(107, 107, 107)|rgb(255, 255, 255),rgb(255, 255, 255)|rgb(107, 107, 107)|rgb(255, 255, 255)" },

@@ -128,6 +128,21 @@ pub const Matrices = struct {
         }
     }
 
+    /// What piece `n` of box `index` is seen through, which is in several columns: a matrix about that piece, as large as that is (`reachOfPieces`), with the perspective of the box around
+    /// it. (What is in one space with those around it is so in one piece alone.)
+    pub fn ofPiece(self: Matrices, index: Index, n: usize) ?Matrix {
+        const pieces = self.tree.piecesOf(index) orelse return null;
+        const piece = pieces[n];
+        const size: platform.Size = .{ .width = piece.width, .height = piece.height };
+        const both = ask(self.tree, index, size) orelse return null;
+        const at = self.tree.cornerOf(index).at(piece.x, piece.y).scrolled(self.frame.scrolledBy(self.tree, index)).rect(.{ .width = size.width, .height = size.height });
+        const own = about(&both.own, at.x, at.y);
+        var outer = self.tree.get(index).parent;
+        while (outer != box_tree.none and self.tree.get(outer).node.id == 0) outer = self.tree.get(outer).parent;
+        if (outer == box_tree.none) return own;
+        return if (self.around(outer, .contents)) |seen_through| multiply(&seen_through, &own) else own;
+    }
+
     pub const Which = enum { own, contents };
 
     /// One of the two matrices of `index`'s box, about its corner in the plane;
@@ -347,6 +362,7 @@ fn onParent(tree: *const Tree, index: Index, x: f64, y: f64, own: Matrix) Matrix
 /// itself (`reachOfPieces`). So does Firefox 162, and Chrome 160 where it paints and looks for what is at a point; its client rectangles are as here. Safari
 /// 27.3 moves the box in one column, and parts what comes of that. Whoever asks for what is in the box would have to say in which of its pieces that is, for
 /// each such box around it.
+/// (Where it is painted each piece is moved by itself: `Matrices.ofPiece`, sheets.zig `Copies`.)
 fn beginning(tree: *const Tree, index: Index) Point {
     const pieces = tree.piecesOf(index) orelse return .{};
     return .{ .x = pieces[0].x, .y = pieces[0].y };

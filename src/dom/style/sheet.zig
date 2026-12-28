@@ -1259,6 +1259,7 @@ pub const Contents = struct {
             self.folded_names.deinit(allocator);
             self.universal.deinit(allocator);
             self.pseudo.deinit(allocator);
+            self.nested.deinit(allocator);
             self.slotted.deinit(allocator);
             self.part.deinit(allocator);
             self.autofill.deinit(allocator);
