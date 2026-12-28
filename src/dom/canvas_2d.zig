@@ -1160,6 +1160,8 @@ pub fn fillRect(state: *Context2D, x: f64, y: f64, w: f64, h: f64) Allocator.Err
 /// clearRect(x, y, w, h), from its second step on: "Let pixels be the set of pixels in the specified rectangle that also intersect the current clipping region", cleared to
 /// transparent black: of one that it covers in part, that part. Always opaque black where `alpha` is false (4.12.5.1.2).
 pub fn clearRect(state: *Context2D, x: f64, y: f64, w: f64, h: f64) Allocator.Error!void {
+    // Where nothing is, nothing goes: a page may well clear a canvas that it has not drawn on yet.
+    if (state.bitmap.is_blank and state.bitmap.drawing.isEmpty()) return;
     if (isWhole(state, x, y, w, h)) return state.bitmap.clear();
     try state.bitmap.drawing.clearRect(state, .{ x, y, w, h });
     return kept(state);

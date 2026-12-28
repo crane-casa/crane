@@ -1,5 +1,5 @@
-//! What a rectangle, one with round corners, a path and a line are as edges (scan.zig), under a matrix: curves as straight pieces short enough that nobody sees them, and a line as a ribbon for each
-//! segment or curve of it and a piece for each corner and each end, all turned the same way, so that they may lie on one another.
+//! What a rectangle, one with round corners, a path and a line are as edges (scan.zig), under a matrix: curves as straight pieces short enough that nobody sees them, and a line as a ribbon for as
+//! much of it as goes on without a corner, or with one that both sides go around, and a piece for each other corner and each end, all turned the same way, so that they may lie on one another.
 
 const std = @import("std");
 const dl = @import("display_list");
@@ -25,6 +25,45 @@ pub const Path = struct {
             most = .{ .x = @max(most.x, p.x), .y = @max(most.y, p.y) };
         }
         return .of(least.x, least.y, most.x - least.x, most.y - least.y);
+    }
+};
+
+/// A circle, or an ellipse: its middle, from there to where it begins, and to where a quarter of it ends.
+const Circle = struct {
+    middle: P,
+    one: P,
+    other: P,
+
+    /// `path`, where that is all of it: a quarter in each of four curves, as everybody writes a circle. No point of those is `far` from where it is then.
+    fn of(path: Path, far: f64) ?Circle {
+        const quarters = [_]dl.Verb{ .move, .cubic, .cubic, .cubic, .cubic, .close };
+        const count = path.verbs.len;
+        if (path.points.len != 13 or count < 5 or count > 6 or !std.mem.eql(dl.Verb, path.verbs, quarters[0..count])) return null;
+        const points = path.points[0..13];
+        const begins: P = .of(points[0]);
+        const half: P = .of(points[6]);
+        const middle: P = .{ .x = (begins.x + half.x) / 2, .y = (begins.y + half.y) / 2 };
+        const own: Circle = .{ .middle = middle, .one = .{ .x = begins.x - middle.x, .y = begins.y - middle.y }, .other = .{ .x = points[3].x - middle.x, .y = points[3].y - middle.y } };
+        const most = @min(far, @max(@abs(own.one.x) + @abs(own.one.y), @abs(own.other.x) + @abs(own.other.y)) / 1000);
+        if (!(most > 0)) return null;
+        const k = 0.5522848;
+        for (points, [13][2]f64{ .{ 1, 0 }, .{ 1, k }, .{ k, 1 }, .{ 0, 1 }, .{ -k, 1 }, .{ -1, k }, .{ -1, 0 }, .{ -1, -k }, .{ -k, -1 }, .{ 0, -1 }, .{ k, -1 }, .{ 1, -k }, .{ 1, 0 } }) |point, place| {
+            const p = own.at(place[0], place[1]);
+            if (!(@abs(p.x - point.x) <= most and @abs(p.y - point.y) <= most)) return null;
+        }
+        return own;
+    }
+
+    fn at(self: *const Circle, x: f64, y: f64) P {
+        return .{ .x = self.middle.x + x * self.one.x + y * self.other.x, .y = self.middle.y + x * self.one.y + y * self.other.y };
+    }
+
+    /// Of one that is round: how large it is.
+    fn radius(self: *const Circle) ?f64 {
+        const long = geometry.long(self.one.x, self.one.y);
+        const most = long / 1000;
+        const side: f64 = if (self.one.x * self.other.y > self.one.y * self.other.x) 1 else -1;
+        return if (@abs(self.other.x + side * self.one.y) <= most and @abs(self.other.y - side * self.one.x) <= most) long else null;
     }
 };
 
@@ -226,8 +265,57 @@ pub const Pen = struct {
         return if (n >= 1) geometry.up(@min(n, most_pieces)) else 1;
     }
 
+    /// `times` as large as `of` is, and the other way around where that is less than 0. The matrix leaves it an ellipse.
+    fn circle(self: *Pen, of: *const Circle, times: f64) Allocator.Error!void {
+        const m = &self.matrix.m;
+        const middle = self.matrix.apply(of.middle);
+        // Its points lie as much outside of it as the pieces between them are within, so that both have the same area, and what is off in one place is made good beside it: with twice as
+        // far from a point to the next as `flat` says, and three times for one that is not much larger than a pixel, no pixel is off by more than it is at a curve that is cut.
+        const size = @max(geometry.long(of.one.x, of.one.y), geometry.long(of.other.x, of.other.y)) * @abs(times);
+        const n = @max(8, self.piecesOfTurn(size / @as(f64, if (size * self.size < 8) 3 else 2), 1));
+        const angle = 2 * std.math.pi / @as(f64, @floatFromInt(n));
+        const cosine = @cos(angle);
+        const sine = @sin(angle);
+        const far = @abs(times) * @sqrt(angle / sine);
+        const one: P = .{ .x = (m[0] * of.one.x + m[1] * of.one.y) * far, .y = (m[3] * of.one.x + m[4] * of.one.y) * far };
+        const other: P = .{ .x = (m[0] * of.other.x + m[1] * of.other.y) * far, .y = (m[3] * of.other.x + m[4] * of.other.y) * far };
+        const first: P = .{ .x = middle.x + one.x, .y = middle.y + one.y };
+        var x: f64 = 1;
+        var y: f64 = 0;
+        var from = first;
+        for (1..n + 1) |i| {
+            const next = x * cosine - y * sine;
+            y = x * sine + y * cosine;
+            x = next;
+            const to: P = if (i == n) first else .{ .x = middle.x + x * one.x + y * other.x, .y = middle.y + x * one.y + y * other.y };
+            try if (times > 0) self.scan.line(from, to) else self.scan.line(to, from);
+            from = to;
+        }
+    }
+
+    /// Whether that was all of a path, or of a line along one.
+    fn drewCircle(self: *Pen, of: Path, line_: ?*const Line) Allocator.Error!bool {
+        if (!self.is_affine) return false;
+        const own = Circle.of(of, 0.01 / self.size) orelse return false;
+        const most = (@max(geometry.long(own.one.x, own.one.y), geometry.long(own.other.x, own.other.y)) + if (line_) |along| along.width / 2 else 0) * self.size;
+        // (A larger one has more points than a turn may have, and four curves may have as many each.)
+        if (!(most < 2500)) return false;
+        if (line_) |along| {
+            // (Its two ends meet where it begins, and with square ones they would be seen there.)
+            if (along.dashes.len != 0 or (along.cap == .square and of.verbs.len == 5)) return false;
+            const radius = own.radius() orelse return false;
+            const half = along.width / 2;
+            try self.circle(&own, 1 + half / radius);
+            if (half < radius) try self.circle(&own, half / radius - 1);
+        } else try self.circle(&own, 1);
+        self.parts += 1;
+        self.is_ring = true;
+        return true;
+    }
+
     /// A path, each part of it closed.
     pub fn path(self: *Pen, of: Path) Allocator.Error!void {
+        if (try self.drewCircle(of, null)) return;
         if (of.points.len != 0) self.lookAt(.of(of.points[0]));
         var flattener: Flattener = .{ .path = of, .pen = self };
         while (flattener.next()) |step| switch (step) {
@@ -239,21 +327,19 @@ pub const Pen = struct {
     }
 
     /// A line along a path.
-    pub fn stroke(self: *Pen, of: Path, with: *const Line, scratch: Allocator) Allocator.Error!void {
-        if (!(with.width > 0) or !std.math.isFinite(with.width)) return;
+    pub fn stroke(self: *Pen, of: Path, with: *const Line, room: *Room) Allocator.Error!void {
+        if (!(with.width > 0) or !std.math.isFinite(with.width) or try self.drewCircle(of, with)) return;
         if (of.points.len != 0) self.lookAt(.of(of.points[0]));
-        var stroker: Stroker = .{ .pen = self, .line = with, .half = with.width / 2, .points = .empty, .scratch = scratch };
-        defer stroker.points.deinit(scratch);
-        defer stroker.dash.deinit(scratch);
-        defer stroker.sides.deinit(scratch);
+        var stroker: Stroker = .{ .pen = self, .line = with, .half = with.width / 2, .room = room };
+        room.points.clearRetainingCapacity();
         var flattener: Flattener = .{ .path = of, .pen = self, .has_ends = with.dashes.len != 0 };
         while (flattener.next()) |step| switch (step) {
             .move => |p| {
                 try stroker.end(false);
-                try stroker.points.append(scratch, .{ .p = p });
+                try room.points.append(room.allocator, .{ .p = p });
             },
             .line => |p| {
-                const last = &stroker.points.items[stroker.points.items.len - 1];
+                const last = &room.points.items[room.points.items.len - 1];
                 const is_end = flattener.done == flattener.count;
                 if (last.p.eql(p)) {
                     last.is_within = last.is_within and !is_end;
@@ -266,7 +352,7 @@ pub const Pen = struct {
                         last.is_within = true;
                     };
                 }
-                try stroker.points.append(scratch, .{ .p = p, .is_within = !is_end, .arrives = if (is_end) flattener.tangent(true) else flattener.wayThere() });
+                try room.points.append(room.allocator, .{ .p = p, .is_within = !is_end, .arrives = if (is_end) flattener.tangent(true) else flattener.wayThere() });
             },
             .close => try stroker.end(true),
         };
@@ -382,16 +468,28 @@ const Flattener = struct {
     }
 };
 
+/// What lines are made in, one after the other: a chart has hundreds.
+pub const Room = struct {
+    allocator: Allocator,
+    /// The part that is being read, no two of them the same one after the other.
+    points: std.ArrayList(Stroker.Point) = .empty,
+    dash: std.ArrayList(Stroker.Point) = .empty,
+    /// The left side of what is being drawn, for the way back.
+    sides: std.ArrayList(P) = .empty,
+
+    pub fn deinit(self: *Room) void {
+        self.points.deinit(self.allocator);
+        self.dash.deinit(self.allocator);
+        self.sides.deinit(self.allocator);
+        self.* = undefined;
+    }
+};
+
 const Stroker = struct {
     pen: *Pen,
     line: *const Line,
     half: f64,
-    /// The part that is being read, no two of them the same one after the other.
-    points: std.ArrayList(Point),
-    dash: std.ArrayList(Point) = .empty,
-    /// The left side of what is being drawn, for the way back.
-    sides: std.ArrayList(P) = .empty,
-    scratch: Allocator,
+    room: *Room,
 
     const Point = struct {
         p: P,
@@ -406,12 +504,12 @@ const Stroker = struct {
     const most_dashes = 100_000;
 
     fn end(self: *Stroker, is_closed: bool) Allocator.Error!void {
-        defer self.points.clearRetainingCapacity();
-        const count = self.points.items.len;
+        defer self.room.points.clearRetainingCapacity();
+        const count = self.room.points.items.len;
         if (count == 0) return;
-        if (is_closed and count > 1 and self.points.items[0].p.eql(self.points.items[count - 1].p)) self.points.items[0].arrives = self.points.pop().?.arrives;
+        if (is_closed and count > 1 and self.room.points.items[0].p.eql(self.room.points.items[count - 1].p)) self.room.points.items[0].arrives = self.room.points.pop().?.arrives;
         if (self.line.dashes.len != 0 and try self.dashed(is_closed)) return;
-        try self.part(self.points.items, is_closed);
+        try self.part(self.room.points.items, is_closed);
     }
 
     /// Along the line, dash after dash. False where that would be too many.
@@ -419,20 +517,20 @@ const Stroker = struct {
         const dashes = self.line.dashes;
         var sum: f64 = 0;
         for (dashes) |d| sum += d;
-        if (is_closed) try self.points.append(self.scratch, self.points.items[0]);
-        const points = self.points.items;
+        if (is_closed) try self.room.points.append(self.room.allocator, self.room.points.items[0]);
+        const points = self.room.points.items;
         var length: f64 = 0;
         for (points[0 .. points.len - 1], points[1..]) |a, b| length += geometry.long(b.p.x - a.p.x, b.p.y - a.p.y);
         if (!(sum > 0) or !(length / sum * @as(f64, @floatFromInt(dashes.len)) < most_dashes)) {
-            if (is_closed) _ = self.points.pop();
+            if (is_closed) _ = self.room.points.pop();
             return false;
         }
         var k: usize = 0;
         var into = @mod(self.line.dash_offset, sum);
         while (into >= dashes[k] and into > 0) : (k = (k + 1) % dashes.len) into -= dashes[k];
         var left = dashes[k] - into;
-        self.dash.clearRetainingCapacity();
-        if (k % 2 == 0) try self.dash.append(self.scratch, points[0]);
+        self.room.dash.clearRetainingCapacity();
+        if (k % 2 == 0) try self.room.dash.append(self.room.allocator, points[0]);
         for (points[0 .. points.len - 1], points[1..]) |from, to| {
             const a = from.p;
             const b = to.p;
@@ -444,11 +542,11 @@ const Stroker = struct {
                 if (k % 2 == 0) {
                     try self.further(.{ .p = p });
                     // (A dash of no length is a dot with the direction of the line.)
-                    if (self.dash.items.len == 1) try self.dot(p, .{ .x = (b.x - a.x) / long, .y = (b.y - a.y) / long }) else try self.part(self.dash.items, false);
-                    self.dash.clearRetainingCapacity();
+                    if (self.room.dash.items.len == 1) try self.dot(p, .{ .x = (b.x - a.x) / long, .y = (b.y - a.y) / long }) else try self.part(self.room.dash.items, false);
+                    self.room.dash.clearRetainingCapacity();
                 } else {
-                    self.dash.clearRetainingCapacity();
-                    try self.dash.append(self.scratch, .{ .p = p });
+                    self.room.dash.clearRetainingCapacity();
+                    try self.room.dash.append(self.room.allocator, .{ .p = p });
                 }
                 k = (k + 1) % dashes.len;
                 left = dashes[k];
@@ -456,7 +554,7 @@ const Stroker = struct {
             left -= long - done;
             if (k % 2 == 0) try self.further(to);
         }
-        if (k % 2 == 0 and self.dash.items.len > 1) try self.part(self.dash.items, false);
+        if (k % 2 == 0 and self.room.dash.items.len > 1) try self.part(self.room.dash.items, false);
         return true;
     }
 
@@ -474,8 +572,8 @@ const Stroker = struct {
     }
 
     fn further(self: *Stroker, point: Point) Allocator.Error!void {
-        const items = self.dash.items;
-        if (items.len == 0 or !items[items.len - 1].p.eql(point.p)) try self.dash.append(self.scratch, point);
+        const items = self.room.dash.items;
+        if (items.len == 0 or !items[items.len - 1].p.eql(point.p)) try self.room.dash.append(self.room.allocator, point);
     }
 
     /// The line through `points`: a piece for each segment, each corner and each end.
@@ -502,7 +600,7 @@ const Stroker = struct {
             const long = geometry.long(other.p.x - one.p.x, other.p.y - one.p.y);
             const is_last = i + 1 == segments;
             const following: ?P = if (other.is_within) direction(other.p, points[(i + 2) % n].p) else null;
-            const out = if (one.is_within and before != null) joint(before.?, way, half, @min(long, length)) else null;
+            const out = if (before == null) null else if (one.is_within) joint(before.?, way, half, @min(long, length)) else if (i != 0) self.mitred(one, before.?, way, @min(long, length)) else null;
             const goes_back = (one.is_within and before != null and out == null) or
                 (following != null and joint(way, following.?, half, @min(long, geometry.long(points[(i + 2) % n].p.x - other.p.x, points[(i + 2) % n].p.y - other.p.y))) == null);
             const begins = if (one.is_within) one.arrives orelse between(before orelse way, way) else one.leaves orelse way;
@@ -529,20 +627,20 @@ const Stroker = struct {
             if (is_open and out != null) {
                 // On along a curve: the two sides go on where they meet.
                 try self.pen.line(.{ .x = one.p.x + out.?.x, .y = one.p.y + out.?.y });
-                try self.sides.append(self.scratch, .{ .x = one.p.x - out.?.x, .y = one.p.y - out.?.y });
+                try self.room.sides.append(self.room.allocator, .{ .x = one.p.x - out.?.x, .y = one.p.y - out.?.y });
             } else {
                 if (is_open) try self.endRibbon(one.p, arrived.?, 0);
                 if (arrived) |in| try self.turnAt(one, in, before.?, way, begins);
                 const back: f64 = if (!is_closed and i == 0) more else 0;
                 const from: P = .{ .x = one.p.x - begins.x * back, .y = one.p.y - begins.y * back };
-                self.sides.clearRetainingCapacity();
-                try self.sides.append(self.scratch, .{ .x = from.x - begins.y * half, .y = from.y + begins.x * half });
-                try self.pen.move(self.sides.items[0]);
+                self.room.sides.clearRetainingCapacity();
+                try self.room.sides.append(self.room.allocator, .{ .x = from.x - begins.y * half, .y = from.y + begins.x * half });
+                try self.pen.move(self.room.sides.items[0]);
                 try self.pen.line(.{ .x = from.x + begins.y * half, .y = from.y - begins.x * half });
                 if (back != 0) {
                     // Straight as far as the line itself, whatever way it goes from there.
                     try self.pen.line(.{ .x = one.p.x + begins.y * half, .y = one.p.y - begins.x * half });
-                    try self.sides.append(self.scratch, .{ .x = one.p.x - begins.y * half, .y = one.p.y + begins.x * half });
+                    try self.room.sides.append(self.room.allocator, .{ .x = one.p.x - begins.y * half, .y = one.p.y + begins.x * half });
                 }
                 is_open = true;
             }
@@ -601,20 +699,21 @@ const Stroker = struct {
         for ([_]f64{ half, -half }) |side| try self.sector(middle, a, side - s, side - t, angle);
     }
 
-    /// Around `middle`, from `first` along `a` to `last` along the same turned by `angle`.
+    /// Around `middle`, from `first` along `a` to `last` along the same turned by `angle`, which is less than half a turn; both on the same side of it. In one piece, so that a row has two edges
+    /// of it, however many there are: a line may be wider than anything, and has this again for each piece of a curve.
     fn sector(self: *Stroker, middle: P, a: P, first: f64, last: f64, angle: f64) Allocator.Error!void {
         const n = self.pen.piecesOfTurn(@max(@abs(first), @abs(last)), @abs(angle) / (2 * std.math.pi));
-        const step = angle / @as(f64, @floatFromInt(n));
-        var from: P = .{ .x = middle.x + a.x * first, .y = middle.y + a.y * first };
-        for (1..n + 1) |k| {
-            const part_of = @as(f64, @floatFromInt(k)) / @as(f64, @floatFromInt(n));
-            const c = @cos(step * @as(f64, @floatFromInt(k)));
-            const d = @sin(step * @as(f64, @floatFromInt(k)));
-            const far = first + (last - first) * part_of;
-            const to: P = .{ .x = middle.x + (a.x * c - a.y * d) * far, .y = middle.y + (a.x * d + a.y * c) * far };
-            try self.piece(&.{ middle, from, to });
-            from = to;
+        const count: f64 = @floatFromInt(n);
+        try self.pen.move(middle);
+        for (0..n + 1) |i| {
+            // (Turned as all pieces are.)
+            const k: f64 = @floatFromInt(if (angle >= 0) i else n - i);
+            const c = @cos(angle * k / count);
+            const d = @sin(angle * k / count);
+            const far = first + (last - first) * k / count;
+            try self.pen.line(.{ .x = middle.x + (a.x * c - a.y * d) * far, .y = middle.y + (a.x * d + a.y * c) * far });
         }
+        return self.pen.close();
     }
 
     /// Half of what is between the two sides of a line where it goes from one direction to another, to its right. Null: it turns so much there, against how long the pieces beside it
@@ -631,6 +730,14 @@ const Stroker = struct {
         return .{ .x = y * far, .y = -x * far };
     }
 
+    /// The same at a corner that somebody drew between two straight pieces, where a tip and what is between the two sides are one: a chart's line has hundreds of those.
+    fn mitred(self: *const Stroker, point: *const Point, in: P, on: P, length: f64) ?P {
+        if (self.line.join != .miter or self.line.miter_limit < 1.16 or point.arrives != null or point.leaves != null) return null;
+        // On its inner side it takes so much of both pieces, each of which may have another corner like it.
+        const turn = @abs(in.x * on.y - in.y * on.x);
+        return if (2 * self.half * turn <= length * (1 + in.x * on.x + in.y * on.y)) joint(in, on, self.half, std.math.inf(f64)) else null;
+    }
+
     /// The end of a ribbon, across `way`: in `point`, or so much farther.
     fn endRibbon(self: *Stroker, point: P, way: P, more: f64) Allocator.Error!void {
         const to: P = .{ .x = point.x + way.x * more, .y = point.y + way.y * more };
@@ -638,10 +745,10 @@ const Stroker = struct {
         try self.pen.line(.{ .x = to.x + way.y * self.half, .y = to.y - way.x * self.half });
         try self.pen.line(.{ .x = to.x - way.y * self.half, .y = to.y + way.x * self.half });
         if (more != 0) try self.pen.line(.{ .x = point.x - way.y * self.half, .y = point.y + way.x * self.half });
-        var i = self.sides.items.len;
+        var i = self.room.sides.items.len;
         while (i > 1) {
             i -= 1;
-            try self.pen.line(self.sides.items[i]);
+            try self.pen.line(self.room.sides.items[i]);
         }
         try self.pen.close();
     }
@@ -750,22 +857,26 @@ test "what is behind who looks is cut off, and a part that is there is closed" {
 
 test "a dash of nothing ends, and very many are none" {
     const testing = std.testing;
+    var room: Room = .{ .allocator = testing.allocator };
+    defer room.deinit();
     var scan: Scan = .{ .allocator = testing.allocator };
     defer scan.deinit();
     var pen: Pen = .init(&scan, &.identity);
     scan.begin(.{ .right = 100, .bottom = 10 });
     const path: Path = .{ .verbs = &.{ .move, .line }, .points = &.{ .{ .x = 0, .y = 5 }, .{ .x = 100, .y = 5 } } };
-    try pen.stroke(path, &.{ .width = 2, .dashes = &.{ 1e-7, 1e-7 } }, testing.allocator);
+    try pen.stroke(path, &.{ .width = 2, .dashes = &.{ 1e-7, 1e-7 } }, &room);
     try testing.expectEqual(1, scan.edges.items.len);
     scan.begin(.{ .right = 100, .bottom = 10 });
-    try pen.stroke(path, &.{ .width = 2, .dashes = &.{ 0, 10 }, .dash_offset = -3 }, testing.allocator);
+    try pen.stroke(path, &.{ .width = 2, .dashes = &.{ 0, 10 }, .dash_offset = -3 }, &room);
     try testing.expectEqual(0, scan.edges.items.len);
-    try pen.stroke(path, &.{ .width = 2, .dashes = &.{ 0, 10 }, .cap = .square }, testing.allocator);
+    try pen.stroke(path, &.{ .width = 2, .dashes = &.{ 0, 10 }, .cap = .square }, &room);
     try testing.expectEqual(20, scan.edges.items.len);
 }
 
 test "a line wider than anything has no more edges in a row for how wide it is" {
     const testing = std.testing;
+    var room: Room = .{ .allocator = testing.allocator };
+    defer room.deinit();
     var scan: Scan = .{ .allocator = testing.allocator };
     defer scan.deinit();
     const verbs = [_]dl.Verb{ .move, .cubic, .quad, .close };
@@ -773,7 +884,7 @@ test "a line wider than anything has no more edges in a row for how wide it is" 
     for ([_]f64{ 1e3, 1e6, 1e9, 1e20 }) |width| {
         var pen: Pen = .init(&scan, &.identity);
         scan.begin(.{ .right = 24, .bottom = 24 });
-        try pen.stroke(.{ .verbs = &verbs, .points = &points }, &.{ .width = width, .cap = .round, .join = .bevel }, testing.allocator);
+        try pen.stroke(.{ .verbs = &verbs, .points = &points }, &.{ .width = width, .cap = .round, .join = .bevel }, &room);
         // The curves have a thousand pieces.
         try testing.expect(scan.edges.items.len < 20_000);
         var told: Told = .{};
@@ -825,6 +936,8 @@ test "a round shape, and the line around one, is only its sums, and is what it i
     const random = prng.random();
     var scan: Scan = .{ .allocator = allocator };
     defer scan.deinit();
+    var room: Room = .{ .allocator = allocator };
+    defer room.deinit();
     var simple = [2]usize{ 0, 0 };
     for (0..600) |turn| {
         const wide = 0.3 + random.float(f32) * 24;
@@ -859,7 +972,7 @@ test "a round shape, and the line around one, is only its sums, and is what it i
         for (&both, 0..) |*told, i| {
             scan.begin(.{ .right = 64, .bottom = 62 });
             var pen: Pen = .init(&scan, &turned);
-            if (is_line) try pen.stroke(path, &line, allocator) else try pen.path(path);
+            if (is_line) try pen.stroke(path, &line, &room) else try pen.path(path);
             scan.is_simple = i == 0 and pen.isSimple();
             if (scan.is_simple) simple[@intFromBool(is_line)] += 1;
             try scan.finish(.nonzero, told);
@@ -874,4 +987,113 @@ test "a round shape, and the line around one, is only its sums, and is what it i
     // Half of them are fills, of which all are round; and a line is where it is not wider than a bend: one of twelve (2,555 of 30,000).
     try std.testing.expectEqual(300, simple[0]);
     try std.testing.expect(simple[1] > 0);
+}
+
+/// How far two pictures of what a pen draws are from one another where they are most so, of 255: `draw` with false and with true.
+fn apart(scan: *Scan, matrix: *const Matrix, context: anytype, comptime draw: fn (@TypeOf(context), *Pen, bool) Allocator.Error!void) !u8 {
+    var both: [2]Told = .{ .{}, .{} };
+    for (&both, 0..) |*told, i| {
+        scan.begin(.{ .right = 64, .bottom = 62 });
+        var pen: Pen = .init(scan, matrix);
+        try draw(context, &pen, i == 1);
+        scan.is_simple = pen.isSimple();
+        try scan.finish(.nonzero, told);
+    }
+    var most: u8 = 0;
+    for (both[0].amounts, both[1].amounts) |a, b| most = @max(most, @max(a, b) - @min(a, b));
+    return most;
+}
+
+test "a circle that is drawn as one is what its four curves are, and so is the line around it" {
+    var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    const random = prng.random();
+    var scan: Scan = .{ .allocator = std.testing.allocator };
+    defer scan.deinit();
+    var room: Room = .{ .allocator = std.testing.allocator };
+    defer room.deinit();
+    const Drawn = struct {
+        path: Path,
+        line: ?Line,
+        room: *Room,
+
+        fn draw(self: *const @This(), pen: *Pen, is_other: bool) Allocator.Error!void {
+            // With a part more, of nothing, it is no circle to anybody.
+            const count = self.path.verbs.len - @intFromBool(!is_other);
+            const of: Path = .{ .verbs = self.path.verbs[0..count], .points = self.path.points[0..if (is_other) 14 else 13] };
+            if (Circle.of(of, 0.01) == null and !is_other) return error.OutOfMemory;
+            return if (self.line) |*line| pen.stroke(of, line, self.room) else pen.path(of);
+        }
+    };
+    for (0..400) |turn| {
+        const begins = random.float(f64) * 7;
+        const size = 0.5 + random.float(f64) * 20;
+        const side: f64 = if (random.boolean()) 1 else -1;
+        const middle: P = .{ .x = random.float(f64) * 64, .y = random.float(f64) * 64 };
+        const own: Circle = .{ .middle = middle, .one = .{ .x = size * @cos(begins), .y = size * @sin(begins) }, .other = .{ .x = -side * size * @sin(begins), .y = side * size * @cos(begins) } };
+        const k = 0.5522848;
+        var points: [14]dl.Point = undefined;
+        for (&points, [14][2]f64{ .{ 1, 0 }, .{ 1, k }, .{ k, 1 }, .{ 0, 1 }, .{ -k, 1 }, .{ -1, k }, .{ -1, 0 }, .{ -1, -k }, .{ -k, -1 }, .{ 0, -1 }, .{ k, -1 }, .{ 1, -k }, .{ 1, 0 }, .{ 0, 0 } }) |*to, at| {
+            const p = own.at(at[0], at[1]);
+            to.* = .{ .x = @floatCast(p.x), .y = @floatCast(p.y) };
+        }
+        const verbs = [_]dl.Verb{ .move, .cubic, .cubic, .cubic, .cubic, .close, .move };
+        const drawn: Drawn = .{ .path = .{ .verbs = &verbs, .points = &points }, .line = if (turn % 2 == 0) null else .{ .width = 0.5 + random.float(f64) * 12 }, .room = &room };
+        const flattened: Matrix = .{ .m = .{ 1, 0.3, 0, 0, 0.6, 5, 0, 0, 1 } };
+        const most = try apart(&scan, if (turn % 3 == 0) &flattened else &.identity, &drawn, Drawn.draw);
+        // (Each of the two is within a fortieth of a pixel of the round one, which is 6 of 255; and where the thinnest bend of an ellipse is cut to a point, or a line has next to nothing within it, more than twice that.)
+        if (most <= 16) continue;
+        std.debug.print("{d}: {d} at {any}, {any}\n", .{ turn, most, own, drawn.line });
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "the corners of a line of straight pieces are what they are with each piece on its own" {
+    var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    const random = prng.random();
+    var scan: Scan = .{ .allocator = std.testing.allocator };
+    defer scan.deinit();
+    var room: Room = .{ .allocator = std.testing.allocator };
+    defer room.deinit();
+    const Drawn = struct {
+        points: []const dl.Point,
+        line: Line,
+        room: *Room,
+
+        fn draw(self: *const @This(), pen: *Pen, is_other: bool) Allocator.Error!void {
+            const verbs = [_]dl.Verb{.move} ++ @as([15]dl.Verb, @splat(.line));
+            if (!is_other) return pen.stroke(.{ .verbs = verbs[0..self.points.len], .points = self.points }, &self.line, self.room);
+            const half = self.line.width / 2;
+            for (0..self.points.len - 1) |i| {
+                const a: P = .of(self.points[i]);
+                const b: P = .of(self.points[i + 1]);
+                const way = direction(a, b) orelse continue;
+                const x = -way.y * half;
+                const y = way.x * half;
+                try pen.polygon(&.{ .{ .x = a.x - x, .y = a.y - y }, .{ .x = b.x - x, .y = b.y - y }, .{ .x = b.x + x, .y = b.y + y }, .{ .x = a.x + x, .y = a.y + y } });
+                if (i + 2 == self.points.len) break;
+                const next = direction(b, .of(self.points[i + 2])) orelse continue;
+                // The tip, as far out as the miter is long: HTML 4.12.5.1.2 and SVG 2 13.5.6.
+                const turn = way.x * next.y - way.y * next.x;
+                const cosine = way.x * next.x + way.y * next.y;
+                if (@abs(turn) < 1e-9 or 2 > (1 + cosine) * self.line.miter_limit * self.line.miter_limit) continue;
+                const side: f64 = if (turn > 0) half else -half;
+                const one: P = .{ .x = b.x + way.y * side, .y = b.y - way.x * side };
+                const other: P = .{ .x = b.x + next.y * side, .y = b.y - next.x * side };
+                const tip: P = .{ .x = b.x + (way.y + next.y) * side / (1 + cosine), .y = b.y - (way.x + next.x) * side / (1 + cosine) };
+                try if (turn > 0) pen.polygon(&.{ b, one, tip, other }) else pen.polygon(&.{ b, other, tip, one });
+            }
+        }
+    };
+    for (0..400) |turn| {
+        var points: [12]dl.Point = undefined;
+        const step = random.float(f32) * 6;
+        for (&points, 0..) |*to, i| to.* = .{ .x = 3 + @as(f32, @floatFromInt(i)) * step, .y = 30 + (random.float(f32) - 0.5) * 20 * random.float(f32) };
+        // (A limit that no corner is over, for one that is would be cut off.)
+        const drawn: Drawn = .{ .points = points[0 .. 2 + random.uintLessThan(usize, 11)], .line = .{ .width = 0.3 + random.float(f64) * 5, .miter_limit = 1000 }, .room = &room };
+        const most = try apart(&scan, &.identity, &drawn, Drawn.draw);
+        // (A row that is cut at many places is off by one of its 32 pieces.)
+        if (most <= 8) continue;
+        std.debug.print("{d}: {d}, {any} wide {d}\n", .{ turn, most, drawn.points, drawn.line.width });
+        return error.TestUnexpectedResult;
+    }
 }

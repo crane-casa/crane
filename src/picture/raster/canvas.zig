@@ -174,6 +174,7 @@ pub const Canvas = struct {
     /// Goes with the command that needed it.
     scratch: std.heap.ArenaAllocator,
     letter: glyphs.Outline = .{},
+    room: shapes.Room,
     /// So many pixels more has every sheet around what is seen of it: for backdrop filters on it, which bring in what is beside them.
     margin: i32 = 0,
     /// Whether what is drawn has a backdrop filter, for which some sheets are alone (`dl.Layer.BackdropRoot`).
@@ -189,6 +190,7 @@ pub const Canvas = struct {
             .allocator = allocator,
             .now = .{ .matrix = .identity, .clip = .{ .box = box.within(box) }, .sheet = .{ .box = box, .pixels = bitmap.pixels } },
             .scan = .{ .allocator = allocator },
+            .room = .{ .allocator = allocator },
             .scratch = .init(allocator),
         };
         errdefer out.deinit();
@@ -204,6 +206,7 @@ pub const Canvas = struct {
         }
         self.stack.deinit(self.allocator);
         self.scan.deinit();
+        self.room.deinit();
         self.scratch.deinit();
         self.letter.deinit(self.allocator);
         self.allocator.free(self.amounts);
@@ -472,11 +475,56 @@ pub const Canvas = struct {
             if (all.isEmpty()) return;
             var brush = try self.brushOf(paint, all) orelse return;
             return brush.run(all.top, all.height(), all.left, all.right, 255);
-        };
+        } else if (paint == .color and self.now.matrix.keepsRectangles()) return self.fillBetween(&shape.rect, box, paint);
         self.scan.begin(box);
         try self.addRoundRect(shape, edges);
         return self.fillScan(.nonzero, paint);
     }
+
+    /// A rectangle whose sides are between pixels, in one colour, as far as it is in `box`: a pixel at a side has as much of it as is on that pixel. The scan would say the same, and
+    /// needs more for it than for the pixels.
+    fn fillBetween(self: *Canvas, rect: *const dl.Rect, box: Box, paint: Paint) Allocator.Error!void {
+        const m = &self.now.matrix;
+        const a = m.apply(.{ .x = rect.x, .y = rect.y });
+        const b = m.apply(.{ .x = @as(f64, rect.x) + rect.width, .y = @as(f64, rect.y) + rect.height });
+        const columns: Stretches = .between(@min(a.x, b.x), @max(a.x, b.x), box.left, box.right);
+        const rows: Stretches = .between(@min(a.y, b.y), @max(a.y, b.y), box.top, box.bottom);
+        var brush = try self.brushOf(paint, box) orelse return;
+        for (rows.all[0..rows.count]) |*down| for (columns.all[0..columns.count]) |*across| {
+            const amount = pixels.byteOf(down.much * across.much);
+            if (amount != 0) brush.run(down.from, @intCast(down.to - down.from), across.from, across.to, amount);
+        };
+    }
+
+    /// The pixels in one direction that a side of a rectangle is on: the one that it begins in, those that it is all over, and the one that it ends in.
+    const Stretches = struct {
+        all: [3]struct { from: i32, to: i32, much: f32 } = undefined,
+        count: usize = 0,
+
+        /// From `a` to `b`, of `first` to `end`.
+        fn between(a: f64, b: f64, first: i32, end: i32) Stretches {
+            const from = @max(a, @as(f64, @floatFromInt(first)));
+            const to = @min(b, @as(f64, @floatFromInt(end)));
+            var out: Stretches = .{};
+            if (!(from < to)) return out;
+            const begins = @floor(from);
+            const ends = @floor(to);
+            if (begins == ends) {
+                out.add(begins, begins + 1, to - from);
+                return out;
+            }
+            const inner = @ceil(from);
+            if (from > begins) out.add(begins, inner, inner - from);
+            if (ends > inner) out.add(inner, ends, 1);
+            if (to > ends) out.add(ends, ends + 1, to - ends);
+            return out;
+        }
+
+        fn add(self: *Stretches, from: f64, to: f64, much: f64) void {
+            self.all[self.count] = .{ .from = @intFromFloat(from), .to = @intFromFloat(to), .much = @floatCast(much) };
+            self.count += 1;
+        }
+    };
 
     /// What is between two of them.
     pub fn fillRing(self: *Canvas, outer: *const dl.RoundRect, inner: *const dl.RoundRect, paint: Paint) Allocator.Error!void {
@@ -505,7 +553,7 @@ pub const Canvas = struct {
         if (box.isEmpty()) return;
         self.scan.begin(box);
         var pen: Pen = .init(&self.scan, &self.now.matrix);
-        try pen.stroke(path, line, self.allocator);
+        try pen.stroke(path, line, &self.room);
         self.scan.is_simple = pen.isSimple();
         return self.fillScan(.nonzero, paint);
     }
@@ -664,7 +712,7 @@ pub const Canvas = struct {
             self.now.sheet.ready(box);
             self.scan.begin(box);
             var pen: Pen = .init(&self.scan, &m.moved(place.x, y));
-            if (run.outline > 0) try pen.stroke(path, &line, self.allocator) else try pen.path(path);
+            if (run.outline > 0) try pen.stroke(path, &line, &self.room) else try pen.path(path);
             try self.scan.finish(.nonzero, &brush);
         }
     }
@@ -782,6 +830,11 @@ const Brush = struct {
 
     pub fn run(self: *Brush, y: i32, rows: usize, from: i32, to: i32, amount: u8) void {
         const clip = self.canvas.now.clip.mask;
+        if (clip == null and self.source == .solid) {
+            const much = self.muchOf(amount);
+            const solid = self.source.solid;
+            return pixels.fillBlock(self.canvas.now.sheet.block(y, rows, from, to), self.canvas.now.sheet.box.width(), @intCast(to - from), rows, if (much == 255) solid else solid.times(much));
+        }
         for (0..rows) |i| {
             const at = y + @as(i32, @intCast(i));
             const through = clip orelse {
@@ -816,10 +869,14 @@ const Brush = struct {
         }
     }
 
+    fn muchOf(self: *const Brush, amount: u8) u8 {
+        return if (self.amount == 255) amount else if (amount == 255) self.amount else @intCast((@as(u32, amount) * self.amount + 127) / 255);
+    }
+
     /// One row, `amount` of it, and of each pixel as much as `amounts` says.
     fn lay(self: *Brush, y: i32, from: i32, to: i32, amount: u8, amounts: ?[]const u8) void {
         const row = self.canvas.now.sheet.row(y, from, to);
-        const much = if (self.amount == 255) amount else if (amount == 255) self.amount else @as(u8, @intCast((@as(u32, amount) * self.amount + 127) / 255));
+        const much = self.muchOf(amount);
         const colors: pixels.Pixels = self.canvas.colors[0..row.len];
         const own: pixels.Read = switch (self.source) {
             .solid => |solid| {
