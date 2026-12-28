@@ -2054,7 +2054,7 @@ fn nextIn(walk: *document_internals.LiveObjects.Walk, nodes: []const *runtime.In
     return switch (nodes.len) {
         0 => null,
         inline 1...range_boundaries.Places.most => |n| nextInOf(n, walk, nodes[0..n]),
-        else => unreachable,
+        else => invariant.fail(@src(), "a pass over ranges was given more nodes than Places holds"),
     };
 }
 
