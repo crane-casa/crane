@@ -417,6 +417,10 @@ pub const ApplyItem = struct {
         // the nearest one that shows it (JointHistory.nearestStepOf, as
         // browsers do), asked now that the traversals queued before have run.
         if (self.api) |api| {
+            // STATED DEVIATION ([ruling train-184]; docs/deviations.md; GitHub #1896): another traversal, asked for before this one, went to the same entry, and its navigate event took this one's promises, which are
+            // answered with it. In HTML this one goes there again: it fires a second navigate event, and where the first one's precommit handlers are still awaited that ends it, and with it
+            // the promises. In Chrome 160 and Firefox 162 the two are one.
+            if (!api.waits(api.context)) return .done;
             const target_she = history.entryByKey(self.api_navigable, &api.key);
             const active = history.activeEntry(self.api_navigable);
             if (target_she == null or target_she == active) {
@@ -425,8 +429,6 @@ pub const ApplyItem = struct {
                 return .done;
             }
             self.target = .{ .step = history.nearestStepOf(target_she.?) };
-            self.api = null;
-            api.drop(api.context);
         }
 
         // Step 2: "Let targetStep be the result of getting the used step
@@ -546,6 +548,14 @@ pub const ApplyItem = struct {
         }
 
         if (self.goesWithADocument()) return .done;
+
+        // A navigation API traversal whose navigable shows the target's step already - what the document has shown since is not listed yet - fires no navigate event, which would take its
+        // promises over. It is as if it had found its entry the active one (12.3, above): a promise that nobody settles any more is given to every later traversal to that entry
+        // ("perform a navigation API traversal" step 6), which then goes nowhere.
+        if (self.api) |api| {
+            self.api = null;
+            if (self.changeOf(self.api_navigable) == null) api.reject(api.context) else api.drop(api.context);
+        }
 
         // Step 5: "If checkForCancelation is true, and the result of checking
         // if unloading is canceled given navigablesCrossingDocuments,
@@ -1061,7 +1071,22 @@ fn append(top: *BrowsingContext, self: *ApplyItem) void {
         self.item.destroy(&self.item);
         return;
     };
-    _ = queue.append(&self.item);
+    // STATED DEVIATION ([ruling train-184]; docs/deviations.md; GitHub #1896): "commit a navigate event" step 7.2 appends the resumption of a traversal that was intercepted, behind whatever the page has asked
+    // for since that traversal. A second traversal then fires its navigate event before the first has committed: its promises were those that the first one's commit settled, with the
+    // wrong entry, and the first one's were settled by nobody. In Chrome 160 and Firefox 162 the first commits at its own navigate event. So it does here, before anything else has its turn.
+    _ = if (self.resumed) queue.appendNext(&self.item) else queue.append(&self.item);
+}
+
+/// Whether the traversal that has its turn takes `navigable` to the entry `entry_id` in the document that it shows: the navigate event for it is being fired or has been, and the entry is not the
+/// active one yet.
+pub fn takesTo(navigable: *BrowsingContext, entry_id: u64) bool {
+    const queue = navigable.getTop().traversal_queue orelse return false;
+    const item = queue.running orelse return false;
+    if (item.run != &ApplyItem.run) return false;
+    const self: *ApplyItem = @fieldParentPtr("item", item);
+    if (self.kind != .traverse or self.gave_way) return false;
+    const change = self.changeOf(navigable.id) orelse return false;
+    return change.target_entry == entry_id and change.same_document and !change.given_up;
 }
 
 /// "Append session history traversal steps" to `top`'s queue: a traversal

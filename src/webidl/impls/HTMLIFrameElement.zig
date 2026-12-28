@@ -7576,6 +7576,14 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     // The navigation observer: a same-document navigation (CDP
     // navigatedWithinDocument).
     if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment, .initiator = if (options.user_involvement == .browser_ui) .browser_ui else .document } } });
+    // Steps 17-18: "Append the following session history synchronous
+    // navigation steps involving navigable to traversable: finalize a
+    // same-document navigation" (lane nav2 E). Deviation, stated ([ruling
+    // train-181], docs/deviations.md, GitHub #1896): before step 15, whose
+    // currententrychange and popstate run script, so that a traversal which a
+    // handler asks for is in the queue behind the entry that has come
+    // (History.zig `urlAndHistoryUpdate`).
+    if (integration.browsing_context) |bc| if (pending) |nav| html_core.navigation.apply_history_step.finalizeSameDocument(bc, allocator, nav);
     // Step 15, "update document for history step application" 6.4.2:
     // "Update the navigation API entries for a same-document navigation
     // given navigation, historyEntry, and historyHandling."
@@ -7610,14 +7618,6 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     // fragment's. The popstate listeners may have taken the frame away.
     if (integration.state == .discarded) return;
     if (activeDocumentOf(integration)) |document| dom_module.fragment_scroll.scrollToTheFragment(document);
-    // Steps 17-18: "Append the following session history synchronous
-    // navigation steps involving navigable to traversable: finalize a
-    // same-document navigation" (lane nav2 E). Not for a navigable gone
-    // meanwhile: its pending entries went with it.
-    const nav = pending orelse return;
-    if (integration.state == .discarded) return;
-    const bc = integration.browsing_context orelse return;
-    html_core.navigation.apply_history_step.finalizeSameDocument(bc, allocator, nav);
 }
 
 /// "Update document for history step application" step 6.4.3 for a
