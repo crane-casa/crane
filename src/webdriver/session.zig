@@ -849,11 +849,14 @@ pub const Session = struct {
 
     /// The prompt goes. `text`: of a prompt()'s answer.
     fn answerPrompt(self: *Session, accept: bool, text: []const u8) void {
-        // (Its end is heard in the call below.)
+        // It has gone before the page is told: the page may open its next one before the answer to this command is here.
         const prompt = self.prompt orelse return;
         self.prompt = null;
         defer prompt.deinit(self.allocator);
-        defer self.dropPrompt();
+        // (`text` may be it.)
+        const typed = self.alert_text;
+        self.alert_text = null;
+        defer if (typed) |its| self.allocator.free(its);
         const params = std.fmt.allocPrint(self.allocator, "{{\"accept\":{},\"promptText\":{f}}}", .{ accept, std.json.fmt(text, .{}) }) catch return;
         defer self.allocator.free(params);
         self.command(prompt.session, "Page.handleJavaScriptDialog", params) catch {};
