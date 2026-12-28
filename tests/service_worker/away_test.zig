@@ -747,7 +747,17 @@ const Chance = struct {
             .float => return if (self.random.boolean()) @floatFromInt(self.random.int(i32)) else std.math.nan(T),
             .@"enum" => return self.of(T, std.enums.values(T)),
             .optional => |optional| return if (self.random.boolean()) null else try self.any(optional.child),
+            .array => |array| {
+                var its: T = undefined;
+                for (&its) |*item| item.* = try self.any(array.child);
+                return its;
+            },
             .pointer => |pointer| {
+                if (pointer.size == .one) {
+                    const its = try self.arena.create(pointer.child);
+                    its.* = try self.any(pointer.child);
+                    return its;
+                }
                 if (pointer.child == u8) return try self.arena.dupe(u8, self.of([]const u8, &texts));
                 const its = try self.arena.alloc(pointer.child, self.random.uintLessThan(usize, 3));
                 for (its) |*item| item.* = try self.any(pointer.child);
