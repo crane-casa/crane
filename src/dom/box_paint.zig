@@ -525,7 +525,7 @@ fn paintBox(asked: *const Asked, style: *const ComputedStyle) Error!u32 {
         it.is_native = control_paint.isNative(asked.node, style, control.?);
         it.is_disabled = it.is_native and control_paint.isDisabled(asked.node);
     }
-    const is_marker = if (asked.pseudo) |name| std.mem.eql(u8, name, "marker") else false;
+    const is_marker = if (asked.pseudo) |name| std.mem.endsWith(u8, name, "marker") else false;
     switch (asked.what.part) {
         .canvas => try canvas(asked, style),
         .box => {
@@ -854,7 +854,7 @@ fn generated(asked: *const Asked, style: *const ComputedStyle) Error!void {
     var which: u32 = 0;
     for (if (content.alternate) |alternate| content.items[0..alternate] else content.items) |*item| {
         if (item.kind != .image) continue;
-        if (try generated_pictures.ofContent(document, item, layout_source.idOf(asked.node, if (std.mem.eql(u8, asked.pseudo.?, "before")) .before else if (std.mem.eql(u8, asked.pseudo.?, "after")) .after else .marker).id) == null) continue;
+        if (try generated_pictures.ofContent(document, item, layout_source.idOf(asked.node, layout_source.pseudoNamed(asked.pseudo.?)).id) == null) continue;
         defer which += 1;
         if (which != asked.what.picture) continue;
         const image = try pictureIn(asked, &it, item) orelse return;
@@ -1262,7 +1262,7 @@ pub fn textParts(source: *Source, picturing: *Picturing, scratch: Allocator, ele
             // it: Chrome 160, Firefox 162 and Safari 27.3.)
             if (!is_plain and !style.flags.highlight_current_color) part.look.color = box_picture.color.used(style, .color);
             if (!layer.is_selection or style.flags.has_own_look) part.look.stroke = 0;
-            try addLines(picturing, scratch, style);
+            try addLines(picturing, scratch, style, element);
             try shadowsOf(picturing, scratch, style);
             try shadows.appendSlice(scratch, picturing.shadows.items);
         }
@@ -1376,7 +1376,7 @@ fn shadowsOf(picturing: *Picturing, scratch: Allocator, style: *const ComputedSt
 /// to floating and absolutely positioned descendants, nor to the contents of atomic inline-level descendants such as inline blocks and inline tables".
 fn linesOf(source: *Source, picturing: *Picturing, scratch: Allocator, element: *Instance, own: *const ComputedStyle, is_pseudo: bool) Error!void {
     picturing.lines.clearRetainingCapacity();
-    try addLines(picturing, scratch, own);
+    try addLines(picturing, scratch, own, element);
     if (!is_pseudo) for (picturing.lines.items) |*line| {
         line.owner = layout_source.idOf(element, .none);
     };
@@ -1386,7 +1386,7 @@ fn linesOf(source: *Source, picturing: *Picturing, scratch: Allocator, element: 
         const held = (try source.readStyleOf(around, null)) orelse break;
         defer held.release();
         const before = picturing.lines.items.len;
-        try addLines(picturing, scratch, held.style);
+        try addLines(picturing, scratch, held.style, around);
         for (picturing.lines.items[before..]) |*line| line.owner = layout_source.idOf(around, .none);
         if (endsLines(held.style) or try addBlockLines(source, picturing, scratch, around)) break;
     }
@@ -1403,12 +1403,12 @@ fn addBlockLines(source: *Source, picturing: *Picturing, scratch: Allocator, ele
     var i = layers.len -| 1;
     while (i > 0) {
         i -= 1;
-        try addLines(picturing, scratch, layers[i].held.style);
+        try addLines(picturing, scratch, layers[i].held.style, element);
     }
     const held = (try source.styleAnywhere(element, null)) orelse return true;
     defer held.release();
     const before = picturing.lines.items.len;
-    try addLines(picturing, scratch, held.style);
+    try addLines(picturing, scratch, held.style, element);
     for (picturing.lines.items[before..]) |*line| line.owner = id;
     return endsLines(held.style);
 }
@@ -1424,7 +1424,16 @@ fn endsLines(style: *const ComputedStyle) bool {
     return display.box == .normal and display.outer == .inline_ and display.inner != .flow and display.inner != .ruby;
 }
 
-fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedStyle) Error!void {
+/// Whether the language of `element` has the underline of a column at its right where nothing says a side: "The user agent may use any algorithm" there, and the text's own example has it so for
+/// Japanese and Korean, and at the left for Chinese (CSS Text Decoration 4 2.7). So have it Chrome 160, Firefox 162 and Safari 27.3 for Japanese (WPT text-underline-position-vertical-ja.html).
+fn isUnderlinedAtTheRight(element: *Instance) bool {
+    const node = bridge.getNodeBase(element) orelse return false;
+    const tag = std.mem.sliceTo(@import("selector_matching.zig").languageOf(node), '-');
+    return std.ascii.eqlIgnoreCase(tag, "ja") or std.ascii.eqlIgnoreCase(tag, "ko");
+}
+
+/// `element`: whose language the text is in.
+fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedStyle, element: *Instance) Error!void {
     // "Propagated to all in-flow ... boxes" that a box has: an element without one has no line for them.
     if (style.display().box == .contents) return;
     const value = style.get(.text_decoration_line);
@@ -1460,8 +1469,10 @@ fn addLines(picturing: *Picturing, scratch: Allocator, style: *const ComputedSty
     const mode = style.keyword(.writing_mode);
     // (Lines that go down with every letter on its side are set as horizontal ones: `text-orientation: sideways` in Chrome 160, Firefox 162 and Safari 27.3.)
     const is_across = (mode == .vertical_rl or mode == .vertical_lr) and style.keyword(.text_orientation) != .sideways and switch (place) {
-        .keyword => |keyword| keyword == .right,
-        .decoration_keywords => |all| std.mem.indexOfScalar(css.style_values.Keyword, all.items[0..all.count], .right) != null,
+        .keyword => |keyword| keyword == .right or keyword != .left and isUnderlinedAtTheRight(element),
+        .decoration_keywords => |all| for (all.items[0..all.count]) |keyword| {
+            if (keyword == .left or keyword == .right) break keyword == .right;
+        } else isUnderlinedAtTheRight(element),
         else => false,
     };
     var inset: [2]f64 = @splat(0);

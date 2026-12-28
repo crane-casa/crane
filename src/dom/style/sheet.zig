@@ -2704,21 +2704,32 @@ fn pseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8 {
 }
 
 /// The pseudo-element a rule styles: the compound's, or - after ::slotted()
-/// or ::part(), which select elements - the one that follows, if any.
+/// or ::part(), which select elements - the one that follows, if any. The marker
+/// of a ::before is `before::marker`: neither its rule nor any `::marker`'s is the
+/// other's (CSS Pseudo 4 4.1).
 fn styledPseudoElementOf(compound: *const selector.CompoundSelector) ?[]const u8 {
     var found: ?[]const u8 = null;
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .PseudoElement => |p| {
             const selects_element = std.mem.eql(u8, p.name, "slotted") or std.mem.eql(u8, p.name, "part");
-            if (found == null and selects_element) {
+            if ((found == null or found.?.len == 0) and selects_element) {
                 found = "";
                 continue;
             }
-            return p.name;
+            const around = found orelse "";
+            if (around.len == 0) {
+                found = p.name;
+                continue;
+            }
+            const is_marker = std.mem.eql(u8, p.name, "marker");
+            if (is_marker and std.mem.eql(u8, around, "before")) return "before::marker";
+            if (is_marker and std.mem.eql(u8, around, "after")) return "after::marker";
+            return around;
         },
         else => {},
     };
-    return null;
+    const name = found orelse return null;
+    return if (name.len == 0) null else name;
 }
 
 // ============================================================================

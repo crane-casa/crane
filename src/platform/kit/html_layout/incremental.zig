@@ -1866,6 +1866,8 @@ const Pass = struct {
         // Each of its texts has a box of its own style (`Builder.combined`).
         if (old.combines or new.combines) return true;
         if (old.list_style_position != new.list_style_position) return true;
+        // The marker of a pseudo-element has its style from this one, and nothing is told of it by itself.
+        if (new.display.list_item and (box.node_kind == .before or box.node_kind == .after)) return true;
         // Which pictures it has, and the boxes of those are made from its style (box_tree.Builder.write).
         if (old.picture_count != 0 or new.picture_count != 0) return true;
         return false;
@@ -2441,6 +2443,8 @@ const Pass = struct {
         const tree = self.tree;
         // (The page was laid out with nothing in it in the round before: its root element has no box.)
         if (tree.root == none) return;
+        const root = tree.get(tree.root).node;
+        if (tree.get(tree.root).html_role == .root and self.generated.contains(root.id)) tree.body = self.reader.bodyAmong(try self.reader.children(root));
         // How the lines of the page run may be by another body now.
         const first = firstBody(tree, tree.root);
         const node = if (first == none) 0 else tree.get(first).node.id;

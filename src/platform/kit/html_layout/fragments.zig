@@ -587,15 +587,17 @@ pub fn propagatesToViewport(tree: *const Tree, index: Index) bool {
     return tree.get(index).html_role == .body and index == bodyOfViewport(tree);
 }
 
-/// 2 and 3: the first body child of an HTML html root whose overflow is
-/// visible in both axes, no containment on either; none where there is no such.
+/// 2 and 3: the body element of an HTML html root whose overflow is
+/// visible in both axes, no containment on either; none where there is no such,
+/// or it has no box: another body element keeps its own overflow (Chrome 160,
+/// Firefox 162 and Safari 27.3).
 pub fn bodyOfViewport(tree: *const Tree) Index {
     if (tree.root == box_tree.none) return box_tree.none;
     const root = tree.get(tree.root);
     if (root.html_role != .root or root.style.overflow_x != .visible or root.style.overflow_y != .visible or root.style.contained) return box_tree.none;
     var child = root.first_child;
     while (child != box_tree.none) : (child = tree.get(child).next_sibling) {
-        if (tree.get(child).html_role == .body) return if (tree.get(child).style.contained) box_tree.none else child;
+        if (tree.get(child).html_role == .body) return if (tree.get(child).style.contained or tree.get(child).node.id != tree.body) box_tree.none else child;
     }
     return box_tree.none;
 }

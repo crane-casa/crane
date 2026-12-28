@@ -10153,9 +10153,9 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         if (res.engine.rare) |rare| if (rare.fullscreen_rules) {
             try matchContents(recording, res, &matcher, element, node, &keys, ua.fullscreen, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 19, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
-        // The rule for a ::marker, among no other's candidates (marker.css).
-        if (pseudo) |p| if (std.mem.eql(u8, p, "marker")) {
-            try matchContents(recording, res, &matcher, element, node, &keys, ua.marker, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 18, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
+        // The rule for a ::marker, among no other's candidates (marker.css): that of a ::before too.
+        if (pseudo) |p| if (std.mem.endsWith(u8, p, "marker")) {
+            try matchContents(recording, res, &matcher, element, node, &keys, ua.marker, "marker", is_html, quirks, .{ .origin = .user_agent, .order = 1 << 18, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         };
         // View Transitions 1 §7.1.1: the dynamic view transition style sheet,
         // "in the user-agent origin, ordered after the global view

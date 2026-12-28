@@ -1189,6 +1189,8 @@ pub const Tree = struct {
     /// The body whose overflow is the viewport's, if one's was when the document was laid
     /// out last (fragments.bodyOfViewport).
     viewport_body: Index = none,
+    /// The document's body element (source.zig `bodyAmong`): of another one that has a box the viewport has nothing.
+    body: u64 = 0,
     /// Each node's box.
     by_node: std.AutoArrayHashMapUnmanaged(u64, Index) = .empty,
     /// Each display: contents element generated, by id: the node whose box's
@@ -3419,9 +3421,12 @@ pub const Builder = struct {
     fn principal(self: *Builder, root: LayoutNode, style: *const LayoutStyle) Allocator.Error!Tree.Flow {
         const kept = &self.tree.lines_of;
         kept.* = .{ .root = .of(style) };
+        self.tree.body = 0;
         const local, const space = self.reader.name(root);
         if (space != .html or !std.mem.eql(u8, local, "html")) return kept.root;
-        for (try self.reader.children(root)) |child| {
+        const inside = try self.reader.children(root);
+        self.tree.body = self.reader.bodyAmong(inside);
+        for (inside) |child| {
             if (self.reader.kind(child) != .element) continue;
             const named, const its_space = self.reader.name(child);
             if (its_space != .html or !std.mem.eql(u8, named, "body")) continue;
@@ -3766,8 +3771,17 @@ pub const Builder = struct {
     /// Content 3 1.1).
     pub noinline fn write(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
+        const its = tree.get(index);
+        if (its.style.display.list_item and (its.node_kind == .before or its.node_kind == .after)) try self.markerIn(tree.insideOf(index), its.node);
         const content = self.reader.text(tree.get(index).node);
         return self.writeIn(tree.insideOf(index), content, style_mod.picturesOf(tree.nodeStyle(index)));
+    }
+
+    /// The marker of the pseudo-element `item`, a list item, whose box is `parent`: there is one for it as for an element's (CSS Pseudo 4 4.1).
+    noinline fn markerIn(self: *Builder, parent: Index, item: LayoutNode) Allocator.Error!void {
+        const source = self.reader.source;
+        const marker = (source.markerOf orelse return)(source.context, item);
+        if (marker.id != 0) try self.childOf(parent, marker, self.tree.get(parent).style);
     }
 
     fn writeIn(self: *Builder, index: Index, content: []const u8, pictures: []const platform.LayoutPicture) Allocator.Error!void {

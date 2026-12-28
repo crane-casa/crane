@@ -11,16 +11,16 @@
 //! the id was made for, so an id a renderer keeps past its node's end names
 //! nothing - never a node a reissued slot now holds (runtime.SlabAllocator:
 //! a generation is never reused within a Browser). A pseudo-element's box
-//! is its originating element's id with the pseudo-element's kind in two
+//! is its originating element's id with the pseudo-element's kind in four
 //! bits.
 //!
 //!     bits 63..32  the slot's place in the Browser's heap window (offset >> 4:
 //!                  its Instance's, runtime.heap.NodeParts)
-//!     bits 31..30  the box: the node itself, ::before, ::after or ::marker
-//!     bits 29..0   the slot's generation, its low 30 bits
+//!     bits 31..28  the box: the node itself, or which pseudo-element's (`Pseudo`)
+//!     bits 27..0   the slot's generation, its low 28 bits
 //!
 //! A stale id is mistaken for a live one only when its slot was reissued
-//! under a generation equal in its low 30 bits: one in 2^30 per reuse.
+//! under a generation equal in its low 28 bits: one in 2^28 per reuse.
 //!
 //! Every read runs on the Browser's agent thread inside a 6.9 call. It runs
 //! no script and changes nothing: a computed style is read held and released
@@ -92,7 +92,41 @@ const ComputedStyle = css.computed_style.ComputedStyle;
 const Value = css.style_values.Value;
 
 /// Which box of a node an id names.
-pub const Pseudo = enum(u3) { none = 0, before = 1, after = 2, marker = 3, backdrop = 4, first_letter = 5, details_content = 6 };
+pub const Pseudo = enum(u4) {
+    none = 0,
+    before = 1,
+    after = 2,
+    marker = 3,
+    backdrop = 4,
+    first_letter = 5,
+    details_content = 6,
+    /// The markers of a ::before and an ::after that are list items.
+    before_marker = 7,
+    after_marker = 8,
+
+    pub fn isMarker(self: Pseudo) bool {
+        return self.itemOf() != null;
+    }
+
+    /// Whose marker it is; null for what is none.
+    pub fn itemOf(self: Pseudo) ?Pseudo {
+        return switch (self) {
+            .marker => .none,
+            .before_marker => .before,
+            .after_marker => .after,
+            .none, .before, .after, .backdrop, .first_letter, .details_content => null,
+        };
+    }
+
+    fn markerOfIt(self: Pseudo) ?Pseudo {
+        return switch (self) {
+            .none => .marker,
+            .before => .before_marker,
+            .after => .after_marker,
+            .marker, .backdrop, .first_letter, .details_content, .before_marker, .after_marker => null,
+        };
+    }
+};
 
 const Heap = runtime.BrowserScope.Heap;
 const slot_shift = std.math.log2_int(usize, runtime.heap.classes.natural_alignment);
@@ -333,7 +367,10 @@ pub const Source = struct {
 
     /// The same, whatever line it is asked of.
     pub fn styleAnywhere(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
-        if (pseudo) |pseudo_name| if (self.letters.count() != 0 and std.mem.eql(u8, pseudo_name, pseudoName(.first_letter))) return self.styleOfLetter(element);
+        if (pseudo) |pseudo_name| {
+            if (self.letters.count() != 0 and std.mem.eql(u8, pseudo_name, pseudoName(.first_letter))) return self.styleOfLetter(element);
+            for ([_]Pseudo{ .before_marker, .after_marker }) |nested| if (std.mem.eql(u8, pseudo_name, pseudoName(nested))) return self.styleOfNested(element, nested);
+        }
         const reader = self.passReader() orelse {
             return style_engine.computedStyle(element, pseudo);
         };
@@ -344,6 +381,13 @@ pub const Source = struct {
             return held_style.hold(element.ctx, there);
         }
         return held_style.hold(element.ctx, (try reader.walkStyle(element)) orelse return null);
+    }
+
+    /// The style of the marker of a ::before or an ::after, which inherits from that.
+    noinline fn styleOfNested(self: *Source, element: *Instance, marker: Pseudo) style_engine.Error!?style_engine.HeldStyle {
+        const above = (try self.styleAnywhere(element, pseudoName(marker.itemOf().?))) orelse return null;
+        defer above.release();
+        return style_engine.styleUnder(element, pseudoName(marker), above.style, self.openPass() != null);
     }
 
     /// The style of the ::first-letter of `element`, which inherits from what the letter is in: the innermost element around it, or a pseudo-element of that one.
@@ -557,9 +601,8 @@ fn animatedLayers(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capa
     while (effects.next()) |effect| {
         const element = effect.targetElement() orelse continue;
         if (documentOf(bridge.getNodeBase(element) orelse continue) != document) continue;
-        const pseudo: Pseudo = if (effect.pseudo) |its| for (std.enums.values(Pseudo)) |one| {
-            if (one != .none and std.mem.eql(u8, pseudoName(one), its)) break one;
-        } else continue else .none;
+        const pseudo: Pseudo = if (effect.pseudo) |its| pseudoNamed(its) else .none;
+        if (pseudo == .none and effect.pseudo != null) continue;
         if (count < capacity) out[count] = idOf(element, pseudo);
         count += 1;
     }
@@ -1107,7 +1150,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
     switch (resolved.pseudo) {
         .before => return .before,
         .after => return .after,
-        .marker => return .marker,
+        .marker, .before_marker, .after_marker => return .marker,
         .backdrop => return .backdrop,
         .first_letter => return .first_letter,
         .details_content => return .details_content,
@@ -1159,7 +1202,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
             return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse alternativeText(resolved.node) orelse rowLabel(source, resolved) orelse optionLabels(source, resolved));
         },
         .backdrop, .first_letter, .details_content => return .empty,
-        .before, .after, .marker => {},
+        .before, .after, .marker, .before_marker, .after_marker => {},
     }
     return platform.Str.from(generatedText(source, id, resolved) catch {
         noteOutOfMemory(source);
@@ -1279,9 +1322,9 @@ fn generatedText(source: *Source, id: LayoutNode, resolved: Resolved) style_engi
         for (items) |item| if (item.kind == .text) try source.scratch.appendSlice(source.allocator, item.text);
         return source.scratch.items;
     }
-    if (resolved.pseudo != .marker) return "";
+    if (!resolved.pseudo.isMarker()) return "";
     comptime checkRead(.list_style_type);
-    if (try markerPicture(resolved.node, held.style) != null) return "";
+    if (try markerPicture(resolved.node, resolved.pseudo, held.style) != null) return "";
     switch (generated_text.Marker.of(held.style)) {
         .nothing, .bullet, .disclosure => return "",
         .number => {
@@ -1317,8 +1360,8 @@ fn saysSomething(computed: *const ComputedStyle) bool {
 fn picturesIn(source: *Source, id: LayoutNode, resolved: Resolved, computed: *const ComputedStyle) style_engine.Error!void {
     const value = (Read{ .style = computed }).get(.content);
     if (value != .content) {
-        if (resolved.pseudo != .marker) return;
-        const size = (try markerPicture(resolved.node, computed)) orelse return;
+        if (!resolved.pseudo.isMarker()) return;
+        const size = (try markerPicture(resolved.node, resolved.pseudo, computed)) orelse return;
         return source.pictures.append(source.allocator, .{ .size = size });
     }
     const content = value.content;
@@ -1354,13 +1397,13 @@ fn contentPicture(id: LayoutNode, element: *Instance, computed: *const ComputedS
     return try generated_pictures.ofContent(documentOf(base) orelse return null, item, id.id) orelse .{ .has_width = true, .has_height = true };
 }
 
-/// The picture that the marker of the list item `element` is, by `computed`, the marker's style or its item's; null for one that is as its `list-style-type` says.
-pub fn markerPicture(element: *Instance, computed: *const ComputedStyle) style_engine.Error!?platform.NaturalSize {
+/// The picture that the marker `marker` of `element` is, by `computed`, the marker's style or its item's; null for one that is as its `list-style-type` says.
+pub fn markerPicture(element: *Instance, marker: Pseudo, computed: *const ComputedStyle) style_engine.Error!?platform.NaturalSize {
     comptime checkRead(.list_style_image);
     if (!generated_text.hasMarkerImage(computed)) return null;
     const document = documentOf(bridge.getNodeBase(element) orelse return null) orelse return null;
     const read: Read = .{ .style = computed };
-    return generated_pictures.ofMarker(document, read.get(.list_style_image), px(read.get(.font_size)), idOf(element, .marker).id);
+    return generated_pictures.ofMarker(document, read.get(.list_style_image), px(read.get(.font_size)), idOf(element, marker).id);
 }
 
 fn countedText(source: *Source, id: LayoutNode, element: *Instance) style_engine.Error![]const u8 {
@@ -1516,7 +1559,7 @@ fn markOf(what: option_list.Of) u8 {
     };
 }
 
-fn pseudoName(pseudo: Pseudo) []const u8 {
+pub fn pseudoName(pseudo: Pseudo) []const u8 {
     return switch (pseudo) {
         .before => "before",
         .after => "after",
@@ -1524,8 +1567,17 @@ fn pseudoName(pseudo: Pseudo) []const u8 {
         .backdrop => "backdrop",
         .first_letter => "first-letter",
         .details_content => "details-content",
+        .before_marker => "before::marker",
+        .after_marker => "after::marker",
         .none => "",
     };
+}
+
+/// Which one `pseudoName` has that name for; `.none` for any other.
+pub fn pseudoNamed(its: []const u8) Pseudo {
+    return for (std.enums.values(Pseudo)) |one| {
+        if (std.mem.eql(u8, pseudoName(one), its)) break one;
+    } else .none;
 }
 
 fn name(context: ?*anyopaque, id: LayoutNode, namespace: *platform.LayoutNamespace) callconv(.c) platform.Str {
@@ -1617,7 +1669,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     };
     source.pictures.clearRetainingCapacity();
     switch (resolved.pseudo) {
-        .before, .after, .marker => picturesIn(source, id, resolved, held.style) catch {
+        .before, .after, .marker, .before_marker, .after_marker => picturesIn(source, id, resolved, held.style) catch {
             noteOutOfMemory(source);
             return false;
         },
@@ -1632,7 +1684,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
             };
             out.is_picture = true;
         } else if (out.display.list_item and !out.list_style_none and isNone(held.style.get(.list_style_type))) {
-            const picture = markerPicture(resolved.node, held.style) catch {
+            const picture = markerPicture(resolved.node, .marker, held.style) catch {
                 noteOutOfMemory(source);
                 return false;
             };
@@ -1654,15 +1706,20 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     // any other has no box yet.
     if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
     if (resolved.pseudo == .backdrop) out.top_layer = true;
-    if (resolved.pseudo == .marker) {
+    if (resolved.pseudo.itemOf()) |item| {
+        // The marker of an inline list item is in its line wherever it is said to be (3.5).
+        const of_item = if (item == .none) null else source.readStyleOf(resolved.node, pseudoName(item)) catch {
+            noteOutOfMemory(source);
+            return false;
+        };
+        defer if (of_item) |its| its.release();
+        if (if (of_item) |its| its.style else if (state) |s| if (s.cached) |*cached| cached.style else null else null) |around| if (generated_text.isInside(around)) {
+            out.list_style_position = .inside;
+        };
         // The spaces of a marker in a line, `white-space: pre` by the browser's sheet (marker.css), and those that the item's own text begins
         // with are one: by the rule alone `<li> text` would have two. CSS Lists 3 says of its rule that it has not "quite the right behavior",
         // and that what follows is to be dropped (3.1.1; https://github.com/w3c/csswg-drafts/issues/4448 and 4891). So it is in Chrome.
-        if (out.white_space_collapse == .preserve) out.white_space_collapse = .collapse;
-        // The marker of an inline list item is in its line wherever it is said to be (3.5).
-        if (state) |s| if (s.cached) |*cached| if (generated_text.isInside(cached.style)) {
-            out.list_style_position = .inside;
-        };
+        if (out.list_style_position == .inside and out.white_space_collapse == .preserve) out.white_space_collapse = .collapse;
         markerRoom(held.style, source.pictures.items.len != 0, out);
         // Of a marker it says that there is none to be seen: its letters take part in the height of the line that it stands beside.
         out.list_style_none = source.pictures.items.len == 0 and !saysSomething(held.style);
@@ -2028,14 +2085,15 @@ fn zoomLook(look: *platform.TextLook, zoom: f64) void {
 fn markerOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .none;
-    if (resolved.pseudo != .none) return .none;
-    const held = (source.heldStyleOf(id, resolved.node) catch return .none) orelse return .none;
+    const marker = resolved.pseudo.markerOfIt() orelse return .none;
+    const item = if (marker == .marker) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo));
+    const held = (item catch return .none) orelse return .none;
     defer held.release();
     if (!held.style.display().list_item) return .none;
     // (CSS Lists 3, of the marker box and `content: none`: that "suppresses its creation".)
-    const own = (source.readStyleOf(resolved.node, "marker") catch return .none) orelse return .none;
+    const own = (source.readStyleOf(resolved.node, pseudoName(marker)) catch return .none) orelse return .none;
     defer own.release();
-    return if (isNone(own.style.get(.content))) .none else idOf(resolved.node, .marker);
+    return if (isNone(own.style.get(.content))) .none else idOf(resolved.node, marker);
 }
 
 /// What a control says (LayoutSource.controlLabel).

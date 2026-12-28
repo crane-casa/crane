@@ -2443,7 +2443,7 @@ const Children = struct {
             }
             const trims: box_tree.Trims = .{ .start = self.trims.start, .end = self.trims.end and self.child == self.last };
             self.trims.start = false;
-            if (c.style.column_span or self.stack.across) if (try self.standsAcross(ctx, available)) {
+            if (c.style.column_span or self.stack.across) if (try standsAcross(ctx, self.child, available, &self.stack, &self.offer)) {
                 self.offer.available.trims = trims;
                 return .block;
             };
@@ -2463,44 +2463,6 @@ const Children = struct {
             };
             return .block;
         }
-    }
-
-    /// Whether the child stands across the columns that it is in: columns end above such a box
-    /// and others begin below it, so no margin of what is in them is one with its own (CSS
-    /// Multicol 1 6.1), and it is as wide as their container, beside no float of theirs.
-    noinline fn standsAcross(self: *Children, ctx: *Context, available: *const Available) Allocator.Error!bool {
-        const tree = ctx.tree;
-        const stack = &self.stack;
-        const c = tree.get(self.child);
-        const around = columns.spannedBy(tree, c);
-        const across = around != box_tree.none;
-        if (tree.across.getPtr(self.child)) |was| was.* = around;
-        if (across != stack.across) stack.endMargins();
-        stack.across = across;
-        if (!across) return false;
-        if (available.floats) |floats| if (floats.count > 0) {
-            try floats.moveTop(tree, ctx.allocator, available.bfc_y + stack.cursor);
-            floats.settle();
-            if (floats.lowest()) |lowest| stack.cursor = @max(stack.cursor, lowest - available.bfc_y);
-        };
-        stack.at_top = false;
-        stack.collapses_through = false;
-        const container = tree.get(around);
-        const border = container.border();
-        ctx.beside.box = box_tree.none;
-        self.offer = .{
-            .available = .{
-                .width = container.width - border[left] - border[right] - container.padding[left] - container.padding[right],
-                // (One that is a container since now is laid out later, and has this one laid out again: `columns.begin`.)
-                .height = if (tree.columns.getPtr(around)) |kept| kept.height else null,
-                .quirk_height = available.quirk_height,
-                .baseline = available.baseline,
-            },
-            .shift = 0,
-            .clears = null,
-            .reach = std.math.nan(f64),
-        };
-        return true;
     }
 
     /// The child, a block in the flow, comes after the last line that a line-clamp container shows, and so do the floats that are between the two:
@@ -2558,11 +2520,49 @@ fn lastInFlow(tree: *const Tree, index: Index) Index {
     return last;
 }
 
+/// Whether `child` stands across the columns that it is in: columns end above such a box
+/// and others begin below it, so no margin of what is in them is one with its own (CSS
+/// Multicol 1 6.1), and it is as wide as their container, beside no float of theirs: `offer` is what it has.
+noinline fn standsAcross(ctx: *Context, child: Index, available: *const Available, stack: *Stack, offer: *Offer) Allocator.Error!bool {
+    const tree = ctx.tree;
+    const c = tree.get(child);
+    const around = columns.spannedBy(tree, c);
+    const across = around != box_tree.none;
+    if (tree.across.getPtr(child)) |was| was.* = around;
+    if (across != stack.across) stack.endMargins();
+    stack.across = across;
+    if (!across) return false;
+    if (available.floats) |floats| if (floats.count > 0) {
+        try floats.moveTop(tree, ctx.allocator, available.bfc_y + stack.cursor);
+        floats.settle();
+        if (floats.lowest()) |lowest| stack.cursor = @max(stack.cursor, lowest - available.bfc_y);
+    };
+    stack.at_top = false;
+    stack.collapses_through = false;
+    const container = tree.get(around);
+    const border = container.border();
+    ctx.beside.box = box_tree.none;
+    offer.* = .{
+        .available = .{
+            .width = container.width - border[left] - border[right] - container.padding[left] - container.padding[right],
+            // (One that is a container since now is laid out later, and has this one laid out again: `columns.begin`.)
+            .height = if (tree.columns.getPtr(around)) |kept| kept.height else null,
+            .quirk_height = available.quirk_height,
+            .baseline = available.baseline,
+        },
+        .shift = 0,
+        .clears = null,
+        .reach = std.math.nan(f64),
+    };
+    return true;
+}
+
 /// `offerOf`, the layout and the place of a block that is no child of the box
 /// that lays it out: one in an inline box (inline.zig), below what `stack` has.
 pub fn placeChild(ctx: *Context, child: Index, available: *Available, parent_top: *Strut, stack: *Stack) Allocator.Error!void {
     var offer: Offer = undefined;
-    try offerOf(ctx, child, available, parent_top, stack, &offer);
+    const is_across = (ctx.tree.get(child).style.column_span or stack.across) and try standsAcross(ctx, child, available, stack, &offer);
+    if (!is_across) try offerOf(ctx, child, available, parent_top, stack, &offer);
     while (true) {
         const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
         if (try reachesLower(ctx, child, available, &offer)) continue;
