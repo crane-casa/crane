@@ -812,10 +812,17 @@ pub const Asked = struct {
                 const rects = self.tree.fragmentsOf(box);
                 break :last rects[rects.len - 1];
             },
-            .atomic_inline => .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height },
+            // (With its margins: these are in the line as well.)
+            .atomic_inline => .{ .x = box.x, .y = box.y - @max(0, box.margin[style_mod.top]), .width = box.width, .height = box.height + @max(0, box.margin[style_mod.top]) + @max(0, box.margin[style_mod.bottom]) },
             else => return false,
         };
-        return rect.x >= last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack and rect.y < last.y + last.height and last.y < rect.y + rect.height;
+        if (rect.x < last.x + last.width + self.takenBack(before, style_mod.right) + self.takenBack(index, style_mod.left) - slack) return false;
+        if (box.kind == .text) return rect.y < last.y + last.height and last.y < rect.y + rect.height;
+        // What a line has of the text is as high as `line-height` says where that is more than its letters, and no other line has a part of that: a sign at the top of a high line may be all over them.
+        const style = self.tree.get(index).style;
+        const leading = @max(0, style_mod.lineHeight(style, .of(style)) - rect.height);
+        const top = rect.y - style_mod.leadingAbove(leading);
+        return top < last.y + last.height - slack and last.y < top + rect.height + leading - slack;
     }
 
     /// How far the negative margins of the inline boxes around box `index` on `side` may have the text beside it stand over it, a number below 0.

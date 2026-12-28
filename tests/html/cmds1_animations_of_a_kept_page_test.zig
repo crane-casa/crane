@@ -149,3 +149,20 @@ test "a page that the back/forward cache gives back has its running animations i
     try fixture.back(-2, "/holds.html");
     try fixture.expect("heard.join('; ')", "popstate " ++ there ++ "; pageshow " ++ there);
 }
+
+test "a page that goes between two frames is out of the index of who animates what when an animation begins in another" {
+    const fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.goTo("/holds.html");
+    try fixture.frames("2");
+    // The first `begin` has the index built whole, with the element of the frame. After the second one element alone is built again, and the
+    // frame's document is no active one any more (GitHub #2096; a Debug build holds the index against a walk over every animation,
+    // effect_stack `auditGiven`).
+    try fixture.expect(
+        \\(() => {
+        \\  const begin = () => { const p = document.body.appendChild(document.createElement('p')); p.animate({ opacity: [0.25, 0.25] }, 100000000); return getComputedStyle(p).opacity; };
+        \\  const first = begin() + ' ' + now(); document.querySelector('iframe').remove();
+        \\  return first + ' ' + begin() + ' ' + document.getAnimations().length;
+        \\})()
+    , "0.25 " ++ there ++ " 0.25 3");
+}

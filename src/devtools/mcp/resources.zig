@@ -10,6 +10,7 @@
 //! have tools alone. A category that is switched off takes its resource with it, and `--slim` has none.
 
 const std = @import("std");
+const pages_tools = @import("tools/pages.zig");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const json = std.json;
@@ -161,6 +162,13 @@ pub fn read(arena: Allocator, session: *Session, uri: []const u8) !?[]const u8 {
     session.dropClosed();
     try session.catchUp();
     const name = Name.parse(uri) orelse return null;
+    if (!exists(session, name)) return null;
+    // As the tools that list the pages and read one wait for what is on its way.
+    switch (name.kind) {
+        .pages => try pages_tools.awaitAddresses(session, arena),
+        .document => _ = try pages_tools.awaitStart(session, arena, pageOf(session, name).?, null),
+        .console, .network => {},
+    }
     if (!exists(session, name)) return null;
     const text = switch (name.kind) {
         .pages => try pagesText(arena, session),

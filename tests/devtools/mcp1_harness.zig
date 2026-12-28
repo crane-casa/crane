@@ -21,13 +21,35 @@ pub const Harness = struct {
     options: mcp.server.Options = .{},
     /// The browser the server drives.
     config: browser_mod.BrowserConfig = .{},
+    /// The address of the command line, which the first page goes to: before the server starts, as `crane --mcp` has it, or behind it, as
+    /// `crane --mcp-port` has it.
+    first: ?struct { url: []const u8, goes: enum { before_server, behind_server } } = null,
+
+    fn goToFirst(self: *Harness) !void {
+        const Go = struct {
+            url: []const u8,
+            err: ?anyerror = null,
+
+            fn run(context: ?*anyopaque, browser: *browser_mod.Browser) void {
+                const go: *@This() = @ptrCast(@alignCast(context.?));
+                browser.navigateTraversable(browser.hostTraversableId().?, go.url) catch |err| {
+                    go.err = err;
+                };
+            }
+        };
+        var go: Go = .{ .url = self.first.?.url };
+        try self.host.call(&go, Go.run);
+        if (go.err) |err| return err;
+    }
 
     pub fn start(self: *Harness) !void {
         const allocator = self.gpa.allocator();
         self.arena = .init(allocator);
         // The host's first page is the one page there is.
         self.host = try browser_mod.BrowserHost.start(allocator, self.config);
+        if (self.first) |first| if (first.goes == .before_server) try self.goToFirst();
         self.server = try devtools.Server.start(allocator, .{ .default_host = self.host });
+        if (self.first) |first| if (first.goes == .behind_server) try self.goToFirst();
         self.mcp_server = try mcp.server.McpServer.createWith(allocator, self.server, self.options);
         _ = try self.send("initialize", "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}");
     }

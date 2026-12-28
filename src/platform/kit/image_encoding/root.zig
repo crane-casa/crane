@@ -19,11 +19,14 @@
 const std = @import("std");
 const platform = @import("platform");
 const png = @import("png.zig");
+const image_colors = @import("kit_image_colors");
 
 const Encoder = struct {
     essence: []const u8,
-    encode: *const fn (std.mem.Allocator, u32, u32, []const u8) png.Error![]u8,
+    encode: *const fn (std.mem.Allocator, u32, u32, []const u8, ?*const png.ColorSpace) png.Error![]u8,
 };
+
+const display_p3: png.ColorSpace = .{ .primaries = 12, .transfer = 13, .name = "Display P3", .profile = image_colors.display_p3_profile };
 
 // One table answers both the query and the encode, so they cannot drift.
 const encoders = [_]Encoder{
@@ -42,7 +45,7 @@ pub fn encodeImage(allocator: std.mem.Allocator, mime: platform.Str, source: pla
     _ = quality;
     for (encoders) |encoder| {
         if (!std.mem.eql(u8, mime.slice(), encoder.essence)) continue;
-        const bytes = encoder.encode(allocator, source.width, source.height, source.pixels.slice()) catch |err| return switch (err) {
+        const bytes = encoder.encode(allocator, source.width, source.height, source.pixels.slice(), if (source.space == .display_p3) &display_p3 else null) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.TooLarge => error.TooLarge,
             error.UnsupportedFormat => error.UnsupportedFormat,

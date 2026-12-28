@@ -1087,11 +1087,13 @@ progress = [
 id = "cdp-part-2"
 title = "Chrome DevTools Protocol, part 2: the rest of the protocol (0.2 and 0.3, GH #47)"
 why = """The user, 2026-11-21: CDP split in two; part 2 (0.2) is the breadth beyond what the \
-punted framework suites need."""
+punted framework suites need. 0.2 has the part that clients were seen to use; what is left went to 0.3 on \
+2026-12-24 (GH #47)."""
 done_when = """DOMSnapshot, the CSS domain, Storage, Emulation beyond the basics, Debugger, \
 Profiler, Tracing and the remaining domains Puppeteer/Playwright/chromedp users rely on."""
 progress = [
   "lane cdp2a batch A (2026-12-15): DOMSnapshot (GH #503) equal to Chrome for Testing 157 on all 12 steps of its raw-CDP differential (layout tree, text boxes and scroll/content sizes through the layout protocol only: none until a renderer, #53; one ruled deviation, #54); the CSS domain (GH #504) rebuilt as Blink's InspectorCSSAgent over the CSS parser's own source ranges, equal on 68 of 69 steps; batch B (#504): resolveValues, fontsUpdated, running-animation styles, forceStartingStyle's effect",
+  "0.2 (2026-12): the commands that Playwright and Puppeteer send beyond part 1 (GH #1001), downloads (GH #707), drag and touch (GH #720), WebSockets (GH #1300), scripts in workers (GH #1258), time zones (GH #718), blocked URLs (GH #706), the node at a point and the geometry commands (GH #719)",
 ]
 
   [[infra.items]]

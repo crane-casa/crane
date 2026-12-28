@@ -2,12 +2,12 @@
 
 ```bash
 curl -fsSL https://crane.casa/install | bash
-crane --version                                   # crane 0.1.0 (<commit>)
+crane --version                                   # crane 0.2.0 (<commit>)
 ```
 
 The one line installs the newest **release** - [github.com/crane-casa/crane/releases](https://github.com/crane-casa/crane/releases), tags `vX.Y.Z`, published as GitHub releases by the same pipeline as the nightlies ([`tools/release/main.zig`](../tools/release/main.zig), [`releasing.md`](releasing.md)): built on Crane's own build hosts, one per target, each binary run on its target before it ships. **Nightlies** of `main` (tags `nightly-YYYY-MM-DD`, the last three kept) install with `curl -fsSL https://crane.casa/install-nightly | bash`, which is the same installer with `--channel nightly`.
 
-The two channels install side by side, as Chrome and Chrome Canary do: a release is `crane`, a nightly is `crane-nightly`. They never share a binary name, a `share/` directory or a profile directory, so a nightly on your PATH never shadows or replaces a release's `crane`.
+The two channels install side by side: a release is `crane`, a nightly is `crane-nightly`. They never share a binary name, a `share/` directory or a profile directory, so a nightly on your PATH never shadows or replaces a release's `crane`.
 
 ## Release assets
 
@@ -18,7 +18,7 @@ The two channels install side by side, as Chrome and Chrome Canary do: a release
 | `crane-<tag>-macos-arm64.tar.gz` | macOS 13 or newer, Apple silicon |
 | `crane-<tag>-macos-x86_64.tar.gz` | macOS 13 or newer, Intel |
 
-Each target also has `crane-<tag>-<target>-symbols.tar.gz` in the same release (the program's debug information: optional, see below), and a release's macOS targets their notarization log, `crane-<tag>-<target>.notary.json`. The C ABI library is a release of its own, `libcrane-<tag>` (for example `libcrane-v0.1.0`): see [Embedding Crane from C](embedding.md#embedding-crane-from-c).
+Each target also has `crane-<tag>-<target>-symbols.tar.gz` in the same release (the program's debug information: optional, see below), and a release's macOS targets their notarization log, `crane-<tag>-<target>.notary.json`. The C ABI library is a release of its own, `libcrane-<tag>` (for example `libcrane-v0.2.0`): see [Embedding Crane from C](embedding.md#embedding-crane-from-c).
 
 Each archive holds `bin/crane` (a nightly: `bin/crane-nightly`) - V8's startup snapshot is inside it - `LICENSE`, `THIRD_PARTY_NOTICES.md` and `BUILD_INFO.txt` (how that asset was built and checked). Nightlies built before it was (GitHub #211) shipped the snapshot as a file beside the binary.
 
@@ -39,7 +39,7 @@ Flags choose instead of the menu, for CI, Docker and plain terminals; options go
 ```bash
 curl -fsSL https://crane.casa/install | bash -s -- --cli
 curl -fsSL https://crane.casa/install | bash -s -- --components=cli,lib,symbols --crash-reports=off
-curl -fsSL https://crane.casa/install | bash -s -- --version v0.1.0 --cli
+curl -fsSL https://crane.casa/install | bash -s -- --version v0.2.0 --cli
 curl -fsSL https://crane.casa/install-nightly | bash -s -- --cli
 ```
 
@@ -61,14 +61,14 @@ With no option and no terminal that can draw the menu (no `/dev/tty`, `TERM` uns
 ## By hand
 
 ```bash
-tag=v0.1.0 target=linux-x86_64                    # or linux-arm64, macos-arm64, macos-x86_64
+tag=v0.2.0 target=linux-x86_64                    # or linux-arm64, macos-arm64, macos-x86_64
 curl -fLO https://github.com/crane-casa/crane/releases/download/$tag/crane-$tag-$target.tar.gz
 curl -fLO https://github.com/crane-casa/crane/releases/download/$tag/SHA256SUMS.txt
 sha256sum -c --ignore-missing SHA256SUMS.txt      # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 tar -xzf crane-$tag-$target.tar.gz
 mkdir -p ~/.local/bin
 ln -sf "$PWD/crane-$tag-$target/bin/crane" ~/.local/bin/crane
-crane --version                                   # crane 0.1.0 (<commit>)
+crane --version                                   # crane 0.2.0 (<commit>)
 ```
 
 A nightly installs the same way from its tag, its program `bin/crane-nightly` linked as `crane-nightly` (`crane-nightly --version` prints its date: `crane-nightly 2026-12-15 (<commit>)`). `~/.local/bin` works on macOS too (put it on PATH in `~/.zshrc`), or link into `/opt/homebrew/bin` (Homebrew on Apple silicon) or `/usr/local/bin` (with `sudo`). The engine's startup snapshot is built into the program, so the binary starts wherever it is copied or moved; keep the extracted directory where it is only for its debug information, when you install it, which a crash trace reads from beside the binary the link points to. Nightlies built before the channel rename ship `bin/crane`: link that file as `crane-nightly` (the installer does).

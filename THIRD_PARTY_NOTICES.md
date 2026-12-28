@@ -185,6 +185,14 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the hash Blink's HTTPHeaderMap keys a header name by, so Crane can send a document's request fields in the order Chrome's renderer does (lane net2, queue 247), translated into Zig. The map's probing and growth (WTF `hash_table.h`, LGPL) are reproduced from their description, not copied.
 - License: BSD-2-Clause; the notice is reproduced in full at the translated block, and the same copyright line and BSD-2-Clause terms are text AL below (rapidhash's LICENSE, from V8's copy of rapidhash). Copyright line: Copyright (C) 2024 Nicolas De Carli (based on 'wyhash', by Wang Yi).
 
+### `src/picture/glyphs/fitting.zig` (translated)
+
+- Upstream project: Blood Browser, https://github.com/context-dot-dev/blood-browser
+- Revision: commit `7de0bf2`
+- Upstream file: `pkg/paint/grid_fit.blood`
+- What was derived: how the outline of a small letter is moved up or down until its edges are on whole pixels: which heights of a font count, how a letter's level edges are found and paired, and where each goes. Translated into Zig, with changes.
+- License: MIT, text F below. Copyright line: Copyright (c) 2026 Context.dev and Blood Browser contributors.
+
 ## Compiled into Crane
 
 Everything below is compiled into the `crane` program, into `libcrane.a`, or into both, and ships in every release archive only as this file: each entry names the project, the exact version Crane builds, its copyright lines and the license Crane takes it under, whose full text is under "License texts". Where a project offers a choice of licenses, the entry says which one Crane takes. `tools/release/notices.zig` lists the same entries and `tests/release/notices_test.zig` fails when a package `build.zig.zon` names, or a license text an entry points to, is missing here. What V8's archives bundle comes from V8's license manifest, `tools/release/engine_licenses.txt`, which `scripts/build-v8.sh licenses` writes (each component, its version, its license and the full text of its license files: GitHub #493): the test fails when a component it lists is claimed by no entry, when an entry does not state its version, or when its license files carry none of the entry's licenses.

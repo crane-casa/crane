@@ -52,6 +52,9 @@ pub const Face = struct {
     /// as Skia takes them. (Ahem's em is 1,000 units of its own.)
     x_height: f64,
     cap_height: f64,
+    /// Where the hanging and the ideographic-under baseline are over the alphabetic one, in a font that says it (BASE).
+    hanging: ?f64 = null,
+    ideographic: ?f64 = null,
     /// The advance of an average character (OS/2 xAvgCharWidth), and how wide a
     /// box around every glyph is (head xMax less xMin): what a field is sized by
     /// (replaced.zig).
@@ -231,6 +234,16 @@ pub const Font = struct {
     /// exactly 1em".
     pub fn emAscent(self: Font) f64 {
         return self.size * self.face.ascent / (self.face.ascent + self.face.descent);
+    }
+
+    /// The hanging and the ideographic-under baseline over the alphabetic one, and where the font says neither what is assumed (CSS Inline 3 A.2): "hanging
+    /// baseline: .6em", and the font's descent.
+    pub fn hanging(self: Font) f64 {
+        return self.size * if (self.face.hanging) |its| its / units_per_em else 0.6;
+    }
+
+    pub fn ideographic(self: Font) f64 {
+        return if (self.face.ideographic) |its| self.size * its / units_per_em else -self.wholeDescent();
     }
 
     /// The x-height (CSS Values 4's ex).
