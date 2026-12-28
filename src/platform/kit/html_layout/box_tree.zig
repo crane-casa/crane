@@ -394,6 +394,12 @@ pub const Box = struct {
         return @bitCast(std.hash.Wyhash.hash(0, text));
     }
 
+    /// Whether such a box, or one of a row's label, was made of `text`, and its lines are. (The bits of the two hashes, not their values: a hash compared as a float
+    /// could be NaN.)
+    pub fn saysText(self: *const Box, text: []const u8) bool {
+        return @as(u64, @bitCast(self.cache.width)) == @as(u64, @bitCast(textHash(text)));
+    }
+
     /// Whether its element's children have no box: it is replaced, or a button,
     /// an option or a picture whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
@@ -3866,6 +3872,22 @@ pub fn shownOf(tree: *const Tree, reader: source_mod.Reader, index: Index) text_
     if (tree.get(around).style.picture_count == 0) return text;
     const first, const last = betweenPictures(tree, around, index);
     return text.part(first, last);
+}
+
+/// The same for the lines that are made of it now. Where the text is written nowhere in the document and is another one than the box was made of, the layout hears of
+/// it later in the pass, and it may be the old one again by then: so the box is of neither (`Box.textHash`), and is laid out once more when it is asked about. (A size
+/// container in another one is as wide as that at first, and then as wide as a rule says that asks for the other's size: what is in it is written for the one width
+/// and for the other in one pass.)
+pub fn shownForLines(tree: *const Tree, reader: source_mod.Reader, index: Index) text_metrics.Text {
+    const box = tree.get(index);
+    if (tree.given_text != null or box.node.id != 0 or box.node_kind != .text) return shownOf(tree, reader, index);
+    const around = boxWithText(tree, index) orelse return .{};
+    // (Beside pictures it has a part of what is written.)
+    const in_parts = tree.get(around).style.picture_count != 0;
+    if (in_parts and !box.saysText(reader.text(tree.get(around).node))) box.cache.width = std.math.nan(f64);
+    const text = shownOf(tree, reader, index);
+    if (!in_parts and !box.saysText(text.own)) box.cache.width = std.math.nan(f64);
+    return text;
 }
 
 /// The box whose node has the text that box `index` has: itself, or the nearest one around it that has a node.
