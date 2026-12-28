@@ -999,6 +999,28 @@ fn parentElementFlat(element: *runtime.Instance) ?*runtime.Instance {
     return null;
 }
 
+/// Whether `element` has a marker box: a list item that is rendered, whose marker has something in it.
+fn hasMarker(element: *runtime.Instance) bool {
+    if (!(dom.style.engine.isBeingRendered(element) catch return false)) return false;
+    const held = (dom.style.engine.computedStyle(element, null) catch return false) orelse return false;
+    defer held.release();
+    const generated_text = dom.style.generated_text;
+    return held.style.display().list_item and (generated_text.Marker.of(held.style) != .nothing or generated_text.hasMarkerImage(held.style));
+}
+
+/// Whether `element` has a backdrop: it is in the top layer, and rendered there.
+fn hasBackdrop(element: *runtime.Instance) bool {
+    const state = (dom.top_layer.ofElement(element, false) catch return false) orelse return false;
+    return state.inTopLayer(element) and (dom.style.engine.isBeingRendered(element) catch false);
+}
+
+/// Those of `matches` that are not of the browser's own style sheet.
+fn withoutBrowsers(arena: std.mem.Allocator, matches: []const dom.style.inspect.MatchedRule) std.mem.Allocator.Error![]const dom.style.inspect.MatchedRule {
+    var out: std.ArrayList(dom.style.inspect.MatchedRule) = .empty;
+    for (matches) |match| if (match.origin != .user_agent) try out.append(arena, match);
+    return out.items;
+}
+
 pub fn getMatchedStylesForNode(session: *PageSession, params: C.getMatchedStylesForNode.Params) !C.getMatchedStylesForNode.Result {
     try assertEnabled(session);
     const element = try dom_domain.elementNamed(session, params.nodeId);
@@ -1067,7 +1089,16 @@ pub fn getMatchedStylesForNode(session: *PageSession, params: C.getMatchedStyles
     var pseudo: std.ArrayList(C.PseudoElementMatches) = .empty;
     for (insp.pseudo_matches) |pm| {
         const pseudo_type = mapPseudoType(pm.pseudo_type) orelse continue;
-        try pseudo.append(arena, .{ .pseudoType = pseudo_type, .matches = try ruleMatches(session, &contexts, pm.matches) });
+        // The browser's own rules for a ::marker and a ::backdrop are for each that there is, and their selectors match every element. (A rule of
+        // the page's is told of whether the element has one or not. Chrome 160 the same.)
+        const is_there = switch (pseudo_type) {
+            .marker => hasMarker(element),
+            .backdrop => hasBackdrop(element),
+            else => true,
+        };
+        const matches = if (is_there) pm.matches else try withoutBrowsers(arena, pm.matches);
+        if (matches.len == 0) continue;
+        try pseudo.append(arena, .{ .pseudoType = pseudo_type, .matches = try ruleMatches(session, &contexts, matches) });
     }
     result.pseudoElements = pseudo.items;
     result.cssAtRules = &.{};
