@@ -156,6 +156,8 @@ pub fn ink(style: *const LayoutStyle, text: []const u8) platform.TextInk {
         .ascent = font.wholeAscent(),
         .descent = font.wholeDescent(),
         .em_ascent = font.emAscent(),
+        .hanging = font.hanging(),
+        .ideographic = font.ideographic(),
         .ink = if (right < left) .{} else .{ .x = left, .y = -highest, .width = right - left, .height = highest - lowest },
     };
 }
@@ -167,6 +169,7 @@ test "a text covers what its letters do, wherever the spaces and the pairs in it
     const one = ink(&style, "X");
     try std.testing.expectEqual(Rect{ .x = 46, .y = -1409, .width = 1277, .height = 1409 }, one.ink);
     try std.testing.expectEqual([4]f64{ 1366, 1854, 434, 2048.0 * 1854.0 / 2288.0 }, [4]f64{ one.width, one.ascent, one.descent, one.em_ascent });
+    try std.testing.expectEqual([2]f64{ 0.6 * 2048.0, -434 }, [2]f64{ one.hanging, one.ideographic });
     try std.testing.expectEqual(Rect{ .x = 569 + 46, .y = -1409, .width = 1277, .height = 1409 }, ink(&style, " X ").ink);
     // An A begins its pair with a V 152 nearer to it than their advances say. A "g" goes under the baseline.
     try std.testing.expectEqual(1366 + 1366 - 152, ink(&style, "AV").width);

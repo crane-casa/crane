@@ -266,33 +266,33 @@ pub fn runIfWaitingForDebugger(session: *PageSession, params: R.runIfWaitingForD
 }
 
 /// Every other Runtime method: the inspector's.
-pub fn dispatchRaw(session: *PageSession, method: []const u8, raw: []const u8) bool {
-    if (std.mem.eql(u8, method, "Runtime.enable")) {
+pub fn dispatchRaw(session: *PageSession, _: Allocator, command: *const json_rpc.Command) bool {
+    if (std.mem.eql(u8, command.method, "Runtime.enable")) {
         if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
     }
-    return passToInspector(session, method, raw);
+    return passToInspector(session, command);
 }
 
-/// Hand `raw` (a CDP request) to the session's inspector session, for a
+/// Hand `command` to the session's inspector session, for a
 /// method the engine's inspector implements. False when it has none: the
 /// dispatcher answers "'<method>' wasn't found".
-pub fn passToInspector(session: *PageSession, method: []const u8, raw: []const u8) bool {
-    if (comptime have_sessions) return passToInspectorLive(session, method, raw);
+pub fn passToInspector(session: *PageSession, command: *const json_rpc.Command) bool {
+    if (comptime have_sessions) return passToInspectorLive(session, command);
     return false;
 }
 
 /// `passToInspector` with the engine's inspector operations (lane cdpw's bridge):
 /// analysed only when the engine protocol has them.
-fn passToInspectorLive(session: *PageSession, method: []const u8, raw: []const u8) bool {
+fn passToInspectorLive(session: *PageSession, command: *const json_rpc.Command) bool {
     const s = &session.states.Runtime;
     const inspector = s.inspector orelse return false;
-    if (@hasDecl(engine, "inspectorCanDispatch") and !engine.inspectorCanDispatch(method)) return false;
-    var command: State.Dispatching = .{ .outer = s.dispatching, .changes = session.keeper != null and !onlyAsks(method) };
-    s.dispatching = &command;
-    engine.inspectorDispatch(inspector, raw);
-    if (command.ended) return true;
-    s.dispatching = command.outer;
-    if (!command.answered and awaits(method)) noteWaiting(session, raw);
+    if (@hasDecl(engine, "inspectorCanDispatch") and !engine.inspectorCanDispatch(command.method)) return false;
+    var its: State.Dispatching = .{ .outer = s.dispatching, .changes = session.keeper != null and !onlyAsks(command.method) };
+    s.dispatching = &its;
+    engine.inspectorDispatch(inspector, command.raw);
+    if (its.ended) return true;
+    s.dispatching = its.outer;
+    if (!its.answered and awaits(command.method)) s.waiting.append(session.allocator, command.id) catch {};
     return true;
 }
 
@@ -312,21 +312,6 @@ fn onlyAsks(method: []const u8) bool {
         if (std.mem.eql(u8, method, name)) return true;
     }
     return false;
-}
-
-/// The command `raw` has no answer yet.
-fn noteWaiting(session: *PageSession, raw: []const u8) void {
-    const Head = struct { id: i64 };
-    var buffer: [512]u8 = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
-    const id = if (std.json.parseFromSliceLeaky(Head, fixed.allocator(), raw, .{ .ignore_unknown_fields = true })) |head| head.id else |_| id: {
-        // One that std.json does not read (json_rpc.parseValue).
-        var arena = std.heap.ArenaAllocator.init(session.allocator);
-        defer arena.deinit();
-        const parsed = json_rpc.parse(arena.allocator(), raw) catch return;
-        break :id if (parsed == .command) parsed.command.id else return;
-    };
-    session.states.Runtime.waiting.append(session.allocator, id) catch {};
 }
 
 pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) void {

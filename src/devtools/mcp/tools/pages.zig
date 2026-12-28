@@ -20,9 +20,9 @@ const url_check = @import("../url_check.zig");
 
 pub const list = [_]Tool{
     .{ .name = "close_page", .page_tool = false, .run = closePage },
-    .{ .name = "handle_dialog", .page_tool = true, .run = handleDialog },
+    .{ .name = "handle_dialog", .page_tool = true, .before_load = true, .run = handleDialog },
     .{ .name = "list_pages", .page_tool = false, .run = listPages },
-    .{ .name = "navigate_page", .page_tool = true, .run = navigatePage },
+    .{ .name = "navigate_page", .page_tool = true, .before_load = true, .run = navigatePage },
     .{ .name = "new_page", .page_tool = false, .run = newPage },
     .{ .name = "resize_page", .page_tool = true, .run = resizePage },
     .{ .name = "select_page", .page_tool = false, .run = selectPage },
@@ -101,7 +101,8 @@ fn restoreWindow(ctx: *Context, page: *Page, window_id: i64) !void {
 }
 
 fn listPages(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Response) anyerror!void {
-    _ = .{ ctx, args, page };
+    _ = .{ args, page };
+    try awaitAddresses(ctx.session, ctx.arena);
     response.include_pages = true;
     // src/tools/pages.ts: response.setListThirdPartyDeveloperTools().
     response.list_third_party_tools = true;
@@ -267,9 +268,10 @@ fn handleDialog(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response:
 
 /// McpPage.init({emulateFocus: true}): focused-page emulation, asked once
 /// per page; a failure is retried by the next page tool. So is a page that
-/// stands in a dialog, which would answer once that is gone.
+/// stands in a dialog, which would answer once that is gone, and one that has
+/// not come yet (`awaitStart`).
 pub fn emulateFocus(ctx: *Context, page: *Page) !void {
-    if (page.focus_emulated or page.dialog != null) return;
+    if (page.focus_emulated or page.dialog != null or try starts(ctx.session, page)) return;
     page.focus_emulated = true;
     var r = ctx.session.client.call("Emulation.setFocusEmulationEnabled", "{\"enabled\":true}", page.session_id, session_mod.command_timeout_ms) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -394,6 +396,7 @@ fn goto(ctx: *Context, page: *Page, url: []const u8, timeout: u32) !void {
     // TargetManager.isUrlAllowed; --blockedUrlPattern / --allowedUrlPattern).
     if (!try ctx.session.url_policy.isUrlAllowed(ctx.arena, url)) return ctx.fail("Navigation to {s} is blocked by blocklist/allowlist rules", .{url});
     const deadline = Deadline.after(timeout);
+    const never_came = neverCame(page);
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"url\":{f}}}", .{std.json.fmt(url, .{})});
     var r = ctx.session.client.call("Page.navigate", params, page.session_id, deadline.leftMs()) catch |err| switch (err) {
         error.Timeout => return navigationTimeout(ctx, timeout),
@@ -407,7 +410,7 @@ fn goto(ctx: *Context, page: *Page, url: []const u8, timeout: u32) !void {
     // A same-document navigation (no loaderId) has no load to wait for.
     const loader_id = result.get("loaderId") orelse return;
     expectDocument(page, session_mod.str(loader_id));
-    try waitForLoad(ctx, page, deadline, timeout);
+    try waitForNext(ctx, page, never_came, deadline, timeout);
 }
 
 /// Page.navigate was answered: from now on the page's newest document is the one
@@ -424,6 +427,7 @@ pub fn expectDocument(page: *Page, loader_id: []const u8) void {
 /// Page.reload (Promise.all) - one deadline over both.
 fn reload(ctx: *Context, page: *Page, ignore_cache: bool, timeout: u32) !void {
     const deadline = Deadline.after(timeout);
+    const never_came = neverCame(page);
     page.new_document = .none;
     const params = if (ignore_cache) "{\"ignoreCache\":true}" else "{}";
     var r = ctx.session.client.call("Page.reload", params, page.session_id, deadline.leftMs()) catch |err| switch (err) {
@@ -432,7 +436,7 @@ fn reload(ctx: *Context, page: *Page, ignore_cache: bool, timeout: u32) !void {
     };
     defer r.deinit();
     if (r.errorMessage()) |message| return ctx.fail("Protocol error (Page.reload): {s}", .{message});
-    try waitForLoad(ctx, page, deadline, timeout);
+    try waitForNext(ctx, page, never_came, deadline, timeout);
 }
 
 /// Puppeteer's goBack/goForward: Page.getNavigationHistory, then
@@ -475,11 +479,100 @@ fn waitForNavigation(ctx: *Context, page: *Page, deadline: Deadline, timeout: u3
     const Navigated = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed;
+            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.dialog != null;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Navigated{ .page = page }, Navigated.done)) return navigationTimeout(ctx, timeout);
     if (page.crashed) return error.PageCrashed;
+}
+
+/// Whether `page`, which was there before this client, loads still (Page.start).
+fn starts(session: *Session, page: *Page) !bool {
+    if (page.start == .unknown) {
+        page.start = .over;
+        var answer = session.client.call(tell_loaded, "{}", page.session_id, session_mod.command_timeout_ms) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            // It has gone, or it is busy: the tool finds out.
+            else => false,
+        };
+        defer answer.deinit();
+        const result = answer.result() orelse return false;
+        if (result.object.get("loading")) |loading| if (loading == .bool and loading.bool) {
+            page.start = .loads;
+        };
+    }
+    return page.start == .loads;
+}
+
+const tell_loaded = @import("../../domains/document_watch.zig").tell_loaded;
+
+/// A client's first tools may come while the page of the command line is on its way, and it
+/// stands in the empty document that every tab begins with: a tool waits for the page then, as
+/// `navigate_page` waits for the one that it goes to, for `limit_ms` or for as long as that waits.
+/// Null: the tool goes on. Else what it says instead, the page not having come (GitHub #2067).
+pub fn awaitStart(session: *Session, arena: std.mem.Allocator, page: *Page, limit_ms: ?u32) !?[]const u8 {
+    if (!try starts(session, page)) return null;
+    const limit = limit_ms orelse session_mod.Emulation.defaultNavigationTimeoutMs(page.emulation.network_conditions, page.emulation.cpu_throttling_rate);
+    const Started = struct {
+        page: *Page,
+        fn done(self: @This()) bool {
+            // A dialog of its script's is the tool's to speak of.
+            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.dialog != null;
+        }
+    };
+    if (try session.waitUntil(limit, Started{ .page = page }, Started.done)) return null;
+    if (isBlank(page)) return try std.fmt.allocPrint(arena, "The page that the browser was started with has not come after {d} ms. navigate_page goes to another one.", .{limit});
+    // It is there, and loads for longer: the tool has what there is.
+    page.start = .over;
+    return null;
+}
+
+/// The addresses of the pages that are on their way as this client comes, for a list of them.
+pub fn awaitAddresses(session: *Session, arena: std.mem.Allocator) !void {
+    const deadline: Deadline = .after(session_mod.Emulation.defaultNavigationTimeoutMs(null, 1));
+    const Named = struct {
+        page: *Page,
+        fn done(self: @This()) bool {
+            return self.page.start != .loads or self.page.closed or self.page.crashed or !isBlank(self.page);
+        }
+    };
+    for (try session.livePages(arena)) |page| {
+        if (isBlank(page) and try starts(session, page)) _ = try session.waitUntil(deadline.leftMs(), Named{ .page = page }, Named.done);
+    }
+}
+
+/// It stands in the document that every tab begins with, or in one like it.
+fn isBlank(page: *const Page) bool {
+    return page.url.len == 0 or std.mem.eql(u8, page.url, "about:blank");
+}
+
+/// Whether nothing has come yet to `page`, which was on its way when this client came, for
+/// `waitForNext` behind the navigation that ends that.
+pub fn neverCame(page: *const Page) bool {
+    return page.start == .loads and isBlank(page);
+}
+
+/// The load of the page that Page.navigate or Page.reload has gone to. Behind a page that never came
+/// (`neverCame`) what the session enables is answered with this one, too late for its events
+/// (held_commands.zig): the browser is asked instead.
+pub fn waitForNext(ctx: *Context, page: *Page, never_came: bool, deadline: Deadline, timeout: u32) !void {
+    if (page.start == .loads) page.start = .over;
+    if (!never_came) return waitForLoad(ctx, page, deadline, timeout);
+    page.start = .unknown;
+    const Over = struct {
+        page: *Page,
+        fn done(self: @This()) bool {
+            return self.page.start != .loads or self.page.closed or self.page.crashed or self.page.dialog != null;
+        }
+    };
+    if (try starts(ctx.session, page)) if (!try ctx.session.waitUntil(deadline.leftMs(), Over{ .page = page }, Over.done)) return navigationTimeout(ctx, timeout);
+    if (page.crashed) return error.PageCrashed;
+    // Who looks for the navigation of this tool (wait.zig) has not heard of it either.
+    if (ctx.session.watch) |watch| if (watch.page == page) {
+        watch.navigation_started = true;
+        watch.loaded_new_document = true;
+        watch.navigation_finished = true;
+    };
 }
 
 /// The load of a new document (Page.new_document, which the caller set back), by
@@ -488,10 +581,11 @@ pub fn waitForLoad(ctx: *Context, page: *Page, deadline: Deadline, timeout: u32)
     const Loaded = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            // A dialog that blocks the load is waited out, as Puppeteer's
-            // LifecycleWatcher does: the navigation times out and the dialog
-            // stays for handle_dialog.
-            return self.page.new_document == .loaded or self.page.closed or self.page.crashed;
+            // A page that opens a dialog before it has loaded loads no
+            // further until that is answered, by who waits here: the answer
+            // names it (GitHub #1848). Puppeteer's LifecycleWatcher waits its
+            // time out.
+            return self.page.new_document == .loaded or self.page.closed or self.page.crashed or self.page.dialog != null;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Loaded{ .page = page }, Loaded.done)) return navigationTimeout(ctx, timeout);

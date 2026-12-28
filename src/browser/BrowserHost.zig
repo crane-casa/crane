@@ -1400,6 +1400,7 @@ pub const BrowserHost = struct {
             return;
         };
         self.sink = loop.taskSink().retain();
+        loop.owner = .{ .context = self, .ask = askWhoEnds };
         // This thread's goal (`goalMet`: readiness waits, the stop command)
         // moves only with the loop's tasks and posts: an idle turn sleeps to
         // the loop's next wake-up, as every loop's does (GH #138, #201).
@@ -1433,8 +1434,8 @@ pub const BrowserHost = struct {
         }
         // The Browser is this thread's to end, unless the program's end has gone on without it: then nothing of
         // it is touched any more, for others may be at it.
-        if (self.end_of.cmpxchgStrong(.undecided, .its_thread, .acq_rel, .acquire) != null) return;
-        self.out_of_loop.set();
+        askWhoEnds(self);
+        if (self.end_of.load(.acquire) == .left_behind) return;
         // A crash (GH #418): the Browser's window agent was killed at its
         // memory limit, and every tab of it is gone with it - as a Chrome
         // renderer process's crash takes the tabs it ran. Its listeners hear
@@ -1474,6 +1475,16 @@ pub const BrowserHost = struct {
 
     const EndOf = enum(u8) { undecided, its_thread, left_behind };
 
+    /// EventLoop.Owner.ask, on the Browser's thread, which is out of the page's script for good: the Browser is
+    /// this thread's to end from here on, by one exchange with `leaveBehindIfStuck`. Where that was first, it is
+    /// at the loop's queues now, and this thread stands until it is through. (It goes home then, for a test that
+    /// joins it. In a program it hardly gets there: the process ends.)
+    fn askWhoEnds(context: *anyopaque) void {
+        const self: *BrowserHost = @ptrCast(@alignCast(context));
+        const decided = self.end_of.cmpxchgStrong(.undecided, .its_thread, .acq_rel, .acquire) orelse return self.out_of_loop.set();
+        if (decided == .left_behind) self.ended.wait();
+    }
+
     /// How long the Browser's thread has, from `endPages` on, for coming out of a script that was stopped:
     /// nothing in a page takes time then. Far shorter than who asked the program to end waits, however many
     /// such pages there are, for all of them are asked at once.
@@ -1511,7 +1522,8 @@ pub const BrowserHost = struct {
     }
 
     /// For the Browser's thread, which stands in a command for good: whoever waits for it is told that the
-    /// Browser is gone.
+    /// Browser is gone. Should the command's script end after all before the process does, the command may still
+    /// write to its caller's `ctx`: who lets the thread go on, as a test does, keeps that.
     fn answerCallsUnderWay(self: *BrowserHost) void {
         var under_way = self.called.swap(null, .acq_rel);
         while (under_way) |command| {

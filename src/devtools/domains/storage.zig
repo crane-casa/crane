@@ -65,25 +65,11 @@ pub fn answeredOnDevtoolsThread(method: []const u8) bool {
 
 /// dispatch.zig's raw entry: the params are read here, for a cookie's
 /// string enums are taken as Chrome takes them (cookies.Param).
-pub fn dispatchRaw(session: *Session, method: []const u8, raw: []const u8) bool {
-    if (!answeredOnDevtoolsThread(method)) return false;
+pub fn dispatchRaw(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
+    if (!answeredOnDevtoolsThread(command.method)) return false;
     // Only the browser target's and a page's sessions have a StorageHandler.
     if (session.kind != .browser and session.kind != .page) return false;
-    var arena_state = std.heap.ArenaAllocator.init(session.link.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const parsed = json_rpc.parse(arena, raw) catch {
-        dispatch.sendError(session.link, null, @backingInt(json_rpc.Code.internal_error), "Out of memory", null);
-        return true;
-    };
-    const command = switch (parsed) {
-        .failure => |f| {
-            dispatch.sendError(session.link, f.id, @backingInt(f.code), f.message, null);
-            return true;
-        },
-        .command => |c| c,
-    };
-    answer(session, arena, &command) catch |err| {
+    answer(session, arena, command) catch |err| {
         const message: []const u8 = if (err == error.OutOfMemory) "Out of memory" else @errorName(err);
         dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.internal_error), message, null);
     };

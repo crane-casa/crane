@@ -13,6 +13,7 @@
 const std = @import("std");
 const protocol = @import("protocol/root.zig");
 const dispatch = @import("dispatch.zig");
+const json_rpc = @import("json_rpc.zig");
 const ids = @import("ids.zig");
 const targets = @import("targets.zig");
 const host_bridge = @import("host_bridge.zig");
@@ -67,8 +68,8 @@ const B = protocol.Browser;
 pub const BrowserDomain = struct {
     /// grantPermissions, setPermission and resetPermissions; and Crane's own, of the MCP
     /// server's downloads.
-    pub fn dispatchRaw(session: *Session, method: []const u8, raw: []const u8) bool {
-        return @import("domains/permissions.zig").dispatchRaw(session, method, raw) or @import("domains/downloads.zig").dispatchRaw(session, method, raw);
+    pub fn dispatchRaw(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
+        return @import("domains/permissions.zig").dispatchRaw(session, arena, command) or @import("domains/downloads.zig").dispatchRaw(session, arena, command);
     }
 
     /// Decision D4 (the user, 2026-11-21): Crane's product (server.zig

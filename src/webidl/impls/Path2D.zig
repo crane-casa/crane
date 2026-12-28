@@ -36,7 +36,7 @@ pub const InternalState = struct {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
             runtime.endKnowsFields(canvas_path.Owned, &.{ "allocator", "path" });
-            runtime.endKnowsFields(canvas_path.Path, &.{"commands"});
+            runtime.endKnowsFields(canvas_path.Path, &.{ "commands", "kept" });
         }
         return state._embedded.owned.path.commands.capacity == 0;
     }

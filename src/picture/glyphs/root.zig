@@ -1,0 +1,39 @@
+//! The letters of a picture (GitHub #717): what a font file has for a character, its outline, and how much of each pixel that covers. The raster and the PDF
+//! writer read fonts with it, and the plain drawer; it knows nothing of a page, and what it is given may be any bytes.
+//!
+//! | File | What |
+//! |---|---|
+//! | font.zig | a file that is open: letters by character, widths, outlines |
+//! | characters.zig | `cmap` |
+//! | glyf.zig | outlines of TrueType |
+//! | cff.zig | those of PostScript |
+//! | ligatures.zig | one letter for several |
+//! | substitutes.zig | one letter for another, where a style asks for it |
+//! | variations.zig | where a variable font stands, and what that adds to its numbers |
+//! | outline.zig | an outline, and how a bolder and a slanted one is made of it |
+//! | coverage.zig | how much of each pixel an outline covers |
+//! | masks.zig | that of letters, kept for the next one |
+//! | builtin.zig | the fonts for a page that brings none |
+
+pub const Font = @import("font.zig").Font;
+pub const Look = @import("outline.zig").Look;
+pub const Outline = @import("outline.zig").Outline;
+pub const Ligature = @import("ligatures.zig").Ligature;
+pub const Feature = @import("substitutes.zig").Feature;
+pub const Mask = @import("coverage.zig").Mask;
+pub const cover = @import("coverage.zig").cover;
+pub const Masks = @import("masks.zig").Masks;
+pub const builtin = @import("builtin.zig");
+/// A font every number of which is known, for the tests of who uses this.
+pub const sample = @import("display_list").samples.font.data;
+
+test {
+    _ = @import("outline.zig");
+    _ = @import("characters.zig");
+    _ = @import("coverage.zig");
+    _ = @import("masks.zig");
+    _ = @import("fitting.zig");
+    _ = @import("glyphs_test.zig");
+    _ = @import("kinds_test.zig");
+    _ = @import("damage_test.zig");
+}

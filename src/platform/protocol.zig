@@ -61,6 +61,9 @@ const calculation = @import("calculation");
 const impl = @import("platform_impl").protocol;
 const platform_options = @import("platform_options");
 
+/// A picture as a list of commands (src/picture/display_list): `textGlyphs` writes into one.
+pub const display_list = @import("display_list");
+
 /// The bound implementation itself, for surfaces only one platform has (the
 /// testing platform's control surface, contract section 9). Code that uses it
 /// compiles on that platform only, so only tests/ may use it; lint-platform
@@ -2034,6 +2037,9 @@ pub const TextInk = extern struct {
     descent: f64,
     /// How much of the font size is over the baseline, with the font's ascent and descent made to be the font size together (CSS Inline 3 A.1, "em-over").
     em_ascent: f64,
+    /// How high over the baseline the hanging and the ideographic-under one are (CSS Inline 3 A.2).
+    hanging: f64,
+    ideographic: f64,
     /// The rectangle around the letters themselves, from where the text begins on the baseline to the right and down. Of no size where nobody sees any.
     ink: Rect = .{},
 };
@@ -2803,6 +2809,10 @@ pub const LayoutFace = struct {
     line_gap: f64,
     x_height: f32,
     cap_height: f32,
+    /// How high over the baseline the two are where the font says it (`FontMetrics`); null
+    /// where it does not.
+    hanging: ?f32 = null,
+    ideographic: ?f32 = null,
     /// unicode-range.
     ranges: []const Range,
     /// How many names of `LayoutStyle.font_family` come before it.
@@ -2830,7 +2840,7 @@ pub const LayoutFace = struct {
     /// Whether a text is as wide in the two, and its lines as high.
     pub fn eql(a: *const LayoutFace, b: *const LayoutFace) bool {
         if (a.advances != b.advances or a.behind != b.behind or a.ligatures != b.ligatures or a.ranges.len != b.ranges.len) return false;
-        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height" }) |length| if (@field(a, length) != @field(b, length)) return false;
+        inline for (.{ "scale", "ascent", "descent", "line_gap", "x_height", "cap_height", "hanging", "ideographic" }) |length| if (@field(a, length) != @field(b, length)) return false;
         for (a.ranges, b.ranges) |range, other| if (range.first != other.first or range.last != other.last) return false;
         return true;
     }
@@ -2874,7 +2884,8 @@ pub const LayoutSource = extern struct {
     /// `out` (whose `version` and `size` the caller set): false when it has
     /// none (not connected, not in the flat tree, inside display: none).
     style: *const fn (context: ?*anyopaque, node: LayoutNode, out: *LayoutStyle) callconv(.c) bool,
-    /// A replaced element's natural size: an image's decoded dimensions.
+    /// A replaced element's natural size: an image's decoded dimensions; a canvas's
+    /// where its attributes do not say it (an OffscreenCanvas draws for it).
     naturalSize: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) NaturalSize,
     /// The document's viewport in CSS px - innerWidth and innerHeight as
     /// Crane holds them (a host's emulation override included): the initial
@@ -3061,7 +3072,12 @@ pub const LayoutSource = extern struct {
     /// is another: a change of anything that they are read from is reported of its
     /// element, which has no box. Optional: what is in one has no box.
     foreignObjects: ?*const fn (context: ?*anyopaque, svg: LayoutNode, size: Size, out: [*]ForeignBox, capacity: u32) callconv(.c) u32 = null,
+    /// The file of a page's font (`LayoutFace.font`), as an OpenType one. It stands as long as the font does. Optional, and null for one that has not been kept: its letters are not drawn.
+    fontFile: ?*const fn (context: ?*anyopaque, font: *const anyopaque, out: *FontFile) callconv(.c) bool = null,
 };
+
+/// A font's file (LayoutSource.fontFile).
+pub const FontFile = struct { data: []const u8, face: u32 = 0, key: u64 = 0 };
 
 /// A text and what is shown for it (LayoutSource.shownText).
 pub const LayoutShownText = extern struct {
@@ -3447,6 +3463,14 @@ pub inline fn measureText(browser: *BrowserPlatform, style: *const LayoutStyle, 
 pub inline fn textInk(browser: *BrowserPlatform, style: *const LayoutStyle, text: []const u8) ?TextInk {
     comptime gate(.layout, "textInk");
     return impl.textInk(browser, style, text);
+}
+/// The letters of `text` (UTF-8) in `style`, written into `to` as `GlyphRun`s (GitHub #717): what a canvas's fillText() and strokeText() draw (HTML 4.12.5.1.12). They stand on one line that begins at 0, 0
+/// on the alphabetic baseline, not rounded, each where `textInk` counts it, so that the last one ends at that `width`. `outline` is `GlyphRun.outline`: how wide the line around them is, 0 for the
+/// letters filled. Of `style` the font and the two spacings count. `font_file` has the files of the fonts that a page loaded (LayoutSource.fontFile). Of no document, and from the thread of any agent.
+/// False: the renderer draws no letters, and nothing is written.
+pub inline fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(LayoutSource, "fontFile"), style: *const LayoutStyle, text: []const u8, paint: display_list.Paint, outline: f32, to: *display_list.Builder) Error!bool {
+    comptime gate(.layout, "textGlyphs");
+    return impl.textGlyphs(browser, font_file, style, text, paint, outline, to);
 }
 
 /// scrollTop/Left; the viewport's when `node` is the document.
@@ -3972,7 +3996,24 @@ pub const ImageLimits = extern struct {
     max_dimension: u32,
     /// The largest width * height.
     max_pixels: u64,
+    /// Which colours the caller can take: a picture says which its numbers are
+    /// (an ICC profile, a PNG's cICP), and they are converted (GitHub #2011).
+    colors: Colors = .srgb,
+
+    pub const Colors = enum(u8) {
+        /// The nearest that sRGB has.
+        srgb = 0,
+        /// Display P3's, of a picture that has some that sRGB has no numbers for;
+        /// `DecodedImage.space` says so.
+        srgb_or_p3 = 1,
+        /// None: the numbers as the file has them, whatever it says they are
+        /// (HTML 8.11.2, colorSpaceConversion "none").
+        as_in_file = 2,
+    };
 };
+
+/// The colour space of a picture's numbers (CSS Color 4 10.2, 10.3).
+pub const ImageSpace = enum(u8) { srgb = 0, display_p3 = 1 };
 
 /// How a decode ended. HTML breaks an image only when "the image dimensions
 /// cannot be obtained"; once a decoder knows them, data that ends early or
@@ -3996,10 +4037,11 @@ pub const ImageDecodeStatus = enum(u8) {
 
 /// One decoded image: `width` x `height` pixels, rows top to bottom, each
 /// pixel R, G, B, A as 8-bit samples with straight (not premultiplied)
-/// alpha, in the image's own colour space - no colour management (decision
-/// 19: sRGB conversion only where a spec requires it). Of an animated image,
-/// its default image (the first frame). `pixels` (width * height * 4 bytes)
-/// is OWNED, allocated with the allocator `decodeImage` was given.
+/// alpha, in `space`. What the file says of its colours has been looked at: a
+/// profile of three primaries and a curve for each, or H.273's numbers; whatever
+/// else one says counts as sRGB (GitHub #2011). Of an animated image, its default
+/// image (the first frame). `pixels` (width * height * 4 bytes) is OWNED,
+/// allocated with the allocator `decodeImage` was given.
 pub const DecodedImage = extern struct {
     width: u32,
     height: u32,
@@ -4011,6 +4053,10 @@ pub const DecodedImage = extern struct {
     /// transparent black. False for a complete decode, and whenever a
     /// platform cannot tell.
     empty: bool,
+    /// What its numbers are, of those that `ImageLimits.colors` lets it have.
+    space: ImageSpace = .srgb,
+    /// They are others than the file's: who wants those asks for `.as_in_file`.
+    converted: bool = false,
 
     /// Memory for `len` bytes of pixels, with nothing written to it: a
     /// photograph's is megabytes, which `Allocator.alloc` and `free` each fill
@@ -4107,12 +4153,14 @@ pub inline fn decodeImageMetadata(mime: Str, bytes: Bytes, limits: ImageLimits) 
 
 /// The pixels to encode: `width` x `height`, rows top to bottom, each pixel
 /// R, G, B, A as 8-bit samples with straight (not premultiplied) alpha, in
-/// sRGB - a 2D context's bitmap, as Crane unpremultiplied it. `pixels`
+/// `space` - a 2D context's bitmap, as Crane unpremultiplied it. `pixels`
 /// (width * height * 4 bytes) is BORROWED for the call.
 pub const EncodeSource = extern struct {
     width: u32,
     height: u32,
     pixels: Bytes,
+    /// Display P3 in a PNG alone, which says so: the others are given sRGB.
+    space: ImageSpace = .srgb,
 };
 
 /// Why an encode failed. Every one makes HTML's serialization null.
@@ -4256,6 +4304,11 @@ pub const FontMetrics = extern struct {
     /// The vertical advance of U+6C34, from vhea/vmtx: ic-height, and the
     /// ic unit typeset upright. Absent: 1em.
     ideographic_vertical_advance: FontUnits,
+    /// Where the hanging baseline and the ideographic-under one are over the
+    /// alphabetic one, from BASE. Absent: 0.6em and the font's descent (CSS
+    /// Inline 3 A.2).
+    hanging_baseline: FontUnits = .{},
+    ideographic_baseline: FontUnits = .{},
 };
 
 /// One face: what it says it is and its metrics. The four names are the

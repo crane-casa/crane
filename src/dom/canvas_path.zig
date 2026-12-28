@@ -193,6 +193,7 @@ pub const Arc = struct {
     sweep: f64,
 
     pub fn pointAt(self: Arc, angle: f64) Point {
+        if (angle == 0) return self.transform.apply(.{ .x = 1, .y = 0 });
         return self.transform.apply(.{ .x = @cos(angle), .y = @sin(angle) });
     }
 
@@ -233,7 +234,7 @@ pub const Command = union(enum) {
         };
     }
 
-    fn transformed(self: Command, t: Transform) Command {
+    pub fn transformed(self: Command, t: Transform) Command {
         return switch (self) {
             .move => |p| .{ .move = t.apply(p) },
             .line => |p| .{ .line = t.apply(p) },
@@ -259,6 +260,8 @@ pub fn lastPointIn(commands: []const Command) ?Point {
 /// A path: "a list of zero or more subpaths". OWNS its list.
 pub const Path = struct {
     commands: std.ArrayList(Command) = .empty,
+    /// Which it is of the paths of its context's drawing (canvas_drawing.zig), as long as nothing about it changes: whoever changes `commands` takes this away.
+    kept: ?struct { round: u32, index: u32 } = null,
 
     pub fn deinit(self: *Path, allocator: Allocator) void {
         self.commands.deinit(allocator);
@@ -268,6 +271,7 @@ pub const Path = struct {
     /// beginPath(): "empty the list of subpaths ... so that it once again
     /// has zero subpaths".
     pub fn clear(self: *Path) void {
+        self.kept = null;
         self.commands.clearRetainingCapacity();
     }
 
@@ -306,6 +310,7 @@ pub const Path = struct {
     /// kept: a subpath of one point paints nothing and joins nothing, and
     /// a run of moveTo calls would otherwise grow the list without bound.
     pub fn moveTo(self: *Path, allocator: Allocator, point: Point) Allocator.Error!void {
+        self.kept = null;
         const items = self.commands.items;
         if (items.len > 0 and items[items.len - 1] == .move) {
             items[items.len - 1] = .{ .move = point };
@@ -319,11 +324,12 @@ pub const Path = struct {
     /// while the path has no subpaths (a new path, and one beginPath()
     /// emptied).
     pub fn ensureSubpath(self: *Path, allocator: Allocator, point: Point) Allocator.Error!void {
-        if (!self.hasSubpaths()) try self.commands.append(allocator, .{ .move = point });
+        if (!self.hasSubpaths()) try self.append(allocator, .{ .move = point });
     }
 
     /// Append a segment to the last subpath.
     pub fn append(self: *Path, allocator: Allocator, command: Command) Allocator.Error!void {
+        self.kept = null;
         try self.commands.append(allocator, command);
     }
 
@@ -333,6 +339,7 @@ pub const Path = struct {
     /// and finally add this new subpath to the path."
     pub fn closePath(self: *Path, allocator: Allocator) Allocator.Error!void {
         const first = self.lastSubpathStart() orelse return;
+        self.kept = null;
         try self.commands.ensureUnusedCapacity(allocator, 2);
         self.commands.appendAssumeCapacity(.close);
         self.commands.appendAssumeCapacity(.{ .move = first });
@@ -341,11 +348,13 @@ pub const Path = struct {
     /// Every point and segment of the path mapped by `t`.
     pub fn transformBy(self: *Path, t: Transform) void {
         if (t.isIdentity()) return;
+        self.kept = null;
         for (self.commands.items) |*command| command.* = command.transformed(t);
     }
 
     /// Add copies of `other`'s subpaths, mapped by `t`, after this path's.
     pub fn appendTransformed(self: *Path, allocator: Allocator, other: []const Command, t: Transform) Allocator.Error!void {
+        self.kept = null;
         try self.commands.ensureUnusedCapacity(allocator, other.len);
         for (other) |command| self.commands.appendAssumeCapacity(command.transformed(t));
     }
@@ -500,6 +509,7 @@ pub const Builder = struct {
         var sweep = end_angle - start_angle;
         if (sweep > std.math.pi) sweep -= 2 * std.math.pi;
         if (sweep < -std.math.pi) sweep += 2 * std.math.pi;
+        self.path.kept = null;
         try self.path.commands.ensureUnusedCapacity(self.allocator, 2);
         self.path.commands.appendAssumeCapacity(.{ .line = self.transform.apply(start) });
         self.path.commands.appendAssumeCapacity(.{ .arc = .{
@@ -539,7 +549,11 @@ pub const Builder = struct {
         //    x-axis" - the unit circle under translate, rotate, scale. The
         //    "determine the point on an ellipse steps" read the eccentric
         //    angle, which is the unit circle's angle under that matrix.
-        const ellipse_transform = Transform.identity.translate(x, y).rotate(rotation).scale(radius_x, radius_y);
+        // (An `arc` is never turned: the sines of nothing need not be worked out for each dot of a chart.)
+        const ellipse_transform: Transform = if (rotation == 0)
+            .{ .a = radius_x, .d = radius_y, .e = x, .f = y }
+        else
+            Transform.identity.translate(x, y).rotate(rotation).scale(radius_x, radius_y);
         const shape: Arc = .{
             .transform = self.transform.multiply(ellipse_transform),
             .start = start_angle,
@@ -549,6 +563,7 @@ pub const Builder = struct {
         //    from the last point in the subpath to the start point of the
         //    arc. (With none, the arc's start point begins one.)
         const start = shape.startPoint();
+        self.path.kept = null;
         try self.path.commands.ensureUnusedCapacity(self.allocator, 2);
         if (self.path.hasSubpaths()) {
             self.path.commands.appendAssumeCapacity(.{ .line = start });

@@ -11,7 +11,6 @@ const webidl = @import("webidl");
 const CanvasRenderingContext2D = interfaces.CanvasRenderingContext2D;
 const engine = @import("engine");
 const dom = @import("dom");
-const same_object = @import("dom").same_object;
 
 pub const State = CanvasRenderingContext2D.State;
 
@@ -31,9 +30,7 @@ pub const InternalState = struct {
     /// algorithm step 3), kept for as long as the context's wrapper lives:
     /// `context.canvas` keeps answering it (Blink's
     /// CanvasRenderingContext::Trace visits host_).
-    canvas: ?same_object.Link = null,
-    // traced-edges: to-node: the canvas keeps its context, by an edge that is a strong hold while it has no wrapper: a count back is a cycle
-    canvas_edge: same_object.Traced = .{ .slot = .{ .name = "canvas", .to_node = .kept_by_the_node } },
+    canvas: dom.ContextCanvas = .{},
 };
 
 const Registry = runtime.InstanceRegistry(.canvas_rendering_context_2d, InternalState);
@@ -76,7 +73,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     if (Registry.get(instance)) |internal| {
         // The edge to the canvas goes with this context; the canvas itself
         // is not touched (the collector may have freed it first).
-        internal.canvas_edge.release(instance);
+        internal.canvas.release(instance);
         internal.context.deinit();
         internal.allocator.destroy(internal);
     }
@@ -88,7 +85,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// (dom.image_sources).
 pub fn installHooks() void {
     dom.canvas_2d.installElementContext(contextState);
-    dom.image_sources.installContext2D(attachContext, setBitmapDimensions);
+    dom.image_sources.installContext2D(attachContext, setBitmapDimensions, null);
 }
 
 fn contextState(instance: *runtime.Instance) ?*dom.canvas_2d.Context2D {
@@ -101,8 +98,7 @@ fn contextState(instance: *runtime.Instance) ?*dom.canvas_2d.Context2D {
 fn attachContext(instance: *runtime.Instance, canvas: *runtime.Instance, width: u32, height: u32, settings: dom.canvas_2d.Settings) anyerror!void {
     const internal = try getOrCreateInternal(instance);
     // 3. "Initialize context's canvas attribute to point to target."
-    try internal.canvas_edge.hold(instance, canvas);
-    internal.canvas = same_object.Link.to(canvas);
+    try internal.canvas.hold(instance, canvas);
     // 5. "Set bitmap dimensions to the numeric values of target's width and
     //    height content attributes."
     try setBitmapDimensions(instance, width, height);
@@ -110,7 +106,7 @@ fn attachContext(instance: *runtime.Instance, canvas: *runtime.Instance, width: 
     //    given context and settings." A bitmap whose alpha is false is
     //    opaque black from now on (4.12.5.1.2).
     internal.context.settings = settings;
-    if (!settings.alpha) internal.context.clearBitmap();
+    internal.context.clearBitmap();
 }
 
 /// "Set bitmap dimensions", steps 1 and 2 (steps 4 and 5 set the canvas's
@@ -123,7 +119,7 @@ fn setBitmapDimensions(instance: *runtime.Instance, width: u32, height: u32) any
     // 2. Resize the output bitmap to the new width and height (transparent
     //    black).
     if (@as(u64, width) * height > dom.canvas_2d.max_bitmap_pixels) return internal.context.bitmap.resize(0, 0);
-    try internal.context.bitmap.resize(width, height);
+    internal.context.bitmap.resize(width, height);
     // Transparent black - opaque black when the context's alpha is false.
     internal.context.clearBitmap();
 }
@@ -132,7 +128,5 @@ fn setBitmapDimensions(instance: *runtime.Instance, width: u32, height: u32) any
 /// created".
 pub fn get_canvas(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const canvas = internal.canvas orelse return error.InvalidStateError;
-    if (!canvas.isLive()) return error.InvalidStateError;
-    return canvas.instance;
+    return internal.canvas.get() orelse error.InvalidStateError;
 }

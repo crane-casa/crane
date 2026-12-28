@@ -362,7 +362,7 @@ pub const ImageDecodes = struct {
     /// here when that loop has ended (TaskSink.post).
     fn run(self: *ImageDecodes, job: *Job) void {
         if (!job.isCanceled()) {
-            job.result = job.encoded.decode(job.allocator);
+            job.result = job.encoded.decode(job.allocator, .srgb);
             if (comptime builtin.is_test) _ = self.probe.thread.fetchAdd(1, .monotonic);
         }
         _ = job.sink.post(.{
