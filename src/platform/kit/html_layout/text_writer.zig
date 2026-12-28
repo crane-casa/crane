@@ -871,7 +871,7 @@ pub const Writer = struct {
         const drawing: Drawing = .{
             .index = undefined,
             .embolden = if (face.wants_bold and !(face.axes.weight >= 600 and own.hasAxis("wght"))) BuiltIn.bolder else 0,
-            .slant = if (face.wants_lean != 0 and !own.hasAxis("slnt") and !own.hasAxis("ital")) number(@tan(std.math.degreesToRadians(face.wants_lean))) else 0,
+            .slant = if (face.wants_lean != 0 and !(own.hasAxis("slnt") and face.axes.slant != 0) and !(own.hasAxis("ital") and face.axes.italic)) number(@tan(std.math.degreesToRadians(face.wants_lean))) else 0,
         };
         const font = try self.scratch.create(Font);
         font.* = .{ .index = 0, .file = own, .drawing = drawing };

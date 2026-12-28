@@ -561,7 +561,35 @@ pub const Painter = struct {
         }
         if (count == 0) return;
         const asked = layout_source.textStyle(self.drawing.svg, style);
+        if (!self.as_clip and style.get(.text_shadow) == .text_shadow) try self.shadows(writer, &asked, all[0..count], &ink, style);
         if (!writer.write(writer.context, &asked, all.ptr, @intCast(count), &ink)) return error.OutOfMemory;
+    }
+
+    /// The shadows of `letters`, the last one under the others (CSS Text Decoration 4 4.1): each of what is painted of them, their insides or their edges or both.
+    noinline fn shadows(self: *Painter, writer: *const platform.LetterWriter, asked: *const platform.LayoutStyle, letters_: []const platform.LetterWriter.PlacedLetter, ink: *const platform.LetterWriter.Ink, style: *const ComputedStyle) Error!void {
+        const all = style.get(.text_shadow).text_shadow.items;
+        var i = all.len;
+        while (i > 0) {
+            i -= 1;
+            const shadow = &all[i];
+            var numbers_: [3]f64 = @splat(0);
+            for (shadow.lengths[0..shadow.count], numbers_[0..shadow.count]) |length, *to| to.* = try box_picture.lengths.of(self.scratch, length, 0) orelse 0;
+            const color = if (shadow.color) |own| try box_picture.color.within(self.scratch, style, own) else box_picture.color.used(style, .color);
+            if (color.alpha == 0) continue;
+            var under = ink.*;
+            const none: dl.Color = dl.Color.black.withAlpha(0);
+            under.fill = .of(if (ink.fill.kind == .color and ink.fill.color.alpha == 0) none else color);
+            under.stroke = .of(color);
+            const blurs = numbers_[2] > 0;
+            if (blurs) {
+                const sigma = number(numbers_[2] / 2);
+                try self.to.add(.layer, .{ .bounds = .of(-1e6, -1e6, 2e6, 2e6), .filters = try self.to.filtersOf(&.{.{ .kind = .blur, .numbers = @as([2]f32, .{ sigma, sigma }) ++ @as([18]f32, @splat(0)) }}) });
+            }
+            try self.move(Matrix.identity.translate(numbers_[0], numbers_[1]));
+            if (!writer.write(writer.context, asked, letters_.ptr, @intCast(letters_.len), &under)) return error.OutOfMemory;
+            try self.to.pop();
+            if (blurs) try self.to.pop();
+        }
     }
 
     fn strokeIsFirst(style: *const ComputedStyle) bool {
