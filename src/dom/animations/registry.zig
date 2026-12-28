@@ -746,6 +746,7 @@ fn animationsTimedBy(registry: *Registry, document: *runtime.Instance) !std.Arra
     for (registry.animations.items) |link| {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
+        work_counts.add(.animations_seen);
         if (animation.documentForTiming() == document) try list.append(registry.allocator, link);
     }
     return list;
@@ -800,6 +801,7 @@ fn removeReplacedAnimations(registry: *Registry, document: *runtime.Instance) vo
     for (registry.animations.items) |link| {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
+        work_counts.add(.animations_seen);
         if (!isReplaceable(animation)) continue;
         const effect = animation.effectModel() orelse continue;
         const target = effect.targetElement() orelse continue;
