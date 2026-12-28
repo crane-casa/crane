@@ -2925,8 +2925,10 @@ fn heightIn(ctx: *const Context, index: Index) ?f64 {
 /// The two heights that the widths of item `index` may be of.
 fn heightsOf(ctx: *const Context, index: Index) box_tree.Item.Heights {
     const own = optional(definiteHeight(ctx, index));
-    // (Nothing in a grid container has a percentage of what is around that. And lines that go down are as long as there is room in that.)
-    if (grid.isByRoom(ctx.tree.get(index), 1) or crossesLines(ctx.tree.get(index).style)) return .{ .own = own, .passed = optional(definiteHeight(ctx, ctx.tree.get(index).parent)) };
+    // (Lines that go down are as long as there is room in what is around them, and in their own layout that is what was offered: turned.zig `widths`.)
+    if (crossesLines(ctx.tree.get(index).style)) return .{ .own = own, .passed = optional(if (ctx.known.box == index) ctx.known.around[1] else definiteHeight(ctx, ctx.tree.get(index).parent)) };
+    // (Nothing in a grid container has a percentage of what is around that.)
+    if (grid.isByRoom(ctx.tree.get(index), 1)) return .{ .own = own, .passed = optional(definiteHeight(ctx, ctx.tree.get(index).parent)) };
     return .{ .own = own, .passed = if (ctx.quirks == .quirks) optional(heightIn(ctx, index)) else own };
 }
 

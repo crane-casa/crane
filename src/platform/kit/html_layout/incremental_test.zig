@@ -6343,6 +6343,14 @@ test "fuzz (version 51): boxes whose first or last line ends with its letters, i
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 51, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "a fuzz round that once differed (version 53): how wide a vertical table is was kept with no word of the room that it was asked in, and was read in another (GitHub #1431)" {
+    try fuzzRoundWith(0xc6306e9253113d21, 53, .{});
+}
+
+test "a fuzz round that once differed (version 52): how long the lines of a vertical item want to be was asked in the width that it was laid out in last, and not in that which it was measured in (GitHub #1431)" {
+    try fuzzRoundWith(0xc4f6800c79bb3da6, 52, .{ .marks = true, .changes = 40 });
+}
+
 test "fuzz (version 34): fieldsets and legends in one another and in anything else: every box is where the whole layout has it (GitHub #1432)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1432);
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 34, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
