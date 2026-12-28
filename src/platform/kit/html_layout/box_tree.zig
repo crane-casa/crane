@@ -775,6 +775,8 @@ pub const Item = struct {
     /// itself, or with an item on its line that is collapsed, or for a height that it was
     /// to have itself. `measured_in`: in which of `Tree.passes` that was last.
     measured_before: bool = false,
+    /// Of a cell: something in it was in its flow when its row had its baseline (table.zig `hasContents`).
+    held_contents: bool = false,
     measured_in: u32 = 0,
     /// How wide it was when it was laid out for that alone (flex.zig `askAcross`), and
     /// in what. As old as the measure is.
