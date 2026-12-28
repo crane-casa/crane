@@ -258,9 +258,10 @@ It runs on V8 16.0.141.32.
   picture that has a number too large (#1535), by moving a frame whose own script
   changes the page as it goes (#1532), by navigating again while a navigation is
   being committed (#1537), with a worker that uses the storage or Cache Storage as
-  the tab closes (#1536, #1568), by taking out two frames at once (#1604), with a
-  small SVG drawing (#1566, #1573), with a colour attribute that ends in half of a
-  character (#1761), with a service worker (#1821), in one way each through
+  the tab closes (#1536, #1568), by taking out two frames at once (#1604) or the
+  frames of a page that has gone (#2098), with a small SVG drawing (#1566, #1573),
+  with a colour attribute that ends in half of a character (#1761), with a service
+  worker (#1821), in one way each through
   fetches and the Cache API (#1811, #1812), IndexedDB (#1832), `history` (#1833) and
   the layout (#2054), by a garbage collection at a bad moment (#1645), with very
   deep trees, templates and shadow trees (#792, #796, #836), at the memory limit
