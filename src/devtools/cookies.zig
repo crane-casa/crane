@@ -16,13 +16,10 @@
 //!   CookieRetrieverNetworkService, FilterCookies, NetworkHandler::SetCookie
 //!   / SetCookies / DeleteCookies / ClearBrowserCookies / GetCookies /
 //!   GetAllCookies;
-//! - net/cookies/canonical_cookie.cc CreateSanitizedCookie, net/cookies/
-//!   parsed_cookie.cc ParseTokenString / ParseValueString /
-//!   IsValidCookieNameValuePair, net/cookies/cookie_util.cc
-//!   IsCookiePrefixValid / HasHiddenPrefixName / IsCookiePartitionedValid /
-//!   GetCookieDomainWithString, net/cookies/cookie_partition_key.cc
-//!   FromUntrustedInput / FromNetworkIsolationKey, net/cookies/
-//!   cookie_monster.cc GetAllCookies.
+//! - net/cookies/cookie_util.cc IsCookiePrefixValid / HasHiddenPrefixName /
+//!   IsCookiePartitionedValid / GetCookieDomainWithString,
+//!   net/cookies/cookie_partition_key.cc FromUntrustedInput /
+//!   FromNetworkIsolationKey.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -139,8 +136,8 @@ const max_attribute_value_size = cookiestore.http_integration.max_attribute_valu
 /// The cookie age limit (CanonicalCookie::ValidateAndAdjustExpiryDate).
 const age_limit_ms = cookiestore.http_integration.cookie_age_limit_ms;
 
-/// Chrome's MakeCookieFromProtocolValues and the CreateSanitizedCookie it
-/// calls: the cookie `param` describes, or why it is refused. Everything in
+/// Chrome's MakeCookieFromProtocolValues, and what a cookie needs to be one
+/// (`checked`): the cookie `param` describes, or why it is refused. Everything in
 /// `arena`.
 pub fn make(arena: Allocator, param: Param, now_ms: i64) !Outcome {
     const url_spec = param.url orelse "";
@@ -198,62 +195,28 @@ pub fn make(arena: Allocator, param: Param, now_ms: i64) !Outcome {
     };
     const http_only = param.httpOnly orelse false;
 
-    // 9. CreateSanitizedCookie.
+    // 9. What a cookie needs to be one (`checked`).
+    const domain_attribute = normalized_domain.len != 0;
     const name = param.name;
     const value = param.value;
-    // The name, value and path as Set-Cookie parsing would read them back
-    // (ParseTokenString, ParseValueString), and the pair's grammar and size
-    // (IsValidCookieNameValuePair).
-    if (!isTokenString(name) or !isValueString(value)) return .{ .refused = .sanitize };
-    const path_param = param.path orelse "";
-    if (!isValueString(path_param)) return .{ .refused = .sanitize };
-    if (name.len == 0 and value.len == 0) return .{ .refused = .sanitize };
-    if (name.len + value.len > max_name_value_size) return .{ .refused = .sanitize };
-    for (name) |c| if (isControl(c) or c == ';' or c == '=') return .{ .refused = .sanitize };
-    for (value) |c| if (isControl(c) or c == ';') return .{ .refused = .sanitize };
-    // The Domain attribute's characters and size.
-    if (normalized_domain.len != 0) {
-        if (!isValueString(normalized_domain) or normalized_domain.len > max_attribute_value_size) return .{ .refused = .sanitize };
-        for (normalized_domain) |c| if (isControl(c) or c == ';') return .{ .refused = .sanitize };
-        // GetCookieDomainWithString: no %-escaped domain.
-        if (std.mem.indexOfScalar(u8, normalized_domain, '%') != null) return .{ .refused = .sanitize };
-    }
-    // The URL of step 4, which must parse to a host with no leading dot and
-    // not ending in ".." (DomainIsHostOnly; GetCookieDomainWithString).
-    const made_url = (try parseUrl(arena, try std.fmt.allocPrint(arena, "{s}://{s}", .{ if (secure) "https" else "http", url_host }))) orelse return .{ .refused = .sanitize };
-    const host = made_url.host;
-    if (host.len == 0 or host[0] == '.' or std.mem.endsWith(u8, host, "..")) return .{ .refused = .sanitize };
-    // The path (CanonPathWithString on a URL whose path is "/"): one given
-    // must start with "/", and is kept as a URL's path serializes - the URL
-    // Standard's path state, where Chrome runs url::CanonicalizePath - at
-    // most 1024 bytes so.
-    var cookie_path: []const u8 = "/";
-    if (path_param.len != 0) {
-        if (path_param[0] != '/') return .{ .refused = .sanitize };
-        cookie_path = try canonicalPath(arena, path_param);
-        if (cookie_path.len > max_attribute_value_size) return .{ .refused = .sanitize };
-    }
-    // The name prefixes (IsCookiePrefixValid, on a URL that is https exactly
-    // when the cookie is Secure).
-    const domain_attribute = normalized_domain.len != 0;
-    if (!prefixValid(name, secure, http_only, domain_attribute, cookie_path)) return .{ .refused = .sanitize };
-    // A nameless cookie's value may not pose as a prefixed name
-    // (HasHiddenPrefixName: after leading SP and HTAB), nor hold a "=",
-    // which would serialize as another name's pair (Chromium's
-    // kCookieParseRejectEmptyNameAmbiguous, on in 157: the probe's
-    // {"name":"","value":"a=b"} is refused). Only a DevTools client's cookie
-    // is held to it here; a set-cookie-string's nameless cookie follows
-    // RFC 6265bis (http_integration.parseCookie).
-    if (name.len == 0 and prefixOf(std.mem.trimStart(u8, value, " \t")) != .none) return .{ .refused = .sanitize };
-    if (name.len == 0 and std.mem.indexOfScalar(u8, value, '=') != null) return .{ .refused = .sanitize };
-    // A partitioned cookie is Secure (IsCookiePartitionedValid).
-    if (partition_key != null and !secure) return .{ .refused = .sanitize };
-    // ValidateAndAdjustExpiryDate: at most 400 days from its creation.
-    if (expiry_ms) |ms| expiry_ms = @min(ms, now_ms +| age_limit_ms);
+    const sound = (try checked(arena, .{
+        .name = name,
+        .value = value,
+        .path = param.path orelse "",
+        .domain = normalized_domain,
+        .url_host = url_host,
+        .secure = secure,
+        .http_only = http_only,
+        .partitioned = partition_key != null,
+        .expiry_ms = expiry_ms,
+        .now_ms = now_ms,
+    })) orelse return .{ .refused = .sanitize };
+    const host = sound.host;
+    const cookie_path = sound.path;
+    expiry_ms = sound.expiry_ms;
 
-    // The source scheme and port the made URL gives (CreateSanitizedCookie:
-    // a Secure cookie's URL is https, so it is Secure and 443; otherwise
-    // NonSecure and 80) ...
+    // The source scheme and port: a Secure cookie's are Secure and 443, another's
+    // NonSecure and 80 ...
     var source_scheme: cookiestore.cookie.SourceScheme = if (secure) .secure else .non_secure;
     var source_port: i32 = if (secure) 443 else 80;
     // 10-11. ... unless the client names its own.
@@ -298,6 +261,38 @@ pub fn make(arena: Allocator, param: Param, now_ms: i64) !Outcome {
         cookie.host_only = true;
     }
     return .{ .made = .{ .parsed = parsed, .host = host } };
+}
+
+/// A cookie that a client describes, as `make` has read it.
+const Described = struct {
+    name: []const u8,
+    value: []const u8,
+    /// Empty where none was given.
+    path: []const u8,
+    /// The Domain attribute, with its dot in front; empty for a host-only cookie.
+    domain: []const u8,
+    /// The host that the cookie is for.
+    url_host: []const u8,
+    secure: bool,
+    http_only: bool,
+    partitioned: bool,
+    expiry_ms: ?i64,
+    now_ms: i64,
+};
+
+const Sound = struct {
+    /// The host, as the URL Standard serializes it.
+    host: []const u8,
+    path: []const u8,
+    expiry_ms: ?i64,
+};
+
+/// The host, the path and the expiry of a cookie that can be one, or null for one that
+/// RFC 6265bis (and Chrome 157, asked: tests/devtools) does not let be.
+/// TODO: to be written anew (GitHub #2225).
+fn checked(arena: Allocator, cookie: Described) !?Sound {
+    _ = .{ arena, cookie };
+    @panic("to be written anew");
 }
 
 /// NetworkHandler::SetCookie's store: the cookie into `jar` through "Store
@@ -580,30 +575,6 @@ fn topLevelSiteOf(arena: Allocator, text: []const u8) !?[]const u8 {
 
 fn secondsToMillis(seconds: f64) i64 {
     return std.math.lossyCast(i64, seconds * 1000.0);
-}
-
-/// HttpUtil::IsControlChar.
-fn isControl(c: u8) bool {
-    return c <= 0x1F or c == 0x7F;
-}
-
-/// Whether ParsedCookie::ParseTokenString(s) is `s`: no terminator (CR,
-/// LF, NUL), no ";" or "=", no SP or HTAB at either end.
-fn isTokenString(s: []const u8) bool {
-    if (std.mem.indexOfAny(u8, s, ";=") != null) return false;
-    return isValueString(s);
-}
-
-/// Whether ParsedCookie::ParseValueString(s) is `s`: no terminator, no
-/// ";", no SP or HTAB at either end.
-fn isValueString(s: []const u8) bool {
-    if (std.mem.indexOfAny(u8, s, "\r\n\x00;") != null) return false;
-    if (s.len == 0) return true;
-    return !isWhitespace(s[0]) and !isWhitespace(s[s.len - 1]);
-}
-
-fn isWhitespace(c: u8) bool {
-    return c == ' ' or c == '\t';
 }
 
 const Prefix = enum { none, secure, host_http, http, host };
