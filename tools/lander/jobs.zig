@@ -25,6 +25,9 @@ pub const Ask = struct {
     system: System = .linux,
     command: []const u8,
     minutes: u32 = 90,
+    /// The command runs on this machine: a program of the integrator's, which finds its
+    /// machines itself.
+    here: bool = false,
 };
 
 pub const State = union(enum) {
@@ -39,6 +42,7 @@ pub const Jobs = struct {
     start_: *const fn (context: *anyopaque, arena: Allocator, ask: Ask) anyerror!void,
     state_: *const fn (context: *anyopaque, arena: Allocator, ask: Ask) anyerror!State,
     log_: *const fn (context: *anyopaque, arena: Allocator, ask: Ask) anyerror![]const u8,
+    busy_: *const fn (context: *anyopaque, arena: Allocator, commit: []const u8) anyerror!bool,
 
     pub fn start(self: Jobs, arena: Allocator, ask: Ask) !void {
         return self.start_(self.context, arena, ask);
@@ -52,6 +56,11 @@ pub const Jobs = struct {
     pub fn log(self: Jobs, arena: Allocator, ask: Ask) ![]const u8 {
         return self.log_(self.context, arena, ask);
     }
+
+    /// Whether any job of that commit runs still, whoever started it.
+    pub fn busy(self: Jobs, arena: Allocator, commit: []const u8) !bool {
+        return self.busy_(self.context, arena, commit);
+    }
 };
 
 pub const Local = struct {
@@ -62,7 +71,7 @@ pub const Local = struct {
     program: []const []const u8,
 
     pub fn jobs(self: *Local) Jobs {
-        return .{ .context = self, .start_ = start, .state_ = state, .log_ = log };
+        return .{ .context = self, .start_ = start, .state_ = state, .log_ = log, .busy_ = busy };
     }
 
     pub fn logPath(self: *const Local, arena: Allocator, ask: Ask) ![]const u8 {
@@ -84,7 +93,9 @@ pub const Local = struct {
         var minutes: [12]u8 = undefined;
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.appendSlice(arena, &.{ "/bin/sh", "-c", in_the_background, "job", path, ask.checkout });
-        try argv.appendSlice(arena, try settings.fill(arena, self.program, &.{
+        // It says what a job on another machine says of itself.
+        const by_itself = [_][]const u8{ "/bin/sh", "-c", "echo \"crane-remote: tree $1 clean\"; eval \"$2\"; end=$?; echo \"crane-remote: exit $end at $(TZ=America/New_York date '+%-I:%M %p ET %Y-%m-%d')\"; exit $end", "here", ask.commit, "{command}" };
+        try argv.appendSlice(arena, try settings.fill(arena, if (ask.here) &by_itself else self.program, &.{
             .{ "{system}", @tagName(ask.system) },
             .{ "{minutes}", try std.fmt.bufPrint(&minutes, "{d}", .{ask.minutes}) },
             .{ "{place}", ask.place },
@@ -103,6 +114,23 @@ pub const Local = struct {
         if (try self.isRunning(arena, path)) return .running;
         // It may have ended between the two looks.
         return if (try self.ended(arena, path)) |code| .{ .ended = code } else .absent;
+    }
+
+    fn busy(context: *anyopaque, arena: Allocator, commit: []const u8) anyerror!bool {
+        const self: *Local = @ptrCast(@alignCast(context));
+        const above = try std.fs.path.join(arena, &.{ self.runs, commit });
+        var dir = Io.Dir.cwd().openDir(self.io, above, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        defer dir.close(self.io);
+        var each = dir.iterate();
+        while (try each.next(self.io)) |e| {
+            if (!std.mem.endsWith(u8, e.name, ".log.pid")) continue;
+            const path = try std.fs.path.join(arena, &.{ above, e.name[0 .. e.name.len - ".pid".len] });
+            if (try self.ended(arena, path) == null and try self.isRunning(arena, path)) return true;
+        }
+        return false;
     }
 
     fn ended(self: *Local, arena: Allocator, path: []const u8) !?u8 {
@@ -135,12 +163,18 @@ pub const Fake = struct {
     /// How a job ends, by its name, or by its name and the first nine digits of its commit: `tests-dom@0123456789`.
     ends: []const End,
     started: std.ArrayList(Ask) = .empty,
+    /// The commits of which a job runs still.
+    running: []const []const u8 = &.{},
     gpa: Allocator,
 
-    pub const End = struct { name: []const u8, exit: u8 = 0, log: []const u8 = "" };
+    /// `{commit}` in a log is the job's commit.
+    pub const End = struct { name: []const u8, exit: u8 = 0, log: []const u8 = passed };
+
+    /// What a job says that nothing is told of: it ran, and three tests passed.
+    pub const passed = "crane-remote: tree {commit} clean\ntest_launcher: x: seed 0x1, batch 1: PASS 3 SKIP 0 FAIL 0; wall 1 s\ncrane-remote: exit 0 at 3:51 PM ET 2026-12-28\n";
 
     pub fn jobs(self: *Fake) Jobs {
-        return .{ .context = self, .start_ = start, .state_ = state, .log_ = log };
+        return .{ .context = self, .start_ = start, .state_ = state, .log_ = log, .busy_ = busy };
     }
 
     pub fn deinit(self: *Fake) void {
@@ -170,9 +204,16 @@ pub const Fake = struct {
         return .absent;
     }
 
-    fn log(context: *anyopaque, _: Allocator, ask: Ask) anyerror![]const u8 {
+    fn busy(context: *anyopaque, _: Allocator, commit: []const u8) anyerror!bool {
         const self: *Fake = @ptrCast(@alignCast(context));
-        return self.endOf(ask).log;
+        return for (self.running) |c| {
+            if (std.mem.eql(u8, c, commit)) break true;
+        } else false;
+    }
+
+    fn log(context: *anyopaque, arena: Allocator, ask: Ask) anyerror![]const u8 {
+        const self: *Fake = @ptrCast(@alignCast(context));
+        return std.mem.replaceOwned(u8, arena, self.endOf(ask).log, "{commit}", ask.commit);
     }
 };
 
@@ -214,8 +255,11 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     var second: Local = .{ .io = testing.io, .runs = try std.fs.path.join(arena, &.{ here, "runs" }), .program = &program };
     const jobs = second.jobs();
     try testing.expectEqual(State.running, try jobs.state(arena, ask));
+    try testing.expect(try jobs.busy(arena, ask.commit));
+    try testing.expect(!try jobs.busy(arena, "9876543210"));
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "checkout/go", .data = "" });
     try testing.expectEqual(3, try waitFor(arena, jobs, ask));
+    try testing.expect(!try jobs.busy(arena, ask.commit));
     try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "macos 7 x-1\n{s}/checkout\nended\n", .{here}), try jobs.log(arena, ask));
 
     // The machine stopped: no end was written, and its number is another process's.
@@ -223,6 +267,7 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     try Io.Dir.cwd().deleteFile(testing.io, try std.mem.concat(arena, u8, &.{ path, ".end" }));
     try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.mem.concat(arena, u8, &.{ path, ".pid" }), .data = "1\n" });
     try testing.expectEqual(State.absent, try jobs.state(arena, ask));
+    try testing.expect(!try jobs.busy(arena, ask.commit));
 
     // Started again, it does not have the end of the time before.
     try tmp.dir.deleteFile(testing.io, "checkout/go");
@@ -230,6 +275,16 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     try testing.expectEqual(State.running, try jobs.state(arena, ask));
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "checkout/go", .data = "" });
     try testing.expectEqual(3, try waitFor(arena, jobs, ask));
+
+    // A program of this machine says the same of itself as a job elsewhere.
+    var here_ask = ask;
+    here_ask.name = "pair";
+    here_ask.here = true;
+    here_ask.command = "echo $(basename $PWD); (exit 4)";
+    try jobs.start(arena, here_ask);
+    try testing.expectEqual(4, try waitFor(arena, jobs, here_ask));
+    const said = try jobs.log(arena, here_ask);
+    try testing.expect(std.mem.startsWith(u8, said, "crane-remote: tree 0123456789 clean\ncheckout\ncrane-remote: exit 4 at "));
 
     var nowhere = ask;
     nowhere.checkout = "/nowhere";
