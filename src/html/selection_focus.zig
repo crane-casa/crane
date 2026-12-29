@@ -242,17 +242,10 @@ pub fn caretAtHit(hit: *Instance) void {
     dom.selection.collapse(selection, hit, 0) catch {};
 }
 
-/// The focus follows a script's selection of more than a point into the root editable element that is around all of it, as `focusPosition` has it
-/// for a point: one that begins or ends outside of every editor moves nothing, and one from an editor's text into an editable part
-/// inside it is the outer one's. (Asked: wpt-results/lanes/cmds1/evidence/selfocus/. Blink takes the root of the
-/// anchor's end, where the two differ, and Gecko that of the common ancestor, as here: Selection::NotifySelectionListeners, "we need to move
-/// focus if common ancestor of all ranges are in an editing host".)
+/// TODO(lane anew): written anew.
 pub fn focusRange(range: *Instance) void {
-    const start = interfaces.AbstractRange.get_startContainer(range) catch return;
-    if (interfaces.AbstractRange.get_collapsed(range) catch return) return focusPosition(start, interfaces.AbstractRange.get_startOffset(range) catch return);
-    if (focus.isHostInert(start)) return;
-    const root = rootEditable(interfaces.Range.get_commonAncestorContainer(range) catch return) orelse return;
-    focusRoot(root);
+    _ = range;
+    @panic("TODO: written anew");
 }
 
 pub fn focusPosition(node: *Instance, offset: u32) void {
