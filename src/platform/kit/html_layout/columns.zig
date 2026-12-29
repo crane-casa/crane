@@ -71,8 +71,8 @@ pub fn asksFor(style: *const LayoutStyle) callconv(hot) bool {
 /// Whether `box` lays out what is in it in columns: "a multi-column container" (2), a block
 /// container whose style asks for them.
 pub fn isContainer(box: *const Box) bool {
+    if (!box_tree.StyleStore.Shared.around(box.style).rare.columns) return false;
     const style = box.style;
-    if (!asksFor(style)) return false;
     if (box.kind != .block and box.kind != .atomic_inline) return false;
     if (box.replaced != .no) return false;
     switch (box.html_role) {
