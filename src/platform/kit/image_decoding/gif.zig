@@ -287,22 +287,30 @@ const Played = struct {
 
     pub fn draw(self: *const Played, i: usize, canvas: []u8) ImageError!void {
         const frame = &self.frames.items[i];
+        const screen_width, const screen_height = .{ self.head.screen_width, self.head.screen_height };
+        if (!frame.blends) return self.decodeOnto(i, .{ .screen = std.mem.bytesAsSlice([4]u8, canvas), .screen_width = screen_width, .screen_height = screen_height, .x = frame.x, .y = frame.y, .width = frame.width, .height = frame.height, .interlaced = false, .left = frame.height });
+        // (What is of no colour in it leaves what is there: so it is made apart, as much of it as the screen shows.)
+        if (frame.x >= screen_width or frame.y >= screen_height) return;
+        var shown = frame.*;
+        shown.width = @min(frame.width, screen_width - frame.x);
+        shown.height = @min(frame.height, screen_height - frame.y);
+        const own = self.allocator.alloc([4]u8, @as(usize, shown.width) * shown.height) catch return error.OutOfMemory;
+        defer self.allocator.free(own);
+        @memset(own, @splat(0));
+        try self.decodeOnto(i, .{ .screen = own, .screen_width = shown.width, .screen_height = shown.height, .x = 0, .y = 0, .width = frame.width, .height = frame.height, .interlaced = false, .left = frame.height });
+        animation.put(canvas, screen_width, screen_height, &shown, std.mem.sliceAsBytes(own));
+    }
+
+    /// The i-th image, whose rows are `onto`; as much of it as can be read.
+    fn decodeOnto(self: *const Played, i: usize, onto: Rows) error{OutOfMemory}!void {
         const place = &self.places.items[i];
         var r: Reader = .{ .bytes = self.bytes, .pos = place.at };
-        var any_pixel = false;
-        decodeFrame(self.allocator, &r, .{
-            .pixels = canvas,
-            .screen_width = self.head.screen_width,
-            .screen_height = self.head.screen_height,
-            .x = frame.x,
-            .y = frame.y,
-            .width = frame.width,
-            .height = frame.height,
-            .interlaced = place.flags & 0x40 != 0,
-            .colors = &.{},
-            .transparent = place.transparent,
-            .rows_left = frame.height,
-        }, self.head.global, place.flags, &any_pixel) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+        var rows = onto;
+        rows.interlaced = place.flags & 0x40 != 0;
+        var head = self.head;
+        head.flags = place.flags;
+        head.transparent = place.transparent;
+        decodeFrame(self.allocator, &r, &rows, head) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
     }
 };
 
