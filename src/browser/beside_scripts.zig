@@ -2,8 +2,9 @@
 //! (src/devtools/worker_relay.zig) have one each.
 //!
 //! - A message that needs nothing of the script (devtools held_commands.goesBesideDialogs) is run beside it: between two steps of one that runs
-//!   on and on, and where one waits in a synchronous request (GitHub #1863, #2210). Blink's threads take their inspector's interrupting tasks the
-//!   same way (third_party/blink/renderer/core/inspector/inspector_task_runner.cc, V8InterruptCallback; BSD-3: the design, not the code).
+//!   on and on, and where one waits in a synchronous request (GitHub #1863, #2210). This follows Blink's
+//!   InspectorTaskRunner (third_party/blink/renderer/core/inspector/inspector_task_runner.cc at Chromium 160.0.8195.19, BSD-3-Clause:
+//!   THIRD_PARTY_NOTICES.md), whose tasks interrupt a script that runs, but for the time that a script has here before they do.
 //! - A message that the debugger's pause runs may run a script of its own, which has its own requests to be stopped (`ScriptAbort.turn`) and is
 //!   stopped by them (engine.runInPause; GitHub #1891).
 

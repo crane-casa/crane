@@ -3,7 +3,8 @@
 //! (domains/runtime.zig). Chrome's WorkerInspectorController gives each session
 //! on a worker a V8InspectorSession of the worker's WorkerThreadDebugger
 //! (third_party/blink/renderer/core/inspector/worker_inspector_controller.cc,
-//! worker_thread_debugger.cc; Chromium, BSD-3: the design, not the code).
+//! worker_thread_debugger.cc; Chromium 160.0.8195.19, BSD-3-Clause:
+//! THIRD_PARTY_NOTICES.md).
 //!
 //! Chrome 160.0.8195.19 (wpt-results/lanes/evt657/clients/
 //! worker-runtime-chrome.txt), the same for each kind of worker:
