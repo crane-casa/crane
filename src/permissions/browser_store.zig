@@ -300,19 +300,24 @@ pub const BrowserStore = struct {
     /// receives its update on its own thread. The caller owns the returned
     /// batch share, and waits for isDone before completing its command.
     pub fn set(self: *BrowserStore, key: []const u8, descriptor: types.PermissionDescriptor, state: types.PermissionState) std.mem.Allocator.Error!*ChangeBatch {
-        return self.setIn(&self.overrides, key, descriptor, state);
+        return self.setEach(.{ .origin = key, .sites = key }, &.{descriptor}, state);
     }
 
-    /// The browser's own answer to a page that asked for the permission (Permissions
-    /// 5.2 step 7, "set a permission store entry"): the statuses hear of it as
-    /// `set`'s do. The caller owns the returned batch share.
-    pub fn answer(self: *BrowserStore, key: []const u8, descriptor: types.PermissionDescriptor, state: types.PermissionState) std.mem.Allocator.Error!*ChangeBatch {
-        // (A page's process has its own word at once, and the browser's has it for all.)
-        if (self.away) |away| away.answer(key, descriptor, state);
-        return self.setIn(&self.answered, key, descriptor, state);
+    /// `set` for each of `descriptors` at once: where they are the names of one permission
+    /// nobody finds two states of it.
+    pub fn setEach(self: *BrowserStore, keys: OverrideStore.Keys, descriptors: []const types.PermissionDescriptor, state: types.PermissionState) std.mem.Allocator.Error!*ChangeBatch {
+        return self.setIn(&self.overrides, keys, descriptors, state);
     }
 
-    fn setIn(self: *BrowserStore, store: *OverrideStore, key: []const u8, descriptor: types.PermissionDescriptor, state: types.PermissionState) std.mem.Allocator.Error!*ChangeBatch {
+    /// The browser's own answer to a page that asked for the permission that `descriptors`
+    /// name (Permissions 5.2 step 7, "set a permission store entry"): the statuses hear of
+    /// it as `set`'s do. A page's process waits here for the browser's, which has it for all.
+    pub fn answer(self: *BrowserStore, key: []const u8, descriptors: []const types.PermissionDescriptor, state: types.PermissionState) std.mem.Allocator.Error!void {
+        if (self.away) |away| return away.answer(self, key, descriptors, state);
+        (try self.setIn(&self.answered, .{ .origin = key, .sites = key }, descriptors, state)).release();
+    }
+
+    fn setIn(self: *BrowserStore, store: *OverrideStore, keys: OverrideStore.Keys, descriptors: []const types.PermissionDescriptor, state: types.PermissionState) std.mem.Allocator.Error!*ChangeBatch {
         const batch = try ChangeBatch.create(self.allocator);
         errdefer batch.release();
         var local: std.ArrayListUnmanaged(*Delivery) = .empty;
@@ -320,11 +325,11 @@ pub const BrowserStore = struct {
         {
             std.Io.Threaded.mutexLockUncancelable(&self.mutex);
             defer std.Io.Threaded.mutexUnlock(&self.mutex);
-            for (OverrideStore.partsOf(descriptor.name)) |name| {
-                _ = try store.set(key, .{ .name = name, .extra = descriptor.extra }, state);
-            }
-            self.tell(.{ .origin = key, .sites = key }, descriptor.name, batch, &local);
-            self.sayChanged(.{ .origin = key, .sites = key });
+            for (descriptors) |descriptor| for (OverrideStore.partsOf(descriptor.name)) |name| {
+                _ = try store.set(keys.of(descriptor.name), .{ .name = name, .extra = descriptor.extra }, state);
+            };
+            for (descriptors) |descriptor| self.tell(keys, descriptor.name, batch, &local);
+            self.sayChanged(keys);
         }
         for (local.items) |delivery| Delivery.run(delivery);
         return batch;

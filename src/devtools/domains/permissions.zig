@@ -271,7 +271,7 @@ const Change = struct {
                 while (each.next()) |one| try granted.appendSlice(store.allocator, descriptorsOf(one));
                 (try store.grantAlone(self.keys, granted.items)).release();
             },
-            .set => |set| for (set.descriptors) |descriptor| (try store.set(self.keys.of(descriptor.name), descriptor, set.state)).release(),
+            .set => |set| (try store.setEach(self.keys, set.descriptors, set.state)).release(),
             .reset => (try store.resetOverrides()).release(),
         }
         if (reply) |r| r.ok(.{});
