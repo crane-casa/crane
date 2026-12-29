@@ -3027,6 +3027,8 @@ pub const LayoutFace = struct {
     has_small_capitals: bool = false,
     /// As the style names it.
     family: []const u8 = "",
+    /// Of a font of the platform's own (`localFontFile`) the name that a rule's `local()` has for it, for what the layout knows of it and its file does not say: its kerning.
+    local_name: []const u8 = "",
     /// `FontMetrics.has_colours`.
     has_colours: bool = false,
 
@@ -5333,6 +5335,14 @@ pub inline fn installedFontFace(allocator: std.mem.Allocator, family: Str, reque
 pub inline fn localFontFace(allocator: std.mem.Allocator, face_name: Str) FontError!?DecodedFont {
     comptime gate(.font_decoding, "localFontFace");
     return impl.localFontFace(allocator, face_name);
+}
+
+/// The file of the font that a rule's `local()` names (CSS Fonts 4 4.3.3.1), by its full name or by its PostScript name, in small letters or in capitals; null for none. It is among the fonts that
+/// a `font-family` finds by the name of their family, which on the built-in platforms are Crane's own: a page is measured by those on every machine, and does not learn from this which fonts there
+/// are on one (docs/deviations.md). OWNED by the caller. Stateless, synchronous, any thread.
+pub inline fn localFontFile(allocator: std.mem.Allocator, face_name: Str) FontError!?Bytes {
+    comptime gate(.font_decoding, "localFontFile");
+    return impl.localFontFile(allocator, face_name);
 }
 
 /// CSS Fonts 4 2.7's system font keywords.

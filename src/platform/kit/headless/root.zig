@@ -497,6 +497,11 @@ pub fn localFontFace(allocator: std.mem.Allocator, face_name: Str) platform.Font
     return error.NotSupported;
 }
 
+pub fn localFontFile(allocator: std.mem.Allocator, face_name: Str) platform.FontError!?Bytes {
+    _ = .{ allocator, face_name };
+    return error.NotSupported;
+}
+
 /// The system font keywords take CSS Fonts 4 2.7's initial values.
 pub fn systemFont(allocator: std.mem.Allocator, keyword: platform.SystemFontKeyword, language: Str) platform.FontError!platform.SystemFont {
     _ = .{ allocator, keyword, language };

@@ -419,6 +419,7 @@ fn layoutFace(arena: Allocator, face: *const font_loading.Face, font: *const Loa
         .alphabetic = if (metrics.alphabetic_baseline.ratio(metrics.units_per_em)) |its| line.scale * its else 0,
         .ranges = own,
         .behind = behind,
+        .local_name = font.local_name,
         .font = font,
         .has_colours = metrics.has_colours,
     };

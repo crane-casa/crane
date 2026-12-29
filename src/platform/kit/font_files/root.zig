@@ -49,6 +49,12 @@ pub const Face = struct {
     }
 };
 
+/// The protocol's `localFontFile`, of Crane's own fonts: those that a page finds by the name of their family.
+pub fn ownFile(allocator: Allocator, face_name: platform.Str) platform.FontError!?platform.Bytes {
+    const face = glyphs.builtin.named(face_name.slice()) orelse return null;
+    return .from(try glyphs.builtin.data(allocator, face));
+}
+
 /// Whether this is the PostScript name of `face`.
 pub fn isNamed(face: *const Face, name: []const u8) bool {
     return glyphs.facts.isNamed(face.data, face.which, name);
