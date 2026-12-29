@@ -14,15 +14,12 @@
 //!   size. Nothing after the first frame's data is read.
 //! - The logical screen (18): when the first frame is wider or taller than
 //!   the screen, or the file is GIF87a, the screen becomes the first frame's
-//!   size and the frame moves to (0, 0) (Firefox, Safari: "Work around broken
-//!   GIF files where the logical screen size has weird width or height. We
-//!   assume that GIF87a files don't contain animations"; Chrome instead
-//!   grows the screen to cover the frame). A frame with no width or height
+//!   size and the frame moves to (0, 0) (as Firefox and Safari
+//!   have it; Chrome instead grows the screen to cover the frame). A frame with no width or height
 //!   takes the screen's (Firefox, Safari); with neither, there is no image.
 //!   The rest of a frame outside the screen is clipped.
 //! - The background colour index is ignored: what the frame does not cover
-//!   is transparent (all three; Firefox: "implementing that feature would
-//!   not be web compatible").
+//!   is transparent (all three).
 //! - Colour tables (19, 21): the local table if the frame has one, else the
 //!   global one. An index with no entry - past the table, or with no table at
 //!   all - is opaque black. The browsers split three ways here (Chrome:
@@ -44,20 +41,12 @@
 //!   buffering, are allowed, any other kind is corrupt).
 //! - Before the first frame, anything but an extension or an image
 //!   descriptor - the trailer, or junk - means there is no image (corrupt).
-//! - LZW (Appendix F) with Firefox's and Safari's arithmetic: a minimum code
-//!   size up to 11 (the clear code must fit 12 bits; Chrome rejects more than
-//!   8), codes widen when the next free code reaches the width's limit, up to
-//!   12 bits; a full table is kept until a clear code (the deferred clear of
-//!   the cover sheet); a code past the next free one is decoded as the next
-//!   free one is (the previous string plus its first index); a literal is
-//!   the low 8 bits of its code. A string that refers to itself, or one
-//!   longer than the table, is corrupt.
+//! - LZW (Appendix F): TODO(lane anew).
 //! - Interlaced frames (Appendix E): four passes, rows 0, 4, 2 and 1 modulo
 //!   8, 8, 4 and 2.
 //! - The frame's data ends at its end code, at its block terminator, or when
 //!   every pixel is decoded; pixels the data did not reach stay transparent
-//!   (Firefox, Safari: "some broken GIF files do not have enough LZW blocks
-//!   to fully decode all rows but we treat it as frame complete"; WPT's own
+//!   (Firefox, Safari; WPT's own
 //!   26-byte 1x1 GIF has no LZW data at all). Data past the last pixel is
 //!   ignored. A missing trailer after the first frame is no matter.
 //! - The dimensions are known at the first image descriptor (the screen as
@@ -70,8 +59,7 @@
 //!   truncated partial image, and data that breaks - a minimum code size
 //!   over 11, an LZW string the table cannot hold - a corrupt one (the
 //!   protocol's ImageDecodeStatus), with the pixels decoded before that
-//!   point and the rest transparent (Gecko's FinishInternal: "If the GIF got
-//!   cut off, handle it anyway").
+//!   point and the rest transparent (as in Firefox).
 //! - Limits: the logical screen, as adjusted above, is checked against them
 //!   before the canvas is allocated.
 
@@ -397,127 +385,23 @@ const Output = struct {
     }
 };
 
-/// The LZW decoder (Appendix F) with the arithmetic Firefox and Safari share
-/// (see the file comment): the code width grows when the next free code
-/// leaves no bit of the current mask, and the mask grows by adding that
-/// code - the spec's widening for every minimum code size from 2, and the
-/// same answer as theirs for the sizes below that no encoder writes.
+/// The LZW decoder (specs/w3c/gif89a.txt, Appendix F).
+/// TODO(lane anew): written anew from the standard.
 const Lzw = struct {
-    clear_code: u16,
-    min_code_size: u4,
-    code_size: u5,
-    code_mask: u16,
-    /// The next free code.
-    next: u16,
-    /// The previous code, null after a clear code.
-    previous: ?u16,
-    first: u8,
-    datum: u32,
-    bits: u5,
-    prefix: [table_len]u16,
-    suffix: [table_len]u8,
-    stack: [table_len + 1]u8,
-
-    const table_len = 4096;
-
     const Result = enum { more, end };
 
     fn init(self: *Lzw, min_code_size: u4) void {
-        self.clear_code = @as(u16, 1) << min_code_size;
-        self.min_code_size = min_code_size;
-        self.datum = 0;
-        self.bits = 0;
-        self.first = 0;
-        // Every entry starts as a code with no prefix and suffix 0, and the
-        // literals as themselves (their low 8 bits): a code that reaches an
-        // entry a bad stream never defined decodes to something, never to
-        // undefined memory (Safari: "Clearing the whole suffix table lets us
-        // be more tolerant of bad data").
-        @memset(&self.prefix, 0);
-        @memset(&self.suffix, 0);
-        for (0..self.clear_code) |i| self.suffix[i] = @truncate(i);
-        self.reset();
+        _ = self;
+        _ = min_code_size;
+        @panic("TODO: written anew");
     }
 
-    /// The clear code's start-up state.
-    fn reset(self: *Lzw) void {
-        self.code_size = @as(u5, self.min_code_size) + 1;
-        self.code_mask = @intCast((@as(u32, 1) << self.code_size) - 1);
-        self.next = self.clear_code + 2;
-        self.previous = null;
-    }
-
-    /// Decode `data`, the next piece of the stream, into `out`. `.end` at
-    /// the end code; corrupt on a string the table cannot hold.
+    /// Decodes `data`, the next piece of the stream, into `out`. `.end` at the end code, or when `out` is done;
+    /// error.Corrupt for a stream that cannot go on.
     fn feed(self: *Lzw, data: []const u8, out: *Output) ImageError!Result {
-        for (data) |b| {
-            self.datum |= @as(u32, b) << self.bits;
-            self.bits += 8;
-            while (self.bits >= self.code_size) {
-                const code: u16 = @intCast(self.datum & self.code_mask);
-                self.datum >>= self.code_size;
-                self.bits -= self.code_size;
-                if (code == self.clear_code) {
-                    self.reset();
-                    continue;
-                }
-                // The end code: "LZW processing terminates".
-                if (code == self.clear_code + 1) return .end;
-                try self.decodeCode(code, out);
-                if (out.done()) return .end;
-            }
-        }
-        return .more;
-    }
-
-    fn decodeCode(self: *Lzw, code: u16, out: *Output) ImageError!void {
-        const previous = self.previous orelse {
-            // The first code after a clear: a literal, output as it is.
-            out.put(self.suffix[code]);
-            self.first = @truncate(code);
-            self.previous = code;
-            return;
-        };
-        var depth: usize = 0;
-        var c = code;
-        // A code not yet in the table (the next free one, or past it): the
-        // previous string plus its own first index.
-        if (c >= self.next) {
-            try self.push(&depth, self.first);
-            c = previous;
-        }
-        while (c >= self.clear_code) {
-            // A string that refers to itself would never end.
-            if (c == self.prefix[c]) return error.Corrupt;
-            try self.push(&depth, self.suffix[c]);
-            c = self.prefix[c];
-        }
-        self.first = self.suffix[c];
-        self.stack[depth] = self.first;
-        depth += 1;
-        // Define the next code: the previous string plus this one's first
-        // index. A full table is kept as it is until a clear code.
-        if (self.next < table_len) {
-            self.prefix[self.next] = previous;
-            self.suffix[self.next] = self.first;
-            self.next += 1;
-            if (self.next & self.code_mask == 0 and self.next < table_len) {
-                self.code_size += 1;
-                self.code_mask += self.next;
-            }
-        }
-        self.previous = code;
-        // The string was gathered last index first.
-        while (depth > 0) {
-            depth -= 1;
-            out.put(self.stack[depth]);
-        }
-    }
-
-    /// Firefox and Safari: a string as long as the table is corrupt.
-    fn push(self: *Lzw, depth: *usize, index: u8) ImageError!void {
-        self.stack[depth.*] = index;
-        depth.* += 1;
-        if (depth.* == table_len + 1) return error.Corrupt;
+        _ = self;
+        _ = data;
+        _ = out;
+        @panic("TODO: written anew");
     }
 };
