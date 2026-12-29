@@ -434,6 +434,9 @@ const TestLaunch = struct {
     /// Every test executable `addSuiteRun` runs, for the instrumentation
     /// pass at the end of `build` (`instrumentForThreadSanitizer`).
     test_exes: *std.ArrayList(*std.Build.Step.Compile),
+    /// A library that a test program links as an embedder does, an archive and no
+    /// module of the program's (`instrumentForThreadSanitizer`).
+    test_libraries: *std.ArrayList(*std.Build.Step.Compile),
     /// The suite run of each of `test_exes`, at the same index: the
     /// thread-local block check of an executable hangs off its own suite's
     /// run, so it is made exactly when that suite is - by whichever step,
@@ -2950,6 +2953,22 @@ fn instrumentForThreadSanitizer(b: *std.Build, engine: *const engine_build.Engin
         program.root_module = copyOf(b, &copies, program.root_module);
     }
     for (modulesOfTests(b, launch).keys()) |module| module.sanitize_thread = true;
+    // An archive's modules are no import of the test program that links it. They are its own too: a program of
+    // the product has the same ones. Without the checker in them their locks are invisible to it, and every
+    // block of memory that two threads hand on is a race (GitHub #2219).
+    var of_libraries: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    for (launch.test_libraries.items) |library| {
+        library.root_module = copyOf(b, &of_libraries, library.root_module);
+        // With the checker it is larger than a call within one section reaches on arm64 (`giveFunctionsTheirSections`,
+        // which sees no archive: it hangs on the test program by its file alone).
+        if (library.root_module.resolved_target) |target| if (kit_build.sectionPerFunction(target.result)) {
+            library.link_function_sections = true;
+        };
+    }
+    var originals = of_libraries.iterator();
+    while (originals.next()) |entry| if (entry.key_ptr.*.owner == b) {
+        entry.value_ptr.*.sanitize_thread = true;
+    };
 }
 
 /// A module that is as `module` is, with all that it links and compiles; its imports are
@@ -4840,6 +4859,11 @@ pub fn build(b: *std.Build) void {
                 list.* = .empty;
                 break :test_exes list;
             },
+            .test_libraries = test_libraries: {
+                const list = b.allocator.create(std.ArrayList(*std.Build.Step.Compile)) catch @panic("OOM");
+                list.* = .empty;
+                break :test_libraries list;
+            },
             .test_runs = test_runs: {
                 const list = b.allocator.create(std.ArrayList(*std.Build.Step.Run)) catch @panic("OOM");
                 list.* = .empty;
@@ -6604,6 +6628,7 @@ pub fn build(b: *std.Build) void {
         platform_build.linkArtifact(mod, target);
         break :made b.addLibrary(.{ .linkage = .static, .name = "crane", .root_module = mod });
     };
+    if (sanitize_thread_option) launch.test_libraries.append(b.allocator, c_api_lib) catch @panic("OOM");
     const crane_lib_bundle = libraryBundle(b, c_api_lib, true);
     // The suite's C files (its *_test.zig files each declare the cases of
     // one, so a file left out here fails the link). tests/c_abi/
