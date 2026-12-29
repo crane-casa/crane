@@ -40,16 +40,141 @@ pub const Standing = enum { open, closed, unknown };
 pub const List = std.StringHashMapUnmanaged([]const u8);
 
 pub fn parseList(arena: Allocator, text: []const u8) !List {
-    _ = .{ arena, text };
-    return .empty;
+    var list: List = .empty;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line[0] == '#') continue;
+        const space = std.mem.findScalar(u8, line, ' ') orelse return error.Malformed;
+        const entry = try list.getOrPut(arena, line[0..space]);
+        if (entry.found_existing) return error.Malformed;
+        entry.value_ptr.* = line[space + 1 ..];
+    }
+    return list;
 }
 
 pub const Mention = struct { line: usize, name: []const u8, standing: Standing };
 
+const Line = struct { number: usize, text: []const u8 };
+
 /// The files of other projects that the comments of `source` name, but those that `own` has: Crane's own files.
 pub fn mentions(arena: Allocator, source: []const u8, list: *const List, own: *const std.StringHashMapUnmanaged(void)) ![]const Mention {
-    _ = .{ arena, source, list, own };
-    return &.{};
+    var out: std.ArrayList(Mention) = .empty;
+    const has_notice = std.mem.find(u8, source, "THIRD_PARTY_NOTICES.md") != null;
+    // The lines of one comment, which speak of the same.
+    var block: std.ArrayList(Line) = .empty;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    var n: usize = 0;
+    while (true) {
+        const line = lines.next();
+        n += 1;
+        const text = std.mem.trimStart(u8, line orelse "", " \t");
+        if (std.mem.startsWith(u8, text, "//")) {
+            try block.append(arena, .{ .number = n, .text = std.mem.trimStart(u8, text, "/!") });
+            continue;
+        }
+        try inBlock(arena, &out, block.items, list, own, has_notice);
+        block.clearRetainingCapacity();
+        const whole = line orelse break;
+        if (behind(whole)) |comment| try inBlock(arena, &out, &.{.{ .number = n, .text = comment }}, list, own, has_notice);
+    }
+    return out.items;
+}
+
+/// The comment behind a line's code: from the first "//" that stands in no string.
+fn behind(line: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " \t"), "\\\\")) return null;
+    var in_string = false;
+    var i: usize = 0;
+    while (i + 1 < line.len) : (i += 1) switch (line[i]) {
+        '\\' => i += 1,
+        '"' => in_string = !in_string,
+        '/' => if (!in_string and line[i + 1] == '/') return line[i + 2 ..],
+        else => {},
+    };
+    return null;
+}
+
+const extensions = [_][]const u8{ "cc", "cpp", "mm", "rs", "tq", "h", "hh" };
+
+fn inBlock(arena: Allocator, out: *std.ArrayList(Mention), block: []const Line, list: *const List, own: *const std.StringHashMapUnmanaged(void), has_notice: bool) !void {
+    for (block) |line| {
+        var from: usize = 0;
+        while (std.mem.findScalarPos(u8, line.text, from, '.')) |dot| {
+            from = dot + 1;
+            const extension = for (extensions) |e| {
+                if (std.mem.startsWith(u8, line.text[from..], e) and (from + e.len == line.text.len or !isNamed(line.text[from + e.len]))) break e;
+            } else continue;
+            var start = dot;
+            while (start > 0 and isNamed(line.text[start - 1])) start -= 1;
+            if (start == dot or !std.ascii.isAlphabetic(line.text[start]) or start > 0 and line.text[start - 1] == '.') continue;
+            const name = line.text[start .. from + extension.len];
+            if (own.contains(name)) continue;
+            const known = list.get(name) orelse {
+                // (A header of the system's or of a library's is not looked up.)
+                if (extension[0] != 'h') try out.append(arena, .{ .line = line.number, .name = name, .standing = .unknown });
+                continue;
+            };
+            if (isClosed(known, block)) {
+                try out.append(arena, .{ .line = line.number, .name = name, .standing = .closed });
+            } else if (!has_notice and !says(block, &.{"a fact"})) {
+                try out.append(arena, .{ .line = line.number, .name = name, .standing = .open });
+            }
+        }
+    }
+}
+
+fn isNamed(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '+';
+}
+
+/// What a comment calls the projects of the list.
+const names = [_]struct { []const u8, []const []const u8 }{
+    .{ "chromium", &.{ "Blink", "Chrom" } },
+    .{ "webkit", &.{ "WebKit", "Safari" } },
+    .{ "gecko", &.{ "Gecko", "Firefox", "Mozilla" } },
+    .{ "v8", &.{"V8"} },
+    .{ "servo", &.{"Servo"} },
+    .{ "stylo", &.{"Stylo"} },
+    .{ "ladybird", &.{"Ladybird"} },
+    .{ "skia", &.{"Skia"} },
+    .{ "llvm", &.{"LLVM"} },
+    .{ "node", &.{"Node"} },
+};
+
+/// Whether a file with the list's words `known` is one that Crane may not open, as the comment has it.
+fn isClosed(known: []const u8, block: []const Line) bool {
+    var open: usize = 0;
+    var closed: usize = 0;
+    var named_open: usize = 0;
+    var named_closed: usize = 0;
+    var words = std.mem.tokenizeScalar(u8, known, ' ');
+    while (words.next()) |word| {
+        const colon = std.mem.findScalar(u8, word, ':') orelse continue;
+        const standing = word[colon + 1 ..];
+        const is_named = for (names) |one| {
+            if (std.mem.eql(u8, one[0], word[0..colon])) break says(block, one[1]);
+        } else false;
+        if (!std.mem.eql(u8, standing, "closed")) {
+            open += 1;
+            if (is_named) named_open += 1;
+        }
+        if (!std.mem.eql(u8, standing, "open")) {
+            closed += 1;
+            if (is_named) named_closed += 1;
+        }
+    }
+    if (named_open + named_closed > 0) {
+        open = named_open;
+        closed = named_closed;
+    }
+    if (closed == 0) return false;
+    // Files of both kinds: the licence that the comment names.
+    return open == 0 or !says(block, &.{ "BSD", "MIT", "Apache-2.0" });
+}
+
+fn says(block: []const Line, words: []const []const u8) bool {
+    for (block) |line| for (words) |word| if (std.mem.find(u8, line.text, word) != null) return true;
+    return false;
 }
 
 const testing = std.testing;
@@ -132,11 +257,126 @@ pub const Count = struct { closed: u32 = 0, open: u32 = 0 };
 pub const Counts = std.StringArrayHashMapUnmanaged(Count);
 
 fn formatBaseline(arena: Allocator, counts: *const Counts) ![]const u8 {
-    _ = .{ arena, counts };
-    return "";
+    const paths = try arena.dupe([]const u8, counts.keys());
+    std.mem.sort([]const u8, paths, {}, struct {
+        fn before(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.before);
+    var out: Io.Writer.Allocating = .init(arena);
+    try out.writer.writeAll(baseline_header);
+    for (paths) |path| {
+        const count = counts.get(path).?;
+        try out.writer.print("{d} {d} {s}\n", .{ count.closed, count.open, path });
+    }
+    return out.written();
 }
 
 fn parseBaseline(arena: Allocator, text: []const u8) !Counts {
-    _ = .{ arena, text };
-    return .empty;
+    var counts: Counts = .empty;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line[0] == '#') continue;
+        var words = std.mem.splitScalar(u8, line, ' ');
+        const count: Count = .{
+            .closed = std.fmt.parseInt(u32, words.next() orelse return error.Malformed, 10) catch return error.Malformed,
+            .open = std.fmt.parseInt(u32, words.next() orelse return error.Malformed, 10) catch return error.Malformed,
+        };
+        const path = words.rest();
+        if (path.len == 0 or count.closed + count.open == 0 or counts.contains(path)) return error.Malformed;
+        try counts.put(arena, path, count);
+    }
+    return counts;
+}
+
+const File = struct { path: []const u8, text: []const u8 };
+
+/// Crane's own source, and the names of its files.
+fn read(arena: Allocator, io: Io, dir: Io.Dir, own: *std.StringHashMapUnmanaged(void)) ![]const File {
+    var files: std.ArrayList(File) = .empty;
+    for (scanned) |root_name| {
+        var root = try dir.openDir(io, root_name, .{ .iterate = true });
+        defer root.close(io);
+        var walker = try root.walkSelectively(arena);
+        defer walker.deinit();
+        while (try walker.next(io)) |entry| {
+            const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ root_name, entry.path });
+            std.mem.replaceScalar(u8, path, '\\', '/');
+            if (entry.kind == .directory and !std.mem.eql(u8, path, "tests/wpt")) try walker.enter(io, entry);
+            if (entry.kind != .file) continue;
+            try own.put(arena, std.fs.path.basename(path), {});
+            const is_source = for ([_][]const u8{ ".zig", ".cpp", ".cc", ".c", ".h", ".js" }) |e| {
+                if (std.mem.endsWith(u8, path, e)) break true;
+            } else false;
+            // (What this tool and the one that opens files say of them are examples.)
+            if (!is_source or std.mem.eql(u8, path, "tools/lint_foreign_files.zig") or std.mem.eql(u8, path, "tools/foreign_source.zig")) continue;
+            try files.append(arena, .{ .path = path, .text = try dir.readFileAlloc(io, path, arena, .limited(64 << 20)) });
+        }
+    }
+    return files.items;
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(init.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = init.io;
+    const cwd = Io.Dir.cwd();
+    var buffer: [4096]u8 = undefined;
+    var stdout = Io.File.stdout().writerStreaming(io, &buffer);
+    const w = &stdout.interface;
+    defer w.flush() catch {};
+    const args = try init.minimal.args.toSlice(arena);
+    const update = args.len == 2 and std.mem.eql(u8, args[1], "--update");
+    const show = args.len == 2 and std.mem.eql(u8, args[1], "--list");
+    if (args.len > 1 and !update and !show) {
+        try w.writeAll("usage: lint_foreign_files [--list | --update]\n");
+        return 2;
+    }
+
+    const list = try parseList(arena, try cwd.readFileAlloc(io, list_path, arena, .limited(16 << 20)));
+    const baseline_text: ?[]const u8 = cwd.readFileAlloc(io, baseline_path, arena, .limited(16 << 20)) catch |err| if (err == error.FileNotFound) null else return err;
+    const had = try parseBaseline(arena, baseline_text orelse "");
+    // The first one takes what there is.
+    const is_first = update and baseline_text == null;
+    var own: std.StringHashMapUnmanaged(void) = .empty;
+    const files = try read(arena, io, cwd, &own);
+    var now: Counts = .empty;
+    var problems: usize = 0;
+    var paid: usize = 0;
+    var total: Count = .{};
+    for (files) |file| {
+        const found = try mentions(arena, file.text, &list, &own);
+        var count: Count = .{};
+        for (found) |m| switch (m.standing) {
+            .closed => count.closed += 1,
+            .open => count.open += 1,
+            .unknown => {
+                problems += 1;
+                try w.print("{s}:{d}: {s} is not in {s}: `foreign_source <project> <path>` says its licence; give it its line\n", .{ file.path, m.line, m.name, list_path });
+            },
+        };
+        total.closed += count.closed;
+        total.open += count.open;
+        if (count.closed + count.open > 0) try now.put(arena, file.path, count);
+        const allowed = had.get(file.path) orelse Count{};
+        paid += (allowed.closed -| count.closed) + (allowed.open -| count.open);
+        const over_closed = count.closed > allowed.closed and !is_first;
+        const over_open = count.open > allowed.open and !is_first;
+        if (over_closed or over_open) problems += 1;
+        if (over_closed) try w.print("{s}: names {d} files that Crane may not open, and the baseline has {d}. What the browser does is said, and how it was asked, not the file:\n", .{ file.path, count.closed, allowed.closed });
+        if (over_closed or show) for (found) |m| if (m.standing == .closed) try w.print("{s}:{d}: {s} ({s})\n", .{ file.path, m.line, m.name, list.get(m.name).? });
+        if (over_open) {
+            try w.print("{s}: names {d} permissive files with no word of what was taken, and the baseline has {d}: its entry in THIRD_PARTY_NOTICES.md and that name in the comment, or \"a fact\":\n", .{ file.path, count.open, allowed.open });
+            for (found) |m| if (m.standing == .open) try w.print("{s}:{d}: {s}\n", .{ file.path, m.line, m.name });
+        }
+    }
+    if (problems > 0) {
+        try w.print("lint-foreign-files: {d} to put right (tools/lint_foreign_files.zig).\n", .{problems});
+        return 1;
+    }
+    if (update) try cwd.writeFile(io, .{ .sub_path = baseline_path, .data = try formatBaseline(arena, &now) });
+    try w.print("lint-foreign-files: {d} names of files that Crane may not open and {d} of permissive ones without a word, in {d} files, none above the baseline.\n", .{ total.closed, total.open, now.count() });
+    if (paid > 0 and !update) try w.print("lint-foreign-files: {d} fewer than the baseline has: record it with `zig build lint-foreign-files -- --update`\n", .{paid});
+    return 0;
 }

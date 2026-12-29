@@ -179,6 +179,7 @@ GIFImageReader.cpp webkit:closed
 GarbageCollectionController.cpp webkit:open
 GenericMediaQuerySerialization.cpp webkit:open
 Geolocation.cpp gecko:closed webkit:open
+GridMasonryLayout.cpp webkit:open
 GridTrackSizingAlgorithm.cpp webkit:open
 HTMLAnchorElement.cpp gecko:closed webkit:closed
 HTMLBaseElement.cpp webkit:closed
@@ -422,6 +423,7 @@ SimulatedClick.cpp webkit:open
 SingleLineTextInputTypes.cpp gecko:closed
 SkBlurMF.cpp skia:open
 SkColorSpace.h gecko:open webkit:open
+SkFontHost_FreeType_common.cpp skia:open
 SkScan_AAAPath.cpp gecko:open webkit:open
 SkWuffsCodec.cpp webkit:open
 SourceCodeKey.h webkit:open
@@ -478,6 +480,7 @@ V8GCController.cpp gone:closed
 VM.cpp webkit:open
 VMAllocate.h webkit:open
 VMTraps.cpp webkit:open
+ValueEnumerator.cpp llvm:open
 ViewTransition.cpp webkit:open
 VisibleUnits.cpp webkit:open
 WaveDecoder.cpp gecko:closed
@@ -632,7 +635,7 @@ cert_issuer_source_static.cc boringssl:open webkit:open
 cert_verify_proc_builtin.cc chromium:open
 cff.cc gecko:open ots:open
 check_pseudo_has_cache_scope.h chromium:open
-checker.cc chromium:open
+checker.cc chromium:closed
 child_frame_disconnector.cc chromium:open
 child_node_list.cc chromium:closed
 child_process_launcher.cc chromium:open
@@ -908,6 +911,7 @@ global_performance.cc chromium:open
 glue.rs gecko:closed
 glyf.cc gecko:open ots:open
 gpu_watchdog_thread.cc chromium:open
+grid_lanes_layout_algorithm.cc chromium:open
 grid_placement.cc chromium:open
 grid_track_sizing_algorithm.cc chromium:open
 gzip_source_stream.cc chromium:open
@@ -915,6 +919,7 @@ handles.rs chromium:open gecko:both
 hash-table.h node:open v8:open
 hash_table.h chromium:closed
 hb-ot-shape-fallback.cc gecko:open
+hb-ot-shaper-arabic.cc harfbuzz:open
 head.cc gecko:open ots:open
 header_field_tokenizer.cc chromium:open
 header_util.cc chromium:open
@@ -1019,9 +1024,12 @@ inspector_css_parser_observer.cc chromium:open
 inspector_dom_agent.cc chromium:open
 inspector_dom_debugger_agent.cc chromium:open
 inspector_dom_snapshot_agent.cc chromium:open
+inspector_dom_storage_agent.cc chromium:open
 inspector_emulation_agent.cc chromium:open
 inspector_handler.cc chromium:open
 inspector_history.cc chromium:open
+inspector_issue_conversion.cc chromium:open
+inspector_issue_storage.cc chromium:open
 inspector_log_agent.cc chromium:open
 inspector_memory_agent.cc chromium:open
 inspector_network_agent.cc chromium:open
@@ -1098,6 +1106,7 @@ legacy_dom_snapshot_agent.cc chromium:open
 leveldb_transaction.cc gone:closed
 line_clamp_data.h chromium:open
 line_flexer.cc chromium:open
+line_truncator.cc chromium:open
 linear-allocation-area.h node:open v8:open
 linux_ui_factory.cc chromium:open
 list_marker.cc chromium:open
@@ -1330,8 +1339,10 @@ page_allocator.h chromium:open
 page_allocator_internals_posix.h chromium:open
 page_animator.cc chromium:open
 page_handler.cc chromium:open
+pagination_utils.cc chromium:open
 paint_op.h chromium:open
 paint_op_writer.h chromium:open
+paragraph_line_breaker.cc chromium:open
 param.h gecko:open
 parsed_content_disposition.cc chromium:open
 parsed_content_header_field_parameters.cc chromium:open
@@ -1415,6 +1426,7 @@ range.cc chromium:closed
 range_boundary_point.h chromium:open
 rapidhash.h chromium:open
 rare_data_update.h chromium:open
+raster.rs font-rs:open
 raw_hash_set.cc chromium:open gecko:open node:open webkit:open
 read-only-heap.cc node:open v8:open
 read-only-spaces.cc node:open v8:open
@@ -1473,6 +1485,7 @@ runtime-internal.cc node:open v8:open
 runtime-object.cc node:open v8:open
 runtime-promise.cc node:open v8:open
 runtime-test.cc node:open v8:open
+sampler.cc v8:open
 sandbox-malloc.h node:open v8:open
 sandbox.cc node:open v8:open
 sanitizer_symbolizer_libcdep.cpp llvm:open
@@ -1638,6 +1651,7 @@ system_trust_store.cc chromium:open
 table.cc node:both v8:both
 table_borders.cc chromium:open
 table_layout_algorithm.cc chromium:open
+table_layout_algorithm_types.cc chromium:open
 table_layout_utils.cc chromium:open
 tag_converters.cc chromium:open
 target_handler.cc chromium:open
