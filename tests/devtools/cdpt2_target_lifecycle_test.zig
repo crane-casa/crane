@@ -379,7 +379,7 @@ test "G12: a disposeOnDetach context with tabs goes with its connection, without
     try testing.expect(gone);
 }
 
-test "G15: a new page target has title \"\" and no parentId, its tab target the URL \"\"; the commit's targetInfoChanged brings the URL, Target.getTargets the document's <title>" {
+test "G15: a new page target has title \"\" and no parentId, its tab target the same URL; the commit's targetInfoChanged brings the URL, Target.getTargets the document's <title>" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const allocator = gpa.allocator();
@@ -401,8 +401,9 @@ test "G15: a new page target has title \"\" and no parentId, its tab target the 
     defer created.deinit();
     const page_id = cdp.stringAt(created.value, "result.targetId").?;
 
-    // targetCreated: tab first (url ""), then the page (about:blank, title "",
-    // no parentId) - vue-e2e protocol log l.103-110.
+    // targetCreated: tab first, then the page (both about:blank, title "",
+    // no parentId). Chrome 157's tab had the url "" (vue-e2e protocol log
+    // l.103-110), and 160's has its page's (GitHub #1552).
     var saw_tab = false;
     var saw_page = false;
     while (!(saw_tab and saw_page)) {
@@ -412,7 +413,7 @@ test "G15: a new page target has title \"\" and no parentId, its tab target the 
         const kind = cdp.stringAt(info, "type").?;
         if (std.mem.eql(u8, kind, "tab")) {
             saw_tab = true;
-            try testing.expectEqualStrings("", cdp.stringAt(info, "url").?);
+            try testing.expectEqualStrings("about:blank", cdp.stringAt(info, "url").?);
             try testing.expectEqualStrings("", cdp.stringAt(info, "title").?);
         } else if (std.mem.eql(u8, kind, "page")) {
             saw_page = true;
