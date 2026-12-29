@@ -121,8 +121,11 @@ fn askedOnce(page: Page) !void {
     // Script holds each row, as in a page that has walked its list: the answers are of use to none.
     try run(page, "fill(box); globalThis.kept = [...box.children];");
     try testing.expectEqual([2]u64{ 0, 0 }, try askedBy(page, clear));
-    // It holds one: they are asked for again for the rows after it, since a step of its removal may have acted.
+    // It holds one: no step of its removal acts, so the answers stand for the rows after it.
     try run(page, "fill(box); kept = box.children[100];");
+    try testing.expectEqual([2]u64{ 1, rows - 1 }, try askedBy(page, clear));
+    // One of a row with the focus does: they are asked for again.
+    try run(page, "fill(box); const field = document.createElement('input'); box.children[100].append(field); field.focus(); if (document.activeElement !== field) throw new Error('no focus');");
     try testing.expectEqual([2]u64{ 2, rows - 1 }, try askedBy(page, clear));
     // And the last three.
     try run(page, "fill(box); kept = [box.lastChild, box.lastChild.previousSibling, box.lastChild.previousSibling.previousSibling];");

@@ -1975,27 +1975,28 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
     const children = node_steps.childrenChangedTelling(parent, around.seen);
     if (children == .telling or iteratesBelow(document.node, parent, around.seen) or frameBelow(document.node, parent)) return false;
 
-    if (around.seen.live_ranges_seen) rangesLeaveChildren(parent);
     const connected = parent.is_connected;
     const agents = inspector_probes.active();
     var dropped: refcount_teardown.Dropped = .{};
     defer dropped.end();
     // What the children that go unseen have in common is asked before the first of them, and again before the next one after a
-    // child that went by "remove", whose steps may have acted. A list of rows that somebody holds each never asks it.
+    // child that went by "remove" and whose steps acted. A list of rows that somebody holds each never asks it.
     var asks: Unseen = undefined;
-    var styles: ?style_engine.ChildList = null;
+    // What is asked for all of them alike: null once a step has acted.
+    var common: ?Common = null;
     var asked = false;
     var acted = false;
     while (parent.firstChild()) |child| {
-        if (child.subtree_holds == 0) {
+        if (common == null) {
             // What was seen of the document stands until a step has acted.
-            if (acted and !asked) around = .of(parent);
-            listsHoldEachOnce(child, &around);
+            if (acted) around = .of(parent);
+            if (around.seen.live_ranges_seen) rangesLeaveChildren(parent);
+            common = .{ .styles = stylesOf(parent, &around) };
         }
+        if (child.subtree_holds == 0) listsHoldEachOnce(child, &around);
         const held = child.subtree_holds != 0;
         if (!held and !asked) {
             asks = .of(parent, connected, around.seen);
-            styles = stylesOf(parent, &around);
             asked = true;
             if (builtin.is_test) drops_asked.ran();
         }
@@ -2003,8 +2004,9 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
             {
                 const unheard: Unheard = .begin(parent);
                 defer unheard.end();
-                try removeHeldMoving(child, true, .ended);
+                if (!try removeOneOf(child, true, .ended, &common.?)) continue;
             }
+            common = null;
             asked = false;
             acted = true;
             continue;
@@ -2016,7 +2018,7 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
             inspector_probes.willRemoveDOMNode(child);
             markConnected(child, null, false);
         }
-        unlinkRemoved(child, parent, &around, if (styles) |*list| list else null, .dropped);
+        unlinkRemoved(child, parent, &around, if (common.?.styles) |*list| list else null, .dropped);
         if (asks.keyed) leaveMaps(child, parent);
         if (node_steps.auditingNow()) auditDropped(child, parent, connected, children == .quiet, &around);
         dropped.take(child, weight, document.counts);
@@ -2465,8 +2467,20 @@ fn inTreeOf(node: ?*runtime.Instance, root: *NodeBase) bool {
 fn removeHeldMoving(
     node: anytype,
     suppress_observers: bool,
-    comptime hold: enum { kept, ended },
+    comptime hold: RemoverHold,
 ) (DOMException || error{OutOfMemory})!void {
+    _ = try removeOneOf(node, suppress_observers, hold, null);
+}
+
+const RemoverHold = enum { kept, ended };
+
+/// What `dropChildren` has asked or done once for all of a parent's children, for one that goes by "remove" because somebody holds it: its styles
+/// (`stylesOf`), step 3 (`rangesLeaveChildren`: no live range has an end in a child, or behind the first), and that step 17 tells nobody or is run
+/// once, after the last. It stands until a step has acted.
+const Common = struct { styles: ?style_engine.ChildList };
+
+/// `removeHeldMoving`; `common`: of all the children that go with it, where they were asked together. Whether a step may have acted.
+fn removeOneOf(node: anytype, suppress_observers: bool, comptime hold: RemoverHold, common: ?*const Common) (DOMException || error{OutOfMemory})!bool {
     // Step 1: Let parent be node's parent
     const parent = node.parent_node orelse {
         // Step 2: Assert parent is non-null
@@ -2487,7 +2501,7 @@ fn removeHeldMoving(
     listsHoldEach(removed, &around);
 
     // Step 3: Run the live range pre-remove steps
-    if (around.seen.live_ranges_seen) runLiveRangePreRemoveSteps(removed);
+    if (common == null and around.seen.live_ranges_seen) runLiveRangePreRemoveSteps(removed);
 
     // Step 4: For each NodeIterator, run pre-remove steps
     if (around.seen.node_iterators_seen) runNodeIteratorPreRemoveSteps(node);
@@ -2500,7 +2514,7 @@ fn removeHeldMoving(
 
     // Step 7: Remove node from its parent's children, with the remover's
     // hold (removeHeld).
-    unlinkRemoved(removed, parent_node, &around, null, .remover);
+    unlinkRemoved(removed, parent_node, &around, if (common) |those| if (those.styles) |*list| list else null else null, .remover);
     errdefer refcount.endRemovalHold(removed);
 
     // Step 11: "Let isParentConnected be parent's connected" - read before
@@ -2510,7 +2524,8 @@ fn removeHeldMoving(
     // The subtree leaves its old tree - its flags, its tree scope's maps, the form owners it
     // carried out, steps 8-10's slots - and then steps 12-14, the removing steps of node and of
     // each shadow-including descendant. A step that acted may have changed what is around.
-    if (removedFrom(removed, parent_node, parent_connected, &around)) around = .of(parent_node);
+    var acted = removedFrom(removed, parent_node, parent_connected, &around);
+    if (acted) around = .of(parent_node);
 
     // Step 15: transient registered observers on node, for every observer
     // of an inclusive ancestor of parent that observes its subtree.
@@ -2534,7 +2549,12 @@ fn removeHeldMoving(
     }
 
     // Step 17: Run the children changed steps for parent
-    if (node_steps.runChildrenChangedIn(parent_node, .removed, around.seen)) around = .of(parent_node) else around.stands(false);
+    if (common != null and !acted) {
+        around.stands(true);
+    } else if (node_steps.runChildrenChangedIn(parent_node, .removed, around.seen)) {
+        acted = true;
+        around = .of(parent_node);
+    } else around.stands(false);
 
     if (refcount.treeChecksOn()) {
         refcount.checkAround(@ptrCast(parent));
@@ -2546,6 +2566,7 @@ fn removeHeldMoving(
         // (A handler may have had another document adopt it.)
         if (if (around.isNamedBy(removed)) around.shared() else null) |document| refcount.endRemovalHoldIn(removed, document) else refcount.endRemovalHold(removed);
     }
+    return acted;
 }
 
 /// "Remove" step 7 for `node`, `parent`'s child: unlink it (the links are the children,
