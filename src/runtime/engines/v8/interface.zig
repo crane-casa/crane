@@ -9644,6 +9644,10 @@ pub fn V8Interface(comptime Interface: type) type {
                 switch (value) {
                     inline else => |payload| freeConvertedValue(@TypeOf(payload), allocator, payload),
                 }
+            } else if (comptime isMemberwiseStruct(T)) {
+                // A dictionary, as an arm of Animation's rangeStart is one: the
+                // texts of its members.
+                freeConvertedArg(T, allocator, value);
             }
             // Other types (primitives, etc.) don't need cleanup
         }
