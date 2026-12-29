@@ -57,6 +57,19 @@ pub const BrowserScope = struct {
     /// `heapOf` (src/runtime/browser_heap.zig).
     pub const Heap = browser_heap;
 
+    /// HTML "definitely close": a tab's page is asked whether it may go, and then it ends. All that runs until each of the two is over runs for that,
+    /// a function of another page's among it, and has one time together, which who closes the tab says (BrowserHost.abortTabEnd). Behind it no callback
+    /// begins any more (TabScope.refusesCallbacks): the page goes without what it has not come to (GitHub #2191). Chrome (RenderFrameHostImpl::
+    /// BeforeUnloadTimeout, ClosePageTimeout) and WebKit (WebPageProxy::tryCloseTimedOut) go on without the page then, and its process ends.
+    pub const Leaving = struct {
+        step: enum { no, asked, ends } = .no,
+        /// Its TabScope.id.
+        tab: u64 = 0,
+        /// From when the step's time counts (platform.monotonicMillis).
+        since_ms: i64 = 0,
+        out_of_time: bool = false,
+    };
+
     /// Whose a supplement type is: its Browser's (the default), or its
     /// Profile's - the web state several Browsers share (browser.Profile,
     /// lane conc1 B1b; tmp/plans/conc1-design.md 4.2). A type says
@@ -174,6 +187,9 @@ pub const BrowserScope = struct {
     /// move another thread made, seen late or early, costs one more look and
     /// never a wrong answer. It starts at 1: a new realm's 0 is no answer.
     activity_epoch: std.atomic.Value(u64) = .init(1),
+    /// The tab whose page the window thread asks now whether it may go, or ends.
+    /// The window thread's only.
+    leaving: Leaving = .{},
     /// The Browser's performance monitor (dom.performance_monitor.Monitor)
     /// while a host is subscribed to a violation, else null: the hot paths
     /// - listener invoke, timer fire - load it and branch, reading no clock

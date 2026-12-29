@@ -11320,6 +11320,11 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
         return .closed;
     }));
     const allocator = runtime.allocatorOf(document);
+    // What runs for the question has a time, and what runs for the page's end another (runtime.BrowserScope.Leaving).
+    var of_none: runtime.BrowserScope.Leaving = .{};
+    const leaving = if (window.ctx.browserScope()) |scope| &scope.leaving else &of_none;
+    const was = leaving.*;
+    defer leaving.* = was;
 
     // Steps 1-2: beforeunload at each document, parents first. The answer is
     // "continue" unless a prompt was shown and the user stayed; none is
@@ -11330,9 +11335,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
         var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
         defer documents.deinit(allocator);
         var canceled = false;
-        const asked_already = bc.asks_to_close;
-        bc.asks_to_close = true;
-        defer bc.asks_to_close = asked_already;
+        leaving.* = .{ .step = .asked, .tab = bc.id, .since_ms = @import("platform").monotonicMillis(), .out_of_time = was.out_of_time };
         // At most one unload prompt per check: each document is told
         // whether one was shown (the steps to fire beforeunload's
         // unloadPromptShown).
@@ -11359,6 +11362,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
     const active: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveDocument() orelse return .closed));
     var documents = dom_module.navigables.inclusiveDescendantDocuments(active, allocator);
     defer documents.deinit(allocator);
+    leaving.* = .{ .step = .ends, .tab = bc.id, .since_ms = @import("platform").monotonicMillis(), .out_of_time = was.out_of_time };
     tellClosing(bc, .unloading);
     const made = integration orelse {
         // The host's page: unloaded, children first, and its windows'

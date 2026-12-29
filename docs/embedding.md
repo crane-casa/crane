@@ -62,6 +62,14 @@ From C, `crane_browser_options_t` has `disable_back_forward_cache`, `back_forwar
 
 A Browser exposes the [TestUtils Standard](https://testutils.spec.whatwg.org/)'s `TestUtils` namespace (`TestUtils.gc()`) only when it is created with `.enable_test_utils = true` (C: `enable_test_utils` in `crane_browser_options_t`; crane: `--enable-test-utils`). It is off by default, as the Standard asks of a shipping configuration; an embedder that runs tests which use it, such as web-platform-tests, turns it on. Every window and worker of the Browser follows the setting.
 
+### Closing a tab
+
+A tab that is closed (`BrowserHost.closeTab`; from C `crane_tab_close`) goes whatever its page does, and the call returns soon after. The page has half a second for its `visibilitychange`, `pagehide` and `unload` listeners, all of them together, and then the tab closes without the rest. A script that runs in the tab, and keeps it from closing, is stopped after as long.
+
+With `prompt_unload` the page is asked first: its `beforeunload` listeners run, and a prompt that they ask for is answered by its user, or by the embedder (`answers_dialogs`), however long that takes. The listeners have half a second of their own, the wait for the answer not counted. Answered "stay", the tab stays, with its scripts as they were.
+
+`.close_wait_ms` is the time, in milliseconds (500 by default).
+
 ## Embedding Crane from C
 
 The `libcrane-<tag>` release has `libcrane-<tag>-<target>.tar.gz` for each target. `lib/libcrane.a` is one self-contained static library - Crane, its JavaScript engine, the engine's C++ runtime and the C libraries Crane compiles in - so a C program links nothing else of Crane's; it keeps its debug information, so it is large. It is built with the checks the release crane is built with ([what the shipped build checks](building.md#what-the-shipped-build-checks)). `lib/crane-link.txt` holds the system libraries and frameworks to link beside it (on Linux, glibc's `-lm -lpthread -ldl -lrt` too: a system `cc` links only what it is told), and `include/crane.h` the API. The engine's startup snapshot is inside `libcrane.a`: `crane_process_init` with no `snapshot_path` starts from it (a path overrides it, [`include/crane.h`](../include/crane.h)):
