@@ -368,8 +368,17 @@ pub fn judgeBy(d: *const Desk, round: *const Round, checks: []const *const Check
         try ended.append(arena, .{ c, done });
     }
     if (j.stuck) |why| return .{ .stuck = why };
-    // Not before all of them have ended: each may name somebody, and none is asked twice for it.
-    if (j.running > 0) return .{ .wait = j.running };
+    // What does not compile, and is one member's own file, keeps every check of this tree from
+    // saying more. The others go on without it now, and not when the last check has ended.
+    if (j.running > 0) {
+        for (ended.items) |e| for (try results.failures(arena, e[1].log, e[1].exit)) |f| if (f.kind == .compile) {
+            const b = try blame_.blame(arena, members, f, j.maps);
+            if (b.by == .file and b.suspects.len == 1) try j.sendOut(b.suspects[0], .its_file, e[0], f, e[1].path);
+        };
+        if (j.out.items.len > 0) return .{ .red = .{ .out = j.out.items, .notes = &.{} } };
+        // Else not before all of them have ended: each may name somebody, and none is asked twice for it.
+        return .{ .wait = j.running };
+    }
     var seen: std.array_hash_map.String(void) = .empty;
     for (ended.items) |e| {
         const c, const done = e;
@@ -531,6 +540,28 @@ test "whose test or file fails goes back at once, and one failing test in two ch
     try testing.expectEqualStrings("tests@words repeated@words", try t.started(arena));
     const compile = (try t.verdict(arena, &.{try t.end(arena, "tests", "words", 1, "test\n+- compile exe x debug native 1 errors\nsrc/dom/node.zig:1:1: error: no\nfailed command: x")})).red;
     try testing.expectEqual(2, compile.out[0].member);
+}
+
+test "a file that does not compile and is one change's own sends it back while other checks run" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const wrong = "test\n+- compile exe x debug native 1 errors\n{s}:1:1: error: no\nfailed command: x";
+    t.fake = .{ .gpa = arena, .slow = &.{"repeated"}, .ends = try arena.dupe(jobs_.Fake.End, &.{try t.end(arena, "tests", "words", 1, try std.fmt.allocPrint(arena, wrong, .{"src/dom/node.zig"}))}) };
+    const d: Desk = .{ .arena = arena, .io = testing.io, .git = t.world.repository.git, .jobs = t.fake.jobs(), .settings = &t.settings, .checks = t.checks, .behind = true };
+    try testing.expectEqual(.wait, std.meta.activeTag(try judge(&d, &t.round)));
+    const red = (try judge(&d, &t.round)).red;
+    try testing.expectEqual(1, red.out.len);
+    try testing.expectEqual(2, red.out[0].member);
+    // Nobody's own file: the others are heard first, and a test that fails is no such matter.
+    for ([_][]const u8{ try std.fmt.allocPrint(arena, wrong, .{"src/webidl/x.zig"}), failing("tests-html", "snap_test.test.snap", "fail") }) |said| {
+        t.fake.ends = try arena.dupe(jobs_.Fake.End, &.{try t.end(arena, "tests", "words", 1, said)});
+        try testing.expectEqual(.wait, std.meta.activeTag(try judge(&d, &t.round)));
+    }
+    try clean(&d);
 }
 
 test "a test that nobody changed runs alone, then on what was there before: chance, main's own, or his who is alone in its area" {

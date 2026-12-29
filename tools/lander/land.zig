@@ -152,12 +152,10 @@ pub const Lander = struct {
                     try self.sendBack(arena, state.number, c.change, c.commit, text.written());
                 }
                 try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes{s}", .{ red.out.len, state.round.members.len, @divFloor(self.now - state.began, 60), try self.course(arena, &state) }) });
-                try round_.clean(&d);
-                if (left.items.len == 0) {
-                    try self.remove(arena, "round.json");
-                    return .again;
-                }
-                return self.joinAgain(arena, state, left.items, base);
+                if (left.items.len > 0) return self.joinAgain(arena, state, left.items, base);
+                try self.endTrees(arena, &state);
+                try self.remove(arena, "round.json");
+                return .again;
             },
         }
     }
@@ -252,9 +250,15 @@ pub const Lander = struct {
         return self.joinOn(arena, state, candidates, try self.standsOn(arena), most);
     }
 
-    fn joinAgain(self: *Lander, arena: Allocator, state: State, candidates: []const join.Candidate, main: []const u8) !Step {
-        // These trees will never be main, and what is asked about them has the machines.
+    /// The trees of a round will never be main, and what is asked about them has the machines.
+    fn endTrees(self: *Lander, arena: Allocator, state: *const State) !void {
         for (state.round.members) |m| try self.jobs.end(arena, m.merge);
+        const d = try self.desk(arena);
+        try round_.clean(&d);
+    }
+
+    fn joinAgain(self: *Lander, arena: Allocator, state: State, candidates: []const join.Candidate, main: []const u8) !Step {
+        try self.endTrees(arena, &state);
         var s = state;
         s.again += 1;
         s.stuck = null;
@@ -827,6 +831,24 @@ test "a change that fails goes back with what failed, whoever stands on it too, 
     try d.world.repository.do(&.{ "switch", "-q", "main" });
     try d.work();
     try testing.expect(std.mem.endsWith(u8, try d.told(), "back on-bad\nbegan\nround_green\nlanded bad\n"));
+}
+
+test "the last change of a round goes back, and its jobs are ended" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.handIn("bad", "main", "src/b.zig", "2", 2);
+    d.fake.ends = try d.failsWith("src/b.zig");
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    const head = (try d.lander.read(arena, State, "round.json")).?.round.head();
+    try d.work();
+    try testing.expectEqualStrings("began\nback bad\nround_red\n", try d.told());
+    try testing.expectEqual(1, d.fake.ended.items.len);
+    try testing.expectEqualStrings(head, d.fake.ended.items[0]);
 }
 
 test "a conflict with main goes back, one with another change waits for the next round, and a message that is not ready is no change" {
