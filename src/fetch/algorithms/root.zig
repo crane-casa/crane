@@ -43,6 +43,7 @@ pub const fetch_algorithm = @import("fetch.zig");
 pub const fetch_job = @import("fetch_job.zig");
 pub const async_fetch = @import("async_fetch.zig");
 pub const early_connection = @import("early_connection.zig");
+pub const put_off = @import("put_off.zig");
 pub const cookies = @import("cookies.zig");
 pub const told_headers = @import("told_headers.zig");
 pub const clear_site_data = @import("clear_site_data.zig");

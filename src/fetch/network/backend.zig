@@ -254,6 +254,10 @@ pub const NetworkRequest = struct {
     /// answer comes (NetworkRelay.Watcher). Null: none does; and in one process, where the
     /// fetch's observer hears that.
     watched: ?Watched = null,
+    /// What the browser's process has of this request, which the page had put off, for the case
+    /// that the page's goes first (NetworkChannel.putOff): it lets go of that as this comes. 0:
+    /// nothing; and in one process.
+    instead_of: u64 = 0,
 
     /// Whose it is, for whoever watches: numbers that nothing between here and there reads.
     pub const Watched = struct {

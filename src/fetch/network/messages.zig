@@ -19,6 +19,9 @@
 //!     its store waits for it
 //!   told, where the head said that
 //!     DevTools waits for it
+//!   later: a request that the page       keeps it, and sends it should the page's
+//!     has put off (fetchLater()), or       process go before it has sent it itself,
+//!     that waits for its preflight         or taken it back (cancel)
 //!
 //! A WebSocket's messages are in `Socket`: the same, with frames both ways.
 //!
@@ -72,6 +75,7 @@ pub const FromPage = union(enum) {
     remembers_preflight: struct { url: []const u8, ask: NetworkRequest.PreflightAsk },
     icon: Icon,
     socket: Socket.Ask,
+    later: Later,
 
     pub const Early = struct {
         what: enum { connection, lookup },
@@ -104,6 +108,18 @@ pub const FromPage = union(enum) {
         body_len: u64,
     };
     pub const Piece = struct { id: Id, bytes: []const u8 };
+
+    /// A request that the page is to send later, as it would go out now (algorithms/put_off.zig).
+    pub const Later = struct {
+        /// The next of the transfers' numbers.
+        id: Id,
+        /// With its whole body.
+        request: Request,
+        /// The CORS preflight that goes before it, where it needs one.
+        preflight: ?Request,
+        /// The transfer that is this preflight, where that has gone out already. 0: none.
+        behind: Id,
+    };
 
     /// Of the icon at `url`, for a page below the site `site` (missing_icons.zig): it was not
     /// there, or is asked for once more. And as calls, which a `bool` answers: whether it is known
@@ -255,6 +271,7 @@ pub const Request = struct {
     preflight: ?NetworkRequest.PreflightAsk,
     watched: ?NetworkRequest.Watched,
     tells_details: bool,
+    instead_of: Id,
 
     /// What the browser's process has its own values for, or hears of by itself.
     const not_said = [_][]const u8{ "http_version", "connect_timeout_ms", "tls_handshake_timeout_ms", "timeout_ms", "follow_redirects", "max_redirects", "verbose", "owned_values", "early" };
@@ -300,6 +317,7 @@ pub const Request = struct {
             .preflight = request.preflight,
             .watched = request.watched,
             .tells_details = request.tells_details,
+            .instead_of = request.instead_of,
         };
     }
 
@@ -332,6 +350,7 @@ pub const Request = struct {
             .preflight = self.preflight,
             .watched = self.watched,
             .tells_details = self.tells_details,
+            .instead_of = self.instead_of,
         };
     }
 };
@@ -488,6 +507,7 @@ test "what a request says is what the browser's process hears" {
         .preflight = .{ .partition = "https://a.test", .origin = "https://b.test", .method = "PUT", .headers = &.{.{ .name = "x", .value = "y" }}, .goes_out = true, .includes_credentials = true, .is_always_needed = true },
         .watched = .{ .request = 1, .tab = 2, .worker = 3 },
         .tells_details = true,
+        .instead_of = 6,
     };
     const said: Request = .of(&request);
     try testing.expectEqualDeep(request, said.asked());

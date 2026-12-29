@@ -120,6 +120,26 @@ pub const NetworkChannel = struct {
         if (had) ex.release();
     }
 
+    /// Have the browser's process keep `request`, which the page is to send later, and send it, behind `preflight` where that is
+    /// needed, should this process go before it has sent it itself (`NetworkRequest.instead_of`) or taken it back (`takeBack`): its
+    /// number for both. 0: nobody hears it. `behind`: the preflight's transfer, if it has gone out. Any thread.
+    pub fn putOff(self: *NetworkChannel, request: *const NetworkRequest, preflight: ?*const NetworkRequest, behind: messages.Id) messages.Id {
+        lock(&self.numbering);
+        defer unlock(&self.numbering);
+        const id = id: {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            self.last += 1;
+            break :id self.last;
+        };
+        return if (self.tell(.{ .later = .{ .id = id, .request = .of(request), .preflight = if (preflight) |its| .of(its) else null, .behind = behind } })) id else 0;
+    }
+
+    /// The page has given `id` up, which it had put off. (Nothing comes of one that it has sent.)
+    pub fn takeBack(self: *NetworkChannel, id: messages.Id) void {
+        _ = self.tell(.{ .cancel = id });
+    }
+
     /// `NetworkScheduler.startEarly`: the browser's process makes it, or not, and says nothing of it.
     pub fn startEarly(self: *NetworkChannel, request: *const NetworkRequest) void {
         const its: messages.Request = .of(request);
