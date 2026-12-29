@@ -582,6 +582,9 @@ pub fn wrapInstanceAsV8Object(
                 if (instance.vtable.counted != null) {
                     @import("plain_node_wrap.zig").learn(cache, instance, registered.index, isolate, context);
                 } else @import("plain_object_wrap.zig").learn(cache, instance, registered.index, isolate, context);
+            } else if (own_interface and in_world and !added_members and instance.vtable.counted != null) {
+                // An isolated world's too, of a node.
+                @import("world_node_wrap.zig").learn(cache, instance, registered.index, isolate, context);
             }
             return held;
         } else {

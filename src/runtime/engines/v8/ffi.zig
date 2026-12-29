@@ -157,6 +157,9 @@ pub extern fn v8_FunctionCallbackInfo_ReturnHeldInRealm(info: *const FunctionCal
 /// The call returns a copy of `prepared` that keeps its `this`, held for that node by the traced hold `cell`, empty now,
 /// or by a new one: the hold, the node's; null, and nothing returned, without memory.
 pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque, kind: u32) ?*anyopaque;
+/// An isolated world's wrapper of the node that `cell` is a record of, its world's cache's: a copy of `prepared`, with the anchor of
+/// a holder of nodes, held by the record from here, whose bits are `bits` (world_node_wrap.zig). It may collect before that.
+pub extern fn v8_PlatformWrapper_MakeForWorld(isolate: *Isolate, prepared: *const Object, cell: *WrapperCell, bits: u32) void;
 /// `v8_FunctionCallbackInfo_ReturnKept` for a caller that has the node's wrapper, `wrapper` (BORROWED: read before anything is
 /// allocated), and no call: the object, OWNED, and in `cell` the hold that keeps it, the one it had or a new one. Null, with
 /// nothing changed, where that one returns nothing.

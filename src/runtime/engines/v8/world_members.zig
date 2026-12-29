@@ -36,6 +36,7 @@ const list_arrays = @import("list_arrays.zig");
 const named_members = @import("named_members.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const string_caches = @import("string_caches.zig");
+const world_node_wrap = @import("world_node_wrap.zig");
 const wrapper_cache = @import("wrapper_cache.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 
@@ -157,7 +158,13 @@ pub noinline fn wrappersOf(comptime Interface: type, comptime holder: direct_mem
     const list = holderOf(Interface, holder, layout.isolateOfProperty(info), info) catch return 0;
     if (comptime direct_members.declares(Definer, "item_run")) {
         const nodes = list_arrays.run(Definer, list.state, from, places);
-        for (nodes, places[0..nodes.len], 0..) |node, *place, index| place.* = wrapperThere(list.link, node.instance()) orelse return @intCast(index);
+        // One that the world has not met gets its wrapper here when it is the first asked for, and is the only one of its run
+        // (list_arrays.Nodes.wrappers).
+        for (nodes, places[0..nodes.len], 0..) |node, *place, index| place.* = wrapperThere(list.link, node.instance()) orelse {
+            if (index > 0) return @intCast(index);
+            place.* = wrapperBeside(list.link, node.instance()) orelse return 0;
+            return 1;
+        };
         return @intCast(nodes.len);
     }
     for (places, from..) |*place, index| {
@@ -167,9 +174,9 @@ pub noinline fn wrappersOf(comptime Interface: type, comptime holder: direct_mem
     return @intCast(places.len);
 }
 
-/// `wrapperBeside` where the place has a wrapper.
+/// `wrapperBeside` of an object that has a wrapper there already.
 fn wrapperThere(link: layout.PlatformLink, object: *const runtime.Instance) ?*const anyopaque {
-    const wrapper = wrapperBeside(link, object) orelse return null;
+    const wrapper = placeOf(wrapper_cache.recordBeside(recordOf(link) orelse return null, object) orelse return null) orelse return null;
     return if (layout.hasWrapper(wrapper)) wrapper else null;
 }
 
@@ -243,10 +250,19 @@ pub fn recordOf(link: layout.PlatformLink) callconv(hot) ?*const wrapper_cache.C
     return @ptrCast(@alignCast(link.worldRecord() orelse return null));
 }
 
-/// Where the wrapper of `object` is in the world and the realm of the wrapper `link` is of: null for an object that has none
-/// there. BORROWED for the call, which makes nothing.
+/// Where the wrapper of `object` is in the world and the realm of the wrapper `link` is of; a node that has none there gets one
+/// (world_node_wrap.zig). Null where that takes the long way, and for any other object with none. BORROWED for the call, which makes
+/// nothing after.
 fn wrapperBeside(link: layout.PlatformLink, object: *const runtime.Instance) ?*const anyopaque {
-    const record = wrapper_cache.recordBeside(recordOf(link) orelse return null, object) orelse return null;
-    // A record that is boxed is held by a Global, not by the word itself.
+    const beside = recordOf(link) orelse return null;
+    return placeOf(wrapper_cache.recordBeside(beside, object) orelse made: {
+        if (object.vtable.counted == null) return null;
+        const cache = beside.cache();
+        break :made world_node_wrap.wrap(cache.isolate orelse return null, cache, @constCast(object)) orelse return null;
+    });
+}
+
+/// A record that is boxed is held by a Global, not by the word itself.
+fn placeOf(record: *const wrapper_cache.Cell) callconv(hot) ?*const anyopaque {
     return if (record.bits.boxed) null else @ptrCast(&record.wrapper);
 }

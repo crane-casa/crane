@@ -10799,6 +10799,24 @@ extern "C" void v8_PlatformWrapper_MakePlain(Isolate* isolate, const Global<Obje
     holdPlatformWrapper(isolate, pattern->Clone(isolate), cell, 0, bits, holds_nodes, held);
 }
 
+/// The wrapper of a node in an isolated world, whose cache's record `cell` is, made
+/// in one entry (world_node_wrap.zig; GitHub #2148): as above, with the anchor of a
+/// holder of nodes, and held by a droppable traced reference whatever the interface
+/// is, for the walk of the node's tree keeps it. The figure of what the objects behind
+/// wrappers hold has nothing of a node.
+extern "C" void v8_PlatformWrapper_MakeForWorld(Isolate* isolate, const Global<Object>* prepared, CraneWrapperCell* cell, uint32_t bits) {
+    HandleScope scope(isolate);
+    const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
+    Local<Object> object = pattern->Clone(isolate);
+    PlatformAnchor* anchor = linkPlatformWrapper(isolate, isolateData(isolate), object, cell->instance, true);
+    anchor->attach(cell, false);
+    TracedReference<Object>* traced = new (&cell->wrapper) TracedReference<Object>();
+    traced->Reset(isolate, object, TracedReference<Object>::IsDroppable{});
+    cell->fresh = 0;
+    cell->same_object_owner = nullptr;
+    cell->bits = bits;
+}
+
 /// The same for the object V8 made for the construct call `info` is, whose
 /// interface's constructor makes the object `cell` is for: a copy of what the
 /// interface's template gives in the realm, bound to nothing yet.

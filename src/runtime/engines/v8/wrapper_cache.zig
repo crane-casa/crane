@@ -2520,6 +2520,12 @@ pub const WrapperCache = struct {
     /// once, when the world realm is made, before its first wrap.
     world: bool = false,
 
+    /// The main world's realm whose Window an isolated world's realm wraps, of
+    /// that realm's cache while its agent's worlds have it
+    /// (protocol_worlds.zig `mainRealmOf`); null for any other. BORROWED: a
+    /// world's realm ends before it.
+    world_main: ?runtime.Context = null,
+
     /// The isolated worlds of the agent, while this cache's realm is one of a
     /// page that has a world realm - the page's main realm, or a world's
     /// (protocol_worlds.zig `worldsAround`): where else its objects may have
@@ -2562,6 +2568,8 @@ pub const WrapperCache = struct {
     /// engine (plain_node_wrap.zig): open from the first one wrapped here
     /// until the realm leaves its agent's map or is detached.
     plain: @import("plain_node_wrap.zig").Table = .{},
+    /// The same of an isolated world's realm (world_node_wrap.zig).
+    world_nodes: @import("world_node_wrap.zig").Table = .{},
     /// The realm's prepared objects of the kinds with no instance
     /// (held_objects.zig): open and closed as `plain` is.
     held: @import("held_objects.zig").Prepared = .{},
@@ -2900,6 +2908,20 @@ pub const WrapperCache = struct {
     pub inline fn wrapWaits(self: *const Self, instance: *runtime.Instance) bool {
         return waitsIn(&self.pending_before_wrap, instance) or waitsIn(&self.edges_before_wrap, instance) or
             protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
+    }
+
+    /// `wrapWaits` of `instance`, an object of this realm, for its first wrapper in an isolated world: what waits for the one in this
+    /// realm is done with that (`setConstructed`, protocol_worlds.wrapped).
+    pub fn wrapWaitsInWorld(self: *const Self, instance: *runtime.Instance) bool {
+        return waitsIn(&self.pending_before_wrap, instance) or waitsIn(&self.edges_before_wrap, instance);
+    }
+
+    /// `entry`, a record `takeCell` gave for a node, holds this world's wrapper of it now, made in one entry which wrote what the record
+    /// says of it (world_node_wrap.zig): the table names it, for which there is room (`WorldRecords.reserve`), and the cache counts it.
+    pub fn tookForWorld(self: *Self, entry: *Cell) void {
+        invariant.assert(self.world and entry.bits.listed and entry.bits.world_counted, @src());
+        self.world_records.put(entry);
+        self.listed += 1;
     }
 
     /// Whether `map`, whose keys are objects with no wrapper yet, has an entry for `instance`: one that an object freed
@@ -3757,6 +3779,7 @@ pub const WrapperCache = struct {
         // From here the collector may take the realm, its prepared objects
         // with it.
         self.plain.close(self.allocator);
+        self.world_nodes.close(self.allocator);
         self.held.close();
         @import("plain_object_wrap.zig").close(self);
         const holder = v8.v8_Global_Clone(global) orelse return;
@@ -4198,6 +4221,7 @@ pub const WrapperCache = struct {
         self.document_cache_stale = null;
         self.unregister();
         self.plain.close(self.allocator);
+        self.world_nodes.close(self.allocator);
         self.held.close();
         @import("plain_object_wrap.zig").close(self);
         invariant.assert(self.listed == 0, @src());
