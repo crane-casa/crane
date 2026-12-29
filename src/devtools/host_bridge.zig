@@ -85,8 +85,8 @@ const StubHost = struct {
     pub fn forgetTabAbort(self: *StubHost, tab: TabId) void {
         _ = .{ self, tab };
     }
-    pub fn abortTabEnd(self: *StubHost, tab: TabId) void {
-        _ = .{ self, tab };
+    pub fn abortTabEnd(self: *StubHost, tab: TabId, page_has_ms: i64) void {
+        _ = .{ self, tab, page_has_ms };
     }
     pub fn renewTabAbort(self: *StubHost, tab: TabId) bool {
         _ = .{ self, tab };
@@ -196,10 +196,11 @@ pub fn abortTabScript(host: *BrowserHost, tab: TabId, document: ?u64) void {
     if (document) |number| host.abortDocumentScript(tab, number) else host.abortTabScript(tab);
 }
 
-/// Any thread: stop the handler that `tab`'s page runs as it ends
-/// (BrowserHost.abortTabEnd).
-pub fn abortTabEnd(host: *BrowserHost, tab: TabId) void {
-    host.abortTabEnd(tab);
+/// Any thread, for one who closes `tab`: stop what keeps its page from its
+/// end, and the page itself once it has had `page_has_ms` for what it does
+/// about it (BrowserHost.abortTabEnd).
+pub fn abortTabEnd(host: *BrowserHost, tab: TabId, page_has_ms: i64) void {
+    host.abortTabEnd(tab, page_has_ms);
 }
 
 /// Any thread: an abort asked for `tab` until now stops nothing any more

@@ -2012,7 +2012,8 @@ pub inline fn resumeScripts(agent: *Agent) void {
 /// How often a callback or a microtask checkpoint of `agent` did not run to
 /// its end because of its host: an abort ended it (`abortRunningScript`,
 /// `abortInterruptedScript`, `killAgent`, its memory limit), or it was not
-/// begun, the agent being killed or the scripts of its tab switched off. What
+/// begun, the agent being killed, the scripts of its tab switched off, or a
+/// page that goes having had its time for that. What
 /// script itself ends early, by a throw, does not count. On the agent's own
 /// thread.
 ///

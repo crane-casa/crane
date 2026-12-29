@@ -901,10 +901,8 @@ pub const Server = struct {
 
     /// `tab` was told to close and has been asked to stop the script that it runs (browser_target.closePage), or closes, whoever has closed it,
     /// and its page's `pagehide` comes now. The page has `Options.close_wait_ms` for its `visibilitychange`, `pagehide` and `unload`; then its process
-    /// is ended, or, where it has none, the handler that runs is stopped, and each that comes behind it sooner, for as long as the tab is
-    /// there (GitHub #691, #1264, #1549).
-    /// `begun`: the page has said that it ends.
-    pub fn watchClosing(self: *Server, context: *targets.Context, tab: host_bridge.TabId, begun: bool) void {
+    /// is ended, or, where it has none, the listener that runs is stopped, and none begins behind it (GitHub #691, #1264, #1549, #2191).
+    pub fn watchClosing(self: *Server, context: *targets.Context, tab: host_bridge.TabId) void {
         const deadline = platform.monotonicMillis() + self.patience(context, tab, self.options.close_wait_ms);
         var watched = false;
         var i: usize = 0;
@@ -921,13 +919,12 @@ pub const Server = struct {
                 },
                 .closing => {
                     w.deadline_ms = deadline;
-                    w.begun = w.begun or begun;
                     w.left = 100;
                     watched = true;
                 },
             }
         }
-        if (!watched) self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = deadline, .asked = true, .begun = begun });
+        if (!watched) self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = deadline, .asked = true });
     }
 
     /// How long the process of `tab`'s page has once its script was asked to stop: `alone_ms`. Where other tabs would go with
@@ -1089,7 +1086,9 @@ pub const Server = struct {
                 i += 1;
                 continue;
             }
-            if (!w.asked) {
+            // (No thread can be ended from outside: a page without a process is told, until it has gone, that its time is over.)
+            const is_told = w.context.side.remote == null and w.kind != .navigation;
+            if (!w.asked and !is_told) {
                 w.asked = true;
                 w.deadline_ms = now + self.patience(w.context, w.tab, if (w.kind == .navigation) end_after_ms else self.options.close_wait_ms);
                 self.abortScriptOf(w.context, w.tab, w.leaves);
@@ -1105,12 +1104,12 @@ pub const Server = struct {
                 i += 1;
                 continue;
             }
-            // (Of one that closes, for a page without a process: again and again.)
-            if (w.context.side.remote == null) {
-                if (w.begun) host_bridge.abortTabEnd(w.context.side.host, w.tab) else self.abortScript(w.context, w.tab);
+            if (is_told) {
+                host_bridge.abortTabEnd(w.context.side.host, w.tab, self.options.close_wait_ms);
                 self.watchAbort(w.context, w.tab);
                 w.deadline_ms = now + abort_renew_ms;
-                w.left -= 1;
+                // One that is asked whether it may go says when it has answered, whatever has its thread until then.
+                if (w.kind == .closing) w.left -= 1;
                 if (w.left == 0) self.dropWatch(i) else i += 1;
                 continue;
             }
@@ -3436,7 +3435,7 @@ pub const Server = struct {
                 t.dialog = null;
                 self.tellHeld(t);
             },
-            .tab_closes => |e| if (self.pageTargetOf(context, e.tab) != null) self.watchClosing(context, e.tab, true),
+            .tab_closes => |e| if (self.pageTargetOf(context, e.tab) != null) self.watchClosing(context, e.tab),
             .download => |change| downloads_domain.changed(self, context, change),
             .crashed => |keep| self.rendererCrashed(context, keep),
             .run_if_waiting => |e| if (self.pageTargetOf(context, e.tab)) |t| {
@@ -5323,11 +5322,8 @@ const PageWatch = struct {
     /// A navigation's, once its first marker has come: the document that it leaves (host_bridge.shownBy). (`marker` is null
     /// between two.)
     leaves: ?u64 = null,
-    /// How often the script of a page that closes, and has no process, is asked to stop yet.
+    /// How often a page that closes, and has no process, is told yet that its time is over (BrowserHost.abortTabEnd).
     left: u32 = 100,
-    /// The page that closes has begun to end: what runs is a handler of that, which has had its time once the watch is over. Until then it is what
-    /// kept the page from it, and a page that begins at that very moment is not meant (BrowserHost.abortTabEnd).
-    begun: bool = false,
 
     const Kind = enum {
         /// Page.navigate, Page.reload, Page.navigateToHistoryEntry.
