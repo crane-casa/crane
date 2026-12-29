@@ -8,9 +8,12 @@
 //! - else a failing test runs three times alone. Green then, chance made it fail, and it
 //!   needs an issue; a crash or a leak is never chance;
 //! - red then, it runs at the commit that the round stands on. Red there too, it is no
-//!   change's of the round;
+//!   change's of the round. With one seed alone it is an old bug, which the integrator has a
+//!   paper about (chance.zig), and the round goes on; the second one of them stops it, and so
+//!   does whatever fails there with another seed too;
 //! - else it is the change's that is alone in the test's area, or the one with whose merge
 //!   the check begins to fail.
+//! Who is found is told at once, whatever else is still asked (`Asked`).
 
 const std = @import("std");
 const blame_ = @import("blame.zig");
@@ -54,10 +57,14 @@ pub const Note = struct {
         chance,
         /// It ends its process or leaks now and then, and has an issue.
         known,
+        /// It fails for its seed, at the commit that the round stands on too, and passes with another.
+        of_main,
     },
     check: []const u8,
     failure: Failure,
     log: []const u8,
+    /// `of_main`: what it said at that commit.
+    there: []const u8 = "",
 };
 
 pub const Verdict = union(enum) {
@@ -67,6 +74,17 @@ pub const Verdict = union(enum) {
     red: struct { out: []const Out, notes: []const Note },
     /// Nobody can say more: the integrator has to look.
     stuck: []const u8,
+};
+
+/// What is known already, whatever the verdict is.
+pub const Asked = struct {
+    /// A failure is one that stays: it names a test, a file or a row, or it came twice at the
+    /// same tree and not at the one before.
+    certain: bool = false,
+    /// Who goes back. It is told now; the others are joined again once everything is answered.
+    out: []const Out = &.{},
+    /// What is main's own.
+    of_main: []const Note = &.{},
 };
 
 pub const Desk = struct {
@@ -80,6 +98,8 @@ pub const Desk = struct {
     known: []const []const u8 = &.{},
     /// Whether the checks behind main are there to take out what they find. Until then all stand in front.
     behind: bool = false,
+    /// How many tests failed for their seed in the round's other trees (`Note.kind.of_main`).
+    of_main: usize = 0,
 };
 
 const Done = struct { exit: u8, log: []const u8, path: []const u8 };
@@ -233,20 +253,26 @@ const Judging = struct {
         for (self.out.items) |o| if (std.mem.findScalar(usize, suspects.items, o.member) != null) return;
         const all = try arena.dupe(usize, try blame_.everybody(arena, members));
         std.mem.sort(usize, all, {}, std.sort.asc(usize));
-        var q: Question = .{ .judging = self, .members = members, .check = check, .name = name, .command = command, .left = left.items, .last = all[all.len - 1] };
+        var q: Question = .{ .judging = self, .members = members, .check = check, .name = name, .command = command, .asked = left.items, .left = left.items, .last = all[all.len - 1] };
         // A program compares with what was there before, and has asked more than once.
         var main_answered = true;
         if (!is_program) {
             const there = try q.howMany(main);
             if (there > 0) {
                 if (try self.result(name, main, check, command)) |before| {
-                    for (left.items) |f| if (try q.isThere(f, main) and try answerOf(arena, before, f, there) == .fails) {
-                        // That commit has passed every check, or main would not have it: it is red now, or what
-                        // changed is not in the tree. Nothing lands on that.
+                    var of_main: std.ArrayList(Failure) = .empty;
+                    var of_members: std.ArrayList(Failure) = .empty;
+                    for (left.items) |f| {
+                        const too = try q.isThere(f, main) and try answerOf(arena, before, f, there) == .fails;
+                        try (if (too) &of_main else &of_members).append(arena, f);
+                    }
+                    if (of_main.items.len > 0) {
                         self.certain = false;
-                        self.stuck = try std.fmt.allocPrint(arena, "{s} fails at {s} too, which main has: {s}", .{ if (f.kind == .@"test") f.names[0] else check.name, main[0..9], log });
-                        return;
-                    };
+                        try self.withAnotherSeed(check, of_main.items, before, log);
+                        if (of_members.items.len == 0) return;
+                        left = of_members;
+                        q.left = left.items;
+                    }
                 } else main_answered = false;
             }
             if (main_answered) self.certain = true;
@@ -279,6 +305,53 @@ const Judging = struct {
         };
     }
 
+    /// Some tests fail at the commit that the round stands on as they do in the round: no change of
+    /// it did that. Whether it is their seed alone, the tests of their files say, run once more
+    /// with another one; the rest of the program has passed. If it is, that is a bug which main has had,
+    /// and nobody's change waits for it; the integrator has a paper (chance.zig).
+    fn withAnotherSeed(self: *Judging, check: *const Check, group: []const Failure, before: Done, log: []const u8) !void {
+        const arena = self.d.arena;
+        const main = self.round.main[0..9];
+        for (group) |f| {
+            // That commit has passed every check, or main would not have it: it is red now, or what
+            // changed is not in the tree. Nothing lands on that, nor on a crash or a leak.
+            const never = results.isNeverChance(f) or for (try results.failures(arena, before.log, before.exit)) |all| {
+                if (for (try results.apart(arena, all)) |one| {
+                    if (one.kind == f.kind and results.isNeverChance(one)) break true;
+                } else false) break true;
+            } else false;
+            if (f.kind == .@"test" and results.seedOf(f) != null and !never) continue;
+            self.stuck = try std.fmt.allocPrint(arena, "{s} fails at {s} too, which main has: {s}", .{ if (f.kind == .@"test") f.names[0] else check.name, main, log });
+            return;
+        }
+        const name, const command = try self.otherSeed(group);
+        const done = (try self.result(name, self.round.head(), check, command)) orelse return;
+        for (group) |f| switch (try answerOfFile(arena, done, f)) {
+            .passes => try self.notes.append(arena, .{ .kind = .of_main, .check = check.name, .failure = f, .log = log, .there = before.path }),
+            .fails => self.stuck = try std.fmt.allocPrint(arena, "{s} fails at {s} too, which main has, and its file fails with another seed too: {s}", .{ f.names[0], main, done.path }),
+            .nothing => self.stuck = try std.fmt.allocPrint(arena, "{s} says nothing plain at {s}, and whether {s} fails for its seed alone hangs on it: {s}", .{ name, self.round.head()[0..9], f.names[0], done.path }),
+        };
+    }
+
+    /// The job that runs the files of some tests with another seed, and its name.
+    fn otherSeed(self: *Judging, group: []const Failure) !struct { []const u8, []const u8 } {
+        const arena = self.d.arena;
+        var names: std.ArrayList([]const u8) = .empty;
+        var patterns: std.array_hash_map.String(void) = .empty;
+        for (group) |f| {
+            const name = f.names[0];
+            try names.append(arena, name);
+            const title = std.mem.find(u8, name, ".test.");
+            try patterns.put(arena, if (title) |i| try std.fmt.allocPrint(arena, "{s}*", .{name[0 .. i + ".test.".len]}) else name, {});
+        }
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(arena, "zig build {s}", .{try stepOf(arena, try self.specs(), blame_.suiteOf(group[0].step))});
+        for (patterns.keys()) |pattern| try appendFilter(arena, &out, pattern);
+        try out.appendSlice(arena, " -Dlaunch-seed=random -j4 --summary line");
+        const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, try std.mem.join(arena, ",", names.items))));
+        return .{ try std.fmt.allocPrint(arena, "other-{x:0>8}", .{id}), out.items };
+    }
+
     /// Some failures that are asked for alone, at one tree after the other.
     const Question = struct {
         judging: *Judging,
@@ -286,6 +359,9 @@ const Judging = struct {
         check: *const Check,
         name: []const u8,
         command: []const u8,
+        /// What the command runs.
+        asked: []const Failure,
+        /// Those of them that are asked about still.
         left: []const Failure,
         /// The last member that could have done it: what comes after it are words.
         last: usize,
@@ -304,7 +380,7 @@ const Judging = struct {
 
         fn howMany(self: *const Question, commit: []const u8) !usize {
             var n: usize = 0;
-            for (self.left) |f| if (try self.isThere(f, commit)) {
+            for (self.asked) |f| if (try self.isThere(f, commit)) {
                 n += 1;
             };
             return n;
@@ -414,6 +490,13 @@ fn answerOf(arena: Allocator, done: Done, failure: Failure, asked: usize) !Answe
     return if (done.exit == 0 or of_its_kind) .passes else .nothing;
 }
 
+/// What a run of a test's whole file says, with another seed than the one it fails with: nothing
+/// where the program that has the test did not run.
+fn answerOfFile(arena: Allocator, done: Done, failure: Failure) !Answer {
+    for (try results.failures(arena, done.log, done.exit)) |f| if (f.kind == .@"test") return .fails;
+    return if (done.exit == 0 and results.ranIn(done.log, failure.step)) .passes else .nothing;
+}
+
 /// Several failures as one, for whoever gets them back.
 fn together(arena: Allocator, group: []const Failure) !Failure {
     var names: std.ArrayList([]const u8) = .empty;
@@ -429,29 +512,29 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
 /// they failed with: a random test that fails for its seed fails again. Each run has another
 /// limit, for the build answers from its cache what it has run in the same words before.
 fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8) ![]const u8 {
-    const dash = std.mem.findScalar(u8, suite, '-');
-    const directory = if (dash) |i| suite[i + 1 ..] else "";
     var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(arena, "end=0; for i in 1 2 3; do zig build ");
-    if (std.mem.eql(u8, suite, "tests-browser")) {
-        try out.appendSlice(arena, "test-browser");
-    } else if (std.mem.startsWith(u8, suite, "tools-") or std.mem.startsWith(u8, suite, "wpt_runner-")) {
-        try out.appendSlice(arena, "test-tools");
-    } else if (for (specs) |s| {
-        if (std.mem.eql(u8, s, directory)) break true;
-    } else false) {
-        try out.print(arena, "test-launch -Dspec={s}", .{directory});
-    } else try out.appendSlice(arena, "test-launch");
-    for (names) |name| {
-        // A shell has nothing to read in it, and `*` stands for whatever is left out.
-        const pattern = try arena.dupe(u8, name);
-        for (pattern) |*c| if (!std.ascii.isAlphanumeric(c.*) and std.mem.findScalar(u8, "_. ,:-", c.*) == null) {
-            c.* = '*';
-        };
-        try out.print(arena, " -Dtest-filter='{s}'", .{pattern});
-    }
+    try out.print(arena, "end=0; for i in 1 2 3; do zig build {s}", .{try stepOf(arena, specs, suite)});
+    for (names) |name| try appendFilter(arena, &out, name);
     try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -Dlaunch-timeout=$((300 + ($(date +%s) * 3 + i) % 300)) -j4 --summary line || end=1; done; exit $end", .{seed});
     return out.items;
+}
+
+/// The step of the build that runs a suite: that of its directory where the build knows it by a name.
+fn stepOf(arena: Allocator, specs: []const []const u8, suite: []const u8) ![]const u8 {
+    if (std.mem.eql(u8, suite, "tests-browser")) return "test-browser";
+    if (std.mem.startsWith(u8, suite, "tools-") or std.mem.startsWith(u8, suite, "wpt_runner-")) return "test-tools";
+    const directory = if (std.mem.findScalar(u8, suite, '-')) |i| suite[i + 1 ..] else "";
+    for (specs) |s| if (std.mem.eql(u8, s, directory)) return std.fmt.allocPrint(arena, "test-launch -Dspec={s}", .{directory});
+    return "test-launch";
+}
+
+/// A shell has nothing to read in it, and `*` stands for whatever is left out.
+fn appendFilter(arena: Allocator, out: *std.ArrayList(u8), name: []const u8) !void {
+    const pattern = try arena.dupe(u8, name);
+    for (pattern) |*c| if (!std.ascii.isAlphanumeric(c.*) and std.mem.findScalar(u8, "_. ,:-", c.*) == null) {
+        c.* = '*';
+    };
+    try out.print(arena, " -Dtest-filter='{s}'", .{pattern});
 }
 
 /// The checkouts that the lander made, a directory for each commit, below one of its own.
@@ -483,22 +566,21 @@ pub fn clean(d: *const Desk) !void {
 }
 
 /// The verdict on a round before its landing.
-pub fn judge(d: *const Desk, round: *const Round) !Verdict {
+pub fn judge(d: *const Desk, round: *const Round, asked: *Asked) !Verdict {
     var front: std.ArrayList(*const Check) = .empty;
     for (d.checks) |*c| if (c.stands == .front or !d.behind) try front.append(d.arena, c);
-    return judgeBy(d, round, front.items);
+    return judgeAsking(d, round, front.items, asked);
 }
 
 /// The verdict of these checks on what the round's members brought. A round may be a part
 /// of main's history as well: what it stands on is the commit that passed last.
 pub fn judgeBy(d: *const Desk, round: *const Round, checks: []const *const Check) !Verdict {
-    var certain = false;
-    return judgeAsking(d, round, checks, &certain);
+    var asked: Asked = .{};
+    return judgeAsking(d, round, checks, &asked);
 }
 
-/// The same; `certain` becomes true when a failure is one that stays: it names a test, a file or
-/// a row, or it came twice at the same tree and not at the one before.
-pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const Check, certain: *bool) !Verdict {
+/// The same; `asked` has what is known by now.
+pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const Check, asked: *Asked) !Verdict {
     const arena = d.arena;
     var paths: std.ArrayList([]const u8) = .empty;
     const members = try arena.alloc(blame_.Member, round.members.len);
@@ -515,7 +597,7 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
         },
         .about = .{ .paths = paths.items, .tests = try reaches.testFiles(arena, d.git, round.head(), paths.items), .commit = "{commit}", .base = round.main },
     };
-    defer certain.* = j.certain;
+    defer asked.certain = j.certain;
     var ended: std.ArrayList(struct { *const Check, Done }) = .empty;
     for (checks) |c| {
         const command = (try checks_.commandOf(arena, c, d.settings.programs, j.about)) orelse continue;
@@ -530,6 +612,7 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
             const b = try blame_.blame(arena, members, f, j.maps);
             if (b.by == .file and b.suspects.len == 1) try j.sendOut(b.suspects[0], .its_file, e[0], f, e[1].path);
         };
+        asked.out = j.out.items;
         if (j.out.items.len > 0) return .{ .red = .{ .out = j.out.items, .notes = &.{} } };
         // Else not before all of them have ended: each may name somebody, and none is asked twice for it.
         return .{ .wait = j.running };
@@ -556,8 +639,17 @@ pub fn judgeAsking(d: *const Desk, round: *const Round, checks: []const *const C
         };
         for (groups.values()) |g| try j.consider(members, c, g.items, done.path);
     }
+    asked.out = j.out.items;
+    var of_main: std.ArrayList(Note) = .empty;
+    for (j.notes.items) |n| if (n.kind == .of_main) try of_main.append(arena, n);
+    asked.of_main = of_main.items;
     if (j.running > 0) return .{ .wait = j.running };
     if (j.stuck) |why| return .{ .stuck = why };
+    // One is a bug that has waited for its seed. With two of them something else may be wrong.
+    if (of_main.items.len > 0 and d.of_main + of_main.items.len > 1) {
+        const last = of_main.items[of_main.items.len - 1];
+        return .{ .stuck = try std.fmt.allocPrint(arena, "{s} is the second test of the round that fails at {s} too, for its seed: {s}", .{ last.failure.names[0], round.main[0..9], last.log }) };
+    }
     if (j.out.items.len > 0) return .{ .red = .{ .out = j.out.items, .notes = j.notes.items } };
     return .{ .green = j.notes.items };
 }
@@ -597,6 +689,7 @@ const Trial = struct {
     known: []const []const u8 = &.{},
     behind: bool = true,
     checks: []const Check = &table,
+    asked: Asked = .{},
 
     const table = [_]Check{
         .{ .name = "tests", .command = "all tests", .retry = "check", .minutes = 9 },
@@ -626,7 +719,7 @@ const Trial = struct {
     fn verdict(self: *Trial, arena: Allocator, ends: []const jobs_.Fake.End) !Verdict {
         self.fake = .{ .gpa = arena, .ends = ends };
         const d: Desk = .{ .arena = arena, .io = testing.io, .git = self.world.repository.git, .jobs = self.fake.jobs(), .settings = &self.settings, .checks = self.checks, .known = self.known, .behind = self.behind };
-        while (true) switch (try judge(&d, &self.round)) {
+        while (true) switch (try judge(&d, &self.round, &self.asked)) {
             .wait => {},
             else => |v| {
                 try clean(&d);
@@ -722,14 +815,14 @@ test "a file that does not compile and is one change's own sends it back while o
     const wrong = "test\n+- compile exe x debug native 1 errors\n{s}:1:1: error: no\nfailed command: x";
     t.fake = .{ .gpa = arena, .slow = &.{"repeated"}, .ends = try arena.dupe(jobs_.Fake.End, &.{try t.end(arena, "tests", "words", 1, try std.fmt.allocPrint(arena, wrong, .{"src/dom/node.zig"}))}) };
     const d: Desk = .{ .arena = arena, .io = testing.io, .git = t.world.repository.git, .jobs = t.fake.jobs(), .settings = &t.settings, .checks = t.checks, .behind = true };
-    try testing.expectEqual(.wait, std.meta.activeTag(try judge(&d, &t.round)));
-    const red = (try judge(&d, &t.round)).red;
+    try testing.expectEqual(.wait, std.meta.activeTag(try judge(&d, &t.round, &t.asked)));
+    const red = (try judge(&d, &t.round, &t.asked)).red;
     try testing.expectEqual(1, red.out.len);
     try testing.expectEqual(2, red.out[0].member);
     // Nobody's own file: the others are heard first, and a test that fails is no such matter.
     for ([_][]const u8{ try std.fmt.allocPrint(arena, wrong, .{"src/webidl/x.zig"}), failing("tests-html", "snap_test.test.snap", "fail") }) |said| {
         t.fake.ends = try arena.dupe(jobs_.Fake.End, &.{try t.end(arena, "tests", "words", 1, said)});
-        try testing.expectEqual(.wait, std.meta.activeTag(try judge(&d, &t.round)));
+        try testing.expectEqual(.wait, std.meta.activeTag(try judge(&d, &t.round, &t.asked)));
     }
     try clean(&d);
 }
@@ -804,9 +897,19 @@ test "a failure is main's own only where main's commit says so in plain words" {
     }
     // Three runs, and none that the build knows from the one before.
     try testing.expect(std.mem.find(u8, t.fake.started.items[2].command, " -Dlaunch-timeout=$((300 + ($(date +%s) * 3 + i) % 300)) ") != null);
-    // Main has the failure too: it is red, whoever says so has to look, and nothing lands.
-    const both = try t.verdict(arena, &.{ fails, alone_fails, try t.end(arena, alone, "main", 1, failing("tests-fetch", name, "fail")) });
+    // Main has the failure too, and with another seed as well: it is red, somebody has to look, and nothing lands.
+    const main_fails = try t.end(arena, alone, "main", 1, failing("tests-fetch", name, "fail"));
+    const other = try std.fmt.allocPrint(arena, "other-{x:0>8}", .{@as(u32, @truncate(std.hash.Wyhash.hash(0, name)))});
+    const both = try t.verdict(arena, &.{ fails, alone_fails, main_fails, try t.end(arena, other, "words", 1, failing("tests-fetch", name, "fail")) });
     try testing.expect(std.mem.startsWith(u8, both.stuck, "old_test.test.it isn't new fails at "));
+    // With its one seed alone it is a bug that main has had, and the round is green without it.
+    const passed = try t.end(arena, other, "words", 0, "test_launcher: tests-fetch: filter old_test.test.*: 3 of 94 tests; seed 0x2, batch 10: PASS 3 SKIP 0 FAIL 0; wall 0.0 s\nBuild Summary: 48/48 steps succeeded");
+    const old = (try t.verdict(arena, &.{ fails, alone_fails, main_fails, passed })).green;
+    try testing.expectEqual(1, old.len);
+    try testing.expectEqual(.of_main, old[0].kind);
+    try testing.expect(std.mem.endsWith(u8, old[0].log, "/tests.log"));
+    try testing.expect(std.mem.find(u8, old[0].there, t.round.main) != null);
+    try testing.expectEqualStrings("zig build test-launch -Dspec=fetch -Dtest-filter='old_test.test.*' -Dlaunch-seed=random -j4 --summary line", t.fake.started.getLast().command);
     // An issue for a test that fails now and then is no word for one that fails every time.
     t.known = &.{name};
     try testing.expectEqual(1, (try t.verdict(arena, &.{ fails, alone_fails, network_fails })).red.out[0].member);

@@ -187,6 +187,16 @@ pub fn runsOf(log: []const u8, tests: usize) usize {
     return most;
 }
 
+/// Whether the program that a step of tests is named after ran some of its tests.
+pub fn ranIn(log: []const u8, step: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |line| if (programOf(line, 1)) |program| {
+        var words = std.mem.tokenizeScalar(u8, step, ' ');
+        while (words.next()) |word| if (std.mem.eql(u8, word, program)) return true;
+    };
+    return false;
+}
+
 /// "test_launcher: tests-dom: ...: PASS 3 SKIP 0 FAIL 0 ...; wall 1 s" -> "tests-dom", where so many tests ran.
 fn programOf(line: []const u8, tests: usize) ?[]const u8 {
     const rest = std.mem.cutPrefix(u8, line, "test_launcher: ") orelse return null;
