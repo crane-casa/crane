@@ -293,7 +293,7 @@ const RendererProcess = struct {
                 .session_message => browser_target.CloseTabTask.postAt(side, t.tab, .session_message, t.prompt_unload),
             },
             .tab_closes => |tab| browser_side.TabClosesTask.post(side, tab),
-            .close_page => |c| browser_target.CloseTabTask.ask(side, c.tab, .{ .context = try Marker.create(self, c.marker), .run = Marker.run, .drop = Marker.drop }),
+            .close_page => |c| browser_target.CloseTabTask.ask(side, c.tab, .{ .context = try Marker.create(self, c.tab, c.marker), .run = Marker.run, .drop = Marker.drop }),
             .activate_tab => |tab| browser_target.ActivateTabTask.post(side, tab),
             .stop_loading => |tab| browser_target.StopLoadingTask.post(side, tab),
             .release_tab => |t| server.ReleaseTask.postTo(side, t.tab, t.page_opened_it),
@@ -370,8 +370,8 @@ const RendererProcess = struct {
             },
             .worker_waiters => |waiters| self.door.?.setWaiters(waiters),
 
-            .marker => |number| try Marker.post(self, host, number),
-            .abort_script => |tab| host_bridge.abortTabScript(host, tab),
+            .marker => |m| try Marker.post(self, host, m.tab, m.number),
+            .abort_script => |its| host_bridge.abortTabScript(host, its.tab, its.document),
             .renew_abort => |tab| _ = host_bridge.renewTabAbort(host, tab),
             .answer_dialog => |d| _ = host_bridge.answerUserPrompt(host, d.tab, d.accept, d.text),
 
@@ -727,21 +727,22 @@ const MakeTab = struct {
 /// `marker`: says when the Browser's thread comes to it (server.NavigateMarker).
 const Marker = struct {
     process: *RendererProcess,
+    tab: host_bridge.TabId,
     number: u64,
 
-    fn create(process: *RendererProcess, number: u64) Allocator.Error!*Marker {
+    fn create(process: *RendererProcess, tab: host_bridge.TabId, number: u64) Allocator.Error!*Marker {
         const task = try process.allocator.create(Marker);
-        task.* = .{ .process = process, .number = number };
+        task.* = .{ .process = process, .tab = tab, .number = number };
         return task;
     }
 
-    fn post(process: *RendererProcess, host: *host_bridge.BrowserHost, number: u64) Allocator.Error!void {
-        _ = host_bridge.postSessionMessageUrgent(host, try create(process, number), run, drop);
+    fn post(process: *RendererProcess, host: *host_bridge.BrowserHost, tab: host_bridge.TabId, number: u64) Allocator.Error!void {
+        _ = host_bridge.postSessionMessageUrgent(host, try create(process, tab, number), run, drop);
     }
 
-    fn run(context: ?*anyopaque, _: *host_bridge.Browser) void {
+    fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
         const task: *Marker = @ptrCast(@alignCast(context.?));
-        task.process.tell(.{ .passed = task.number });
+        task.process.tell(.{ .passed = .{ .number = task.number, .shown = host_bridge.shownBy(b, task.tab) } });
         drop(context);
     }
 

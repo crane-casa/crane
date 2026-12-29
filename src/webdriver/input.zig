@@ -30,6 +30,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const html = @import("html");
+const intl = @import("intl");
 const keys = @import("keys.zig");
 const protocol = @import("protocol.zig");
 
@@ -212,8 +213,8 @@ pub const InputState = struct {
     /// a pointing device button within a specific time", which is the device's to count - and WebDriver, which leaves the press itself to the
     /// implementation, is the device. The rule is chromedriver's (chrome/test/chromedriver/window_commands.cc GetMouseClickCount): the same
     /// button, 2 pixels away at most, 500 ms after the last press at most. Gecko's (remote/shared/webdriver/Actions.sys.mjs ClickTracker) begins
-    /// anew with each move and each command, which a client that sends its actions one by one does not expect, and WebKit's
-    /// (WebAutomationSession::updateClickCount) knows the left button alone.
+    /// anew with each move, which a hand that trembles makes too, and WebKit's (WebAutomationSession::updateClickCount) knows the left button
+    /// alone. Each command begins anew (`beginActions`).
     fn countPress(self: *InputState, press: Press) u32 {
         var counted = press;
         if (self.last_press) |last| {
@@ -221,6 +222,12 @@ pub const InputState = struct {
         }
         self.last_press = counted;
         return counted.count;
+    }
+
+    /// A command of Perform Actions begins: its first press follows no other. (Two clicks that a client sends one by one are no double click
+    /// in Chrome 160, nor in Firefox 162 where the pointer is moved to the place first; GitHub #2168.)
+    pub fn beginActions(self: *InputState) void {
+        self.last_press = null;
     }
 
     /// "Remove an input source": a command's own source (Element Send
@@ -321,6 +328,13 @@ pub const Action = struct {
     /// A pointer action's source's subtype ("pointerType").
     pointer_type: user_input.PointerType = .mouse,
     properties: PointerProperties = .{},
+    /// Of a move that takes time, from where to where it goes in the page's viewport, once it has begun and where that is known.
+    way: ?[2]html.pointer_point.Point = null,
+
+    /// Whether it takes time and goes on in it: it is dispatched in parts then.
+    fn isMotion(self: *const Action) bool {
+        return (self.subtype == .pointer_move or self.subtype == .scroll) and (self.duration orelse 0) > 0;
+    }
 
     pub fn deinit(self: *Action, allocator: std.mem.Allocator) void {
         allocator.free(self.source_id);
@@ -358,7 +372,25 @@ pub const Tick = struct {
         }
         return max;
     }
+
+    /// How long its longest move or turn of the wheel takes.
+    pub fn motion(self: *const Tick) f64 {
+        var max: f64 = 0;
+        for (self.actions.items) |*action| if (action.isMotion()) {
+            max = @max(max, action.duration.?);
+        };
+        return max;
+    }
+
+    /// In how many parts that is dispatched, an equal time apart: 60 a second, a frame of the screen each, as in Firefox 162 (15.6.3 and
+    /// 15.6.4, "perform a pointer move" and "perform a scroll", leave it to the implementation; Chrome 160 has one). None where nothing moves.
+    pub fn parts(self: *const Tick) u32 {
+        return std.math.lossyCast(u32, @ceil(self.motion() * 60 / std.time.ms_per_s));
+    }
 };
+
+/// Which part of a tick is dispatched: 0 is what happens at once, and each after it a part of what takes time.
+pub const Part = struct { at: u32 = 0, of: u32 = 0 };
 
 pub fn freeTicks(allocator: std.mem.Allocator, ticks: *std.ArrayListUnmanaged(Tick)) void {
     for (ticks.items) |*tick| tick.deinit(allocator);
@@ -396,7 +428,6 @@ pub fn extractActionSequence(state: *InputState, allocator: std.mem.Allocator, p
                     const name = stringOf(name_value) orelse return invalid("pointerType is not a string");
                     pointer_type = std.meta.stringToEnum(user_input.PointerType, name) orelse return invalid("pointerType is not mouse, pen or touch");
                 },
-                .null => {},
                 else => return invalid("parameters is not an object"),
             };
             // "Get or create an input source": a source with the same id
@@ -444,7 +475,7 @@ fn numberOf(value: ?std.json.Value) error{Invalid}!?f64 {
         .float => |f| f,
         // One that a double has no room for (`1e400`) is no Number.
         .number_string => |s| if (std.fmt.parseFloat(f64, s)) |f| (if (std.math.isFinite(f)) f else error.Invalid) else |_| error.Invalid,
-        .null => null,
+        // (null is a value of another kind, and not one that is left out.)
         else => error.Invalid,
     };
 }
@@ -455,9 +486,7 @@ const largest_integer = 9007199254740991;
 /// The `duration` of an action: absent, or "an Integer greater than or equal to 0" ("process a pause action" step 2, "process a pointer move
 /// action" step 2, "process a wheel action" step 6).
 fn durationOf(object: std.json.ObjectMap) error{Invalid}!?f64 {
-    const value = object.get("duration") orelse return null;
-    if (value == .null) return error.Invalid;
-    const duration = (try integerOf(object, "duration")).?;
+    const duration = (try integerOf(object, "duration")) orelse return null;
     return if (duration >= 0 and duration <= largest_integer) duration else error.Invalid;
 }
 
@@ -496,20 +525,20 @@ fn parseAction(value: std.json.Value, source_type: SourceType, id: []const u8, a
         .pause => action.duration = try durationOf(object),
         .key_down, .key_up => {
             const key = stringOf(object.get("value")) orelse return error.Invalid;
-            if (firstCodePoint(key) == null) return error.Invalid;
+            if (firstCodePoint(key) == null and !isOneLetter(key)) return error.Invalid;
             action.value = try allocator.dupe(u8, key);
         },
         .pointer_cancel => {},
         .pointer_down, .pointer_up => {
-            const button = (try numberOf(object.get("button"))) orelse 0;
+            const button = (try numberOf(object.get("button"))) orelse return error.Invalid;
             if (button < 0 or button > 4 or @floor(button) != button) return error.Invalid;
             action.button = std.math.lossyCast(@TypeOf(action.button), button);
             action.properties = try pointerProperties(object);
         },
         .pointer_move => {
             action.properties = try pointerProperties(object);
-            action.x = (try numberOf(object.get("x"))) orelse 0;
-            action.y = (try numberOf(object.get("y"))) orelse 0;
+            action.x = (try numberOf(object.get("x"))) orelse return error.Invalid;
+            action.y = (try numberOf(object.get("y"))) orelse return error.Invalid;
             action.duration = try durationOf(object);
             action.origin = try originOf(object, allocator);
         },
@@ -533,7 +562,6 @@ fn parseAction(value: std.json.Value, source_type: SourceType, id: []const u8, a
 /// or a web element reference object.
 fn originOf(object: std.json.ObjectMap, allocator: std.mem.Allocator) error{ Invalid, OutOfMemory }!Origin {
     switch (object.get("origin") orelse return .viewport) {
-        .null => return .viewport,
         .string => |name| {
             if (std.mem.eql(u8, name, "viewport")) return .viewport;
             return if (std.mem.eql(u8, name, "pointer")) .pointer else error.Invalid;
@@ -549,7 +577,7 @@ fn originOf(object: std.json.ObjectMap, allocator: std.mem.Allocator) error{ Inv
 /// The Integer `name` of `object`; null where there is none.
 fn integerOf(object: std.json.ObjectMap, name: []const u8) error{Invalid}!?f64 {
     const number = (try numberOf(object.get(name))) orelse return null;
-    return if (@floor(number) == number and std.math.isFinite(number)) number else error.Invalid;
+    return if (@floor(number) == number and @abs(number) <= largest_integer) number else error.Invalid;
 }
 
 /// 15.5 "process a pointer up or pointer down action" steps 4-30 (and
@@ -583,6 +611,13 @@ fn pointerProperties(object: std.json.ObjectMap) error{Invalid}!PointerPropertie
     };
 }
 
+/// Whether `text` is one letter of a person's (a grapheme cluster), of however many code points.
+fn isOneLetter(text: []const u8) bool {
+    if (!std.unicode.utf8ValidateSlice(text)) return false;
+    var letters: intl.segmenter.GraphemeIterator = .init(text);
+    return letters.next() != null and letters.next() == null;
+}
+
 pub fn firstCodePoint(text: []const u8) ?u21 {
     if (text.len == 0) return null;
     var view = std.unicode.Utf8View.init(text) catch return null;
@@ -614,14 +649,27 @@ pub const DispatchContext = struct {
     record_undo: bool = true,
 };
 
-/// "Dispatch tick actions" for one tick.
-pub fn dispatchTick(ctx: DispatchContext, tick: *Tick) ?Failure {
+/// "Dispatch tick actions" for one tick, `part` of it.
+pub fn dispatchTick(ctx: DispatchContext, tick: *Tick, part: Part) ?Failure {
     var touched = false;
     for (tick.actions.items) |*action| {
+        var over: f64 = 1;
+        var before: f64 = 0;
+        if (action.isMotion()) {
+            if (part.at == 0) {
+                if (beginMotion(ctx, action)) |failure| return failure;
+                continue;
+            }
+            const each = tick.motion() / @as(f64, @floatFromInt(part.of));
+            before = @as(f64, @floatFromInt(part.at - 1)) * each / action.duration.?;
+            // A shorter one than the tick's longest has ended.
+            if (before >= 1) continue;
+            over = if (part.at == part.of) 1 else @min(1, before + each / action.duration.?);
+        } else if (part.at != 0) continue;
         if (action.source_type == .pointer and action.pointer_type == .touch) {
-            if (touchAction(ctx, action)) |failure| return failure;
+            if (touchAction(ctx, action, over)) |failure| return failure;
             touched = true;
-        } else if (dispatchAction(ctx, action)) |failure| return failure;
+        } else if (dispatchAction(ctx, action, before, over)) |failure| return failure;
         // Steps 9-10: the undo action, for Release Actions.
         if (ctx.record_undo) ctx.state.appendUndo(action);
     }
@@ -640,6 +688,50 @@ fn actionPointer(state: *InputState, action: *const Action) ?*user_input.Pointer
 
 const Target = union(enum) { target: struct { hit: *Instance, at: user_input.Position }, stay, failure: Failure };
 
+const out_of_bounds: Failure = .{ .code = .move_target_out_of_bounds, .message = "the point is outside the viewport" };
+
+/// A move or a turn of the wheel that takes time begins: where it goes is known, or refused, before anything of it is told.
+fn beginMotion(ctx: DispatchContext, action: *Action) ?Failure {
+    switch (moveTarget(ctx, action)) {
+        .failure => |failure| return failure,
+        .stay => {},
+        .target => |t| if (action.subtype == .pointer_move) {
+            const pointer = actionPointer(ctx.state, action) orelse return out_of_memory;
+            const from = startOf(ctx, pointer) orelse return noSuchWindow();
+            if (t.at.point()) |to| action.way = .{ from, to };
+        },
+    }
+    return null;
+}
+
+/// Where a move of `pointer` starts, in the page's viewport: where the input state's last one has put it, else the corner of the viewport that
+/// the actions are for (15.2.3: a source's x and y are 0 at first). Null: that document's window is gone.
+fn startOf(ctx: DispatchContext, pointer: *const user_input.Pointer) ?html.pointer_point.Point {
+    if (pointer.pointer_type != .mouse or ctx.state.mouse_placed) if (pointer.point) |at| return at;
+    return html.pointer_point.toPage(ctx.document orelse return null, .{});
+}
+
+/// Where `action`, a move, has its pointer once `over` of its time is over.
+fn targetAt(ctx: DispatchContext, action: *const Action, over: f64) Target {
+    const from, const to = action.way orelse return if (over == 1) moveTarget(ctx, action) else .stay;
+    // (What the offset is from has moved meanwhile, where that is the pointer.)
+    if (over == 1 and action.origin != .pointer) return moveTarget(ctx, action);
+    return viewportTarget(ctx, .{ .x = from.x + (to.x - from.x) * over, .y = from.y + (to.y - from.y) * over }, true);
+}
+
+/// The element at the in-view centre of `element` plus the offset: what the element has there, or itself. A place before the start of the page
+/// is outside of every window; one beyond its end is taken, where a browser refuses what is not in view: how far down an element is, Crane
+/// guesses (docs/deviations.md).
+fn elementTarget(element: *Instance, action: *const Action) Target {
+    const at: user_input.Position = .{ .origin = Weak.of(element), .x = action.x, .y = action.y };
+    if (at.point()) |on_page| {
+        const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return .{ .failure = noSuchWindow() };
+        const point = html.pointer_point.fromPage(document, on_page);
+        if (point.x < 0 or point.y < 0) return .{ .failure = out_of_bounds };
+    }
+    return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .at = at } };
+}
+
 /// The element a pointerMove action's origin and offset put the pointer
 /// over, or null to stay where it is (a pointer origin with no offset).
 fn moveTarget(ctx: DispatchContext, action: *const Action) Target {
@@ -649,19 +741,17 @@ fn moveTarget(ctx: DispatchContext, action: *const Action) Target {
                 .element => |e| e,
                 .failure => |f| return .{ .failure = f },
             };
-            // The element at the origin's in-view centre plus the offset:
-            // what the origin has there, or the origin itself.
-            return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .at = .{ .origin = Weak.of(element), .x = action.x, .y = action.y } } };
+            return elementTarget(element, action);
         },
         .element => |weak| {
             const element = knownElement(weak) orelse return .{ .failure = staleElement() };
-            return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .at = .{ .origin = Weak.of(element), .x = action.x, .y = action.y } } };
+            return elementTarget(element, action);
         },
         .pointer => {
             if (action.x == 0 and action.y == 0) return .stay;
-            // "Let x equal start x + x offset", start x the source's x: known
-            // where a renderer has placed it.
-            const start = (if (actionPointer(ctx.state, action)) |pointer| pointer.point else null) orelse return .{ .failure = unsupportedMove() };
+            // "Let x equal start x + x offset", start x the source's x.
+            const pointer = actionPointer(ctx.state, action) orelse return .{ .failure = out_of_memory };
+            const start = startOf(ctx, pointer) orelse return .{ .failure = noSuchWindow() };
             return viewportTarget(ctx, start.plus(.{ .x = action.x, .y = action.y }), true);
         },
         .viewport => return viewportTarget(ctx, .{ .x = action.x, .y = action.y }, false),
@@ -676,21 +766,33 @@ fn viewportTarget(ctx: DispatchContext, point: html.pointer_point.Point, of_page
     const document = if (of_page) html.focus.topLevelDocumentOf(own) else own;
     const root = (interfaces.Document.get_documentElement(document) catch return .{ .failure = out_of_memory }) orelse
         return .{ .failure = .{ .code = .no_such_element, .message = "the document has no root element" } };
+    // "Dispatch a pointerMove action" steps 5 and 6, and of a scroll action too.
+    if (isOutsideViewport(document, point) orelse return .{ .failure = noSuchWindow() }) return .{ .failure = out_of_bounds };
     return .{ .target = .{
         .hit = html.pointer_point.elementAt(document, point) orelse root,
         .at = .{ .origin = Weak.of(root), .x = point.x, .y = point.y, .from_viewport = true },
     } };
 }
 
-fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
+/// Null: the document's window is gone.
+fn isOutsideViewport(document: *Instance, point: html.pointer_point.Point) ?bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
+    const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
+    const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
+    return point.x < 0 or point.y < 0 or point.x > width or point.y > height;
+}
+
+/// `action`, of whose time `before` was over with the last part of it, and `over` is with this one: all of it, where it takes none.
+fn dispatchAction(ctx: DispatchContext, action: *Action, before: f64, over: f64) ?Failure {
     const state = ctx.state;
     switch (action.subtype) {
         .pause => return null,
         .pointer_move => {
             const pointer = actionPointer(state, action) orelse return out_of_memory;
             if (action.pointer_type != .mouse) applyProperties(pointer, action.properties);
-            switch (moveTarget(ctx, action)) {
+            switch (targetAt(ctx, action, over)) {
                 .target => |t| {
+                    if (isThere(state, pointer, t.at, t.hit)) return null;
                     pointer.place(t.at);
                     if (action.pointer_type == .mouse) state.mouse_placed = true;
                     user_input.pointerMove(pointer, t.hit, state.globalModifiers());
@@ -739,15 +841,28 @@ fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
         // implementation).
         .pointer_cancel => return null,
         .key_down, .key_up => return dispatchKeyAction(ctx, action),
-        .scroll => return turnWheel(ctx, action),
+        .scroll => return turnWheel(ctx, action, before, over),
     }
 }
 
+/// Whether `pointer` is at `at`, over `hit`, already: a move that is none is told to nobody (15.6.3, "perform a pointer move", step 5: "If x
+/// is not equal to current x or y is not equal to current y"; Firefox 162 the same, and Chrome 160 tells of it).
+fn isThere(state: *const InputState, pointer: *user_input.Pointer, at: user_input.Position, hit: *Instance) bool {
+    if (pointer.pointer_type == .mouse and !state.mouse_placed) return false;
+    const is = pointer.device_point orelse return false;
+    const to = at.point() orelse return false;
+    return is.x == to.x and is.y == to.y and pointer.currentTarget() == hit;
+}
+
+/// How much of `whole` turns between two times of it, in whole pixels that come to `whole` at the end.
+fn turnOf(whole: f64, before: f64, over: f64) f64 {
+    if (before == 0 and over == 1) return whole;
+    return (if (over == 1) whole else @round(whole * over)) - @round(whole * before);
+}
+
 /// "Dispatch a scroll action" (15.6.4): the wheel turns over what is at the
-/// point. The whole turn is one `wheel` event, which the tick's duration
-/// follows: how many small ones it is spread over is the implementation's to
-/// say.
-fn turnWheel(ctx: DispatchContext, action: *const Action) ?Failure {
+/// point, by the part of the turn that is between `before` and `over`.
+fn turnWheel(ctx: DispatchContext, action: *const Action, before: f64, over: f64) ?Failure {
     // Step 4.
     const target = switch (moveTarget(ctx, action)) {
         .target => |found| found,
@@ -758,20 +873,18 @@ fn turnWheel(ctx: DispatchContext, action: *const Action) ?Failure {
     // With no renderer an element is nowhere, and is what its own origin hits.
     if (target.at.point()) |on_page| {
         const document = (interfaces.Node.get_ownerDocument(hit) catch null) orelse return noSuchWindow();
-        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return noSuchWindow();
         const point = html.pointer_point.fromPage(document, on_page);
         // Steps 5 and 6.
-        const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
-        const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
-        if (point.x < 0 or point.y < 0 or point.x > width or point.y > height) return .{ .code = .move_target_out_of_bounds, .message = "the point to scroll at is outside the viewport" };
+        if (isOutsideViewport(document, point) orelse return noSuchWindow()) return .{ .code = .move_target_out_of_bounds, .message = "the point to scroll at is outside the viewport" };
         hit = html.pointer_point.elementAt(document, point) orelse hit;
     }
     // "Perform a scroll" step 5: "If delta x is not equal to 0 or delta y is
     // not equal to 0".
-    if (action.delta_x == 0 and action.delta_y == 0) return null;
+    const turn: user_input.WheelDelta = .{ .x = turnOf(action.delta_x, before, over), .y = turnOf(action.delta_y, before, over) };
+    if (turn.x == 0 and turn.y == 0) return null;
     var turned: user_input.Pointer = .{ .buttons = ctx.state.mouse.buttons };
     turned.place(target.at);
-    _ = user_input.wheel(&turned, hit, .{ .x = action.delta_x, .y = action.delta_y }, ctx.state.globalModifiers());
+    _ = user_input.wheel(&turned, hit, turn, ctx.state.globalModifiers());
     return null;
 }
 
@@ -791,14 +904,14 @@ fn placeAtViewportOrigin(ctx: DispatchContext, pointer: *user_input.Pointer, how
 
 /// A touch source's action in this tick: its contact's change in the tick's
 /// touch frame (`deliverTouchFrame`), and the element under it.
-fn touchAction(ctx: DispatchContext, action: *Action) ?Failure {
+fn touchAction(ctx: DispatchContext, action: *Action, over: f64) ?Failure {
     const source = ctx.state.existingPointerSource(action.source_id) orelse return out_of_memory;
     const pointer = &source.pointer;
     switch (action.subtype) {
         .pause, .key_down, .key_up, .scroll => {},
         .pointer_move => {
             applyProperties(pointer, action.properties);
-            switch (moveTarget(ctx, action)) {
+            switch (targetAt(ctx, action, over)) {
                 .target => |t| {
                     pointer.touch_hit = Weak.of(t.hit);
                     pointer.place(t.at);
@@ -856,13 +969,18 @@ fn dispatchKeyAction(ctx: DispatchContext, action: *Action) ?Failure {
     const state = ctx.state;
     const allocator = state.allocator;
     const source = state.keySource(action.source_id) orelse return out_of_memory;
-    const raw = firstCodePoint(action.value) orelse return invalid("a key value is one code point");
+    // A letter of several code points is on no key of a keyboard.
+    const raw = firstCodePoint(action.value) orelse std.unicode.replacement_character;
     // Steps 1-2: the normalized key.
-    const key = keys.normalizedKey(raw, action.value);
+    const plain = keys.normalizedKey(raw, action.value);
+    // And with Shift held what the same key types then, as on a keyboard and in every browser (docs/deviations.md).
+    var shifted: [4]u8 = undefined;
+    const typed: ?[]const u8 = if (state.globalModifiers().shift) if (keys.withShift(raw)) |letter| shifted[0 .. std.unicode.utf8Encode(letter, &shifted) catch 0] else null else null;
+    const key = typed orelse plain;
     const down = action.subtype == .key_down;
     // Keyup step 3: "If the source's pressed item does not contain key,
     // return."
-    const pressed_index = source.isPressed(key);
+    const pressed_index = source.isPressed(plain);
     if (!down and pressed_index == null) return null;
     // Keydown step 3: repeat.
     const repeat = down and pressed_index != null;
@@ -878,7 +996,7 @@ fn dispatchKeyAction(ctx: DispatchContext, action: *Action) ?Failure {
     // Step 11: pressed.
     if (down) {
         if (pressed_index == null) {
-            const copy = allocator.dupe(u8, key) catch return out_of_memory;
+            const copy = allocator.dupe(u8, plain) catch return out_of_memory;
             source.pressed.append(allocator, copy) catch {
                 allocator.free(copy);
                 return out_of_memory;
@@ -889,13 +1007,13 @@ fn dispatchKeyAction(ctx: DispatchContext, action: *Action) ?Failure {
     }
     // Step 12: the events, where key events are routed.
     const document = ctx.document orelse return .{ .code = .no_such_window, .message = "the document to type into is gone" };
-    const is_character = std.unicode.utf8CountCodepoints(key) catch 0;
+    const is_character = plain.ptr == action.value.ptr or (std.unicode.utf8CountCodepoints(key) catch 0) == 1;
     const input_key: user_input.Key = .{
         .key = key,
         .code = code orelse "",
         .location = location,
         .key_code = key_code,
-        .text = if (is_character == 1) key else null,
+        .text = if (is_character) key else null,
         .repeat = repeat,
     };
     if (down) {
@@ -951,6 +1069,21 @@ pub fn knownElement(weak_in: ?Weak) ?*Instance {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
     if (@import("dom").browser_state.browsingContextOf(window) == null) return null;
     return element;
+}
+
+test "a move that takes time has a part for each frame, and a turn of the wheel comes to all of it" {
+    var tick: Tick = .{};
+    defer tick.deinit(std.testing.allocator);
+    const allocator = std.testing.allocator;
+    try std.testing.expectEqual(0, tick.parts());
+    for ([_]struct { Subtype, ?f64, u32 }{ .{ .pause, 1000, 0 }, .{ .pointer_move, 0, 0 }, .{ .pointer_move, 1, 1 }, .{ .scroll, 200, 12 }, .{ .pointer_move, null, 12 } }) |one| {
+        try tick.actions.append(allocator, .{ .source_type = .none, .source_id = try allocator.dupe(u8, "a"), .subtype = one[0], .duration = one[1] });
+        try std.testing.expectEqual(one[2], tick.parts());
+    }
+    var turned: f64 = 0;
+    for (0..12) |i| turned += turnOf(150, @as(f64, @floatFromInt(i)) / 12, if (i == 11) 1 else @as(f64, @floatFromInt(i + 1)) / 12);
+    try std.testing.expectEqual(150, turned);
+    try std.testing.expectEqual(1.5, turnOf(1.5, 0, 1));
 }
 
 test "a tick's duration is its longest pause, pointerMove or scroll" {

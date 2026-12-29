@@ -36,10 +36,11 @@
 //! | POST | /permissions | Set Permission (Permissions B.1.1) |
 //! | ... | /webauthn/authenticator/... | the WebAuthn extension commands |
 //!
-//! The commands that run on the session's Browser thread are the remote end's
-//! (remote_end.zig): an HTTP session posts each there, and an in-process local
-//! end - the WPT runner - calls them directly. WebDriver BiDi's commands
-//! (bidi.zig) have no transport yet (GH #297).
+//! A session is a DevTools server with the session's pages, and a client of it
+//! (session.zig). The commands that run in a page are the remote end's, a
+//! module of its own (remote.zig): a page session of that server runs them, and
+//! an in-process local end - the WPT runner - calls them directly. WebDriver
+//! BiDi's commands (bidi.zig) have no transport yet (GH #297).
 //!
 //! ## Usage
 //!
@@ -58,27 +59,24 @@ pub const Server = @import("server.zig").Server;
 pub const Config = @import("server.zig").Config;
 pub const Session = @import("session.zig").Session;
 pub const SessionManager = @import("session.zig").SessionManager;
-pub const protocol = @import("protocol.zig");
+pub const protocol = remote.protocol;
 /// Crane's version, build.zig.zon's: New Session's browserVersion.
 pub const crane_version = @import("build_options").crane_version;
 pub const commands = @import("commands.zig");
+const remote = @import("webdriver_remote");
 /// The remote end steps on the Browser's thread, transport-free: what an
 /// HTTP session and an in-process local end (the WPT runner) both run.
-pub const remote_end = @import("remote_end.zig");
+pub const remote_end = remote.remote_end;
 pub const RemoteEnd = remote_end.RemoteEnd;
 /// WebDriver's keyboard tables (15.6.2).
-pub const keys = @import("keys.zig");
+pub const keys = remote.keys;
 /// WebDriver BiDi's commands (transport-free).
-pub const bidi = @import("bidi.zig");
-pub const bidi_log = @import("bidi_log.zig");
+pub const bidi = remote.bidi;
+pub const bidi_log = remote.bidi_log;
 
 test {
     _ = @import("server.zig");
     _ = @import("session.zig");
-    _ = @import("protocol.zig");
     _ = @import("commands.zig");
-    _ = @import("node_references.zig");
-    _ = @import("retrieval.zig");
-    _ = @import("keys.zig");
-    _ = @import("input.zig");
+    _ = @import("capabilities.zig");
 }

@@ -336,6 +336,9 @@ pub const BrowserHost = struct {
     /// (tmp/probes/hungtab/result-chrome-2.txt); every tab of a Browser
     /// shares its thread ([ruling busynav1-1]).
     pub const navigate_hang_ms: i64 = 1000;
+    /// How long after one look at a tab that is on its way to another page the next one is: a script of the page
+    /// that is left may begin to stand behind the navigation's start (`followTab`; DevTools' Server.watchNavigate).
+    pub const follow_ms: i64 = 250;
     /// How often an abort the Browser's thread keeps undecided - it found a
     /// microtask checkpoint running (ScriptAbort.Decision.wait) - is asked
     /// again, and for how long at most (`renewTabAbort`).
@@ -1197,7 +1200,7 @@ pub const BrowserHost = struct {
     /// once it is met, read in that same step (`checkReadinessWaits`) and
     /// OWNED by `answer`; null without.
     fn waitForReadiness(self: *BrowserHost, name: [:0]const u8, waiter: *ReadinessWait, timeout_ms: u64) !?[]u8 {
-        if (!self.waitAnswer(name, &waiter.done, timeout_ms)) {
+        if (!self.waitAnswer(name, &waiter.done, self.followTab(waiter, timeout_ms))) {
             waiter.abandoned.store(true, .release);
             return error.Timeout;
         }
@@ -1206,6 +1209,78 @@ pub const BrowserHost = struct {
         defer waiter.landed = null;
         return waiter.landed;
     }
+
+    /// Wait for `waiter` as long as its tab is on its way, for `timeout_ms` at most, and look after the page that is left:
+    /// one of its scripts may begin to run without end once the navigation has started, where `watchHang` looks no more, and
+    /// the next page then comes to a thread that never takes it. A look goes ahead of what the page has
+    /// queued; where it has not got there in `navigate_hang_ms`, that page's script is stopped, and none of the
+    /// page that has come, nor of one that stays. (A dialog that opens there has answered `waiter`.) What is left of `timeout_ms`.
+    fn followTab(self: *BrowserHost, waiter: *ReadinessWait, timeout_ms: u64) u64 {
+        const document = (waiter.before orelse return timeout_ms).document_generation;
+        const started = platform.monotonicNow().ns;
+        var wait_ms: u64 = follow_ms;
+        while (true) {
+            var left = timeLeft(started, timeout_ms);
+            if (left == 0 or waitSignal(&waiter.done, @min(left, wait_ms))) return left;
+            const look = Look.create(self, waiter.tab) catch return left;
+            defer look.release();
+            if (!self.postUrgent(look, Look.run, Look.drop)) return left;
+            wait_ms = 0;
+            while (true) {
+                left = timeLeft(started, timeout_ms);
+                if (left == 0 or waitSignal(&waiter.done, @min(left, @as(u64, navigate_hang_ms)))) return left;
+                if (look.done.isSet()) break;
+                self.abortDocumentScript(waiter.tab, document);
+                var renewed_ms: i64 = 0;
+                while (renewed_ms < abort_renew_for_ms and !look.done.isSet()) : (renewed_ms += abort_renew_ms) {
+                    if (waitSignal(&waiter.done, abort_renew_ms)) return timeLeft(started, timeout_ms);
+                    if (!self.renewTabAbort(waiter.tab)) break;
+                }
+            }
+            if (!look.navigating or look.document != document) return timeLeft(started, timeout_ms);
+        }
+    }
+
+    fn timeLeft(started_ns: u64, timeout_ms: u64) u64 {
+        return timeout_ms -| (platform.monotonicNow().ns -| started_ns) / std.time.ns_per_ms;
+    }
+
+    /// What tab `tab` shows, and whether it is on its way to another page: the caller's, and the Browser's thread's
+    /// until it has looked.
+    const Look = struct {
+        host: *BrowserHost,
+        tab: Browser.TabId,
+        /// Written before `done`. A Browser that has gone has no tab on its way.
+        document: u64 = 0,
+        navigating: bool = false,
+        done: Signal = .{},
+        refs: std.atomic.Value(u32) = .init(2),
+
+        fn create(host: *BrowserHost, tab: Browser.TabId) std.mem.Allocator.Error!*Look {
+            const self = try host.allocator.create(Look);
+            self.* = .{ .host = host, .tab = tab };
+            return self;
+        }
+
+        fn release(self: *Look) void {
+            if (self.refs.fetchSub(1, .acq_rel) == 1) self.host.allocator.destroy(self);
+        }
+
+        fn run(ctx: ?*anyopaque, b: *Browser) void {
+            const self: *Look = @ptrCast(@alignCast(ctx.?));
+            if (b.traversableState(self.tab)) |state| {
+                self.document = state.document_generation;
+                self.navigating = state.navigating;
+            }
+            drop(ctx);
+        }
+
+        fn drop(ctx: ?*anyopaque) void {
+            const self: *Look = @ptrCast(@alignCast(ctx.?));
+            self.done.set();
+            self.release();
+        }
+    };
 
     fn readinessMet(b: *Browser, tab: Browser.TabId, before: ?Browser.TraversableState, wait: Readiness) !bool {
         const state = b.traversableState(tab) orelse return error.NoSuchTab;
@@ -1611,7 +1686,13 @@ pub const BrowserHost = struct {
     /// the interrupt that finds another tab's script, or by the settle task
     /// once the thread is between tasks. A no-op once the Browser has ended.
     pub fn abortTabScript(self: *BrowserHost, tab: Browser.TabId) void {
-        self.requestAbort(tab);
+        self.requestAbort(tab, null);
+    }
+
+    /// `abortTabScript` while `tab` is on its way from `document` (`Browser.TraversableState.document_generation`): a script of
+    /// the page that has come meanwhile goes on, and one of a page that stays. Any thread; returns at once.
+    pub fn abortDocumentScript(self: *BrowserHost, tab: Browser.TabId, document: u64) void {
+        self.requestAbort(tab, document);
     }
 
     /// `abortTabScript` for the handlers of a page that ends (`tabBeginsToEnd`), which that one passes by.
@@ -1635,7 +1716,7 @@ pub const BrowserHost = struct {
     /// Stop whatever script runs now, whichever tab's: the Browser is about
     /// to go (CDP's disposeBrowserContext, the server's stop).
     pub fn abortAnyScript(self: *BrowserHost) void {
-        self.requestAbort(ScriptAbort.any_tab);
+        self.requestAbort(ScriptAbort.any_tab, null);
     }
 
     /// Interrupt the running script again for `tab`'s abort, while that
@@ -1648,9 +1729,9 @@ pub const BrowserHost = struct {
         return self.script_abort.renewTab(tab);
     }
 
-    fn requestAbort(self: *BrowserHost, tab: Browser.TabId) void {
+    fn requestAbort(self: *BrowserHost, tab: Browser.TabId, document: ?u64) void {
         const sink = self.sink orelse return;
-        self.script_abort.requestTab(tab, sink);
+        self.script_abort.requestTab(tab, document, sink);
     }
 
     fn lockEnd(self: *BrowserHost) void {
@@ -1950,6 +2031,9 @@ pub const ScriptAbort = struct {
     /// them: what is left of the request is the script's microtasks, which run
     /// in that task. Null: it has met none. Under `lock`.
     served: [max_requests]?u64 = undefined,
+    /// The document of each of `tabs` whose script alone is asked for, for as long as the tab is on its way from it
+    /// (`Browser.TraversableState.document_generation`). Null: whichever the tab shows. Under `lock`.
+    documents: [max_requests]?u64 = undefined,
     count: usize = 0,
     /// The tabs that have begun to end, the last of them (`beginEnd`). No id comes again. Under `lock`.
     ending: [max_requests]u64 = @splat(any_tab),
@@ -2050,10 +2134,10 @@ pub const ScriptAbort = struct {
         return true;
     }
 
-    /// Any thread: ask for `tab` and interrupt the agent's running script
+    /// Any thread: ask for `tab` - for its `document` alone, where one is named - and interrupt the agent's running script
     /// with `callback(agent, data)`. False when there is no agent (not yet,
     /// or no more): nothing was asked.
-    pub fn request(self: *ScriptAbort, tab: u64, callback: engine.InterruptCallback, data: ?*anyopaque) bool {
+    pub fn request(self: *ScriptAbort, tab: u64, document: ?u64, callback: engine.InterruptCallback, data: ?*anyopaque) bool {
         if (comptime engine.capabilities.script_interrupt == .unsupported or engine.capabilities.script_abort == .unsupported) return false;
         self.acquire();
         defer self.release();
@@ -2062,7 +2146,10 @@ pub const ScriptAbort = struct {
         // script is asked for anew.
         const undecided = for (0..self.count) |i| {
             if (self.tabs[i] != tab) continue;
-            if (self.served[i] == null) break true;
+            if (self.served[i] == null) {
+                if (self.documents[i] != null) self.documents[i] = document;
+                break true;
+            }
             self.remove(i);
             break false;
         } else false;
@@ -2072,6 +2159,7 @@ pub const ScriptAbort = struct {
             self.tabs[self.count] = tab;
             self.since[self.count] = self.nowNs();
             self.served[self.count] = null;
+            self.documents[self.count] = document;
             self.count += 1;
         }
         engine.requestInterrupt(agent, callback, data);
@@ -2109,13 +2197,13 @@ pub const ScriptAbort = struct {
 
     /// Request `index` goes, the others in their order. Under `lock`.
     fn remove(self: *ScriptAbort, index: usize) void {
-        inline for (.{ &self.tabs, &self.since, &self.served }) |list| {
+        inline for (.{ &self.tabs, &self.since, &self.served, &self.documents }) |list| {
             std.mem.copyForwards(@TypeOf(list[0]), list[index .. self.count - 1], list[index + 1 .. self.count]);
         }
         self.count -= 1;
     }
 
-    /// The Browser's thread, inside the running script whose tab is `tab`
+    /// The Browser's thread, inside the running script whose tab is `page`'s
     /// (null: none), a microtask when `in_microtask`: what to do with it, at
     /// the Browser's clock's now. An abort leaves of its own request what the
     /// script's microtasks may need (`served`). A request for another tab's
@@ -2123,7 +2211,7 @@ pub const ScriptAbort = struct {
     /// task. The end of a popup runs what the page that opened it listens for
     /// there, and then the popup's own handlers, one of which may never return
     /// (GitHub #1264).
-    pub fn decide(self: *ScriptAbort, agent: *engine.Agent, tab: ?u64, in_microtask: bool) Decision {
+    pub fn decide(self: *ScriptAbort, agent: *engine.Agent, page: Page, in_microtask: bool) Decision {
         self.acquire();
         defer self.release();
         if (self.agent != agent) return .none;
@@ -2137,7 +2225,7 @@ pub const ScriptAbort = struct {
                 self.remove(i);
                 continue;
             }
-            if (self.isFor(i, tab) and (met == null or in_microtask)) asked_since = @min(asked_since orelse self.since[i], self.since[i]);
+            if (self.isFor(i, page) and (met == null or in_microtask)) asked_since = @min(asked_since orelse self.since[i], self.since[i]);
             i += 1;
         }
         if (self.count == 0) return .none;
@@ -2145,16 +2233,21 @@ pub const ScriptAbort = struct {
         // follow in it, before the thread is between tasks again.
         if (in_microtask and (asked_since == null or now_ns - asked_since.? < microtask_bound_ns)) return .wait;
         if (asked_since == null) return .none;
-        for (0..self.count) |asked| if (self.isFor(asked, tab)) {
+        for (0..self.count) |asked| if (self.isFor(asked, page)) {
             self.served[asked] = task;
         };
         return .abort;
     }
 
-    /// Whether request `index` is for a script of `tab`'s. Under `lock`.
-    fn isFor(self: *const ScriptAbort, index: usize, tab: ?u64) bool {
+    /// The tab whose script runs, and the document that it is on its way from: null for a script that is no tab's.
+    const Page = @typeInfo(@TypeOf(Browser.pageOfRealm)).@"fn".return_type.?;
+
+    /// Whether request `index` is for a script of `page`'s. Under `lock`.
+    fn isFor(self: *const ScriptAbort, index: usize, page: Page) bool {
         const asked = self.tabs[index];
-        return asked == any_tab or (tab != null and asked == tab.?);
+        if (asked == any_tab) return true;
+        const its = page orelse return false;
+        return asked == its.tab and (self.documents[index] == null or self.documents[index] == its.leaves);
     }
 
     /// Any thread: interrupt the agent's script again for `tab`'s request,
@@ -2182,22 +2275,26 @@ pub const ScriptAbort = struct {
     }
 
     /// Any thread: stop the script tab `tab` (`any_tab`: whichever) is
-    /// running, if it runs one now (`request` with this abort's own
+    /// running, if it runs one now and is on its way from `document` (null: in any case) (`request` with this abort's own
     /// interrupt), and post the settle task behind it to `sink`, the
     /// Browser loop's: it decides the request once the thread is between
     /// tasks, with no script running. Nothing once the agent is retired.
-    pub fn requestTab(self: *ScriptAbort, tab: u64, sink: *runtime.TaskSink) void {
+    pub fn requestTab(self: *ScriptAbort, tab: u64, document: ?u64, sink: *runtime.TaskSink) void {
         const ends = ends: {
             self.acquire();
             defer self.release();
             break :ends self.hasBegunToEnd(tab);
         };
-        if (!ends) self.requestEnd(tab, sink);
+        if (!ends) self.ask(tab, document, sink);
     }
 
     /// `requestTab`, for the handlers of a page that ends too.
     pub fn requestEnd(self: *ScriptAbort, tab: u64, sink: *runtime.TaskSink) void {
-        if (!self.request(tab, interrupted, self)) return;
+        self.ask(tab, null, sink);
+    }
+
+    fn ask(self: *ScriptAbort, tab: u64, document: ?u64, sink: *runtime.TaskSink) void {
+        if (!self.request(tab, document, interrupted, self)) return;
         self.blocking.wake();
         _ = sink.post(.{ .run = settleTask, .drop = ignoreSettle, .data = self, .source = .internal });
     }
@@ -2225,7 +2322,7 @@ pub const ScriptAbort = struct {
         };
         if (!engine.hasRunningScript(agent)) return false;
         const entry = engine.entryRealm();
-        const tab: ?Browser.TabId = if (entry) |realm| Browser.tabOfRealm(realm) else null;
+        const page: Page = if (entry) |realm| Browser.pageOfRealm(realm) else null;
         const in_microtask = engine.interruptedInMicrotask(agent);
         self.acquire();
         defer self.release();
@@ -2233,7 +2330,7 @@ pub const ScriptAbort = struct {
         const task = if (self.tasks) |ended| ended.* else 0;
         const now_ns = self.nowNs();
         for (0..self.count) |i| {
-            if (!self.isFor(i, tab)) continue;
+            if (!self.isFor(i, page)) continue;
             if (self.served[i]) |met| if (met != task or !in_microtask) continue;
             if (!in_microtask or now_ns - self.since[i] >= microtask_bound_ns) return true;
         }
@@ -2255,9 +2352,9 @@ pub const ScriptAbort = struct {
         if (!engine.hasRunningScript(agent)) return;
         // Whose script this is - read before the lock (the order above).
         const entry = engine.entryRealm();
-        const tab: ?Browser.TabId = if (entry) |realm| Browser.tabOfRealm(realm) else null;
+        const page: Page = if (entry) |realm| Browser.pageOfRealm(realm) else null;
         const in_microtask = engine.interruptedInMicrotask(agent);
-        switch (self.decide(agent, tab, in_microtask)) {
+        switch (self.decide(agent, page, in_microtask)) {
             .abort => engine.abortInterruptedScript(agent),
             // Kept for the requester's renewal (`renewTab`), never asked for
             // again from here: V8 runs the interrupts queued while it runs
