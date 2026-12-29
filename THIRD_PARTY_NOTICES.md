@@ -36,6 +36,14 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: the text of a cross-origin SecurityError's message - the access's context ("Failed to read a named property '<name>' from '<interface>': ") and the detail ("Blocked a frame with origin "<origin>" from accessing a cross-origin frame."), as message strings only.
 - License: BSD-3-Clause. `exception_messages.cc`: text B below, with its own copyright line, Copyright (C) 2013 Google Inc. All rights reserved. `dom_window.cc`: Chromium's `LICENSE`, text C below (Copyright 2014 The Chromium Authors).
 
+### `src/dom/history_traversal.zig` (`isBringingBack`)
+
+- Upstream project: Chromium (Blink), https://github.com/chromium/chromium
+- Revision: tag `160.0.8195.19`
+- Upstream file: `third_party/blink/renderer/core/loader/frame_fetch_context.cc`: `DetermineFrameCacheMode`, `FrameFetchContext::ResourceRequestCachePolicy`
+- What was derived: the rule by which what a page asks for while a step through the history brings it back is answered from the HTTP cache, a document's own load first and then those around it. No text of it.
+- License: BSD-3-Clause (Google), text B below. Copyright line: Copyright (C) 2013 Google Inc. All rights reserved.
+
 ### `src/devtools/dom_editor.zig`
 
 - Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src

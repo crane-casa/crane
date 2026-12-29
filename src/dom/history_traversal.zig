@@ -235,6 +235,29 @@ pub fn documentInfo(document: *anyopaque, allocator: std.mem.Allocator) anyerror
     return impl.document_info(document, allocator);
 }
 
+/// Whether a step through the session history is bringing `window`'s document
+/// back, or one around it: a navigation of that kind made it, and its load is
+/// not over. What the document asks for meanwhile is what its user left, and is
+/// answered as the document itself is (RFC 9111 section 6: "a history mechanism
+/// can display a previous representation even if it has expired"; GitHub #2214).
+/// Chrome 160 and Firefox 162 answer the same requests so, and each request that
+/// comes after the load, or says how the cache is to be used, as ever
+/// (wpt-results/lanes/cmds1/t43-backcache). The rule of Blink's
+/// DetermineFrameCacheMode (third_party/blink/renderer/core/loader/
+/// frame_fetch_context.cc, Chromium 160.0.8195.19; BSD-3 - reproduced, not
+/// copied): a document whose load is over asks as ever, whatever is around it.
+pub fn isBringingBack(window: *runtime.Instance) bool {
+    var shown = window;
+    var navigable = @import("browser_state.zig").browsingContextOf(shown) orelse return false;
+    while (true) {
+        const document = (@import("interfaces").Window.get_document(shown) catch null) orelse return false;
+        if (!@import("document_lifecycle.zig").loadUnderWay(document)) return false;
+        if (@import("performance_timeline.zig").navigationTypeOf(shown.ctx) == .back_forward) return true;
+        navigable = navigable.parent orelse return false;
+        shown = @ptrCast(@alignCast(navigable.active_window orelse return false));
+    }
+}
+
 test "without an installed implementation nothing traverses" {
     const override = implementation.overrideForTest(null);
     defer override.restore();

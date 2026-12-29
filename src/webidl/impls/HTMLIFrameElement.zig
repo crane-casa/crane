@@ -3741,8 +3741,17 @@ fn startFetch(record: *Navigation) void {
                 request.cache_mode = .no_cache;
             } else {
                 request.history_navigation = true;
+                // The page as its user left it: a stored response whatever
+                // its age, and the network where there is none (GitHub #2214).
+                // Fetch gives the flag no meaning for the cache, and RFC 9111
+                // section 6 says what it is for: docs/deviations.md.
+                request.cache_mode = .force_cache;
             }
-        }
+        } else if (record.integration.browsing_context) |bc| if (bc.parent) |around| if (around.active_window) |window| {
+            // A frame of a page that comes back so, as what else the page asks
+            // for (dom.global_settings.requestClient).
+            if (dom_module.history_traversal.isBringingBack(@ptrCast(@alignCast(window)))) request.cache_mode = .force_cache;
+        };
         // "Create navigation params by fetching" step 3: "If
         // sourceSnapshotParams's fetch client is navigable's container
         // document's relevant settings object, then set request's initiator
