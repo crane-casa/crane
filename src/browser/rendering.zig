@@ -1471,6 +1471,7 @@ fn updateTheRendering(frames: *Frames) void {
     for (documents.items) |document| {
         if (dispatchState(frames, &token) == null) break;
         if (!document.current()) continue;
+        dom_mod.auto_sizes.update(document.document);
         dom_mod.lazy_load_observer.updateObservations(document.document);
     }
     runOwnerStep(frames, &token, documents.items, .intersection_observations, frame);

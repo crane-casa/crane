@@ -136,6 +136,9 @@ pub const DocumentRareData = struct {
     /// with no lazy element.
     lazy_load_targets: @import("lazy_load_observer.zig").Targets = .empty,
 
+    /// The images that go by the width that they are laid out with, weak links (dom.auto_sizes).
+    auto_sized_images: @import("auto_sizes.zig").Images = .empty,
+
     /// SVG Animations 2: the document's outermost svg elements with a
     /// timeline, and its animated values (dom.smil.document_animations).
     /// Empty for a document with no SVG animation.
@@ -199,6 +202,7 @@ pub const DocumentRareData = struct {
         self.parser_form_associations.deinit(allocator);
         self.held_elsewhere.deinit(allocator);
         self.lazy_load_targets.deinit(allocator);
+        self.auto_sized_images.deinit(allocator);
         self.smil.deinit(allocator);
         self.use_shadow.deinit(allocator);
         self.drawing.deinit();

@@ -155,8 +155,8 @@ pub fn sourceTypeSupported(allocator: std.mem.Allocator, text: []const u8) bool 
     return platform.imageMimeTypeSupported(.from(essence));
 }
 
-/// 4.8.4.3.8/12: normalize and select from one element's attributes.
-pub fn selectFromAttributes(allocator: std.mem.Allocator, default_source: []const u8, srcset: []const u8, sizes: []const u8, environment: dom.style.css.media_queries.MediaValues) ?ImageSource {
+/// 4.8.4.3.8/12: normalize and select from one element's attributes. `auto`: what `auto` is in `sizes`, the width that the img is laid out with; null where it is ignored.
+pub fn selectFromAttributes(allocator: std.mem.Allocator, default_source: []const u8, srcset: []const u8, sizes: []const u8, auto: ?f64, environment: dom.style.css.media_queries.MediaValues) ?ImageSource {
     var candidates: Srcset = .{ .input = srcset };
     var chosen: ?ImageSource = null;
     var width_seen = false;
@@ -166,7 +166,7 @@ pub fn selectFromAttributes(allocator: std.mem.Allocator, default_source: []cons
         width_seen = width_seen or candidate.width != null;
         density_one_seen = density_one_seen or candidate.density == 1;
         const density = candidate.density orelse if (candidate.width) |width| blk: {
-            if (size == null) size = sourceSize(allocator, sizes, environment);
+            if (size == null) size = sourceSize(allocator, sizes, auto, environment);
             break :blk width / size.?;
         } else 1;
         considerSource(&chosen, .{ .url = candidate.url, .density = density }, environment.resolution);
@@ -190,7 +190,7 @@ fn considerSource(chosen: *?ImageSource, candidate: ImageSource, resolution: f64
 /// HTML 4.8.4.3.11. Component values, rather than splitting on commas or
 /// spaces, preserve functions, media conditions, comments and escapes.
 /// `text` belongs to the selected source, or to the img's own fallback set.
-fn sourceSize(allocator: std.mem.Allocator, text: []const u8, environment: dom.style.css.media_queries.MediaValues) f64 {
+fn sourceSize(allocator: std.mem.Allocator, text: []const u8, auto: ?f64, environment: dom.style.css.media_queries.MediaValues) f64 {
     const css = dom.style.css;
     var tokenizer = css.tokenizer.Tokenizer.init(text);
     var item_start: usize = 0;
@@ -201,13 +201,11 @@ fn sourceSize(allocator: std.mem.Allocator, text: []const u8, environment: dom.s
         if (token.token_type == .whitespace) continue;
         if (token.token_type == .comma or token.token_type == .eof) {
             if (last_end > item_start) {
+                // Step 5.2: an entry that is "auto" and nothing else.
+                if (auto) |width| if (isAuto(text[last_start..last_end]) and isBlank(text[item_start..last_start])) return width;
                 if (sourceSizeValue(allocator, text[last_start..last_end], environment)) |size| {
                     const condition = std.mem.trim(u8, text[item_start..last_start], " \t\n\r\x0c");
-                    if (condition.len == 0) return size;
-                    var condition_tokens = css.tokenizer.Tokenizer.init(condition);
-                    condition_tokens.skipWhitespace();
-                    const first = condition_tokens.next();
-                    if (first.token_type == .eof) return size; // comments only
+                    if (isBlank(condition)) return size;
                     var query = css.media_queries.MediaQueryList.parse(allocator, condition) catch return environment.width;
                     defer query.deinit();
                     // sizes accepts a media CONDITION, not a media type.
@@ -239,13 +237,25 @@ fn sourceSize(allocator: std.mem.Allocator, text: []const u8, environment: dom.s
     }
 }
 
+/// Nothing is in it but white space and comments.
+fn isBlank(text: []const u8) bool {
+    if (text.len == 0) return true;
+    var tokens = dom.style.css.tokenizer.Tokenizer.init(text);
+    tokens.skipWhitespace();
+    return tokens.next().token_type == .eof;
+}
+
+fn isAuto(text: []const u8) bool {
+    var tokens = dom.style.css.tokenizer.Tokenizer.init(text);
+    return tokens.next().isIdent("auto");
+}
+
 fn sourceSizeValue(allocator: std.mem.Allocator, text: []const u8, environment: dom.style.css.media_queries.MediaValues) ?f64 {
     const css = dom.style.css;
     var tokenizer = css.tokenizer.Tokenizer.init(text);
     const token = tokenizer.next();
     if (token.isIdent("auto")) {
-        // Step 3.3: no concrete rendered object size in the headless media
-        // environment. Ignore auto and try the following size.
+        // Step 5.2.1 or 5.2.3: there is no width for it (`sourceSize`). The next entry counts.
         return null;
     }
     if (token.token_type == .function) {
