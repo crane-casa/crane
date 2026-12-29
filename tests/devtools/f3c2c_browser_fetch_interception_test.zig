@@ -21,7 +21,7 @@
 //!   answers, and a later continueRequest answers ok;
 //! - a dedicated worker's and a service worker's requests pause on their own
 //!   targets' sessions first, then on the browser session under a new job id;
-//! - the shared worker's own session's Fetch.enable pauses nothing.
+//! - a shared worker's requests pause on its own session as well, as in Chrome 160 (GitHub #1736); 157 paused none there.
 
 const std = @import("std");
 const testing = std.testing;
@@ -419,7 +419,7 @@ test "F3c2c 11: a service worker started after the browser session's Fetch.enabl
     try fx.expectEvaluate("pending", "{\"type\":\"string\",\"value\":\"status 200 {\\\"ok\\\":true}\"}");
 }
 
-test "F3c2c 12: pin - a shared worker's own session answers Fetch.enable and pauses nothing" {
+test "F3c2c 12: a shared worker's request pauses on its own session, and goes on when that says so" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{ .browser_auto_attach = false });
@@ -430,8 +430,10 @@ test "F3c2c 12: pin - a shared worker's own session answers Fetch.enable and pau
     try expectAnswers(&fx, 1, "connected");
     try fx.ok("Fetch.enable", "{}", worker.session());
     try askShared(&fx, "/data.json?own-12");
+    const paused = try fx.awaitEvent("Fetch.requestPaused", worker.session(), null);
+    defer paused.deinit();
+    try decide(&fx, worker.session(), "Fetch.continueRequest", cdp.stringAt(paused.value, "params.requestId").?, "");
     try expectAnswers(&fx, 2, "connected,status 200");
-    try testing.expect(!try pauseQueued(&fx, "/data.json?own-12"));
 }
 
 test "F3c2c 13: one counter for the server - two browser contexts' shared workers held on the browser session never share an interception id" {

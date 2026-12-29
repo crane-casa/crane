@@ -1258,6 +1258,17 @@ pub fn forgetRefusedPassword(allocator: Allocator, request: *const InternalReque
     if (std.mem.eql(u8, value, refused)) context.auth_entries.removeMatching(partition, origin, kept.realm, kept.username, kept.password);
 }
 
+/// Whether somebody is asked for a name and a password for `request`: its
+/// traversable for user prompts, as steps 15 and 16 have it, or, of a request
+/// that has none, an observer that answers for one. Deviation, stated: a
+/// worker's request asks no user, for there is no window to ask in, and a
+/// DevTools client that gives passwords needs none. Chrome 160 asks it for a
+/// dedicated, a shared and a service worker's request (GitHub #1736); with no
+/// such client a worker's 401 is handed on, as the text has it.
+fn asksForPassword(request: *const InternalRequest) bool {
+    return request.traversable_for_user_prompts == .traversable or request.observer_answers_prompts;
+}
+
 /// Whether HTTP-network-or-cache fetch will prompt the end user (step
 /// 15.3.2 for a 401, 16.4 for a 407) for a network answer of `status` and
 /// `headers` - asked as the answer arrives, before Fetch reads it, so a host
@@ -1271,13 +1282,13 @@ pub fn wouldPrompt(allocator: Allocator, params: *FetchParams, options: HttpFetc
     const request = params.request;
     if (params.isCanceled()) return null;
     if (status == 407) {
-        if (request.traversable_for_user_prompts != .traversable) return null;
+        if (!asksForPassword(request)) return null;
         const realm = (try basicChallengeRealmIn(allocator, headers, "Proxy-Authenticate")) orelse return null;
         return .{ .source = .proxy, .realm = realm };
     }
     if (status != 401) return null;
     if (request.response_tainting == .cors or !httpNetworkFetchUsesCookies(request) or
-        request.traversable_for_user_prompts != .traversable) return null;
+        !asksForPassword(request)) return null;
     // 15.2: a stream body with no source is a network error, never a prompt.
     if (request.body) |body| if (body == .body and body.body.source == .none) return null;
     // 15.3, as httpNetworkOrCacheFetchFinish reads it (the stated deviation
@@ -1314,7 +1325,7 @@ pub fn httpNetworkOrCacheFetchFinish(allocator: Allocator, params: *FetchParams,
         };
     }
     if (request.response_tainting == .cors or !httpNetworkFetchUsesCookies(request) or
-        request.traversable_for_user_prompts != .traversable) return .{ .response = response };
+        !asksForPassword(request)) return .{ .response = response };
     // Cancellation wins before a challenge can cause another request.
     if (params.isCanceled()) {
         const failed = if (params.controller.isAborted()) try internal_response.abortedNetworkError(allocator) else try internal_response.networkError(allocator);
@@ -1386,7 +1397,7 @@ pub fn httpNetworkOrCacheFetchFinish(allocator: Allocator, params: *FetchParams,
 fn proxyAuthenticationRequired(allocator: Allocator, params: *FetchParams, response: *InternalResponse) HttpFetchError!HttpNetworkFinish {
     const request = params.request;
     // 16.1.
-    if (request.traversable_for_user_prompts != .traversable) {
+    if (!asksForPassword(request)) {
         const failed = try internal_response.networkError(allocator);
         response.deinit();
         return .{ .response = failed };
