@@ -205,7 +205,7 @@ fn turnsWhilePaused(thread: *NetworkThread) u64 {
 ///   server's next address (CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS). It stays when
 ///   the first address has answered.
 /// - the network thread's own limit for a request that waits for an HTTP/2
-///   session (scheduler.zig `session_wait_ns`), 300 ms after the request was
+///   session (`Keeping.session_wait_ns`), 300 ms after the request was
 ///   handed over. It stays when the request has its session.
 /// Each comes once. The 320 looks that began behind the pause's turn had no
 /// others than the two timers' turns: the socket of a paused transfer is not
