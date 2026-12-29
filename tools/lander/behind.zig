@@ -109,7 +109,10 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
         const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], next);
         const paths = try pathsOf(arena, range);
         const about: checks_.About = .{ .paths = paths, .tests = try reaches.testFiles(arena, l.git, next, paths), .commit = next, .base = range.main };
-        if ((try checks_.commandOf(arena, c, l.settings.programs, about)) == null) {
+        const only_text = for (paths) |path| {
+            if (!reaches.isText(path)) break false;
+        } else true;
+        if (only_text or (try checks_.commandOf(arena, c, l.settings.programs, about)) == null) {
             try pass(arena, p, next);
             return false;
         }
@@ -127,10 +130,7 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
     if (certain) p.failed = p.failed orelse l.now;
     switch (verdict) {
         .wait => {},
-        .stuck => |why| if (!std.mem.eql(u8, why, p.told)) {
-            p.told = why;
-            try l.tell(arena, .{ .at = l.now, .what = .stuck, .commit = at, .text = try std.fmt.allocPrint(arena, "{s} behind main: {s}", .{ c.name, why }) });
-        },
+        .stuck => |why| try sayOnce(l, arena, p, at, why),
         .green => |notes| {
             try chance.record(l, arena, at, notes);
             try l.noteDown(arena, at, 0, notes);
@@ -144,7 +144,13 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
             var names: std.ArrayList([]const u8) = .empty;
             var all_out = true;
             for (red.out) |o| {
-                if (try takeOut(l, arena, range.members[o.member], c, o)) |name| try names.append(arena, name) else all_out = false;
+                switch (try takeOut(l, arena, range.members[o.member], c, o)) {
+                    .name => |name| try names.append(arena, name),
+                    .not => |why| {
+                        all_out = false;
+                        try sayOnce(l, arena, p, at, why);
+                    },
+                }
             }
             if (all_out) {
                 p.waits_for = names.items;
@@ -156,6 +162,13 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
     }
     if (p.failed == null or l.now - p.failed.? < 60 * @as(i64, l.settings.search_minutes)) return false;
     return wayBack(l, arena, chain, passes, &range, c);
+}
+
+/// It is asked every few seconds, and nothing new comes of it by itself.
+fn sayOnce(l: *Lander, arena: Allocator, p: *Pass, at: []const u8, why: []const u8) !void {
+    if (std.mem.eql(u8, why, p.told)) return;
+    p.told = why;
+    try l.tell(arena, .{ .at = l.now, .what = .stuck, .commit = at, .text = try std.fmt.allocPrint(arena, "{s} behind main: {s}", .{ p.check, why }) });
 }
 
 fn pass(arena: Allocator, p: *Pass, commit: []const u8) !void {
@@ -294,18 +307,22 @@ fn outPath(arena: Allocator, name: []const u8) ![]const u8 {
     return std.fmt.allocPrint(arena, "out/{s}.json", .{name});
 }
 
-/// Hands in the revert of a landing, and answers its name; null when it does not come out by itself.
-fn takeOut(l: *Lander, arena: Allocator, m: join.Member, c: *const Check, out: round_.Out) !?[]const u8 {
+/// The name of the revert that was handed in, or why there is none.
+const TakenOut = union(enum) { name: []const u8, not: []const u8 };
+
+/// Hands in the revert of a landing.
+fn takeOut(l: *Lander, arena: Allocator, m: join.Member, c: *const Check, out: round_.Out) !TakenOut {
+    // Somebody's landing may be ten changes at once, and what it replaced is known to him.
+    if (!try l.hasLanded(arena, m.merge)) return .{ .not = try std.fmt.allocPrint(arena, "it fails with {s}, which the lander did not land: {s}", .{ m.change, out.log }) };
     const name = try std.fmt.allocPrint(arena, "take-out-{s}-{s}", .{ m.change, m.merge[0..7] });
     // Another check found the same.
-    if ((try l.read(arena, struct { commit: []const u8 }, try outPath(arena, name))) != null) return name;
+    if ((try l.read(arena, struct { commit: []const u8 }, try outPath(arena, name))) != null) return .{ .name = name };
     const checkout = try l.checkoutAt(arena, "out", l.settings.main);
     const is_merge = !std.mem.eql(u8, m.commit, m.merge);
     const reverted = try checkout.run(arena, if (is_merge) &.{ "revert", "--no-edit", "-m", "1", m.merge } else &.{ "revert", "--no-edit", m.merge });
     if (reverted == null) {
         _ = try checkout.run(arena, &.{ "revert", "--abort" });
-        try l.tell(arena, .{ .at = l.now, .what = .stuck, .change = m.change, .commit = m.merge, .text = try std.fmt.allocPrint(arena, "{s} fails with it, and it does not come out by itself: later changes stand on it", .{c.name}) });
-        return null;
+        return .{ .not = try std.fmt.allocPrint(arena, "it fails with {s}, which does not come out by itself, for later changes stand on it: {s}", .{ m.change, out.log }) };
     }
     const commit = (try checkout.commit(arena, "HEAD")).?;
     const original = (try l.git.run(arena, &.{ "log", "-1", "--format=%B", m.merge })) orelse "";
@@ -320,7 +337,7 @@ fn takeOut(l: *Lander, arena: Allocator, m: join.Member, c: *const Check, out: r
     try l.write(arena, try outPath(arena, name), .{ .commit = commit, .merge = m.merge });
     try l.tell(arena, .{ .at = l.now, .what = .takes_out, .change = m.change, .commit = m.commit, .text = try std.fmt.allocPrint(arena, "{s} failed {t}: {s}", .{ c.name, out.why, out.log }) });
     if (l.settings.reopen.len > 0 and numbers.items.len > 0) try l.runAfter(arena, l.settings.reopen, m.merge, numbers.items);
-    return name;
+    return .{ .name = name };
 }
 
 fn refs(arena: Allocator, numbers: []const []const u8) ![]const u8 {

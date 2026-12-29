@@ -22,6 +22,11 @@
 //! becomes `ready/<change>`, a file with the message's and the logs' paths is written for
 //! whoever lands it, and the times go into the file of tools/change_times.zig.
 //!
+//!   lander prove --rides --message=<file>
+//!
+//! hands in documents and the lists of the web tests' runs without a job of their own: they
+//! land with the next round, and begin none.
+//!
 //! It is a ticket and no proof: the round before a landing checks everything again.
 //!
 //! Exit status: 0 all passed; 1 something failed or is not as it must be; 2 a usage error.
@@ -335,6 +340,16 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         if (!checked.term.success()) return refuse(r, "the message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr });
     }
 
+    if (options.rides) {
+        const file = options.message orelse return refuse(r, "--rides hands in: it needs --message=<file>", .{});
+        for (change.paths) |p| if (!reaches.isText(p)) return refuse(r, "--rides: {s} is no text that nothing but its round has to look at", .{p});
+        var o = options;
+        o.no_red = options.no_red orelse "text alone";
+        try handIn(r, change_name, branch, tip, file, o, if (try git.isAncestor(arena, base, r.settings.main)) null else base, &.{}, &.{}, at orelse Io.Clock.real.now(r.io).toSeconds());
+        try r.say("lander: {s} {s} is handed in, and lands with the next round", .{ change_name, tip[0..9] });
+        return 0;
+    }
+
     const checks = try plan(arena, change);
     const asked = try arena.alloc(Asked, checks.len);
     const place = std.fs.path.basename(root);
@@ -473,7 +488,7 @@ pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings,
 
 fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, base: ?[]const u8, asked: []const Asked, tests: []const []const u8, now: i64) !void {
     const arena = r.arena;
-    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base };
+    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides };
     var logs: std.ArrayList([]const u8) = .empty;
     var times: std.ArrayList(change_times.Record) = .empty;
     const known = try change_times.parse(arena, Io.Dir.cwd().readFileAlloc(r.io, r.settings.events, arena, .unlimited) catch |err| switch (err) {

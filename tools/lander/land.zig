@@ -244,7 +244,11 @@ pub const Lander = struct {
 
     fn begin(self: *Lander, arena: Allocator) !Step {
         const candidates = try self.waiting(arena);
-        if (candidates.len == 0 or !try self.mayBegin(arena)) return .idle;
+        // What rides with others is no reason to begin.
+        const wanted = for (candidates) |c| {
+            if (!c.rides) break true;
+        } else false;
+        if (!wanted or !try self.mayBegin(arena)) return .idle;
         const last = try self.read(arena, struct { number: u32 }, "last.json");
         const state: State = .{ .number = if (last) |l| l.number + 1 else 1, .round = .{ .main = "", .members = &.{} }, .candidates = &.{}, .began = self.now };
         return self.joinOn(arena, state, candidates, try self.standsOn(arena), most);
@@ -351,7 +355,7 @@ pub const Lander = struct {
             const paper = std.json.parseFromSliceLeaky(prove.Paper, arena, paper_text, .{ .ignore_unknown_fields = true }) catch continue;
             // The branch comes after its paper: it has moved since.
             if (!std.mem.eql(u8, paper.commit, commit)) continue;
-            if (self.only) |only| if (!paper.takes_out and !std.mem.eql(u8, only[0], change)) continue;
+            if (self.only) |only| if (!paper.takes_out and !isAmong(only, change)) continue;
             const checked = try std.process.run(arena, self.io, .{ .argv = try settings_.fill(arena, self.settings.message_check, &.{.{ "{file}", paper.message }}) });
             if (!checked.term.success()) {
                 try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr }));
@@ -372,6 +376,7 @@ pub const Lander = struct {
                 .commit = commit,
                 .message = try Io.Dir.cwd().readFileAlloc(self.io, paper.message, arena, .limited(1 << 20)),
                 .handed_in = paper.at,
+                .rides = paper.rides,
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
             });
         }
@@ -413,6 +418,12 @@ pub const Lander = struct {
             if (!failed) return try std.fmt.allocPrint(arena, "{s} did not fail there: {s}\n", .{ name, red.log });
         }
         return if (red.tests.len == 0) try std.fmt.allocPrint(arena, "it names no failing test: {s}\n", .{red.log}) else null;
+    }
+
+    /// Whether this commit of main is a landing of its own, and not somebody's by hand.
+    pub fn hasLanded(self: *Lander, arena: Allocator, merge: []const u8) !bool {
+        for (try self.journal(arena)) |e| if (e.what == .landed and std.mem.eql(u8, e.text, merge)) return true;
+        return false;
     }
 
     // A round ends.
@@ -652,6 +663,12 @@ fn isOfANight(tag: []const u8) bool {
     if (date.len != "2026-12-30".len) return false;
     for (date, "0000-00-00") |c, form| if (if (form == '-') c != '-' else !std.ascii.isDigit(c)) return false;
     return true;
+}
+
+fn isAmong(names: []const []const u8, name: []const u8) bool {
+    return for (names) |n| {
+        if (std.mem.eql(u8, n, name)) break true;
+    } else false;
 }
 
 fn hasLine(text: []const u8, line: []const u8) bool {

@@ -30,6 +30,7 @@ const Allocator = std.mem.Allocator;
 
 const usage =
     \\usage: lander prove [--message=<file>] [--red=<commit> | --no-red=<why>] [--base=<commit>] [--tests=<directory below tests/>]...
+    \\       lander prove --rides --message=<file>
     \\       lander wait <branch>
     \\       lander failures <log of a job>...
     \\       lander lists [--update]
@@ -73,6 +74,10 @@ const Options = struct {
             }
             if (std.mem.eql(u8, a, "--take-out")) {
                 o.take_out = true;
+                continue;
+            }
+            if (std.mem.eql(u8, a, "--rides")) {
+                o.prove.rides = true;
                 continue;
             }
             if (std.mem.eql(u8, a, "--once")) {
