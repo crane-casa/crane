@@ -16,6 +16,7 @@ const js = "Content-Type: text/javascript\r\n";
 /// What each worker has: a function whose second line a client stops at.
 const steps =
     \\self.rounds = 0;
+    \\console.log('early');
     \\function step(n) {
     \\  const next = n + 1;
     \\  return next;
@@ -69,7 +70,8 @@ fn inEach(one: *const fn (page: Tab, worker: Tab) anyerror!void) !void {
             defer fx.stop();
             const page: Tab = .first(&fx);
             try page.go("/page");
-            try one(page, try workerOf(page, kind));
+            const worker = try workerOf(page, kind);
+            try one(page, worker);
         }
     }
 }
@@ -79,12 +81,14 @@ test "a client sets a breakpoint in a worker, looks at what stands there and let
 }
 
 fn breaks(page: Tab, worker: Tab) !void {
-    // The first that it is told of: it has no other.
+    // What its script logged and is, for a client that came after it. (The first script that it is told of: it has no other.)
+    const logged = worker.fx.rec.at(try worker.hears("Runtime.consoleAPICalled", 0, &.{}));
+    try testing.expectEqualStrings("early", cdp.stringAt(cdp.at(logged, "params.args").?.array.items[0], "value").?);
     const parsed = worker.fx.rec.at(try worker.hears("Debugger.scriptParsed", 0, &.{}));
     errdefer std.debug.print("{f}\n", .{std.json.fmt(parsed, .{})});
     const source = try worker.ok("Debugger.getScriptSource", .{ .scriptId = cdp.stringAt(parsed, "params.scriptId").? });
     try testing.expectEqualStrings(steps, cdp.stringAt(source, "scriptSource").?);
-    const set = try worker.ok("Debugger.setBreakpointByUrl", .{ .urlRegex = "worker[.]js", .lineNumber = 3 });
+    const set = try worker.ok("Debugger.setBreakpointByUrl", .{ .urlRegex = "worker[.]js", .lineNumber = 4 });
     var from = worker.fx.rec.log.items.len;
     const stepped = try worker.tell("Runtime.evaluate", .{ .expression = "String(step(1))" });
     const paused = worker.fx.rec.at(try worker.hears("Debugger.paused", from, &.{}));
@@ -121,7 +125,7 @@ fn ends(_: Tab, worker: Tab) !void {
         _ = try worker.ok("Debugger.resume", .{});
         // At a line of it, while it runs.
         from = worker.fx.rec.log.items.len;
-        const set = try worker.ok("Debugger.setBreakpointByUrl", .{ .urlRegex = "worker[.]js", .lineNumber = 8 });
+        const set = try worker.ok("Debugger.setBreakpointByUrl", .{ .urlRegex = "worker[.]js", .lineNumber = 9 });
         _ = try worker.hears("Debugger.paused", from, &.{});
         _ = try worker.ok("Debugger.removeBreakpoint", .{ .breakpointId = cdp.stringAt(set, "breakpointId").? });
         _ = try worker.ok("Debugger.resume", .{});
