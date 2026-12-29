@@ -47,6 +47,7 @@ const scratch_arena = @import("scratch_arena.zig");
 const style_mod = @import("style.zig");
 const joining = @import("glyphs").joining;
 const text_metrics = @import("text_metrics.zig");
+const machine_fonts = @import("machine_fonts.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -194,7 +195,7 @@ pub const Collector = struct {
     paragraphs: std.ArrayList(line_order.Paragraph) = .empty,
     /// An inline box with an edge has it on each of its lines.
     has_frames: bool = false,
-    /// Some text has fonts of the page's own and says nothing of how high its lines are: they are as high as each font that is on them has them.
+    /// Some text has fonts of the page's own, or letters that only the machine has, and says nothing of how high its lines are: they are as high as each font that is on them has them.
     mixes_fonts: bool = false,
 
     /// (Not in `layout`, whose frame is on the stack once for each inline-block in another.)
@@ -697,6 +698,7 @@ pub const Collector = struct {
                 continue;
             }
             if (!self.turns) self.turns = bidi.turns(cp);
+            if (cp > 0xFF and !self.mixes_fonts and style.line_height.kind == .normal) self.mixes_fonts = machine_fonts.isAskedFor(face.base orelse face, cp);
             const space_before = it.behind == .space;
             self.settle(&it, data[0..i]);
             const goes_on = it.start == null and !space_before and self.place.parts(cp);
@@ -1659,7 +1661,7 @@ const Breaker = struct {
     open: std.ArrayList(Index) = .empty,
     /// Some inline box has its edges on each of its lines (`Collector.has_frames`).
     has_frames: bool = false,
-    /// Some text has fonts of the page's own and says nothing of how high its lines are: they are as high as each font that is on them has them.
+    /// `Collector.mixes_fonts`.
     mixes_fonts: bool = false,
     /// Its style may have a line justified, or its words stand apart (`justify`).
     may_justify: bool = false,
@@ -2968,15 +2970,16 @@ const Breaker = struct {
     noinline fn countFonts(self: *const Breaker, extent: *Extent, p: *const Piece) Allocator.Error!void {
         const tree = self.ctx.tree;
         const style = tree.get(p.box).style;
-        if (style.fonts == null or style.line_height.kind != .normal) return;
-        const font = Font.of(style);
-        const fonts = font.face.page orelse return;
+        if (style.line_height.kind != .normal) return;
+        const font = tree.fontOf(p.box);
+        const face = font.face.base orelse font.face;
         const shown = box_tree.shownOf(tree, self.ctx.reader, p.box).shown;
         const from = @min(p.from, shown.len);
         var room: [4]*const text_metrics.Face = undefined;
-        for (fonts.othersIn(shown[from..@min(from + p.len, shown.len)], &room)) |face| {
+        const word = shown[from..@min(from + p.len, shown.len)];
+        for (if (face.page) |fonts| fonts.othersIn(word, &room) else machine_fonts.othersIn(face, word, &room)) |its_face| {
             var other = font;
-            other.face = face;
+            other.face = its_face;
             const m = metricsOf(style, other);
             const holder = tree.get(p.box).parent;
             const its = tree.get(holder);
@@ -3084,7 +3087,7 @@ const Breaker = struct {
             extent.below = @max(extent.below, marker.below);
             visible = true;
         };
-        // (In a document that has an element with `display: contents`, or a text in several fonts of the page's.)
+        // (In a document that has an element with `display: contents`, or a text in several fonts.)
         const asks_texts = self.mixes_fonts or (tree.contents.count() != 0 and !quirky);
         for (on_line) |*p| {
             switch (p.kind) {

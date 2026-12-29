@@ -5405,6 +5405,10 @@ pub const FallbackFont = extern struct {
     key: u64 = 0,
     /// How far the character takes the line on, in em: the text is measured by this before anybody has drawn a letter of it.
     advance: f32 = 0,
+    /// How high the font's lines are over the baseline and under it, and what is between two of them, in em: a line with the character is as high as these where nothing says how high.
+    ascent: f32 = 0,
+    descent: f32 = 0,
+    line_gap: f32 = 0,
     /// What the font is, which may not be what was asked for.
     weight: u16 = 400,
     leans: bool = false,

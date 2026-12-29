@@ -40,6 +40,9 @@ pub const Face = struct {
             .which = self.which,
             .key = self.key,
             .advance = self.facts.advanceOf(self.facts.characters.glyphOf(@intCast(character))),
+            .ascent = self.facts.ascent,
+            .descent = self.facts.descent,
+            .line_gap = self.facts.line_gap,
             .weight = self.facts.weight,
             .leans = self.facts.leans,
         };
