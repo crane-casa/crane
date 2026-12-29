@@ -106,14 +106,26 @@ pub const Connection = struct {
 
 /// What the network has said of a request that is on its way, for the events that tell of its response.
 pub const Answered = struct {
-    /// When it went out (`monotonicSeconds`).
+    /// When it was asked for, or the last hop of it that a redirect led to (`monotonicSeconds`).
+    asked: f64 = 0,
+    /// When it went out.
     sent: f64 = 0,
     connection: ?Connection = null,
     /// The bytes of the head, which count with the body's in the end.
     head_size: u32 = 0,
+    /// The cache had the body: none of it came over the network now.
+    has_kept_body: bool = false,
+
+    /// The request, or the next hop of it, begins: nothing is known of its answer.
+    pub fn begins(self: *Answered, allocator: Allocator) void {
+        self.forget(allocator);
+        self.asked = monotonicSeconds();
+    }
 
     pub fn goes(self: *Answered, allocator: Allocator) void {
+        const asked = self.asked;
         self.forget(allocator);
+        self.asked = asked;
         self.sent = monotonicSeconds();
     }
 
@@ -123,10 +135,19 @@ pub const Answered = struct {
         self.head_size = response.head_size;
     }
 
-    /// The connection, the caller's from here on.
-    pub fn take(self: *Answered) ?Connection {
-        defer self.connection = null;
-        return self.connection;
+    /// The response `head` is this request's: it has the connection from here on, or, of one that the cache gave, its time.
+    pub fn giveTo(self: *Answered, head: *Head) void {
+        head.connection = self.connection;
+        self.connection = null;
+        // (What a service worker made it of is the worker's.)
+        if (head.worker != null) return;
+        self.has_kept_body = head.has_kept_body;
+        if (head.cached and self.asked != 0) head.kept_timing = keptTiming(self.asked);
+    }
+
+    /// The bytes that came over the network for the response, whose body has `encoded_length` of them.
+    pub fn total(self: *const Answered, encoded_length: u64) u64 {
+        return if (self.has_kept_body) self.head_size else self.head_size + encoded_length;
     }
 
     pub fn forget(self: *Answered, allocator: Allocator) void {
@@ -134,6 +155,33 @@ pub const Answered = struct {
         self.* = .{};
     }
 };
+
+/// The times of a response that the cache gives now, for a request of `asked` (`monotonicSeconds`): it was looked for at once, and there
+/// is no connection. Chrome 160 tells it with times too, and with a millisecond or less before the look (GitHub #1555).
+fn keptTiming(asked: f64) N.ResourceTiming {
+    const came = @max(0, (monotonicSeconds() - asked) * std.time.ms_per_s);
+    return .{
+        .requestTime = asked,
+        .proxyStart = -1,
+        .proxyEnd = -1,
+        .dnsStart = -1,
+        .dnsEnd = -1,
+        .connectStart = -1,
+        .connectEnd = -1,
+        .sslStart = -1,
+        .sslEnd = -1,
+        .workerStart = -1,
+        .workerReady = -1,
+        .workerFetchStart = -1,
+        .workerRespondWithSettled = -1,
+        .sendStart = 0,
+        .sendEnd = 0,
+        .pushStart = 0,
+        .pushEnd = 0,
+        .receiveHeadersStart = came,
+        .receiveHeadersEnd = came,
+    };
+}
 
 /// A response's head, OWNED copies.
 pub const Head = struct {
@@ -151,6 +199,10 @@ pub const Head = struct {
     cache_name: []u8 = &.{},
     /// It came from the HTTP cache.
     cached: bool = false,
+    /// Its body did, whether the head did too or the server was asked if that body is right still.
+    has_kept_body: bool = false,
+    /// Of one from the cache (`Answered.giveTo`).
+    kept_timing: ?N.ResourceTiming = null,
     /// When it came, in milliseconds since 1970.
     received: f64 = 0,
     /// What it came over; null: no network, or nothing is known.
@@ -188,6 +240,7 @@ pub const Head = struct {
             .worker = if (of_worker) response.service_worker_source else null,
             .cache_name = cache_name,
             .cached = response.cache_state == .local,
+            .has_kept_body = response.cache_state != .empty,
             .received = wallSeconds() * std.time.ms_per_s,
         };
     }
@@ -229,7 +282,7 @@ pub const Head = struct {
             .remoteIPAddress = if (connection) |its| (if (its.address.len != 0) its.address else null) else null,
             .remotePort = if (connection) |its| (if (its.port) |port| port else null) else null,
             .encodedDataLength = if (connection) |its| @floatFromInt(its.head_size) else 0,
-            .timing = if (connection) |its| its.timing else null,
+            .timing = if (connection) |its| its.timing else self.kept_timing,
             .securityDetails = if (connection) |its| its.details() else null,
             .securityState = securityStateOf(self.url),
             .protocol = protocolOf(self.url, self.http_version),

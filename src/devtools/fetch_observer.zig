@@ -510,6 +510,7 @@ fn willSendRequest(context: *anyopaque, request: *const InternalRequest) u64 {
     info.extra_info = false;
     info.response_seen = false;
     info.pending_data = 0;
+    info.answered.begins(side.allocator);
     if (request.initiator == .download) return id;
 
     var sessions = sessionsWith(side, who.tab, "Network");
@@ -556,7 +557,7 @@ fn redirectReceived(context: *anyopaque, request: *const InternalRequest, respon
     const side = sideOf(context) orelse return;
     const info = requestInfo(side, request.request_id) orelse return;
     var head = Head.of(side.allocator, response) catch return;
-    head.connection = info.answered.take();
+    info.answered.giveTo(&head);
     if (info.redirect) |*old| old.deinit(side.allocator);
     info.redirect = head;
     info.redirect_extra_info = info.extra_info;
@@ -708,7 +709,7 @@ fn responseReceived(context: *anyopaque, request: *const InternalRequest, respon
     if (sessions.isEmpty()) return;
     var head = Head.answering(side.allocator, request, response) catch return;
     defer head.deinit(side.allocator);
-    if (info) |i| head.connection = i.answered.take();
+    if (info) |i| i.answered.giveTo(&head);
     var id_buffer: [48]u8 = undefined;
     var loader_buffer: [32]u8 = undefined;
     var frame_buffer: [32]u8 = ids.frameId(side.token, who.frame).text;
@@ -772,11 +773,11 @@ fn eventSourceMessage(context: *anyopaque, request: *const InternalRequest, mess
 fn loadingFinished(context: *anyopaque, request: *const InternalRequest, encoded_length: u64) void {
     const side = sideOf(context) orelse return;
     const who = attributed(side, request) orelse return endRequest(side, request.request_id);
-    const head_size: u64 = if (requestInfo(side, request.request_id)) |info| info.answered.head_size else 0;
+    const came = if (requestInfo(side, request.request_id)) |info| info.answered.total(encoded_length) else encoded_length;
     endRequest(side, request.request_id);
     var id_buffer: [48]u8 = undefined;
     // Served from Blink's memory cache: nothing came over any wire.
-    const reported_length: u64 = if (isStaticData(request)) 0 else head_size + encoded_length;
+    const reported_length: u64 = if (isStaticData(request)) 0 else came;
     var sessions = sessionsWith(side, who.tab, "Network");
     while (sessions.next()) |s| {
         if (s.states.Network.resources) |*res| res.finished(request.request_id);
