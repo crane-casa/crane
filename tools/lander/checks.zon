@@ -16,7 +16,7 @@
 .{
     .{
         .name = "tests",
-        .command = "zig build test -Dstrip-tests -Dlaunch-seed=random -j10 --summary line",
+        .command = "zig build test -Dtools-tests=false -Dstrip-tests -Dlaunch-seed=random -j10 --summary line",
         .retry = "zig build crane-check lints -j4 --summary line",
         .minutes = 90,
     },
@@ -27,6 +27,15 @@
         .command = "zig build check-cross-links -Dtarget=x86_64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -j2 --summary line && zig build check-cross-links -Dtarget=aarch64-linux-gnu.2.31 -Dcpu=baseline -Dchannel=nightly -fqemu -j2 --summary line",
         .minutes = 60,
     },
+
+    // What `test` leaves out above: a fifth of its work, and nearly nobody's.
+    .{
+        .name = "tools",
+        .command = "zig build test-tools -Dstrip-tests -Dlaunch-seed=random -j5 --summary line",
+        .when = .{ .paths = .{ "tools/**", "tests/wpt_runner/**", "build.zig", "build.zig.zon", "src/**_build*.zig", "src/runtime/engines/*/build/**" } },
+        .minutes = 60,
+    },
+    .{ .name = "tools-of-all", .command = "zig build test-tools -Dstrip-tests -Dlaunch-seed=random -j5 --summary line", .stands = .behind, .within = 3, .minutes = 60 },
 
     .{ .name = "web", .program = "web", .retry_program = "web-file", .stands = .behind, .within = 3, .minutes = 240 },
     .{
