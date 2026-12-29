@@ -1914,12 +1914,13 @@ pub const Browser = struct {
     /// its navigable's own navigate with no source document. The navigation
     /// runs as tasks of the loop: run it to see the new document.
     /// error.InvalidUrl for a `url` the basic URL parser does not take as an
-    /// absolute URL: nothing is navigated.
+    /// absolute URL: nothing is navigated. error.NavigationAborted for one that
+    /// is there to make the page crash (`crashesAt`).
     pub fn navigateTraversable(self: *Browser, id: u64, url: []const u8) !void {
         const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
         const serialized = serializedUrl(self.allocator, url) orelse return error.InvalidUrl;
         defer self.allocator.free(serialized);
-        if (self.crashesAt(serialized)) return;
+        if (self.crashesAt(serialized)) return error.NavigationAborted;
         if (self.hostContextOf(bc)) |ctx| return ctx.navigate(serialized);
         const integration = integrationOf(bc) orelse return error.NoSuchTraversable;
         // A "browser UI" navigation: no sourceDocument, the user's own

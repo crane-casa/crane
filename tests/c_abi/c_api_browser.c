@@ -387,7 +387,7 @@ CRANE_C_CASE(browser_crashes_where_it_is_asked_to) {
     CHECK_STR(json, "{\"type\":\"string\",\"value\":\"b\"}");
     CHECK(crane_c_find(events, CRANE_EVENT_CRASHED, 0, 0) < 0);
 
-    CHECK(crane_tab_navigate(b, tab, "chrome://crash", CRANE_READY_COMPLETE, NULL) != CRANE_OK);
+    CHECK_STATUS(crane_tab_navigate(b, tab, "chrome://crash", CRANE_READY_COMPLETE, NULL), CRANE_ERR_NAVIGATION_FAILED);
     long crashed = crane_c_wait(events, CRANE_EVENT_CRASHED, 0, 0);
     CHECK_MSG(crashed >= 0, "no CRANE_EVENT_CRASHED");
     crane_c_event e = crane_c_event_at(events, (size_t)crashed);
