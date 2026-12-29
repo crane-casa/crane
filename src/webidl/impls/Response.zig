@@ -116,7 +116,17 @@ pub fn installHooks() void {
         .body_used = &bodyUsedOf,
         .body_consume = &bodyConsume,
         .body_text_stream = &bodyTextStream,
+        .body_check = &bodyCheck,
+        .body_take_now = &bodyTakeNow,
     });
+}
+
+fn bodyCheck(instance: *runtime.Instance) error{TypeError}!void {
+    return fetch_body.checkUsable(bodyOwner(instance) orelse return);
+}
+
+fn bodyTakeNow(instance: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?[]u8 {
+    return fetch_body.takeNow(bodyOwner(instance) orelse return null, allocator);
 }
 
 fn bodyTextStream(instance: *runtime.Instance) anyerror!*runtime.Instance {

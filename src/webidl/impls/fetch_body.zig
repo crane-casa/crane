@@ -947,6 +947,35 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
     return js.toReturnOwned(promise);
 }
 
+/// `consume` in the call itself: the bytes of this's body, OWNED (`allocator`),
+/// where all of them are here and script never asked for its stream. The body
+/// is as any method leaves it. Null: something is still to come, or there is a
+/// reason to fail with, and `consume` says so.
+///
+/// For who waits for nothing else before it goes on (Cache's put()): a method's
+/// promise settles in a task, and a page that goes has none any more.
+pub fn takeNow(o: Owner, allocator: std.mem.Allocator) std.mem.Allocator.Error!?[]u8 {
+    const body = o.body orelse return null;
+    if (o.stream.* != null or body.lazy != null or body.upload_relay != null or body.isUsed()) return null;
+    if (o.kind.rejection) |rejection| {
+        const realm = js.Realm.of(o.instance) catch return null;
+        if (rejection(o.instance, realm)) |reason| {
+            js.dispose(reason);
+            return null;
+        }
+    }
+    if (body.pipe) |pipe| {
+        if (pipe.state != .closed) return null;
+        try body.settlePipe();
+    }
+    const same = body.allocator.ptr == allocator.ptr and body.allocator.vtable == allocator.vtable;
+    const bytes = if (same) try body.takeBytes() else try allocator.dupe(u8, body.getBytes());
+    body.markUsed();
+    // Nothing reads a used body's bytes.
+    body.data.clearAndFree(body.allocator);
+    return bytes;
+}
+
 /// The signal the object of `body` follows is aborted with `reason`
 /// (BORROWED): a method that reads the body with no stream made (`consume`)
 /// fails with it, as it would when the stream it read was errored. A read
