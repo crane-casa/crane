@@ -81,6 +81,10 @@ pub const Verdict = enum {
     fail,
     order_dependent,
     flaky,
+    /// FLAKY once, and then it passed alone every one of many times
+    /// (`Options.chance_runs`): what it says is a bug to file, and no reason to
+    /// run the whole suite again.
+    chance,
     /// Never ran (the launcher was stopped).
     not_run,
     /// The launcher could not run it, or could not finish classifying it:
@@ -95,6 +99,7 @@ pub const Verdict = enum {
             .fail => "FAIL",
             .order_dependent => "ORDER-DEPENDENT",
             .flaky => "FLAKY",
+            .chance => "CHANCE",
             .not_run => "NOT-RUN",
             .launcher_error => "LAUNCHER-ERROR",
         };
@@ -177,6 +182,9 @@ pub const TestRecord = struct {
     alone: [max_alone_runs]Status = undefined,
     alone_len: u8 = 0,
     replay: ?Status = null,
+    /// The runs alone after a FLAKY verdict (`Options.chance_runs`), and how many passed.
+    chance_runs: u32 = 0,
+    chance_ok: u32 = 0,
     verdict: Verdict = .not_run,
 
     pub fn aloneRuns(r: *const TestRecord) []const Status {
@@ -187,6 +195,9 @@ pub const TestRecord = struct {
 pub const Options = struct {
     jobs: u32 = 1,
     alone_runs: u8 = 2,
+    /// How often a FLAKY test runs alone once more before its verdict, several at once,
+    /// each time that it passes. 0: FLAKY stands.
+    chance_runs: u32 = 0,
     /// Called (under a lock) as each test's verdict becomes known, for
     /// progress output. Optional.
     on_verdict: ?*const fn (ctx: ?*anyopaque, test_index: u32, record: *const TestRecord) void = null,
@@ -442,6 +453,8 @@ pub const Run = struct {
         fail: u32 = 0,
         order_dependent: u32 = 0,
         flaky: u32 = 0,
+        /// Not among the bad ones: told, and filed.
+        chance: u32 = 0,
         not_run: u32 = 0,
         launcher_error: u32 = 0,
 
@@ -458,6 +471,7 @@ pub const Run = struct {
             .fail => c.fail += 1,
             .order_dependent => c.order_dependent += 1,
             .flaky => c.flaky += 1,
+            .chance => c.chance += 1,
             .not_run => c.not_run += 1,
             .launcher_error => c.launcher_error += 1,
         };
@@ -683,6 +697,65 @@ test "fails once, passes alone and after its prefix: FLAKY" {
     const rec = h.run.records[2];
     try testing.expectEqual(Verdict.flaky, rec.verdict);
     try testing.expectEqual(@as(?Status, .pass), rec.replay);
+}
+
+test "FLAKY once, and then it passes alone every time that it is asked: CHANCE, which fails no run" {
+    for ([_]u32{ 1, 4 }) |jobs| {
+        var h: Harness = undefined;
+        try h.init(twoFailsOnce, 9, .{ .seed = 1, .shuffle = false, .batch_size = 3 }, .{ .jobs = jobs, .chance_runs = 20 });
+        defer h.deinit();
+        try h.run.execute();
+        const rec = h.run.records[2];
+        try testing.expectEqual(Verdict.chance, rec.verdict);
+        try testing.expectEqual(20, rec.chance_runs);
+        try testing.expectEqual(20, rec.chance_ok);
+        const c = h.run.counts();
+        try testing.expectEqual(1, c.chance);
+        try testing.expectEqual(8, c.pass);
+        try testing.expectEqual(0, c.bad());
+        // Its first run, twice alone, behind the two before it, and the twenty.
+        try testing.expectEqual(24, h.fake.attempts[2].load(.monotonic));
+    }
+}
+
+fn twoFailsAgain(_: *Fake, t: u32, _: []const u32, attempt: u32) Status {
+    return if (t == 2 and (attempt == 0 or attempt == 9)) .fail else .pass;
+}
+
+test "one failure among the many runs alone, and it stays FLAKY; the runs left are not asked for" {
+    var h: Harness = undefined;
+    try h.init(twoFailsAgain, 5, .{ .seed = 1, .shuffle = false, .batch_size = 0 }, .{ .jobs = 1, .chance_runs = 20 });
+    defer h.deinit();
+    try h.run.execute();
+    const rec = h.run.records[2];
+    try testing.expectEqual(Verdict.flaky, rec.verdict);
+    try testing.expectEqual(6, rec.chance_runs);
+    try testing.expectEqual(5, rec.chance_ok);
+    try testing.expectEqual(1, h.run.counts().bad());
+}
+
+fn twoCrashesOnce(_: *Fake, t: u32, _: []const u32, attempt: u32) Status {
+    return if (t == 2 and attempt == 0) .crash else .pass;
+}
+
+fn twoLeaksOnce(_: *Fake, t: u32, _: []const u32, attempt: u32) Status {
+    return if (t == 2 and attempt == 0) .leak else .pass;
+}
+
+test "a crash and a leak are never chance, nor what fails alone or behind the tests before it" {
+    for ([_]struct { *const fn (*Fake, u32, []const u32, u32) Status, u32, Verdict }{
+        .{ twoCrashesOnce, 2, .flaky },
+        .{ twoLeaksOnce, 2, .flaky },
+        .{ zeroAlternates, 0, .flaky },
+        .{ fourNeedsAFreshProcess, 4, .order_dependent },
+    }) |case| {
+        var h: Harness = undefined;
+        try h.init(case[0], 6, .{ .seed = 1, .shuffle = false, .batch_size = 0 }, .{ .jobs = 1, .chance_runs = 20 });
+        defer h.deinit();
+        try h.run.execute();
+        try testing.expectEqual(case[2], h.run.records[case[1]].verdict);
+        try testing.expectEqual(0, h.run.records[case[1]].chance_runs);
+    }
 }
 
 /// Test 0 fails on every even attempt.

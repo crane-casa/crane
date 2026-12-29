@@ -125,7 +125,7 @@ pub fn statusOf(v: sched.Verdict) TestResults.Status {
     return switch (v) {
         .pass => .pass,
         .skip, .launcher_error => .skip,
-        .fail, .order_dependent, .flaky, .not_run => .fail,
+        .fail, .order_dependent, .flaky, .chance, .not_run => .fail,
     };
 }
 
@@ -522,6 +522,11 @@ test "a session the build runner asks for no test runs nothing: every selected t
     try testing.expectEqual(@as(u32, 3), c.not_run);
     try testing.expectEqual(@as(u32, 0), c.pass);
     try testing.expectEqual(@as(u32, 0), run.processes.load(.monotonic));
+}
+
+test "CHANCE is printed as a failure is, and answered pass" {
+    try testing.expectEqual(TestResults.Status.fail, statusOf(.chance));
+    try testing.expectEqual(TestResults.Status.pass, answerOf(.chance, false));
 }
 
 test "statusOf: only PASS passes; SKIP and LAUNCHER-ERROR skip" {

@@ -440,6 +440,19 @@ test "a failure whose classification the launcher could not finish: its runs, th
     );
 }
 
+test "a verdict of chance says how often it passed alone" {
+    var rec: sched.TestRecord = .{ .batch = 3, .position = 4, .first = .timeout, .ran = true, .alone_len = 2, .replay = .pass, .chance_runs = 20, .chance_ok = 20, .verdict = .chance };
+    rec.alone[0] = .pass;
+    rec.alone[1] = .pass;
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try writeVerdictBlock(&aw.writer, "x.test.it", &rec, 0x1f, null);
+    try testing.expect(std.mem.startsWith(u8, aw.written(), "CHANCE x.test.it (first run: timeout, batch 3 position 4, seed 0x1f; alone: pass pass; after the tests before it in its process (from position 0): pass; alone again: 20 of 20)\n"));
+    aw.clearRetainingCapacity();
+    try writeLine(&aw.writer, "x.test.it", 7, &rec, 0x1f);
+    try testing.expect(std.mem.find(u8, aw.written(), "\"status\":\"CHANCE\",\"first\":\"timeout\",\"alone\":[\"pass\",\"pass\"],\"replay\":\"pass\",\"chance\":[20,20],\"batch\":3") != null);
+}
+
 test "the launcher errors of a run, once, grouped by cause, with the tests they hit" {
     var aw: std.Io.Writer.Allocating = .init(testing.allocator);
     defer aw.deinit();

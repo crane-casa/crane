@@ -96,6 +96,8 @@ const Args = struct {
     timeout_s: u32 = 60,
     slow_factor: u32 = 4,
     alone_runs: u8 = 2,
+    /// `--chance-runs=R` (scheduler.Options.chance_runs).
+    chance_runs: u32 = 0,
     only_batch: ?u32 = null,
     /// `--filter=PATTERN`, repeatable: run-time selection (filter.zig) - a
     /// test runs when any pattern matches its whole name (`*`: any run of
@@ -242,6 +244,8 @@ const Args = struct {
                 a.tsan_symbolizer = v;
             } else if (std.mem.eql(u8, arg, "--many-browsers")) {
                 a.many_browsers = true;
+            } else if (value(arg, "--chance-runs=")) |v| {
+                a.chance_runs = try std.fmt.parseUnsigned(u32, v, 10);
             } else if (value(arg, "--alone=")) |v| {
                 try alone.append(arena, .{ .name = v });
             } else if (value(arg, "--alone-reason=")) |v| {
@@ -416,6 +420,9 @@ const usage =
     \\  --child-env=NAME=VALUE  set NAME in every process the launcher starts (repeatable)
     \\  --many-browsers   the many-Browsers variant: every test runs beside a busy Browser on another
     \\                    thread (CRANE_TEST_MANY_BROWSERS=1; the Crane test runner starts it)
+    \\  --chance-runs=R   a FLAKY test - it failed or timed out once, and passed alone and after the tests before
+    \\                    it - runs alone R times more, several at once; when all pass its verdict is CHANCE,
+    \\                    printed and counted, and no failure (default 0: FLAKY stands)
     \\  --alone=NAME      with --many-browsers: a test (full name) that needs its process to itself runs in
     \\                    one of its own with no busy Browser, and the run names it; each needs the
     \\  --alone-reason=R  that follows it: why (printed with it)
@@ -467,6 +474,7 @@ test "args: options, defaults, and errors" {
     try std.testing.expect(!a.shuffle);
     try std.testing.expectEqual(@as(u32, 5), a.timeout_s);
     try std.testing.expectEqual(@as(u8, 3), a.alone_runs);
+    try std.testing.expectEqual(20, (try Args.parse(arena, &.{ "x", "--chance-runs=20" })).chance_runs);
     try std.testing.expectEqual(@as(?u32, 2), a.only_batch);
     try std.testing.expectEqual(@as(usize, 1), a.filters.len);
     try std.testing.expectEqualStrings("css", a.filters[0]);
@@ -1001,6 +1009,7 @@ pub fn main(init: std.process.Init) !void {
     var run = try sched.Run.init(gpa, io, &plan, md.names.len, executor.executor(), .{
         .jobs = jobs,
         .alone_runs = args.alone_runs,
+        .chance_runs = args.chance_runs,
         .on_verdict = if (args.listen) server_mod.Session.onVerdict else Printer.onVerdict,
         .on_verdict_ctx = if (args.listen) @ptrCast(&session) else @ptrCast(&printer),
         .on_progress = if (args.listen) null else Printer.onProgress,
@@ -1241,6 +1250,8 @@ test "exit status: a launcher error fails the run in server mode too, where a te
     try testing.expectEqual(@as(u8, 1), exitStatus(false, false, .{ .pass = 3, .fail = 1 }, 0));
     try testing.expectEqual(@as(u8, 1), exitStatus(false, false, .{ .pass = 3, .launcher_error = 1 }, 0));
     try testing.expectEqual(@as(u8, 0), exitStatus(false, false, .{ .pass = 3, .skip = 1 }, 0));
+    // Chance is told, and fails nothing.
+    try testing.expectEqual(@as(u8, 0), exitStatus(false, false, .{ .pass = 3, .chance = 1 }, 0));
     // Report-only: only the launcher's own failure fails.
     try testing.expectEqual(@as(u8, 0), exitStatus(false, true, .{ .pass = 3, .fail = 1, .flaky = 2 }, 0));
     try testing.expectEqual(@as(u8, 0), exitStatus(true, true, .{ .pass = 3 }, 1));
