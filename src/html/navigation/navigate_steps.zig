@@ -102,12 +102,38 @@ pub fn matchesAboutSrcdoc(url: []const u8) bool {
 /// page (GitHub #2027): Chrome shows its own page, Firefox has `about:newtab`, and Safari no address
 /// for one.
 pub fn isNewTabPage(url: []const u8) bool {
+    const page = chromePageOf(url) orelse return false;
+    return std.ascii.eqlIgnoreCase(page, "newtab") or std.ascii.eqlIgnoreCase(page, "new-tab-page");
+}
+
+/// Which page of the browser's own `url` names: `chrome://<page>`, or `chrome://<page>/`, whatever its
+/// query and fragment. Null: `url` is no such address.
+fn chromePageOf(url: []const u8) ?[]const u8 {
     const prefix = "chrome://";
-    if (!std.mem.startsWith(u8, url, prefix)) return false;
+    if (!std.mem.startsWith(u8, url, prefix)) return null;
     const end = std.mem.indexOfAnyPos(u8, url, prefix.len, "?#") orelse url.len;
     const at = url[prefix.len..end];
-    const host = if (std.mem.endsWith(u8, at, "/")) at[0 .. at.len - 1] else at;
-    return std.ascii.eqlIgnoreCase(host, "newtab") or std.ascii.eqlIgnoreCase(host, "new-tab-page");
+    return if (std.mem.endsWith(u8, at, "/")) at[0 .. at.len - 1] else at;
+}
+
+/// How a page ends that is sent to an address which is there to end it (`crashAddress`).
+pub const AskedCrash = enum {
+    /// As by a fault of its own.
+    crash,
+    /// As by somebody who ends its process.
+    kill,
+};
+
+/// `chrome://crash` and `chrome://kill`: what a page's user or a client sends it to, to see what becomes
+/// of a page that crashes (GitHub #1308). Playwright's, Puppeteer's and Selenium's own tests do. No
+/// specification has them. They are Chrome's (its blink::IsRendererDebugURL); Firefox has
+/// `about:crashcontent`, and Safari no address for it. A page's own script gets to neither, as in
+/// Chrome and Firefox: the scheme is no fetch scheme. Null: `url` is no such address.
+pub fn crashAddress(url: []const u8) ?AskedCrash {
+    const page = chromePageOf(url) orelse return null;
+    if (std.ascii.eqlIgnoreCase(page, "crash")) return .crash;
+    if (std.ascii.eqlIgnoreCase(page, "kill")) return .kill;
+    return null;
 }
 
 /// HTML "requires storing the policy container in history": "1. If url's

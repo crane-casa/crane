@@ -530,8 +530,8 @@ pub const RemoteRenderer = struct {
                 2, 9, 15 => "killed",
                 else => "crashed",
             }, .code = how.code },
-            // Its script had no memory left: that is all its process ends itself for.
-            .exited => if (how.code == @import("renderer_process.zig").crashed_exit) .{} else .{ .status = if (how.code == 0) "normal" else "abnormal", .code = how.code },
+            // Its script had no memory left, or somebody asked for the crash: that is all its process ends itself for.
+            .exited => if (@import("renderer_process.zig").crashOf(how.code)) |reason| .of(reason) else .{ .status = if (how.code == 0) "normal" else "abnormal", .code = how.code },
             .unknown => .{},
         };
     }

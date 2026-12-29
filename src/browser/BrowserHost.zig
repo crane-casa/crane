@@ -513,7 +513,20 @@ pub const BrowserHost = struct {
     pub fn endPages(self: *BrowserHost) void {
         invariant.assert(!self.isBrowserThread(), @src());
         _ = self.pages_asked_ns.cmpxchgStrong(0, @max(platform.monotonicNow().ns, 1), .release, .monotonic);
-        if (!self.script_abort.kill()) return;
+        self.killPages(null);
+    }
+
+    /// The Browser's pages crash, for a client asks for it (`reason`; CDP's Page.crash, GitHub #1308):
+    /// as `endPages`, wherever their script stands, but the listeners hear of a crash (`crashed`), as of
+    /// one at the memory limit. Any thread but the Browser's; returns at once.
+    pub fn crashPages(self: *BrowserHost, reason: Browser.CrashReason) void {
+        invariant.assert(!self.isBrowserThread(), @src());
+        self.killPages(reason);
+    }
+
+    /// Null: no crash.
+    fn killPages(self: *BrowserHost, crash_of: ?Browser.CrashReason) void {
+        if (!self.script_abort.kill(crash_of)) return;
         // A pause the Browser's thread waits in - a dialog, the debugger, a
         // CPU throttle's debt - ends now: it reads the agent killed.
         {
@@ -1423,7 +1436,7 @@ pub const BrowserHost = struct {
         // and so may the host's kill (`endPages`).
         if (b.agent) |agent| {
             self.script_abort.publish(agent, loop.browser_clock, &loop.tasks_ended);
-            self.script_abort.publishKill(&b.agent_host.killed);
+            self.script_abort.publishKill(&b.agent_host.killed, &b.agent_host.crash_asked);
             // What the thread waits in with a script of its own on the stack
             // ends with the script.
             self.script_abort.blocking.aborted = .{ .context = &self.script_abort, .ask = ScriptAbort.abortsWaiting };
@@ -1895,6 +1908,8 @@ pub const ScriptAbort = struct {
     /// every task boundary. Published with the agent by a host that may kill
     /// it (BrowserHost); retired with it. Under `lock`.
     killed: ?*std.atomic.Value(bool) = null,
+    /// Its AgentHost.crash_asked, which `kill` sets before that for a crash.
+    crash_asked: ?*std.atomic.Value(u8) = null,
     /// What a script of the agent waits in while nothing else of it runs: a
     /// synchronous XMLHttpRequest's answer. No interrupt reaches the thread
     /// there, so each request and the kill wake it (GitHub #1820).
@@ -1942,11 +1957,12 @@ pub const ScriptAbort = struct {
     }
 
     /// The Browser's thread, after `publish`: the agent's host's killed
-    /// flag, for `kill`.
-    pub fn publishKill(self: *ScriptAbort, killed: *std.atomic.Value(bool)) void {
+    /// flag and its `crash_asked`, for `kill`.
+    pub fn publishKill(self: *ScriptAbort, killed: *std.atomic.Value(bool), crash_asked: *std.atomic.Value(u8)) void {
         self.acquire();
         defer self.release();
         self.killed = killed;
+        self.crash_asked = crash_asked;
     }
 
     /// The Browser's thread, before its agent goes: no request reaches it
@@ -1956,6 +1972,7 @@ pub const ScriptAbort = struct {
         defer self.release();
         self.agent = null;
         self.killed = null;
+        self.crash_asked = null;
         self.clock = .real;
         self.tasks = null;
         self.count = 0;
@@ -1966,12 +1983,13 @@ pub const ScriptAbort = struct {
     /// then the engine's kill (engine.killAgent), which ends the script
     /// running now and every later one. On an engine without agent_kill,
     /// the running script is aborted (abortRunningScript) and the loop stops
-    /// at its next task boundary. False when there is no agent (not yet, or
-    /// no more): nothing was done.
-    pub fn kill(self: *ScriptAbort) bool {
+    /// at its next task boundary. `crash_of`: it is a crash, for that reason.
+    /// False when there is no agent (not yet, or no more): nothing was done.
+    pub fn kill(self: *ScriptAbort, crash_of: ?Browser.CrashReason) bool {
         self.acquire();
         defer self.release();
         const agent = self.agent orelse return false;
+        if (crash_of) |reason| if (self.crash_asked) |asked| asked.store(@as(u8, @backingInt(reason)) + 1, .release);
         if (self.killed) |flag| flag.store(true, .release);
         self.count = 0;
         if (comptime engine.capabilities.agent_kill != .unsupported) {

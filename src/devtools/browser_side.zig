@@ -155,9 +155,25 @@ pub const CrashKeep = struct {
     jar_owned: bool = false,
     /// How it ended, in the words of `Target.targetCrashed`.
     end: End = .{},
+    /// Why a Browser of this process crashed.
+    reason: CrashReason = .out_of_memory,
+
+    pub const CrashReason = host_bridge.Browser.CrashReason;
 
     /// A Browser that reached its memory limit, as a renderer of Chrome's that did.
-    pub const End = struct { status: []const u8 = "crashed", code: i32 = 5 };
+    pub const End = struct {
+        status: []const u8 = "crashed",
+        code: i32 = 5,
+
+        /// The signals that Chrome 160's renderer ends by for each (December 28, 2026, on Linux).
+        pub fn of(reason: CrashReason) End {
+            return switch (reason) {
+                .out_of_memory, .by_command => .{},
+                .at_crash_address => .{ .code = 11 },
+                .at_kill_address => .{ .status = "killed", .code = 15 },
+            };
+        }
+    };
 
     pub const Session = struct { line: u64, kept: page_domains.Kept };
 
@@ -177,7 +193,8 @@ pub const CrashKeep = struct {
     /// Browser thread, the Browser crashed: what it keeps.
     pub fn make(allocator: Allocator, browser: *host_bridge.Browser) ?*CrashKeep {
         const self = allocator.create(CrashKeep) catch return null;
-        self.* = .{ .allocator = allocator };
+        const reason = browser.crashed().?;
+        self.* = .{ .allocator = allocator, .end = .of(reason), .reason = reason };
         const listed: ?[]host_bridge.TabInfo = host_bridge.listTabs(browser, allocator) catch null;
         defer if (listed) |tabs| host_bridge.freeTabs(allocator, tabs);
         for (listed orelse &.{}) |t| {

@@ -166,6 +166,7 @@ const CBrowser = struct {
                 out.kind = @backingInt(EventKind.crashed);
                 out.detail = switch (crash.reason) {
                     .out_of_memory => @backingInt(CrashReason.out_of_memory),
+                    .by_command, .at_crash_address, .at_kill_address => @backingInt(CrashReason.asked),
                 };
             },
             .window_open => |opened| {
