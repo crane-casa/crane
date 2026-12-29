@@ -76,6 +76,49 @@ pub const Slowest = struct {
     }
 };
 
+/// What a test took of the time that it may take: a test declared slow may take longer.
+pub const Time = struct {
+    test_index: u32,
+    ns: u64,
+    limit_ns: u64,
+
+    fn isNearer(_: void, a: Time, b: Time) bool {
+        return @as(u128, a.ns) * b.limit_ns > @as(u128, b.ns) * a.limit_ns;
+    }
+};
+
+/// Names every test that took more than a third of its limit, the nearest to it first. With more
+/// beside it on the machine such a test runs into the limit, and its suite fails for that alone
+/// (GitHub #2202): it does less in one run, or is declared slow with the reason
+/// (`SuiteConfig.slow`), before it does.
+pub fn writeNearLimits(arena: std.mem.Allocator, w: *std.Io.Writer, names: []const []const u8, times: []const Time) (std.mem.Allocator.Error || std.Io.Writer.Error)!void {
+    var near: std.ArrayList(Time) = .empty;
+    for (times) |t| if (t.ns > t.limit_ns / 3) try near.append(arena, t);
+    std.mem.sort(Time, near.items, {}, Time.isNearer);
+    for (near.items) |t| try w.print("  near its limit: {d:.1} s of {d}: {s}\n", .{ @as(f64, @floatFromInt(t.ns)) / std.time.ns_per_s, t.limit_ns / std.time.ns_per_s, names[t.test_index] });
+}
+
+test "every test that took more than a third of its limit is named with it, the nearest first" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const s = std.time.ns_per_s;
+    const names = [_][]const u8{ "a.test.a third", "a.test.a little more", "a.test.slow, and far from it", "a.test.over it", "a.test.slow, and near it" };
+    var aw: std.Io.Writer.Allocating = .init(state.allocator());
+    try writeNearLimits(state.allocator(), &aw.writer, &names, &.{
+        .{ .test_index = 0, .ns = 100 * s, .limit_ns = 300 * s },
+        .{ .test_index = 1, .ns = 101 * s, .limit_ns = 300 * s },
+        .{ .test_index = 2, .ns = 400 * s, .limit_ns = 1200 * s },
+        .{ .test_index = 3, .ns = 300 * s + s / 10, .limit_ns = 300 * s },
+        .{ .test_index = 4, .ns = 500 * s, .limit_ns = 1200 * s },
+    });
+    try testing.expectEqualStrings(
+        \\  near its limit: 300.1 s of 300: a.test.over it
+        \\  near its limit: 500.0 s of 1200: a.test.slow, and near it
+        \\  near its limit: 101.0 s of 300: a.test.a little more
+        \\
+    , aw.written());
+}
+
 test "the ten slowest tests are named, the slowest first, and how many more there are" {
     const names = try testing.allocator.alloc([]const u8, 14);
     defer testing.allocator.free(names);

@@ -587,6 +587,12 @@ const html_tsan_skip = [_]DeclaredTest{
 };
 
 const html_slow = [_][]const u8{
+    // GitHub #2202, December 2026: fixed steps, each of which every collection, element or drawing has to answer
+    // for. Alone they take 34, 35 and 29 s of a processor; in a whole run beside many builds the
+    // first ran into 300 s, and the others took 209 and 184 s.
+    "bst598_root_variable_test.test.bst598 root variable: every element answers what a copy of it made after the write answers",
+    "bind621_name_answers_test.test.every kind of collection answers for its elements' names after every change of the page, in any order",
+    "parse2_kept_drawing_test.test.what a drawing that is read again says is true after every kind of change (GitHub #1096)",
     // 74.6, 78.9 and 50.4 s: 300,000 live ranges; two Browsers churning.
     "rangeuaf_live_range_walk_test.test.removing a node after 300,000 ranges were made in it moves every live range it holds",
     "rangeuaf_live_range_walk_test.test.splitting text after 300,000 ranges were made in it moves every live range it holds",
