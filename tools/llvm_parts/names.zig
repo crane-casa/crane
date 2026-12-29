@@ -9,8 +9,7 @@
 //!
 //! - of a structure: of the name that it is in; where several are in one of that name, of what
 //!   each has, and if need be of the code of its functions. Those of which nothing is different
-//!   are counted. A function that the program does not have, and something that stands in it
-//!   does, is one to its number;
+//!   are counted. A function with a structure in it is one to the names of what that has;
 //! - of a function: of its own code. What that names is in the sum by its name, another
 //!   copy by its name and type alone, so that a change of one does not change the names of
 //!   those that call it. The line and the column that `@src()` gives are not in the sum: one
@@ -75,6 +74,16 @@ const Number = struct {
         var at = self.from;
         while (at > 0 and (std.ascii.isAlphanumeric(name[at - 1]) or name[at - 1] == '_')) at -= 1;
         return name[at..self.to];
+    }
+
+    /// Whether it is the number of what something else in the name stands in: of a structure, or of
+    /// a function with a structure in it, `main.visit__func_12.Walk.each`. The name does not say more
+    /// of that function than where it is: a compiler that stays makes it anew after a change, with
+    /// another number, and keeps the structure by the name that it had.
+    fn isOfPlace(self: Number, name: []const u8) bool {
+        if (self.kind != .function) return self.kind == .structure;
+        const rest = name[self.to..];
+        return std.mem.startsWith(u8, rest, "__") or (rest.len > 1 and rest[0] == '.' and (std.ascii.isAlphabetic(rest[1]) or rest[1] == '_' or rest[1] == '@'));
     }
 
     /// The name that it is in, up to the digits.
@@ -313,9 +322,7 @@ const Namer = struct {
         for (s.named.items, 0..) |n, value| if (n.private and s.lives(value)) {
             const name = try self.nameOf(value);
             if (try self.classOf(value) == .copy) try self.functions.put(self.memory, ownNumber(name).?.run(name), @intCast(value));
-        };
-        for (s.named.items, 0..) |n, value| if (n.private and s.lives(value)) {
-            try self.learnStructures(.{ .id = @intCast(value), .a_type = false, .name = try self.nameOf(value) });
+            try self.learnStructures(.{ .id = @intCast(value), .a_type = false, .name = name });
         };
         for (s.types.at.items, 0..) |at, id| {
             const fields = try s.again(&s.types, at);
@@ -326,23 +333,11 @@ const Namer = struct {
         }
     }
 
-    /// Whether it is the number of something that others stand in and that has no code here: a
-    /// structure, or a function that the program does not have. A compiler that stays makes a
-    /// generic function anew after a change, with another number, and keeps what stood in it, a
-    /// structure and its functions, by the name that it had.
-    fn isOfStructure(self: *const Namer, number: Number, name: []const u8) bool {
-        return switch (number.kind) {
-            .structure => true,
-            .function => !self.functions.contains(number.run(name)),
-            .constant => false,
-        };
-    }
-
     fn learnStructures(self: *Namer, of: OfStructure) Error!void {
         var from: usize = 0;
         var has = false;
         while (Number.next(of.name, from)) |number| : (from = number.to) {
-            if (!self.isOfStructure(number, of.name)) continue;
+            if (!number.isOfPlace(of.name)) continue;
             has = true;
             const run = number.run(of.name);
             const known = try self.structures.getOrPut(self.memory, run);
@@ -375,7 +370,7 @@ const Namer = struct {
             for (self.of_structures.items) |of| {
                 var is: u64 = 0;
                 var from: usize = 0;
-                while (Number.next(of.name, from)) |number| : (from = number.to) if (self.isOfStructure(number, of.name)) {
+                while (Number.next(of.name, from)) |number| : (from = number.to) if (number.isOfPlace(of.name)) {
                     const structure = self.structures.getPtr(number.run(of.name)).?;
                     if (structure.told) continue;
                     if (is == 0) is = try self.sumOfWhatItHas(of, round > 0);
@@ -459,7 +454,7 @@ const Namer = struct {
         var from: usize = 0;
         while (Number.next(name, from)) |number| : (from = number.to) {
             try text.appendSlice(self.memory, name[from..number.from]);
-            const is = if (known) self.structures.get(number.run(name)) else null;
+            const is = if (known and number.isOfPlace(name)) self.structures.get(number.run(name)) else null;
             if (is) |of| writeDigits(try text.addManyAsSlice(self.memory, digits_of_number), of.number) else try text.append(self.memory, '0');
         }
         try text.appendSlice(self.memory, name[from..]);
@@ -583,6 +578,11 @@ const Namer = struct {
         return if (fields.len == 2) fields[1] & std.math.maxInt(u32) else 0;
     }
 
+    /// The structure, or the function with one in it, that this number is of; null for any other.
+    fn placeIn(self: *const Namer, number: Number, name: []const u8) ?Structure {
+        return if (number.isOfPlace(name)) self.structures.get(number.run(name)) else null;
+    }
+
     /// Leaves the number of a function out of a text and names the function, if `names`; that of a
     /// structure is the new one. False when it has none.
     fn nameInText(self: *Namer, letters: []u64, names: bool) Error!bool {
@@ -599,13 +599,13 @@ const Namer = struct {
         while (Number.next(text, from)) |number| : (from = number.to) {
             const of = letters[number.from..number.to];
             const run = number.run(text);
-            if (self.functions.get(run)) |function| {
-                if (names) try self.others.append(self.memory, function);
-                @memset(of, '0');
-            } else if (self.structures.get(run)) |is| {
+            if (self.placeIn(number, text)) |is| {
                 const digits = try self.memory.alloc(u8, of.len);
                 writeDigits(digits, is.number);
                 for (of, digits) |*letter, digit| letter.* = digit;
+            } else if (self.functions.get(run)) |function| {
+                if (names) try self.others.append(self.memory, function);
+                @memset(of, '0');
             } else continue;
             found = true;
         }
@@ -971,7 +971,7 @@ const Namer = struct {
                 try text.appendSlice(arena, was[from..number.from]);
                 const run = number.run(was);
                 const own = number.kind != .structure and number.to == was.len and self.numbers[value] != 0;
-                const is = if (own) self.numbers[value] else if (self.functions.get(run)) |function| self.numbers[function] else if (self.structures.get(run)) |structure| structure.number else 0;
+                const is = if (own) self.numbers[value] else if (self.placeIn(number, was)) |place| place.number else if (self.functions.get(run)) |function| self.numbers[function] else 0;
                 writeDigits(try text.addManyAsSlice(arena, digits_of_number), is);
                 from = number.to;
             };
@@ -997,7 +997,7 @@ const Namer = struct {
             while (Number.next(was, from)) |number| : (from = number.to) {
                 const run = number.run(was);
                 const digits = is[number.from..number.to];
-                if (self.functions.get(run)) |function| writeDigits(digits, self.numbers[function]) else if (self.structures.get(run)) |new| writeDigits(digits, new.number);
+                if (self.placeIn(number, was)) |place| writeDigits(digits, place.number) else if (self.functions.get(run)) |function| writeDigits(digits, self.numbers[function]);
             }
             try names.texts.put(arena, constant, is);
         }
@@ -1009,10 +1009,10 @@ const Namer = struct {
             while (Number.next(was, from)) |number| : (from = number.to) {
                 const run = number.run(was);
                 try is.appendSlice(arena, was[from..number.from]);
-                if (self.functions.get(run)) |function| {
+                if (self.placeIn(number, was)) |in| {
+                    writeDigits(try is.addManyAsSlice(arena, digits_of_number), in.number);
+                } else if (self.functions.get(run)) |function| {
                     writeDigits(try is.addManyAsSlice(arena, digits_of_number), self.numbers[function]);
-                } else if (self.structures.get(run)) |new| {
-                    writeDigits(try is.addManyAsSlice(arena, digits_of_number), new.number);
                 } else try is.appendSlice(arena, was[number.from..number.to]);
             }
             try is.appendSlice(arena, was[from..]);
