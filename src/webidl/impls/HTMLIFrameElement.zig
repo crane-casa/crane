@@ -457,11 +457,9 @@ fn createDocumentForIframe(runtime_ctx_ptr: ?*anyopaque, browsing_ctx_ptr: *html
     // Set the document element (html) on the Document
     document_internals.setDocumentElement(document_instance, html_element);
 
-    // The Document's wrapper, made now in its own realm (see wrapInOwnRealm). A
-    // realm that waits makes it itself, before anybody else can: it is among what
-    // the engine's half of it begins with (engine.WindowRealmOptions.waits).
+    // The Document's wrapper, made now in its own realm (see wrapInOwnRealm).
     if (!runtime_ctx.hasEngine()) return null;
-    if (!runtime_ctx.waitsForEngine()) wrapInOwnRealm(document_instance);
+    wrapInOwnRealm(document_instance);
 
     // Get the active window for this browsing context to associate with the document
     if (browsing_ctx_ptr.getActiveWindow()) |window_ptr| {
@@ -780,7 +778,11 @@ fn containerDocumentEncoding(browsing_context: *html_core.BrowsingContext, buf: 
 /// with the parent's prototypes. The protocol wraps in the relevant realm
 /// (R28); the value is not kept - the wrapper cache holds the wrapper, and the
 /// document is its window's, which keeps it alive.
+///
+/// A realm that waits makes it itself, before anybody else can: it is among what the
+/// engine's half of it begins with (engine.WindowRealmOptions.waits).
 fn wrapInOwnRealm(document: *runtime.Instance) void {
+    if (document.ctx.waitsForEngine()) return;
     const held = engine.retainValue(document.ctx, .{ .instance = document }) catch |err| {
         log.debug("the frame's document was not wrapped in its realm: {}", .{err});
         return;
@@ -8295,8 +8297,8 @@ fn integrationOfContainer(container: *runtime.Instance) ?*IFrameIntegration {
 /// ever came.
 fn stopLoadingDocument(document: *runtime.Instance, by: dom_module.content_navigables.StoppedBy) void {
     const generation = runtime.SlabAllocator.generationOf(document);
-    const pin = dom_module.node_holds.StepsHold.take(document) catch null;
-    defer if (pin) |held| held.release();
+    const pin: dom_module.node_holds.StepsHold = .take(document);
+    defer pin.release();
     if (navigableOfDocument(document)) |integration| {
         // Ending navigation can dispatch events which remove its frame.
         // WebKit FrameLoader::stopAllLoaders retains its frame for this call.
@@ -8351,8 +8353,8 @@ fn stopLoadingDocument(document: *runtime.Instance, by: dom_module.content_navig
 fn stopFrame(root: *runtime.Instance, entry: dom_module.navigables.DocumentEntry, by: dom_module.content_navigables.StoppedBy) void {
     if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) return;
     const frame = navigableOfDocument(entry.document) orelse return;
-    const pin = dom_module.node_holds.StepsHold.take(entry.document) catch null;
-    defer if (pin) |held| held.release();
+    const pin: dom_module.node_holds.StepsHold = .take(entry.document);
+    defer pin.release();
     frame.busy += 1;
     defer finishBusy(frame);
     if (!document_lifecycle.isUnloading(entry.document)) {
@@ -8362,7 +8364,7 @@ fn stopFrame(root: *runtime.Instance, entry: dom_module.navigables.DocumentEntry
         if (frame.browsing_context) |bc| if (bc.getActiveWindow()) |active| dom_module.navigation_api.informAboutAbortingNavigation(@ptrCast(@alignCast(active)));
     }
     if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation or !entry.document.ctx.hasEngine()) return;
-    engine.runInRealm(entry.document.ctx, stopDocument, entry.document) catch {};
+    engine.runStepsOf(entry.document.ctx, stopDocument, entry.document) catch {};
     // "If descendantNavigable's active document's salvageable state is false,
     // then set document's salvageable state to false": the active document, which
     // an abort listener may have replaced.
@@ -10017,6 +10019,10 @@ fn attachRealm(
         // (lane newwin1, E2); a frame's is destroyed with its parent's
         // document.
         .auxiliary = integration.iframe_element == null,
+        // In two of three frames of real pages no script ever runs (GitHub #1981). A
+        // popup's Window goes to the script that opened it at once.
+        .waits = integration.iframe_element != null,
+        .engine_made = &frameRealmMade,
         // Its Browser is the parent's, recorded before its Window is made.
         .browser_scope = parent.browser_scope,
         .create_global_object = FrameWindow.create,
@@ -10086,6 +10092,15 @@ fn attachRealm(
 
     integration.realm_for_document_callback = &realmForNewDocument;
     return realm;
+}
+
+/// Something has asked for the engine's half of a frame's realm, the frame's own first
+/// script perhaps: the page's client hears of its context now, if the frame still shows its
+/// document.
+fn frameRealmMade(realm: runtime.Context, _: ?*anyopaque) void {
+    const window = windowOfRealm(realm) orelse return;
+    const browsing_context = dom_module.browser_state.browsingContextOf(window) orelse return;
+    if (browsing_context.getActiveWindow() == @as(?*anyopaque, @ptrCast(window))) browsing_context.contextMade();
 }
 
 /// HTML "create a new realm", the customization for the global object: a
