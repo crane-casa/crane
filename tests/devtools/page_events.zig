@@ -38,7 +38,7 @@ pub const echo = "the head of the request";
 /// The body of a page that there is none of: its answer is a 204.
 pub const nothing = "no document";
 
-/// The body of an address that a WebSocket connects to: the socket gets one message, the head of its own handshake, and ends.
+/// The body of an address that a WebSocket connects to: the socket gets one message, the head of its own handshake, and ends (`holdHalf`: once `letGo` is called).
 pub const socket = "the head of a socket's handshake";
 
 /// The first header line of a page whose status is no 200: `status_line ++ "404 Not Found\r\n"`.
@@ -164,7 +164,11 @@ pub const Site = struct {
                 try out.writeAll("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
                 return out.flush();
             }
-            if (std.mem.eql(u8, page[1], socket)) return answerSocket(out, head);
+            if (std.mem.eql(u8, page[1], socket)) {
+                try answerSocket(out, head);
+                while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+                return;
+            }
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
             const status = if (std.mem.startsWith(u8, page[2], status_line)) page[2][status_line.len..std.mem.indexOfScalar(u8, page[2], '\r').?] else if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
             const half = body.len / 2;

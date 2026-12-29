@@ -16,6 +16,8 @@ const InternalRequest = @import("../internal/request.zig").InternalRequest;
 const NetworkContext = @import("network_context.zig").NetworkContext;
 const NetworkRequest = backend.NetworkRequest;
 const Route = backend.Route;
+const Exchange = @import("scheduler.zig").Exchange;
+const WalkedList = @import("../internal/walked_list.zig").WalkedList;
 
 /// What a request may have as its body that goes on when its page's process has gone:
 /// Fetch's limit for all that one group keeps (HTTP-network-or-cache fetch 8.10.5).
@@ -44,6 +46,10 @@ pub const Relayed = struct {
     is_answered: bool = false,
     /// When nobody waits for it any longer (the monotonic clock, ns). 0: somebody does.
     give_up_at_ns: std.atomic.Value(u64) = .init(0),
+    /// The network thread's: whose it is, once that thread keeps the time
+    /// (`NetworkThread.giving_up`).
+    given_up_of: ?*Exchange = null,
+    in_giving_up: WalkedList.Node = .{},
 
     pub fn create(allocator: Allocator, request: *const NetworkRequest) Allocator.Error!*Relayed {
         const self = try allocator.create(Relayed);

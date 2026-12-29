@@ -23,7 +23,7 @@ const log = std.log.scoped(.page_realm);
 /// The V8 context a realm runs in, or null for one that has none any more (a
 /// retired frame's).
 fn contextOf(realm: runtime.Context) ?*ffi.Context {
-    const engine_ctx = realm.engine_ctx orelse return null;
+    const engine_ctx = realm.engineContext() orelse return null;
     return @ptrCast(@alignCast(engine_ctx));
 }
 
@@ -223,6 +223,7 @@ const window_operation_natives = [_]*const ffi.MemberFunction{
 };
 
 pub fn installWindowOperations(realm: runtime.Context, operations: *const runtime.WindowOperations) EngineError!void {
+    if (@import("waiting_realm.zig").install(realm, operations)) return;
     const context = contextOf(realm) orelse return EngineError.OperationFailed;
     // The realm's own agent, then a scope on its context (realm_entry.enter):
     // the host installs them outside any call, where the current isolate is

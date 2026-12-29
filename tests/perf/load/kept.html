@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kept pages</title>
+<!-- A list of 1,500 rows (three elements and three texts each beside the row itself) whose script looks at each, loaded in a tab
+     that comes from the same page, thirty times. Its response does not say no-store (the suite's `kept`), so a browser keeps the
+     last ones for going back, two to eight of them (docs/performance.md says how many each has): what they hold is in the
+     footprint, and what a browser does with those that it lets go is in the time of the page that comes (GitHub #2147). -->
+<script src="../harness.js"></script>
+</head>
+<body>
+<ul id="rows"></ul>
+<script>
+(function () {
+  'use strict';
+  let html = '';
+  for (let i = 0; i < 1500; i++) html += '<li><a href="#' + i + '">row ' + i + '</a><b>' + (i * 7) % 100 + '</b><i>text</i></li>';
+  const rows = document.getElementById('rows');
+  rows.innerHTML = html;
+  globalThis.read = Array.from(rows.children, (row) => [row, row.children[0].textContent]);
+  perf.chain('load.kept');
+})();
+</script>
+</body>
+</html>

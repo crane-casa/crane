@@ -67,12 +67,8 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runti
         const maker: js.Maker = if (try engine.bindConstructed(instance)) .constructor else .algorithm;
         // Step 4.3: SetUpReadableByteStreamControllerFromUnderlyingSource.
         const controller = try srd.newByteController(ctx, instance, dict.source.algorithms(), hwm, dict.auto_allocate_chunk_size);
-        // A start() that throws leaves both to the wrapper cache: the setup
-        // traced the controller from its stream (which made the controller's
-        // wrapper) before start ran. One the engine could not wrap is
-        // nobody's, and freed here (the controller with its algorithms).
-        const controller_generation = runtime.SlabAllocator.generationOf(controller);
-        errdefer controller.releaseIfUnwrapped(controller_generation);
+        // The stream's from here: a start() that throws leaves the two to the
+        // stream's wrapper.
         try srd.setUpByteController(realm, instance, controller, maker);
         return instance;
     }
@@ -88,12 +84,8 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runti
     const maker: js.Maker = if (try engine.bindConstructed(instance)) .constructor else .algorithm;
     // Step 5.4: SetUpReadableStreamDefaultControllerFromUnderlyingSource.
     const controller = try srd.newDefaultController(ctx, instance, dict.source.algorithms(), hwm, size);
-    // start() may throw after the controller reached script: both are the
-    // wrapper cache's then - the setup traced the controller from its stream
-    // (which made the controller's wrapper) before start ran. One the engine
-    // could not wrap is nobody's, and freed here.
-    const controller_generation = runtime.SlabAllocator.generationOf(controller);
-    errdefer controller.releaseIfUnwrapped(controller_generation);
+    // The stream's from here: a start() that throws leaves the two to the
+    // stream's wrapper.
     try srd.setUpDefaultController(realm, instance, controller, maker);
     return instance;
 }
