@@ -135,6 +135,7 @@ test "a turn looks at no more of them among a thousand requests than among two h
 }
 
 test "a turn looks at no more of them among a thousand requests of a page in a process of its own" {
+    if (comptime !@import("ipc").built_in) return error.SkipZigTest;
     try expectAsFew(try looksForEach(200, true), try looksForEach(1000, true));
 }
 
