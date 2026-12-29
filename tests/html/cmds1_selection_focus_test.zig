@@ -20,6 +20,13 @@ const cases = [_][2][]const u8{
     .{ "s.setBaseAndExtent(n.firstChild, 0, n.firstChild, 2)", "n" },
     // An inner editable part, and the text around it.
     .{ "s.setBaseAndExtent(o.firstChild, 1, n.firstChild, 1)", "o" },
+    // The same made from its end (Firefox 162; Chrome 160 goes by where it ends, and has n).
+    .{ "s.setBaseAndExtent(n.firstChild, 1, o.firstChild, 1)", "o" },
+    // A caret, by a method that takes a range.
+    .{ "r.setStart(e.firstChild, 1); r.collapse(true); s.removeAllRanges(); s.addRange(r)", "e" },
+    // What is inert has no focus, and what cannot be written in inside of an editable part gives it to nobody.
+    .{ "e.inert = true; s.selectAllChildren(e)", "body" },
+    .{ "s.selectAllChildren(o.querySelector('span'))", "body" },
     // What is not in one of them whole moves nothing.
     .{ "s.setBaseAndExtent(t.firstChild, 1, e.firstChild, 1)", "body" },
     .{ "s.collapse(t.firstChild, 1); s.extend(e.firstChild, 1)", "body" },
