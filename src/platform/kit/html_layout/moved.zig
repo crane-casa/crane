@@ -323,6 +323,12 @@ fn reachOn(tree: *const Tree, index: Index, x: f64, y: f64, rect: Rect) Rect {
     return boundsOf(&matrix, rect);
 }
 
+/// Whether what `index`'s box, a transformed one, has at one of its sides is seen at another one of it. One that is moved, or larger, has each side where it was.
+pub noinline fn turns(tree: *const Tree, index: Index) bool {
+    const m = seenOf(&onParent(tree, index, 0, 0, if (transformsOf(tree, index)) |both| both.own else in_place));
+    return m[0] < 0 or m[4] < 0 or m[1] != 0 or m[3] != 0 or m[6] != 0 or m[7] != 0;
+}
+
 /// The same of one in several columns, of which each piece is moved by itself: "such effects are applied per fragment: for example, rotation applied to a
 /// fragmented box will calculate a rotation origin for each fragment and independently rotate that fragment around its origin" (CSS Fragmentation 3 5.5). So
 /// Chrome 160 and Firefox 162 have it, and with it most of what WebKit 27.2 says. What sticks out of the box on a side does so of the pieces there.
