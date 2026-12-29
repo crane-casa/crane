@@ -369,7 +369,7 @@ pub const Ancestry = struct {
     /// A vtable's that has no State, and answers for none: one that a test writes by hand.
     pub const none: Ancestry = .{ .proven = @ptrCast(&nothing), .len = 0 };
 
-    pub inline fn entries(self: Ancestry) []const Ancestor {
+    pub fn entries(self: Ancestry) callconv(hot) []const Ancestor {
         return @as([*]const Ancestor, @ptrCast(@alignCast(self.proven)))[0..self.len];
     }
 };

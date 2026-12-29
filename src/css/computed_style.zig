@@ -810,6 +810,7 @@ pub const ComputedStyle = struct {
 
     /// The two values of the stored longhand `l`; null when one group holds both, in which nothing can differ. (These two loops run at
     /// every style that a Debug build resolves: a third to a half of all that some tests did was to go over the longhands, GitHub #2043.)
+    // inline: it is a Debug build's alone, for each longhand of each style, and `hot` would make it a call there.
     inline fn pairAt(self: *const ComputedStyle, other: *const ComputedStyle, l: Longhand) ?struct { *const Value, *const Value } {
         const loc = &groups.location[@backingInt(l)];
         const a = self.slots[loc.group];
