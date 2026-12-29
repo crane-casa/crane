@@ -12852,6 +12852,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     intl_mod.addImport("infra", infra_mod);
     intl_mod.addImport("host", host_mod);
     html_mod.addImport("intl", intl_mod);
+    // Perform Actions takes a letter of several code points.
+    webdriver_remote_mod.addImport("intl", intl_mod);
 
     // Wire spec modules into the crane-specs module
     crane_specs_mod.addImport("infra", infra_mod);

@@ -39,7 +39,7 @@ const form_associated = html.form_associated;
 const invalid = input.invalid;
 const out_of_memory = input.out_of_memory;
 
-pub const Kind = enum { perform, release, click, send_keys };
+pub const Kind = enum { perform, release, click, clear, send_keys };
 
 /// A command's queued step. It never owns the run: the run's end clears
 /// `run` (`ActionsRun.cancelTask`), and the task frees only itself - when it
@@ -95,10 +95,13 @@ pub const ActionsRun = struct {
     tick_queued: bool = false,
     timer: ?runtime.TimerInterface = null,
     timer_id: ?runtime.TimerId = null,
+    /// The request's strict file interactability.
+    strict: bool = false,
 
     /// Start `kind` in the current browsing context: its first step is
     /// queued as a task. `parameters` is the request's JSON (read now).
-    pub fn start(remote: *RemoteEnd, kind: Kind, element: ?*Instance, parameters: std.json.Value, completion: Completion) void {
+    pub fn start(remote: *RemoteEnd, kind: Kind, element: ?*Instance, request: remote_end.Request, completion: Completion) void {
+        const parameters = request.parameters;
         const context = remote.currentBrowsingContext() orelse return remote_end.failWith(completion, input.noSuchWindow());
         const top = remote.top orelse return remote_end.failWith(completion, input.noSuchWindow());
         const window: *Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse return remote_end.failWith(completion, input.noSuchWindow())));
@@ -113,6 +116,7 @@ pub const ActionsRun = struct {
             .context = context.id,
             .loop = loop,
             .element = if (element) |e| Weak.of(e) else null,
+            .strict = request.strict_file_interactability,
             .timer = remote.timers(),
         };
         // What the request carries is read now, as the remote end steps
@@ -123,7 +127,7 @@ pub const ActionsRun = struct {
                 const state = remote.inputState(top) catch break :blk out_of_memory;
                 break :blk input.extractActionSequence(state, allocator, parameters, &self.ticks);
             },
-            .release, .click => null,
+            .release, .click, .clear => null,
             // 12.5.3 steps 1-2: "text" is a string.
             .send_keys => blk: {
                 const text = switch (parameters) {
@@ -238,6 +242,7 @@ pub const ActionsRun = struct {
             .perform => null,
             .release => self.startRelease(),
             .click => self.startElementClick(),
+            .clear => self.startElementClear(),
             .send_keys => self.startElementSendKeys(),
         };
     }
@@ -332,13 +337,12 @@ pub const ActionsRun = struct {
         // of the ELEMENT's realm, handed over OWNED as every impl result is -
         // so released here (lane codegen1: dropped unreleased, its handle
         // kept that realm for the life of the process).
-        if (interfaces.Element.call_scrollIntoView(element, .notPassed())) |result| {
-            (engine.Owned{ .value = result }).release();
-        } else |_| {}
-        // Steps 6-7: in view and not obscured - without layout, a connected
-        // element is both.
+        scrollIntoView(element);
+        // Steps 6 and 7: its container is in view, and nothing is before it.
+        const is_option = form_associated.isElementNamed(element, "option");
+        if (keptFromAClick(if (is_option) selectOf(element) orelse element else element)) |why| return why;
         // Step 8, an option element: its container is what is clicked.
-        if (form_associated.isElementNamed(element, "option")) return self.clickOption(element);
+        if (is_option) return self.clickOption(element);
         // Step 8, otherwise: a pointer source of its own (8.3-8.5), then
         // pointerMove to the element, pointerDown and pointerUp with button
         // 0, as one list of actions (8.7-8.16) - every mouse source moves the
@@ -368,8 +372,7 @@ pub const ActionsRun = struct {
         const state = self.remote.inputState(self.top) catch return out_of_memory;
         const modifiers = state.globalModifiers();
         // 8.1: "Let parent node be the element's container": its select.
-        var container = form_associated.parentOf(option) orelse return null;
-        if (form_associated.isElementNamed(container, "optgroup")) container = form_associated.parentOf(container) orelse return null;
+        const container = selectOf(option) orelse return null;
         // 8.2-8.5: mouseOver, mouseMove and mouseDown at it, then the
         // focusing steps.
         var mouse: user_input.Pointer = .{};
@@ -395,6 +398,29 @@ pub const ActionsRun = struct {
     }
 
     // ------------------------------------------------------------------------
+    // Element Clear (12.5.2)
+    // ------------------------------------------------------------------------
+
+    fn startElementClear(self: *ActionsRun) ?Failure {
+        // Step 3.
+        const element = input.knownElement(self.element) orelse return input.staleElement();
+        // Step 4: "editable" is a form control that the user may write in, or what is edited as a page.
+        const is_control = form_associated.isTextArea(element) or (form_associated.isInput(element) and hasValueToClear(element));
+        const is_mutable = if (is_control)
+            !form_associated.isDisabled(element) and !form_associated.hasAttribute(element, "readonly")
+        else
+            html.execcommand.isEditableTarget(element);
+        if (!is_mutable) return .{ .code = .invalid_element_state, .message = "the element is not one that a user can write in" };
+        // Step 5.
+        scrollIntoView(element);
+        // Steps 6-10: what is in view, or is not, is so at once.
+        if (!isInReach(element)) return .{ .code = .element_not_interactable, .message = "no part of the element can be scrolled into view" };
+        // Step 11.
+        if (is_control) clearResettable(element) else clearEditable(element);
+        return null;
+    }
+
+    // ------------------------------------------------------------------------
     // Element Send Keys (12.5.3)
     // ------------------------------------------------------------------------
 
@@ -410,6 +436,8 @@ pub const ActionsRun = struct {
         if (form_associated.isInput(element)) {
             var buffer: [16]u8 = undefined;
             if (std.mem.eql(u8, form_associated.inputType(element, &buffer), "file")) {
+                // Step 7, "strict file interactability is true": as any other element.
+                if (self.strict and !focus.isFocusableArea(element)) return .{ .code = .element_not_interactable, .message = "a user could not reach the file input" };
                 return self.selectFiles(element);
             }
         }
@@ -589,4 +617,103 @@ fn moveCaretToEnd(element: *Instance) void {
         interfaces.HTMLInputElement.call_setSelectionRange(element, end, end, .notPassed()) catch {};
         html.field_caret.moved(element);
     }
+}
+
+/// A promise of the ELEMENT's realm comes back OWNED, as every impl's result is: released here (lane
+/// codegen1: dropped unreleased, its handle kept that realm for the life of the process).
+fn scrollIntoView(element: *Instance) void {
+    if (interfaces.Element.call_scrollIntoView(element, .notPassed())) |result| {
+        (engine.Owned{ .value = result }).release();
+    } else |_| {}
+}
+
+/// The container of `option` (12.5.1): its select.
+fn selectOf(option: *Instance) ?*Instance {
+    const parent = form_associated.parentOf(option) orelse return null;
+    return if (form_associated.isElementNamed(parent, "optgroup")) form_associated.parentOf(parent) else parent;
+}
+
+/// Element Click, steps 6 and 7: why nobody could click `element`, as far as that is certain without the page's layout. That is its style: not
+/// rendered, not visible, not for a pointer; and by its box, one that is empty and has nothing in it, and one that is placed before the start of
+/// the page, where no scrolling goes. An element that is under another one is clicked all the same: where Crane's boxes are guessed, it would
+/// refuse what a person can click (docs/deviations.md).
+fn keptFromAClick(element: *Instance) ?Failure {
+    // An area is drawn by the picture that uses its map.
+    if (form_associated.isElementNamed(element, "area")) return null;
+    if (!(dom.style.engine.isBeingRenderedOrDelegating(element) catch return null)) return .{ .code = .element_not_interactable, .message = "the element is not displayed" };
+    const held = (dom.style.engine.computedStyle(element, null) catch return null) orelse return null;
+    defer held.release();
+    if (held.style.keyword(.visibility) != .visible) return .{ .code = .element_not_interactable, .message = "the element is not visible" };
+    // (It is in view, "given the pretense that its pointer events are not disabled", and what is there for a pointer is another element.)
+    if (held.style.keyword(.pointer_events) == .none) return .{ .code = .element_click_intercepted, .message = "the element takes no pointer events" };
+    if (isEmptyBox(element)) return .{ .code = .element_not_interactable, .message = "the element has no size" };
+    if (!isInReach(element)) return .{ .code = .element_not_interactable, .message = "no part of the element can be scrolled into view" };
+    return null;
+}
+
+/// Whether `element` has nothing in it and a box without a width or a height.
+fn isEmptyBox(element: *Instance) bool {
+    if ((interfaces.Node.get_firstChild(element) catch return false) != null) return false;
+    const rect = interfaces.Element.call_getBoundingClientRect(element) catch return false;
+    const generation = runtime.SlabAllocator.generationOf(rect);
+    defer rect.releaseIfUnwrapped(generation);
+    return (interfaces.DOMRect.get_width(rect) catch return false) <= 0 or (interfaces.DOMRect.get_height(rect) catch return false) <= 0;
+}
+
+/// Whether some of `element` is where the page can be scrolled to, by the box that it has.
+fn isInReach(element: *Instance) bool {
+    const rect = interfaces.Element.call_getBoundingClientRect(element) catch return true;
+    const generation = runtime.SlabAllocator.generationOf(rect);
+    defer rect.releaseIfUnwrapped(generation);
+    const window = interfaces.Document.get_defaultView((interfaces.Node.get_ownerDocument(element) catch null) orelse return true) catch return true;
+    const width = interfaces.DOMRect.get_width(rect) catch return true;
+    const height = interfaces.DOMRect.get_height(rect) catch return true;
+    // (One without a box is nowhere, and is asked no more.)
+    if (width <= 0 or height <= 0) return true;
+    const right = width + (interfaces.DOMRect.get_x(rect) catch return true) + (interfaces.Window.get_scrollX(window orelse return true) catch 0);
+    const bottom = height + (interfaces.DOMRect.get_y(rect) catch return true) + (interfaces.Window.get_scrollY(window.?) catch 0);
+    return right > 0 and bottom > 0;
+}
+
+/// The input's types that a "mutable form control element" (12.5) may have.
+fn hasValueToClear(element: *Instance) bool {
+    const Kind_ = enum { text, search, url, tel, email, password, date, month, week, time, @"datetime-local", number, range, color, file };
+    var buffer: [16]u8 = undefined;
+    return std.meta.stringToEnum(Kind_, form_associated.inputType(element, &buffer)) != null;
+}
+
+/// "Clear a resettable element". The change event is every driver's (chromedriver's and safaridriver's
+/// atom, Firefox's interaction.sys.mjs), as the web platform tests have it; the algorithm does not
+/// name it.
+fn clearResettable(element: *Instance) void {
+    const allocator = element.ctx.allocator;
+    const is_text_area = form_associated.isTextArea(element);
+    // Steps 1 and 2. (A file input's value is empty where it has no file.)
+    var value = (if (is_text_area) interfaces.HTMLTextAreaElement.get_value(element) else interfaces.HTMLInputElement.get_value(element)) catch return;
+    const is_empty = value.asSlice().len == 0;
+    value.deinit(allocator);
+    if (is_empty and isValid(element, is_text_area)) return;
+    // Step 3.
+    focus.focusingSteps(element, null, .other);
+    // Step 4.
+    (if (is_text_area) interfaces.HTMLTextAreaElement.set_value(element, .initEmpty()) else interfaces.HTMLInputElement.set_value(element, .initEmpty())) catch {};
+    form_associated.fireSimpleEvent(element, "change", .{ .bubbles = true }) catch {};
+    // Step 5.
+    focus.unfocusingSteps(element);
+}
+
+fn isValid(element: *Instance, is_text_area: bool) bool {
+    const validity = (if (is_text_area) interfaces.HTMLTextAreaElement.get_validity(element) else interfaces.HTMLInputElement.get_validity(element)) catch return true;
+    return interfaces.ValidityState.get_valid(validity) catch true;
+}
+
+/// "Clear a content editable element".
+fn clearEditable(element: *Instance) void {
+    // Step 1.
+    if ((interfaces.Node.get_firstChild(element) catch null) == null) return;
+    // Steps 2 to 4. (The empty string as innerHTML takes every child away, and so does textContent,
+    // which no Trusted Types of the page's are asked about.)
+    focus.focusingSteps(element, null, .other);
+    interfaces.Node.set_textContent(element, .initEmpty()) catch {};
+    focus.unfocusingSteps(element);
 }

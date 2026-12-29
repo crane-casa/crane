@@ -171,10 +171,13 @@ test "a prompt that a script opens waits for the client, and one that nobody han
         try client.expect("\"is it you?\"", .GET, "/alert/text", "");
         try client.expect("null", .POST, "/alert/accept", "");
         try client.expectRun("true", "return answer");
-        // A popup's own first one is the session's too.
+        // A popup's own first one is that window's.
+        const opener = (try client.handles())[0];
         try client.expectRun("null", "window.popup = open('/alerts', 'asks')");
+        try client.switchTo((try client.handles())[1]);
         try untilPrompted(&client);
         try client.expect("null", .POST, "/alert/accept", "");
+        try client.switchTo(opener);
         try client.expectRun("true", "return new Promise(there => { const look = () => 'answer' in popup ? there(popup.answer) : setTimeout(look, 1); look() })");
     }
 }
@@ -343,6 +346,45 @@ test "a prompt that opens as soon as the last one is answered is there for the n
             try client.expect("null", .POST, if (i % 2 == 0) "/alert/accept" else "/alert/dismiss", "{}");
         }
         try client.expect("no such alert", .GET, "/alert/text", "");
+        try client.expect("\"one\"", .GET, "/title", "");
+    }
+}
+
+test "a prompt is its window's: what asks no page goes on beside it, and so does another window that has a process" {
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        try client.go("/one");
+        const first = (try client.handles())[0];
+        _ = try client.say(.POST, "/window/new", "{}");
+        const other = (try client.handles())[1];
+        try client.expectRun("null", "alert('of the first')");
+        try client.expect(try client.format("\"{s}\"", .{first}), .GET, "/window", "");
+        try testing.expectEqual(2, (try client.handles()).len);
+        try client.switchTo(other);
+        try client.expect("no such alert", .GET, "/alert/text", "");
+        // (Windows that share a thread stand in one's prompt together.)
+        if (form == .processes) try client.expect("\"\"", .GET, "/title", "");
+        try client.switchTo(first);
+        try client.expect("\"of the first\"", .GET, "/alert/text", "");
+        try client.expect("unexpected alert open", .POST, "/window/new", "{}");
+        try client.expect("no such alert", .GET, "/alert/text", "");
+        try client.expect("\"one\"", .GET, "/title", "");
+        // A page and the one that it has opened share a thread in any case. The client hears why the page does not answer, and the
+        // prompt is there for it in its window.
+        try client.expectRun("null", "window.popup = open('about:blank'); popup.setTimeout(\"alert('of the popup')\", 0)");
+        const popup = (try client.handles())[2];
+        try client.switchTo(popup);
+        try untilPrompted(&client);
+        try client.switchTo(first);
+        try client.expect("no such alert", .GET, "/alert/text", "");
+        for (0..2) |_| try client.expect("unexpected alert open", .GET, "/title", "");
+        try client.switchTo(popup);
+        try client.expect("\"of the popup\"", .GET, "/alert/text", "");
+        try client.expect("null", .POST, "/alert/accept", "");
+        try client.switchTo(first);
         try client.expect("\"one\"", .GET, "/title", "");
     }
 }

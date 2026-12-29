@@ -150,63 +150,15 @@ pub const Response = struct {
     }
 };
 
-/// New session request body
-pub const NewSessionRequest = struct {
-    capabilities: ?Capabilities = null,
-
-    pub const Capabilities = struct {
-        alwaysMatch: ?CapabilitySet = null,
-        firstMatch: ?[]const CapabilitySet = null,
-    };
-
-    pub const CapabilitySet = struct {
-        browserName: ?[]const u8 = null,
-        browserVersion: ?[]const u8 = null,
-        platformName: ?[]const u8 = null,
-        acceptInsecureCerts: ?bool = null,
-        pageLoadStrategy: ?[]const u8 = null,
-        proxy: ?ProxyConfig = null,
-        timeouts: ?Timeouts = null,
-    };
-
-    pub const ProxyConfig = struct {
-        proxyType: ?[]const u8 = null,
-    };
-
-    /// What of `body` this end knows; nothing of one that is no such request. In `arena`.
-    pub fn parse(arena: Allocator, body: []const u8) Allocator.Error!NewSessionRequest {
-        return std.json.parseFromSliceLeaky(NewSessionRequest, arena, body, .{ .ignore_unknown_fields = true }) catch |err| if (err == error.OutOfMemory) error.OutOfMemory else .{};
-    }
-
-    /// The capability "acceptInsecureCerts" (7.1, 7.2: of the ones that are always to match, else
-    /// of the first of the others that names it).
-    pub fn acceptsInsecureCerts(self: *const NewSessionRequest) bool {
-        const its = self.capabilities orelse return false;
-        if (its.alwaysMatch) |always| if (always.acceptInsecureCerts) |accepts| return accepts;
-        for (its.firstMatch orelse &.{}) |one| if (one.acceptInsecureCerts) |accepts| return accepts;
-        return false;
-    }
-};
-
-/// Timeouts configuration
+/// "Timeouts configuration" (9), in milliseconds; null is none.
 pub const Timeouts = struct {
-    script: ?u64 = null, // milliseconds, null means no timeout
-    pageLoad: ?u64 = null, // default 300000 (5 minutes)
-    implicit: ?u64 = null, // default 0
+    script: ?u64 = default_script,
+    pageLoad: ?u64 = default_page_load,
+    implicit: ?u64 = default_implicit,
 
     pub const default_page_load: u64 = 300_000;
     pub const default_implicit: u64 = 0;
     pub const default_script: u64 = 30_000;
-
-    pub fn parse(allocator: Allocator, body: []const u8) !Timeouts {
-        if (body.len == 0) return .{};
-        const parsed = std.json.parseFromSlice(Timeouts, allocator, body, .{
-            .ignore_unknown_fields = true,
-        }) catch return .{};
-        // Its fields are numbers: the value outlives the parse's arena.
-        defer parsed.deinit();
-        return parsed.value;
-    }
 };
 
 /// Navigate request body
@@ -220,27 +172,6 @@ pub const NavigateRequest = struct {
             .ignore_unknown_fields = true,
         }) catch return error.InvalidArgument;
     }
-};
-
-/// Session info for new session response
-pub const SessionInfo = struct {
-    sessionId: []const u8,
-    capabilities: SessionCapabilities,
-
-    pub const SessionCapabilities = struct {
-        browserName: []const u8 = "crane",
-        /// Crane's version, build.zig.zon's.
-        browserVersion: []const u8 = @import("build_options").crane_version,
-        platformName: []const u8 = "any",
-        acceptInsecureCerts: bool = false,
-        pageLoadStrategy: []const u8 = "normal",
-        setWindowRect: bool = true,
-        timeouts: Timeouts = .{
-            .script = Timeouts.default_script,
-            .pageLoad = Timeouts.default_page_load,
-            .implicit = Timeouts.default_implicit,
-        },
-    };
 };
 
 /// Generate a random session ID (UUID v4 format)
@@ -269,11 +200,6 @@ pub fn generateSessionId(allocator: Allocator) ![]const u8 {
     }) catch |err| invariant.unexpected(err, @src());
 
     return try allocator.dupe(u8, &buf);
-}
-
-test "New Session's browserVersion is Crane's, build.zig.zon's" {
-    const capabilities: SessionInfo.SessionCapabilities = .{};
-    try std.testing.expectEqualStrings(@import("build_options").crane_version, capabilities.browserVersion);
 }
 
 test "generateSessionId produces valid UUID" {

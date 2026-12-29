@@ -192,6 +192,16 @@ pub fn isShifted(raw: u21) bool {
     };
 }
 
+/// What the key that types `raw` types with Shift held: the second column of the code table on the row that has `raw` in its first. Null: the same.
+pub fn withShift(raw: u21) ?u21 {
+    if (raw >= 'a' and raw <= 'z') return raw - 'a' + 'A';
+    const plain = "`\\[],0123456789=-';/";
+    const shifted = "~|{}<)!@#$%^&*(+_\":?";
+    comptime if (plain.len != shifted.len) @compileError("a key without its second letter");
+    const at = std.mem.indexOfScalar(u8, plain, std.math.cast(u8, raw) orelse return null) orelse return null;
+    return shifted[at];
+}
+
 /// "The key location for key": 1 left, 2 right, 3 numpad, else 0.
 pub fn location(raw: u21) u32 {
     return switch (raw) {

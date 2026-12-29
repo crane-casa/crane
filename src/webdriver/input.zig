@@ -30,6 +30,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const html = @import("html");
+const intl = @import("intl");
 const keys = @import("keys.zig");
 const protocol = @import("protocol.zig");
 
@@ -396,7 +397,6 @@ pub fn extractActionSequence(state: *InputState, allocator: std.mem.Allocator, p
                     const name = stringOf(name_value) orelse return invalid("pointerType is not a string");
                     pointer_type = std.meta.stringToEnum(user_input.PointerType, name) orelse return invalid("pointerType is not mouse, pen or touch");
                 },
-                .null => {},
                 else => return invalid("parameters is not an object"),
             };
             // "Get or create an input source": a source with the same id
@@ -444,7 +444,7 @@ fn numberOf(value: ?std.json.Value) error{Invalid}!?f64 {
         .float => |f| f,
         // One that a double has no room for (`1e400`) is no Number.
         .number_string => |s| if (std.fmt.parseFloat(f64, s)) |f| (if (std.math.isFinite(f)) f else error.Invalid) else |_| error.Invalid,
-        .null => null,
+        // (null is a value of another kind, and not one that is left out.)
         else => error.Invalid,
     };
 }
@@ -455,9 +455,7 @@ const largest_integer = 9007199254740991;
 /// The `duration` of an action: absent, or "an Integer greater than or equal to 0" ("process a pause action" step 2, "process a pointer move
 /// action" step 2, "process a wheel action" step 6).
 fn durationOf(object: std.json.ObjectMap) error{Invalid}!?f64 {
-    const value = object.get("duration") orelse return null;
-    if (value == .null) return error.Invalid;
-    const duration = (try integerOf(object, "duration")).?;
+    const duration = (try integerOf(object, "duration")) orelse return null;
     return if (duration >= 0 and duration <= largest_integer) duration else error.Invalid;
 }
 
@@ -496,20 +494,20 @@ fn parseAction(value: std.json.Value, source_type: SourceType, id: []const u8, a
         .pause => action.duration = try durationOf(object),
         .key_down, .key_up => {
             const key = stringOf(object.get("value")) orelse return error.Invalid;
-            if (firstCodePoint(key) == null) return error.Invalid;
+            if (firstCodePoint(key) == null and !isOneLetter(key)) return error.Invalid;
             action.value = try allocator.dupe(u8, key);
         },
         .pointer_cancel => {},
         .pointer_down, .pointer_up => {
-            const button = (try numberOf(object.get("button"))) orelse 0;
+            const button = (try numberOf(object.get("button"))) orelse return error.Invalid;
             if (button < 0 or button > 4 or @floor(button) != button) return error.Invalid;
             action.button = std.math.lossyCast(@TypeOf(action.button), button);
             action.properties = try pointerProperties(object);
         },
         .pointer_move => {
             action.properties = try pointerProperties(object);
-            action.x = (try numberOf(object.get("x"))) orelse 0;
-            action.y = (try numberOf(object.get("y"))) orelse 0;
+            action.x = (try numberOf(object.get("x"))) orelse return error.Invalid;
+            action.y = (try numberOf(object.get("y"))) orelse return error.Invalid;
             action.duration = try durationOf(object);
             action.origin = try originOf(object, allocator);
         },
@@ -533,7 +531,6 @@ fn parseAction(value: std.json.Value, source_type: SourceType, id: []const u8, a
 /// or a web element reference object.
 fn originOf(object: std.json.ObjectMap, allocator: std.mem.Allocator) error{ Invalid, OutOfMemory }!Origin {
     switch (object.get("origin") orelse return .viewport) {
-        .null => return .viewport,
         .string => |name| {
             if (std.mem.eql(u8, name, "viewport")) return .viewport;
             return if (std.mem.eql(u8, name, "pointer")) .pointer else error.Invalid;
@@ -549,7 +546,7 @@ fn originOf(object: std.json.ObjectMap, allocator: std.mem.Allocator) error{ Inv
 /// The Integer `name` of `object`; null where there is none.
 fn integerOf(object: std.json.ObjectMap, name: []const u8) error{Invalid}!?f64 {
     const number = (try numberOf(object.get(name))) orelse return null;
-    return if (@floor(number) == number and std.math.isFinite(number)) number else error.Invalid;
+    return if (@floor(number) == number and @abs(number) <= largest_integer) number else error.Invalid;
 }
 
 /// 15.5 "process a pointer up or pointer down action" steps 4-30 (and
@@ -581,6 +578,13 @@ fn pointerProperties(object: std.json.ObjectMap) error{Invalid}!PointerPropertie
         .altitude_angle = try Get.number(object, "altitudeAngle", .{ .min = 0, .max = pi / 2.0 }),
         .azimuth_angle = try Get.number(object, "azimuthAngle", .{ .min = 0, .max = 2 * pi }),
     };
+}
+
+/// Whether `text` is one letter of a person's (a grapheme cluster), of however many code points.
+fn isOneLetter(text: []const u8) bool {
+    if (!std.unicode.utf8ValidateSlice(text)) return false;
+    var letters: intl.segmenter.GraphemeIterator = .init(text);
+    return letters.next() != null and letters.next() == null;
 }
 
 pub fn firstCodePoint(text: []const u8) ?u21 {
@@ -676,10 +680,20 @@ fn viewportTarget(ctx: DispatchContext, point: html.pointer_point.Point, of_page
     const document = if (of_page) html.focus.topLevelDocumentOf(own) else own;
     const root = (interfaces.Document.get_documentElement(document) catch return .{ .failure = out_of_memory }) orelse
         return .{ .failure = .{ .code = .no_such_element, .message = "the document has no root element" } };
+    // "Dispatch a pointerMove action" steps 5 and 6, and of a scroll action too.
+    if (isOutsideViewport(document, point) orelse return .{ .failure = noSuchWindow() }) return .{ .failure = .{ .code = .move_target_out_of_bounds, .message = "the point is outside the viewport" } };
     return .{ .target = .{
         .hit = html.pointer_point.elementAt(document, point) orelse root,
         .at = .{ .origin = Weak.of(root), .x = point.x, .y = point.y, .from_viewport = true },
     } };
+}
+
+/// Null: the document's window is gone.
+fn isOutsideViewport(document: *Instance, point: html.pointer_point.Point) ?bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return null;
+    const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
+    const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
+    return point.x < 0 or point.y < 0 or point.x > width or point.y > height;
 }
 
 fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
@@ -758,12 +772,9 @@ fn turnWheel(ctx: DispatchContext, action: *const Action) ?Failure {
     // With no renderer an element is nowhere, and is what its own origin hits.
     if (target.at.point()) |on_page| {
         const document = (interfaces.Node.get_ownerDocument(hit) catch null) orelse return noSuchWindow();
-        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return noSuchWindow();
         const point = html.pointer_point.fromPage(document, on_page);
         // Steps 5 and 6.
-        const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
-        const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
-        if (point.x < 0 or point.y < 0 or point.x > width or point.y > height) return .{ .code = .move_target_out_of_bounds, .message = "the point to scroll at is outside the viewport" };
+        if (isOutsideViewport(document, point) orelse return noSuchWindow()) return .{ .code = .move_target_out_of_bounds, .message = "the point to scroll at is outside the viewport" };
         hit = html.pointer_point.elementAt(document, point) orelse hit;
     }
     // "Perform a scroll" step 5: "If delta x is not equal to 0 or delta y is
@@ -856,13 +867,18 @@ fn dispatchKeyAction(ctx: DispatchContext, action: *Action) ?Failure {
     const state = ctx.state;
     const allocator = state.allocator;
     const source = state.keySource(action.source_id) orelse return out_of_memory;
-    const raw = firstCodePoint(action.value) orelse return invalid("a key value is one code point");
+    // A letter of several code points is on no key of a keyboard.
+    const raw = firstCodePoint(action.value) orelse std.unicode.replacement_character;
     // Steps 1-2: the normalized key.
-    const key = keys.normalizedKey(raw, action.value);
+    const plain = keys.normalizedKey(raw, action.value);
+    // And with Shift held what the same key types then, as on a keyboard and in every browser (docs/deviations.md).
+    var shifted: [4]u8 = undefined;
+    const typed: ?[]const u8 = if (state.globalModifiers().shift) if (keys.withShift(raw)) |letter| shifted[0 .. std.unicode.utf8Encode(letter, &shifted) catch 0] else null else null;
+    const key = typed orelse plain;
     const down = action.subtype == .key_down;
     // Keyup step 3: "If the source's pressed item does not contain key,
     // return."
-    const pressed_index = source.isPressed(key);
+    const pressed_index = source.isPressed(plain);
     if (!down and pressed_index == null) return null;
     // Keydown step 3: repeat.
     const repeat = down and pressed_index != null;
@@ -878,7 +894,7 @@ fn dispatchKeyAction(ctx: DispatchContext, action: *Action) ?Failure {
     // Step 11: pressed.
     if (down) {
         if (pressed_index == null) {
-            const copy = allocator.dupe(u8, key) catch return out_of_memory;
+            const copy = allocator.dupe(u8, plain) catch return out_of_memory;
             source.pressed.append(allocator, copy) catch {
                 allocator.free(copy);
                 return out_of_memory;
@@ -889,13 +905,13 @@ fn dispatchKeyAction(ctx: DispatchContext, action: *Action) ?Failure {
     }
     // Step 12: the events, where key events are routed.
     const document = ctx.document orelse return .{ .code = .no_such_window, .message = "the document to type into is gone" };
-    const is_character = std.unicode.utf8CountCodepoints(key) catch 0;
+    const is_character = plain.ptr == action.value.ptr or (std.unicode.utf8CountCodepoints(key) catch 0) == 1;
     const input_key: user_input.Key = .{
         .key = key,
         .code = code orelse "",
         .location = location,
         .key_code = key_code,
-        .text = if (is_character == 1) key else null,
+        .text = if (is_character) key else null,
         .repeat = repeat,
     };
     if (down) {

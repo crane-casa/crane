@@ -78,4 +78,5 @@ test {
     _ = @import("server.zig");
     _ = @import("session.zig");
     _ = @import("commands.zig");
+    _ = @import("capabilities.zig");
 }
