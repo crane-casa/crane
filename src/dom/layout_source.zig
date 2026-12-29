@@ -3058,8 +3058,24 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     if (engine) |e| if (e.untold() != 0) {
         inputs = combine(inputs, e.untold());
     };
+    const navigables = browser_state.existingNavigablesIn(source.scope) orelse return inputs;
     // Not an input of any box: `revision` asks what it moved.
-    return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
+    inputs = combine(inputs, navigables.animated);
+    // A frame's window is as large as its container's box, and what nobody reports of the page around it - a rule, a sheet - may give that another size. (Its
+    // reports and its passes make this document's layout ask anew: `pulledFrom`.)
+    return if (containerOf(resolved.node)) |container| withPageAround(context, inputs, container) else inputs;
+}
+
+/// (Out of the way of the reads in a top-level document, which come here never.)
+noinline fn withPageAround(context: ?*anyopaque, inputs: u64, container: *Instance) u64 {
+    return combine(inputs, pulledInputs(context, nodeId(interfaces.Node.get_ownerDocument(container) catch null)));
+}
+
+/// The element that the navigable of `document`'s window is in; null for a top-level one.
+fn containerOf(document: *runtime.Instance) ?*Instance {
+    const navigable: *const browser_state.BrowsingContext = @ptrCast(@alignCast(document.ctx.navigable orelse return null));
+    if (navigable.parent == null) return null;
+    return @ptrCast(@alignCast(navigable.container orelse return null));
 }
 
 /// What may change any box of a document that no report names: its style
@@ -3072,7 +3088,8 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
 /// more than the revision it replaced (GitHub #585). A child navigable's
 /// viewport, its container's box, moves with its parent's layout, which
 /// every report and every pass of the parent makes the child's renderer
-/// read again (kit/html_layout `Layout.invalidate`, `passed`). A style
+/// read again (kit/html_layout `Layout.invalidate`, `passed`), and with what
+/// nobody reports of the parent, which `pulledInputs` asks for. A style
 /// change the invalidation narrowed moves none of these: each element it
 /// reaches is reported (`changed`).
 fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine, sheets: u64) u64 {
