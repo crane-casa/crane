@@ -46,6 +46,7 @@ const std = @import("std");
 const Logger = @import("logger.zig").Logger;
 const LoggerConfig = @import("logger.zig").LoggerConfig;
 const infra = @import("infra");
+const hot = @import("invariant").hot;
 const timer_mod = @import("timer.zig");
 const native_timer = @import("native_timer.zig");
 const BrowserScope = @import("browser_scope.zig").BrowserScope;
@@ -227,8 +228,18 @@ pub const ContextData = struct {
     allocator: std.mem.Allocator,
     logger: Logger,
 
-    /// Engine-specific opaque context (V8 Isolate, JSC VM, etc.)
+    /// The engine's own context of this realm, opaque here. Null in a realm that
+    /// has none: one made without an engine, one that has ended, and one that
+    /// waits for it (`engine_waits`). So this field says only what is there;
+    /// whoever needs the engine asks `engineContext`, and whoever asks whether
+    /// the realm still stands asks `hasEngine`.
     engine_ctx: ?*anyopaque,
+
+    /// Set in a realm that waits (engine.WindowRealmOptions.waits): makes the
+    /// engine's half of it and answers its context, or null when it could not be
+    /// made, and the realm waits on. Cleared as it is made, and at the realm's
+    /// end.
+    engine_waits: ?*const fn (realm: *ContextData) ?*anyopaque = null,
 
     /// The engine realm that was behind this context has gone - the
     /// collector took it (a detached realm), or the realm ended: set by the
@@ -771,9 +782,32 @@ pub const ContextData = struct {
 
     /// Whether an engine realm is behind this context: false for a context
     /// made without one (the DOM's unit tests), and for a realm the adapter
-    /// has retired.
+    /// has retired. True in a realm that waits: whoever asks the engine for
+    /// anything in it finds it.
     pub fn hasEngine(self: *const Self) bool {
-        return self.engine_ctx != null;
+        return self.engine_ctx != null or self.engine_waits != null;
+    }
+
+    /// Whether the realm waits for the engine's half of it: no script has run in
+    /// it, no object of it has a wrapper, and nothing of it listens or holds a
+    /// value of a script's. For who can do with less then.
+    pub fn waitsForEngine(self: *const Self) bool {
+        return self.engine_waits != null;
+    }
+
+    /// The engine's context of this realm, made now if the realm waited for it.
+    /// Null in a realm without an engine, in one that has ended, and when it
+    /// could not be made. The way to it for all that need it, so that nobody has
+    /// to know that a realm can wait. Not while the collector runs, and not in a
+    /// realm's end: `engine_ctx` says there what is left.
+    pub fn engineContext(self: *Self) callconv(hot) ?*anyopaque {
+        return self.engine_ctx orelse self.makeEngine();
+    }
+
+    noinline fn makeEngine(self: *Self) ?*anyopaque {
+        @branchHint(.cold);
+        const make = self.engine_waits orelse return null;
+        return make(self);
     }
 
     /// Whether this context HAD an engine realm that is gone now - taken by
@@ -800,8 +834,8 @@ pub const ContextData = struct {
     }
 
     /// Get the JS engine context (opaque pointer to V8 Isolate, JSC VM, etc.)
-    pub fn getEngineContext(self: *const Self) ?*anyopaque {
-        return self.engine_ctx;
+    pub fn getEngineContext(self: *Self) ?*anyopaque {
+        return self.engineContext();
     }
 
     /// Get the JS engine context as a specific type (type-safe cast)
@@ -813,8 +847,8 @@ pub const ContextData = struct {
     /// ```zig
     /// const v8_ctx = ctx.getEngineContextAs(v8_engine.ffi.Context) orelse return error.NoEngineContext;
     /// ```
-    pub fn getEngineContextAs(self: *const Self, comptime T: type) ?*T {
-        const ptr = self.engine_ctx orelse return null;
+    pub fn getEngineContextAs(self: *Self, comptime T: type) ?*T {
+        const ptr = self.engineContext() orelse return null;
         return @ptrCast(@alignCast(ptr));
     }
 

@@ -229,7 +229,7 @@ const TextControlSelectionchangeTask = struct {
         // Firing step 1: clear before dispatch, so a listener may queue again.
         self.clearFlag();
         if (runtime.SlabAllocator.generationOf(self.element) != self.generation) return;
-        if (self.element.ctx.engine_ctx == null) return;
+        if (!self.element.ctx.hasEngine()) return;
         engine.runTaskInRealm(self.element.ctx, steps, self) catch {};
     }
 

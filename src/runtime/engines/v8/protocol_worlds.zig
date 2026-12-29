@@ -275,7 +275,7 @@ pub fn wrapperRealm(relevant_realm: Context, world: WorldId) ?Context {
 /// `wrapperRealm`'s context, BORROWED from the realm record, or null.
 pub fn wrapperContext(relevant: Context, world: WorldId) ?*ffi.Context {
     const realm = wrapperRealm(relevant, world) orelse return null;
-    const engine_ctx = realm.engine_ctx orelse return null;
+    const engine_ctx = realm.engineContext() orelse return null;
     return @ptrCast(@alignCast(engine_ctx));
 }
 
@@ -414,6 +414,8 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     const isolate = facts.isolate;
     const allocator = facts.allocator;
     const world_alloc = worlds.alloc();
+    // Its wrappers are tied to the main realm's (`wrapped`), which has its context first.
+    if (main.engineContext() == null) return error.OperationFailed;
     // The record first: nothing of the engine is made when there is no room.
     const state = world_alloc.create(WorldRealm) catch return error.OutOfMemory;
     errdefer world_alloc.destroy(state);

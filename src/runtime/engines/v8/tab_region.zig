@@ -104,9 +104,16 @@ pub fn setSystemTimeZone(agent: *engine.Agent, tab: ?*runtime.TabScope, identifi
         null;
     const scope = tab orelse {
         const realms = protocol_agents.realmsOf(isolate) orelse return;
+        // Any realm's context will do: one that is there, before one that is made for it.
         var each = realms.contexts.valueIterator();
-        const realm = each.next() orelse return;
-        return ffi.v8_Isolate_SetSystemTimeZone(isolate, realm.*.v8_ctx, zone);
+        const context = while (each.next()) |realm| {
+            if (realm.*.v8_ctx) |context| break context;
+        } else made: {
+            each = realms.contexts.valueIterator();
+            const realm = each.next() orelse return;
+            break :made @as(*ffi.Context, @ptrCast(@alignCast(realm.*.runtime_ctx.engineContext() orelse return)));
+        };
+        return ffi.v8_Isolate_SetSystemTimeZone(isolate, context, zone);
     };
     const own = try regionOf(scope, isolate, zone != null) orelse return;
     own.region.zone = zone;
