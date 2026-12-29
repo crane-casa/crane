@@ -78,6 +78,8 @@ test "an object that a script returns has what its prototypes give it, and is wh
         // What is in it once more, by its prototype or itself, has no end; and what a member throws is the client's to know.
         .{ "javascript error", "const a = Object.create({}); Object.getPrototypeOf(a).again = a; return a" },
         .{ "javascript error", "return Object.create({ get b() { throw new Error('no') } , c: 1 })" },
+        // No function of the page's own is asked which members there are.
+        .{ "{\"b\":2,\"a\":1}", "Object.keys = Object.getOwnPropertyNames = Reflect.ownKeys = () => ['wrong']; Array.prototype[Symbol.iterator] = Array.prototype.push = null; return Object.create({ a: 1 }, { b: { value: 2, enumerable: true } })" },
     }) |one| try client.expectRun(one[0], one[1]);
     for ([_][2][]const u8{ .{ "screen", "width" }, .{ "performance.timing", "fetchStart" }, .{ "performance.getEntriesByType('navigation')[0]", "domComplete" }, .{ "document", "location" } }) |one| {
         errdefer std.debug.print("{s}\n", .{one[0]});
