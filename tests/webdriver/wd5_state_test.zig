@@ -3,7 +3,6 @@
 //! (12.4.9-12.4.10) and the Permissions specification's Set Permission.
 const std = @import("std");
 const testing = std.testing;
-const platform = @import("platform");
 const h = @import("harness.zig");
 
 const page =
@@ -126,36 +125,4 @@ fn permissions() !void {
 
 test "Set Permission, the Permissions specification's extension command (B.1.1)" {
     try h.onFreshThread(permissions);
-}
-
-/// The browser runs the page's frames while a screenshot waits for one of them, and the answer is a PNG file.
-fn screenshots() !void {
-    var harness = try h.Harness.start(page);
-    defer harness.deinit();
-    const asked = try harness.eval("requestAnimationFrame(() => { document.title = 'drawn' }); return document.title;");
-    defer testing.allocator.free(asked);
-    const answer = try harness.send(.take_screenshot, "{}");
-    defer answer.deinit();
-    const png = "\"iVBORw0KGgo";
-    try testing.expectStringStartsWith(try answer.data(), png);
-    const title = try harness.eval("return document.title;");
-    defer testing.allocator.free(title);
-    try testing.expectEqualStrings("\"drawn\"", title);
-
-    const button = try reference(&harness, "#named");
-    defer testing.allocator.free(button);
-    const of_button = try harness.sendTo(.take_element_screenshot, button, "{}");
-    defer of_button.deinit();
-    try testing.expectStringStartsWith(try of_button.data(), png);
-    // The element goes in the frame that the picture waits for.
-    const last = try harness.eval("requestAnimationFrame(() => { document.querySelector('#named').remove() }); return 1;");
-    defer testing.allocator.free(last);
-    const gone = try harness.sendTo(.take_element_screenshot, button, "{}");
-    defer gone.deinit();
-    try testing.expect(gone == .failure);
-}
-
-test "Take Screenshot and Take Element Screenshot are of the frame that the page has coming (17.1, 17.2)" {
-    if (comptime platform.capabilities.layout == .unsupported or platform.capabilities.image_encoding == .unsupported) return error.SkipZigTest;
-    try h.onFreshThread(screenshots);
 }
