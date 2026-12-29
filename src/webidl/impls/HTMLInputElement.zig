@@ -999,6 +999,11 @@ fn insertionStepsCallback(node: *NodeBase) bool {
     const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
     if (!isInput(instance)) return false;
+    // Two states have something to do where they come to, and most inputs are in none of them.
+    switch (typeIn(node)) {
+        .image, .radio => {},
+        else => return false,
+    }
     var acted = false;
     if (typeOf(instance) == .image and loaderOf(instance) == null) {
         updateImageResource(instance, borrowedAttribute(instance, "src"), false);
