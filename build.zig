@@ -12779,7 +12779,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .target = target,
     });
     webdriver_remote_mod.addImport("clock", clock_mod);
-    webdriver_remote_mod.addImport("host", host_mod);
     webdriver_remote_mod.addImport("browser", browser_mod);
     // A session id's random bits (protocol.generateSessionId).
     webdriver_remote_mod.addImport("platform", platform_mod);

@@ -442,12 +442,14 @@ pub const ActionsRun = struct {
         if (form_associated.isInput(element)) {
             var buffer: [16]u8 = undefined;
             if (std.mem.eql(u8, form_associated.inputType(element, &buffer), "file")) {
-                // Step 7, "strict file interactability is true": as any other element.
-                if (self.strict and !focus.isFocusableArea(element)) return .{ .code = .element_not_interactable, .message = "a user could not reach the file input" };
-                // Who has chosen its files has been there: it has the focus (Chrome 160 and Firefox 162).
-                const failure = self.selectFiles(element);
-                if (failure == null and focus.isFocusableArea(element) and focus.currentlyFocusedArea(document) != element) focus.focusingSteps(element, null, .other);
-                return failure;
+                // Step 7, "strict file interactability is true": as any other element, which is scrolled to and has the focus. Without it
+                // nobody has been there, and the page hears of its files alone.
+                if (self.strict) {
+                    if (!focus.isFocusableArea(element)) return .{ .code = .element_not_interactable, .message = "a user could not reach the file input" };
+                    scrollIntoView(element);
+                    if (focus.currentlyFocusedArea(document) != element) focus.focusingSteps(element, null, .other);
+                }
+                return self.selectFiles(element);
             }
         }
         // Step 7.6: "If element is not keyboard-interactable": an element
@@ -476,7 +478,6 @@ pub const ActionsRun = struct {
     /// become `element`'s selected files.
     fn selectFiles(self: *ActionsRun, element: *Instance) ?Failure {
         const allocator = self.remote.allocator;
-        const host = @import("host");
         // 8.1. "Let files be the result of splitting text on the newline
         // (\n) character."
         var paths: std.ArrayListUnmanaged([]const u8) = .empty;
@@ -489,41 +490,31 @@ pub const ActionsRun = struct {
         // 8.3-8.4. Without a multiple attribute, exactly one file.
         const multiple = interfaces.Element.call_hasAttribute(element, runtime.DOMString.initInterned("multiple")) catch false;
         if (!multiple and paths.items.len != 1) return invalid("the input takes one file");
-        // 8.5. "Verify that each file given by the user exists": each is read
-        // whole now, before any is selected.
-        const contents = allocator.alloc([]u8, paths.items.len) catch return out_of_memory;
-        var read: usize = 0;
+        const realm = element.ctx;
+        for (paths.items) |path| if (path.len == 0 or !std.fs.path.isAbsolute(path)) return invalid("a file path must be absolute");
+        const list = (interfaces.HTMLInputElement.get_files(element) catch return out_of_memory) orelse
+            return invalid("the input has no selected files list");
+        // 8.5. "Verify that each file given by the user exists": before any is selected.
+        const files = allocator.alloc(struct { *Instance, u64 }, paths.items.len) catch return out_of_memory;
+        var made: usize = 0;
         defer {
-            for (contents[0..read]) |bytes| allocator.free(bytes);
-            allocator.free(contents);
+            for (files[0..made]) |file| file[0].releaseIfUnwrapped(file[1]);
+            allocator.free(files);
         }
-        for (paths.items, contents) |path, *bytes| {
-            if (path.len == 0 or !std.fs.path.isAbsolute(path)) return invalid("a file path must be absolute");
-            bytes.* = host.cwd().readFileAlloc(host.io(), path, allocator, .limited(256 * 1024 * 1024)) catch |err| switch (err) {
-                error.OutOfMemory => return out_of_memory,
-                else => return invalid("a named file does not exist"),
-            };
-            read += 1;
+        for (paths.items) |path| {
+            const file = (html.file_selection.fileThereAt(realm, path) catch |err| return switch (err) {
+                error.NotSupported => .{ .code = .unsupported_operation, .message = "this browser takes no files of the user's" },
+                else => out_of_memory,
+            }) orelse return invalid("a named file does not exist");
+            files[made] = .{ file, runtime.SlabAllocator.generationOf(file) };
+            made += 1;
         }
         // 8.6. "Complete implementation specific steps equivalent to setting
         // the selected files on the input element. If multiple is true files
-        // are be appended to element's selected files." Each is a File named
-        // by its path's last component, of the type "" (no platform MIME
-        // mapping is consulted), in the input's realm.
-        const realm = element.ctx;
-        const list = (interfaces.HTMLInputElement.get_files(element) catch return out_of_memory) orelse
-            return invalid("the input has no selected files list");
+        // are be appended to element's selected files." Each is the File of a
+        // chooser: of the type of its name, and read when the page reads it.
         if (!multiple) dom.file_lists.clear(list) catch return .{ .code = .unknown_error, .message = "FileList is not installed" };
-        for (paths.items, contents) |path, bytes| {
-            // `new File([bytes], name)`: the one part a buffer source over
-            // the file's bytes, which "process blob parts" copies.
-            var buffer: dom.webidl.ArrayBuffer = .{ .data = bytes, .detached = false };
-            const parts = [_]dom.blob_parts.Part{.{ .buffer_source = .{ .array_buffer = &buffer } }};
-            const file = interfaces.File.call_constructor(realm, &parts, std.fs.path.basename(path), .notPassed()) catch return out_of_memory;
-            const generation = runtime.SlabAllocator.generationOf(file);
-            defer file.releaseIfUnwrapped(generation);
-            dom.file_lists.append(list, file) catch return out_of_memory;
-        }
+        for (files) |file| dom.file_lists.append(list, file[0]) catch return out_of_memory;
         // 8.7. "Fire these events in order on element: input, change" - as
         // the user agent's file selection does (HTML 4.10.5.1.18: input
         // bubbles and is composed, change bubbles).

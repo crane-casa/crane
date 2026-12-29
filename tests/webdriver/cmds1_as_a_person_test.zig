@@ -51,7 +51,8 @@ test "text goes behind what an editable part of the page has, and that is in vie
 
 test "a date is typed as it is written, and a file field that has its files has the focus" {
     var client: Client = undefined;
-    try client.start(.threads, &pages);
+    // (As a person has it. The web tests ask for both: file_upload.py test_focused and test_not_focused.)
+    try client.startWith(.threads, &pages, "{\"strictFileInteractability\":true}");
     defer client.stop();
     try client.go("/edit");
     // (Firefox 162 the same; Chrome 160 types month, day and year.)
@@ -64,6 +65,26 @@ test "a date is typed as it is written, and a file field that has its files has 
     const files = try std.json.parseFromSliceLeaky(std.json.Value, client.arena.allocator(), try client.run("return file.files"), .{});
     try testing.expectEqual(@as(usize, 1), files.array.items.len);
     try testing.expectEqualStrings("build.zig", files.array.items[0].object.get("name").?.string);
+}
+
+test "a file field gets its files where nobody has been, unless the session asks for a person's way" {
+    var client: Client = undefined;
+    try client.start(.threads, &pages);
+    defer client.stop();
+    try client.go("/edit");
+    _ = try client.run("said = []; for (const t of ['focus', 'input', 'change']) file.addEventListener(t, e => said.push(e.type))");
+    const path = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, "build.zig", client.arena.allocator());
+    try testing.expectEqualStrings("null", try types(&client, "file", path));
+    try client.expectRun("[[\"input\",\"change\"],true,1]", "return [said, document.activeElement == document.body, file.files.length]");
+    // Each is as from a chooser, of the type of its name: a page takes no picture that says it is none. More of them are added to the others.
+    const script = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, "tools/wpt_site/assets/site.js", client.arena.allocator());
+    const style = try std.Io.Dir.cwd().realPathFileAlloc(testing.io, "tools/wpt_site/assets/site.css", client.arena.allocator());
+    try testing.expectEqualStrings("null", try types(&client, "file", try client.format("{s}\n{s}", .{ script, style })));
+    try client.expectRun("[\"build.zig \",\"site.js text/javascript\",\"site.css text/css\"]", "return [...file.files].map(f => `${f.name} ${f.type}`)");
+    try client.expectRun("true", "return file.files[1].text().then(t => t.length > 0 && t.length <= file.files[1].size)");
+    // Where one of them is not there, none is taken.
+    try testing.expectEqualStrings("invalid argument", try types(&client, "file", try client.format("{s}\n{s}.none", .{ script, style })));
+    try client.expectRun("3", "return file.files.length");
 }
 
 test "a pen and a finger move by an offset from where they are, and nothing goes to a place outside of the page" {
