@@ -525,6 +525,26 @@ test "#479: transfers that look up one name at the same time all end as a name t
     try testing.expectEqual(@as(?NetworkError, NetworkError.DnsResolutionFailed), later.err);
 }
 
+/// The clock that curl measures a transfer by.
+fn rawUs() u64 {
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(.MONOTONIC_RAW, &ts);
+    return @as(u64, @intCast(ts.sec)) * std.time.us_per_s + @as(u64, @intCast(ts.nsec)) / 1000;
+}
+
+/// Has the network's thread look at what it drives all the time.
+const Looks = struct {
+    thread: *network.scheduler.NetworkThread,
+    over: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *Looks) void {
+        while (!self.over.load(.acquire)) {
+            self.thread.poke();
+            clock.sleep(50 * std.time.ns_per_us);
+        }
+    }
+};
+
 test "a lookup that does not answer fails its transfer at the request's connect timeout, and the network thread goes on" {
     try network.globalInit();
     defer network.globalCleanup();
@@ -543,16 +563,25 @@ test "a lookup that does not answer fails its transfer at the request's connect 
     // curl's connect timeout covers the name lookup (CURLOPT_CONNECTTIMEOUT:
     // "the entire connection phase - name resolves, connect, handshakes").
     held.connect_timeout_ms = 300;
-    const started_ms = clock.monotonicMillis();
-    var held_outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &held, &direct(&context), Outcome.record, &held_outcome);
-    try waitForHeldLookup();
-    if (!waitForEnd(&scheduler, &held_outcome, 10_000)) return error.LookupHadNoTimeout;
-    try testing.expectEqual(@as(?NetworkError, NetworkError.RequestTimeout), held_outcome.err);
-    // Its end came while the lookup was still in the stub: the timeout, not
-    // the answer, ended it - and no sooner than the timeout (a lower bound).
-    try testing.expectEqual(@as(u32, 1), held_outcome.held_inside);
-    try testing.expect(clock.monotonicMillis() - started_ms >= 300);
+    var looks: Looks = .{ .thread = context.networkThread().? };
+    const looker = try std.Thread.spawn(.{}, Looks.run, .{&looks});
+    defer looker.join();
+    defer looks.over.store(true, .release);
+    for (1..13) |n| {
+        // The second of curl's clock changes on the way, and curl looks at the transfer all the time: also in the last millisecond.
+        while (rawUs() % std.time.us_per_s < 760_000 or rawUs() % std.time.us_per_s > 960_000) clock.sleep(std.time.ns_per_ms);
+        const started_us = rawUs();
+        var held_outcome: Outcome = .{};
+        _ = try scheduler.start(testing.allocator, &held, &direct(&context), Outcome.record, &held_outcome);
+        if (!waitForEnd(&scheduler, &held_outcome, 10_000)) return error.LookupHadNoTimeout;
+        const took_us = rawUs() - started_us;
+        errdefer std.debug.print("transfer {d} took {d} us, by the clock that curl has\n", .{ n, took_us });
+        try testing.expectEqual(@as(?NetworkError, NetworkError.RequestTimeout), held_outcome.err);
+        // Its end came while the lookup was still in the stub: the timeout, not
+        // the answer, ended it - and no sooner than the timeout (a lower bound).
+        try testing.expect(held_outcome.held_inside != 0);
+        try testing.expect(took_us >= 300_000);
+    }
 
     // The timed-out transfer is gone from the thread, its lookup still held:
     // the thread drives the next transfer.
