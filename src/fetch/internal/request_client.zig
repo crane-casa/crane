@@ -120,6 +120,12 @@ pub const RequestClient = struct {
     /// requests take the urgent connection class (`InternalRequest.
     /// urgent_start`). False for any other global.
     handling_user_input: bool = false,
+    /// The settings object's global is a Window whose document a step through
+    /// the session history is bringing back (dom.history_traversal.
+    /// isBringingBack): its requests are answered as the document's own was,
+    /// from the HTTP cache whatever the age of what is there
+    /// (`populateRequestFromClient`; GitHub #2214). False for any other global.
+    brought_back: bool = false,
     /// Where the settings object's global hears of CSP violations its
     /// requests cause (CSP §5.5). BORROWED: the request keeps it while its
     /// client is there. Null for a global that reports none.
@@ -199,6 +205,9 @@ pub fn populateRequestFromClient(request: *InternalRequest, client: RequestClien
     // user input makes the request urgent - by value, as the two above, so
     // a redirect or a clone keeps what the client was doing when it asked.
     if (client.handling_user_input) request.urgent_start = true;
+    // Nor is this: what a page that comes back asks for is what it had. A
+    // request that says how the cache is to be used says so itself.
+    if (client.brought_back and request.cache_mode == .default) request.cache_mode = .force_cache;
 
     // Not a step: whether the client may load local files (scheme fetch
     // "file", file_fetch.zig) - a client whose document is a file: one. The

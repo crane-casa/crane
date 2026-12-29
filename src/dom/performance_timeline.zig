@@ -510,6 +510,8 @@ pub const Timeline = struct {
     /// The associated Document's navigation timing entry, while it has one
     /// (kept by the navigation buffer). Read by `navigationEntryIn`.
     navigation_entry: ?*Instance = null,
+    /// What kind of navigation made the document.
+    navigation_type: NavigationType = .navigate,
     /// The same with no object: nobody has asked for it.
     unasked_navigation: ?Navigation = null,
     /// The navigation entry's resource timing while its response's body is
@@ -1807,6 +1809,14 @@ pub fn loadTimingOf(realm: runtime.Context) ?*const LoadTimingInfo {
     return &timeline.load_timing;
 }
 
+/// What kind of navigation made `realm`'s global's associated Document: an
+/// initial about:blank's is "navigate", and so is a document's that no
+/// navigation made.
+pub fn navigationTypeOf(realm: runtime.Context) NavigationType {
+    const timeline = timelineOf(realm) orelse return .navigate;
+    return timeline.navigation_type;
+}
+
 /// The navigation timing entry of `realm`'s global's associated Document,
 /// if it has one.
 pub fn navigationEntryOf(realm: runtime.Context) ?*Instance {
@@ -1913,6 +1923,7 @@ pub fn createNavigationTimingEntry(realm: runtime.Context, record: NavigationRec
     // A new document: a new load timing info, made with readiness
     // "loading"; only the current document's entry is in the timeline.
     timeline.load_timing = .{ .dom_loading = markNow(realm) orelse 0 };
+    timeline.navigation_type = record.navigation_type;
     if (timeline.navigation_entry) |previous| {
         timeline.buffers.getPtr(.navigation).entries.remove(previous);
         timeline.navigation_entry = null;

@@ -47,6 +47,10 @@ pub const socket = "the head of a socket's handshake";
 /// The first header line of a page whose status is no 200: `status_line ++ "404 Not Found\r\n"`.
 pub const status_line = "X-Status: ";
 
+/// The header line of a page that the site is asked for again when somebody goes back to it, as a test wants it that holds that answer, or counts it: a page
+/// that is not kept comes from the HTTP cache then, whatever its age (GitHub #2214), but this answer matches no other request (RFC 9111 section 4.1).
+pub const asked_again = "Vary: *\r\n";
+
 /// The value of `head`'s header `name`: a request's, as an `echo` page has it.
 pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, head, '\n');

@@ -460,6 +460,7 @@ pub fn requestClient(global: *runtime.Instance) error{OutOfMemory}!Client {
         // UserActivation::IsHandlingUserInput, read when the request is
         // made. A worker's global never is: no input is dispatched to it.
         client.request.handling_user_input = @import("user_activation_state.zig").handlingUserInput(global);
+        client.request.brought_back = @import("history_traversal.zig").isBringingBack(global);
     } else client.request.user_agent_client = @ptrCast(global);
     client.request.cookie_jar = cookieJarOf(global);
     // The blob URL store a blob: request's blob is obtained from: the
