@@ -1050,7 +1050,7 @@ pub fn hasCharacter(face: *const Face, cp: u21) bool {
 noinline fn unitsPast(face: *const Face, cp: u21) u16 {
     if (face.base) |base| return Face.unitsShown(base, face.how, cp);
     if (face.page) |page| return page.unitsOf(cp);
-    // An emoji that is a picture where nothing says otherwise is one of the machine's, whether a font here has a letter for it or not ([ruling sel667-127]).
+    // An emoji that is a picture where nothing says otherwise is one of the machine's, whether a font here has a letter for it or not ([ruling sel667-137]).
     if (emoji.isPictureAlone(cp) and !face.square) if (machine_fonts.unitsOfPicture(cp)) |units| return units;
     return unitsAsText(face, cp);
 }
