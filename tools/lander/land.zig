@@ -830,6 +830,33 @@ test "a change on a tree that main does not have waits for it, or for the change
     try testing.expectEqualStrings("began\nround_green\nlanded tree\nlanded on-it\n", try d.told());
 }
 
+test "a round that ends says where the time of its checks went" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    const log = struct {
+        fn log(comptime host: []const u8, comptime from: []const u8, comptime to: []const u8, comptime j: []const u8, comptime exit: []const u8) []const u8 {
+            return "crane-remote: land-tests placed on " ++ host ++ " (build slot 1; waited 120s; est 35 min)\ncrane-remote: tree {commit} clean\ncrane-remote: host " ++ host ++ " os linux mirror land-tests job 1 at " ++ from ++ " ET 2026-12-28\ntest_launcher: x: seed 0x1, batch 1: PASS 3 SKIP 0 FAIL 0; wall 1 s\ncrane-remote: memory: peak 9 MB, -j" ++ j ++ " from the zig shim's memory ledger\ncrane-remote: exit " ++ exit ++ " at " ++ to ++ " ET 2026-12-28\n";
+        }
+    }.log;
+    d.fake.ends = &.{ .{ .name = "tests", .exit = 124, .log = log("linux-2", "6:20 PM", "7:50 PM", "1", "124") }, .{ .name = "tests-2", .log = log("linux-1", "7:52 PM", "8:14 PM", "10", "0") } };
+    // 6:18 PM ET.
+    d.lander.now = 1_798_499_880;
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    try testing.expectEqual(.wait, try d.lander.step(arena));
+    d.lander.now += 120 * 60;
+    try d.work();
+    const said = for (try d.lander.journal(arena)) |e| {
+        if (e.what == .round_green) break e.text;
+    } else unreachable;
+    try testing.expectEqualStrings("1 changes, 120 minutes; tests: 116 (waited 2, 90 on linux-2 at -j1, it was ended; waited 2, 22 on linux-1 at -j10)", said);
+}
+
 test "a round begins when the integrator lets it, and why it does not is said once" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

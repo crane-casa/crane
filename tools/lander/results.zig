@@ -36,6 +36,23 @@ pub fn ranOn(log: []const u8, system: []const u8) bool {
     return true;
 }
 
+/// Where a job was and how its time went, as its log tells it.
+pub const Course = struct {
+    host: []const u8,
+    /// How long it waited for a place there, in seconds.
+    waited: u32,
+    began: i64,
+    /// Null where the log has no end.
+    ended: ?i64,
+    /// How many compilers the machine let it have at once.
+    at_once: ?u32,
+};
+
+pub fn courseOf(log: []const u8) ?Course {
+    _ = log;
+    return null;
+}
+
 pub const Kind = enum {
     /// The compiler refused a file.
     compile,
@@ -506,6 +523,19 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try testing.expect(!ranOn(host, "macos"));
     try testing.expect(!ranOn("x\ncrane-remote: host y os macos mirror z\n", "linux"));
     try testing.expect(ranOn("crane-remote: tree 9da9 clean\n", "macos"));
+    const slow =
+        \\crane-remote: land-tests-2 placed on linux-2 (build slot 12; waited 64s; est 35 min from steps history)
+        \\crane-remote: tree 2a3ec28d4e544a6da45e5bbaf4d7e7fbb2777bad clean
+        \\crane-remote: host linux-2 os linux mirror land-tests-2 job 20261229T050947 at 12:10 AM ET 2026-12-29
+        \\crane-remote: memory: peak 6569 MB resident in the job's processes, the largest 4370 MB, -j1 from the zig shim's memory ledger
+        \\crane-remote: exit 124 at 1:40 AM ET 2026-12-29
+    ;
+    const c = courseOf(slow).?;
+    try testing.expectEqualStrings("linux-2", c.host);
+    try testing.expectEqual(64, c.waited);
+    try testing.expectEqual(90 * 60, c.ended.? - c.began);
+    try testing.expectEqual(1, c.at_once.?);
+    try testing.expectEqual(null, courseOf("crane-pool: x's home is CLOSED for a timed window\n"));
     // Cut off: nobody knows how it ended.
     try testing.expectEqual(1, (try failures(arena, "half\n", null)).len);
 }
