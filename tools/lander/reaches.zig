@@ -40,6 +40,15 @@ pub fn isDocument(path: []const u8) bool {
     return true;
 }
 
+/// The lists of the web tests' runs: the report and the site read them, and no check of a tree does but the tools' own.
+const lists = [_][]const u8{ "tools/wpt_generation_hosts.txt", "tools/wpt_loss_dispositions.txt" };
+
+/// A document or one of those lists: nothing that runs behind main can say anything about it.
+pub fn isText(path: []const u8) bool {
+    for (lists) |list| if (std.mem.eql(u8, path, list)) return true;
+    return isDocument(path);
+}
+
 /// What the bindings' generator writes, below src/webidl/: thousands of files, and no test.
 const generated = [_][]const u8{ "interfaces/", "typedefs/", "dictionaries/", "callbacks/", "mixins/", "namespaces/", "enums/" };
 

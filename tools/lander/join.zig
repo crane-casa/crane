@@ -17,6 +17,8 @@ pub const Candidate = struct {
     message: []const u8,
     handed_in: i64 = 0,
     rank: Rank = .ordinary,
+    /// It is no reason to begin a round.
+    rides: bool = false,
 
     pub const Rank = enum { takes_out, urgent, ordinary };
 };
