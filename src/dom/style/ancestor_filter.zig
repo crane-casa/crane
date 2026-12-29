@@ -186,9 +186,9 @@ fn compoundAllowsFilter(compound: *const selector.CompoundSelector) bool {
 pub const Walk = struct {
     allocator: std.mem.Allocator,
     /// Allocated at the first `filterFor`: an update that matches no
-    /// candidate with ancestor hashes makes no 4 KB. Never inline: a safe
+    /// candidate with ancestor hashes makes no 2 KB. Never inline: a safe
     /// build fills an undefined field's bytes at every construction, and
-    /// the frame holding 4 KB needs a stack probe (the Linux shadow pair's
+    /// the frame that held it, 4 KB then, needed a stack probe (the Linux shadow pair's
     /// geometry-read-text-3000 and same-class-3000 rows: fastMemset and
     /// zig_probe_stack, [ruling load119-42]).
     filter: ?*Filter = null,
@@ -223,7 +223,7 @@ pub const Walk = struct {
     }
 
     /// Whether to ask for the filter: from the candidate on that follows the
-    /// `least` first of an update with ancestor hashes. To make one is 4 KB
+    /// `least` first of an update with ancestor hashes. To make one is 2 KB
     /// zeroed and the names of the element's ancestors hashed, about 4,600
     /// instructions (the update of one card of twelve elements,
     /// [ruling load119-42]), and a candidate that it rejects would have walked
