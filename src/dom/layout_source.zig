@@ -707,24 +707,13 @@ const NumberedStyle = struct {
     const Adapted = struct {
         pub fn hash(_: Adapted, asked: Asked) u32 {
             var out: u64 = @as(u7, @bitCast(asked.state));
-            inline for (often_groups) |g| out = mixed(out, asked.style.slots[g.group]);
-            // (One that holds no group has the initial values there, as all of those have.)
-            if (asked.style.held.mask & rare_mask != 0) inline for (seldom_groups) |g| {
-                out = mixed(out, asked.style.slots[g.group]);
-            };
+            inline for (layout_groups) |g| out = (std.math.rotl(u64, out, 23) ^ @intFromPtr(asked.style.slots[g.group])) *% 0x9e3779b97f4a7c15;
             return @truncate(out >> 32);
-        }
-
-        fn mixed(before: u64, slots_of_one: [*]const Value) u64 {
-            return (std.math.rotl(u64, before, 23) ^ @intFromPtr(slots_of_one)) *% 0x9e3779b97f4a7c15;
         }
         pub fn eql(_: Adapted, asked: Asked, kept: NumberedStyle, _: usize) bool {
             if (asked.state != kept.state) return false;
             if (asked.style == kept.held.style) return true;
-            inline for (often_groups) |g| if (asked.style.slots[g.group] != kept.held.style.slots[g.group]) return false;
-            if ((asked.style.held.mask | kept.held.style.held.mask) & rare_mask != 0) inline for (seldom_groups) |g| {
-                if (asked.style.slots[g.group] != kept.held.style.slots[g.group]) return false;
-            };
+            inline for (layout_groups) |g| if (asked.style.slots[g.group] != kept.held.style.slots[g.group]) return false;
             // (Their effects are not in the hash: the rows of a list that differ in a color have one number.)
             return !effectsMayDiffer(asked.style, kept.held.style) or Effects.of(asked.style, false) == Effects.of(kept.held.style, false);
         }
@@ -2547,14 +2536,14 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     // (How large the lengths of a zoomed one are, what it is in says too: `zoomOf`.)
     if (held.style.flags.zoomed or saysLogical(held.style) or isEmphasizedByLanguage(held.style) or OwnBox.of(element).isAnother(element, held.style) or held.style.display().box == .contents or containmentAsksWhose(held.style) or source.isAskedForSize(id, held.style) or source.isSnapped(id, held.style)) return 0;
     // (Nor which rules are for its first letter.)
-    const state = element_style.existingOf(element);
-    if (state) |s| if (s.cached) |*cached| if (cached.generated.ofText()) return 0;
+    if (element_style.existingOf(element)) |state| if (state.cached) |*cached| if (cached.generated.ofText()) return 0;
     if (source.holdsSize(held.style) and !source.isContainer(element, held.style)) return 0;
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
         entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
     }
     // The layout has it by its number (`styleChanged`), and so it has a style state (as in `style`).
+    const state = element_style.existingOf(element);
     if (builtin.mode == .debug) invariant.assert(state != null, @src());
     if (state) |s| s.layout.answered(now.bits());
     return @intCast(entry.index + 1);
@@ -3557,19 +3546,6 @@ const rare_groups = blk: {
     };
     break :blk out;
 };
-const rare_mask = rare_groups.inherited.mask | rare_groups.own.mask;
-const often_groups = layoutGroupsThat(false);
-const seldom_groups = layoutGroupsThat(true);
-
-fn layoutGroupsThat(comptime are_rare: bool) []const LayoutGroup {
-    comptime {
-        var out: []const LayoutGroup = &.{};
-        for (layout_groups) |g| if ((rare_mask >> g.group & 1 != 0) == are_rare) {
-            out = out ++ [_]LayoutGroup{g};
-        };
-        return out;
-    }
-}
 
 fn groupsOf(comptime longhands: []const Longhand) []const LayoutGroup {
     comptime {
@@ -3596,12 +3572,7 @@ fn groupsOf(comptime longhands: []const Longhand) []const LayoutGroup {
 /// same way - and the rest compare the layout's values one by one.
 pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) bool {
     if (old == new) return false;
-    return anyLaidOutDiffers(often_groups, old, new) or ((old.held.mask | new.held.mask) & rare_mask != 0 and anyLaidOutDiffers(seldom_groups, old, new)) or
-        (effectsMayDiffer(old, new) and Effects.of(old, false) != Effects.of(new, false));
-}
-
-fn anyLaidOutDiffers(comptime groups: []const LayoutGroup, old: *const ComputedStyle, new: *const ComputedStyle) bool {
-    inline for (groups) |g| {
+    inline for (layout_groups) |g| {
         const a = old.slots[g.group];
         const b = new.slots[g.group];
         if (a != b) inline for (g.indexes) |i| {
@@ -3610,7 +3581,7 @@ fn anyLaidOutDiffers(comptime groups: []const LayoutGroup, old: *const ComputedS
             if (!css.computed_style.identical(a[i], b[i]) and (a[i] == .display or !a[i].eql(b[i]))) return true;
         };
     }
-    return false;
+    return effectsMayDiffer(old, new) and Effects.of(old, false) != Effects.of(new, false);
 }
 
 fn effectsMayDiffer(old: *const ComputedStyle, new: *const ComputedStyle) bool {
