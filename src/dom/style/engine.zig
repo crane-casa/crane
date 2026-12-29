@@ -1405,8 +1405,14 @@ pub const StyleEngine = struct {
         // (A component's sheet is in the tree of each, and many sheets may have one index: text_sheets.zig.)
         rare.invalidation.gathering +%= 1;
         const gathering = rare.invalidation.gathering;
-        for (active.sheets.items) |s| if (s.contents.isNewTo(gathering)) try features.addContents(s.contents);
-        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| if (s.contents.isNewTo(gathering)) try features.addContents(s.contents);
+        for (active.sheets.items) |s| if (s.contents.isNewTo(gathering)) {
+            @import("../work_counts.zig").add(.sheets_named);
+            try features.addContents(s.contents);
+        };
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| if (s.contents.isNewTo(gathering)) {
+            @import("../work_counts.zig").add(.sheets_named);
+            try features.addContents(s.contents);
+        };
         rare.invalidation.features = features;
         return features;
     }
@@ -1415,13 +1421,32 @@ pub const StyleEngine = struct {
     /// (`invalidationFeatures`). Those of a sheet that is in no tree any more stay:
     /// a change of one reaches nothing. Where they may be most of all, all go, and
     /// are made again when they are next asked for.
-    fn extendFeatures(self: *StyleEngine, rare: *Rare, active: *const Active, trees: []const TreeChange) void {
-        for (trees) |*tree| for (tree.new) |*s| if (s.use != .again) self.extendFeaturesWith(rare, active, s.contents);
+    ///
+    /// What the names are has nothing to do with whether the change was scoped to some
+    /// styles: a sheet with a rule for any element moves every style, and takes no name
+    /// from the others (GitHub #2259). But only for a scoped one, `scoped`, is it known
+    /// which rules were written to in a sheet that stays (`EditedRules`): the others' are
+    /// read whole.
+    fn extendFeatures(self: *StyleEngine, rare: *Rare, active: *const Active, trees: []const TreeChange, scoped: bool) void {
+        if (rare.invalidation.features == null) return;
+        rare.invalidation.gathering +%= 1;
+        const gathering = rare.invalidation.gathering;
+        for (trees) |*tree| for (tree.new, 0..) |*s, at| {
+            if (s.use == .again and (scoped or !wasWritten(tree.old, s, at))) continue;
+            if (s.contents.isNewTo(gathering)) self.extendFeaturesWith(rare, active, s.contents);
+        };
+    }
+
+    /// Whether `sheet`, the one at `at` of a tree that had `old`, was there with other contents.
+    fn wasWritten(old: []const ActiveSheet, sheet: *const ActiveSheet, at: usize) bool {
+        const before = if (at < old.len and old[at].record == sheet.record) &old[at] else sheetIn(old, sheet.record) orelse return false;
+        return before.contents != sheet.contents or before.contents_version != sheet.contents_version;
     }
 
     fn extendFeaturesWith(self: *StyleEngine, rare: *Rare, active: *const Active, contents: *const Contents) void {
         const features = rare.invalidation.features orelse return;
         if (features.extended > 64 + active.sheets.items.len + active.scopes.count()) return rare.invalidation.dropFeatures(self.allocator);
+        @import("../work_counts.zig").add(.sheets_named);
         features.extend(contents) catch return rare.invalidation.dropFeatures(self.allocator);
     }
 
@@ -2619,7 +2644,7 @@ pub const StyleEngine = struct {
                 if (factsOf(tree.old).named or factsOf(tree.new).named) rules_go = true;
                 for (tree.new) |*s| self.sheetJoins(document, s.record);
             }
-            if (scoped) self.extendFeatures(rare, active, changes) else rare.invalidation.dropFeatures(allocator);
+            self.extendFeatures(rare, active, changes, scoped);
         }
         for (edited.list.items) |*one| self.extendFeaturesWith(rare, active, one.contents);
         for (made.items) |*tree| {
@@ -8041,7 +8066,8 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         var starting: ?*ComputedStyle = null;
         defer if (starting) |style| style.destroy();
         if (event.before == null and rendered != .no) {
-            if (startingStyleRules(res.active)) starting = try startingStyle(res, element, node, state, pseudo, ctx, change.parent_after_change);
+            // (Nothing else reads it: most elements begin no transition, and their rules are matched once.)
+            if (animations.css_transitions.mayBegin(base) and startingStyleRules(res.active)) starting = try startingStyle(res, element, node, state, pseudo, ctx, change.parent_after_change);
             if (res.unsized) return error.Unsized;
         }
         // CSS Animations first, then CSS Transitions, as Blink's
@@ -8144,6 +8170,7 @@ fn noteMovedCustoms(style: *ComputedStyle) void {
 /// element with no before-change style, after the after-change style.
 /// (`startingStyleRules`: whether anybody has any.)
 noinline fn startingStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, after_change: css.cascade.Context, parent_after_change: ?*const ComputedStyle) Error!?*ComputedStyle {
+    @import("../work_counts.zig").add(.starting_styles);
     // The after-change cascade's own list stays for the animated cascade
     // (resolveAnimated reads it): this one is the starting style's alone.
     const after_matched = res.matched;

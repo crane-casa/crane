@@ -446,6 +446,7 @@ pub fn installHooks() void {
         .location = &locationOf,
         .perform_scroll = &performViewportScroll,
         .scroll_position = &scrollPositionOf,
+        .last_scroll_position = &lastScrollPositionOf,
         .scrolls = &scrollsOf,
         .local_storage = &localStorageOf,
         .session_storage = &sessionStorageOf,
@@ -2531,6 +2532,15 @@ fn viewportScroll(internal: *InternalState) [2]f64 {
 /// dom.window_globals.scroll_position: the origin for a window torn down.
 fn scrollPositionOf(window: *runtime.Instance) [2]f64 {
     return viewportScroll(getInternal(window) orelse return .{ 0, 0 });
+}
+
+/// dom.window_globals.last_scroll_position.
+fn lastScrollPositionOf(window: *runtime.Instance) [2]f64 {
+    const internal = getInternal(window) orelse return .{ 0, 0 };
+    if (internal.document) |document| {
+        if (@import("html").layout_reads.lastViewportScrollPosition(document)) |point| return .{ point.x, point.y };
+    }
+    return .{ internal.scroll_x, internal.scroll_y };
 }
 
 /// dom.window_globals.scrolls.
