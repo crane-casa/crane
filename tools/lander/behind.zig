@@ -124,10 +124,10 @@ fn lookAt(l: *Lander, arena: Allocator, chain: []const []const u8, passes: []Pas
     const at = p.at.?;
     const range = try rangeOf(arena, l.git, p.passed[p.passed.len - 1], at);
     const d = try l.desk(arena);
-    var certain = false;
-    const verdict = try round_.judgeAsking(&d, &range, &.{c}, &certain);
+    var asked: round_.Asked = .{};
+    const verdict = try round_.judgeAsking(&d, &range, &.{c}, &asked);
     // The hour runs from the first failure that is the tree's.
-    if (certain) p.failed = p.failed orelse l.now;
+    if (asked.certain) p.failed = p.failed orelse l.now;
     switch (verdict) {
         .wait => {},
         .stuck => |why| try sayOnce(l, arena, p, at, why),

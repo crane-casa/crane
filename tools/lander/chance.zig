@@ -12,6 +12,10 @@
 //!   lander explain '<test>' '<why>'
 //!
 //! A repair is a commit since then that fixes its issue.
+//!
+//! What fails for its seed, and at the commit that the round stands on too (`of_main` in
+//! round.zig), is no chance: it fails every time with that seed. Its paper is written the same way,
+//! and it holds nothing but the round that meets a second one.
 
 const std = @import("std");
 const change_times = @import("change_times");
@@ -55,6 +59,62 @@ pub fn record(l: *Lander, arena: Allocator, commit: []const u8, notes: []const r
         try Io.Dir.cwd().writeFile(l.io, .{ .sub_path = path, .data = if (issue == null) try issueText(l, arena, commit, n) else try again(l, arena, commit, n) });
         try l.tell(arena, .{ .at = l.now, .what = .chance, .commit = commit, .text = if (issue) |number| try std.fmt.allocPrint(arena, "{s}: a line for {s}: {s}", .{ name, number, path }) else try std.fmt.allocPrint(arena, "{s}: its issue: {s}", .{ name, path }) });
     };
+}
+
+const of_main_file = "of-main.json";
+
+/// A test that failed for its seed, in a round that main's own commit failed it in as well.
+const OfMain = struct { name: []const u8, round: u32, commit: []const u8, at: i64 };
+
+/// Writes the paper about such tests, once for each tree.
+pub fn ofMain(l: *Lander, arena: Allocator, number: u32, commit: []const u8, notes: []const round_.Note) !void {
+    for (notes) |n| if (n.kind == .of_main) {
+        const name = n.failure.names[0];
+        const all = (try l.read(arena, []const OfMain, of_main_file)) orelse &[_]OfMain{};
+        if (for (all) |s| {
+            if (std.mem.eql(u8, s.name, name) and std.mem.eql(u8, s.commit, commit)) break true;
+        } else false) continue;
+        const issue = try issueOf(l, arena, name);
+        const path = try std.fmt.allocPrint(arena, "{s}/issues/{s}-seed-{x:0>8}.md", .{ l.settings.state, stem(name), @as(u32, @truncate(std.hash.Wyhash.hash(0, name))) });
+        try Io.Dir.cwd().createDirPath(l.io, std.fs.path.dirname(path).?);
+        try Io.Dir.cwd().writeFile(l.io, .{ .sub_path = path, .data = try seedText(l, arena, commit, n, issue) });
+        try l.tell(arena, .{ .at = l.now, .what = .of_main, .round = number, .commit = commit, .text = try std.fmt.allocPrint(arena, "{s} fails with the seed {s}, at main's commit too, and passes with another; no change waits for it. {s}: {s}. The logs: {s} and {s}", .{ name, results.seedOf(n.failure).?, if (issue) |i| try std.fmt.allocPrint(arena, "A line for {s}", .{i}) else "Its issue, and an owner within the hour", path, n.log, n.there }) });
+        var more: std.ArrayList(OfMain) = .empty;
+        try more.appendSlice(arena, all);
+        try more.append(arena, .{ .name = name, .round = number, .commit = commit, .at = l.now });
+        try l.write(arena, of_main_file, more.items);
+    };
+}
+
+/// How many of them the round had in its other trees.
+pub fn ofMainBefore(l: *Lander, arena: Allocator, number: u32, commit: []const u8) !usize {
+    var n: usize = 0;
+    for ((try l.read(arena, []const OfMain, of_main_file)) orelse return 0) |s| n += @intFromBool(s.round == number and !std.mem.eql(u8, s.commit, commit));
+    return n;
+}
+
+/// The text of its issue, or a line for the one that it has.
+fn seedText(l: *Lander, arena: Allocator, commit: []const u8, n: round_.Note, issue: ?[]const u8) ![]const u8 {
+    const name = n.failure.names[0];
+    const stem_ = stem(name);
+    const seed = results.seedOf(n.failure).?;
+    const seen = try seenAt(l, arena, commit, n);
+    const stood_on = std.fs.path.basename(std.fs.path.dirname(n.there) orelse n.there);
+    const before = stood_on[0..@min(12, stood_on.len)];
+    if (issue != null) return std.fmt.allocPrint(arena, "It fails with the seed {s} as well, {s}, and at {s}, which main had before.\n", .{ seed, seen, before });
+    var out: Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+    try w.print("A test of {s} fails with one seed\n\n", .{stem_[0..@min(40, stem_.len)]});
+    try w.print("The test `{s}` of `{s}` fails every time with the seed {s}. The tests of its file pass with another one.\n\n```\n", .{ if (std.mem.find(u8, name, ".test.")) |i| name[i + ".test.".len ..] else name, stem_, seed });
+    try publicLines(w, n.failure.lines);
+    try w.print("```\n\nSeen {s}. It fails at {s} too, the commit of main that this one was checked against, so no change of that landing did it.\n\nAgain: `zig build test-launch -Dtest-filter='{s}*' -Dlaunch-seed={s} -j2`.\n\n", .{ seen, before, stem_, seed });
+    try w.writeAll("**Why:** not known yet.\n\n**Done when**\n- the cause is known, and is repaired where it is: in what the test tests, or in the test\n- the test passes with this seed, and the seed or what it made is a test of its own\n");
+    return out.written();
+}
+
+/// What a test printed, without the lines about a machine's files.
+fn publicLines(w: *Io.Writer, lines: []const []const u8) !void {
+    for (lines) |line| if (std.mem.find(u8, line, "/home/") == null and std.mem.find(u8, line, "/Users/") == null) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});
 }
 
 /// Why a landing has to wait: one of its tests failed by chance in another tree already,
@@ -132,13 +192,13 @@ fn issueText(l: *Lander, arena: Allocator, commit: []const u8, n: round_.Note) !
     }
     if (n.failure.kind != .@"test") {
         try w.print("The check {s} fails now and then\n\nIt failed once behind or in front of a landing, named nothing that failed, and passed when it was asked again at the same commit.\n\n```\n", .{n.check});
-        for (n.failure.lines) |line| if (std.mem.find(u8, line, "/home/") == null and std.mem.find(u8, line, "/Users/") == null) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});
+        try publicLines(w, n.failure.lines);
         try w.print("```\n\nSeen {s}.\n\n**Why:** not known yet.\n\n**Done when**\n- the cause is known, and is repaired where it is: in the check, in what it needs of its machine, or in Crane\n", .{try seenAt(l, arena, commit, n)});
         return out.written();
     }
     try w.print("A test of {s} fails now and then\n\n", .{stem(name)[0..@min(40, stem(name).len)]});
     try w.print("The test `{s}` of `{s}` failed once in a run of everything, and passed every time that it was asked again alone.\n\n```\n", .{ title, stem(name) });
-    for (n.failure.lines) |line| if (std.mem.find(u8, line, "/home/") == null and std.mem.find(u8, line, "/Users/") == null) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});
+    try publicLines(w, n.failure.lines);
     try w.print("```\n\nSeen {s}. The same order and seed: `zig build test-launch -Dtest-filter='{s}*' -Dlaunch-seed={s} -j2`.\n\n", .{ try seenAt(l, arena, commit, n), stem(name), results.seedOf(n.failure) orelse "random" });
     try w.writeAll("**Why:** not known yet. In front of a landing it did not count as a failure (`-Dlaunch-chance-runs`).\n\n**Done when**\n- the cause is known, and is repaired where it is: in the test, or in what it tests\n- `zig build test-verify` passes for its file on each system, on a busy machine too\n");
     return out.written();
