@@ -2118,6 +2118,8 @@ pub const ParseOptions = struct {
     random_scope: ?*const @import("random_values.zig").ParseScope = null,
     /// SVG2 §4.2 presentation-attribute number-to-length parsing context.
     svg_presentation: bool = false,
+    /// The document of a presentation attribute is in quirks mode. The attribute's own text is not read so (`quirks`), but what `var()` puts into it is (pending_values.zig).
+    quirks_in_references: bool = false,
     /// Q138: background math belongs to typed grammars; retained opaque
     /// image leaves keep the pre-existing rejection for those properties.
     reject_opaque_image_math: bool = false,

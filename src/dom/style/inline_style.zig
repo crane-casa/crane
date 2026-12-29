@@ -32,7 +32,7 @@ const engine = @import("engine.zig");
 
 const DeclarationBlock = css.declarations.DeclarationBlock;
 
-fn quirksOf(element: *runtime.Instance) bool {
+pub fn quirksOf(element: *runtime.Instance) bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     const document = node.getNodeDocument() orelse return false;
     return document_internals.getMode(document.registeredInstance() orelse return false) == .quirks;
