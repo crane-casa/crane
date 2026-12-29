@@ -187,6 +187,15 @@ pub const TabScope = struct {
         return tab.scripting_disabled != 0;
     }
 
+    /// Whether no callback of `realm` begins, whatever its document is: a page of its Browser is on its way out, and has had its time for that
+    /// (BrowserScope.Leaving), or a client has switched the scripts of its tab off, which leaves the callbacks of the isolated worlds, the client's own.
+    pub fn refusesCallbacks(realm: *ContextData) bool {
+        // (A worker's realm has the Browser's scope too, and is on another thread.)
+        const tab = ofRealm(realm) orelse return false;
+        if (realm.browserScope()) |scope| if (scope.leaving.out_of_time) return true;
+        return tab.scripting_disabled != 0 and realm.world == engine.main_world;
+    }
+
     fn Destroy(comptime T: type) type {
         return struct {
             fn destroy(ptr: *anyopaque, allocator: Allocator) void {

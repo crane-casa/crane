@@ -586,10 +586,6 @@ pub const BrowsingContext = struct {
     /// queued. `window.closed` is true from here.
     is_closing: bool = false,
 
-    /// The documents of the traversable are being asked whether it may be closed
-    /// ("definitely close" steps 1 and 2): a prompt that they show is about that.
-    asks_to_close: bool = false,
-
     /// HTML "is created by web content" of its traversable: made by "the
     /// rules for choosing a navigable" for a new top-level traversable -
     /// window.open(), or a link's or form's target - not by the host.

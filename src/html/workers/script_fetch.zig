@@ -99,6 +99,9 @@ pub const WorkerScriptFetchOptions = struct {
     /// (dom.local_network): a name that means this machine by the time the
     /// script is fetched is a way there too (Local Network Access 5.2).
     client_reach: fetch.network.address_space.Reach = .all,
+    /// What the outside settings' page began to load with (dom.privacy_control.ofRealm). Null: the
+    /// request is no page's.
+    global_privacy_control: ?bool = null,
     /// Credentials mode
     credentials: CredentialsMode = .same_origin,
     /// Whether this is for importScripts (stricter rules apply)
@@ -443,6 +446,7 @@ pub fn workerScriptRequest(
     internal_request.cookie_jar = options.cookie_jar;
     internal_request.client_has_cross_site_ancestor = options.client_has_cross_site_ancestor;
     internal_request.client_reach = options.client_reach;
+    internal_request.global_privacy_control = options.global_privacy_control;
 
     // Set credentials mode
     internal_request.credentials_mode = switch (options.credentials) {

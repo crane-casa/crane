@@ -434,11 +434,16 @@ const TestLaunch = struct {
     /// Every test executable `addSuiteRun` runs, for the instrumentation
     /// pass at the end of `build` (`instrumentForThreadSanitizer`).
     test_exes: *std.ArrayList(*std.Build.Step.Compile),
+    /// A library that a test program links as an embedder does, an archive and no
+    /// module of the program's (`instrumentForThreadSanitizer`).
+    test_libraries: *std.ArrayList(*std.Build.Step.Compile),
     /// The suite run of each of `test_exes`, at the same index: the
     /// thread-local block check of an executable hangs off its own suite's
     /// run, so it is made exactly when that suite is - by whichever step,
     /// -Dspec and -Dtest-file selecting it with the suite.
     test_runs: *std.ArrayList(*std.Build.Step.Run),
+    /// The second runs of a suite, in another form of the browser (`addPageProcessesRun`).
+    second_runs: *std.ArrayList(*std.Build.Step.Run),
     /// `zig build test-verify`: the changed test files and their step
     /// (`TestVerify`).
     verify: *TestVerify,
@@ -572,6 +577,18 @@ const suite_configs = [_]struct { name: []const u8, config: SuiteConfig }{
     // Browsers through the library.
     .{ .name = "tests-c_abi", .config = .{ .batch = 1 } },
     .{ .name = "tests-codegen", .config = .{ .slow = &codegen_slow } },
+    .{ .name = "tests-devtools", .config = .{ .heavy = &devtools_heavy } },
+};
+
+// Tests that hold more than 1 GB, each measured alone (December 2026, GitHub #2160). The engine
+// ends a page at its heap's limit, and to let the script end first it gives the heap room for one
+// large piece more, a gigabyte: up to four times.
+const devtools_heavy = [_]test_suites.DeclaredTest{
+    .{ .name = "bst598_page_ends_test.test.a page whose heap is full before its script hears of it, ends alone", .reason = "4.5 GB: the script is never asked whether to go on, and fills all four rooms" },
+    .{ .name = "bst598_page_ends_test.test.a page with an expression that * cannot compile, ends alone", .reason = "3.6 GB: the expression has 268 million characters, or the engine compiles it" },
+    .{ .name = "bst598_page_ends_test.test.a page whose worker does not hear that it is over, ends alone", .reason = "1.3 GB: a worker's heap has the first of the rooms" },
+    .{ .name = "cmds1_metrics_test.test.a script's time is the page's from when the client measures it, and no longer", .reason = "1.5 GB: its page crashes at the limit of its heap, and has the first of the rooms" },
+    .{ .name = "mcp_crashed_page_test.test.a call whose page runs out of memory ends with the crash, and so do the next ones, until the page is reloaded", .reason = "1.5 GB: the same" },
 };
 
 // Slow tests: over 45 s alone on chat.local in Debug (lane tlaunch2,
@@ -587,6 +604,12 @@ const html_tsan_skip = [_]DeclaredTest{
 };
 
 const html_slow = [_][]const u8{
+    // GitHub #2202, December 2026: fixed steps, each of which every collection, element or drawing has to answer
+    // for. Alone they take 34, 35 and 29 s of a processor; in a whole run beside many builds the
+    // first ran into 300 s, and the others took 209 and 184 s.
+    "bst598_root_variable_test.test.bst598 root variable: every element answers what a copy of it made after the write answers",
+    "bind621_name_answers_test.test.every kind of collection answers for its elements' names after every change of the page, in any order",
+    "parse2_kept_drawing_test.test.what a drawing that is read again says is true after every kind of change (GitHub #1096)",
     // 74.6, 78.9 and 50.4 s: 300,000 live ranges; two Browsers churning.
     "rangeuaf_live_range_walk_test.test.removing a node after 300,000 ranges were made in it moves every live range it holds",
     "rangeuaf_live_range_walk_test.test.splitting text after 300,000 ranges were made in it moves every live range it holds",
@@ -674,7 +697,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     if (!(launch.shuffle orelse config.shuffle)) run.addArg("--no-shuffle");
-    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
+    addDeclaredTests(b, run, "", config);
     if (ownFileOf(b, test_exe)) |own| run.addArg(b.fmt("--own={s}", .{own}));
     if (launch.sanitize_thread) {
         run.addArg("--sanitize-thread");
@@ -813,7 +836,7 @@ fn addSuiteRuntimeInputs(b: *std.Build, run: *std.Build.Step.Run, launch: *const
     }
     // src/webdriver/keys.zig pins its keyboard tables against the cached
     // WebDriver spec (moved there from tests/wpt_runner/webdriver_keys.zig).
-    if (std.mem.eql(u8, suite_name, "src-webdriver")) {
+    if (std.mem.eql(u8, suite_name, "src-webdriver_remote")) {
         run.addFileInput(b.path("specs/w3c/webdriver2.md"));
     }
     // Recorded Chrome traces in tests/devtools/fixtures/ and heap snapshots in tools/mcp_diff/fixtures/.
@@ -958,16 +981,26 @@ fn addHeldLoop(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunc
     return true;
 }
 
+/// The tests of a suite that are declared slow or heavy, for the launcher of each form that the suite
+/// runs in. `prefix`: of the suite's names in a one-binary executable.
+fn addDeclaredTests(b: *std.Build, run: *std.Build.Step.Run, prefix: []const u8, config: SuiteConfig) void {
+    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}{s}", .{ prefix, slow }));
+    for (config.heavy) |heavy| {
+        run.addArg(b.fmt("--heavy={s}{s}", .{ prefix, heavy.name }));
+        run.addArg(b.fmt("--heavy-reason={s}", .{heavy.reason}));
+    }
+}
+
 /// The launcher arguments of the member suites of a one-binary executable
 /// (`SuiteGroup`): each one's batch size (`--group`; -Dlaunch-batch
 /// overrides every one, so batch 0 is still each suite in one process), its
-/// slow, alone and tsan_skip names with its prefix, and `--plain` for one
+/// slow, heavy, alone and tsan_skip names with its prefix, and `--plain` for one
 /// whose own executable linked no engine. `batches`: false for test-verify,
 /// which runs its own shapes.
 fn addGroupArgs(b: *std.Build, run: *std.Build.Step.Run, launch: *const TestLaunch, groups: []const SuiteGroup, many_browsers: bool, batches: bool) void {
     for (groups) |g| {
         if (batches) run.addArg(b.fmt("--group={s}={d}", .{ g.prefix, launch.batch orelse g.config.batch }));
-        for (g.config.slow) |slow| run.addArg(b.fmt("--slow={s}{s}", .{ g.prefix, slow }));
+        addDeclaredTests(b, run, g.prefix, g.config);
         if (launch.sanitize_thread) for (g.config.tsan_skip) |skip| {
             run.addArg(b.fmt("--tsan-skip={s}{s}", .{ g.prefix, skip.name }));
             run.addArg(b.fmt("--tsan-skip-reason={s}", .{skip.reason}));
@@ -1645,10 +1678,7 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
 /// one took more than it says. The figures are the most that was seen of each kind on
 /// any system in December 2026 and a fifth more. The steps of a program in parts and
-/// those of a release say theirs where they are made (`compileInParts`, `addProgram`). One says
-/// none: the second optimization of a release where it makes the machine code as well
-/// (kit_build.zig `linkTimeParts`). It takes 18 to 33 GB, as the counted profile fits, and
-/// runs when the others are over.
+/// those of a release say theirs where they are made (`compileInParts`, `addProgram`).
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -2940,6 +2970,22 @@ fn instrumentForThreadSanitizer(b: *std.Build, engine: *const engine_build.Engin
         program.root_module = copyOf(b, &copies, program.root_module);
     }
     for (modulesOfTests(b, launch).keys()) |module| module.sanitize_thread = true;
+    // An archive's modules are no import of the test program that links it. They are its own too: a program of
+    // the product has the same ones. Without the checker in them their locks are invisible to it, and every
+    // block of memory that two threads hand on is a race (GitHub #2219).
+    var of_libraries: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    for (launch.test_libraries.items) |library| {
+        library.root_module = copyOf(b, &of_libraries, library.root_module);
+        // With the checker it is larger than a call within one section reaches on arm64 (`giveFunctionsTheirSections`,
+        // which sees no archive: it hangs on the test program by its file alone).
+        if (library.root_module.resolved_target) |target| if (kit_build.sectionPerFunction(target.result)) {
+            library.link_function_sections = true;
+        };
+    }
+    var originals = of_libraries.iterator();
+    while (originals.next()) |entry| if (entry.key_ptr.*.owner == b) {
+        entry.value_ptr.*.sanitize_thread = true;
+    };
 }
 
 /// A module that is as `module` is, with all that it links and compiles; its imports are
@@ -3474,13 +3520,14 @@ fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.
     if (launch.chance_runs != 0) run.addArg(b.fmt("--chance-runs={d}", .{launch.chance_runs}));
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
-    for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
+    addDeclaredTests(b, run, "", config);
     run.addArg(b.fmt("--out=tmp/test-launch/{s}.page-processes.jsonl", .{name}));
     run.addArg(b.fmt("--timings=tmp/test-launch/{s}.jsonl", .{name}));
     run.addArg("--child-env=CRANE_TEST_PAGE_PROCESSES=1");
     addSuiteRuntimeInputs(b, run, launch, name, &.{});
     run.setCwd(b.path("."));
     if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
+    launch.second_runs.append(b.allocator, run) catch @panic("OOM");
     return run;
 }
 
@@ -4459,7 +4506,7 @@ pub fn build(b: *std.Build) void {
     // Each is read where it is made. The memory: the most that was seen of a release on any
     // system in December 2026, and a fifth more.
     var release_graph: ModuleGraph = .{ .gpa = b.allocator };
-    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 18_200_000_000, .llvm_memory_bare = 10_600_000_000, .machine_code_memory = 6_200_000_000 };
+    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 11_100_000_000, .machine_code_memory = 4_200_000_000 };
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -4832,10 +4879,20 @@ pub fn build(b: *std.Build) void {
                 list.* = .empty;
                 break :test_exes list;
             },
+            .test_libraries = test_libraries: {
+                const list = b.allocator.create(std.ArrayList(*std.Build.Step.Compile)) catch @panic("OOM");
+                list.* = .empty;
+                break :test_libraries list;
+            },
             .test_runs = test_runs: {
                 const list = b.allocator.create(std.ArrayList(*std.Build.Step.Run)) catch @panic("OOM");
                 list.* = .empty;
                 break :test_runs list;
+            },
+            .second_runs = second_runs: {
+                const list = b.allocator.create(std.ArrayList(*std.Build.Step.Run)) catch @panic("OOM");
+                list.* = .empty;
+                break :second_runs list;
             },
             .filter_notes = filter_notes: {
                 const list = b.allocator.create(std.ArrayList(FilterNote)) catch @panic("OOM");
@@ -5002,6 +5059,7 @@ pub fn build(b: *std.Build) void {
         const release_imports = [_]std.Build.Module.Import{
             .{ .name = "release_linkage", .module = release_linkage },
             .{ .name = "release_retention", .module = b.createModule(.{ .root_source_file = b.path("tools/release/retention.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "release_night_tags", .module = b.createModule(.{ .root_source_file = b.path("tools/release/night_tags.zig"), .target = target, .optimize = optimize }) },
             .{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
             .{ .name = "release_package", .module = b.createModule(.{ .root_source_file = b.path("tools/release/package.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "crane_channel", .module = release_channel }} }) },
             .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = target, .optimize = optimize, .link_libc = true, .imports = &.{ .{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = target, .optimize = optimize }) }, .{ .name = "release_linkage", .module = release_linkage } } }) },
@@ -5046,6 +5104,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
+                    options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
                     // A small program through the whole way of a counted profile. It takes no memory to speak of.
                     var small: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1 };
                     const counted = countedFixture(b, &small, counted_profile_tool, target);
@@ -5544,6 +5603,8 @@ pub fn build(b: *std.Build) void {
     if (spec_filter == null or std.mem.eql(u8, spec_filter.?, "all") or std.mem.eql(u8, spec_filter.?, "webdriver")) {
         const webdriver_tests = b.addTest(.{ .root_module = testing_graph.webdriver });
         test_step.dependOn(&addSuiteRun(b, launch, webdriver_tests, "src-webdriver", null).step);
+        const webdriver_remote_tests = b.addTest(.{ .root_module = testing_graph.webdriver_remote });
+        test_step.dependOn(&addSuiteRun(b, launch, webdriver_remote_tests, "src-webdriver_remote", null).step);
 
         // tests/webdriver/: the remote end's commands (src/webdriver/
         // remote_end.zig) run against a Browser on the test's own thread, as
@@ -5551,6 +5612,9 @@ pub fn build(b: *std.Build) void {
         // Engine-linked: each test starts a Browser.
         const webdriver_test_imports = [_]std.Build.Module.Import{
             .{ .name = "webdriver", .module = testing_graph.webdriver },
+            // This program again is each page's process of a session (tests/test_runner/runner.zig).
+            .{ .name = "devtools", .module = testing_graph.devtools },
+            .{ .name = "platform", .module = testing_graph.platform },
             .{ .name = "browser", .module = testing_graph.browser },
             .{ .name = "runtime", .module = testing_graph.runtime },
             .{ .name = "engine", .module = testing_graph.engine },
@@ -6215,6 +6279,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "storage", .module = testing_graph.storage },
         .{ .name = "platform", .module = testing_graph.platform },
         .{ .name = "devtools", .module = testing_graph.devtools },
+        // What a client grants a site (tests/browser/cmds1_estimate_kept_test.zig).
+        .{ .name = "permissions", .module = testing_graph.permissions },
     };
     if (addTestFilesFromDirCompile(b, test_browser_step, "tests/browser", target, &browser_test_imports, true, test_selection) catch |err| blk: {
         std.debug.print("Warning: Failed to add browser test files: {}\n", .{err});
@@ -6588,6 +6654,7 @@ pub fn build(b: *std.Build) void {
         platform_build.linkArtifact(mod, target);
         break :made b.addLibrary(.{ .linkage = .static, .name = "crane", .root_module = mod });
     };
+    if (sanitize_thread_option) launch.test_libraries.append(b.allocator, c_api_lib) catch @panic("OOM");
     const crane_lib_bundle = libraryBundle(b, c_api_lib, true);
     // The suite's C files (its *_test.zig files each declare the cases of
     // one, so a file left out here fails the link). tests/c_abi/
@@ -6656,6 +6723,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "browser", .module = browser_mod },
         .{ .name = "fetch", .module = fetch_mod },
         .{ .name = "webdriver", .module = webdriver_mod },
+        // Whether this build has the server that a session is a client of.
+        .{ .name = "devtools", .module = crane_graph.devtools },
         // main adopts std.start's Io as the process Io (src/platform/host.zig).
         .{ .name = "host", .module = host_mod },
         // main's first step: engine.initializeBeforeThreadCreation.
@@ -7242,6 +7311,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "release_panic_sites", .module = b.createModule(.{ .root_source_file = b.path("tools/release/panic_sites.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_signing", .module = b.createModule(.{ .root_source_file = b.path("tools/release/signing.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
                 .{ .name = "release_retention", .module = b.createModule(.{ .root_source_file = b.path("tools/release/retention.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                .{ .name = "release_night_tags", .module = b.createModule(.{ .root_source_file = b.path("tools/release/night_tags.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                 .{ .name = "release_smoke", .module = b.createModule(.{ .root_source_file = b.path("tools/release/smoke.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true, .imports = &.{ .{ .name = "cdp_ws", .module = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/cdp.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) }, .{ .name = "release_linkage", .module = release_tool_linkage } } }) },
                 .{ .name = "release_targets", .module = b.createModule(.{ .root_source_file = b.path("tools/release/targets.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{.{ .name = "crane_channel", .module = release_tool_channel }} }) },
                 .{ .name = "crane_channel", .module = release_tool_channel },
@@ -8223,7 +8293,7 @@ pub fn build(b: *std.Build) void {
     // How this tree links the crane it is frozen beside, for BUILD_INFO
     // (`perf_bench toolchain`'s link=, GitHub #805).
     const crane_link_options = b.addOptions();
-    crane_link_options.addOption([]const u8, "link", if (crane_release.lto == null) "plain" else b.fmt("whole-{d}", .{kit_build.linkTimeParts(target.result)}));
+    crane_link_options.addOption([]const u8, "link", if (crane_release.lto == null) "plain" else b.fmt("whole-{d}", .{machine_code_parts}));
     const perf_bench_module = b.createModule(.{
         .root_source_file = b.path("tools/perf_bench/main.zig"),
         .target = target,
@@ -10714,6 +10784,8 @@ pub fn build(b: *std.Build) void {
         // a test would say nothing of it: the launcher looks at the files.
         if (program.root_module.root_source_file) |root| if (root == .src_path) run.addArg(b.fmt("--written={s}", .{root.src_path.sub_path}));
     };
+    // Who asks for a few tests asks for them in both forms, not for all of the second.
+    if (programs_stay) for (launch.second_runs.items) |run| run.addPassthruArgs();
     if (programs_are_patched) patchPrograms(b, &module_graph, &engine, launch, tests_startup, engine_startup_inputs.items, platform_build.besidePatched(b, target), llvm_parts_exe);
     makeWithLlvm(b);
     compileReleasesApart(b, &module_graph, &engine, &copied_by_llvm, &releases);
@@ -11030,6 +11102,7 @@ const CraneModules = struct {
     xml_document_encoding: *std.Build.Module,
     permissions: *std.Build.Module,
     browser: *std.Build.Module,
+    webdriver_remote: *std.Build.Module,
     webdriver: *std.Build.Module,
     devtools: *std.Build.Module,
     intl: *std.Build.Module,
@@ -11444,9 +11517,9 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .archives = archives.items,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-        // 15,170 MB with debug information and 8,860 without, the most that was seen in December
+        // 10.7 GB with debug information and 9.3 without, the most that was seen in December
         // 2026, and a fifth more.
-        .memory = if (program.strip == true) 10_600_000_000 else 18_200_000_000,
+        .memory = if (program.strip == true) 11_100_000_000 else 12_800_000_000,
     }, .in_parts);
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
@@ -11460,19 +11533,21 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
 /// object of each part of that, each made by a process of its own, as many beside each other
 /// as the build's memory holds; and what the last link has to know of the objects.
 fn optimizeWhole(b: *std.Build, apart: *program_in_parts.Programs, linked: kit_build.LinkedCode, machine_code: MachineCode) kit_build.Optimized {
-    const parts = kit_build.linkTimeParts(linked.target);
-    const whole = kit_build.optimizeAtLink(b, linked, if (machine_code == .by_linker or parts == 1) .objects else .code);
+    const whole = kit_build.optimizeAtLink(b, linked, if (machine_code == .by_linker) .objects else .code);
     const objects = switch (whole.leaves) {
-        .code => |code| apart.machineCode(linked.name, linked.target, code, parts, kit_build.machineCodeFlags(b, linked)),
+        .code => |code| apart.machineCode(linked.name, linked.target, code, machine_code_parts, kit_build.machineCodeFlags(b, linked)),
         .objects => |made| made,
     };
     return kit_build.finish(b, linked, whole, objects);
 }
 
+/// In how many parts that is, on every system. For an ELF program they are those that the linker
+/// would make (kit_build.zig `linkTimeParts`), and a test holds the two to be the same files.
+const machine_code_parts = 8;
+
 /// Who makes the machine code of a program that is optimized as a whole. The linker can, in the
-/// process that optimizes it. It does where a program is made in one part, as a Mac's is: a
-/// process of its own for that part would hold as much (23.1 GB where the two in one hold 24.4,
-/// GitHub #2039). And a test holds the parts to what it makes.
+/// process that optimizes it, and holds both then: 13.3 GB for a Mac's program, where the
+/// optimization alone holds 6.0 and each part 2.0 (GitHub #2039). Only a test has it do so.
 const MachineCode = enum { in_parts, by_linker };
 
 /// Has `exe` link the archives that `optimized` has marked in the places of its
@@ -12989,39 +13064,39 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // (ModuleConfig.startup_data; GitHub #105).
     browser_mod.addImport("startup_data", config.startup_data);
 
-    // WebDriver module - W3C WebDriver protocol implementation for wptrunner
-    const webdriver_mod = graphModule(b, public, "webdriver", .{
-        .root_source_file = b.path("src/webdriver/root.zig"),
+    // WebDriver's remote end (src/webdriver/remote.zig), on a page's thread:
+    // element references and retrieval read the DOM through its generated
+    // interfaces, script runs through the engine protocol, and input goes
+    // through html's user input (lane vendor1, GH #283). The page sessions of
+    // src/devtools run its commands, and the WPT runner does.
+    const webdriver_remote_mod = graphModule(b, public, "webdriver_remote", .{
+        .root_source_file = b.path("src/webdriver/remote.zig"),
         .target = target,
     });
-    webdriver_mod.addImport("clock", clock_mod);
-    webdriver_mod.addImport("host", host_mod);
-    webdriver_mod.addImport("browser", browser_mod);
+    webdriver_remote_mod.addImport("clock", clock_mod);
+    webdriver_remote_mod.addImport("browser", browser_mod);
     // A session id's random bits (protocol.generateSessionId).
-    webdriver_mod.addImport("platform", platform_mod);
+    webdriver_remote_mod.addImport("platform", platform_mod);
     // The WebAuthn extension commands (WebAuthn 11.3-11.10).
-    webdriver_mod.addImport("credentials", credentials_mod);
-    // The remote end steps (src/webdriver/remote_end.zig), on the Browser's
-    // thread: element references and retrieval read the DOM through its
-    // generated interfaces, script runs through the engine protocol, and
-    // input goes through html's user input (lane vendor1, GH #283).
-    webdriver_mod.addImport("runtime", runtime_mod);
-    webdriver_mod.addImport("engine", engine_mod);
-    webdriver_mod.addImport("dom", dom_mod);
-    webdriver_mod.addImport("interfaces", interfaces_mod);
-    webdriver_mod.addImport("html", html_mod);
-    webdriver_mod.addImport("cookiestore", cookiestore_mod);
-    webdriver_mod.addImport("permissions", permissions_mod);
+    webdriver_remote_mod.addImport("credentials", credentials_mod);
+    webdriver_remote_mod.addImport("runtime", runtime_mod);
+    webdriver_remote_mod.addImport("engine", engine_mod);
+    webdriver_remote_mod.addImport("dom", dom_mod);
+    webdriver_remote_mod.addImport("interfaces", interfaces_mod);
+    webdriver_remote_mod.addImport("dictionaries", dictionaries_mod); // ScrollIntoViewOptions
+    webdriver_remote_mod.addImport("html", html_mod);
+    webdriver_remote_mod.addImport("cookiestore", cookiestore_mod);
+    webdriver_remote_mod.addImport("permissions", permissions_mod);
     // Execute Script's functions are invoked through their generated
     // invoker (callback Function; lint-callbacks).
-    webdriver_mod.addImport("callbacks", callbacks_mod);
+    webdriver_remote_mod.addImport("callbacks", callbacks_mod);
     // New Session's browserVersion: Crane's (build_options.crane_version).
-    webdriver_mod.addImport("build_options", config.build_options_module);
+    webdriver_remote_mod.addImport("build_options", config.build_options_module);
 
     // The Chrome DevTools Protocol remote end (src/devtools; -Dcdp). Off, its
     // root is src/devtools/unavailable.zig, which imports nothing: the
-    // console and WebDriver keep their one import and answer "built without
-    // CDP support".
+    // console keeps its one import and answers "built without CDP support",
+    // and WebDriver, whose sessions are clients of it, makes none.
     const devtools_mod = graphModule(b, public, "devtools", .{
         .root_source_file = b.path(if (config.cdp) "src/devtools/root.zig" else "src/devtools/unavailable.zig"),
         .target = target,
@@ -13043,7 +13118,10 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addImport("url", url_mod); // the MCP server's validateUrl (lane mcp1)
         devtools_mod.addImport("cookiestore", cookiestore_mod); // the CDP cookie commands (lane cookie1, GH #229)
         devtools_mod.addImport("credentials", credentials_mod); // the WebAuthn domain (lane webauthn1)
+        devtools_mod.addImport("webdriver_remote", webdriver_remote_mod); // a WebDriver session's commands in a page (GitHub #691)
         devtools_mod.addImport("permissions", permissions_mod); // Browser.grantPermissions and its kin (GitHub #1001)
+        devtools_mod.addImport("service_worker", service_worker_mod); // how much a site keeps (site_storage.zig; GitHub #2161)
+        devtools_mod.addImport("storage", storage_mod); // and the sequence of a Profile, where that is counted
         // The page-side domains read documents and nodes through their
         // generated interfaces (DOM.describeNode, Page.getFrameTree), as the
         // console does - never an impl.
@@ -13054,8 +13132,23 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         devtools_mod.addAnonymousImport("browser_protocol.json", .{ .root_source_file = b.path("specs/devtools-protocol/browser_protocol.json") });
         devtools_mod.addAnonymousImport("js_protocol.json", .{ .root_source_file = b.path("specs/devtools-protocol/js_protocol.json") });
     }
-    // New Session's se:cdp capability (W3C WebDriver; Selenium 4).
+    // WebDriver module - W3C WebDriver's HTTP server and its sessions, each a
+    // client of a DevTools server of its own.
+    const webdriver_mod = graphModule(b, public, "webdriver", .{
+        .root_source_file = b.path("src/webdriver/root.zig"),
+        .target = target,
+    });
+    webdriver_mod.addImport("webdriver_remote", webdriver_remote_mod);
+    // What the browser's process has for the pages of a session that are
+    // processes of their own.
+    webdriver_mod.addImport("cookiestore", cookiestore_mod);
+    webdriver_mod.addImport("permissions", permissions_mod);
     webdriver_mod.addImport("devtools", devtools_mod);
+    webdriver_mod.addImport("browser", browser_mod);
+    webdriver_mod.addImport("host", host_mod);
+    webdriver_mod.addImport("platform", platform_mod);
+    webdriver_mod.addImport("runtime", runtime_mod);
+    webdriver_mod.addImport("build_options", config.build_options_module);
 
     // Intl module - ECMA-402 Internationalization APIs (pure Zig ICU replacement)
     const intl_mod = graphModule(b, public, "intl", .{
@@ -13065,6 +13158,8 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     intl_mod.addImport("infra", infra_mod);
     intl_mod.addImport("host", host_mod);
     html_mod.addImport("intl", intl_mod);
+    // Perform Actions takes a letter of several code points.
+    webdriver_remote_mod.addImport("intl", intl_mod);
 
     // Wire spec modules into the crane-specs module
     crane_specs_mod.addImport("infra", infra_mod);
@@ -13222,6 +13317,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .xml_document_encoding = xml_document_encoding_mod,
         .permissions = permissions_mod,
         .browser = browser_mod,
+        .webdriver_remote = webdriver_remote_mod,
         .webdriver = webdriver_mod,
         .devtools = devtools_mod,
         .intl = intl_mod,

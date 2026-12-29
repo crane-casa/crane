@@ -302,7 +302,7 @@ fn documentStarted(session: *PageSession, start: *const @import("browser").host_
     if (!frames.inTab(session, start.navigable_id)) return;
     const bc = frames.navigable(session, start.navigable_id) orelse return;
     const realm: runtime.Context = @ptrCast(@alignCast(start.realm));
-    if (bc.parent != null and contexts.isEdgeSession(session, .first)) contexts.makeWorldsAgain(bc, realm);
+    if (bc.parent != null and contexts.isEdgeSession(session, .first)) contexts.haveWorldsAgain(session, bc, realm);
     runNewDocumentScriptsIn(session, bc, realm);
 }
 
@@ -636,7 +636,7 @@ const NavigationEnd = struct {
         };
         task.* = .{ .side = side.retain(), .navigable = navigable, .navigation_id = navigation_id };
         // Refused, the Browser ends: `drop` ran and let go of the record.
-        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop);
+        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, host_bridge.always);
     }
 
     fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
@@ -712,21 +712,13 @@ pub fn createIsolatedWorld(session: *PageSession, params: P.createIsolatedWorld.
     const main = frames.mainRealmOf(bc) orelse return session.fail("No frame for given id found");
     // A session targeting a frame on its initial about:blank: its main world
     // is announced first, if it was not (a lazy context, as Blink's).
-    if (bc.inspector_pending) {
+    if (bc.inspector_pending and !main.waitsForEngine()) {
         bc.inspector_pending = false;
         _ = contexts.register(session, main, bc);
     }
-    const realm = worldRealm(main, bc.id, params.worldName orelse "", params.grantUniveralAccess orelse false) catch
+    const id = contexts.worldContext(session, bc, params.worldName orelse "", params.grantUniveralAccess orelse false) orelse
         return session.fail("Could not create isolated world");
-    const id = contexts.register(session, realm, bc) orelse return session.fail("Could not create isolated world");
     return .{ .executionContextId = id };
-}
-
-/// The world realm of `main`'s Window named `name` (browser.isolated_worlds).
-fn worldRealm(main: runtime.Context, navigable: u64, name: []const u8, universal_access: bool) !runtime.Context {
-    const browser_mod = @import("browser");
-    if (comptime !@hasDecl(browser_mod, "isolated_worlds")) return error.NotSupported;
-    return browser_mod.isolated_worlds.createIsolatedWorld(main, navigable, name, universal_access);
 }
 
 /// HTML navigate the frame (the tab's main frame by default) as the
@@ -1550,12 +1542,10 @@ fn answerPending(session: *PageSession, navigation_id: u64, outcome: @import("ht
 /// realm is `main`, each in its world, and once in each Window (`Started`).
 fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, main: runtime.Context) void {
     const s = state(session);
-    // The realm of a tab's first document that nobody has asked for goes on
-    // waiting when the session has no script for it.
-    const waits = main.waitsForEngine() and s.scripts.items.len == 0;
     // A frame that stays at its initial about:blank: its context is made
-    // known before a script runs in it, as Blink's is.
-    if (bc.inspector_pending and !waits) {
+    // known before a script runs in it, as Blink's is. That of a tab's first
+    // document waits until one does (told_contexts.zig).
+    if (bc.inspector_pending and !main.waitsForEngine()) {
         bc.inspector_pending = false;
         // (Or its first page, when no script came to the about:blank before.)
         if (bc.parent != null) if (frames.documentOf(bc)) |document| if (@import("dom").document_lifecycle.lendsItsWindow(document)) tellStays(session, bc, document, .initialFrameNavigation);
@@ -1563,7 +1553,6 @@ fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, m
     }
     const had = startedThrough(session, bc);
     noteStarted(session, bc, s.next_script - 1);
-    if (waits) return;
     // A script may stand at a breakpoint, and what comes meanwhile takes others
     // out, adds one, or ends the session: the next one is looked for after each,
     // and so is the frame.
@@ -1662,20 +1651,53 @@ fn runScriptInTree(session: *PageSession, navigable: u64, identifier: u64) void 
 }
 
 fn runScript(session: *PageSession, bc: *frames.BrowsingContext, main: runtime.Context, script: Script) void {
+    // With nothing in it, it only asks for its world: a client's own, of which
+    // every new document has one. (A client that debugs hears of the script.)
+    const runs = has_code: {
+        if (script.source.len == 0) break :has_code false;
+        break :has_code session.states.Runtime.is_debugging or hasCode(script.source);
+    };
     const realm = if (script.world_name) |name| blk: {
         // With universal access, as InspectorPageAgent::
         // EvaluateScriptOnNewDocument asks EnsureDOMWrapperWorld(frame,
         // world_name, /*grant_universal_access=*/true).
-        const made = worldRealm(main, bc.id, name, true) catch |err| {
+        if (!runs) {
+            _ = contexts.worldContext(session, bc, name, true);
+            return;
+        }
+        const made = @import("browser").isolated_worlds.createIsolatedWorld(main, bc.id, name, true) catch |err| {
             log.debug("the world '{s}' of a new-document script was not made: {}", .{ name, err });
             return;
         };
         _ = contexts.register(session, made, bc);
         break :blk made;
     } else main;
-    // An empty source only asks for the world (Playwright's utility world).
-    if (script.source.len == 0) return;
+    if (!runs) return;
     engine.runClassicScript(realm, .{ .utf8 = script.source }, "", null, .{ .report = reportToPage, .host = frames.windowOf(bc) }) catch {};
+}
+
+/// Whether script `source` has anything but white space and comments: false only
+/// where it surely has not.
+fn hasCode(source: []const u8) bool {
+    var rest = source;
+    while (true) {
+        rest = std.mem.trimStart(u8, rest, " \t\r\n");
+        if (rest.len == 0) return false;
+        if (std.mem.startsWith(u8, rest, "//")) {
+            const line = rest[0 .. std.mem.indexOfAny(u8, rest, "\r\n") orelse rest.len];
+            // U+2028 and U+2029 end a line too.
+            if (std.mem.indexOf(u8, line, "\xe2\x80") != null) return true;
+            rest = rest[line.len..];
+        } else if (std.mem.startsWith(u8, rest, "/*")) {
+            const end = std.mem.indexOfPos(u8, rest, 2, "*/") orelse return true;
+            rest = rest[end + 2 ..];
+        } else return true;
+    }
+}
+
+test "a script of white space and comments has no code" {
+    for ([_][]const u8{ "", " \r\n\t", "//# sourceURL=its:internal", "// a\n /* b\n*/\t// c\n", "/**/" }) |source| try std.testing.expect(!hasCode(source));
+    for ([_][]const u8{ "1", "// a\n1", "/* a */ 1", "/* a", "// a\u{2028}1", "/a/", "'use strict'", "<!-- a", "\u{feff}" }) |source| try std.testing.expect(hasCode(source));
 }
 
 /// What a new-document script throws is the page's to report, as for any

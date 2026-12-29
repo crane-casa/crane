@@ -34,6 +34,23 @@ const Download = @import("html").navigation.download_events.Change;
 /// answer the browser waits for (`Answer`).
 pub const Line = u64;
 
+/// What the page's thread says of a marker (`ToPage.marker`) as it comes to it: `host_bridge.shownBy` its tab. Written there, or by the
+/// thread that hears it of the page's process; read by the devtools thread.
+pub const Passed = struct {
+    shown: host_bridge.Shown = .{},
+    is_there: std.atomic.Value(bool) = .init(false),
+
+    pub fn say(self: *Passed, shown: host_bridge.Shown) void {
+        self.shown = shown;
+        self.is_there.store(true, .release);
+    }
+
+    /// Null: it has not come to it.
+    pub fn heard(self: *const Passed) ?host_bridge.Shown {
+        return if (self.is_there.load(.acquire)) self.shown else null;
+    }
+};
+
 /// How many ids there are for what one process makes by itself - frames, popups. The first of them all
 /// are the browser's, which names a tab before it is made, and each page's process has its own
 /// (`Start.first_id`): the frames of the page that comes after a crash are not the last one's.
@@ -194,8 +211,7 @@ pub const ToPage = union(enum) {
     /// A worker's session, as `attach` is a page's. The page's process has given the worker its
     /// number.
     attach_worker: struct { line: Line, session_id: []const u8, worker: u64, is_local: bool },
-    /// `at_once`: a request that the session held is decided, on the thread that reads.
-    worker_message: struct { line: Line, at_once: bool, raw: []const u8 },
+    worker_message: struct { line: Line, order: WorkerOrder, raw: []const u8 },
     detach_worker: Line,
 
     /// What a session of the browser's own target holds of the requests of every page (Fetch.enable
@@ -208,15 +224,17 @@ pub const ToPage = union(enum) {
     release_worker: u64,
     /// A client ended it (Target.closeTarget).
     close_worker: u64,
+    /// A client ends the script that it runs now (Runtime.terminateExecution).
+    end_worker_script: u64,
     /// How many sessions will wait for a new worker (WorkerDoor.setWaiters).
     worker_waiters: WorkerDoor.Waiters,
 
     /// Say when the page's thread comes to this (`ToBrowser.passed`), ahead of what
     /// its page has queued.
-    marker: u64,
+    marker: struct { number: u64, tab: TabId },
     /// Stop the script that the tab runs now; and ask again, while that is undecided
-    /// (BrowserHost.renewTabAbort).
-    abort_script: TabId,
+    /// (BrowserHost.renewTabAbort). `document`: as host_bridge.abortTabScript has it.
+    abort_script: struct { tab: TabId, document: ?u64 },
     renew_abort: TabId,
     /// The tab's open dialog is answered.
     answer_dialog: struct { tab: TabId, accept: bool, text: []const u8 },
@@ -225,10 +243,24 @@ pub const ToPage = union(enum) {
     /// The same change with nobody who waits for its answer: the first window's size.
     resize: struct { tab: TabId, change: browser.viewport.WindowChange },
     memory_pressure: MemoryPressure,
+    /// The person asks that their data be not sold or shared, or no more: for the page that is next
+    /// (Browser.setGlobalPrivacyControl). A process begins with nobody asking.
+    privacy_control: bool,
     /// The process's pages have no session storage of that site any more (domains/site_storage.zig).
     clear_sessions: struct { origin: []const u8, top_level_site: []const u8, has_cross_site_ancestor: bool },
+    /// The browser ends, or the process's browser context does, and it has pages or workers still: none of their scripts runs any
+    /// more, what they put off until their end is done (Browser.leave), and the process ends itself (RemoteRenderer.leave).
+    leave,
     /// A client cancels the download of that id.
     cancel_download: [36]u8,
+
+    pub const WorkerOrder = enum(u8) {
+        in_order,
+        /// It does not wait for the worker's script (WorkerRelay.postBesideScripts).
+        beside_scripts,
+        /// A request that the session held is decided, on the thread that reads.
+        at_once,
+    };
 
     pub const Order = enum(u8) {
         /// Behind all that was said before it.
@@ -280,7 +312,7 @@ pub const ToBrowser = union(enum) {
     /// the network, whose headers the page's process has not whole.
     hears_network: struct { line: Line, hears: bool },
     /// The page's thread came to that `marker`.
-    passed: u64,
+    passed: struct { number: u64, shown: host_bridge.Shown },
     /// `create_tab` was carried out: which tab it made (null: none).
     tab_made: struct { tab: TabId, made: ?TabId },
     /// A download began, went on or ended (html.navigation.download_events.Change). Its file's path is
@@ -308,7 +340,8 @@ pub const ToBrowser = union(enum) {
     log: struct { tab: TabId, text: []const u8 },
 
     /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
-    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8 },
+    /// `service_worker`: the number that the browser's process has given a service worker; 0 of the others.
+    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8, service_worker: u64 },
     worker_started: struct { worker: u64, url: []const u8, held: bool },
     worker_runs_if_waiting: struct { worker: u64, session_id: [32]u8 },
     worker_destroyed: u64,

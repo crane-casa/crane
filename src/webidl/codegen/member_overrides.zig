@@ -63,8 +63,14 @@ const scroll_parent_operation = "The CSS Working Group made scrollParent an oper
     "and Chrome's flag has it; webref's cssom-view.idl still has the attribute of the draft, so " ++
     "specs/supplementary/scroll-parent.idl states the operation";
 
+/// ViewTimeline's startOffset and endOffset (GitHub #1657): null in the text, and not in the IDL.
+const offsets_of_nothing = "Scroll-driven Animations 1 3.3.2 says of both 'Null when the timeline is inactive', and declares them CSSNumericValue; " ++
+    "Chrome and Firefox answer null, so specs/supplementary/timeline-ranges.idl states them as nullable";
+
 pub const table = [_]Override{
     .{ .interface = "console", .member = "table", .file = "console-webcompat.idl", .reason = console_table_any },
+    .{ .interface = "ViewTimeline", .member = "startOffset", .file = "timeline-ranges.idl", .reason = offsets_of_nothing },
+    .{ .interface = "ViewTimeline", .member = "endOffset", .file = "timeline-ranges.idl", .reason = offsets_of_nothing },
     .{ .interface = "Document", .member = "execCommand", .file = "execcommand.idl", .reason = editing_exec_command },
     .{ .interface = "SVGFilterElement", .member = "filterUnits", .file = svg_enum_file, .reason = svg_animated_enumeration_same_object },
     .{ .interface = "SVGFilterElement", .member = "primitiveUnits", .file = svg_enum_file, .reason = svg_animated_enumeration_same_object },

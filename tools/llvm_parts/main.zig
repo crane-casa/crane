@@ -80,6 +80,7 @@ const check = @import("check.zig");
 const linked = @import("linked.zig");
 const reports = @import("reports.zig");
 const copied = @import("copied.zig");
+const lines = @import("lines.zig");
 const cut = @import("cut.zig");
 const program = @import("program.zig");
 const stay = @import("stay.zig");
@@ -111,6 +112,7 @@ pub fn main(init: std.process.Init) !void {
     _ = args.next();
     var object = false;
     var optimized = false;
+    var lines_only = false;
     var cuts = false;
     var whole_path: ?[]const u8 = null;
     var copied_path: ?[]const u8 = null;
@@ -138,6 +140,8 @@ pub fn main(init: std.process.Init) !void {
             stay_in = a["--stay=".len..];
         } else if (std.mem.eql(u8, a, "optimized")) {
             optimized = true;
+        } else if (std.mem.eql(u8, a, "--lines")) {
+            lines_only = true;
         } else if (std.mem.eql(u8, a, "cut")) {
             cuts = true;
         } else if (std.mem.startsWith(u8, a, "--whole=")) {
@@ -175,7 +179,7 @@ pub fn main(init: std.process.Init) !void {
         } else if (!try shared.take(arena, a, "--shared") and !try own.take(arena, a, "--own")) fail("what is {s}?", .{a});
     }
     if (stay_at) |socket| {
-        if (argv.items.len != 3) fail("usage: llvm_parts stay <socket> -- <zig> <build-exe|test> <file of the arguments>", .{});
+        if (argv.items.len < 3) fail("usage: llvm_parts stay <socket> -- <zig> <build-exe|test> <file of the arguments> [<flag> <directory>]...", .{});
         return stay.stay(arena, io, socket, argv.items);
     }
     if (question) |asked| {
@@ -269,7 +273,8 @@ pub fn main(init: std.process.Init) !void {
     } else {
         // One part is the file as it is: nothing of it is used from elsewhere, and the
         // program is the same byte for byte as the compiler's own.
-        _ = try writePart(io, parts.items[0], sums.items[0], text);
+        const one = if (lines_only) lines.without(arena, padded, null) catch |err| fail("what the compiler's file says of types and variables cannot be taken out: {t}", .{err}) else text;
+        _ = try writePart(io, parts.items[0], sums.items[0], one);
     }
     if (worth < parts.items.len) {
         const nothing = try split.nothing(arena, text);
@@ -607,6 +612,10 @@ pub fn hear(arena: Allocator, reader: *Io.Reader, given: []const []const u8) !Sa
             error.EndOfStream => break,
             else => |e| return e,
         };
+        if (header.tag == stay.begins_anew) {
+            std.debug.print("llvm_parts: {s}\n", .{body});
+            continue;
+        }
         switch (header.tag) {
             // The last of an update's, empty or not.
             .error_bundle => {
@@ -636,7 +645,7 @@ fn analyseByOneThatStays(arena: Allocator, io: Io, by_build: []const []const u8,
     const here = try std.process.currentPathAlloc(io, arena);
     const place: stay.Place = try .of(arena, directory, try nameOf(arena, io, here, given));
     const tool = try std.process.executablePathAlloc(io, arena);
-    const stream = try stay.ask(io, place, tool, given, try argumentsFor(arena, given, &forLlvm(try writesTo(arena, place.whole)), &.{"-fincremental"})) orelse return null;
+    const stream = try stay.ask(arena, io, place, tool, given, try argumentsFor(arena, given, &forLlvm(try writesTo(arena, place.whole)), &.{"-fincremental"})) orelse return null;
     // Until then the file is this process's.
     defer stream.close(io);
     var buffer: [1 << 16]u8 = undefined;
@@ -663,7 +672,7 @@ fn asAnother(arena: Allocator, io: Io, argv: []const []const u8, whole: []const 
 
 /// The paths of the compiler's message: each begins with a byte that says which
 /// directory it is relative to, and the compiler was told where each of them is.
-fn pathsOf(arena: Allocator, body: []const u8, argv: []const []const u8) ![]const []const u8 {
+pub fn pathsOf(arena: Allocator, body: []const u8, argv: []const []const u8) ![]const []const u8 {
     // Looked for once: a program has a hundred thousand arguments and thousands of files.
     const zig_lib = directoryOf(argv, "--zig-lib-dir");
     const local_cache = directoryOf(argv, "--cache-dir");
@@ -706,6 +715,7 @@ fn rule(arena: Allocator, inputs: []const []const u8) ![]const u8 {
 test {
     _ = @import("parts_test.zig");
     _ = @import("names_test.zig");
+    _ = @import("lines_test.zig");
     _ = @import("cut_test.zig");
     _ = program;
     _ = bitstream;
@@ -715,6 +725,7 @@ test {
     _ = linked;
     _ = reports;
     _ = stay;
+    _ = @import("layouts.zig");
     _ = patched;
     _ = @import("given_once.zig");
     _ = @import("settled.zig");

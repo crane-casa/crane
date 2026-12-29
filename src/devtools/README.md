@@ -109,7 +109,10 @@ pub fn dispatchRaw(session: *PageSession, arena: Allocator, command: *const json
 ```
 
 Page-session messages reach the Browser thread through `host_bridge.postSessionMessage`: inside the
-nested loop while V8 is paused (runMessageLoopOnPause), queued behind a simple dialog. The devtools
+nested loop while V8 is paused (runMessageLoopOnPause), queued behind a simple dialog. What needs
+nothing of the page (`held_commands.goesBesideDialogs`) goes beside a dialog, beside a synchronous
+request, and beside a script that has run for 50 ms, between two steps of it (BrowserHost
+`besideScripts`), with what V8 does there: a breakpoint is set in a loop that runs. The devtools
 thread answers Page.handleJavaScriptDialog itself through the dialog's `DialogAnswer` (Chrome's
 browser process: page_handler.cc PageHandler::HandleJavaScriptDialog); no page domain defines it.
 It also answers the Fetch commands that decide a held request - continueRequest, fulfillRequest,
@@ -199,6 +202,9 @@ answered or kept its reply.
   under the locks of each storage (browser.clear_site_data, as a response's Clear-Site-Data does); a
   page's session storage goes on its own thread, ahead of what its sessions are sent next. A Browser
   without a Profile does all of it on its thread, and answers.
+- Storage.getUsageAndQuota says how much a site keeps, by kind (service_worker.site_usage, which the page's
+  own estimate() has too): on the storage sequence of a Profile with a directory, behind what its pages
+  have written, else at once.
 - A storage key has Chrome's written form (`storage_keys.write` and `read`), which Storage.getStorageKey
   answers and the DOMStorage domain names an area by.
 

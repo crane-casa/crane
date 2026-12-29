@@ -285,6 +285,7 @@ INCLUDE = [
     # responsive animations. Its tentative files (animation-trigger/, scroll-timeline)
     # stay out by the blanket tentative rule.
     ('web-animations/', 'Web Animations: the animation API, timing model and effect values'),
+    ('scroll-animations/', 'animations that the scrolling drives: scroll and view progress timelines, their names and ranges (GitHub #1657)'),
     # The user, 2026-10-25: typed attr() files for Codex row 122's attr() work.
     # Not attr-invalidation-after-view-transition.html or the four
     # attr-security-animation/transition files: they need view transitions
@@ -857,6 +858,10 @@ INCLUDE = [
     ('web-locks/',                 'Web Locks'),
     ('compression/',               'Compression Streams'),
     ('permissions/',               'Permissions API'),
+    # In since December 2026 (GitHub #2183).
+    ('gpc/',                       'Global Privacy Control: navigator.globalPrivacyControl and Sec-GPC'),
+    # In since December 2026 (GitHub #1565, #1618).
+    ('storage/',                   'the Storage standard: navigator.storage'),
     # Lane clip1 (GitHub #125, [ruling clip1-1], the integrator 2026-12-05): the
     # Clipboard API and events - navigator.clipboard, Clipboard, ClipboardItem
     # and the copy/cut/paste events. A W3C Working Draft all three browsers ship
@@ -1105,6 +1110,8 @@ INCLUDE = [
 # Substring or prefix -> why it is out. Only the two tentative rules below
 # allow an exact-path INCLUDE exception; every other exclusion wins.
 EXCLUDE = [
+    # navigator.storage (#1565) is in without the buckets that a page makes beside the default one.
+    ('storage/buckets/', 'navigator.storageBuckets: only Chrome has it'),
     # Credential Management 1 (#223, [ruling parse2-120]): the files that pass whole are in.
     ('credential-management/otpcredential-', 'the code of a text message (WebOTP): only Chrome has it, and the files bring a telephone for Chrome alone'),
     ('credential-management/credentialscontainer-create-basics.https.html',
@@ -1904,6 +1911,32 @@ EXCLUDE = [
     ('css/css-scroll-snap/overflowing-snap-areas-nested.html', 'the scrollport keeps clear of an area within one that covers it, in Chrome alone: CSS Scroll Snap 1 5.2.2 has it rest there, and so have Firefox and Safari'),
     ('css/css-scroll-snap/scroll-snap-nested-snap-area-layout-changed.html', 'as overflowing-snap-areas-nested.html: Chrome alone'),
     ('css/css-scroll-snap/scroll-snap-stop-002-nested.html', 'as overflowing-snap-areas-nested.html: Chrome alone'),
+    # scroll-animations/ (GitHub #1657): wpt.fyi's stable runs of 2026-12-28, Chrome 159, Firefox 162 and Safari 27.3.
+    ('scroll-animations/animation-trigger/', 'animation triggers (Animation Triggers 1, a draft), which only Chrome has'),
+    ('scroll-animations/css/scroll-timeline-multi-pass.tentative.html', 'no browser passes it: 0 of 1'),
+    ('scroll-animations/css/scroll-timeline-on-pseudo-like-part.html', 'a timeline whose source is a pseudo-element that is like a part: Chrome alone'),
+    ('scroll-animations/css/scroll-timeline-with-percent-delay.tentative.html', 'a delay in percent, which only Chrome has: CSS Animations and Web Animations 2 have no such delay'),
+    ('scroll-animations/css/view-timeline-with-delay-and-range.tentative.html', 'a delay in percent, which only Chrome has: CSS Animations and Web Animations 2 have no such delay'),
+    ('scroll-animations/view-timelines/zero-intrinsic-iteration-duration.tentative.html', 'a delay in percent, which only Chrome has: CSS Animations and Web Animations 2 have no such delay'),
+    ('scroll-animations/css/timeline-names-ident-function.html', 'ident() (CSS Values 5, a draft), which only Safari has'),
+    ('scroll-animations/scroll-timelines/scroll-timeline-source-single-axis-outer.html', 'a box that scrolls on one axis alone, by `overflow: auto clip`: Chrome alone'),
+    ('scroll-animations/scroll-timelines/scroll-timeline-source-single-axis-progress.html', 'a box that scrolls on one axis alone, by `overflow: auto clip`: Chrome alone'),
+    ('scroll-animations/scroll-timelines/scroll-timeline-source-single-axis-viewport-writing-mode.html', 'no browser passes it: 0 of 1'),
+    ('scroll-animations/view-timelines/view-timeline-source-single-axis-outer.html', 'a box that scrolls on one axis alone, by `overflow: auto clip`: Chrome alone'),
+    ('scroll-animations/view-timelines/view-timeline-get-current-time-range-name.tentative.html', 'no browser passes it: 0 of 1: getCurrentTime() of a range'),
+    ('scroll-animations/view-timelines/block-view-timeline-current-time-vertical-rl.tentative.html', 'the scroll positions of a vertical writing mode: Chrome alone passes it, and the layout has them not'),
+    ('scroll-animations/view-timelines/sticky/view-timeline-sticky-containing-block-clamp.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-1.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-2.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-3.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-4.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-5.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-6.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/sticky/view-timeline-sticky-offscreen-7.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/view-timeline-sticky-block.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/view-timeline-sticky-inline.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/view-timelines/view-timeline-sticky-subpixel-adjustment.html', 'where a box that sticks comes into view and leaves it, for which the layout has no answer yet'),
+    ('scroll-animations/css/view-timeline-animation.html', 'has what ends at the end of its timeline active there, by an older text of Web Animations 2, 2.4.4; the text of now goes by where the scrolling ends, and so do Chrome, Crane (docs/deviations.md) and view-timelines/block-view-timeline-current-time.tentative.html'),
     # A choice of Crane's: its scroll bars take no room, as those of a phone and of macOS.
     ('css/css-overflow/scrollbar-gutter-propagation-001.html', 'a scroll bar that takes room, and Crane\'s take none'),
     ('css/css-overflow/scrollbar-gutter-propagation-002.html', 'a scroll bar that takes room, and Crane\'s take none'),
@@ -1933,7 +1966,6 @@ OUT_FOLDERS = {
     'fedcm': 'Federated Credential Management; Chrome alone',
     'focus': 'HTML: the focus across frames',
     'fs': "the File System standard: the origin's own file system",
-    'gpc': 'navigator.globalPrivacyControl and Sec-GPC',
     'imagebitmap-renderingcontext': "HTML: a canvas's bitmaprenderer context",
     'inert': 'HTML: the attribute inert',
     'input-events': 'beforeinput and input as a page is edited',
@@ -1955,11 +1987,9 @@ OUT_FOLDERS = {
     'reporting': 'the Reporting API',
     'requestidlecallback': 'requestIdleCallback(); Chrome and Firefox',
     'screen-wake-lock': 'the Screen Wake Lock API',
-    'scroll-animations': 'animations that the scrolling drives',
     'secure-contexts': 'Secure Contexts',
     'server-timing': 'Server Timing',
     'speculation-rules': 'HTML: speculation rules; Chrome, and Safari in part',
-    'storage': 'the Storage standard; 14 of the 27 files are tentative',
     'timing-entrytypes-registry': 'PerformanceObserver.supportedEntryTypes',
     'touch-events': 'Touch Events, on a computer without the four handlers (#145)',
     'visual-viewport': 'CSSOM View: window.visualViewport',

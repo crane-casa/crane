@@ -979,6 +979,12 @@ pub const ServiceWorkerRelay = struct {
         if (!self.processes.runsIn(worker, self.processNumber())) return strange("a service worker that it does not run");
     }
 
+    /// Any thread: a client ends `worker` (Target.closeTarget), and its process hears so later. A number that is no
+    /// worker's of this process is nobody's here: it came from there.
+    pub fn closes(self: *ServiceWorkerRelay, worker: u64) void {
+        if (self.processes.runsIn(worker, self.processNumber())) self.manager.report(.{ .stopping = .{ .worker = worker } });
+    }
+
     /// The service worker whose global the environment is.
     fn workerOf(self: *ServiceWorkerRelay, number: Number) error{Malformed}!struct { there: *There, worker: u64 } {
         const there = try self.there_(number);

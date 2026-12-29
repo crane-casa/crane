@@ -336,6 +336,9 @@ pub fn inspectorCanDispatch(_: []const u8) bool {
 pub fn inspectorContextCreated(_: *const engine.InspectorContext) Error!i64 {
     return error.NotSupported;
 }
+pub fn inspectorReserveContext(_: *Agent) Error!engine.InspectorContextName {
+    return error.NotSupported;
+}
 pub fn inspectorContextDestroyed(_: Context) void {}
 pub fn inspectorResetGroup(_: *Agent, _: engine.InspectorGroup) void {}
 pub fn inspectorContextId(_: Context) ?i64 {
@@ -751,6 +754,9 @@ pub fn convertToRecordOfStrings(_: Context, _: JSValue, _: engine.StringConversi
 pub fn enumerableOwnPropertyKeys(_: Context, _: JSValue, _: Allocator) Error![][]u8 {
     return error.NotSupported;
 }
+pub fn forInPropertyKeys(_: Context, _: JSValue, _: Allocator) Error![][]u8 {
+    return error.NotSupported;
+}
 pub fn getCopyOfBufferSourceBytes(_: Context, _: JSValue, _: Allocator) Error!?[]u8 {
     return error.NotSupported;
 }
@@ -1143,6 +1149,8 @@ pub fn scriptsCutShort(_: *Agent) u32 {
 }
 /// [script_interrupt] is unsupported: never reached (the protocol gates it).
 pub fn requestInterrupt(_: *Agent, _: engine.InterruptCallback, _: ?*anyopaque) void {}
+pub fn requestInterruptLater(_: *Agent, _: engine.InterruptCallback, _: ?*anyopaque, _: u32) void {}
+pub fn runInPause(_: *Agent, _: *const fn (data: ?*anyopaque) callconv(.c) void, _: ?*anyopaque) void {}
 pub fn interruptedInMicrotask(_: *Agent) bool {
     return false;
 }

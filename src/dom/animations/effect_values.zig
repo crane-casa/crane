@@ -64,8 +64,9 @@ pub fn effectValue(comptime V: type, ops: anytype, keyframes: []const PropertyKe
     var has_zero = false;
     var has_one = false;
     for (keyframes) |k| {
-        if (k.offset == 0) has_zero = true;
-        if (k.offset == 1) has_one = true;
+        // (One before the start or behind the end, which a place in a named range of a timeline may be, stands for the end.)
+        if (k.offset <= 0) has_zero = true;
+        if (k.offset >= 1) has_one = true;
     }
     const first_implicit: ?K = if (has_zero) null else .{ .offset = 0, .composite = .replace, .value = underlying };
     const last_implicit: ?K = if (has_one) null else .{ .offset = 1, .composite = .replace, .value = underlying };

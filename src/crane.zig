@@ -32,6 +32,11 @@ pub const platform = @import("platform");
 /// Whether CDP and built-in MCP servers were compiled into this build (`-Dcdp=true`).
 pub const cdp_enabled: bool = devtools.enabled;
 
+/// Whether this package gives its pages processes of their own. It does not, on any system: a `Browser` is a thread of the
+/// process that makes it, its pages are on that thread, and Crane starts no other process (docs/embedding.md, "Every page is in
+/// your process").
+pub const has_page_processes = false;
+
 pub const BrowserConfig = browser.BrowserConfig;
 pub const TabId = browser.Browser.TabId;
 pub const Readiness = browser.BrowserHost.Readiness;
@@ -63,7 +68,9 @@ pub const Runtime = struct {
 ///
 /// Attaches the main thread's alternate signal stack, initializes engine
 /// per-process state before thread creation, starts the platform and JavaScript
-/// engine, initializes networking, and installs DOM hooks.
+/// engine, initializes networking, and installs DOM hooks. A standard stream
+/// that is closed as this is called is `/dev/null` from then on, so that no file
+/// of Crane's gets its number; one that is open stays what it is.
 ///
 /// The engine starts from the snapshot built into Crane (GitHub #211).
 /// `options.snapshot_path` is an optional override: a snapshot file, which

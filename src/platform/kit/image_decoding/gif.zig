@@ -14,15 +14,12 @@
 //!   size. Nothing after the first frame's data is read.
 //! - The logical screen (18): when the first frame is wider or taller than
 //!   the screen, or the file is GIF87a, the screen becomes the first frame's
-//!   size and the frame moves to (0, 0) (Firefox, Safari: "Work around broken
-//!   GIF files where the logical screen size has weird width or height. We
-//!   assume that GIF87a files don't contain animations"; Chrome instead
-//!   grows the screen to cover the frame). A frame with no width or height
+//!   size and the frame moves to (0, 0) (as Firefox and Safari
+//!   have it; Chrome instead grows the screen to cover the frame). A frame with no width or height
 //!   takes the screen's (Firefox, Safari); with neither, there is no image.
 //!   The rest of a frame outside the screen is clipped.
 //! - The background colour index is ignored: what the frame does not cover
-//!   is transparent (all three; Firefox: "implementing that feature would
-//!   not be web compatible").
+//!   is transparent (all three).
 //! - Colour tables (19, 21): the local table if the frame has one, else the
 //!   global one. An index with no entry - past the table, or with no table at
 //!   all - is opaque black. The browsers split three ways here (Chrome:
@@ -44,20 +41,16 @@
 //!   buffering, are allowed, any other kind is corrupt).
 //! - Before the first frame, anything but an extension or an image
 //!   descriptor - the trailer, or junk - means there is no image (corrupt).
-//! - LZW (Appendix F) with Firefox's and Safari's arithmetic: a minimum code
-//!   size up to 11 (the clear code must fit 12 bits; Chrome rejects more than
-//!   8), codes widen when the next free code reaches the width's limit, up to
-//!   12 bits; a full table is kept until a clear code (the deferred clear of
-//!   the cover sheet); a code past the next free one is decoded as the next
-//!   free one is (the previous string plus its first index); a literal is
-//!   the low 8 bits of its code. A string that refers to itself, or one
-//!   longer than the table, is corrupt.
+//! - LZW (Appendix F): `readStrings`, written from the standard. A code size of 0 or 1, which the standard does not allow, is read as any other
+//!   (Chrome 160 and Safari 27.3 read 1 so, Chrome 0 too; Firefox 162 stays at two bits, and Safari has no image of 0). A code that has no string yet
+//!   is read as the next one that would have it, the string before it and that string's first index again (Firefox and Safari; Chrome ends the
+//!   picture there), but nothing is built on it: a string that would begin with it is none. A code that has no string and nothing before it, or
+//!   whose string is none, is where the picture is damaged: what came before it is shown.
 //! - Interlaced frames (Appendix E): four passes, rows 0, 4, 2 and 1 modulo
 //!   8, 8, 4 and 2.
 //! - The frame's data ends at its end code, at its block terminator, or when
 //!   every pixel is decoded; pixels the data did not reach stay transparent
-//!   (Firefox, Safari: "some broken GIF files do not have enough LZW blocks
-//!   to fully decode all rows but we treat it as frame complete"; WPT's own
+//!   (Firefox, Safari; WPT's own
 //!   26-byte 1x1 GIF has no LZW data at all). Data past the last pixel is
 //!   ignored. A missing trailer after the first frame is no matter.
 //! - The dimensions are known at the first image descriptor (the screen as
@@ -68,15 +61,15 @@
 //!   image (corrupt). After it, nothing is fatal: a file that ENDS before the
 //!   frame's data does (no end code, no terminator, pixels missing) is a
 //!   truncated partial image, and data that breaks - a minimum code size
-//!   over 11, an LZW string the table cannot hold - a corrupt one (the
+//!   over 11, a code without a string - a corrupt one (the
 //!   protocol's ImageDecodeStatus), with the pixels decoded before that
-//!   point and the rest transparent (Gecko's FinishInternal: "If the GIF got
-//!   cut off, handle it anyway").
+//!   point and the rest transparent.
 //! - Limits: the logical screen, as adjusted above, is checked against them
 //!   before the canvas is allocated.
 
 const std = @import("std");
 const platform = @import("platform");
+const hot = @import("invariant").hot;
 
 const ImageError = platform.ImageError;
 
@@ -225,9 +218,8 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
     @memset(pixels, 0);
 
     // From here the dimensions are known: what fails leaves a partial image.
-    var any_pixel = false;
-    const status: platform.ImageDecodeStatus = if (decodeFrame(allocator, &r, .{
-        .pixels = pixels,
+    var rows: Rows = .{
+        .screen = std.mem.bytesAsSlice([4]u8, pixels),
         .screen_width = screen_width,
         .screen_height = screen_height,
         .x = head.x,
@@ -235,10 +227,9 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
         .width = head.width,
         .height = head.height,
         .interlaced = head.flags & 0x40 != 0,
-        .colors = &.{},
-        .transparent = head.transparent,
-        .rows_left = head.height,
-    }, head.global, head.flags, &any_pixel)) |_| .complete else |err| switch (err) {
+        .left = head.height,
+    };
+    const status: platform.ImageDecodeStatus = if (decodeFrame(allocator, &r, &rows, head)) |_| .complete else |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Truncated => .truncated,
         error.Invalid => .corrupt,
@@ -248,49 +239,38 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8, limits: platform.
         .height = screen_height,
         .pixels = platform.Bytes.from(pixels),
         .status = status,
-        .empty = status != .complete and !any_pixel,
+        .empty = status != .complete and !rows.begun(),
     };
 }
 
 /// How a frame's data failed after the dimensions: it ended, or it broke.
 const FrameError = error{ OutOfMemory, Truncated, Invalid };
 
-/// The first frame's colour table and data (21, 22) onto `out`'s canvas;
-/// `any_pixel` says whether any pixel was decoded.
-fn decodeFrame(allocator: std.mem.Allocator, r: *Reader, frame: Output, global: ?[]const u8, flags: u8, any_pixel: *bool) FrameError!void {
-    var out = frame;
-    defer any_pixel.* = out.decoded;
+/// The first frame's colour table and data (21, 22), into `rows`.
+fn decodeFrame(allocator: std.mem.Allocator, r: *Reader, rows: *Rows, head: Head) FrameError!void {
     // 21. Local Color Table.
-    var colors: ?[]const u8 = global;
-    if (flags & 0x80 != 0) {
-        colors = r.take(3 * (@as(usize, 2) << @intCast(flags & 0x07))) orelse return error.Truncated;
+    var table: []const u8 = head.global orelse &.{};
+    if (head.flags & 0x80 != 0) {
+        table = r.take(3 * (@as(usize, 2) << @intCast(head.flags & 0x07))) orelse return error.Truncated;
     }
-    out.colors = colors orelse &.{};
-
-    // 22. Table Based Image Data: the LZW minimum code size.
+    // 22. Table Based Image Data: the LZW minimum code size, and the codes in data sub-blocks.
     const min_code_size = r.byte() orelse return error.Truncated;
     if (min_code_size > max_min_code_size) return error.Invalid;
 
-    const lzw = allocator.create(Lzw) catch return error.OutOfMemory;
-    defer allocator.destroy(lzw);
-    lzw.init(@intCast(min_code_size));
+    const strings = allocator.create(Strings) catch return error.OutOfMemory;
+    defer allocator.destroy(strings);
+    rows.begin();
+    var codes: Codes = .{ .reader = r };
+    try readStrings(strings, &codes, rows, @intCast(min_code_size), &colorsOf(table, head.transparent));
+}
 
-    // The data sub-blocks, one continuous bit stream.
-    const bytes = r.bytes;
-    while (!out.done()) {
-        const len = r.byte() orelse return error.Truncated;
-        // The block terminator: the data ends, complete or not.
-        if (len == 0) break;
-        const available = @min(len, bytes.len - r.pos);
-        const data = bytes[r.pos..][0..available];
-        r.pos += available;
-        switch (lzw.feed(data, &out) catch return error.Invalid) {
-            .more => {},
-            .end => break,
-        }
-        // The file ends inside the sub-block, pixels still to come.
-        if (available < len and !out.done()) return error.Truncated;
-    }
+/// The pixel that each index is: its colour, no colour for the transparent index (23), and opaque black for one that the table does not have (the file
+/// comment).
+fn colorsOf(table: []const u8, transparent: ?u8) [256][4]u8 {
+    var colors: [256][4]u8 = @splat(.{ 0, 0, 0, 255 });
+    for (colors[0 .. table.len / 3], 0..) |*color, i| color.* = table[i * 3 ..][0..3].* ++ [1]u8{255};
+    if (transparent) |index| colors[index] = @splat(0);
+    return colors;
 }
 
 /// Firefox and Safari: the clear code, 2^size, must be below 4096.
@@ -323,8 +303,7 @@ fn readExtension(r: *Reader, label: u8, transparent: *?u8) ImageError!void {
                         // Looping, and buffering: allowed, and not needed
                         // for the first frame.
                         1, 2 => {},
-                        // "0,3-7 are yet to be defined netscape extension
-                        // codes" (Safari; Firefox the same).
+                        // No other kind has a meaning: the file is damaged.
                         else => return error.Corrupt,
                     }
                 }
@@ -337,10 +316,9 @@ fn readExtension(r: *Reader, label: u8, transparent: *?u8) ImageError!void {
     r.skipSubBlocks() orelse return error.Corrupt;
 }
 
-/// Where decoded indices go: the frame's rows, in stream order, onto the
-/// screen.
-const Output = struct {
-    pixels: []u8,
+/// Where a frame's pixels go: its rows, in the order of the stream (Appendix E), each from left to right.
+const Rows = struct {
+    screen: [][4]u8,
     screen_width: u32,
     screen_height: u32,
     x: u32,
@@ -348,176 +326,202 @@ const Output = struct {
     width: u32,
     height: u32,
     interlaced: bool,
-    colors: []const u8,
-    transparent: ?u8,
-    /// The current row of the frame, its column, and the rows left.
+    /// How many rows are not whole yet: the one that is being filled, and those after it.
+    left: u32,
+    /// The row that is being filled, and how much of it is.
     row: u32 = 0,
     column: u32 = 0,
-    rows_left: u32,
-    /// The interlace pass (Appendix E), 0 to 3.
-    pass: u2 = 0,
-    /// Whether any pixel has been decoded (a transparent one included).
-    decoded: bool = false,
+    /// Of an interlaced frame, which of the four groups of rows (Appendix E) `row` is in.
+    group: u2 = 0,
+    /// What of `row` is on the screen: nothing, or its pixels from the first on.
+    shown: [][4]u8 = &.{},
 
-    const pass_start = [4]u32{ 0, 4, 2, 1 };
-    const pass_step = [4]u32{ 8, 8, 4, 2 };
+    /// Appendix E: each group's first row, and how many rows further its next one is.
+    const groups = [4]struct { first: u32, step: u32 }{ .{ .first = 0, .step = 8 }, .{ .first = 4, .step = 8 }, .{ .first = 2, .step = 4 }, .{ .first = 1, .step = 2 } };
 
-    fn done(self: *const Output) bool {
-        return self.rows_left == 0;
+    /// Whether a pixel has come, on the screen or not.
+    fn begun(self: *const Rows) bool {
+        return self.column > 0 or self.left < self.height;
     }
 
-    /// The next pixel's index. Past the last pixel, ignored.
-    fn put(self: *Output, index: u8) void {
-        if (self.rows_left == 0) return;
-        self.decoded = true;
-        const sx = self.x + self.column;
-        const sy = self.y + self.row;
-        const is_transparent = if (self.transparent) |t| index == t else false;
-        if (sx < self.screen_width and sy < self.screen_height and !is_transparent) {
-            const out = self.pixels[(@as(usize, sy) * self.screen_width + sx) * 4 ..][0..4];
-            const at = @as(usize, index) * 3;
-            // No entry: opaque black (see the file comment).
-            out.* = if (at + 3 <= self.colors.len) .{ self.colors[at], self.colors[at + 1], self.colors[at + 2], 255 } else .{ 0, 0, 0, 255 };
-        }
-        self.column += 1;
-        if (self.column < self.width) return;
+    /// To the beginning of `row`.
+    fn begin(self: *Rows) void {
         self.column = 0;
-        self.rows_left -= 1;
-        if (self.rows_left == 0) return;
-        if (!self.interlaced) {
-            self.row += 1;
+        const y = self.y + self.row;
+        if (y >= self.screen_height or self.x >= self.screen_width) {
+            self.shown = &.{};
             return;
         }
-        self.row += pass_step[self.pass];
-        while (self.row >= self.height) {
-            // rows_left > 0, so a later pass has a row in the frame.
-            self.pass += 1;
-            self.row = pass_start[self.pass];
+        const start = @as(usize, y) * self.screen_width + self.x;
+        self.shown = self.screen[start..][0..@min(self.width, self.screen_width - self.x)];
+    }
+
+    /// The row is whole: on to the next one of the stream, if there is one.
+    fn finish(self: *Rows) void {
+        self.left -= 1;
+        if (self.left == 0) return;
+        if (self.interlaced) {
+            self.row += groups[self.group].step;
+            // A row is left, so one of the groups after this one has it.
+            while (self.row >= self.height) {
+                self.group += 1;
+                self.row = groups[self.group].first;
+            }
+        } else self.row += 1;
+        self.begin();
+    }
+
+    /// The place of the next `n` pixels, where it is one piece: they are all in this row and all on the screen. Who takes it fills it.
+    fn take(self: *Rows, n: u32) callconv(hot) ?[][4]u8 {
+        if (self.column + n > self.shown.len) return null;
+        const place = self.shown[self.column..][0..n];
+        self.column += n;
+        if (self.column == self.width) self.finish();
+        return place;
+    }
+
+    /// The next pixels, wherever they go. What comes after the frame's last one goes nowhere.
+    fn put(self: *Rows, pixels: []const [4]u8) void {
+        var rest = pixels;
+        while (rest.len > 0 and self.left > 0) {
+            const n: u32 = @intCast(@min(rest.len, self.width - self.column));
+            if (self.column < self.shown.len) {
+                const place = self.shown[self.column..];
+                const on_screen = @min(n, place.len);
+                @memcpy(place[0..on_screen], rest[0..on_screen]);
+            }
+            rest = rest[n..];
+            self.column += n;
+            if (self.column == self.width) self.finish();
         }
     }
 };
 
-/// The LZW decoder (Appendix F) with the arithmetic Firefox and Safari share
-/// (see the file comment): the code width grows when the next free code
-/// leaves no bit of the current mask, and the mask grows by adding that
-/// code - the spec's widening for every minimum code size from 2, and the
-/// same answer as theirs for the sizes below that no encoder writes.
-const Lzw = struct {
-    clear_code: u16,
-    min_code_size: u4,
-    code_size: u5,
-    code_mask: u16,
-    /// The next free code.
-    next: u16,
-    /// The previous code, null after a clear code.
-    previous: ?u16,
-    first: u8,
-    datum: u32,
-    bits: u5,
-    prefix: [table_len]u16,
-    suffix: [table_len]u8,
-    stack: [table_len + 1]u8,
+/// The codes of a frame's image data (22 d, Appendix F "Build 8-bit bytes"): a stream of bits through its data sub-blocks, each byte's lowest first.
+const Codes = struct {
+    reader: *Reader,
+    /// How much of the sub-block that is being read is still to come.
+    block: usize = 0,
+    /// The bits that were read and belong to no code yet, the next one lowest, and how many they are.
+    bits: u64 = 0,
+    count: u6 = 0,
 
-    const table_len = 4096;
-
-    const Result = enum { more, end };
-
-    fn init(self: *Lzw, min_code_size: u4) void {
-        self.clear_code = @as(u16, 1) << min_code_size;
-        self.min_code_size = min_code_size;
-        self.datum = 0;
-        self.bits = 0;
-        self.first = 0;
-        // Every entry starts as a code with no prefix and suffix 0, and the
-        // literals as themselves (their low 8 bits): a code that reaches an
-        // entry a bad stream never defined decodes to something, never to
-        // undefined memory (Safari: "Clearing the whole suffix table lets us
-        // be more tolerant of bad data").
-        @memset(&self.prefix, 0);
-        @memset(&self.suffix, 0);
-        for (0..self.clear_code) |i| self.suffix[i] = @truncate(i);
-        self.reset();
+    /// The next code, of `width` bits. Null at the block terminator: bits that are left over then are no code.
+    fn next(self: *Codes, width: u4) callconv(hot) error{Truncated}!?u12 {
+        if (self.count < width and !try self.fill(width)) return null;
+        const code: u12 = @truncate(self.bits & ((@as(u64, 1) << width) - 1));
+        self.bits >>= width;
+        self.count -= width;
+        return code;
     }
 
-    /// The clear code's start-up state.
-    fn reset(self: *Lzw) void {
-        self.code_size = @as(u5, self.min_code_size) + 1;
-        self.code_mask = @intCast((@as(u32, 1) << self.code_size) - 1);
-        self.next = self.clear_code + 2;
-        self.previous = null;
-    }
-
-    /// Decode `data`, the next piece of the stream, into `out`. `.end` at
-    /// the end code; corrupt on a string the table cannot hold.
-    fn feed(self: *Lzw, data: []const u8, out: *Output) ImageError!Result {
-        for (data) |b| {
-            self.datum |= @as(u32, b) << self.bits;
-            self.bits += 8;
-            while (self.bits >= self.code_size) {
-                const code: u16 = @intCast(self.datum & self.code_mask);
-                self.datum >>= self.code_size;
-                self.bits -= self.code_size;
-                if (code == self.clear_code) {
-                    self.reset();
-                    continue;
-                }
-                // The end code: "LZW processing terminates".
-                if (code == self.clear_code + 1) return .end;
-                try self.decodeCode(code, out);
-                if (out.done()) return .end;
+    /// Bytes until there are `width` bits, at most 12: four at once where the sub-block has them. False at the block terminator.
+    fn fill(self: *Codes, width: u4) error{Truncated}!bool {
+        while (self.count < width) {
+            while (self.block == 0) {
+                self.block = self.reader.byte() orelse return error.Truncated;
+                if (self.block == 0) return false;
             }
+            if (self.block >= 4) if (self.reader.take(4)) |four| {
+                self.bits |= @as(u64, std.mem.readInt(u32, four[0..4], .little)) << self.count;
+                self.count += 32;
+                self.block -= 4;
+                continue;
+            };
+            self.bits |= @as(u64, self.reader.byte() orelse return error.Truncated) << self.count;
+            self.count += 8;
+            self.block -= 1;
         }
-        return .more;
+        return true;
+    }
+};
+
+/// What each code stands for (Appendix F's "translation table"): a string of pixels, kept as its last one and the code of all that stands before it.
+/// The pixels are colours already, not indices, so that a string is written where it is shown, from its end to its beginning, and never copied.
+const Strings = struct {
+    of: [4096]String,
+    /// Where a string is made that is in two rows, or partly off the screen.
+    apart: [4096][4]u8,
+
+    const String = struct {
+        last: [4]u8,
+        /// The code of the string without its last pixel. Of no meaning in a string of one.
+        before: u12,
+        /// How many pixels it has. 0: this code has no string, and none that begins with it has one.
+        length: u16,
+    };
+
+    /// Writes the string of `code` over `place`, which is as long as the string is; says its first pixel.
+    fn write(self: *const Strings, code: u12, place: [][4]u8) callconv(hot) [4]u8 {
+        var at = code;
+        var pixel: [4]u8 = undefined;
+        var i = place.len;
+        while (i > 0) {
+            i -= 1;
+            const string = &self.of[at];
+            pixel = string.last;
+            place[i] = pixel;
+            at = string.before;
+        }
+        return pixel;
     }
 
-    fn decodeCode(self: *Lzw, code: u16, out: *Output) ImageError!void {
-        const previous = self.previous orelse {
-            // The first code after a clear: a literal, output as it is.
-            out.put(self.suffix[code]);
-            self.first = @truncate(code);
-            self.previous = code;
-            return;
+    /// The string of `code` as the next pixels of `rows`; says its first pixel.
+    fn show(self: *Strings, code: u12, rows: *Rows) callconv(hot) error{Invalid}![4]u8 {
+        const length = self.of[code].length;
+        if (length == 0) return error.Invalid;
+        if (rows.take(length)) |place| return self.write(code, place);
+        const place = self.apart[0..length];
+        const first = self.write(code, place);
+        rows.put(place);
+        return first;
+    }
+};
+
+/// Written from GIF89a, Appendix F ("Variable-Length-Code LZW Compression"), and T. Welch, "A Technique for High-Performance Data Compression"
+/// (Computer, June 1984), which it names for the method: the codes of a frame, until its last pixel, the end code or the block terminator.
+fn readStrings(strings: *Strings, codes: *Codes, rows: *Rows, min_code_size: u4, colors: *const [256][4]u8) FrameError!void {
+    // Difference 1: 2 to the code size is the clear code. The codes below it are the single pixels; of a code size over 8, which has more of them than a
+    // table has colours, the low 8 bits count.
+    const clear = @as(u12, 1) << min_code_size;
+    for (strings.of[0..clear], 0..) |*string, i| string.* = .{ .last = colors[i & 0xff], .before = 0, .length = 1 };
+    // Difference 2: the one after it is the end of information. Neither has a string: `clear` stands below for the code that has none.
+    const end = clear + 1;
+    strings.of[clear] = .{ .last = undefined, .before = 0, .length = 0 };
+    // Difference 3: the first code that a string gets is the one after that. Of 13 bits: 4096 when there is none left.
+    const first_free = @as(u13, end) + 1;
+
+    // The start-up state, which each clear code brings back; a stream that does not begin with one begins in it too.
+    var free = first_free;
+    var width = min_code_size + 1;
+    // The code that was read before, and the first pixel of its string.
+    var previous: ?u12 = null;
+    var first: [4]u8 = undefined;
+    while (rows.left > 0) {
+        const code = try codes.next(width) orelse return;
+        if (code == clear) {
+            free = first_free;
+            width = min_code_size + 1;
+            previous = null;
+            continue;
+        }
+        if (code == end) return;
+        const is_there = code < free;
+        const is_next = code == free;
+        if (is_there) first = try strings.show(code, rows);
+        // The compressor made a string with this code: the one before, and the first pixel of this one. A code that is not there yet can only be the one
+        // of that very string, whose first pixel is the first one of the string before.
+        if (!is_there and previous == null) return error.Invalid;
+        if (previous) |begins_with| if (free < strings.of.len) {
+            const made: u12 = @intCast(free);
+            const length = strings.of[begins_with].length;
+            strings.of[made] = .{ .last = first, .before = begins_with, .length = if (length == 0) 0 else length + 1 };
+            free += 1;
+            if (!is_there) first = try strings.show(made, rows);
         };
-        var depth: usize = 0;
-        var c = code;
-        // A code not yet in the table (the next free one, or past it): the
-        // previous string plus its own first index.
-        if (c >= self.next) {
-            try self.push(&depth, self.first);
-            c = previous;
-        }
-        while (c >= self.clear_code) {
-            // A string that refers to itself would never end.
-            if (c == self.prefix[c]) return error.Corrupt;
-            try self.push(&depth, self.suffix[c]);
-            c = self.prefix[c];
-        }
-        self.first = self.suffix[c];
-        self.stack[depth] = self.first;
-        depth += 1;
-        // Define the next code: the previous string plus this one's first
-        // index. A full table is kept as it is until a clear code.
-        if (self.next < table_len) {
-            self.prefix[self.next] = previous;
-            self.suffix[self.next] = self.first;
-            self.next += 1;
-            if (self.next & self.code_mask == 0 and self.next < table_len) {
-                self.code_size += 1;
-                self.code_mask += self.next;
-            }
-        }
-        self.previous = code;
-        // The string was gathered last index first.
-        while (depth > 0) {
-            depth -= 1;
-            out.put(self.stack[depth]);
-        }
+        // Damaged data can have a code that is further away than that. For what comes after it, it has no string.
+        previous = if (is_there or is_next) code else clear;
+        // Difference 4: a code that would not fit makes all of them one bit wider, up to 12. A full table stays as it is until it is cleared.
+        if (width < 12 and free >= @as(u13, 1) << width) width += 1;
     }
-
-    /// Firefox and Safari: a string as long as the table is corrupt.
-    fn push(self: *Lzw, depth: *usize, index: u8) ImageError!void {
-        self.stack[depth.*] = index;
-        depth.* += 1;
-        if (depth.* == table_len + 1) return error.Corrupt;
-    }
-};
+}

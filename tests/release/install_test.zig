@@ -122,6 +122,8 @@ const Fixture = struct {
     a: std.mem.Allocator,
     tmp: testing.TmpDir,
     base: []const u8,
+    /// Tags that no release has.
+    tagged: []const []const u8 = &.{},
     /// Releases (vX.Y.Z) the listing marks pre-releases: withdrawn
     /// (docs/releasing.md, "Rolling back").
     withdrawn: []const []const u8 = &.{},
@@ -267,6 +269,13 @@ const Fixture = struct {
         if (o.library) try f.tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(f.a, "{s}/SHA256SUMS.txt", .{lib_dir}), .data = lib_sums.items });
     }
 
+    /// The title that the release tool gives a release.
+    fn titleOf(f: Fixture, tag: []const u8) ![]const u8 {
+        if (std.mem.startsWith(u8, tag, "nightly-")) return std.fmt.allocPrint(f.a, "Crane Nightly ({s})", .{tag["nightly-".len..]});
+        if (std.mem.startsWith(u8, tag, "libcrane-nightly-")) return std.fmt.allocPrint(f.a, "libcrane Nightly ({s})", .{tag["libcrane-nightly-".len..]});
+        return if (tag[0] == 'v' and std.ascii.isDigit(tag[1])) std.fmt.allocPrint(f.a, "Crane {s}", .{tag[1..]}) else tag;
+    }
+
     fn isWithdrawn(f: Fixture, tag: []const u8) bool {
         for (f.withdrawn) |w| if (std.mem.eql(u8, w, tag)) return true;
         return false;
@@ -311,8 +320,10 @@ const Fixture = struct {
                 \\    <title>{s}</title>
                 \\  </entry>
                 \\
-            , .{ tag, tag, tag });
+            , .{ tag, tag, try f.titleOf(tag) });
         }
+        // A night that is being built has its tag and no release yet.
+        for (f.tagged) |tag| try atom.print(f.a, "  <entry>\n    <id>tag:github.com,2008:Repository/1/{s}</id>\n    <link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/crane-casa/crane/releases/tag/{s}\"/>\n    <title>{s}</title>\n  </entry>\n", .{ tag, tag, tag });
         try json.appendSlice(f.a, "]\n");
         try atom.appendSlice(f.a, "</feed>\n");
         try f.tmp.dir.writeFile(io, .{ .sub_path = "api.json", .data = json.items });
@@ -829,6 +840,19 @@ test "install: GitHub's API unavailable (rate limit), the releases feed names th
     var f: Fixture = try .init(arena.allocator());
     defer f.deinit();
     try f.listing(&.{ "nightly-2026-12-02", "nightly-2026-12-03" });
+    try f.release("nightly-2026-12-03", &all_targets, "crane-nightly");
+    const gone = try std.fmt.allocPrint(f.a, "file://{s}", .{f.path("no-such-api.json")});
+    try expectOk(try f.run(.{ .s = "Linux", .m = "x86_64" }, .file, &.{"--cli"}, &.{.{ "CRANE_INSTALL_API", gone }}));
+    try testing.expectEqualStrings("crane-nightly 2026-12-03 (fixture linux-x86_64)", try f.launch("home/.local/bin/crane-nightly"));
+}
+
+test "install: a nightly that has its tag and no release yet is not installed from the feed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var f: Fixture = try .init(arena.allocator());
+    defer f.deinit();
+    f.tagged = &.{ "nightly-2026-12-04", "libcrane-nightly-2026-12-04" };
+    try f.listing(&.{ "libcrane-nightly-2026-12-03", "nightly-2026-12-03" });
     try f.release("nightly-2026-12-03", &all_targets, "crane-nightly");
     const gone = try std.fmt.allocPrint(f.a, "file://{s}", .{f.path("no-such-api.json")});
     try expectOk(try f.run(.{ .s = "Linux", .m = "x86_64" }, .file, &.{"--cli"}, &.{.{ "CRANE_INSTALL_API", gone }}));

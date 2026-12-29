@@ -38,6 +38,13 @@ fn modelOf(instance: *runtime.Instance) !*InternalState {
     return animationOf(instance) orelse error.InvalidStateError;
 }
 
+/// `modelOf`, for who asks when it is: a timeline that a script made is where it is from then on (animations.registry.askedOf).
+fn timedModelOf(instance: *runtime.Instance) !*InternalState {
+    const animation = try modelOf(instance);
+    if (animation.timelineModel()) |timeline| animations.registry.askedOf(timeline);
+    return animation;
+}
+
 pub fn installHooks() void {
     animations.hooks.installAnimation(&animationOf);
     // CSS Transitions 1 section 3: an element that leaves the document has
@@ -110,28 +117,68 @@ pub fn set_effect(instance: *runtime.Instance, value: ?*runtime.Instance) anyerr
 /// Getter for timeline.
 pub fn get_timeline(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const animation = try modelOf(instance);
+    // CSS Animations 2 6.2: pending style changes first, which may name another.
+    animations.css_animations.flushPendingStyle(animation);
     const link = animation.timeline orelse return null;
+    // A style that names one that nobody has: Firefox 162 and Safari 27.3 have none there, and the animation waits as on one that is inactive.
+    if (animation.timelineModel()) |timeline| if (timeline.progress) |progress| if (progress.of_nobody) return null;
     return link.get();
 }
 
 /// Setter for timeline: "set the timeline of an animation" (4.5.2).
 pub fn set_timeline(instance: *runtime.Instance, value: ?*runtime.Instance) anyerror!void {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     animation.setTimeline(value);
+    // CSS Animations 2 section 2: a later animation-timeline is not reflected.
+    animations.css_animations.timelineOverridden(animation);
 }
 
 /// Getter for startTime.
 pub fn get_startTime(instance: *runtime.Instance) anyerror!?typedefs.CSSNumberish {
-    const animation = try modelOf(instance);
-    const time = animation.start_time orelse return null;
-    return .{ .double = time };
+    const animation = try timedModelOf(instance);
+    return animations.times.toScript(instance.ctx, animation.start_time, animation.isOnProgress());
 }
 
 /// Getter for currentTime.
 pub fn get_currentTime(instance: *runtime.Instance) anyerror!?typedefs.CSSNumberish {
+    const animation = try timedModelOf(instance);
+    return animations.times.toScript(instance.ctx, animation.currentTime(), animation.isOnProgress());
+}
+
+/// Getter for rangeStart (Web Animations 2 4.2).
+pub fn get_rangeStart(instance: *runtime.Instance) anyerror!RangeOffset {
+    return rangeOf(instance, 0);
+}
+
+/// Getter for rangeEnd.
+pub fn get_rangeEnd(instance: *runtime.Instance) anyerror!RangeOffset {
+    return rangeOf(instance, 1);
+}
+
+/// Setter for rangeStart.
+pub fn set_rangeStart(instance: *runtime.Instance, value: RangeOffset) anyerror!void {
+    return setRangeOf(instance, 0, value);
+}
+
+/// Setter for rangeEnd.
+pub fn set_rangeEnd(instance: *runtime.Instance, value: RangeOffset) anyerror!void {
+    return setRangeOf(instance, 1, value);
+}
+
+const RangeOffset = typedefs.TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString;
+
+/// "The returned value is either a TimelineRangeOffset or the DOMString "normal"."
+fn rangeOf(instance: *runtime.Instance, index: u1) !RangeOffset {
     const animation = try modelOf(instance);
-    const time = animation.currentTime() orelse return null;
-    return .{ .double = time };
+    animations.css_animations.flushPendingStyle(animation);
+    return animations.ranges.toScript(instance.ctx, animation.range[index]);
+}
+
+/// "Setting the attribute follows the same rules as the KeyframeAnimationOption": a style's changes nothing of it any more.
+fn setRangeOf(instance: *runtime.Instance, index: u1, value: RangeOffset) !void {
+    const animation = try timedModelOf(instance);
+    animation.setRange(index, try animations.ranges.fromScript(animation.allocator, value, index));
+    animations.css_animations.rangeOverridden(animation, index);
 }
 
 /// Getter for playbackRate.
@@ -142,7 +189,7 @@ pub fn get_playbackRate(instance: *runtime.Instance) anyerror!f64 {
 
 /// Getter for playState (4.5.17).
 pub fn get_playState(instance: *runtime.Instance) anyerror!enums.AnimationPlayState {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     // CSS Animations 2 / CSS Transitions 2 6.2: pending style changes first.
     animations.css_animations.flushPendingStyle(animation);
     return @fromBackingInt(@intCast(@backingInt(animation.playState())));
@@ -156,7 +203,7 @@ pub fn get_replaceState(instance: *runtime.Instance) anyerror!enums.AnimationRep
 
 /// Getter for pending: a pending play or pause task.
 pub fn get_pending(instance: *runtime.Instance) anyerror!bool {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     animations.css_animations.flushPendingStyle(animation);
     return animation.hasPendingTask();
 }
@@ -184,7 +231,7 @@ pub fn get_trigger(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 
 /// Getter for overallProgress (Web Animations 2 2.3.11).
 pub fn get_overallProgress(instance: *runtime.Instance) anyerror!?f64 {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     if (animation.effectModel() == null) return null;
     const current = animation.currentTime() orelse return null;
     const end = animation.effectEnd();
@@ -193,12 +240,10 @@ pub fn get_overallProgress(instance: *runtime.Instance) anyerror!?f64 {
     return @min(@max(current / end, 0), 1);
 }
 
-/// Setter for startTime: "set the start time" (4.5.5). A CSSNumericValue
-/// is a TypeError for a document timeline here (Typed OM time values are
-/// not converted).
+/// Setter for startTime: "set the start time" (4.5.5).
 pub fn set_startTime(instance: *runtime.Instance, value: ?typedefs.CSSNumberish) anyerror!void {
-    const animation = try modelOf(instance);
-    const time = try timeOf(value);
+    const animation = try timedModelOf(instance);
+    const time = try timeOf(animation, value);
     const before = animation.playState();
     animation.setStartTime(time);
     // CSS Animations 2 section 2: a change to or from paused overrides
@@ -208,21 +253,18 @@ pub fn set_startTime(instance: *runtime.Instance, value: ?typedefs.CSSNumberish)
 
 /// Setter for currentTime: "set the current time" (4.5.4).
 pub fn set_currentTime(instance: *runtime.Instance, value: ?typedefs.CSSNumberish) anyerror!void {
-    const animation = try modelOf(instance);
-    try animation.setCurrentTime(try timeOf(value));
+    const animation = try timedModelOf(instance);
+    try animation.setCurrentTime(try timeOf(animation, value));
 }
 
-fn timeOf(value: ?typedefs.CSSNumberish) !?f64 {
-    const given = value orelse return null;
-    return switch (given) {
-        .double => |time| time,
-        .cssnumeric_value => error.TypeError,
-    };
+/// Web Animations 2 2.3.4, "validate a CSSNumberish time".
+fn timeOf(animation: *InternalState, value: ?typedefs.CSSNumberish) !?f64 {
+    return animations.times.fromScript(value, animation.isOnProgress());
 }
 
 /// Setter for playbackRate: "set the playback rate" (4.5.15.1).
 pub fn set_playbackRate(instance: *runtime.Instance, value: f64) anyerror!void {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     animation.setPlaybackRate(value);
 }
 
@@ -235,7 +277,7 @@ pub fn set_trigger(instance: *runtime.Instance, value: ?*runtime.Instance) anyer
 
 /// Operation: reverse (4.5.16).
 pub fn call_reverse(instance: *runtime.Instance) anyerror!void {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     animations.css_animations.flushPendingStyle(animation);
     const before = animation.playState();
     try animation.reverse();
@@ -257,7 +299,7 @@ pub fn call_commitStyles(instance: *runtime.Instance) anyerror!void {
 
 /// Operation: pause (4.5.9).
 pub fn call_pause(instance: *runtime.Instance) anyerror!void {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     // CSS Animations 2 6.2, then section 2: after a successful pause(),
     // animation-play-state no longer plays or pauses a CSSAnimation.
     animations.css_animations.flushPendingStyle(animation);
@@ -267,7 +309,7 @@ pub fn call_pause(instance: *runtime.Instance) anyerror!void {
 
 /// Operation: play (4.5.8) with auto-rewind.
 pub fn call_play(instance: *runtime.Instance) anyerror!void {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     animations.css_animations.flushPendingStyle(animation);
     try animation.play(true);
     animations.css_animations.playStateOverridden(animation);
@@ -285,12 +327,12 @@ pub fn call_cancel(instance: *runtime.Instance) anyerror!void {
 
 /// Operation: finish (4.5.13).
 pub fn call_finish(instance: *runtime.Instance) anyerror!void {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     try animation.finish();
 }
 
 /// Operation: updatePlaybackRate (4.5.15.2).
 pub fn call_updatePlaybackRate(instance: *runtime.Instance, playbackRate: f64) anyerror!void {
-    const animation = try modelOf(instance);
+    const animation = try timedModelOf(instance);
     animation.updatePlaybackRate(playbackRate);
 }

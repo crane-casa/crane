@@ -92,6 +92,14 @@ pub const BrowserDomain = struct {
         return .{};
     }
 
+    pub fn getGlobalPrivacyControl(session: *Session, _: B.getGlobalPrivacyControl.Params) !B.getGlobalPrivacyControl.Result {
+        return @import("domains/privacy_control.zig").get(session);
+    }
+
+    pub fn setGlobalPrivacyControl(session: *Session, params: B.setGlobalPrivacyControl.Params) !B.setGlobalPrivacyControl.Result {
+        return @import("domains/privacy_control.zig").set(session, params);
+    }
+
     /// Answered, then every page closes and the embedder ends (browser_handler.cc
     /// Close: replies, then closes every window and exits).
     pub fn close(session: *Session, _: B.close.Params, reply: Reply(B.close)) !void {
@@ -237,7 +245,7 @@ pub const WindowTask = struct {
         // answered BrowserGone after the drop's answer).
         // What only reads the window is answered beside a page's open dialog.
         _ = switch (reply) {
-            .get_for_target, .get_bounds => host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop),
+            .get_for_target, .get_bounds => host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, host_bridge.always),
             .set, .set_contents => host_bridge.postSessionMessage(side.host, task, run, drop),
         };
     }
@@ -920,7 +928,7 @@ pub const CloseTabTask = struct {
         const prompt_unload = task.prompt_unload;
         var departs = task.departs;
         var after = task.after;
-        // What was asked to stop was a script before this. (From where its page begins to end, none of its handlers is meant: `tabBeginsToEnd`.)
+        // What was asked to stop was a script before this.
         host_bridge.forgetTabAbort(side.host, tab);
         side.allocator.destroy(task);
         defer side.release();
@@ -1017,7 +1025,7 @@ pub fn closePage(server: *Server, target: *targets.Target) void {
     server.watchAbort(target.context, target.tab);
     browser_side.TabClosesTask.post(side, target.tab);
     CloseTabTask.postAt(side, target.tab, .task_boundary, false);
-    server.watchClosing(target.context, target.tab, false);
+    server.watchClosing(target.context, target.tab);
 }
 
 /// Page.stopLoading: what the tab is on its way to, and what its page loads, ends

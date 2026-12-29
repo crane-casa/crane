@@ -130,6 +130,11 @@ pub const Settings = struct {
     /// Mixed Content 4.3 for this settings object, including embedding
     /// documents. Absence means this kind of global does not prohibit.
     prohibits_mixed_security_contexts: ?*const fn (global: *runtime.Instance) error{OutOfMemory}!bool = null,
+    /// Whether the settings object's page began to load for a person who asks that
+    /// their data be not sold or shared (dom.privacy_control).
+    privacy_control: ?*const fn (global: *runtime.Instance) bool = null,
+    /// The same said of a page as it begins (`privacy_control.began`): a Window's.
+    began_with_privacy_control: ?*const fn (global: *runtime.Instance, asked: bool) void = null,
     /// Fetch "determine the network partition key" steps 1-4: the settings
     /// object's top-level origin obtained as a site (HTML "obtain a site"),
     /// serialized. OWNED by the caller, allocated with `global.ctx.allocator`.
@@ -478,6 +483,7 @@ pub fn requestClient(global: *runtime.Instance) error{OutOfMemory}!Client {
     if (settings.policy_container) |container_of| client.request.policy_container = container_of(global);
     // Mixed Content 4.3 is captured by value, like the policy snapshot.
     if (settings.prohibits_mixed_security_contexts) |prohibits| client.request.prohibits_mixed_security_contexts = try prohibits(global);
+    client.request.global_privacy_control = @import("privacy_control.zig").ofGlobal(global);
     // Local Network Access 3.1.1: what it may reach of the network around
     // this machine, by value too.
     client.request.reach = try @import("local_network.zig").reachOf(global);

@@ -113,7 +113,8 @@ pub fn apart(arena: Allocator, failure: Failure) ![]const Failure {
 }
 
 /// The tests of a log that the launcher asked again and again after they had failed once
-/// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said.
+/// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said; and the web
+/// tests of which a program says the same.
 pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
     var out: std.ArrayList(Failure) = .empty;
     var step: []const u8 = "";
@@ -132,6 +133,14 @@ pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
         // What a test prints is not its verdict: no more than somebody reads.
         if (name != null and said.items.len < 30) try said.append(arena, line);
     }
+    // A program's own word for a web test, "chance: <file> <what>", as often as it says it.
+    var files: std.array_hash_map.String(std.ArrayList([]const u8)) = .empty;
+    lines.reset();
+    while (lines.next()) |line| if (std.mem.cutPrefix(u8, line, "chance: ")) |what| {
+        const lines_of = try files.getOrPutValue(arena, what[0 .. std.mem.findScalar(u8, what, ' ') orelse what.len], .empty);
+        try lines_of.value_ptr.append(arena, what);
+    };
+    for (files.keys(), files.values()) |file, what| try out.append(arena, .{ .kind = .web, .step = "web", .names = try arena.dupe([]const u8, &.{file}), .lines = what.items });
     return out.items;
 }
 
@@ -262,13 +271,15 @@ fn ofBlock(arena: Allocator, block: []const []const u8) !?Failure {
     const after = block[leaf + 1 ..];
     var names: std.ArrayList([]const u8) = .empty;
     var kept: std.ArrayList([]const u8) = .empty;
-    if (compiling) {
+    // A large program is looked through by a step of its own, and made in parts from what that says.
+    if (compiling or std.mem.startsWith(u8, words, "analyse ")) {
         for (after) |line| {
             if (std.mem.startsWith(u8, line, "error: ") or std.mem.startsWith(u8, line, "referenced by:")) break;
             if (fileOfError(line)) |file| try addOnce(arena, &names, file);
             if (kept.items.len < lines_of_a_step) try kept.append(arena, line);
         }
-        return .{ .kind = .compile, .step = words, .names = names.items, .lines = kept.items };
+        if (compiling or names.items.len > 0) return .{ .kind = .compile, .step = words, .names = names.items, .lines = kept.items };
+        kept.clearRetainingCapacity();
     }
     var of_test: ?usize = null;
     for ([_][]const []const u8{ before, after }) |part| for (part) |line| {
@@ -520,6 +531,49 @@ test "a file that does not compile is one failure, however many programs have it
     try testing.expectEqual(null, fileOfError("error: 1 compilation errors"));
 }
 
+test "a file that the build looks through before it makes a program of it is a file that does not compile" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const log =
+        \\cannot delete non-empty directory: x
+        \\test-browser
+        \\+- test lib-exports
+        \\   +- compile test debug native
+        \\      +- LLVM src/lib_exports.zig, part 32 of 64
+        \\         +- analyse src/lib_exports.zig failure
+        \\src/devtools/domains/document_watch.zig:80:31: error: no field named 'notices' in struct 'domains.crane_content.State'
+        \\    for (session.states.Crane.notices.values) |notice| if (notice != null) return true;
+        \\                              ^~~~~~~
+        \\src/devtools/domains/crane_content.zig:45:19: note: struct declared here
+        \\referenced by:
+        \\    watchDocument: src/devtools/domains/crane_content.zig:126:36
+        \\error: process exited with code 1 (expected exited with code 0)
+        \\failed command: llvm_parts --inputs=x
+        \\
+        \\test-browser
+        \\+- test crane-api
+        \\   +- analyse src/crane.zig failure
+        \\src/devtools/domains/document_watch.zig:80:31: error: no field named 'notices' in struct 'domains.crane_content.State'
+        \\    for (session.states.Crane.notices.values) |notice| if (notice != null) return true;
+        \\                              ^~~~~~~
+        \\src/devtools/domains/crane_content.zig:45:19: note: struct declared here
+        \\error: process exited with code 1 (expected exited with code 0)
+        \\failed command: llvm_parts --inputs=y
+        \\test-browser
+        \\+- analyse src/other.zig failure
+        \\error: process exited with signal 9
+        \\failed command: llvm_parts --inputs=z
+        \\
+    ;
+    const found = try failures(arena_state.allocator(), log, 1);
+    try testing.expectEqual(2, found.len);
+    try testing.expectEqual(.compile, found[0].kind);
+    try expectNames(&.{"src/devtools/domains/document_watch.zig"}, found[0].names);
+    try testing.expectEqual(4, found[0].lines.len);
+    // What ended it otherwise is no fault of a file.
+    try testing.expectEqual(.step, found[1].kind);
+}
+
 test "a lint that failed says what it found, without the others that found nothing" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -597,6 +651,12 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try expectNames(&.{"a_test.test.one"}, by_chance[0].names);
     try testing.expectEqual(3, by_chance[0].lines.len);
     try testing.expectEqualStrings("0xab", seedOf(by_chance[0]).?);
+    // One of the integrator's programs says so of a web test.
+    const web = try chances(arena, "x\nchance: fetch/a.any.js OK 244 -> OK 242\nchance: fetch/a.any.js the two builds differed once: x\nlander: web css/b.html OK 2 -> OK 1\n");
+    try testing.expectEqual(1, web.len);
+    try testing.expectEqual(.web, web[0].kind);
+    try expectNames(&.{"fetch/a.any.js"}, web[0].names);
+    try expectNames(&.{ "fetch/a.any.js OK 244 -> OK 242", "fetch/a.any.js the two builds differed once: x" }, web[0].lines);
     try testing.expectEqual(null, seedOf(.{ .kind = .@"test", .step = "", .lines = &.{"VERIFY FAIL a_test.test.one: batched 9/10"} }));
     // Cut off: nobody knows how it ended.
     try testing.expectEqual(1, (try failures(arena, "half\n", null)).len);

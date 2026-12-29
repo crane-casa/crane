@@ -570,6 +570,11 @@ pub const MemoryReading = extern struct {
 /// the engine's worker threads) - before it, or anything it starts, a test
 /// runner included, creates a thread. Later calls change nothing.
 ///
+/// Before the program opens a file, too: a standard stream that it was started
+/// without is there from now on and takes what is written to it, so that no
+/// file of the program's is taken for the stream (kit/posix
+/// `openMissingStreams`).
+///
 /// kit/posix on glibc: the C library's allocator gets two arenas that every
 /// thread shares - the main one and one more - behind each thread's own small
 /// cache (mallopt(M_ARENA_MAX, 2); kit/posix `shareMallocArenas` says why two).
@@ -1233,9 +1238,9 @@ pub inline fn compactStore(browser: *BrowserPlatform, store: ?*Store, readers: S
     return impl.compactStore(browser, store, readers);
 }
 
-/// Bytes the store uses, for Storage 6. Any thread.
-pub inline fn storeSize(store: *Store) StoreError!u64 {
-    return impl.storeSize(store);
+/// The bytes of the keys and the values in `range`, in the transaction's view: a site's usage, for Storage 6. No value is read for it.
+pub inline fn storeSize(transaction: *StoreTransaction, range: KeyRange) StoreError!u64 {
+    return impl.storeSize(transaction, range);
 }
 
 // ============================================================================

@@ -76,6 +76,8 @@ pub const Entry = struct {
         held,
         /// A test failed by chance (chance.zig).
         chance,
+        /// The tag of a nightly is made.
+        tagged,
         /// What a landing costs by itself (single.zig).
         alone,
         /// It lost something that the measurement which it shared did not show.
@@ -150,12 +152,10 @@ pub const Lander = struct {
                     try self.sendBack(arena, state.number, c.change, c.commit, text.written());
                 }
                 try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes{s}", .{ red.out.len, state.round.members.len, @divFloor(self.now - state.began, 60), try self.course(arena, &state) }) });
-                try round_.clean(&d);
-                if (left.items.len == 0) {
-                    try self.remove(arena, "round.json");
-                    return .again;
-                }
-                return self.joinAgain(arena, state, left.items, base);
+                if (left.items.len > 0) return self.joinAgain(arena, state, left.items, base);
+                try self.endTrees(arena, &state);
+                try self.remove(arena, "round.json");
+                return .again;
             },
         }
     }
@@ -250,7 +250,15 @@ pub const Lander = struct {
         return self.joinOn(arena, state, candidates, try self.standsOn(arena), most);
     }
 
+    /// The trees of a round will never be main, and what is asked about them has the machines.
+    fn endTrees(self: *Lander, arena: Allocator, state: *const State) !void {
+        for (state.round.members) |m| try self.jobs.end(arena, m.merge);
+        const d = try self.desk(arena);
+        try round_.clean(&d);
+    }
+
     fn joinAgain(self: *Lander, arena: Allocator, state: State, candidates: []const join.Candidate, main: []const u8) !Step {
+        try self.endTrees(arena, &state);
         var s = state;
         s.again += 1;
         s.stuck = null;
@@ -310,18 +318,26 @@ pub const Lander = struct {
         return .again;
     }
 
+    /// "<commit> <branch>" for each change that is handed in and not in `main`. One question to
+    /// git for all of them: in a large repository each takes a second.
+    fn handedIn(self: *Lander, arena: Allocator, main: []const u8) ![]const []const u8 {
+        return join.lines(arena, self.git, &.{ "for-each-ref", "--format=%(objectname) %(refname:short)", try std.fmt.allocPrint(arena, "--no-merged={s}", .{main}), "refs/heads/ready/" });
+    }
+
     /// The changes that are handed in and were neither landed nor sent back.
     fn waiting(self: *Lander, arena: Allocator) ![]const join.Candidate {
         const main = try self.standsOn(arena);
         var out: std.ArrayList(join.Candidate) = .empty;
+        var found: std.ArrayList(u8) = .empty;
         // What each of them stands on that main does not have.
         var bases: std.ArrayList(?[]const u8) = .empty;
         const urgent = (try self.fileText(arena, "urgent.txt")) orelse "";
         const back = try self.wentBack(arena);
-        for (try join.lines(arena, self.git, &.{ "for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads/ready/" })) |line| {
+        // What it found right at an earlier look: a commit and its failing test do not change.
+        const fine = (try self.fileText(arena, "fine.txt")) orelse "";
+        for (try self.handedIn(arena, main)) |line| {
             const commit, const branch = std.mem.cutScalar(u8, line, ' ') orelse continue;
             const change = change_times.changeName(branch);
-            if (try self.git.isAncestor(arena, commit, main)) continue;
             const below = for (back) |b| {
                 if (std.mem.eql(u8, b.commit, commit)) break b;
                 if (try self.git.isAncestor(arena, b.commit, commit)) break b;
@@ -341,9 +357,13 @@ pub const Lander = struct {
                 try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr }));
                 continue;
             }
-            if (try self.redProblem(arena, paper)) |why| {
-                try self.sendBack(arena, 0, change, commit, why);
-                continue;
+            if (!hasLine(fine, commit)) {
+                if (try self.redProblem(arena, paper)) |why| {
+                    try self.sendBack(arena, 0, change, commit, why);
+                    continue;
+                }
+                try found.appendSlice(arena, commit);
+                try found.append(arena, '\n');
             }
             try bases.append(arena, if (paper.base) |b| if (try self.git.isAncestor(arena, b, main)) null else b else null);
             try out.append(arena, .{
@@ -354,6 +374,10 @@ pub const Lander = struct {
                 .handed_in = paper.at,
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
             });
+        }
+        if (found.items.len > 0) {
+            try Io.Dir.cwd().createDirPath(self.io, self.settings.state);
+            try Io.Dir.cwd().writeFile(self.io, .{ .sub_path = try std.fs.path.join(arena, &.{ self.settings.state, "fine.txt" }), .data = try std.mem.concat(arena, u8, &.{ fine[fine.len -| 40_000..], found.items }) });
         }
         // It waits for that, or lands behind the changes that bring it: a commit that only
         // joined them is nothing that main lacks.
@@ -400,7 +424,6 @@ pub const Lander = struct {
         const here: Git = .{ .io = self.io, .dir = s.main_checkout };
         const branch = try here.run(arena, &.{ "branch", "--show-current" });
         if (branch == null or !std.mem.eql(u8, branch.?, s.main)) return error.MainIsNotCheckedOut;
-        if ((try here.run(arena, &.{ "diff", "--quiet", "--ignore-submodules=all", "HEAD" })) == null) return error.MainCheckoutHasChanges;
         const remote = (try here.run(arena, &.{ "ls-remote", s.remote, try std.fmt.allocPrint(arena, "refs/heads/{s}", .{s.main}) })) orelse return error.RemoteNotReached;
         const there = remote[0..@min(40, remote.len)];
         if (!std.mem.eql(u8, there, from) and !std.mem.eql(u8, there, head)) return error.RemoteHasMoved;
@@ -410,11 +433,34 @@ pub const Lander = struct {
         if (after) |commit| if (before == null or !std.mem.eql(u8, before.?, commit)) if (self.tests) |tests| {
             if ((try tests.run(arena, &.{ "push", "-q", s.tests_remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ commit, s.tests_branch }) })) == null) return error.WebTestsNotPushed;
         };
+        // Somebody may work there. git goes on over that, but for a file that the landing changes too.
         if ((try here.run(arena, &.{ "merge", "-q", "--ff-only", head })) == null) return error.MainNotMoved;
         if ((try here.run(arena, &.{ "push", "-q", s.remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ head, s.main }) })) == null) return error.MainNotPushed;
         if (after) |commit| if (self.tests) |tests| if (before == null or !std.mem.eql(u8, before.?, commit)) {
             _ = try tests.run(arena, &.{ "checkout", "-q", commit });
         };
+    }
+
+    /// Makes the tags that a nightly may not make itself (GitHub #2207): only those of a night,
+    /// at a commit that main has, and none that is there already. Asked for now and then.
+    pub fn makeNightTags(self: *Lander, arena: Allocator) !void {
+        const s = self.settings;
+        if (s.night_tags.len == 0 or !self.moves_main) return;
+        const Asked = struct { at: i64 };
+        if (try self.read(arena, Asked, "night-tags.json")) |a| if (self.now - a.at < 5 * std.time.s_per_min) return;
+        try self.write(arena, "night-tags.json", Asked{ .at = self.now });
+        const r = try std.process.run(arena, self.io, .{ .argv = s.night_tags });
+        if (!r.term.success()) return;
+        var lines = std.mem.tokenizeAny(u8, r.stdout, "\r\n");
+        while (lines.next()) |line| {
+            const tag, const commit = std.mem.cutScalar(u8, line, ' ') orelse continue;
+            if (!isOfANight(tag) or commit.len != 40 or !try self.git.isAncestor(arena, commit, s.main)) continue;
+            const ref = try std.fmt.allocPrint(arena, "refs/tags/{s}", .{tag});
+            const there = (try self.git.run(arena, &.{ "ls-remote", s.remote, ref })) orelse return error.RemoteNotReached;
+            if (there.len > 0) continue;
+            if ((try self.git.run(arena, &.{ "push", "-q", s.remote, try std.fmt.allocPrint(arena, "{s}:{s}", .{ commit, ref }) })) == null) return error.TagNotPushed;
+            try self.tell(arena, .{ .at = self.now, .what = .tagged, .commit = commit, .text = tag });
+        }
     }
 
     /// Everything that follows the landing; what of it was done before is not done twice.
@@ -591,12 +637,21 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
         .went_back => "main went back",
         .held => "nothing begins",
         .chance => "by chance",
+        .tagged => "the nightly's tag is made",
         .alone => "measured by itself",
         .hidden_loss => "lost something that nobody saw: an issue",
     }});
     if (e.change.len > 0) try w.print(": {s} {s}", .{ e.change, e.commit[0..@min(9, e.commit.len)] });
     if (e.text.len > 0) try w.print(": {s}", .{e.text});
     try w.writeByte('\n');
+}
+
+/// "nightly-2026-12-30" and "libcrane-nightly-2026-12-30".
+fn isOfANight(tag: []const u8) bool {
+    const date = std.mem.cutPrefix(u8, std.mem.cutPrefix(u8, tag, "libcrane-") orelse tag, "nightly-") orelse return false;
+    if (date.len != "2026-12-30".len) return false;
+    for (date, "0000-00-00") |c, form| if (if (form == '-') c != '-' else !std.ascii.isDigit(c)) return false;
+    return true;
 }
 
 fn hasLine(text: []const u8, line: []const u8) bool {
@@ -778,6 +833,24 @@ test "a change that fails goes back with what failed, whoever stands on it too, 
     try testing.expect(std.mem.endsWith(u8, try d.told(), "back on-bad\nbegan\nround_green\nlanded bad\n"));
 }
 
+test "the last change of a round goes back, and its jobs are ended" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.handIn("bad", "main", "src/b.zig", "2", 2);
+    d.fake.ends = try d.failsWith("src/b.zig");
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    const head = (try d.lander.read(arena, State, "round.json")).?.round.head();
+    try d.work();
+    try testing.expectEqualStrings("began\nback bad\nround_red\n", try d.told());
+    try testing.expectEqual(1, d.fake.ended.items.len);
+    try testing.expectEqualStrings(head, d.fake.ended.items[0]);
+}
+
 test "a conflict with main goes back, one with another change waits for the next round, and a message that is not ready is no change" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -829,6 +902,20 @@ test "a failing test that did not fail, or not before the repair, is none" {
     try testing.expect(std.mem.startsWith(u8, (try d.lander.redProblem(arena, paper)).?, "a_test.test.b did not fail there"));
     try write(arena, log, after, 1);
     try testing.expect(std.mem.startsWith(u8, (try d.lander.redProblem(arena, paper)).?, "its failing test ran at"));
+
+    // It is looked at once: a change may wait for hours, and is asked after every half minute.
+    try write(arena, log, before, 1);
+    const message = try std.fmt.allocPrint(arena, "{s}/one.message", .{d.settings.ready});
+    var handed_in = paper;
+    handed_in.message = message;
+    try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, handed_in);
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    d.settings.may_begin = &.{"false"};
+    try testing.expectEqual(.idle, try d.lander.step(arena));
+    try Io.Dir.cwd().deleteFile(testing.io, log);
+    d.settings.may_begin = &.{"true"};
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
 }
 
 test "main that moves meanwhile is checked again as it would become; a lander that was ended goes on where it was" {
@@ -842,6 +929,7 @@ test "main that moves meanwhile is checked again as it would become; a lander th
     try d.handIn("one", "main", "src/a.zig", "1", 7);
     try testing.expectEqual(.again, try d.lander.step(arena));
     try testing.expectEqual(.wait, try d.lander.step(arena));
+    const first = (try d.lander.read(arena, State, "round.json")).?.round.head();
     const git = d.world.repository.git;
     try join.World.write(arena, git, "by-hand", "x");
     const by_hand = try d.world.repository.commit("by hand", 5);
@@ -855,6 +943,9 @@ test "main that moves meanwhile is checked again as it would become; a lander th
     try testing.expectEqualStrings("began\nbegan\nround_green\nlanded one\n", try d.told());
     try testing.expectEqualStrings(by_hand, try d.at("main~1"));
     try testing.expectEqual(2, d.fake.started.items.len);
+    // What ran about the tree that main will never be is ended: it has the next one's place.
+    try testing.expectEqual(1, d.fake.ended.items.len);
+    try testing.expectEqualStrings(first, d.fake.ended.items[0]);
 
     // Main has moved, and the process ended before it wrote that down.
     try d.handIn("two", "main", "src/b.zig", "2", 8);
@@ -942,6 +1033,37 @@ test "a landing goes on over a test that failed by chance, and waits when the sa
     try testing.expect(std.mem.endsWith(u8, try d.told(), "stuck\nround_green\nlanded two\n"));
 }
 
+test "the tags that a nightly wants are pushed: a night's alone, at a commit of main, once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.world.change("other", "main", "src/a.zig", "1", 7);
+    const main = try d.at("main");
+    const other = try d.at("lane/other");
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    const text = try std.fmt.allocPrint(arena, "echo asked >> {s}/asked; echo 'nightly-2026-12-30 {s}\nlibcrane-nightly-2026-12-30 {s}\nv9.9.9 {s}\nnightly-2026-12-31 {s}\nnightly-2027-01-01 main'", .{ d.settings.ready, main, main, main, other });
+    d.settings.night_tags = try arena.dupe([]const u8, &.{ "sh", "-c", text });
+    try d.lander.makeNightTags(arena);
+    try testing.expectEqualStrings("tagged\ntagged\n", try d.told());
+    const there = (try d.world.repository.git.run(arena, &.{ "ls-remote", "--tags", d.settings.remote })).?;
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{s}\trefs/tags/libcrane-nightly-2026-12-30\n{s}\trefs/tags/nightly-2026-12-30", .{ main, main }), there);
+    // Not at every look: a nightly has an hour for it.
+    try d.lander.makeNightTags(arena);
+    d.lander.now += 10 * 60;
+    try d.lander.makeNightTags(arena);
+    try testing.expectEqualStrings("asked\nasked\n", try Io.Dir.cwd().readFileAlloc(testing.io, try std.fmt.allocPrint(arena, "{s}/asked", .{d.settings.ready}), arena, .unlimited));
+    try testing.expectEqualStrings("tagged\ntagged\n", try d.told());
+    // One that only says what it would do makes none.
+    d.lander.moves_main = false;
+    d.lander.now += 10 * 60;
+    try d.lander.makeNightTags(arena);
+    try testing.expectEqualStrings("tagged\ntagged\n", try d.told());
+}
+
 test "a round begins when the integrator lets it, and why it does not is said once" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -985,6 +1107,41 @@ test "it can be told to take one change alone, and what takes a change out is al
     d.lander.only = null;
     try d.work();
     try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
+}
+
+test "main moves over a checkout that somebody works in, but not over what the landing changes too" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const git = d.world.repository.git;
+    try join.World.write(arena, git, "notes.txt", "one");
+    _ = try d.world.repository.commit("notes", 5);
+    try d.world.repository.do(&.{ "push", "-q", d.settings.remote, "main" });
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    const write = struct {
+        fn write(a: Allocator, g: Git, path: []const u8, text: []const u8) !void {
+            try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fs.path.join(a, &.{ g.dir, path }), .data = text });
+        }
+    }.write;
+    try write(arena, git, "notes.txt", "one, and what I think");
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
+    try testing.expectEqualStrings("one, and what I think", try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ git.dir, "notes.txt" }), arena, .unlimited));
+    // It is tried again until that file is as main has it.
+    try d.world.repository.do(&.{ "checkout", "-q", "notes.txt" });
+    try d.handIn("two", "main", "notes.txt", "two", 8);
+    try write(arena, git, "notes.txt", "mine");
+    const before = try d.at("main");
+    try testing.expectError(error.MainNotMoved, d.work());
+    try testing.expectEqualStrings(before, try d.at("main"));
+    try testing.expectEqualStrings("mine", try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ git.dir, "notes.txt" }), arena, .unlimited));
+    try d.world.repository.do(&.{ "checkout", "-q", "notes.txt" });
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed two\n"));
 }
 
 test "without the word that lets it, it moves nothing, and goes on as if main had each round" {

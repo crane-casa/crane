@@ -46,6 +46,26 @@ pub const Build = struct {
 /// What the two builds of a target take of the host's memory at their peak.
 pub const TargetMemory = struct { program_mb: u64, library_mb: u64 };
 
+/// What there is to say of the memory that a build held.
+pub const Remark = struct {
+    text: []const u8,
+    /// Somebody has to hear of it. Else it is for the log.
+    alert: bool,
+};
+
+/// The most that the processes of a program's build may hold together, in MB: 12 GB, so that who
+/// builds a release needs a computer with 16 (GitHub #2039). tools/build_cost.zig holds a build
+/// to the same figure when it is asked.
+pub const most_program_mb = 12_000_000_000 >> 20;
+
+/// `held_mb`: the most that all processes of the build held together. Null when nothing is wrong.
+pub fn remarkOn(arena: Allocator, name: []const u8, build: Build, held_mb: u64) Allocator.Error!?Remark {
+    if (build.part == .program and held_mb > most_program_mb)
+        return .{ .alert = true, .text = try std.fmt.allocPrint(arena, "{s}: its processes held {d} MB together, and a release may hold {d}, which are 12 GB (GitHub #2039)", .{ name, held_mb, most_program_mb }) };
+    if (held_mb <= build.memory_mb) return null;
+    return .{ .alert = false, .text = try std.fmt.allocPrint(arena, "WARNING: {s}: its processes held {d} MB together, and {d} MB are kept free for it: tools/release/targets.zig says too little", .{ name, held_mb, build.memory_mb }) };
+}
+
 /// No host has more builds than this.
 const most_builds = 16;
 

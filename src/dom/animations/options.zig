@@ -17,6 +17,7 @@ const typedefs = @import("typedefs");
 const timing_mod = @import("timing.zig");
 const easing_mod = @import("easing.zig");
 const model = @import("model.zig");
+const ranges = @import("ranges.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -43,6 +44,9 @@ fn notADuration() error{TypeError} {
 /// 6.5.4 "update the timing properties of an animation effect" from
 /// `input`.
 pub fn updateTiming(effect: *model.Effect, input: OptionalTiming) error{ TypeError, OutOfMemory }!void {
+    // (Chrome 160, Firefox 162 and Safari 27.3 have no iterations without end given to one that is on a timeline with an end.)
+    if (input.iterations) |iterations| if (std.math.isInf(iterations)) if (effect.animationModel()) |animation| if (animation.isOnProgress())
+        return exception_text.fail(error.TypeError, "An animation that the scrolling drives has no iterations without end.");
     // 1-5.
     try setTiming(&effect.timing, effect.allocator, input);
     // 6.
@@ -155,6 +159,9 @@ pub const EffectOptions = struct {
     /// that deletes `options.timeline` and collects would free it under
     /// animate() (tests/html/bind1_animation_timeline_hold_test.zig).
     timeline_hold: ?engine.Owned = null,
+    /// The rangeStart and rangeEnd members (ranges.zig). OWNED until `animate`
+    /// gives them to the Animation.
+    range: [2]model.RangeEnd = .{ .{}, .{} },
 
     pub const TimelineMember = union(enum) { missing, value: ?*runtime.Instance };
 
@@ -163,6 +170,7 @@ pub const EffectOptions = struct {
         if (self.pseudo_element) |text| allocator.free(text);
         if (self.id) |text| allocator.free(text);
         if (self.timeline_hold) |hold| hold.release();
+        for (self.range) |end| end.release();
         self.* = .{};
     }
 };
@@ -199,11 +207,10 @@ fn readAnimationOptions(out: *EffectOptions, dictionary: dictionaries.KeyframeAn
     // KeyframeAnimationOptions: id, rangeEnd, rangeStart, timeline,
     // trigger.
     if (dictionary.id) |id| out.id = try allocator.dupe(u8, id.asSlice());
-    // rangeEnd, rangeStart: checked as Web Animations 2 §6.1 says
-    // (`rangeOption`); view and scroll timelines' ranges have no effect
-    // on a document timeline.
-    if (dictionary.rangeEnd) |range| try rangeOption(range, allocator);
-    if (dictionary.rangeStart) |range| try rangeOption(range, allocator);
+    // rangeEnd, rangeStart (Web Animations 2 6.1). They have no effect on a
+    // document timeline.
+    if (dictionary.rangeEnd) |range| out.range[1] = try ranges.fromScript(allocator, range, 1);
+    if (dictionary.rangeStart) |range| out.range[0] = try ranges.fromScript(allocator, range, 0);
     // 6.8 animate() step 3: the timeline member, or with it missing the
     // default document timeline (a present null is no timeline).
     if (dictionary.timeline.was_passed) {
@@ -250,91 +257,6 @@ fn fillOf(fill: enums.FillMode) timing_mod.FillMode {
 
 fn directionOf(direction: enums.PlaybackDirection) timing_mod.Direction {
     return @fromBackingInt(@intCast(@backingInt(direction)));
-}
-
-/// Web Animations 2 KeyframeAnimationOptions rangeStart / rangeEnd:
-/// `(TimelineRangeOffset or CSSNumericValue or CSSKeywordValue or
-/// DOMString)`. A DOMString "is parsed as an animation-range-end value"
-/// (`normal | <timeline-range-name> <length-percentage>? |
-/// <length-percentage>`), a CSSKeywordValue other than "normal" throws a
-/// TypeError, a CSSNumericValue is an offset with no range name, and a
-/// TimelineRangeOffset names a range (a <timeline-range-name>; `none` is
-/// none) and an offset. Every offset must be computationally independent:
-/// font-relative units, which nothing resolves for a script-set range, throw
-/// a TypeError (csswg-drafts#13853; WebKit 318815@main, Gecko, and Chromium
-/// gating its rejection for Interop 2026 -
-/// web-animations/interfaces/Animation/animation-range-invalid.html, Firefox
-/// and Safari Technology Preview 11/11: golden rule 2's newer behaviour).
-fn rangeOption(value: typedefs.TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString, allocator: Allocator) !void {
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(allocator);
-    switch (value) {
-        .csskeyword_value => |instance| {
-            const keyword = try interfaces.CSSKeywordValue.get_value(instance);
-            defer instance.ctx.allocator.free(keyword);
-            if (!std.mem.eql(u8, keyword, "normal")) return error.TypeError;
-        },
-        .cssnumeric_value => |instance| {
-            const serialized = try @import("../style/typed_om.zig").serializeNumeric(instance);
-            defer instance.ctx.allocator.free(serialized);
-            try text.appendSlice(allocator, serialized);
-            return checkRangeText(allocator, text.items, true);
-        },
-        // TimelineRangeOffset: rangeName (CSSOMString?), offset
-        // (CSSNumericValue) - any other object, a platform object of
-        // another interface included (WebIDL 3.2.25 step 11).
-        .timeline_range_offset => |offset| {
-            if (offset.rangeName.getOrDefault(null)) |name| {
-                if (!isTimelineRangeName(name.asSlice())) return error.TypeError;
-                try text.appendSlice(allocator, name.asSlice());
-            }
-            const instance = offset.offset orelse return;
-            const serialized = try @import("../style/typed_om.zig").serializeNumeric(instance);
-            defer instance.ctx.allocator.free(serialized);
-            if (text.items.len != 0) try text.append(allocator, ' ');
-            try text.appendSlice(allocator, serialized);
-            return checkRangeText(allocator, text.items, true);
-        },
-        // The DOMString arm (ToString of anything else).
-        .domstring => |string| return checkRangeText(allocator, string.asSlice(), false),
-    }
-}
-
-/// Scroll Animations 1 <timeline-range-name>.
-fn isTimelineRangeName(name: []const u8) bool {
-    for ([_][]const u8{ "cover", "contain", "entry", "exit", "entry-crossing", "exit-crossing", "scroll" }) |known| {
-        if (std.mem.eql(u8, name, known)) return true;
-    }
-    return false;
-}
-
-/// `text` is one animation-range-end value (`offset_only`: a
-/// <length-percentage>, with any range name already checked) whose offset is
-/// computationally independent; else a TypeError.
-fn checkRangeText(allocator: Allocator, text: []const u8, offset_only: bool) !void {
-    const css = @import("css");
-    var block = css.declarations.DeclarationBlock.init(allocator);
-    defer block.deinit();
-    if (!try block.setProperty(.{ .allocator = allocator }, "animation-range-end", text, "")) return error.TypeError;
-    var tokenizer = css.tokenizer.Tokenizer.init(text);
-    var items: usize = 0;
-    while (true) {
-        const token = tokenizer.next();
-        switch (token.token_type) {
-            .eof => break,
-            // One value, not a list.
-            .comma => return error.TypeError,
-            .whitespace => continue,
-            .ident => if (offset_only and items == 0 and std.ascii.eqlIgnoreCase(token.value, "normal")) return error.TypeError,
-            .dimension => {
-                const unit = token.unit orelse continue;
-                inline for (.{ "em", "rem", "ex", "rex", "cap", "rcap", "ch", "rch", "ic", "ric", "lh", "rlh" }) |name|
-                    if (css.tokenizer.nameEql(unit, name)) return error.TypeError;
-            },
-            else => {},
-        }
-        items += 1;
-    }
 }
 
 /// KeyframeEffect "pseudo-element parsing" (6.6): null stays null; a valid,

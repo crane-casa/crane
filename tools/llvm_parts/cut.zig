@@ -5,7 +5,8 @@
 //! for each thread, and holds the whole program beside them all, and what each thread needs.
 //! That was more than twice the memory of the optimization itself. Here the optimization ends
 //! first and leaves its file (`--lto-emit-llvm`), and this divides it as the linker does
-//! (llvm/lib/Transforms/Utils/SplitModule.cpp):
+//! (llvm/lib/Transforms/Utils/SplitModule.cpp; LLVM 22.1.8, commit ca7933e47d3a, Apache-2.0
+//! with LLVM Exceptions, THIRD_PARTY_NOTICES.md):
 //!
 //! - The body of a function and the value of a variable are in one part. Every other part has
 //!   a declaration of it.
@@ -13,6 +14,20 @@
 //! - Things that LLVM keeps together stay together: a group of which the linker takes one
 //!   (COMDAT), a second name with what it is a name of, and a variable that has the address
 //!   of a block of a function with that function.
+//!
+//! For a Mach-O program there is more to it, and the linker makes such a one in one part alone:
+//!
+//! - Its link gives a library's calls of a function what has that function's name in an object,
+//!   also when it is hidden: Crane's own copy of a function of a C++ header took the byte where
+//!   the engine's library gave its address (GitHub #1394). So such a function of the file's own
+//!   gets another name here.
+//! - A table that has the distances to other things (LLVM makes it of one with their addresses,
+//!   for x86-64) stays together with them: an object cannot say how far it is to another one.
+//! - The link puts the functions down as the objects have them. So a thing goes to a part by its
+//!   place in the file: what stood side by side in the program still does.
+//! - Each part knows the values of the program's private constants, as the program in one part
+//!   did: LLVM then writes a few zeros where it would read them from another part's memory. It
+//!   makes such a constant in one part all the same.
 //!
 //! All tables of the module are in each part as they were, and a body is copied bit for bit:
 //! no number in it changes. split.zig gives each part tables of its own, so that a part stays
@@ -22,6 +37,7 @@
 const std = @import("std");
 const bitstream = @import("bitstream.zig");
 const split = @import("split.zig");
+const records = @import("records.zig");
 const block = split.block;
 const module_code = split.module_code;
 const linkage = split.linkage;
@@ -60,6 +76,8 @@ pub const Value = struct {
     comdat: u64 = 0,
     name: []const u8,
     part: u32 = 0,
+    /// A constant that every part may know the value of, wherever it is.
+    known: bool = false,
 
     fn kind(self: Value) u64 {
         return self.fields[0];
@@ -96,16 +114,31 @@ pub const Cutter = struct {
     of_constants: bitstream.Abbreviations,
     /// Of a constant that is the address of a block, or is made of one: its function.
     block_of: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+    /// The record of each constant that is made of others, by its number, and whether it is a
+    /// program for macOS: of others nobody asks.
+    made_of: std.AutoHashMapUnmanaged(u64, []const u64) = .empty,
+    is_macho: bool = false,
     fields: std.ArrayList(u64) = .empty,
 
     /// `text`: the file, with `bitstream.padding` zeros after it. `asked`: which part a name is
     /// asked to be in; what is not in it goes by its name.
     pub fn init(arena: Allocator, text: []const u8, parts: u32, asked: ?*const std.StringHashMapUnmanaged(u32)) Error!Cutter {
         if (parts == 0 or parts > 1024) return error.TooManyParts;
-        var self: Cutter = .{ .arena = arena, .reader = .{ .bytes = text }, .parts = parts, .out = .{ .gpa = arena }, .of_module = .{ .arena = arena }, .of_constants = .{ .arena = arena } };
+        var self: Cutter = .{ .arena = arena, .reader = .{ .bytes = try withoutHead(text) }, .parts = parts, .out = .{ .gpa = arena }, .of_module = .{ .arena = arena }, .of_constants = .{ .arena = arena } };
         try self.learn();
         try self.deal(asked);
         return self;
+    }
+
+    /// LLVM has a head before its code for macOS, which says where that is and how long
+    /// (llvm/lib/Bitcode/Writer/BitcodeWriter.cpp `emitDarwinBCHeaderAndTrailer`).
+    fn withoutHead(text: []const u8) error{Malformed}![]const u8 {
+        const head = 20;
+        if (text.len < head + bitstream.padding or std.mem.readInt(u32, text[0..4], .little) != 0x0b17c0de) return text;
+        const at = std.mem.readInt(u32, text[8..12], .little);
+        const length = std.mem.readInt(u32, text[12..16], .little);
+        if (at > text.len - bitstream.padding or length > text.len - bitstream.padding - at) return error.Malformed;
+        return text[at..][0 .. length + bitstream.padding];
     }
 
     // ---- What the file has ----
@@ -146,6 +179,14 @@ pub const Cutter = struct {
             const at, const len = .{ v.fields[1], v.fields[2] };
             if (at > self.names.len or len > self.names.len - at) return error.Malformed;
             v.name = self.names[@intCast(at)..][0..@intCast(len)];
+            if (self.is_macho and v.local and v.kind() == module_code.function and std.mem.startsWith(u8, v.name, "_Z")) {
+                // As the compiler names a copy of a function: who reads it in words says "(.own)".
+                v.name = try std.mem.concat(self.arena, u8, &.{ v.name, ".own" });
+                v.fields[1] = self.names.len + self.more_names.items.len;
+                v.fields[2] = v.name.len;
+                try self.more_names.appendSlice(self.arena, v.name);
+                continue;
+            }
             if (len > 0 or !v.defined) continue;
             // As LLVM names them, when it divides a program.
             v.name = if (unnamed == 0) "__llvmsplit_unnamed" else try std.fmt.allocPrint(self.arena, "__llvmsplit_unnamed.{d}", .{unnamed});
@@ -203,7 +244,10 @@ pub const Cutter = struct {
                             try self.pieces.append(self.arena, .{ .value = @intCast(self.values.items.len) });
                             try self.learnValue();
                         },
-                        module_code.version, module_code.triple, module_code.data_layout, module_code.section, module_code.source, module_code.sections_to_keep_one_of => try self.pieces.append(self.arena, .{ .copied = .{ .from = here.from, .to = here.to } }),
+                        module_code.version, module_code.triple, module_code.data_layout, module_code.section, module_code.source, module_code.sections_to_keep_one_of => {
+                            if (self.fields.items[0] == module_code.triple) self.is_macho = isApple(self.fields.items[1..]);
+                            try self.pieces.append(self.arena, .{ .copied = .{ .from = here.from, .to = here.to } });
+                        },
                         module_code.assembly => try self.pieces.append(self.arena, .{ .assembly = .{ .from = here.from, .to = here.to } }),
                         module_code.function_places => {},
                         else => return error.UnknownTable,
@@ -216,6 +260,17 @@ pub const Cutter = struct {
             const v = self.values.items[of_bodies];
             if (v.kind() == module_code.function and v.defined) return error.Malformed;
         }
+    }
+
+    /// Whether a triple, a letter in each number, is one of Apple's.
+    fn isApple(letters: []const u64) bool {
+        const vendor = "-apple-";
+        if (letters.len < vendor.len) return false;
+        return for (0..letters.len - vendor.len + 1) |i| {
+            for (letters[i..][0..vendor.len], vendor) |letter, c| {
+                if (letter != c) break;
+            } else break true;
+        } else false;
     }
 
     fn learnValue(self: *Cutter) Error!void {
@@ -253,7 +308,7 @@ pub const Cutter = struct {
     fn learnConstants(self: *Cutter, in: split.Entered) Error!void {
         var next: u64 = self.values.items.len;
         // Those that are made of others: a constant may stand before what it is made of.
-        var made: std.ArrayList(struct { id: u64, of: []const u64 }) = .empty;
+        var made: std.ArrayList(struct { id: u64, record: []const u64, of: []const u64 }) = .empty;
         while (true) {
             if (self.reader.at >= in.end) return error.Malformed;
             const start = self.reader.at;
@@ -273,7 +328,10 @@ pub const Cutter = struct {
                             if (of == address_of_block) {
                                 if (values.len != 3 or values[1] >= self.values.items.len) return error.Malformed;
                                 try self.block_of.put(self.arena, next, @intCast(values[1]));
-                            } else try made.append(self.arena, .{ .id = next, .of = try self.arena.dupe(u64, values) });
+                            } else {
+                                const whole = try self.arena.dupe(u64, self.fields.items);
+                                try made.append(self.arena, .{ .id = next, .record = whole, .of = whole[1..] });
+                            }
                         },
                     }
                     next += @intFromBool(of != 1);
@@ -281,6 +339,7 @@ pub const Cutter = struct {
             }
         }
         try split.expectEnd(&self.reader, in);
+        if (self.is_macho) for (made.items) |m| try self.made_of.put(self.arena, m.id, m.record);
         // Whatever number of such a constant's record is that of an address of a block, or of what is
         // made of one: a type with the same number keeps two things together that need not be.
         var more = self.block_of.count() > 0;
@@ -298,6 +357,34 @@ pub const Cutter = struct {
         }
     }
     const address_of_block = 21;
+
+    /// Whether constant `id` has a distance in it, from one thing of the program to another. All that
+    /// it names comes to `found`.
+    fn hasDistance(self: *const Cutter, id: u64, found: *std.ArrayList(u32), depth: usize) Error!bool {
+        if (id < self.values.items.len) {
+            try found.append(self.arena, @intCast(id));
+            return false;
+        }
+        const record = self.made_of.get(id) orelse return false;
+        if (depth > split.deepest) return error.Malformed;
+        const operation = 10;
+        const subtraction = 1;
+        var has = record[0] == operation and record.len > 3 and record[1] == subtraction;
+        var names: Names = .{ .of = .empty, .arena = self.arena };
+        try records.ofConstant(try self.arena.dupe(u64, record), &names);
+        for (names.of.items) |v| has = try self.hasDistance(v, found, depth + 1) or has;
+        return has;
+    }
+
+    /// For records.zig: the values that a constant names.
+    const Names = struct {
+        arena: Allocator,
+        of: std.ArrayList(u64),
+
+        pub fn one(self: *Names, kind: records.Kind, number: *u64) Error!void {
+            if (kind == .value) try self.of.append(self.arena, number.*);
+        }
+    };
 
     /// The block of the abbreviations for other blocks: those of the constants.
     fn learnAbbreviations(self: *Cutter, in: split.Entered) Error!void {
@@ -345,6 +432,13 @@ pub const Cutter = struct {
             }
             switch (kind) {
                 module_code.function => for (tables.items) |t| if (t.of == i) try groups.join(i, t.table),
+                module_code.variable => if (self.is_macho) {
+                    var found: std.ArrayList(u32) = .empty;
+                    const value = v.fields[1 + split.variable_field.value] - 1;
+                    if (try self.hasDistance(value, &found, 0)) {
+                        for (found.items) |other| if (values[other].defined) try groups.join(i, other);
+                    } else values[n].known = v.local and v.fields[1 + split.variable_field.constant] & 1 == 1 and !self.block_of.contains(value);
+                },
                 module_code.alias => {
                     const of = v.fields[1 + split.alias_field.named];
                     // Of a variable or a function: one of something in it says so by a constant.
@@ -366,11 +460,40 @@ pub const Cutter = struct {
                 in_part[least] += 1;
             };
         };
+        const places: ?[]const u32 = if (self.is_macho) try self.byPlace(&groups) else null;
         for (values, part_of, 0..) |*v, of_group, i| if (v.defined) {
-            v.part = of_group orelse self.byName(v.name);
+            v.part = if (places) |list| list[groups.of(@intCast(i))] else of_group orelse self.byName(v.name);
             if (asked) |list| v.part = list.get(values[groups.of(@intCast(i))].name) orelse v.part;
             if (v.part >= self.parts) return error.UnknownPart;
         };
+    }
+
+    /// The part of each thing by its place: a function by the code before it, and a variable by how
+    /// many are before it. What stays together is where the first function of it is.
+    fn byPlace(self: *Cutter, groups: *const Groups) Error![]const u32 {
+        const values = self.values.items;
+        const weight = try self.arena.alloc(u64, values.len);
+        for (weight, values) |*w, v| w.* = @intFromBool(v.defined and v.kind() == module_code.variable);
+        for (self.pieces.items) |piece| switch (piece) {
+            .body => |b| weight[b.of] = b.in.end - b.in.at,
+            else => {},
+        };
+        const parts = try self.arena.alloc(u32, values.len);
+        for ([_]bool{ false, true }) |of_functions| {
+            var all: u64 = 0;
+            for (values, weight) |v, w| all += if ((v.kind() == module_code.function) == of_functions) w else 0;
+            var before: u64 = 0;
+            for (values, weight, parts) |v, w, *here| if ((v.kind() == module_code.function) == of_functions) {
+                here.* = @intCast(@min(self.parts - 1, before * self.parts / @max(all, 1)));
+                before += w;
+            };
+        }
+        var i = values.len;
+        while (i > 0) {
+            i -= 1;
+            if (values[i].defined and values[i].kind() == module_code.function) parts[groups.of(@intCast(i))] = parts[i];
+        }
+        return parts;
     }
 
     /// Which things stay together, as LLVM finds it (llvm/ADT/EquivalenceClasses.h): the first of
@@ -443,8 +566,10 @@ pub const Cutter = struct {
                 const f = split.variable_field;
                 if (v.local) seen(values, f.linkage, f.visibility, f.preemption);
                 if (v.defined and !here) {
-                    values[f.value] = 0;
-                    values[f.linkage] = linkage.external;
+                    if (v.known) values[f.linkage] = linkage.available_externally else {
+                        values[f.value] = 0;
+                        values[f.linkage] = linkage.external;
+                    }
                     values[variable_field.comdat] = 0;
                 }
             },

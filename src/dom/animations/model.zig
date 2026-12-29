@@ -28,6 +28,8 @@ const hooks = @import("hooks.zig");
 const registry = @import("registry.zig");
 const keyframes_mod = @import("keyframes.zig");
 const node_holds = @import("../node_holds.zig");
+const scroll_timelines = @import("../scroll_timelines.zig");
+const css = @import("css");
 
 const Allocator = std.mem.Allocator;
 pub const Timing = timing_mod.Timing;
@@ -66,24 +68,37 @@ pub const Timeline = struct {
 
     /// Back link to its own instance.
     instance: *runtime.Instance,
-    /// A document timeline's document (4.3.1); null for a timeline Crane
-    /// cannot run (a scroll or view timeline: inactive).
+    /// A document timeline's document (4.3.1).
     document: ?Link = null,
     /// 4.3.1 the origin time, ms relative to the document's time origin.
     origin_time: f64 = 0,
+    /// A scroll or a view progress timeline's, whose time is a percentage
+    /// (scroll_timelines.zig). OWNED. Null for a document timeline, and for one
+    /// that Crane cannot run (a pointer timeline: inactive).
+    progress: ?*scroll_timelines.Progress = null,
+
+    /// The model goes with its object.
+    pub fn deinit(self: *Timeline) void {
+        if (self.progress) |progress| progress.destroy();
+        self.progress = null;
+    }
 
     /// 4.3 the timeline's current time: for a document timeline, the
     /// document's animation time less the origin time; unresolved while
-    /// the document is not an active document (4.3.1).
+    /// the document is not an active document (4.3.1). For one with a progress,
+    /// where it was when it was looked at last.
     pub fn currentTime(self: *const Timeline) ?f64 {
+        if (self.progress) |progress| return progress.time();
         const link = self.document orelse return null;
         const document = link.get() orelse return null;
         const time = registry.documentTime(document) orelse return null;
         return time - self.origin_time;
     }
 
-    /// 4.3.1 "convert a timeline time to an origin-relative time".
+    /// 4.3.1 "convert a timeline time to an origin-relative time". One that goes
+    /// by a position has no such times: its events are in the composite order.
     pub fn toOriginRelative(self: *const Timeline, time: ?f64) ?f64 {
+        if (self.progress != null) return null;
         const t = time orelse return null;
         if (self.currentTime() == null) return null;
         return t + self.origin_time;
@@ -91,6 +106,7 @@ pub const Timeline = struct {
 
     /// The document the timeline is associated with, while it lives.
     pub fn documentInstance(self: *const Timeline) ?*runtime.Instance {
+        if (self.progress) |progress| return progress.document.get();
         const link = self.document orelse return null;
         return link.get();
     }
@@ -189,7 +205,19 @@ pub const Effect = struct {
         // animation's playback rate is less than zero.
         const backwards = if (animation) |a| a.playback_rate < 0 else false;
         const local = if (animation) |a| a.currentTime() else null;
-        return timing_mod.compute(&self.timing, local, backwards, inclusive);
+        const at_boundary = if (animation) |a| a.isAtBoundary() else false;
+        var room: Timing = undefined;
+        return timing_mod.compute(self.usedTiming(&room), local, backwards, inclusive or at_boundary);
+    }
+
+    /// The timing that its phases are taken from: as specified, or in relation to
+    /// how much its animation has of a timeline with an end (`Timing.within`, in
+    /// `room`).
+    pub fn usedTiming(self: *const Effect, room: *Timing) *const Timing {
+        const animation = self.animationModel() orelse return &self.timing;
+        if (!animation.isOnProgress()) return &self.timing;
+        room.* = self.timing.within(@max(animation.attached[1] - animation.attached[0], 0));
+        return room;
     }
 
     /// Where an effect is. The iteration progress, the current iteration and
@@ -213,12 +241,15 @@ pub const Effect = struct {
         const animation = self.animationModel();
         const local = if (animation) |a| a.currentTime() else null;
         const backwards = if (animation) |a| a.playback_rate < 0 else false;
-        const phase = timing_mod.phase(&self.timing, local, backwards, false);
-        const active_time = timing_mod.activeTime(&self.timing, local, phase) orelse return .{ .phase = phase };
+        const at_boundary = if (animation) |a| a.isAtBoundary() else false;
+        var room: Timing = undefined;
+        const timing = self.usedTiming(&room);
+        const phase = timing_mod.phase(timing, local, backwards, at_boundary);
+        const active_time = timing_mod.activeTime(timing, local, phase) orelse return .{ .phase = phase };
         switch (self.timing.easing.function) {
             .linear, .cubic => return .{ .phase = phase, .at = active_time },
             .steps, .points => {
-                const made = timing_mod.compute(&self.timing, local, backwards, false);
+                const made = timing_mod.compute(timing, local, backwards, at_boundary);
                 return .{ .phase = phase, .at = made.progress, .iteration = made.current_iteration orelse 0 };
             },
         }
@@ -237,8 +268,9 @@ pub const Effect = struct {
         if (the_phase == .active and animation.playState() != .finished) return true;
         if (the_phase == .before and animation.playback_rate > 0) return true;
         if (the_phase == .after and animation.playback_rate < 0) return true;
-        // (A timeline that is not monotonically increasing: none in Crane.)
-        return false;
+        // "... associated with an animation not in the idle play state with a
+        // non-null associated timeline that is not monotonically increasing."
+        return animation.isOnProgress() and animation.playState() != .idle;
     }
 
     /// 4.6.6 "in effect": a resolved active time.
@@ -250,6 +282,29 @@ pub const Effect = struct {
 // ============================================================================
 // Animations (4.5)
 // ============================================================================
+
+/// One end of an animation attachment range: `normal`, or a place in the timeline or in one of its named ranges.
+pub const RangeEnd = struct {
+    name: ?scroll_timelines.Range = null,
+    /// A <length-percentage>, null for `normal`. OWNED.
+    offset: ?css.numeric_values.Number = null,
+
+    pub fn release(self: RangeEnd) void {
+        if (self.offset) |offset| offset.unref();
+    }
+
+    pub fn eql(a: RangeEnd, b: RangeEnd) bool {
+        if (a.name != b.name or (a.offset == null) != (b.offset == null)) return false;
+        return if (a.offset) |offset| offset.eql(b.offset.?) else true;
+    }
+
+    /// As a time of the timeline that `sample` is of. A timeline that has no named ranges has all of itself for each: as Chrome 160, Firefox 162 and Safari 27.3 have it (the
+    /// text says nothing of it).
+    fn on(self: RangeEnd, sample: *const scroll_timelines.Sample, allocator: Allocator, is_end: bool) f64 {
+        const offset = self.offset orelse return if (is_end) scroll_timelines.whole else 0;
+        return sample.placeIn(allocator, if (sample.ranges == null) null else self.name, offset) orelse invariant.fail(@src(), "a timeline without named ranges has all of itself for each");
+    }
+};
 
 pub const Animation = struct {
     allocator: Allocator,
@@ -265,11 +320,21 @@ pub const Animation = struct {
     hold_time: ?f64 = null,
     /// 4.5.12 the previous current time.
     previous_current_time: ?f64 = null,
+    /// The hold time is one that a script set, behind an end.
+    holds_sought: bool = false,
     playback_rate: f64 = 1,
     /// 4.5.15.2 the pending playback rate.
     pending_playback_rate: ?f64 = null,
     pending_play: bool = false,
     pending_pause: bool = false,
+    /// Web Animations 2 2.3.7, "auto align start time": the start time is where
+    /// the part of the timeline begins that the animation has, or ends where it
+    /// plays backwards, each time that the timeline is looked at.
+    auto_align: bool = false,
+    /// The animation attachment range (Scroll-driven Animations 1, Appendix A).
+    range: [2]RangeEnd = .{ .{}, .{} },
+    /// The same as times of its timeline, as it was looked at last.
+    attached: [2]f64 = .{ 0, scroll_timelines.whole },
     replace_state: ReplaceState = .active,
     ready: promise_mod.Slot = .{ .slot = .{ .name = "Animation:ready" }, .status = .fulfilled },
     finished: promise_mod.Slot = .{ .slot = .{ .name = "Animation:finished" }, .status = .pending },
@@ -305,8 +370,79 @@ pub const Animation = struct {
         self.finished.deinit(self.instance, owner_live);
         if (self.id.len != 0) self.allocator.free(self.id);
         self.id = &.{};
-        if (self.css) |css| @import("css_events.zig").destroy(self.allocator, css);
+        if (self.css) |state| @import("css_events.zig").destroy(self.allocator, state);
         self.css = null;
+        for (&self.range) |*end| {
+            end.release();
+            end.* = .{};
+        }
+    }
+
+    /// Its timeline has an end: a scroll or a view progress timeline, active or
+    /// not ("a timeline that is not monotonically increasing").
+    pub fn isOnProgress(self: *const Animation) bool {
+        const timeline = self.timelineModel() orelse return false;
+        return timeline.progress != null;
+    }
+
+    /// Web Animations 2 2.4.4, "at timeline boundary": an animation that ends
+    /// where its timeline can be scrolled to and no further is not over there,
+    /// for nobody could bring it behind its end. (By the text whatever ends
+    /// before that place is so too, once the page is at its bottom: the hold
+    /// time puts it at its end again. Such a one was over long before, and is:
+    /// docs/deviations.md.) Chrome 160 goes by the text; Firefox 162 and Safari
+    /// 27.3 ask whether the timeline is at 0 % or at 100 %, wherever that is, as
+    /// an older text did.
+    fn isAtBoundary(self: *const Animation) bool {
+        const timeline = self.timelineModel() orelse return false;
+        const sample = if ((timeline.progress orelse return false).sample) |*sample| sample else return false;
+        if (!sample.atBoundary()) return false;
+        return self.hold_time == null or self.start_time == null or self.hold_time == self.currentTimeIgnoringHold();
+    }
+
+    /// Where the animation is attached to its timeline, and where the keyframes
+    /// are that named ranges say the place of. Whether any of it is another.
+    pub fn attach(self: *Animation) bool {
+        const effect = self.effectModel();
+        const timeline = self.timelineModel();
+        const progress = if (timeline) |model| model.progress else null;
+        const sample: ?*const scroll_timelines.Sample = if (progress) |its| (if (its.sample) |*sample| sample else null) else null;
+        const before = self.attached;
+        self.attached = .{ 0, scroll_timelines.whole };
+        if (sample) |now| for (&self.attached, self.range, 0..) |*to, end, i| {
+            to.* = end.on(now, self.allocator, i == 1);
+        };
+        var moved = !std.meta.eql(before, self.attached);
+        if (effect) |its| if (its.keyframes.place(self.allocator, progress != null, sample, self.attached)) {
+            moved = true;
+            its.given +%= 1;
+        };
+        return moved;
+    }
+
+    /// Another attachment range: the animation takes it.
+    pub fn setRange(self: *Animation, index: u1, end: RangeEnd) void {
+        const old = self.range[index];
+        self.range[index] = end;
+        old.release();
+        if (!self.attach()) return;
+        self.alignStart();
+        self.updateFinishedState(false, false);
+        self.settle();
+    }
+
+    /// Web Animations 2 2.3.7.1, "calculating an auto-aligned start time".
+    pub fn alignStart(self: *Animation) void {
+        // 1-2.
+        if (!self.auto_align or !self.isOnProgress() or self.timelineTime() == null) return;
+        // 3-4.
+        const state = self.playState();
+        if (state == .idle or (state == .paused and self.hold_time != null)) return;
+        // 5-7.
+        self.start_time = if (self.effectivePlaybackRate() >= 0) self.attached[0] else self.attached[1];
+        // 8-9.
+        self.applyPendingPlaybackRate();
+        self.hold_time = null;
     }
 
     pub fn timelineModel(self: *const Animation) ?*Timeline {
@@ -360,7 +496,8 @@ pub const Animation = struct {
     /// 4.5.12 the associated effect end: the effect's end time, or zero.
     pub fn effectEnd(self: *const Animation) f64 {
         const effect = self.effectModel() orelse return 0;
-        return effect.timing.endTime();
+        var room: Timing = undefined;
+        return effect.usedTiming(&room).endTime();
     }
 
     pub fn hasPendingTask(self: *const Animation) bool {
@@ -401,8 +538,13 @@ pub const Animation = struct {
         // 1-2.
         const old = if (self.timeline) |link| link.get() else null;
         if (old == new_timeline and (self.timeline == null) == (new_timeline == null)) return;
-        const old_document = self.documentForTiming();
-        // 3. The traced edge follows the member script reads.
+        // (The numbers of Web Animations 2, 2.3.1, from here on.) 3-6.
+        const previous_state = self.playState();
+        const previous_time = self.currentTime();
+        const previous_end = self.effectEnd();
+        const previous_progress: ?f64 = if (previous_time) |time| (if (previous_end == 0) 0 else time / previous_end) else null;
+        const was_on_progress = self.isOnProgress();
+        // 8. The traced edge follows the member script reads.
         if (new_timeline) |timeline| {
             // traced-edges: leak-shape: the timeline is a generation Link (Link.get answers null once it is freed), so a lost edge never reads a freed timeline
             engine.traceChild(self.instance, timeline, timeline_slot);
@@ -411,12 +553,39 @@ pub const Animation = struct {
             if (self.timeline != null) engine.forgetTracedChild(self.instance, timeline_slot);
             self.timeline = null;
         }
-        // 4.
+        _ = self.attach();
+        // 9.
+        if (self.isOnProgress()) {
+            self.applyPendingPlaybackRate();
+            self.auto_align = true;
+            self.start_time = null;
+            self.hold_time = null;
+            switch (previous_state) {
+                .finished, .running => {
+                    if (!self.hasPendingTask()) self.ready.replace(self.instance, .pending);
+                    self.pending_play = true;
+                },
+                .paused => if (previous_progress) |progress| {
+                    self.hold_time = progress * self.effectEnd();
+                },
+                .idle => {},
+            }
+        } else if (was_on_progress) {
+            if (previous_progress) |progress| {
+                self.setCurrentTime(progress * self.effectEnd()) catch |err| invariant.unexpected(err, @src());
+            } else if (self.pending_play and self.start_time == null) {
+                // (One that waited on an inactive timeline begins, as `play` has one
+                // begin that has no time: the text leaves it waiting for good, and
+                // Chrome 160, Firefox 162 and Safari 27.3 do not; WPT
+                // scroll-animations/css/scroll-timeline-dynamic.tentative.html.)
+                self.hold_time = if (self.playback_rate >= 0 or std.math.isInf(self.effectEnd())) 0 else self.effectEnd();
+            }
+        }
+        // 10.
         if (self.start_time != null) self.hold_time = null;
-        // 5.
+        // 11.
         self.updateFinishedState(false, false);
         // Events queued for the old document for timing stay in its queue.
-        _ = old_document;
         self.settle();
     }
 
@@ -453,6 +622,7 @@ pub const Animation = struct {
             if (self.effect != null) engine.forgetTracedChild(self.instance, effect_slot);
             self.effect = null;
         }
+        _ = self.attach();
         // 7.
         self.updateFinishedState(false, false);
         self.settle();
@@ -469,6 +639,7 @@ pub const Animation = struct {
             if (self.currentTime() != null) return error.TypeError;
             return;
         };
+        self.auto_align = false;
         // 2.
         const timeline_time = self.timelineTime();
         if (self.hold_time != null or self.start_time == null or timeline_time == null or self.playback_rate == 0) {
@@ -504,6 +675,7 @@ pub const Animation = struct {
     // ------------------------------------------------------------------
 
     pub fn setStartTime(self: *Animation, new_start_time: ?f64) void {
+        self.auto_align = false;
         // 1.
         const timeline_time = self.timelineTime();
         // 2.
@@ -546,8 +718,9 @@ pub const Animation = struct {
         const current = self.currentTime();
         const rate = self.effectivePlaybackRate();
         const effect_end = self.effectEnd();
-        // 4.
-        if (auto_rewind) {
+        const on_progress = self.isOnProgress();
+        // 4. (Web Animations 2 2.3.7, "enable seek".)
+        if (auto_rewind and !on_progress) {
             if (rate >= 0 and (current == null or current.? < 0 or current.? >= effect_end)) {
                 seek_time = 0;
             } else if (rate < 0 and (current == null or current.? <= 0 or current.? > effect_end)) {
@@ -556,10 +729,16 @@ pub const Animation = struct {
             }
         }
         // 5.
-        if (seek_time == null and self.start_time == null and current == null) seek_time = 0;
-        // 6-7. Document timelines are monotonically increasing: no finite
-        // timeline here.
+        if (seek_time == null and self.start_time == null and current == null and (!on_progress or rate == 0)) seek_time = 0;
+        // 6.
         if (seek_time) |seek| self.hold_time = seek;
+        // 7. On a timeline with an end the animation begins where its part of
+        // it does, once that is known. (The text says so of `auto_rewind` alone,
+        // which a style's animation has not as it begins: it would never play.)
+        if (on_progress and (auto_rewind or (current == null and self.start_time == null))) {
+            self.auto_align = true;
+            if (seek_time == null) self.hold_time = current;
+        }
         // 8.
         if (self.hold_time != null) self.start_time = null;
         // 9.
@@ -569,7 +748,7 @@ pub const Animation = struct {
             has_pending_ready_promise = true;
         }
         // 10.
-        if (self.hold_time == null and seek_time == null and !aborted_pause and self.pending_playback_rate == null) return;
+        if (self.hold_time == null and seek_time == null and !aborted_pause and self.pending_playback_rate == null and !(on_progress and self.start_time == null)) return;
         // 11.
         if (!has_pending_ready_promise) self.ready.replace(self.instance, .pending);
         // 12. The pending play task runs when the animation is ready: at its
@@ -587,9 +766,12 @@ pub const Animation = struct {
         // 1-2.
         if (self.pending_pause) return;
         if (self.playState() == .paused) return;
-        // 3-6.
+        // 3-6. (Web Animations 2 2.3.8: on a timeline with an end it is held where
+        // it is once that is known.)
         if (self.currentTime() == null) {
-            if (self.playback_rate >= 0) {
+            if (self.isOnProgress()) {
+                self.auto_align = true;
+            } else if (self.playback_rate >= 0) {
                 self.hold_time = 0;
             } else {
                 const effect_end = self.effectEnd();
@@ -625,6 +807,8 @@ pub const Animation = struct {
     pub fn runPendingTasks(self: *Animation) void {
         if (!self.hasPendingTask()) return;
         const ready_time = self.timelineTime() orelse return;
+        // (Web Animations 2 2.3.3.)
+        if (self.start_time == null and self.hold_time == null) return;
         if (self.pending_play) {
             self.pending_play = false;
             // 12.3.
@@ -687,10 +871,15 @@ pub const Animation = struct {
         if (unconstrained != null and self.start_time != null and !self.hasPendingTask()) {
             const time = unconstrained.?;
             const effect_end = self.effectEnd();
+            // (On a timeline with an end it was behind this one if that has
+            // come nearer, and is no longer, but where a script set it: WPT
+            // scroll-animations/view-timelines/change-animation-range-updates-play-state.html,
+            // scroll-timelines/updating-the-finished-state.html.)
+            const previous = if (self.isOnProgress() and !self.holds_sought) null else self.previous_current_time;
             if (self.playback_rate > 0 and time >= effect_end) {
-                self.hold_time = if (did_seek) time else if (self.previous_current_time) |previous| @max(previous, effect_end) else effect_end;
+                self.hold_time = if (did_seek) time else if (previous) |before| @max(before, effect_end) else effect_end;
             } else if (self.playback_rate < 0 and time <= 0) {
-                self.hold_time = if (did_seek) time else if (self.previous_current_time) |previous| @min(previous, 0) else 0;
+                self.hold_time = if (did_seek) time else if (previous) |before| @min(before, 0) else 0;
             } else if (self.playback_rate != 0 and self.timelineTime() != null) {
                 if (did_seek) if (self.hold_time) |hold| {
                     self.start_time = self.timelineTime().? - (hold / self.playback_rate);
@@ -698,6 +887,7 @@ pub const Animation = struct {
                 self.hold_time = null;
             }
         }
+        if (did_seek or self.hold_time == null) self.holds_sought = did_seek and self.hold_time != null;
         // 3.
         self.previous_current_time = self.currentTime();
         // 4.
@@ -817,11 +1007,20 @@ pub const Animation = struct {
         self.pending_playback_rate = null;
         // 2-3.
         const previous_time = self.currentTime();
+        const turned = (self.playback_rate < 0) != (new_playback_rate < 0);
         // 4.
         self.playback_rate = new_playback_rate;
-        // 5. Document timelines are monotonically increasing.
-        if (self.timeline != null and previous_time != null) self.setCurrentTime(previous_time) catch {};
-        // 6.
+        if (self.isOnProgress()) {
+            // 6. "If animation is associated with a non-null timeline that is not
+            // monotonically increasing", and it plays the other way from here on.
+            if (turned) if (self.start_time) |start| if (!std.math.isInf(self.effectEnd())) {
+                self.start_time = self.effectEnd() - start;
+            };
+            self.alignStart();
+        } else if (self.timeline != null and previous_time != null) {
+            // 5.
+            self.setCurrentTime(previous_time) catch {};
+        }
         self.updateFinishedState(true, false);
         self.settle();
     }
@@ -936,17 +1135,32 @@ pub const Animation = struct {
     /// looked at in this frame, `seen_at` is where its effect is. (Blink takes such a one out of AnimationTimeline::
     /// animations_needing_update_, and Gecko's timeline out of its list, for it NeedsTicks() no more.)
     pub fn isAtRest(self: *const Animation) bool {
-        if (self.hasPendingTask() or self.queued_events != 0 or self.finish_queued) return false;
+        if (self.queued_events != 0 or self.finish_queued) return false;
+        // The timeline tells those that it moves (`registry.sampleTimelines`).
+        if (self.isOnProgress()) return !self.waitsForFrame() and (if (self.css) |state| !state.waits else true);
+        if (self.hasPendingTask()) return false;
         // Its time is held, or it has none. (One that is over by its times and not held yet is held in its next frame.)
         if (self.hold_time == null and self.start_time != null) return false;
         if (self.playState() == .running) return false;
         return if (self.css) |state| !state.waits else true;
     }
 
+    /// Whether it has something for the next frame, and whoever asks of it is to see to it that there is one: an event, a task, or that it runs. One on a timeline with an end
+    /// moves with that, which asks for its frames itself (a scroll does, and the watch over the boxes: dom.update_the_rendering), and has a task to do if the timeline is active,
+    /// or was not looked at yet.
+    pub fn waitsForFrame(self: *const Animation) bool {
+        if (self.queued_events > 0) return true;
+        const timeline = self.timelineModel();
+        const progress = if (timeline) |model| model.progress else null;
+        const its = progress orelse return self.hasPendingTask() or self.playState() == .running;
+        return self.hasPendingTask() and !its.of_nobody and (!its.looked_at or its.sample != null);
+    }
+
     /// The frames it needs, and whether it stays alive.
     pub fn attend(self: *Animation) void {
-        const running = self.playState() == .running;
-        const needs_frame = self.hasPendingTask() or self.queued_events > 0 or running;
+        const on_progress = self.isOnProgress();
+        const running = self.playState() == .running and !on_progress;
+        const needs_frame = self.waitsForFrame();
         const document = self.documentForTiming();
         if (needs_frame) if (document) |d| registry.requestFrameFor(d);
         // A CSS animation that lost its owning element takes its place in
@@ -956,7 +1170,9 @@ pub const Animation = struct {
         // element's running set (css_transitions; Blink's TransitionMap
         // Member), until it leaves that set; a CSS animation while its owning
         // element lists it (css_animations; Blink's running_animations_).
-        const keep = self.hasPendingTask() or self.queued_events > 0 or self.finish_queued or
+        // (One on a timeline with an end is kept for the element that it moves, and
+        // for a task that it can do: the timeline may stay inactive for good.)
+        const keep = (if (on_progress) needs_frame else self.hasPendingTask()) or self.queued_events > 0 or self.finish_queued or
             (running and document != null) or
             (self.isRelevant() and self.targetConnected()) or
             @import("css_transitions.zig").isRunningMember(self) or

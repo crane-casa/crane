@@ -78,8 +78,8 @@ test "sites2: an isolated world's getComputedStyle() is its element's, of one wh
     try fixture.ok(world, "everyAllocation({ " ++ style ++ " before: wrapForPage, least: 3 })");
 }
 
-/// An attribute whose value is a kept object of the page's (codegen's `kept_objects`), and an object with an instance in every
-/// other world: an element that has it, and what the value must know of the element, `el`, changed after it was read.
+/// An attribute whose value is a kept object (codegen's `kept_objects`), in the page's world and in every other: an element that has it, and
+/// what the value must know of the element, `el`, changed after it was read.
 const Kept = struct { attribute: []const u8, tag: []const u8, right: []const u8 };
 
 const kept = [_]Kept{
@@ -124,18 +124,17 @@ test "sites2: a kept object is its element's at whichever allocation a collectio
         try every_allocation.install(realm);
         for (kept) |one| {
             var buffer: [1024]u8 = undefined;
-            // The page's is a held object, a world's the object with an instance that the attribute's getter makes.
             try fixture.ok(realm, try std.fmt.bufPrint(&buffer,
                 \\(() => {{
                 \\  const answer = everyAllocation({{
                 \\    make: () => document.createElement('{s}'),
                 \\    call: (el) => el.{s},
-                \\    right: (el, got, n) => isHeldOf(got, el) === {} && got === el.{s} && {s},
+                \\    right: (el, got, n) => isHeldOf(got, el) && got === el.{s} && {s},
                 \\    least: 2,
                 \\  }});
                 \\  return answer === 'ok' ? 'ok' : '{s} of {s}: ' + answer;
                 \\}})()
-            , .{ one.tag, one.attribute, realm == page.realm, one.attribute, one.right, one.attribute, one.tag }));
+            , .{ one.tag, one.attribute, one.attribute, one.right, one.attribute, one.tag }));
         }
     }
 }

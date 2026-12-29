@@ -552,6 +552,10 @@ pub fn inspectorContextCreated(context: *const engine.InspectorContext) Error!i6
     return protocol_inspector.inspectorContextCreated(context);
 }
 
+pub fn inspectorReserveContext(agent: *Agent) Error!engine.InspectorContextName {
+    return protocol_inspector.inspectorReserveContext(agent);
+}
+
 pub fn inspectorContextDestroyed(realm: Context) void {
     protocol_inspector.inspectorContextDestroyed(realm);
 }
@@ -1029,6 +1033,10 @@ pub fn convertToRecordOfStrings(realm: Context, value: JSValue, keys: engine.Str
 
 pub fn enumerableOwnPropertyKeys(realm: Context, object: JSValue, allocator: Allocator) Error![][]u8 {
     return webidl_conversions.enumerableOwnPropertyKeys(realm, object, allocator) catch |err| protocolError(err);
+}
+
+pub fn forInPropertyKeys(realm: Context, object: JSValue, allocator: Allocator) Error![][]u8 {
+    return webidl_conversions.forInPropertyKeys(realm, object, allocator) catch |err| protocolError(err);
 }
 
 pub fn getCopyOfBufferSourceBytes(realm: Context, value: JSValue, allocator: Allocator) Error!?[]u8 {
@@ -2120,7 +2128,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "constructs_made", .value = @intCast(isolate_templates.constructsMadeOfCurrent()) },
         // The contexts that its Window realms have got: a realm that waits for
         // its own has none (waiting_realm.zig).
-        .{ .name = "window_contexts_made", .value = @intCast(isolate_templates.windowContextsMadeOfCurrent()) },
+        .{ .name = "window_contexts_made", .value = @intCast(isolate_templates.contextsMadeOfCurrent().windows) },
+        // Those of its isolated worlds.
+        .{ .name = "world_contexts_made", .value = @intCast(isolate_templates.contextsMadeOfCurrent().worlds) },
         // The members that were put on its objects by a call each, a new
         // realm's global among them (v8_Debug_MembersDefined).
         .{ .name = "members_defined", .value = @intCast(ffi.v8_Debug_MembersDefined(ffi.v8_Isolate_GetCurrent())) },
@@ -2210,6 +2220,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "kept_property_numbers", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_numbers) },
         .{ .name = "direct_property_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_property_writes) },
         .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },
+        .{ .name = "argument_strings_beside", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_strings_beside) },
         .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },
         .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },
         .{ .name = "argument_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_api_reads) },
@@ -2279,6 +2290,14 @@ pub fn killAgent(agent: *Agent) void {
 // 4.1 an interrupt of the agent's running script (protocol_agents.zig).
 pub fn requestInterrupt(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque) void {
     protocol_agents.requestInterrupt(agent, callback, data);
+}
+
+pub fn requestInterruptLater(agent: *Agent, callback: engine.InterruptCallback, data: ?*anyopaque, after_ms: u32) void {
+    protocol_agents.requestInterruptLater(agent, callback, data, after_ms);
+}
+
+pub fn runInPause(agent: *Agent, run: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void {
+    protocol_agents.runInPause(agent, run, data);
 }
 
 pub fn interruptedInMicrotask(agent: *Agent) bool {

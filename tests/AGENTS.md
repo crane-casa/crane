@@ -31,6 +31,8 @@ at once, with a per-test timeout (300 s; a test listed as slow in build.zig's
 `suite_configs` gets 4x), names when it ends the ten slowest of the tests that
 took more than ten seconds (test-verify runs a changed test fifteen times:
 [lesson](../docs/lessons/testing-a-deep-test-needs-little-stack-for-a-level-not-many-levels.md)),
+and every test that took more than a third of its limit ("near its limit":
+make it do less, or declare it slow, before a busy machine fails it),
 and re-runs every test that did not pass alone:
 **FAIL** (fails alone), **ORDER-DEPENDENT** (passes alone, fails again after
 the tests that ran before it in its process - a bug, named with its batch and
@@ -43,7 +45,11 @@ failure of that run. A test whose process the
 launcher itself could not start (no slot, no spawn) is **LAUNCHER-ERROR**, never
 charged to the test: it is not re-run, the suite's step fails, and each cause
 prints once as `error: 'test <suite>' failed: LAUNCHER-ERROR, N tests not run
-...: <step>, <path>: <error> (<errno>)`. The batch size is per suite
+...: <step>, <path>: <error> (<errno>)`.
+**A test holds less than 1 GB of memory, or `suite_configs` declares it
+`heavy`** with what takes it (GitHub #2160): a process runs for each core, and
+of those with a heavy test one at a time in the whole build. A process that
+held more without that fails its suite, by name. The batch size is per suite
 (`suite_configs`: 1, a process per test, for the suites that start V8 or a
 Browser; 10 for the rest), so a test may share its process with any other
 tests of its binary, in any order: never assume yours is the first to start

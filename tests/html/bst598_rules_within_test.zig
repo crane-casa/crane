@@ -88,7 +88,8 @@ const random_page =
 
 fn asMadeAnew() !void {
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x3015);
-    for (0..10) |_| {
+    // Five pages a run, each another one: ten took a busy machine 174 of 300 s (GitHub #2202).
+    for (0..5) |_| {
         const seed = prng.random().int(u31) | 1;
         errdefer std.debug.print("a random page of seed {d}\n", .{seed});
         const page = try helpers.Page.open();

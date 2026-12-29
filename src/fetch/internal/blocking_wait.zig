@@ -42,6 +42,10 @@ pub const BlockingWait = struct {
     /// each time that it wakes. Null: nobody aborts a script of this agent
     /// without ending the agent.
     aborted: ?Question = null,
+    /// What the thread does each time that it wakes, before it looks whether it
+    /// is to go on: a script that waits here keeps nothing waiting that needs
+    /// nothing of it (BrowserHost.besideScripts; GitHub #1863). Null: nothing.
+    meanwhile: ?Meanwhile = null,
 
     pub const Sleeper = struct {
         context: *anyopaque,
@@ -52,6 +56,11 @@ pub const BlockingWait = struct {
     pub const Question = struct {
         context: *anyopaque,
         ask: *const fn (context: *anyopaque) bool,
+    };
+
+    pub const Meanwhile = struct {
+        context: *anyopaque,
+        run: *const fn (context: *anyopaque) void,
     };
 
     /// The agent ends, for good. Any thread.
@@ -72,6 +81,7 @@ pub const BlockingWait = struct {
     /// before each sleep, after `enter`.
     pub fn over(self: *BlockingWait) bool {
         if (self.ended.load(.acquire)) return true;
+        if (self.meanwhile) |meanwhile| meanwhile.run(meanwhile.context);
         const question = self.aborted orelse return false;
         return question.ask(question.context);
     }

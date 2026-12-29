@@ -44,6 +44,9 @@ pub const OpenedBy = @import("html").window.browsing_context.OpenedBy;
 
 pub const RunFn = *const fn (?*anyopaque, *Browser) void;
 pub const DropFn = *const fn (?*anyopaque) void;
+/// Whether a message that goes beside dialogs may (runtime.BrowserPause.Ready).
+pub const ReadyFn = @import("runtime").BrowserPause.Ready;
+pub const always = @import("runtime").BrowserPause.always;
 
 /// The stand-in until lane cdph's BrowserHost lands: it starts nothing.
 const StubHost = struct {
@@ -70,17 +73,21 @@ const StubHost = struct {
     pub fn abortTabScript(self: *StubHost, tab: TabId) void {
         _ = .{ self, tab };
     }
+    pub fn setGlobalPrivacyControl(self: *StubHost, asked: bool) bool {
+        _ = .{ self, asked };
+        return false;
+    }
+    pub fn abortDocumentScript(self: *StubHost, tab: TabId, document: u64) void {
+        _ = .{ self, tab, document };
+    }
     pub fn abortAnyScript(self: *StubHost) void {
         _ = self;
     }
     pub fn forgetTabAbort(self: *StubHost, tab: TabId) void {
         _ = .{ self, tab };
     }
-    pub fn tabBeginsToEnd(self: *StubHost, tab: TabId) void {
-        _ = .{ self, tab };
-    }
-    pub fn abortTabEnd(self: *StubHost, tab: TabId) void {
-        _ = .{ self, tab };
+    pub fn abortTabEnd(self: *StubHost, tab: TabId, page_has_ms: i64) void {
+        _ = .{ self, tab, page_has_ms };
     }
     pub fn renewTabAbort(self: *StubHost, tab: TabId) bool {
         _ = .{ self, tab };
@@ -90,7 +97,7 @@ const StubHost = struct {
         _ = .{ self, tab, how };
         return false;
     }
-    pub fn postSessionMessageBesideDialogs(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
+    pub fn postSessionMessageBesideDialogs(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn, _: ReadyFn) bool {
         return self.post(ctx, run, drop);
     }
     pub fn postSessionMessageOfInput(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
@@ -101,6 +108,7 @@ const StubHost = struct {
     }
     // No host, no watch: nothing waits on these.
     pub const navigate_hang_ms: i64 = 0;
+    pub const follow_ms: i64 = 0;
     pub const abort_renew_ms: i64 = 0;
     pub const abort_renew_for_ms: i64 = 0;
     pub const abort_takes_ms: i64 = 0;
@@ -119,8 +127,8 @@ pub fn postSessionMessage(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop
 
 /// `postSessionMessage` for a message that an open dialog does not hold up,
 /// for it asks nothing of the page (BrowserHost's of the same name).
-pub fn postSessionMessageBesideDialogs(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
-    return host.postSessionMessageBesideDialogs(ctx, run, drop);
+pub fn postSessionMessageBesideDialogs(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn, ready: ReadyFn) bool {
+    return host.postSessionMessageBesideDialogs(ctx, run, drop, ready);
 }
 
 /// `postSessionMessage` for a client's input, which a page's own scheduler does not hold up (BrowserHost's of the same name).
@@ -142,6 +150,8 @@ pub fn postSessionMessageUrgent(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn
 /// stopping it, and how its undecided abort is renewed: BrowserHost's
 /// (GH #130, #220).
 pub const navigate_hang_ms: i64 = BrowserHost.navigate_hang_ms;
+/// How long after one look at a tab that is on its way the next one is (BrowserHost.follow_ms).
+pub const follow_ms: i64 = BrowserHost.follow_ms;
 pub const abort_renew_ms: i64 = BrowserHost.abort_renew_ms;
 pub const abort_renew_for_ms: i64 = BrowserHost.abort_renew_for_ms;
 pub const abort_takes_ms: i64 = BrowserHost.abort_takes_ms;
@@ -180,28 +190,29 @@ pub fn reserveTabId() TabId {
     return @import("html").window.browsing_context.reserveContextId();
 }
 
-/// Any thread: stop the script `tab` runs now, if it runs one - never
-/// another tab's (BrowserHost.abortTabScript; GH #130).
-pub fn abortTabScript(host: *BrowserHost, tab: TabId) void {
-    host.abortTabScript(tab);
+/// Any thread: what the person asks from now on (BrowserHost.setGlobalPrivacyControl). False: the Browser has ended.
+pub fn setGlobalPrivacyControl(host: *BrowserHost, asked: bool) bool {
+    return host.setGlobalPrivacyControl(asked);
 }
 
-/// Any thread: stop the handler that `tab`'s page runs as it ends
-/// (BrowserHost.abortTabEnd).
-pub fn abortTabEnd(host: *BrowserHost, tab: TabId) void {
-    host.abortTabEnd(tab);
+/// Any thread: stop the script `tab` runs now, if it runs one - never
+/// another tab's (BrowserHost.abortTabScript; GH #130). `document`: only while the tab is on
+/// its way from that one (`shownBy`); null: whichever it shows.
+pub fn abortTabScript(host: *BrowserHost, tab: TabId, document: ?u64) void {
+    if (document) |number| host.abortDocumentScript(tab, number) else host.abortTabScript(tab);
+}
+
+/// Any thread, for one who closes `tab`: stop what keeps its page from its
+/// end, and the page itself once it has had `page_has_ms` for what it does
+/// about it (BrowserHost.abortTabEnd).
+pub fn abortTabEnd(host: *BrowserHost, tab: TabId, page_has_ms: i64) void {
+    host.abortTabEnd(tab, page_has_ms);
 }
 
 /// Any thread: an abort asked for `tab` until now stops nothing any more
 /// (BrowserHost.forgetTabAbort).
 pub fn forgetTabAbort(host: *BrowserHost, tab: TabId) void {
     host.forgetTabAbort(tab);
-}
-
-/// Any thread: `tab`'s page begins to end, and `abortTabScript` stops none
-/// of its handlers (BrowserHost.tabBeginsToEnd).
-pub fn tabBeginsToEnd(host: *BrowserHost, tab: TabId) void {
-    host.tabBeginsToEnd(tab);
 }
 
 /// Any thread: interrupt `tab`'s running script again while its abort is
@@ -275,6 +286,17 @@ pub fn endOpenWaits(b: *Browser, tab: TabId) bool {
 pub fn standsAtBreakpoint(b: *const Browser, tab: TabId) bool {
     if (comptime @hasField(Browser, "debugged_tab")) return b.debugged_tab == tab;
     return false;
+}
+
+/// What a tab shows: a number that no other document of its Browser has (0: none), and whether the
+/// tab is on its way to another page - a navigation has begun, or a traversal or a reload is queued, and has not ended.
+pub const Shown = struct { document: u64 = 0, leaves: bool = false };
+
+/// Browser thread. What `tab` shows now.
+pub fn shownBy(b: *Browser, tab: TabId) Shown {
+    if (comptime !@hasDecl(Browser, "traversableState")) return .{};
+    const state = b.traversableState(tab) orelse return .{};
+    return .{ .document = state.document_generation, .leaves = state.navigating };
 }
 
 /// Browser thread. Make `tab` the active one (Target.activateTarget).

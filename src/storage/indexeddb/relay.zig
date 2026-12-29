@@ -639,6 +639,7 @@ pub const DatabaseRelay = struct {
                 if (entry.waiting != null) return error.Malformed;
                 entry.waiting = id;
             },
+            .has_started => |number| self.answerer.answer(id, .{ .yes = (self.transactions.get(number) orelse return error.Closed).has_started }),
             .clear => |key| {
                 server.clear(try keyOf(key));
                 self.answerer.answer(id, .done);

@@ -2012,7 +2012,8 @@ pub inline fn resumeScripts(agent: *Agent) void {
 /// How often a callback or a microtask checkpoint of `agent` did not run to
 /// its end because of its host: an abort ended it (`abortRunningScript`,
 /// `abortInterruptedScript`, `killAgent`, its memory limit), or it was not
-/// begun, the agent being killed or the scripts of its tab switched off. What
+/// begun, the agent being killed, the scripts of its tab switched off, or a
+/// page that goes having had its time for that. What
 /// script itself ends early, by a throw, does not count. On the agent's own
 /// thread.
 ///
@@ -2075,11 +2076,12 @@ pub const InterruptCallback = *const fn (agent: *Agent, data: ?*anyopaque) callc
 /// lock, as WorkerLink.agent_lock keeps its worker's).
 ///
 /// The callback runs between two steps of the script, inside it: it must
-/// not run script, enter or leave a realm, or allocate on the engine's
-/// heap, and it must not wait for anything another thread holds while it
-/// waits on this one. It may read `entryRealm` and `hasRunningScript`, call
-/// `abortInterruptedScript` and request another interrupt; nothing else of
-/// the protocol. An engine may run it in a call of the host's as well, with
+/// not run script, and it must not wait for anything another thread holds
+/// while it waits on this one. It may read `entryRealm` and
+/// `hasRunningScript`, call `abortInterruptedScript`, request another
+/// interrupt, and hand the inspector a command that runs no script
+/// (`inspectorDispatch`; one that pauses the script does so as the callback
+/// has returned); nothing else of the protocol. An engine may run it in a call of the host's as well, with
 /// no script there: `hasRunningScript` says so. It is how a host
 /// outside the agent's thread reaches script that will not return - CDP's
 /// Target.closeTarget, Page.navigate and Runtime.terminateExecution on a
@@ -2090,6 +2092,28 @@ pub const InterruptCallback = *const fn (agent: *Agent, data: ?*anyopaque) callc
 pub inline fn requestInterrupt(agent: *Agent, callback: InterruptCallback, data: ?*anyopaque) void {
     comptime gate(.script_interrupt, "requestInterrupt");
     impl.requestInterrupt(agent, callback, data);
+}
+
+/// `requestInterrupt` in `after_ms`, on the process's own clock: for what a
+/// script that runs on and on is to be interrupted for, and one that is over
+/// by then is not. One waits for each agent at a time: a request that comes
+/// meanwhile takes its place, and is asked for when it would have been.
+/// Callable from ANY thread, as `requestInterrupt`.
+pub inline fn requestInterruptLater(agent: *Agent, callback: InterruptCallback, data: ?*anyopaque, after_ms: u32) void {
+    comptime gate(.script_interrupt, "requestInterruptLater");
+    impl.requestInterruptLater(agent, callback, data, after_ms);
+}
+
+/// Run `run(data)` on `agent`'s thread inside a script that the debugger has
+/// paused (InspectorClient.runMessageLoopOnPause): a message of a client's,
+/// which may run a script of its own. An interrupt (`requestInterrupt`) comes
+/// to that script as to any other, where an engine holds interrupts back for
+/// as long as the debugger has one paused, and an `abortInterruptedScript` in
+/// it is over with `run`: the paused script goes on from where it stands.
+/// `interruptedInMicrotask` is false in it, whatever was paused.
+pub inline fn runInPause(agent: *Agent, run: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void {
+    comptime gate(.script_interrupt, "runInPause");
+    impl.runInPause(agent, run, data);
 }
 
 /// From inside an interrupt callback (`requestInterrupt`) only: whether
@@ -2575,7 +2599,15 @@ pub const InspectorContext = struct {
     /// The group's default context: Runtime.evaluate with no contextId runs
     /// there.
     is_default: bool = false,
+    /// What the host has told the group's sessions of the realm already
+    /// (`inspectorReserveContext`), before it had a context: it is known by that,
+    /// and none of them is told again.
+    known_as: ?InspectorContextName = null,
 };
+
+/// What names one context of an agent's inspector: its ExecutionContextId, and the
+/// two halves of its uniqueId, which reads `<first>.<second>`.
+pub const InspectorContextName = struct { id: i64, unique: [2]i64 };
 
 /// The host's side of the agent's inspector (`installInspectorClient`).
 pub const InspectorClient = struct {
@@ -2756,6 +2788,15 @@ pub inline fn inspectorCanDispatch(method: []const u8) bool {
 pub inline fn inspectorContextCreated(context: *const InspectorContext) Error!i64 {
     comptime gate(.inspector_protocol, "inspectorContextCreated");
     return impl.inspectorContextCreated(context);
+}
+
+/// The name that a context will have which `agent`'s inspector does not know yet,
+/// for a host that tells its clients of a context before it is made
+/// (`InspectorContext.known_as`). No other context gets it, whether that one is ever
+/// made or not, and it is the context's from then on, whenever it is made.
+pub inline fn inspectorReserveContext(agent: *Agent) Error!InspectorContextName {
+    comptime gate(.inspector_protocol, "inspectorReserveContext");
+    return impl.inspectorReserveContext(agent);
 }
 
 /// Forget a registered realm: Runtime.executionContextDestroyed.
@@ -3975,6 +4016,18 @@ pub inline fn hasOwnProperty(realm: Context, object: JSValue, property: []const 
 /// names this way: a custom property (`--x`) is found only by enumerating.
 pub inline fn enumerableOwnPropertyKeys(realm: Context, object: JSValue, allocator: std.mem.Allocator) Error![][]u8 {
     return impl.enumerableOwnPropertyKeys(realm, object, allocator);
+}
+
+/// ECMAScript EnumerateObjectProperties(O) (14.7.5.9), what `for (key in O)`
+/// visits: the enumerable String-keyed names of O and of its prototypes, O's
+/// own first, each once, and one that a property nearer to O hides not at all.
+/// No property is Got. What script throws (a Proxy's trap) is left pending:
+/// ExceptionPending. TypeError when `object` is not an Object. OWNED by
+/// `allocator`: the slice and each name.
+/// WebDriver's clone of an object reads the members of a browser's objects so,
+/// which are their prototypes' (GitHub #2168).
+pub inline fn forInPropertyKeys(realm: Context, object: JSValue, allocator: std.mem.Allocator) Error![][]u8 {
+    return impl.forInPropertyKeys(realm, object, allocator);
 }
 
 /// Type(V).

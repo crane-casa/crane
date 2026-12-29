@@ -1225,6 +1225,10 @@ const Navigation = struct {
     /// What the source snapshot params' fetch client may reach of the local
     /// network (dom.local_network), by value.
     client_reach: fetch_mod.network.address_space.Reach = .all,
+    /// What the preference of Global Privacy Control was as the navigation began, or
+    /// the frame's page's own (dom.privacy_control): its request says it, and the
+    /// page that it makes has it.
+    privacy_control: bool = false,
     /// Whether the request is cross-site for cookies whatever its URL
     /// (InternalRequest.client_has_cross_site_ancestor), by value: for a
     /// child navigable, HTML's "has cross-site ancestor" of an environment of
@@ -2630,6 +2634,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     if (source == null and options.traversal_entry == 0 and options.user_involvement == .browser_ui) {
         record.has_transient_activation = true;
     }
+    if (navigableContext(integration)) |realm| record.privacy_control = dom_module.privacy_control.atNavigationOf(browsing_context, realm);
     // "Apply the history step" step 12.4 for a traversal or reload no
     // document started: "set it to the result of snapshotting source
     // snapshot params given navigable's active document".
@@ -3664,6 +3669,7 @@ fn startFetch(record: *Navigation) void {
             .user_activation = record.has_transient_activation,
             // The tab's user agent override, which the request copies.
             .user_agent_override = if (record.integration.browsing_context) |bc| html_module.user_agent_override.ofNavigable(bc) else .{},
+            .global_privacy_control = record.privacy_control,
             .request_headers = record.request_headers orelse &.{},
             // Step 3: redirect mode "manual" - the navigation follows each
             // redirect itself (step 21, `followManualRedirect`), so every
@@ -3839,6 +3845,7 @@ fn startFetch(record: *Navigation) void {
             .blob_url_store = blobURLStoreOf(record.integration),
             .blob_storage_key = blob_storage_key,
             .user_agent_override = if (record.integration.browsing_context) |bc| html_module.user_agent_override.ofNavigable(bc) else .{},
+            .global_privacy_control = record.privacy_control,
             .request_headers = record.request_headers orelse &.{},
             .referrer = record.referrer,
             .referrer_policy = record.referrer_policy,
@@ -3918,6 +3925,7 @@ fn fetchResourceWithoutNetwork(record: *Navigation) void {
         .redirect = .follow,
         .network = if (observed) networkOf(record.integration) else null,
         .user_agent_override = if (record.integration.browsing_context) |bc| html_module.user_agent_override.ofNavigable(bc) else .{},
+        .global_privacy_control = record.privacy_control,
         .request_headers = record.request_headers orelse &.{},
         .referrer = record.referrer,
         .referrer_policy = record.referrer_policy,
@@ -6542,6 +6550,10 @@ fn commitInRealm(integration: *IFrameIntegration, record: *Navigation, response:
             }
         }
     }
+    // Global Privacy Control 3.2: the page has what its request said.
+    if (integration.browsing_context) |bc| if (bc.parent == null) {
+        if (navigableContext(integration)) |realm| if (windowOfRealm(realm)) |window| dom_module.privacy_control.began(window, record.privacy_control);
+    };
     // "Create and initialize a Document object": Navigation Timing's "create
     // the navigation timing entry" for the document about to be made in the
     // navigable's realm (realmForDocument made or chose it) - which also
@@ -11320,6 +11332,11 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
         return .closed;
     }));
     const allocator = runtime.allocatorOf(document);
+    // What runs for the question has a time, and what runs for the page's end another (runtime.BrowserScope.Leaving).
+    var of_none: runtime.BrowserScope.Leaving = .{};
+    const leaving = if (window.ctx.browserScope()) |scope| &scope.leaving else &of_none;
+    const was = leaving.*;
+    defer leaving.* = was;
 
     // Steps 1-2: beforeunload at each document, parents first. The answer is
     // "continue" unless a prompt was shown and the user stayed; none is
@@ -11330,9 +11347,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
         var documents = dom_module.navigables.inclusiveDescendantDocuments(document, allocator);
         defer documents.deinit(allocator);
         var canceled = false;
-        const asked_already = bc.asks_to_close;
-        bc.asks_to_close = true;
-        defer bc.asks_to_close = asked_already;
+        leaving.* = .{ .step = .asked, .tab = bc.id, .since_ms = @import("platform").monotonicMillis(), .out_of_time = was.out_of_time };
         // At most one unload prompt per check: each document is told
         // whether one was shown (the steps to fire beforeunload's
         // unloadPromptShown).
@@ -11359,6 +11374,7 @@ fn definitelyCloseTraversable(window: *runtime.Instance, prompt: dom_module.auxi
     const active: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveDocument() orelse return .closed));
     var documents = dom_module.navigables.inclusiveDescendantDocuments(active, allocator);
     defer documents.deinit(allocator);
+    leaving.* = .{ .step = .ends, .tab = bc.id, .since_ms = @import("platform").monotonicMillis(), .out_of_time = was.out_of_time };
     tellClosing(bc, .unloading);
     const made = integration orelse {
         // The host's page: unloaded, children first, and its windows'

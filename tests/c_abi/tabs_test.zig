@@ -10,6 +10,7 @@ extern fn crane_c_case_tabs_traverse_history(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_tabs_evaluate(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_tabs_evaluate_timeout(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_tabs_evaluate_with_options(why: [*]u8, len: usize) c_int;
+extern fn crane_c_case_tabs_stop_script(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_tabs_evaluate_unawaited_promise(why: [*]u8, len: usize) c_int;
 
 test "tabs are created, listed, activated and closed; a closed one is no such tab" {
@@ -42,4 +43,8 @@ test "crane_tab_evaluate_with_options: NULL, the default limit, no limit, each f
 
 test "a promise is a BiDi promise RemoteValue, and a rejection's Error an error RemoteValue" {
     try run(&crane_c_case_tabs_evaluate_unawaited_promise);
+}
+
+test "crane_tab_stop_script ends a script that runs on, or that waits for a server, and the tab answers again" {
+    try run(&crane_c_case_tabs_stop_script);
 }

@@ -460,6 +460,10 @@ pub const NavigationFetchOptions = struct {
     /// navigation once, at its start. BORROWED for the call. Empty: none.
     user_agent_override: fetch.algorithms.http_fetch.UserAgentOverride = .{},
 
+    /// Whether it says `Sec-GPC` (dom.privacy_control.atNavigationOf). Null: what the
+    /// Browser is asked for now.
+    global_privacy_control: ?bool = null,
+
     /// Headers a host adds to this navigation's request alone
     /// (dom.top_level_traversables.NavigateOptions.request_headers): each
     /// set on the request's header list, replacing a same-name header,
@@ -680,6 +684,7 @@ pub fn navigationRequest(
     if (options.policy_container) |container| {
         internal_request.setPolicyContainer(container.clone(allocator) catch return NavigationFetchError.OutOfMemory);
     }
+    internal_request.global_privacy_control = options.global_privacy_control;
     // The tab's user agent override, copied now (user agent data: Chrome's
     // NavigationRequest takes DevTools' headers and User-Agent at its start).
     const tab_override = options.user_agent_override;

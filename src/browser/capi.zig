@@ -372,6 +372,12 @@ pub export fn crane_process_init(options: ?*const ProcessOptions) callconv(.c) S
 /// embedder is done: nothing may be made after it.
 pub export fn crane_process_shutdown() callconv(.c) void {}
 
+/// Whether the library gives its pages processes of their own (GitHub #2149). It does not: a `CBrowser` has a BrowserHost, whose
+/// Browser is on a thread of the caller's process, whatever the platform could do (`page_processes`).
+pub export fn crane_has_page_processes() callconv(.c) bool {
+    return false;
+}
+
 // ============================================================================
 // Browsers
 // ============================================================================
@@ -417,6 +423,7 @@ pub export fn crane_browser_create(options: ?*const BrowserOptions, out: ?*?*CBr
         config.enable_test_utils = o.enable_test_utils;
         config.enable_automation = o.enable_automation;
         config.local_network = if (o.allow_local_network) .allow else .permission;
+        config.global_privacy_control = o.global_privacy_control;
         // Kept for the Browser's life, as every string the options borrow.
         config.profile_dir = self.keep(o.profile_dir) catch break :blk .out_of_memory;
         config.user_agent = self.keep(o.user_agent) catch break :blk .out_of_memory;
@@ -464,6 +471,14 @@ pub export fn crane_browser_destroy(browser: ?*CBrowser) callconv(.c) void {
     if (self.on_event != null or self.answers_dialogs) self.host.call(self, CBrowser.removeListener) catch {};
     self.host.stop();
     freeBrowser(self);
+}
+
+/// The person asks from now on that their data be not sold or shared, or asks
+/// it no more (BrowserHost.setGlobalPrivacyControl): for each page that is opened
+/// next. One that stands keeps what it began with.
+pub export fn crane_browser_set_global_privacy_control(browser: ?*CBrowser, asked: bool) callconv(.c) Status {
+    const self = browser orelse return .invalid_argument;
+    return if (self.host.setGlobalPrivacyControl(asked)) .ok else statusOf(error.BrowserGone);
 }
 
 // ============================================================================
@@ -613,6 +628,16 @@ fn evaluate(browser: ?*CBrowser, tab: u64, source: ?[*]const u8, len: usize, fla
     defer answer.deinit(allocator);
     result.exception = answer.kind == .exception;
     result.json = dupeZ(answer.json) catch return .out_of_memory;
+    return .ok;
+}
+
+/// Stop the script that a tab runs now, if it runs one (HTML 8.1.4.5 "abort a running script"; CDP Runtime.terminateExecution):
+/// `BrowserHost.abortTabScript`, which waits for nobody, and so knows nothing of the tab. A host in whose process the pages are
+/// can end one in no other way but with its whole Browser (GitHub #2149).
+pub export fn crane_tab_stop_script(browser: ?*CBrowser, tab: u64) callconv(.c) Status {
+    const self = browser orelse return .invalid_argument;
+    if (tab == 0) return .invalid_argument;
+    self.host.abortTabScript(tab);
     return .ok;
 }
 

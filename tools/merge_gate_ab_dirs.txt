@@ -54,8 +54,8 @@ src/platform/kit/image_decoding/**	html/semantics/embedded-content,css/css-image
 src/platform/kit/image_encoding/**	html/semantics/embedded-content,FileAPI	toBlob, toDataURL
 src/platform/kit/media_decoding/**	html/semantics/embedded-content,webvtt	media
 src/platform/kit/sfnt/**	css/css-fonts,css/css-font-loading,css/css-text	fonts
-src/platform/kit/sqlite/**	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	the persistent store
-src/platform/kit/memory_store/**	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	the in-memory store
+src/platform/kit/sqlite/**	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks,storage	the persistent store
+src/platform/kit/memory_store/**	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks,storage	the in-memory store
 src/platform/kit/memory_clipboard/**	clipboard-apis,editing	the clipboard
 src/platform/kit/brotli/**	fetch,xhr,compression,encoding	content codings
 src/platform/kit/inflate/**	fetch,xhr,compression,encoding	content codings
@@ -77,8 +77,8 @@ src/lib_exports.zig	*	the C API's exports
 src/debug.zig	*	unknown reach
 src/browser/back_forward_cache.zig	html/browsers,navigation-api,page-visibility	bfcache
 src/browser/clear_site_data.zig	clear-site-data,cookies,webstorage,IndexedDB,service-workers,cookiestore	Clear-Site-Data
-src/browser/profile_stores.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	a profile's stores
-src/browser/Profile.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks	a profile
+src/browser/profile_stores.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks,storage	a profile's stores
+src/browser/Profile.zig	IndexedDB,webstorage,cookies,cookiestore,service-workers,web-locks,storage	a profile
 src/browser/viewport.zig	css/mediaqueries,css/css-viewport,css/cssom-view,html/browsers,screen-orientation	the viewport
 src/browser/isolated_worlds.zig	-	isolated worlds: DevTools and the console
 src/browser/inspector_values.zig	-	DevTools
@@ -136,7 +136,8 @@ src/webidl/*/URLSearchParams.zig	url,fetch,xhr	URLSearchParams
 src/webidl/*/URLPattern*.zig	urlpattern	URLPattern
 src/webidl/*/IDB*.zig	IndexedDB,service-workers,workers	IndexedDB
 src/webidl/*/Storage*.zig	webstorage,IndexedDB	storage
-src/webidl/*/StorageManager.zig	IndexedDB,webstorage	storage
+src/webidl/*/StorageManager.zig	IndexedDB,webstorage,storage	storage
+src/webidl/*/GlobalPrivacyControl.zig	gpc	Global Privacy Control
 src/webidl/*/Cookie*.zig	cookiestore,cookies,service-workers	cookies
 src/webidl/*/ExtendableCookieChangeEvent.zig	cookiestore,service-workers	cookies
 src/webidl/*/WebSocket*.zig	websockets,content-security-policy,mixed-content,workers	WebSocket
@@ -160,7 +161,9 @@ src/webidl/*/TaskPriority*.zig	scheduler	the page's own scheduler
 src/dom/task_signals.zig	scheduler,dom/abort	the page's own scheduler
 src/dom/scheduling_state.zig	scheduler	the page's own scheduler
 src/streams/internal/scheduled_tasks.zig	scheduler,html/webappapis	the page's own scheduler
-src/webidl/*/Animation*.zig	web-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions	animations
+src/webidl/*/ScrollTimeline*.zig	scroll-animations,web-animations	scroll-driven animations
+src/webidl/*/ViewTimeline*.zig	scroll-animations,web-animations	scroll-driven animations
+src/webidl/*/Animation*.zig	web-animations,scroll-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions	animations
 src/webidl/*/Animatable.zig	web-animations,css/css-animations,css/css-transitions	animations
 src/webidl/*/KeyframeEffect*.zig	web-animations,css/css-animations,css/css-transitions	animations
 src/webidl/*/DocumentTimeline.zig	web-animations,css/css-animations,css/css-transitions	animations
@@ -425,8 +428,9 @@ src/dom/shadow_hosts.zig	*	shadow trees
 src/dom/slot_helpers.zig	*	slots
 src/dom/designated_elements.zig	*	designated elements
 src/dom/fetch_objects.zig	*	fetch's objects for documents
+src/dom/style/timeline_names.zig	scroll-animations,css,web-animations	the names of scroll and view progress timelines
 src/dom/style/**	css,html,dom,shadow-dom,custom-elements,web-animations,editing,selection,fullscreen,forced-colors-mode,mathml,html-aam,accname,wai-aria,svg	computed style is read everywhere
-src/dom/animations/**	web-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions,css/css-typed-om	animations
+src/dom/animations/**	web-animations,scroll-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions,css/css-typed-om	animations
 src/dom/smil/**	svg,sanitizer-api,html/dom,web-animations	SMIL
 src/dom/xpath/**	domxpath	XPath
 src/dom/svg_*.zig	svg,html/dom,html/syntax,dom/nodes,content-security-policy,sanitizer-api,svg-aam,web-animations,css,shadow-dom	SVG
@@ -488,6 +492,7 @@ src/dom/script_timing.zig	long-animation-frame,performance-timeline	script timin
 src/dom/focus_matching.zig	html/interaction,shadow-dom,css/selectors,html/semantics,editing	focus
 src/dom/focused_area.zig	html/interaction,shadow-dom,css/selectors,html/semantics,editing	focus
 src/dom/fragment_scroll.zig	html/browsers,dom/events,css/cssom-view,html/semantics/links,navigation-api	fragments
+src/dom/scroll_timelines.zig	scroll-animations,web-animations,css/css-animations	scroll-driven animations
 src/dom/scroll_*.zig	dom/events,css/cssom-view,html/browsers	scrolling
 src/dom/target_element.zig	css/selectors,html/browsers	:target
 src/dom/heading_offsets.zig	css/selectors,html/semantics,html/dom	headings
@@ -529,7 +534,8 @@ src/mimesniff/**	mimesniff,fetch,xhr,html/semantics/scripting-1,html/semantics/e
 src/csp/**	content-security-policy,trusted-types,html/semantics/scripting-1,html/browsers,html/webappapis,html/cross-origin-embedder-policy,workers,service-workers,fetch,xhr,websockets,eventsource,wasm,mixed-content,upgrade-insecure-requests	every request and script
 src/referrer_policy/**	referrer-policy,fetch,xhr,html/semantics,html/browsers,service-workers,workers,css,mixed-content	every request
 src/service_worker/**	service-workers,fetch,workers,xhr,cookiestore,resource-timing,navigation-timing,webmessaging,html/cross-origin-embedder-policy,html/cross-origin-opener-policy,mixed-content,referrer-policy,content-security-policy,upgrade-insecure-requests,html/browsers	fetch's controller check
-src/storage/**	IndexedDB,webstorage,cookies,cookiestore,web-locks,service-workers,workers,html/browsers	the stores
+src/storage/**	IndexedDB,webstorage,cookies,cookiestore,web-locks,service-workers,workers,html/browsers,storage	the stores
+src/dom/privacy_control.zig	gpc,fetch	Global Privacy Control: the property, and the header of each request
 src/cookiestore/**	cookiestore,cookies,service-workers	cookies
 src/credentials/**	webauthn,credential-management	credentials
 src/webcrypto/**	WebCryptoAPI	crypto
@@ -605,6 +611,7 @@ src/html/find_in_page.zig	html/dom	find in page
 src/html/origin_domain.zig	html/browsers	document.domain
 src/html/permissions_policy.zig	html/semantics/embedded-content,html/browsers,permissions,geolocation,clipboard-apis,fullscreen,screen-orientation	permissions policy
 src/html/user_agent_override.zig	html/webappapis,html/dom	the user agent string
+src/html/scroll_progress.zig	scroll-animations,web-animations	scroll-driven animations: how far a scroller is
 src/html/**	*	script execution, the parser, navigation, the window, workers, the microtask checkpoint: every page
 #
 # ---- The tests/wpt gitlink: merge_gate resolves it to the WPT files it changes; one it cannot is WIDE ----
