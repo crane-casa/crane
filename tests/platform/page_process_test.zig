@@ -300,6 +300,44 @@ test "who waits for room to write hears that his own end is over, though the oth
     try testing.expectEqual(@as(?platform.Error, error.Io), writer.heard);
 }
 
+/// A thread that waits for the other end, and how often it slept until something came. (Linux counts
+/// that for each thread.)
+const Waiting = struct {
+    channel: platform.PageChannel,
+    stands: std.atomic.Value(bool) = .init(false),
+    slept: isize = 0,
+    heard: usize = 0,
+
+    fn run(self: *Waiting) void {
+        var buffer: [16]u8 = undefined;
+        const before = std.posix.getrusage(std.posix.rusage.THREAD).nvcsw;
+        self.stands.store(true, .release);
+        self.heard = platform.pageChannelRead(self.channel, &buffer) catch 0;
+        self.slept = std.posix.getrusage(std.posix.rusage.THREAD).nvcsw - before;
+    }
+};
+
+test "who waits for the other end is not woken each time that it takes what was said to it" {
+    // (On macOS a thread that waits in recv is woken for what comes alone: once for a thousand messages.)
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    const ends = try platform.newPageChannelPair();
+    defer for (ends) |end| platform.pageChannelClose(end);
+    var waiting: Waiting = .{ .channel = ends[0] };
+    const thread: std.Thread = try .spawn(.{}, Waiting.run, .{&waiting});
+    while (!waiting.stands.load(.acquire)) std.Thread.yield() catch {};
+    var buffer: [32]u8 = undefined;
+    for (0..1000) |_| {
+        try say(ends[0], "to the other end");
+        try testing.expectEqual(16, try platform.pageChannelRead(ends[1], &buffer));
+        std.Thread.yield() catch {};
+    }
+    try say(ends[1], "now");
+    thread.join();
+    try testing.expectEqual(3, waiting.heard);
+    // Once, and what little else a thread waits for.
+    try testing.expect(waiting.slept <= 5);
+}
+
 test "there is room for a page's process: memory, and the processes that the system allows" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const room = platform.pageProcessRoom();

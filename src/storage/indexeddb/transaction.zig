@@ -471,6 +471,16 @@ pub const IDBTransaction = struct {
         return true;
     }
 
+    /// `canStart` as its agent ends, or stands still, and hears no word that
+    /// comes later (`IDBServer.tryStartLast`).
+    pub fn canStartLast(self: *Self) bool {
+        if (self.canStart()) return true;
+        const id = self.server_id orelse return false;
+        const database = self.db.server_database.?;
+        self.server_started = database.server.tryStartLast(database, id);
+        return self.server_started;
+    }
+
     /// ED 5.6: accepted work executes after script's active period, including
     /// after commit(). This does not make the transaction active for script.
     pub fn beginRequestExecution(self: *Self) IDBError!void {

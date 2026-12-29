@@ -106,6 +106,8 @@ pub const NetworkRelay = struct {
     sockets_open: std.AutoArrayHashMapUnmanaged(messages.Id, *RelayedSocket) = .empty,
     /// Nobody is left to tell anything.
     is_over: std.atomic.Value(bool) = .init(false),
+    /// The network thread's: this turn of it ends with `flush`.
+    will_flush: bool = false,
 
     // -- The reading thread's -------------------------------------------------
     /// Requests whose body is still coming.
@@ -526,7 +528,7 @@ pub const NetworkRelay = struct {
             its.preflight = try Relayed.preflighted(self.allocator, self.context, request.url, asked_);
             if (!asked_.goes_out and !try http_fetch.corsPreflightNeeded(self.allocator, its.preflight.?)) {
                 // One has said so, to this page's process or another one.
-                self.sayStored(id, &.{ .status = 204 }, null, "", true);
+                self.sayStored(id, &.{ .status = 204 }, null, "", true, from != null);
                 return false;
             }
         }
@@ -718,6 +720,7 @@ pub const NetworkRelay = struct {
                 if (ready.len == 0 and next == null) self.is_attended = false;
             }
             if (ready.len == 0) return next;
+            self.flushAfterTurn(self.context.networkThread());
             while (ready.popFirst()) |node| {
                 const waiting: *Waiting = @fieldParentPtr("node", node);
                 if (!self.begin(waiting.id, &waiting.request, waiting)) waiting.destroy();
@@ -755,7 +758,7 @@ pub const NetworkRelay = struct {
                 if (rest) |one| place.* = .{ .answer = one } else _ = self.transfers.swapRemove(id);
             } else if (rest) |one| try self.transfers.put(self.allocator, id, .{ .answer = one });
             if (rest != null) is_mine = false;
-            self.sayStored(id, &head, checked, first, rest == null);
+            self.sayStored(id, &head, checked, first, rest == null, from != null);
         }
         if (old) |was| if (was == .exchange) was.exchange.release();
     }
@@ -769,8 +772,8 @@ pub const NetworkRelay = struct {
 
     /// The head of `id` is one that was stored: with no network at all, or (`checked`) with
     /// what the server's answer to the question took. `body` is its beginning, or all of it
-    /// (`is_all`).
-    fn sayStored(self: *NetworkRelay, id: messages.Id, stored: *const Stored, checked: ?*const NetworkResponse, body: []const u8, is_all: bool) void {
+    /// (`is_all`). `is_soon`: the network thread says it.
+    fn sayStored(self: *NetworkRelay, id: messages.Id, stored: *const Stored, checked: ?*const NetworkResponse, body: []const u8, is_all: bool, is_soon: bool) void {
         const nothing: NetworkResponse = .{
             .allocator = self.allocator,
             .status = 0,
@@ -789,7 +792,7 @@ pub const NetworkRelay = struct {
         head.encoded_body_size = null;
         head.cache_state = if (checked != null) .validated else .local;
         head.held_store = 0;
-        var saying: Saying = .{ .relay = self, .news = .{ .id = id, .head = head }, .is_stored = true };
+        var saying: Saying = .{ .relay = self, .news = .{ .id = id, .head = head }, .is_stored = true, .is_soon = is_soon };
         saying.body(body);
         saying.done(if (is_all) endOf({}, .{}) else null);
     }
@@ -941,6 +944,7 @@ pub const NetworkRelay = struct {
     fn take(context: *anyopaque, ex: *Exchange) void {
         const self: *NetworkRelay = @ptrCast(@alignCast(context));
         const relayed = ex.relayed.?;
+        self.flushAfterTurn(ex.far.thread);
         lock(&ex.mutex);
         const head = ex.head;
         ex.head = null;
@@ -967,7 +971,7 @@ pub const NetworkRelay = struct {
         // (This is its thread, which looks at none that it is not told of.)
         defer if (is_to_stop) ex.far.thread.lookAt(ex);
 
-        var saying: Saying = .{ .relay = self, .news = .{ .id = ex.id, .encoded = encoded } };
+        var saying: Saying = .{ .relay = self, .news = .{ .id = ex.id, .encoded = encoded }, .is_soon = true };
         // What `saying` has of it is its.
         var its = head;
         defer if (its) |*response| response.deinit();
@@ -1098,6 +1102,35 @@ pub const NetworkRelay = struct {
         _ = self.channel.tell(.network, FromBrowser, said);
     }
 
+    /// The network thread's `say`, once `flushAfterTurn`: what came together is told in one write,
+    /// which wakes the page's process once.
+    fn saySoon(self: *NetworkRelay, said: FromBrowser) void {
+        // (No memory: at once.)
+        if (!self.will_flush) return self.say(said);
+        _ = self.channel.tellSoon(.network, FromBrowser, said);
+    }
+
+    /// The network thread's, before it says `soon` what it has.
+    fn flushAfterTurn(self: *NetworkRelay, network_thread: ?*scheduler.NetworkThread) void {
+        if (self.will_flush) return;
+        const thread = network_thread orelse return;
+        self.will_flush = thread.atTurnEnd(.{ .context = self.ref(), .run = flush });
+        if (!self.will_flush) self.release();
+    }
+
+    fn flush(context: *anyopaque) void {
+        const self: *NetworkRelay = @ptrCast(@alignCast(context));
+        self.will_flush = false;
+        self.channel.flush();
+        self.release();
+    }
+
+    /// What a socket has to say on the network thread, which may have more.
+    pub fn saySocketSoon(self: *NetworkRelay, news: messages.Socket.News) void {
+        if (!self.will_flush) self.flushAfterTurn(self.context.networkThread());
+        self.saySoon(.{ .socket = news });
+    }
+
     /// The news of one transfer (`FromBrowser.News`), in as few messages as its body takes.
     const Saying = struct {
         relay: *NetworkRelay,
@@ -1105,6 +1138,8 @@ pub const NetworkRelay = struct {
         news: FromBrowser.News,
         /// The body's bytes are what is said of how many have arrived.
         is_stored: bool = false,
+        /// The network thread says it (`saySoon`).
+        is_soon: bool = false,
 
         fn body(self: *Saying, bytes: []const u8) void {
             var rest = bytes;
@@ -1122,7 +1157,8 @@ pub const NetworkRelay = struct {
         }
 
         fn go(self: *Saying) void {
-            self.relay.say(.{ .news = self.news });
+            const said: FromBrowser = .{ .news = self.news };
+            if (self.is_soon) self.relay.saySoon(said) else self.relay.say(said);
             self.news.head = null;
             self.news.bytes = "";
         }
