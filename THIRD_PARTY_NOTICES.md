@@ -202,11 +202,19 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was copied: the 28 `trust_anchor_id` values of its `trust_anchors` and `additional_certs` entries, with each entry's `sha256_hex`.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright The Chromium Authors.
 
+### `src/fetch/internal/load_priority.zig` (`adjust`, `loadsIncrementally`)
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.51` (commit `653674df293788cf4932c40d914e9e15b41a2d31`)
+- Upstream file: `third_party/blink/renderer/platform/loader/fetch/resource_request_utils.cc`: `AdjustPriorityWithPriorityHintAndRenderBlocking`, `ShouldLoadIncremental`
+- What was derived: what `fetchpriority` and a block of the rendering do to the priority of a load, and which kinds of resources are of use as they arrive, translated into Zig.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2023 The Chromium Authors.
+
 ### `src/fetch/network/header_map_order.zig` (`rapidhashFolded`; translated)
 
 - Upstream project: rapidhash, https://github.com/Nicoshev/rapidhash, as Chromium carries it
-- Revision: Chromium tag `157.0.8103.51`, `third_party/rapidhash/rapidhash.h` (`rapidhash_internal`, `rapid_mix`, `rapid_mul128`, `RAPID_SEED`, `rapid_secret`), read through Blink's `CaseFoldingHashReader<LChar>` (`third_party/blink/renderer/platform/wtf/text/case_folding_hash.h`, LGPL: its reading order reproduced, no code of it copied)
-- What was derived: the hash Blink's HTTPHeaderMap keys a header name by, so Crane can send a document's request fields in the order Chrome's renderer does (lane net2, queue 247), translated into Zig. The map's probing and growth (WTF `hash_table.h`, LGPL) are reproduced from their description, not copied.
+- Revision: Chromium tag `157.0.8103.51`, `third_party/rapidhash/rapidhash.h` (`rapidhash_internal`, `rapid_mix`, `rapid_mul128`, `RAPID_SEED`, `rapid_secret`), as Blink reads a name for it: byte by byte, in lower case
+- What was derived: the hash Blink's HTTPHeaderMap keys a header name by, so Crane can send a document's request fields in the order Chrome's renderer does (lane net2, queue 247), translated into Zig. Of the map itself three facts are taken, on which the order depends: it begins with 8 buckets, a name that finds its bucket taken goes on in steps of 1, 2, 3, and there are twice as many buckets once half are used.
 - License: BSD-2-Clause; the notice is reproduced in full at the translated block, and the same copyright line and BSD-2-Clause terms are text AL below (rapidhash's LICENSE, from V8's copy of rapidhash). Copyright line: Copyright (C) 2024 Nicolas De Carli (based on 'wyhash', by Wang Yi).
 
 ### `src/picture/glyphs/fitting.zig` (translated)
@@ -344,9 +352,8 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
   - `content/browser/devtools/protocol/network_handler.cc`: `BuildCookie`, `MakeCookieFromProtocolValues`, `ComputeCookieURLs`, `FilterCookies`, and the cookie commands of `NetworkHandler`
   - `net/cookies/cookie_util.cc`: `IsCookiePrefixValid`, `HasHiddenPrefixName`, `IsCookiePartitionedValid`, `GetCookieDomainWithString`
   - `net/cookies/cookie_partition_key.cc`: `FromUntrustedInput`, `FromNetworkIsolationKey`
-  - `net/cookies/canonical_cookie.cc`: `CanonicalCookie::CreateSanitizedCookie`
 - What was derived: how a cookie that a client describes is made or refused, and which cookies a command reads and deletes, function by function.
-- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2014 The Chromium Authors (`network_handler.cc`), Copyright 2012 The Chromium Authors (`cookie_util.cc`, `canonical_cookie.cc`), Copyright 2021 The Chromium Authors (`cookie_partition_key.cc`). The head of `canonical_cookie.cc` says that portions of that file are based on one of Mozilla's; `CreateSanitizedCookie` is Chromium's own.
+- License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright lines: Copyright 2014 The Chromium Authors (`network_handler.cc`), Copyright 2012 The Chromium Authors (`cookie_util.cc`), Copyright 2021 The Chromium Authors (`cookie_partition_key.cc`).
 
 ### `src/devtools/domains/permissions.zig`
 
@@ -355,6 +362,17 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - Upstream file: `content/browser/devtools/protocol/browser_handler.cc`: `BrowserHandler`: `SetPermission`, `GrantPermissions`, `ResetPermissions`, and `PermissionDescriptorToPermissionType`
 - What was derived: the names of the permissions, the checks, their order, and the texts of the errors.
 - License: BSD-3-Clause, Chromium's `LICENSE`, text C below. Copyright line: Copyright 2017 The Chromium Authors.
+
+### `src/dom/accessibility_tree.zig`
+
+- Upstream project: Chromium (Blink), https://chromium.googlesource.com/chromium/src
+- Revision: tag `157.0.8103.78` (commit `4b3d0dabb8250b6f152d2d85d79e7706e309d087`)
+- Upstream files:
+  - `third_party/blink/renderer/modules/accessibility/ax_node_object.cc`: `AXNodeObject`: `NativeRoleIgnoringAria`, `ComputeIsIgnored`, `ShouldIncludeBasedOnSemantics`, `AddChildrenImpl`, `AddNodeChildren`, `AddOwnedChildren`, `InsertChild`, and the sources of a name
+  - `third_party/blink/renderer/modules/accessibility/ax_object.cc`: `AXObject`: `DetermineAriaRole`, `ComputeFinalRoleForSerialization`, `ShouldIgnoreForHiddenOrInert`, `ComputeIsIgnoredButIncludedInTree`, `AriaTextAlternative`, `AriaFloatAttribute`
+  - `ui/accessibility/ax_role_properties.cc`: `ui::IsStructure`
+- What was derived: which nodes have an object in the tree, its role, whether it is ignored and why, its children and their order, and where its name comes from, function by function, translated into Zig, with changes.
+- License: BSD-3-Clause. The first two files: text AW below; copyright lines: Copyright (C) 2012, Google Inc. All rights reserved. (`ax_node_object.cc`), Copyright (C) 2008, 2009, 2011 Apple Inc. All rights reserved. (`ax_object.cc`). `ax_role_properties.cc`: Chromium's `LICENSE`, text C below; copyright line: Copyright 2017 The Chromium Authors.
 
 ### `src/devtools/domains/accessibility.zig`
 

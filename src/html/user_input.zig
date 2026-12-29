@@ -1957,15 +1957,10 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
         // the primary button of a pointing device is clicked twice over an
         // element", after the click, whether or not the click was canceled,
         // at the same target; a MouseEvent whose detail is the click count.
-        // The engines fire it for the click whose count is 2 - Blink
-        // (third_party/blink/renderer/core/events/mouse_event.cc
-        // MouseEvent::DispatchEvent: a trusted click with detail 2 is
-        // followed by a dblclick with its bubbles, cancelable, composed,
-        // view, detail, modifiers, button and buttons; LGPL - the algorithm
-        // reproduced, not the code), Gecko and WebKit alike - and a
-        // secondary button never ("Secondary buttons MUST NOT fire
-        // dblclick events"). At the click's node even when a click listener
-        // removed it (Blink dispatches it at the dispatcher's node), but
+        // All three browsers fire it for the click whose count is 2, with
+        // what the click had, and for a secondary button never ("Secondary
+        // buttons MUST NOT fire dblclick events"). At the click's node even
+        // when a click listener removed it (as Chrome does), but
         // never into a document that has gone (`inFullyActiveDocument`:
         // nothing may be made in a realm with no engine behind it).
         if (click_count == 2 and inFullyActiveDocument(click_target) != null) {

@@ -1,11 +1,9 @@
 //! kit/image_decoding's GIF decoder (decision 19c): GIF87a and GIF89a to
 //! RGBA8, in Zig. specs/w3c/gif89a.txt is the format; what a browser does
 //! where it is silent or where files break it is the browsers' choice
-//! (golden rule 2). Read 2026-10-12, their design and not their code:
-//! Firefox's image/decoders/nsGIFDecoder2.cpp, Safari's
-//! Source/WebCore/platform/image-decoders/gif/GIFImageReader.cpp and
-//! GIFImageDecoder.cpp, and Chrome's Wuffs std/gif/decode_gif.wuffs and
-//! std/lzw/decode_lzw.wuffs as Skia's src/codec/SkWuffsCodec.cpp drives it.
+//! (golden rule 2), as their decoders had it on October 12, 2026 (Chrome's is
+//! Wuffs, which Skia drives). Theirs were read for that; the reader of the
+//! compressed data was written anew from the format's text on December 29.
 //! Firefox and Safari both descend from Netscape's decoder and agree with
 //! each other where Chrome differs, so most rules below are theirs.
 //!
