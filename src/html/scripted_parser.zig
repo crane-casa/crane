@@ -918,6 +918,41 @@ pub const DocumentParser = struct {
         speculation.destroy();
     }
 
+    /// The step that lets go of what the speculative parser fetched and no element took, once the microtasks that are queued by now have run: an image asks for its
+    /// file in one (HTML 4.8.4.3.5, step 8), so the last of a page had not asked when the parser stopped, and its server was asked twice (GitHub #2268).
+    const DropAhead = struct {
+        allocator: Allocator,
+        realm: runtime.Context,
+        document: *runtime.Instance,
+        generation: u64,
+
+        fn queue(parser: *DocumentParser) void {
+            const loop = parser.document.ctx.getOptionalEventLoop() orelse return drop(parser.document);
+            const self = parser.allocator.create(DropAhead) catch return drop(parser.document);
+            self.* = .{ .allocator = parser.allocator, .realm = parser.document.ctx, .document = parser.document, .generation = parser.document_generation };
+            loop.queueMicrotask(.{ .callback = run, .context = self, .drop = dropped, .realm = parser.document.ctx });
+        }
+
+        fn run(context: ?*anyopaque) void {
+            const self: *DropAhead = @ptrCast(@alignCast(context.?));
+            const its = self.*;
+            self.allocator.destroy(self);
+            // (The realm first: with it the document may be gone, and what says so of the document.)
+            if (!its.realm.hasEngine() or runtime.SlabAllocator.generationOf(its.document) != its.generation) return;
+            drop(its.document);
+        }
+
+        /// It never runs: the document's resources go with the document.
+        fn dropped(context: ?*anyopaque) void {
+            const self: *DropAhead = @ptrCast(@alignCast(context.?));
+            self.allocator.destroy(self);
+        }
+
+        fn drop(document: *runtime.Instance) void {
+            if (dom.document_resources.of(document)) |resources| resources.dropSpeculative();
+        }
+    };
+
     pub fn isCurrent(self: *const DocumentParser) bool {
         if (self.detached or self.document_destroyed or (self.had_engine and !self.ctx.hasEngine())) return false;
         if (runtime.SlabAllocator.generationOf(self.document) != self.document_generation) return false;
@@ -948,7 +983,7 @@ pub const DocumentParser = struct {
         // Document::FinishedParsing -> ClearPreloads(kClearSpeculativeMarkupPreloads)).
         if (self.speculation != null) {
             self.stopSpeculation();
-            if (dom.document_resources.of(self.document)) |resources| resources.dropSpeculative();
+            DropAhead.queue(self);
         }
         @import("script_parse.zig").Ahead.dropLeft(self.document);
         // The parse is over: the document's shared attribute blocks start
