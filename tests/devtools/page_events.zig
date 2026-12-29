@@ -398,6 +398,8 @@ pub const Fixture = struct {
     /// How many threads, or processes, the pages may have. A page that stands in a dialog has every other of its thread stand too.
     renderer_limit: u32 = 2,
     pipe: ?ServerOptions.Pipe = null,
+    /// The browser's window, as its command line has it.
+    first_window: ServerOptions.Window = .{},
     gpa: replay.LeakChecked = .init,
     arena_state: std.heap.ArenaAllocator = undefined,
     site: *Site = undefined,
@@ -436,7 +438,7 @@ pub const Fixture = struct {
         self.host = try browser_mod.BrowserHost.start(allocator, own);
         errdefer self.host.stop();
         self.tab = try self.host.createTab(.{});
-        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.inProcesses()) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = self.renderer_limit, .context_config = config };
+        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.inProcesses()) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = self.renderer_limit, .first_window = self.first_window, .context_config = config };
         if (self.inProcesses()) {
             self.looker = try .start(allocator);
             self.page_arguments = .{ devtools.renderer_process.argument, self.looker.told };

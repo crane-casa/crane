@@ -90,6 +90,10 @@ pub const Context = struct {
     /// Target.createBrowserContext {disposeOnDetach}: disposed when this
     /// connection closes (the first renderer's).
     dispose_with: ?u32 = null,
+    /// The first renderer's: how large a client has made a window of the context's last
+    /// (Browser.setWindowBounds, setContentsSize). The next tab is as large, as one that is put in
+    /// that window is (GitHub #1539). Null: as the browser's window (Server.Options.first_window).
+    window: ?@import("browser").viewport.ViewportSize = null,
     /// Its Browser's workers' door (worker_relay.zig): the context's
     /// reference, closed when the context is retired.
     door: *worker_relay.WorkerDoor,

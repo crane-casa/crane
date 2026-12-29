@@ -196,7 +196,8 @@ pub const usage =
     \\                                   --process-per-tab all tabs in up to n processes
     \\                                   (default: as many as a quarter of the memory
     \\                                   has room for)
-    \\  --viewport=<WxH>                 Initial viewport in CSS px (e.g. 1280x720)
+    \\  --viewport=<WxH>                 The window's size in CSS px (e.g. 1280x720),
+    \\                                   also of the tabs that a client makes
     \\  --no-system-fonts                The page's fonts and Crane's own only: the same
     \\                                   widths of letters on every machine
     \\  --accept-insecure-certs          Skip TLS certificate verification
