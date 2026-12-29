@@ -857,6 +857,11 @@ pub const InternalRequest = struct {
     /// 157 does (Blink `RequestContextType::FAVICON` / `InspectorPageAgent`).
     is_favicon: bool = false,
 
+    /// Its observer gives a name and a password where the server asks for them (network/observer.zig
+    /// `answers_prompts`), as FetchJob has asked it. A request with no traversable for user prompts, a
+    /// worker's, asks no user, and asks that one (`asksForPassword`; GitHub #1736).
+    observer_answers_prompts: bool = false,
+
     /// CDP Network.loadNetworkResource: a client's own load, which has a frame's origin,
     /// cookies and policies and is no request of the page's: no observer hears of it
     /// (FetchJob.observer), and no opaque response check keeps its bytes back

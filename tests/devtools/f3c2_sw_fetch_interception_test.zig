@@ -15,9 +15,9 @@
 //! - a service worker held for the debugger with Fetch enabled pauses its
 //!   importScripts (resourceType "Script") and then its fetch() (XHR); the
 //!   import reports Network events on the worker's session;
-//! - a shared worker's Fetch.enable pauses nothing there (its requests pause
-//!   on the browser session: queue 202), and a dedicated worker's session
-//!   has no Fetch domain.
+//! - a shared worker's requests pause on its own session too, as in Chrome
+//!   160 (GitHub #1736; Chrome 157 paused them on the browser session alone),
+//!   and a dedicated worker's session has no Fetch domain.
 //! A worker blocked in a held importScripts is let go when its session
 //! detaches, and when it is terminated - as Blink aborts a worker's
 //! synchronous loads at "terminate a worker" (ThreadedMessagingProxyBase::
@@ -394,7 +394,7 @@ test "F3c2a 10: Target.closeTarget on a service worker blocked in a held importS
     try testing.expectEqual(@as(usize, 0), fx.site.countOf("/import.js"));
 }
 
-test "F3c2a 11: pins - a shared worker's Fetch.enable answers and pauses nothing on its session; a dedicated worker's session has no Fetch domain" {
+test "F3c2a 11: a shared worker's request pauses on its own session; a dedicated worker's session has no Fetch domain" {
     var gpa: LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     var fx = try Fixture.open(gpa.allocator(), .{ .page_auto_attach = false, .browser_auto_attach = false });
@@ -416,6 +416,7 @@ test "F3c2a 11: pins - a shared worker's Fetch.enable answers and pauses nothing
     try fx.ok("Fetch.enable", "{}", shared_session);
     try fx.expectEvaluate("new Promise((r) => { const t = setInterval(() => { if (answers.length >= 1) { clearInterval(t); r(answers[0]); } }, 5); })", "{\"type\":\"string\",\"value\":\"connected\"}");
     fx.allocator.free(try fx.evaluate("sw.port.postMessage('/data.json?shared'); 0"));
+    try continueEach(&fx, shared_session, 1);
     try fx.expectEvaluate("new Promise((r) => { const t = setInterval(() => { if (answers.length >= 2) { clearInterval(t); r(answers[1]); } }, 5); })", "{\"type\":\"string\",\"value\":\"status 200\"}");
     try testing.expectEqual(@as(usize, 0), fx.client.?.dropQueued("Fetch.requestPaused"));
 }

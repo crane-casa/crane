@@ -1273,15 +1273,7 @@ fn emitAuthRequired(side: *BrowserSide, to: union(enum) { page: *PageSession, br
         .request = n_request,
         .frameId = &frame_buffer,
         .resourceType = interceptionTypeOf(request),
-        .authChallenge = .{
-            .source = switch (challenge.source) {
-                .server => .Server,
-                .proxy => .Proxy,
-            },
-            .origin = challenge.origin,
-            .scheme = challenge.scheme,
-            .realm = challenge.realm,
-        },
+        .authChallenge = challengeOf(challenge),
     };
     switch (to) {
         .page => |session| session.emit(F.authRequired, params),
@@ -1329,6 +1321,24 @@ fn emitPaused(side: *BrowserSide, holder: *PageSession, who: fetch_observer.Attr
 /// Fetch.requestPaused of `waiting` to `link`'s client.
 pub fn sayPaused(link: *outbound.SessionLink, params: F.requestPaused.Params, waiting: *const fetch.network.NetworkRequest) void {
     link.sendPaused(json_rpc.encodeEvent(link.allocator, F.requestPaused, params, link.sessionId()) catch return, waiting);
+}
+
+/// Fetch.authRequired to a session's link.
+pub fn sayAuthRequired(link: *outbound.SessionLink, params: F.authRequired.Params) void {
+    link.send(json_rpc.encodeEvent(link.allocator, F.authRequired, params, link.sessionId()) catch return);
+}
+
+/// `challenge` as Fetch.authRequired names it.
+pub fn challengeOf(challenge: *const observer.AuthChallenge) F.AuthChallenge {
+    return .{
+        .source = switch (challenge.source) {
+            .server => .Server,
+            .proxy => .Proxy,
+        },
+        .origin = challenge.origin,
+        .scheme = challenge.scheme,
+        .realm = challenge.realm,
+    };
 }
 
 /// What names a held request in its Fetch.requestPaused, by holder kind.
