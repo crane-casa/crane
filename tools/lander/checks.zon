@@ -13,6 +13,11 @@
 //   when      always (the default), tests (some test is new or changed), or the paths that it is for
 //   apart     a landing whose work is speed or memory is measured by itself
 //   minutes   its job's limit
+//
+// Both releases are built by `build-cost`, which fails when all processes of the build together hold
+// more than 12 GB (GitHub #2039), and as they ship, with what a crash says of its functions
+// (-Dstrip-programs=false: the pool leaves that out otherwise, and a GB or two of memory with it).
+// The nightly measures its builds too, and raises an alert.
 .{
     .{
         .name = "tests",
@@ -31,10 +36,18 @@
     .{ .name = "web", .program = "web", .retry_program = "web-file", .stands = .behind, .within = 3, .minutes = 240 },
     .{
         .name = "release-mac",
-        .command = "zig build crane-release crane-smoke -j2 -Dcpu=apple_m1 --summary line && said=$(./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>') && echo \"$said\" && [ \"$said\" = '<html><head></head><body>42</body></html>' ]",
+        .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=apple_m1 --summary line && said=$(./zig-out/bin/crane --dump-dom 'data:text/html,<body><script>document.body.textContent=6*7</script>') && echo \"$said\" && [ \"$said\" = '<html><head></head><body>42</body></html>' ]",
         .system = .macos,
         .stands = .behind,
         .within = 3,
+        .minutes = 120,
+    },
+    .{
+        .name = "release-linux",
+        .command = "zig build build-cost -j2 -- --build=crane-release -- zig build crane-release crane-smoke -j2 -Dstrip-programs=false -Dcpu=baseline --summary line",
+        .stands = .behind,
+        .within = 3,
+        .when = .{ .paths = .{ "tools/llvm_parts/**", "src/runtime/engines/v8/engine_build.zig", "src/platform/kit/kit_build.zig" } },
         .minutes = 120,
     },
     .{ .name = "test262", .command = "zig build test262 -Dtest262 -j2 --summary line", .stands = .behind, .within = 3, .when = .{ .paths = .{ "src/runtime/**", "src/html/microtask*", "src/html/module_script.zig", "build.zig.zon", "tools/test262/**" } }, .minutes = 120 },
