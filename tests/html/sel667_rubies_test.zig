@@ -41,3 +41,38 @@ test "a note stands over the middle of its base, whatever is in that, and a line
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(stand);
 }
+
+/// Where the notes of two rubies are, beside a letter between them that both may be over: `[left end, right end]` of each, and of the letter.
+fn standBesideAnother() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.body.style.cssText = 'margin: 0; font: 20px/40px Ahem';
+        \\globalThis.said = [];
+        \\const put = (html) => { document.body.innerHTML = html;
+        \\  said.push([...document.querySelectorAll('rt, span')].map((one) => { const r = one.getBoundingClientRect(); return [r.left, r.right].join('-'); }).join(' ')); };
+        \\// Each note is 20 px wider than its base, and may go over 5 px of a letter at either end of it.
+        \\for (const size of [15, 10, 7, 4]) put(`<ruby>x<rt>aaaa</rt></ruby><span style="font-size: ${size}px">c</span><ruby>x<rt>bbbb</rt></ruby>`);
+        \\// White space at an end of what is under a note is no place that takes room, and what is in it is one place, however long it is written.
+        \\put('b<ruby>x\n      <rt>aaaa</rt></ruby>');
+        \\put('b<ruby>x \n   x<rt>aaaaaaaaaaaa</rt></ruby>');
+        \\// A third of a pixel is none that a page can add to: its places are in 64ths, as in the browsers.
+        \\put('b<ruby>x x x<rt>aaaaaaaaaaaa</rt></ruby>');
+    );
+    const said = try page.evaluate("said.join('\\n')");
+    defer testing.allocator.free(said);
+    try testing.expectEqualStrings(
+        \\0-40 35-50 45-85
+        \\0-40 35-45 40-80
+        \\0-40 35-42 40-80
+        \\0-40 36-40 40-80
+        \\15-55
+        \\15-135
+        \\16.671875-136.671875
+    , said);
+}
+
+test "two notes that go over the letter between them do not go over one another, and white space at the end of a base has no share of the room" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(standBesideAnother);
+}
