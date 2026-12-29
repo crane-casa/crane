@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>JSON of many kinds of records</title>
+<!-- 5,000 records like those of json.html, but of 250 kinds, twenty records of each: the ten names of a kind are drawn from 200
+     that data on the web has often. V8 keeps the names that it wrote lately in a table of 64 places, by their address in memory,
+     and where two names of a record share a place it writes both anew in every record. Whether two of the ten names of json.html
+     do is an accident of what the browser put into its memory before them, and moves that row by 5 percent (GitHub #2058). Of
+     250 kinds some have such a pair in every build, and about as many in one as in the next.
+     V8 has two ways through JSON.stringify: a quick one, and a general one for all that is left from the first text on that is
+     not of one piece. So there are two rows: texts that a script cut out of a longer one, which stay a part of that, and what
+     came out of JSON.parse, where each text is of one piece. -->
+<script src="../harness.js"></script>
+<script>
+const names = `id name title url type status created_at updated_at description slug email user author body content text date price count total
+  image link label value key code country city state zip phone address street company role avatar username first_name last_name gender
+  birthday age locale language timezone currency amount quantity sku brand category categories tags color size weight height width depth
+  rating reviews comments likes shares views followers following verified active enabled visible public private published published_at
+  deleted_at expires_at start end start_date end_date duration position order index parent parent_id children items results data meta
+  links next previous page per_page limit offset query filter sort lat lng latitude longitude location region postal_code timestamp
+  time version hash token source target format mime_type file filename path extension thumbnail video audio caption credit license
+  copyright headline summary excerpt section byline editor channel topic event venue ticket seat score team player season round league
+  winner artist album track genre release_date isbn publisher pages chapter product products cart discount coupon tax shipping subtotal
+  payment method invoice customer customer_id order_id account balance owner owner_id group members permissions scope settings options
+  theme icon reactions thread message sender recipient subject attachments device browser platform model serial bio nickname session
+  coordinates notes`.split(/\s+/);
+if (names.length !== 200 || new Set(names).size !== 200) throw new Error(names.length + ' names, ' + new Set(names).size + ' of them different');
+const rand = perf.random(11);
+const kinds = [];
+for (let k = 0; k < 250; k++) {
+  const own = new Set();
+  while (own.size < 10) own.add(names[Math.floor(rand() * names.length)]);
+  kinds.push([...own]);
+}
+let list = '';
+for (let i = 0; i < 5000; i++) list += 'user' + i + '@example.com, ' + i + ' Main Street\n';
+const lines = list.split('\n');
+const records = [];
+for (let i = 0; i < 5000; i++) {
+  const [a, b, c, d, e, f, g, h, j, k] = kinds[Math.floor(i / 20)], line = lines[i], comma = line.indexOf(',');
+  records.push({ [a]: i, [b]: 'user' + i, [c]: line.slice(0, comma), [d]: rand() > 0.5, [e]: Math.floor(rand() * 1e6) / 100,
+    [f]: ['a' + (i % 7), 'b' + (i % 11), 'c' + (i % 13)], [g]: { [h]: line.slice(comma + 2), [j]: 'City ' + (i % 50), [k]: String(10000 + i) } });
+}
+const text = JSON.stringify(records);
+const parsed = JSON.parse(text);
+perf.add('json.stringify-cut', {
+  ops: 5,
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += JSON.stringify(records).length; this.sink = k; },
+});
+perf.add('json.stringify-parsed', {
+  ops: 5,
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += JSON.stringify(parsed).length; this.sink = k; },
+});
+</script>

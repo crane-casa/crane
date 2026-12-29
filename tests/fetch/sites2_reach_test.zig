@@ -52,7 +52,7 @@ const Agent = struct {
     /// The status of a GET of `url` by who may reach `reach`.
     fn get(self: *Agent, url: []const u8, reach: address_space.Reach) !NetworkError!u16 {
         var answer: Answer = .{};
-        _ = try self.scheduler.start(testing.allocator, &.{ .url = url, .method = "GET", .headers = &.{}, .body = null, .network = &self.context, .cert_options = self.context.certOptions(), .reach = reach }, Answer.take, &answer);
+        _ = try self.scheduler.start(testing.allocator, &.{ .url = url, .method = "GET", .headers = &.{}, .body = null, .reach = reach }, &.{ .network = &self.context, .cert_options = self.context.certOptions() }, Answer.take, &answer);
         const waiting: give_up.Deadline = .default();
         while (!answer.came) {
             if (!waiting.on(url)) return error.NoAnswer;

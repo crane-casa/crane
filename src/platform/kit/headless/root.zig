@@ -979,6 +979,67 @@ pub fn hideVirtualKeyboard(browser: *BrowserPlatform, tab: TabId) void {
     _ = .{ browser, tab };
 }
 
+// 6.13 Processes for pages: none (iOS), every page runs in the program's own.
+
+pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platform.PageProcess {
+    _ = options;
+    return error.NotSupported;
+}
+
+pub fn pageProcessRoom() platform.PageProcessRoom {
+    return .{ .memory = 0, .processes = 0 };
+}
+
+pub fn inheritedPageChannel() Error!platform.InheritedPageChannel {
+    return error.NotSupported;
+}
+
+pub fn copyPageProcess(copier: platform.PageChannel, channel: platform.PageChannel) Error!i64 {
+    _ = .{ copier, channel };
+    return error.NotSupported;
+}
+
+pub fn waitForPageCopy(copier: platform.PageChannel) Error!platform.PageChannel {
+    _ = copier;
+    return error.NotSupported;
+}
+
+pub fn copyThisProcess(copier: platform.PageChannel, channel: platform.PageChannel, threads: u32) Error!bool {
+    _ = .{ copier, channel, threads };
+    return error.NotSupported;
+}
+
+pub fn waitPageProcess(id: i64) platform.PageProcessEnd {
+    _ = id;
+    return .{ .how = .unknown, .code = 0 };
+}
+
+pub fn killPageProcess(id: i64) void {
+    _ = id;
+}
+
+pub fn newPageChannelPair() Error![2]platform.PageChannel {
+    return error.NotSupported;
+}
+
+pub fn pageChannelRead(channel: platform.PageChannel, buffer: []u8) Error!usize {
+    _ = .{ channel, buffer };
+    return error.NotSupported;
+}
+
+pub fn pageChannelWrite(channel: platform.PageChannel, head: Bytes, body: Bytes, waits: bool) Error!usize {
+    _ = .{ channel, head, body, waits };
+    return error.NotSupported;
+}
+
+pub fn pageChannelShutdown(channel: platform.PageChannel) void {
+    _ = channel;
+}
+
+pub fn pageChannelClose(channel: platform.PageChannel) void {
+    _ = channel;
+}
+
 // 6.12 Remote debugging transport: none (iOS; `-Dcdp=false`).
 
 pub fn devtoolsListen(port: u16) Error!platform.DevtoolsListener {

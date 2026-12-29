@@ -80,6 +80,8 @@ pub const Context = struct {
     /// The first renderer's: how many renderers the context may run (at
     /// least 1; 1 when it has no `profile`).
     limit: u32 = 1,
+    /// How many tabs it has, by the last count (Server.placeTab).
+    counted: u32 = 0,
     /// The first renderer's, OWNED: the proxy Target.createBrowserContext
     /// gave (proxyServer, proxyBypassList), which its later renderers start
     /// with.
@@ -92,10 +94,17 @@ pub const Context = struct {
     /// reference, closed when the context is retired.
     door: *worker_relay.WorkerDoor,
     disposed: bool = false,
+    /// The first renderer's: the context's pages are being told of their end,
+    /// and it is disposed of behind them (Server.sayFarewell). No client finds
+    /// it any more.
+    leaves: bool = false,
     /// This renderer's Browser crashed (GH #418): its thread ended it, and
     /// its page targets stay listed as crashed (`Target.crashed`) until
     /// closed. No new tab is placed on it (Server.placeTab).
     crashed: bool = false,
+    /// Its process stands in for one that went before it had begun (Server.beginsAgain), and has made no
+    /// tab yet.
+    began_again: bool = false,
     /// While crashed (GH #420): the crashed Browser's cookies (browser_side.
     /// CrashKeep.jar) - its Profile's, BORROWED, or a copy of its own,
     /// OWNED when `crash_jar_owned`, which the Browser that replaces it
@@ -111,6 +120,9 @@ pub const Context = struct {
     /// needs its Browser - revives it (Server.reviveRenderer). The context's
     /// web state is its Profile's, which outlives it.
     retired: bool = false,
+    /// Its process is one of a site's shared and service workers (html.worker_processes, whose number
+    /// for it this is), which takes no tab and ends when they have; 0: no such one.
+    workers: u64 = 0,
 
     /// The context's first renderer, which keeps the context's own state.
     pub fn group(self: *Context) *Context {
@@ -166,6 +178,8 @@ pub const Target = struct {
     /// The simple dialog open in the tab, while its Browser thread waits in
     /// it (a page target's).
     dialog: ?host_bridge.DialogAnswer = null,
+    /// Told to close, as what it belongs to ends (Server.sayFarewell).
+    leaves: bool = false,
     attached_sessions: u32 = 0,
     /// A worker target's relay: the target's reference, let go when it is
     /// freed. Null for every other target.
@@ -204,6 +218,16 @@ pub const Target = struct {
     /// and Browser.getWindowForTarget answer from while crashed, and the
     /// reload restores. OWNED (the server's allocator).
     crash_tab: ?@import("browser_side.zig").CrashKeep.Tab = null,
+    /// What the browser had its page's process ended for, once it has (Server.endPage; GitHub
+    /// #691): its client asked for that, and hears of no crash.
+    ended_for: ?EndedFor = null,
+
+    pub const EndedFor = enum {
+        /// The tab goes somewhere else, or loads its page again.
+        navigation,
+        /// The tab closes.
+        closing,
+    };
 };
 
 /// A page target made before its tab (GH #130, lane cdpworker1).
@@ -220,6 +244,9 @@ pub const Target = struct {
 /// Devtools thread only.
 pub const PendingTab = struct {
     queue: std.ArrayListUnmanaged(Queued) = .empty,
+    /// It is made again after a crash (Server.tabAgain): what navigates it was taken from the page
+    /// before, and is not carried on to a third.
+    again: bool = false,
 
     pub const Queued = struct {
         /// Null only for a `revive` whose session went: the tab is let go
@@ -384,6 +411,9 @@ pub const Session = struct {
     /// ends with it, and whether it hears of downloads. Devtools thread; OWNED.
     download_contexts: std.ArrayListUnmanaged(ids.Token) = .empty,
     download_events: bool = false,
+    /// Of a session of the browser target, in a page's process (renderer_process.zig): where it holds
+    /// requests there. BORROWED for the command.
+    holds: ?*const @import("fetch_interception.zig").BrowserHolds = null,
     /// The server this session belongs to (for handlers).
     server: *anyopaque,
 

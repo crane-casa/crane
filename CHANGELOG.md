@@ -9,6 +9,24 @@ A release's version is build.zig.zon's `.version`, the one place it is written
 
 ## [Unreleased]
 
+### New for agents and command lines
+
+- **A page can crash alone.** With `crane --process-per-tab`, Chrome's name for
+  it, every tab is a process of its own, on Linux and macOS. One that ends - a
+  crash, the system's memory killer, `kill -9` - takes no other tab with it: its
+  client hears `Inspector.targetCrashed`, and `Page.reload` brings it back. Tabs
+  share all that they share without the switch, service workers too, and on Linux
+  the memory of the program that has started: a tab's process is a copy of one
+  that waits. Off by default while it is being built (#691).
+
+### Fixed
+
+- **A tab's history has an end** (#1890): it keeps 100 steps, as Safari's does;
+  Chrome and Firefox keep 50. With one more the oldest goes, and the way back to
+  the page before the present one stays.
+- **A tab whose page crashed in its first script** is loaded again at that page,
+  not at the one before it (#2052).
+
 ## [0.2.0] - 2026-12-28
 
 Crane knows where things are on a page now. It lays a document out closely

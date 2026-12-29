@@ -16,6 +16,7 @@ const ffi = @import("ffi.zig");
 const shared_array_buffer_exposure = @import("shared_array_buffer_exposure.zig");
 const context_manager = @import("context_manager.zig");
 const interface_bindings = @import("interface_bindings.zig");
+const waiting_realm = @import("waiting_realm.zig");
 const window_properties = @import("window_properties.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const realm_v8 = @import("realm_v8.zig");
@@ -155,6 +156,9 @@ const Detached = struct {
     /// The realm has ended - its page's end, or that task: only the record is
     /// left, for a task still queued.
     ended: bool = false,
+    /// Somebody asked for the collection that took the realm
+    /// (protocol_agents.wasAskedFor): its trees go with it.
+    asked_for: bool = false,
 
     fn destroy(self: *Detached) void {
         const alloc = self.allocator;
@@ -236,11 +240,12 @@ fn realmsOf(realm: Context) ?*WindowRealms {
 
 /// What the adapter keeps for `realm`, a Window realm it made and that has
 /// not ended; null for any other realm.
-fn stateOf(realm: Context) ?*WindowRealmState {
+pub fn stateOf(realm: Context) ?*WindowRealmState {
     const realms = realmsOf(realm) orelse return null;
     return realms.get(realm);
 }
 
+/// The realm's context if it has one: null in one that waits for it.
 fn contextOf(realm: Context) ?*ffi.Context {
     const engine_ctx = realm.engine_ctx orelse return null;
     return @ptrCast(@alignCast(engine_ctx));
@@ -298,6 +303,8 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     if (entered_isolate) ffi.v8_Isolate_Enter(isolate);
     defer if (entered_isolate) ffi.v8_Isolate_Exit(isolate);
 
+    if (waiting_realm.canWait(options)) return waiting_realm.create(isolate, realms, options);
+
     // [reuse_window_proxy]: the WindowProxy of the realm this one replaces.
     // Blink's LocalWindowProxy::DisposeContext(kFrameWillBeReused): the proxy
     // is detached from the old context, then the new context is built around
@@ -322,7 +329,8 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // fallible allocation before the detach) is queued as its own realm-lifetime work (the v8up handoff).
     switch (options.global_this) {
         .new_window_proxy => {},
-        .window_proxy_of => |old| {
+        // One that waited has no WindowProxy that anybody could hold.
+        .window_proxy_of => |old| if (old.engine_waits == null) {
             const old_context = contextOf(old) orelse return error.OperationFailed;
             // realm-global: taken to be handed on to the realm that is being made
             reused_proxy = ffi.v8_Context_Global(old_context) orelse return error.OperationFailed;
@@ -353,63 +361,14 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // popup's); none, the isolate's default, when neither has one. A
     // context's queue is fixed when it is made (V8 Context::New's
     // microtask_queue; Blink: LocalWindowProxy::CreateContext).
-    const window_agent: ?*protocol_agents.WindowAgentQueue = blk: {
-        if (options.agent_cluster != 0) break :blk protocol_agents.acquireWindowAgentQueue(isolate, options.agent_cluster);
-        const parent = options.parent orelse break :blk null;
-        const parent_state = realms.get(parent) orelse break :blk null;
-        const queue = parent_state.window_agent orelse break :blk null;
-        protocol_agents.retainWindowAgentQueue(queue);
-        break :blk queue;
-    };
+    const window_agent = windowAgentOf(isolate, realms, options);
     errdefer if (window_agent) |queue| protocol_agents.releaseWindowAgentQueue(queue);
     const microtask_queue: ?*ffi.MicrotaskQueue = if (window_agent) |queue| queue.v8Queue() else null;
 
-    // The context: restored from the snapshot, whose global already has the
-    // WebIDL interfaces (~2 ms), or made afresh with them defined below
-    // (~40 ms) - always on an engine without snapshots.
-    var restored = false;
-    const context: *ffi.Context = blk: {
-        if (options.from_snapshot and @import("protocol.zig").capabilities.restores_snapshots != .unsupported) {
-            const index = @backingInt(WindowContext.of(options.secure_context));
-            const made = if (reused_proxy) |proxy|
-                ffi.v8_Context_NewFromSnapshotWithGlobal(isolate, index, proxy, microtask_queue)
-            else
-                ffi.v8_Context_NewFromSnapshot(isolate, index, microtask_queue);
-            restored = made != null;
-            if (made) |c| break :blk c;
-            log.debug("the snapshot's context could not be made; building the realm afresh", .{});
-        }
-        // The global object is an instance of the Window interface object's
-        // template, as the snapshot generator makes it: its [[Prototype]] is
-        // Window.prototype from the start (WebIDL 3.8), its two internal
-        // fields hold the Window and its type info, and it is immutable-
-        // prototype - Object.setPrototypeOf(globalThis, {}) throws. Setting
-        // the prototype afterwards cannot work: an immutable [[Prototype]]
-        // refuses the change.
-        const global_template = ffi.v8_FunctionTemplate_InstanceTemplate(windowTemplate(isolate));
-        // The context keeps what it needs of the template; the handle is ours.
-        defer ffi.v8_ObjectTemplate_Dispose(global_template);
-        const made = if (reused_proxy) |proxy|
-            ffi.v8_Context_NewWithGlobalTemplateAndProxy(isolate, global_template, proxy, microtask_queue)
-        else
-            ffi.v8_Context_NewWithGlobalTemplate(isolate, global_template, microtask_queue);
-        break :blk made orelse return error.OperationFailed;
-    };
-    // Every realm keeps its own security token - V8's default, its global
-    // object - frames included [cross_origin_objects]. V8 then asks the
-    // access check (cross_origin.zig) on every access to this realm's
-    // WindowProxy from another realm, and the check asks the host's
-    // IsPlatformObjectSameOrigin each time. A shared token would let V8 skip
-    // the check - an answer kept across document.domain changes - as a
-    // frame once took its parent's.
-    if (options.parent) |parent| _ = contextOf(parent) orelse return error.OperationFailed;
-    // [code_generation_checks]: eval and Function in it reach the agent's
-    // host, when the host checks them.
-    @import("protocol_agents.zig").restrictCodeGenerationFromStrings(isolate, context);
-    // WebAssembly constructors use NewTarget's realm for prototype fallback;
-    // Memory/Table also adapt V8 13.1's old `index` descriptor spelling.
-    ffi.v8_WebAssembly_InstallAddressDescriptors(isolate, context);
-    ffi.v8_Realm_InstallErrorStack(isolate, context);
+    // Its parent's or its creator's realm stands still.
+    if (options.parent) |parent| if (!parent.hasEngine()) return error.OperationFailed;
+    const fresh = makeContext(isolate, options.from_snapshot, options.secure_context, reused_proxy, microtask_queue) orelse return error.OperationFailed;
+    const context = fresh.context;
     // Entered while the realm is made, and left at the end (below), as every
     // Window realm's context is.
     ffi.v8_Context_Enter(context);
@@ -461,41 +420,9 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     realm.secure_context = options.secure_context;
     realm.emulates = options.emulates;
 
-    // WebIDL 3.7: the global's exposed constructs. Those every Window
-    // realm has are lazy data properties of Window's instance template, which
-    // this context was made from - restored from the snapshot, whose context
-    // the generator made from it, or afresh (windowTemplate): nothing to do
-    // per realm, and an interface object is built when script first reads it
-    // or a wrap first needs it (Blink: IDLMemberInstaller::
-    // InstallExposedConstructs on the instance template, V8PerContextData::
-    // ConstructorForType). Every Window realm, a page's as a frame's, takes
-    // this one path: until lane tmpl1 a restored realm deserialized every
-    // interface object of the snapshot and replaced them all - eagerly for a
-    // page - keeping both (tmp/plans/tmpl1-measure.md). Intl and the
-    // built-ins' toLocaleString are V8's own, from ICU, in every context
-    // (lane icu1): a fresh context needs nothing the snapshot's has beside
-    // the template's.
-    // The constructs only some Window realms expose: the [SecureContext]
-    // ones, in a realm that is a secure context (recorded above) - decided
-    // here, as the realm is made; never installed and then hidden. A context
-    // from the snapshot is the one of such a realm, or of one that is not.
-    if (!restored) interface_bindings.installConditionalConstructs(.Window, context);
-    // The Console Standard's console over V8's own, and the testing APIs.
-    interface_bindings.installNamespaces(isolate, context);
-    // Step 5: no SharedArrayBuffer global where the agent cluster is not
-    // cross-origin isolated - decided as the realm is made, before any of
-    // its script runs.
-    shared_array_buffer_exposure.apply(isolate, context, options.agent_cluster_cross_origin_isolated);
-
     // Ours until the Window's wrapper-cache entry adopts it (bindWindowToGlobal),
     // which releases it at the realm's end; the host BORROWS it until then.
-    // realm-global: the realm is being made: its WindowProxy is its own
-    const global = ffi.v8_Context_Global(context) orelse return error.OperationFailed;
-    // No Window is bound until the host has made one - and a reused proxy
-    // still names the Window it had. Undoing the realm reads field 0
-    // (removeContext's Window), which must not find another realm's Window,
-    // nor a field never set, which V8 refuses to read as a pointer.
-    ffi.v8_Object_SetAlignedPointerInInternalField(global, 0, null);
+    const global = dressGlobal(isolate, fresh, options.agent_cluster_cross_origin_isolated) orelse return error.OperationFailed;
 
     // HTML "create a new realm", the customization for the global object:
     // the host's new Window, bound to `global` (BORROWED by the host).
@@ -507,38 +434,14 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     made_window_generation = runtime.SlabAllocator.generationOf(window);
     try bindWindowToGlobal(isolate, context, realm, global, window, allocator);
 
-    // A popup's realm (`auxiliary`) names its creator as `parent` for the
-    // window operations and the entry rule below, and is no child of it: no
-    // realm's end ends a popup (WindowRealmOptions.auxiliary).
-    const tree_parent: ?Context = if (options.auxiliary) null else options.parent;
-    const state = allocator.create(WindowRealmState) catch return error.OutOfMemory;
-    errdefer allocator.destroy(state);
-    state.* = .{
-        .isolate = isolate,
-        .is_platform_object_same_origin = options.is_platform_object_same_origin,
-        .ended_origin = options.ended_origin,
-        .report_window_access = options.report_window_access,
-        .host = options.host,
-        .parent = tree_parent,
-        .auxiliary = options.auxiliary,
-        .top_level = tree_parent == null,
-        .window = window,
-        .window_generation = runtime.SlabAllocator.generationOf(window),
-        .allocator = allocator,
-        .cross_origin_isolated = options.agent_cluster_cross_origin_isolated,
-        .from_snapshot = options.from_snapshot,
-        .window_agent = window_agent,
-    };
-    errdefer state.children.deinit(state.allocator);
-    // Room for a parentless predecessor (E1 below), taken before the realm is
-    // recorded: nothing fails once it is.
-    if (predecessor) |old_state| {
-        if (old_state.parent == null and !old_state.auxiliary) state.children.ensureTotalCapacity(state.allocator, 1) catch return error.OutOfMemory;
-    }
-    const parent_state: ?*WindowRealmState = if (tree_parent) |parent| realms.get(parent) else null;
-    if (parent_state) |ps| appendChild(ps, realm) catch return error.OutOfMemory;
-    errdefer if (parent_state) |ps| removeChild(ps, realm);
-    realms.put(@import("protocol_agents.zig").allocatorOf(isolate), realm, state) catch return error.OutOfMemory;
+    // The main world's `document`: a world realm's is pointed once that realm is
+    // registered (protocol_worlds.makeWorldRealm), when its world can wrap it.
+    _ = refreshCachedDocument(realm, window);
+
+    // With room for a parentless predecessor (E1 below): nothing fails once the
+    // realm is recorded.
+    const room: usize = if (predecessor) |old_state| @intFromBool(old_state.parent == null and !old_state.auxiliary) else 0;
+    const state = try recordState(isolate, realms, realm, window, window_agent, options, room);
 
     if (predecessor) |old_state| {
         // E1: a top-level predecessor's page is this realm now: detached by
@@ -576,6 +479,143 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
     // `defer` above).
     ffi.v8_Context_Exit(context);
     return realm;
+}
+
+/// What the adapter keeps for `realm`, made with `options`, whose Window is `window`: in
+/// its agent's list and its parent's, with room for `room` children.
+pub fn recordState(isolate: *ffi.Isolate, realms: *WindowRealms, realm: Context, window: *engine.Instance, window_agent: ?*protocol_agents.WindowAgentQueue, options: *const engine.WindowRealmOptions, room: usize) error{OutOfMemory}!*WindowRealmState {
+    // A popup's realm (`auxiliary`) names its creator as `parent` for the
+    // window operations and the entry rule, and is no child of it: no
+    // realm's end ends a popup (WindowRealmOptions.auxiliary).
+    const tree_parent: ?Context = if (options.auxiliary) null else options.parent;
+    const state = try options.allocator.create(WindowRealmState);
+    errdefer options.allocator.destroy(state);
+    state.* = .{
+        .isolate = isolate,
+        .is_platform_object_same_origin = options.is_platform_object_same_origin,
+        .ended_origin = options.ended_origin,
+        .report_window_access = options.report_window_access,
+        .host = options.host,
+        .parent = tree_parent,
+        .auxiliary = options.auxiliary,
+        .top_level = tree_parent == null,
+        .window = window,
+        .window_generation = runtime.SlabAllocator.generationOf(window),
+        .allocator = options.allocator,
+        .cross_origin_isolated = options.agent_cluster_cross_origin_isolated,
+        .from_snapshot = options.from_snapshot,
+        .window_agent = window_agent,
+    };
+    errdefer state.children.deinit(state.allocator);
+    try state.children.ensureTotalCapacity(state.allocator, room);
+    const parent_state: ?*WindowRealmState = if (tree_parent) |parent| realms.get(parent) else null;
+    if (parent_state) |ps| try appendChild(ps, realm);
+    errdefer if (parent_state) |ps| removeChild(ps, realm);
+    try realms.put(protocol_agents.allocatorOf(isolate), realm, state);
+    return state;
+}
+
+/// [window_agent_microtask_queues] The window agent of a realm that is made with
+/// `options`, counted for it: the one `agent_cluster` names, or - made with 0 -
+/// its parent's (a frame's) or its creator's (a popup's); none when neither has
+/// one.
+pub fn windowAgentOf(isolate: *ffi.Isolate, realms: *WindowRealms, options: *const engine.WindowRealmOptions) ?*protocol_agents.WindowAgentQueue {
+    if (options.agent_cluster != 0) return protocol_agents.acquireWindowAgentQueue(isolate, options.agent_cluster);
+    const parent_state = realms.get(options.parent orelse return null) orelse return null;
+    const queue = parent_state.window_agent orelse return null;
+    protocol_agents.retainWindowAgentQueue(queue);
+    return queue;
+}
+
+/// A Window realm's context as V8 made it, before anything of Crane's is in it.
+pub const FreshContext = struct {
+    context: *ffi.Context,
+    /// From the snapshot, whose global has the WebIDL interfaces (~2 ms), and
+    /// not afresh (~40 ms; always on an engine without snapshots).
+    restored: bool,
+};
+
+/// The context of a Window realm, around `reused_proxy` if a navigation hands
+/// one on. OWNED: `v8_Context_Dispose`.
+pub fn makeContext(isolate: *ffi.Isolate, from_snapshot: bool, secure_context: bool, reused_proxy: ?*ffi.Object, microtask_queue: ?*ffi.MicrotaskQueue) ?FreshContext {
+    const fresh: FreshContext = blk: {
+        if (from_snapshot and @import("protocol.zig").capabilities.restores_snapshots != .unsupported) {
+            const index = @backingInt(WindowContext.of(secure_context));
+            const made = if (reused_proxy) |proxy|
+                ffi.v8_Context_NewFromSnapshotWithGlobal(isolate, index, proxy, microtask_queue)
+            else
+                ffi.v8_Context_NewFromSnapshot(isolate, index, microtask_queue);
+            if (made) |c| break :blk .{ .context = c, .restored = true };
+            log.debug("the snapshot's context could not be made; building the realm afresh", .{});
+        }
+        // The global object is an instance of the Window interface object's
+        // template, as the snapshot generator makes it: its [[Prototype]] is
+        // Window.prototype from the start (WebIDL 3.8), its two internal
+        // fields hold the Window and its type info, and it is immutable-
+        // prototype - Object.setPrototypeOf(globalThis, {}) throws. Setting
+        // the prototype afterwards cannot work: an immutable [[Prototype]]
+        // refuses the change.
+        const global_template = ffi.v8_FunctionTemplate_InstanceTemplate(windowTemplate(isolate));
+        // The context keeps what it needs of the template; the handle is ours.
+        defer ffi.v8_ObjectTemplate_Dispose(global_template);
+        const made = if (reused_proxy) |proxy|
+            ffi.v8_Context_NewWithGlobalTemplateAndProxy(isolate, global_template, proxy, microtask_queue)
+        else
+            ffi.v8_Context_NewWithGlobalTemplate(isolate, global_template, microtask_queue);
+        break :blk .{ .context = made orelse return null, .restored = false };
+    };
+    // Every realm keeps its own security token - V8's default, its global
+    // object - frames included [cross_origin_objects]. V8 then asks the
+    // access check (cross_origin.zig) on every access to this realm's
+    // WindowProxy from another realm, and the check asks the host's
+    // IsPlatformObjectSameOrigin each time. A shared token would let V8 skip
+    // the check - an answer kept across document.domain changes - as a
+    // frame once took its parent's.
+    //
+    // [code_generation_checks]: eval and Function in it reach the agent's
+    // host, when the host checks them.
+    protocol_agents.restrictCodeGenerationFromStrings(isolate, fresh.context);
+    @import("isolate_templates.zig").countWindowContext(isolate);
+    // WebAssembly constructors use NewTarget's realm for prototype fallback;
+    // Memory/Table also adapt V8 13.1's old `index` descriptor spelling.
+    ffi.v8_WebAssembly_InstallAddressDescriptors(isolate, fresh.context);
+    ffi.v8_Realm_InstallErrorStack(isolate, fresh.context);
+    return fresh;
+}
+
+/// What the global of a Window realm has before its Window is bound to it, in
+/// `fresh`, which is entered and registered: the global proxy, OWNED, with no
+/// Window in its field. The realm knows by now whether it is a secure context.
+pub fn dressGlobal(isolate: *ffi.Isolate, fresh: FreshContext, cross_origin_isolated: bool) ?*ffi.Object {
+    // WebIDL 3.7: the global's exposed constructs, as lazy data properties of
+    // the global. A context from the snapshot has them: the generator made one
+    // for a secure context and one for a page that is none. One that is made
+    // afresh has those of every Window from its template, and the [SecureContext]
+    // ones are put on it here, in a realm that is a secure context (recorded
+    // already): never installed and then hidden. An interface object is built
+    // when script first reads it or a wrap first needs it (Blink:
+    // IDLMemberInstaller::InstallExposedConstructs, V8PerContextData::
+    // ConstructorForType), in a page's realm as in a frame's: until lane tmpl1
+    // a restored realm deserialized every interface object of the snapshot and
+    // replaced them all - eagerly for a page - keeping both
+    // (tmp/plans/tmpl1-measure.md). Intl and the built-ins' toLocaleString are
+    // V8's own, from ICU, in every context (lane icu1): a fresh context needs
+    // nothing the snapshot's has beside the template's and these.
+    if (!fresh.restored) interface_bindings.installFreshWindowConstructs(isolate, fresh.context);
+    // The Console Standard's console over V8's own, and the testing APIs.
+    interface_bindings.installNamespaces(isolate, fresh.context);
+    // HTML "create a new realm" step 5: no SharedArrayBuffer global where the
+    // agent cluster is not cross-origin isolated - decided as the realm is
+    // made, before any of its script runs.
+    shared_array_buffer_exposure.apply(isolate, fresh.context, cross_origin_isolated);
+    // realm-global: the realm is being made: its WindowProxy is its own
+    const global = ffi.v8_Context_Global(fresh.context) orelse return null;
+    // No Window is bound until the host has made one - and a reused proxy
+    // still names the Window it had. Undoing the realm reads field 0
+    // (removeContext's Window), which must not find another realm's Window,
+    // nor a field never set, which V8 refuses to read as a pointer.
+    ffi.v8_Object_SetAlignedPointerInInternalField(global, 0, null);
+    return global;
 }
 
 /// Whether `instance` is a Window realm's own Window - the global platform
@@ -669,12 +709,12 @@ pub fn windowTemplate(isolate: *ffi.Isolate) *ffi.FunctionTemplate {
         context_manager.windowIndexedPropertyDefiner,
         null,
     );
-    // Every Window realm's exposed constructs and members, once per isolate, as
-    // the snapshot generator puts them on the snapshot's Window template, and in
-    // its order. It shows in `Object.getOwnPropertyNames(window)` alone: no
-    // standard says one, and no two browsers have the same (GitHub #1979).
-    interface_bindings.installExposedConstructs(.Window, instance_template);
+    // Every Window realm's members and exposed constructs, once per isolate, in
+    // the order that a global of the snapshot has them in. It shows in
+    // `Object.getOwnPropertyNames(window)` alone: no standard says one, and no
+    // two browsers have the same (GitHub #1979).
     interface_bindings.Window.installOwnMembersOnTemplate(.Window, instance_template);
+    interface_bindings.installExposedConstructs(.Window, instance_template);
     return template;
 }
 
@@ -766,7 +806,7 @@ pub fn keepOrigin(main: Context, context: *ffi.Context, universal: bool) void {
 pub fn windowProxyOf(window: *engine.Instance) ?*ffi.Object {
     const state = stateOf(window.ctx) orelse return null;
     if (state.window != window or state.window_proxy_handed_on) return null;
-    const context = contextOf(window.ctx) orelse return null;
+    const context: *ffi.Context = @ptrCast(@alignCast(window.ctx.engineContext() orelse return null));
     // realm-global: not handed on (`window_proxy_handed_on`, asked above)
     return ffi.v8_Context_Global(context);
 }
@@ -825,7 +865,13 @@ pub fn bindWindowToGlobal(
     // the realm's intrinsics, and "the realm's global object" - made before
     // the global's cache entry, so that the realm answers for its Window
     // (`isRealmWindow`) from that entry's first moment.
-    if (realm.realm == null) {
+    if (realm.realm) |record| {
+        // A realm that waited has one, with no context in it yet.
+        if (record.engine_realm == null) {
+            record.engine_realm = @ptrCast(context);
+            _ = realm_v8.populateIntrinsics(record);
+        }
+    } else {
         const record = runtime.Realm.init(allocator, .{
             .engine_realm = @ptrCast(context),
             .agent = @ptrCast(isolate),
@@ -873,16 +919,11 @@ pub fn bindWindowToGlobal(
 
     // A Window that has its document already - set before its global was
     // bound, which windowDocumentChanged could not follow (the realm did not
-    // answer for its Window yet) - is read from here: its cached `document`
-    // points at it now. A Window with none reads undefined until
-    // Window.setDocument. The main world's only: a world realm's is pointed
-    // once the world realm is registered (protocol_worlds.makeWorldRealm),
-    // when its world can wrap it. Wrapping for the world here, before that,
-    // asked wrapperRealm for a world realm the world did not have yet, which
-    // made it again, and bound it again - a recursion without end (every
-    // isolated world's first realm crashed: tests/devtools, lane docfast1).
-    if (realm.getRealm() != null and @import("protocol_worlds.zig").worldOfContext(context) == engine.main_world)
-        _ = refreshCachedDocument(realm, window);
+    // answer for its Window yet) - is read from here once its maker has pointed
+    // its cached `document` at it (`refreshCachedDocument`): the main world's
+    // here (createWindowRealm, waiting_realm.zig), a world realm's when it is
+    // registered (protocol_worlds.makeWorldRealm), for the world cannot wrap
+    // before. A Window with none reads undefined until Window.setDocument.
 
     // `self` and `frames`, like `window`, are own ACCESSORS of the global,
     // registered above (HTML 7.2.2: "[Replaceable] readonly attribute
@@ -1152,7 +1193,7 @@ pub fn destroyWindowRealm(realm: Context, how: engine.WindowRealmEnd) void {
     const agent_entry = AgentEntry.of(realm);
     defer agent_entry.leave();
     switch (endingOf(realm, how)) {
-        .now => endRealm(realm, how),
+        .now => endRealm(realm, how, .freed),
         .detach => detach(realm, stateOf(realm).?),
         .give_up => giveUp(realm, stateOf(realm).?),
         .refuse => endedBelowAScript(how),
@@ -1174,7 +1215,9 @@ pub const Ending = enum {
 /// `realm`'s agent is current.
 pub fn endingOf(realm: Context, how: engine.WindowRealmEnd) Ending {
     const state = stateOf(realm) orelse return .now;
-    if ((state.parent != null or state.auxiliary) and state.detached == null) switch (how) {
+    // One that waits has nothing that a script could hold on to: it is never detached.
+    const waits = realm.engine_waits != null;
+    if (!waits and (state.parent != null or state.auxiliary) and state.detached == null) switch (how) {
         .navigable_destroyed => return .detach,
         .global_detached, .page_closed, .browser_ended => if (state.window_proxy_handed_on) return .detach,
     };
@@ -1191,7 +1234,7 @@ pub fn endingOf(realm: Context, how: engine.WindowRealmEnd) Ending {
 /// What an end frees stays whole for whoever goes on behind that script, until
 /// none stands (`endOwed`).
 fn giveUp(realm: Context, state: *WindowRealmState) void {
-    if (state.detached == null) detach(realm, state);
+    if (state.detached == null and realm.engine_waits == null) detach(realm, state);
     const left = stateOf(realm) orelse return;
     if (@import("realm_finalizers.zig").listOf(realm)) |list| list.drain();
     owe(left, .its_end);
@@ -1217,7 +1260,7 @@ pub fn endOwed(isolate: *ffi.Isolate) void {
         switch (what) {
             .nothing => {},
             .its_worlds => @import("protocol_worlds.zig").destroyWorldRealms(realm),
-            .its_end => endRealm(realm, .global_detached),
+            .its_end => endRealm(realm, .global_detached, .freed),
         }
     }
 }
@@ -1253,10 +1296,10 @@ fn endedBelowAScript(how: engine.WindowRealmEnd) noreturn {
 /// entered for the realm's life, and the realm's end found it current; its
 /// tabs', frames' and popups' ends ran their engine calls under the thread's
 /// other isolate.
-const AgentEntry = struct {
+pub const AgentEntry = struct {
     isolate: ?*ffi.Isolate = null,
 
-    fn of(realm: Context) AgentEntry {
+    pub fn of(realm: Context) AgentEntry {
         const agent = realm.agent orelse return .{};
         const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
         if (ffi.v8_Isolate_GetCurrent() == isolate) return .{};
@@ -1264,7 +1307,7 @@ const AgentEntry = struct {
         return .{ .isolate = isolate };
     }
 
-    fn leave(self: AgentEntry) void {
+    pub fn leave(self: AgentEntry) void {
         if (self.isolate) |isolate| ffi.v8_Isolate_Exit(isolate);
     }
 };
@@ -1352,13 +1395,13 @@ fn detach(realm: Context, state: *WindowRealmState) void {
     // replaced realm's global, collected), nothing reaches the realm.
     const global = realm_global.retainedStore(realm) orelse {
         if (stack) |top| top.* = ending.next;
-        return endRealm(realm, end_now);
+        return endRealm(realm, end_now, .freed);
     };
     defer ffi.v8_Global_Dispose(global);
     const record = state.allocator.create(Detached) catch {
         // No record to end it by later: end it now, as before.
         if (stack) |top| top.* = ending.next;
-        return endRealm(realm, end_now);
+        return endRealm(realm, end_now, .freed);
     };
     record.* = .{ .allocator = state.allocator, .realm = realm, .context = context, .key = key };
 
@@ -1441,6 +1484,7 @@ fn realmCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
         cache.realm_collected = true;
     }
     if (record.ended) return;
+    if (record.realm.agent) |agent| record.asked_for = protocol_agents.wasAskedFor(@ptrCast(@alignCast(agent)));
     // Its page's event loop. With none, the page's end ends it.
     const loop = record.realm.getOptionalEventLoop() orelse return;
     record.task_queued = true;
@@ -1464,8 +1508,21 @@ fn endCollectedRealm(data: ?*anyopaque) void {
     // when B's was collected while a popup still held a function of A, whose
     // sessionStorage then read through a severed Window - SecurityError).
     passChildrenToParent(record.realm);
-    // Ends the realm, and frees the record.
-    endRealm(record.realm, .navigable_destroyed);
+    // Ends the realm, and frees the record. Its trees go in slices behind it, between the tasks of whatever is there now - unless
+    // somebody asked for all that a collection can free.
+    endRealm(record.realm, .navigable_destroyed, if (record.asked_for) .freed else .queued);
+}
+
+/// About how much of the DOM's memory the documents of `state`'s page hold, its own and its frames'.
+fn documentsHold(state: *const WindowRealmState) usize {
+    var total: usize = 0;
+    if (state.window) |window| if (@import("interfaces").Window.get_document(window) catch null) |document| {
+        total = @import("dom").refcount.documentHolds(document);
+    };
+    for (state.children.items) |child| if (stateOf(child)) |frame| {
+        total += documentsHold(frame);
+    };
+    return total;
 }
 
 /// `realm`'s children become its parent's, in order - each ends with the
@@ -1494,6 +1551,12 @@ fn dropCollectedRealm(data: ?*anyopaque) void {
 /// A context handle that still reaches its context.
 fn isLive(context: *ffi.Context) bool {
     return !ffi.v8_Global_IsEmpty(@ptrCast(context));
+}
+
+/// `context`, if the realm has one and the collector has not taken it.
+fn liveOf(context: ?*ffi.Context) ?*ffi.Context {
+    const it = context orelse return null;
+    return if (isLive(it)) it else null;
 }
 
 /// The context a realm's end enters for itself (`enterForEnd`). Every Window
@@ -1548,7 +1611,7 @@ fn enterForEnd(realm: Context, state: ?*WindowRealmState) EndEntry {
 /// its document and its wrapper cache (the context manager), then the
 /// context. A detached realm (`detach`) ends here when the collector took it
 /// or when its page ends, whichever is first; it keeps its global attached.
-fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
+fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager.Garbage) void {
     // A realm ends once, and its end can reach itself: the context manager's
     // teardown frees what the realm's wrapper cache holds, and a removed
     // iframe element wrapped only here (`frames[0].frameElement`) takes its
@@ -1570,6 +1633,11 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     var end_entry = enterForEnd(realm, stateOf(realm));
     defer end_entry.leave();
 
+    // One that still waits for its context ends without one: nobody makes it from
+    // here. Of the steps below it has those that are not the engine's.
+    const waits = realm.engine_waits != null;
+    realm.engine_waits = null;
+
     // Its world realms end before it (protocol_worlds.zig): each one's
     // global wraps this realm's Window, which the context manager frees below.
     @import("protocol_worlds.zig").destroyWorldRealms(realm);
@@ -1577,11 +1645,20 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // A context the collector took has no function left to ask for.
     if (contextOf(realm)) |c| if (isLive(c)) keepOrigin(realm, c, false);
 
+    // A page that the back/forward cache lets go: its WindowProxy stayed its
+    // own, for the page behind it got another. What it holds is asked while
+    // its Windows have their documents. One that waited has nothing in the
+    // engine's heap that a collection could free.
+    const let_go: ?usize = if (waits) null else if (stateOf(realm)) |s|
+        (if (s.top_level and s.detached == null and how == .global_detached and !s.window_proxy_handed_on) documentsHold(s) else null)
+    else
+        null;
+
     // Its frames' realms that are still alive end first, the same way: a
     // removed frame's frames are destroyed navigables too.
     const realms = realmsOf(realm);
     if (stateOf(realm)) |s| {
-        while (s.children.pop()) |child| endRealm(child, how);
+        while (s.children.pop()) |child| endRealm(child, how, garbage);
         s.children.deinit(s.allocator);
     }
     const state = if (realms) |r| (if (r.fetchRemove(realm)) |kv| kv.value else null) else null;
@@ -1595,12 +1672,13 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     };
     // A detached realm's context is its record's handle - `engine_ctx` reads
     // null once the collector took it.
-    const context: *ffi.Context = if (detached) |d| d.context else contextOf(realm) orelse return;
+    const context: ?*ffi.Context = if (detached) |d| d.context else contextOf(realm);
+    if (context == null and !waits) return;
     // The record outlives this call only for a task still queued to end it.
     defer if (detached) |d| {
         if (d.task_queued) d.ended = true else d.destroy();
     };
-    const key = if (detached) |d| d.key else context_manager.keyOf(context) orelse return;
+    const key = if (detached) |d| d.key else if (context) |c| context_manager.keyOf(c) orelse return else context_manager.keyOfWaiting(realm);
     const isolate: *ffi.Isolate = if (state) |s| s.isolate else @ptrCast(@alignCast(ffi.v8_Isolate_GetCurrent() orelse return));
 
     // The realm's window operations end with it: a frame's window, or a
@@ -1623,12 +1701,12 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // holds its function weakly, so neither roots a page's context with them.
     // A detached realm's were weakened at its detach. Before the global's
     // anchor is cleared below: the retained store is the anchor's.
-    if (detached == null and isLive(context)) {
+    if (detached == null) if (liveOf(context)) |_| {
         if (realm_global.retainedStore(realm)) |global| {
             defer ffi.v8_Global_Dispose(global);
             protocol_agents.weakenHandlesOf(isolate, global, key, retained_key, .go);
         }
-    }
+    };
     // Its module scripts' records go weak for the same reason (a detached
     // realm's went at its detach): a record keeps its module's environment,
     // a module scope that names a node keeps the node's document, and the
@@ -1636,7 +1714,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // ended, whose realm is no realm's child and is never detached, stayed
     // with its whole heap (lane rc10: cross-piping2 and the ReadableStream
     // cross-realm crashtests' opener pages).
-    if (detached == null) @import("protocol_modules.zig").weakenRealmRecords(isolate, realm);
+    if (detached == null and !waits) @import("protocol_modules.zig").weakenRealmRecords(isolate, realm);
 
     // Every engine object that still names the Window loses it BEFORE the
     // context manager frees it (lane winslot1, E1/E2; Blink's DisposeContext
@@ -1651,21 +1729,21 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // and a getter of Window.prototype called on the detached proxy unwrapped
     // it.
     if (state) |s| if (s.window) |window| {
-        if (isLive(context)) realm_global.clearInstance(context, window);
+        if (liveOf(context)) |c| realm_global.clearInstance(c, window);
     };
 
     // 1. The context manager first: it tears down the Window, its document and
     // its frames, and retires the realm - which from here on has no engine
     // context, and may only be compared.
-    context_manager.removeContextByKey(key);
+    context_manager.removeContextByKey(key, garbage);
     // 2. The context and its global proxy - the WindowProxy, which outlives
     // them - unless the collector took them already. A realm whose proxy went
     // on has nothing left to detach or sever through its context: the proxy
     // is a later realm's (its own global object was severed above).
     const handed_on = if (state) |s| s.window_proxy_handed_on else false;
-    if (isLive(context) and !(detached != null and handed_on)) switch (if (detached != null) .navigable_destroyed else how) {
+    if (liveOf(context)) |c| if (!(detached != null and handed_on)) switch (if (detached != null) .navigable_destroyed else how) {
         // Break the link, unless a later realm already took the proxy over.
-        .global_detached, .page_closed, .browser_ended => if (state == null or !state.?.window_proxy_handed_on) ffi.v8_Context_DetachGlobal(context),
+        .global_detached, .page_closed, .browser_ended => if (state == null or !state.?.window_proxy_handed_on) ffi.v8_Context_DetachGlobal(c),
         // Blink's DisposeContext(kFrameIsDetached) leaves the global
         // attached: script that holds a removed frame's WindowProxy still
         // reads its own properties - `self`, `frames`, `globalThis` - and
@@ -1686,14 +1764,16 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     // the context, which V8 did itself. Never from a detached realm's later
     // end: that runs from the collector's queue, with another page's context
     // entered. Then release the handle - a detached realm's weak arm with it.
-    if (detached == null and isLive(context)) notifyContextDisposed(isolate, context, state);
-    ffi.v8_Context_Dispose(context);
-    // A page that its tab has left and nothing brings back any more - the
-    // back/forward cache let it go, or never had it - is what a navigation left
-    // behind: the agent's next engine-task step collects it if it left much
+    if (detached == null) if (liveOf(context)) |c| notifyContextDisposed(isolate, c, state);
+    if (context) |c| ffi.v8_Context_Dispose(c);
+    // A page that its tab has left and nothing brings back any more is what a
+    // navigation left behind: the agent's next engine-task step collects it if
+    // it left much, and one that the back/forward cache let go with others
     // (navigation_collection.zig). A detached realm's was owed at its detach,
     // and who closes a page or ends its Browser asks for the memory itself.
-    if (state) |s| if (s.top_level and s.detached == null and how == .global_detached) protocol_agents.oweNavigationCollection(isolate);
+    if (let_go) |dom| {
+        protocol_agents.pageLetGo(isolate, dom);
+    } else if (state) |s| if (s.top_level and s.detached == null and how == .global_detached and !waits) protocol_agents.oweNavigationCollection(isolate);
     // 5. The Window's storage goes back to its Browser's slab: its teardown
     // ran (step 1, which marks it), every engine object that named it was
     // severed (above) and its realm's sweep is over - now, or, when this

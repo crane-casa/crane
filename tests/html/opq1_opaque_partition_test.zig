@@ -227,11 +227,9 @@ test "an opaque top-level page's connections are never a request's with no clien
         .method = "GET",
         .headers = &.{},
         .body = null,
-        .network = context,
-        .proxy = context.proxyFor(url),
     };
     var outcome: Outcome = .{};
-    _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
+    _ = try scheduler.start(testing.allocator, &request, &.{ .proxy = context.proxyFor(url), .network = context }, Outcome.record, &outcome);
     const waiting: give_up.Deadline = .default();
     while (outcome.calls == 0) {
         if (!waiting.on("the fetch's outcome")) return error.TimedOut;

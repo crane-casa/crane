@@ -137,19 +137,134 @@ pub fn destroyPolicy(policy: *anyopaque) void {
 // Update step 7
 // ============================================================================
 
-fn fetchForUpdate(manager: *Manager, plan: *const registry_mod.FetchPlan) registry_mod.FetchOutcome {
-    const client: ?*const FetchClient = if (plan.fetch_client) |fc| @ptrCast(@alignCast(fc)) else null;
-    // A job with no client (Soft Update's) fetches as its registration's
-    // origin - the script url's, which Register checked against the scope's.
-    const own_origin = scope_mod.originOf(manager.allocator, plan.script_url) catch return .{ .failure = .network };
-    defer manager.allocator.free(own_origin);
-    const partition = partitionKeyOf(manager.allocator, plan.storage_key, own_origin) catch return .{ .failure = .network };
-    defer if (partition) |p| manager.allocator.free(p);
-    // Whether a frame of another site is around the registration's clients,
-    // its storage key says as well, for a job with no client too.
-    const cross_site = if (html_core.web_storage.StorageKey.parse(plan.storage_key)) |key| key.has_cross_site_ancestor else false;
-    var fetcher: Fetcher = .{ .client = client, .manager = manager, .fallback_origin = own_origin, .referrer = plan.referrer, .partition_key = partition, .has_cross_site_ancestor = cross_site };
-    return update_fetch.run(manager.allocator, plan, fetcher.interface());
+/// One job's fetches: on the job thread, whose loop moves them and goes on with all the rest meanwhile - what the service workers are told and say, other jobs,
+/// their fetches. (A script whose server took its time held up every service worker of the browser: GitHub #2120. In the browsers too the check comes back by a
+/// callback: Chromium's ServiceWorkerRegisterJob::OnUpdateCheckFinished, content/browser/service_worker/service_worker_register_job.cc; Gecko's
+/// ServiceWorkerUpdateJob::CompareCallback, dom/serviceworkers/ServiceWorkerUpdateJob.cpp; WebKit's SWServerJobQueue::scriptFetchFinished,
+/// Source/WebCore/workers/service/server/SWServerJobQueue.cpp.)
+const JobFetch = struct {
+    manager: *Manager,
+    /// OWNED.
+    plan: registry_mod.FetchPlan,
+    update: update_fetch.Update,
+    /// A job with no client (Soft Update's) fetches as its registration's
+    /// origin - the script url's, which Register checked against the scope's.
+    /// OWNED.
+    own_origin: []u8,
+    /// `partitionKeyOf`. OWNED.
+    partition: ?[]u8,
+    /// What the fetch under way is for.
+    asked: update_fetch.Update.Ask = undefined,
+    /// How many fetches have it for their client: one that has given its answer is over a moment later. With the last it goes.
+    open: u32 = 0,
+
+    /// `plan` is taken.
+    fn create(manager: *Manager, plan: *const registry_mod.FetchPlan) Allocator.Error!*JobFetch {
+        const allocator = manager.allocator;
+        const own_origin = scope_mod.originOf(allocator, plan.script_url) catch return error.OutOfMemory;
+        errdefer allocator.free(own_origin);
+        const partition = try partitionKeyOf(allocator, plan.storage_key, own_origin);
+        errdefer if (partition) |key| allocator.free(key);
+        const self = try allocator.create(JobFetch);
+        self.* = .{ .manager = manager, .plan = plan.*, .update = .{ .allocator = allocator, .plan = &self.plan }, .own_origin = own_origin, .partition = partition };
+        return self;
+    }
+
+    fn destroyIfDone(self: *JobFetch) void {
+        if (self.open != 0) return;
+        const allocator = self.manager.allocator;
+        self.update.deinit();
+        if (self.partition) |key| allocator.free(key);
+        allocator.free(self.own_origin);
+        self.plan.deinit(allocator);
+        allocator.destroy(self);
+    }
+
+    /// The next fetch begins; or there is none, and the job goes on.
+    fn step(self: *JobFetch) void {
+        while (self.update.next()) |ask| {
+            self.asked = ask;
+            return self.begin() catch |err| {
+                self.update.heard(err);
+                continue;
+            };
+        }
+        var outcome = self.update.finish(boxed);
+        self.manager.fetched(self.plan.job, &outcome);
+    }
+
+    fn begin(self: *JobFetch) error{ NetworkError, OutOfMemory }!void {
+        const manager = self.manager;
+        const allocator = manager.allocator;
+        const client: ?*const FetchClient = if (self.plan.fetch_client) |its| @ptrCast(@alignCast(its)) else null;
+        const request = try script_fetch.serviceWorkerScriptRequest(allocator, self.asked.url, .{
+            .kind = self.asked.kind,
+            .bypass_http_cache = self.asked.bypass_http_cache,
+            .origin = if (client) |c| c.origin orelse self.own_origin else self.own_origin,
+            .policy_container = if (client) |c| if (c.policy_container) |*p| p else null else null,
+            .cookie_jar = if (client) |c| c.cookie_jar else null,
+            // Whether a frame of another site is around the registration's clients,
+            // its storage key says as well, for a job with no client too.
+            .client_has_cross_site_ancestor = if (html_core.web_storage.StorageKey.parse(self.plan.storage_key)) |key| key.has_cross_site_ancestor else false,
+            .client_reach = if (client) |c| c.reach else .all,
+            // (A Soft Update's job has no client: the Browser's own network.)
+            .network = if (client) |c| c.network else if (manager.scope) |scope| scope.of(fetch.network.NetworkContext) catch null else null,
+            .blob_url_store = if (client) |c| c.blob_url_store else null,
+            .network_partition_key = self.partition,
+            .referrer = self.plan.referrer,
+        });
+        self.open += 1;
+        errdefer self.open -= 1;
+        // (Taken, however this goes.)
+        _ = fetch.algorithms.AsyncFetch.start(allocator, request, .{}, manager.jobFetches(), .{ .context = self, .done = done, .alive = alive, .gone = gone, .finished = finished }) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.NetworkError,
+        };
+    }
+
+    fn done(context: *anyopaque, result: fetch.algorithms.FetchError!fetch.algorithms.FetchResult) void {
+        const self: *JobFetch = @ptrCast(@alignCast(context));
+        if (result) |given| {
+            var its = given;
+            defer its.deinit();
+            self.update.heard(script_fetch.serviceWorkerResourceOf(self.manager.allocator, self.asked.url, self.asked.kind, its.response));
+        } else |err| self.update.heard(if (err == error.OutOfMemory) error.OutOfMemory else error.NetworkError);
+        self.step();
+    }
+
+    /// As long as the job thread's loop runs.
+    fn alive(context: *anyopaque) bool {
+        const self: *JobFetch = @ptrCast(@alignCast(context));
+        return self.manager.jobFetches() != null;
+    }
+
+    fn gone(context: *anyopaque) void {
+        finished(context);
+    }
+
+    fn finished(context: *anyopaque) void {
+        const self: *JobFetch = @ptrCast(@alignCast(context));
+        self.open -= 1;
+        self.destroyIfDone();
+    }
+
+    fn boxed(allocator: Allocator, container: fetch.internal.PolicyContainer) ?*anyopaque {
+        var taken = container;
+        const box = allocator.create(PolicyBox) catch {
+            taken.deinit();
+            return null;
+        };
+        box.* = .{ .allocator = allocator, .container = taken };
+        return box;
+    }
+};
+
+/// (`Host.fetch`.)
+fn fetchForUpdate(manager: *Manager, plan: *const registry_mod.FetchPlan) ?registry_mod.FetchOutcome {
+    const self = JobFetch.create(manager, plan) catch return .{ .failure = .network };
+    self.step();
+    self.destroyIfDone();
+    return null;
 }
 
 /// Fetch "determine the network partition key" for a service worker's
@@ -171,59 +286,6 @@ fn partitionKeyOf(allocator: Allocator, storage_key: []const u8, origin: []const
         else => null,
     };
 }
-
-/// The real fetch, over Fetch (html_core's service worker script fetch).
-const Fetcher = struct {
-    client: ?*const FetchClient,
-    manager: *Manager,
-    /// The request's origin when the client has none to give.
-    fallback_origin: []const u8,
-    /// The job's referrer (BORROWED from the plan), or null.
-    referrer: ?[]const u8 = null,
-    /// The requests' network partition key (`partitionKeyOf`; BORROWED).
-    partition_key: ?[]const u8 = null,
-    has_cross_site_ancestor: bool = false,
-
-    fn interface(self: *Fetcher) update_fetch.Fetcher {
-        return .{ .ctx = self, .fetch = fetchOne, .wrap_policy = wrapPolicy };
-    }
-
-    fn fetchOne(ctx: *anyopaque, allocator: Allocator, url: []const u8, kind: script_fetch.ServiceWorkerResourceKind, bypass_http_cache: bool) error{ NetworkError, OutOfMemory }!script_fetch.ServiceWorkerResource {
-        const self: *Fetcher = @ptrCast(@alignCast(ctx));
-        const client = self.client;
-        return script_fetch.fetchServiceWorkerResource(allocator, url, .{
-            .kind = kind,
-            .bypass_http_cache = bypass_http_cache,
-            .origin = if (client) |c| c.origin orelse self.fallback_origin else self.fallback_origin,
-            .policy_container = if (client) |c| if (c.policy_container) |*p| p else null else null,
-            .cookie_jar = if (client) |c| c.cookie_jar else null,
-            .client_has_cross_site_ancestor = self.has_cross_site_ancestor,
-            .client_reach = if (client) |c| c.reach else .all,
-            .network = if (client) |c| c.network else self.networkOfManager(),
-            .blob_url_store = if (client) |c| c.blob_url_store else null,
-            .network_partition_key = self.partition_key,
-            .referrer = self.referrer,
-            .blocking = if (self.manager.job_link) |link| &link.blocking else null,
-        });
-    }
-
-    /// A Soft Update's job has no client: the Browser's own network.
-    fn networkOfManager(self: *Fetcher) ?*fetch.network.NetworkContext {
-        const scope = self.manager.scope orelse return null;
-        return scope.of(fetch.network.NetworkContext) catch null;
-    }
-
-    fn wrapPolicy(ctx: *anyopaque, allocator: Allocator, container: fetch.internal.PolicyContainer) ?*anyopaque {
-        _ = ctx;
-        var taken = container;
-        const box = allocator.create(PolicyBox) catch {
-            taken.deinit();
-            return null;
-        };
-        box.* = .{ .allocator = allocator, .container = taken };
-        return box;
-    }
-};
 
 // ============================================================================
 // Run Service Worker steps 7-9
@@ -308,6 +370,7 @@ const service_hooks: worker_host.ServiceHooks = .{
     .import_script = importScript,
     .module_fetched = moduleFetched,
     .devtools_attached = devtoolsAttached,
+    .devtools_closes = devtoolsCloses,
 };
 
 /// A DevTools session attached to the worker, or the last went (CDP worker
@@ -316,6 +379,12 @@ const service_hooks: worker_host.ServiceHooks = .{
 /// SetDevToolsAttached).
 fn devtoolsAttached(manager: *anyopaque, worker_id: u64, attached: bool) void {
     managerOf(manager).setDevToolsAttached(worker_id, attached);
+}
+
+/// A DevTools client closes the worker: an event that comes for it from now on is
+/// for the next one (Registry.workerStopping), whatever its thread still does.
+fn devtoolsCloses(manager: *anyopaque, worker_id: u64) void {
+    managerOf(manager).report(.{ .stopping = .{ .worker = worker_id } });
 }
 
 /// A module service worker's graph fetched `url` (a good response): kept in
@@ -621,9 +690,17 @@ fn fireMessage(manager: *Manager, realm: runtime.Context, global_scope: *runtime
     // 6.2.1. source: a service worker's own global posted it - the
     // ServiceWorker object of its worker here; a client - a new WindowClient
     // or Client representing it.
+    // The environment keeps the first (`RealmEnvironment.keep`); the second is
+    // held until the event has it.
+    var client_hold: ?engine.Owned = null;
+    defer if (client_hold) |hold| hold.release();
     const source = switch (message.source) {
         .service_worker => |info| try environment.workerObject(info),
-        .client => |*info| try environment.clientObject(info),
+        .client => |*info| client: {
+            const made = try environment.clientObject(info);
+            client_hold = made.hold;
+            break :client made.instance;
+        },
     };
     // 6.2.3. destination: the worker's global.
     // 6.2.4. StructuredDeserializeWithTransfer, its transferred ports
@@ -828,7 +905,7 @@ fn dispatchFetch(manager: *Manager, started: manager_mod.Started, fetch_dispatch
     worker_host.postServiceTask(manager.allocator, link, handle, .{ .run = FetchTask.run, .drop = FetchTask.drop, .data = task });
 }
 
-/// "If task is discarded, set handleFetchFailed to true": a network error,
+/// "If task is discarded, set handleFetchFailed to true" (`FetchDispatch.fail`),
 /// and the event reported done.
 fn fetchLost(fetch_dispatch: *manager_mod.FetchDispatch, done: fetch_event.FetchDone) void {
     fetch_dispatch.fail();

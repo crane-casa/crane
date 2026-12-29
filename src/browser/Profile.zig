@@ -54,6 +54,8 @@ pub const Profile = struct {
     /// Its profile directory (`Options.profile_dir`), OWNED by `allocator`;
     /// null: in memory.
     profile_dir: ?[]u8 = null,
+    /// `Options.send_wait_ms`.
+    send_wait_ms: u32,
 
     pub const Options = struct {
         /// Where the Profile's stores live (BrowserOptions.profile_dir: the
@@ -68,6 +70,11 @@ pub const Profile = struct {
         /// ask for the same, or Browser.init refuses them
         /// (error.ProfileTestUtilsDiffers), as with `profile_dir`.
         enable_test_utils: bool = false,
+        /// Whether it hears from the system that memory runs short
+        /// (platform.BrowserOptions.watches_memory). A test that says so itself wants no other word.
+        watches_memory: bool = true,
+        /// How long its end waits at most for what goes on without the page's process that asked for it (BrowserConfig.send_wait_ms).
+        send_wait_ms: u32 = 1000,
     };
 
     /// The version of the Crane that used the profile directory last, as it says
@@ -117,8 +124,11 @@ pub const Profile = struct {
         // entries - in its profile directory when it has one (B5c-1; the
         // platform locks it), else in memory - so every Browser of it reads
         // and writes the same data. Each Browser keeps its own platform
-        // state for its clock, its seed and its platform events.
-        const store_platform = html.platform_state.createWith(scope, &.{ .profile_dir = if (profile_dir) |dir| platform.Str.from(dir) else null }, no_events) catch |err| return switch (err) {
+        // state for its clock, its seed and its platform events. What it
+        // hears of the system's memory is for the Profile's thread, which
+        // is the scope's earlier supplement for that: it ends later.
+        const thread = try scope.of(profile_thread.ProfileThread);
+        const store_platform = html.platform_state.createWith(scope, &.{ .profile_dir = if (profile_dir) |dir| platform.Str.from(dir) else null, .watches_memory = options.watches_memory }, .{ .context = thread, .post = hearEvent }) catch |err| return switch (err) {
             // Another live Profile (or Browser) holds the profile directory.
             error.Busy => error.ProfileInUse,
             else => err,
@@ -133,7 +143,6 @@ pub const Profile = struct {
         // answer to memory pressure, apart from any Browser. Its HTTP cache
         // gives memory back there (`releaseMemory`), and the Profile heap's
         // pressure hook reports there.
-        const thread = try scope.of(profile_thread.ProfileThread);
         thread.on_pressure = .{ .context = scope, .call = releaseMemory };
         try thread.start(allocator);
         if (scope.existingHeapEngine()) |heap| heap.pressure_hook = .{ .context = thread, .call = profile_thread.ProfileThread.heapPressure };
@@ -188,7 +197,7 @@ pub const Profile = struct {
         // With a profile directory its HTTP cache keeps a disk level there,
         // attached when the first Browser's configuration makes the cache.
         (try scope.of(fetch.network.NetworkContext)).shareIn(store_platform, clear_site_data.clearerForProfile(scope), if (profile_dir != null) .{ .context = self, .attach = attachHttpCache } else null);
-        self.* = .{ .allocator = allocator, .scope = scope, .profile_dir = profile_dir };
+        self.* = .{ .allocator = allocator, .scope = scope, .profile_dir = profile_dir, .send_wait_ms = options.send_wait_ms };
         return self;
     }
 
@@ -197,9 +206,40 @@ pub const Profile = struct {
     /// Null: `config` names one, or asks for none.
     pub fn ofItsOwn(allocator: std.mem.Allocator, config: *@import("Browser.zig").BrowserConfig) !?*Profile {
         if (!config.own_profile or config.profile != null) return null;
-        const profile = try create(allocator, .{ .profile_dir = config.profile_dir, .enable_test_utils = config.enable_test_utils });
+        const profile = try create(allocator, .{ .profile_dir = config.profile_dir, .enable_test_utils = config.enable_test_utils, .send_wait_ms = config.send_wait_ms });
         config.profile = profile;
         return profile;
+    }
+
+    /// What `config` says of what is this process's where the Profile's pages are processes of
+    /// their own (GitHub #691): the network's configuration, which the first Browser of a Profile says as it
+    /// starts elsewhere, and the folder for downloads.
+    pub fn configureForProcesses(self: *Profile, config: @import("Browser.zig").BrowserConfig) !void {
+        switch (config.proxy) {
+            .system, .direct, .manual, .rules => {},
+            .pac, .autodetect => return error.NotSupported,
+        }
+        const network = try self.scope.of(fetch.network.NetworkContext);
+        try network.configureShared(@import("Browser.zig").Browser.networkOptions(config, null));
+        network.givesBackBy(.{ .context = self.scope, .release = releaseHeap });
+        // And the host's folder for what they download.
+        if (config.downloads) |own| try (try self.scope.of(html.downloads.Store)).setOwn(own, null);
+    }
+
+    /// What is free in the Profile's heap goes back to the system, as a Browser's loop has it do when it is idle
+    /// (event_loop.zig `decommitWhenIdle`): where the pages are elsewhere, what they load passes through here all the same,
+    /// and no loop does. On the network's thread (`NetworkContext.givesBackBy`), a millisecond long. False: there is more.
+    fn releaseHeap(context: ?*anyopaque) bool {
+        const scope: *runtime.BrowserScope = @ptrCast(@alignCast(context.?));
+        const heap = scope.existingHeapEngine() orelse return true;
+        const began = platform.monotonicNow().ns;
+        const now_ms: u32 = @truncate(began / std.time.ns_per_ms);
+        heap.setNow(now_ms);
+        while (true) {
+            const result = heap.decommitSharedAged(now_ms, runtime.heap.decommit_age_ms);
+            if (!result.more) return result.next_due_ms == null;
+            if (platform.monotonicNow().ns - began >= std.time.ns_per_ms) return false;
+        }
     }
 
     /// Whether `dir` names this Profile's own profile directory: a Browser
@@ -235,13 +275,33 @@ pub const Profile = struct {
         };
     }
 
-    /// The store platform's sink: a Profile has no event loop, and nothing
-    /// it stores observes platform events (memory pressure goes to each
-    /// Browser's own platform state).
-    fn ignoreEvent(context: ?*anyopaque, event: *const platform.PlatformEvent) callconv(.c) void {
-        _ = .{ context, event };
+    /// The store platform's sink: a Profile has no event loop, and of the platform's events
+    /// only the system's memory is its business. (A Browser that is not a page's process hears
+    /// it from its own platform state as well, and tells the thread too.) The platform's thread.
+    fn hearEvent(context: ?*anyopaque, event: *const platform.PlatformEvent) callconv(.c) void {
+        const thread: *profile_thread.ProfileThread = @ptrCast(@alignCast(context.?));
+        if (event.kind == .memory_pressure) thread.systemPressure(event.memory_pressure);
     }
-    const no_events: platform.EventSink = .{ .context = null, .post = ignoreEvent };
+
+    /// Who hears that the system's memory runs short, on any thread (ProfileThread.hearPressure).
+    pub const PressureHearer = profile_thread.ProfileThread.OnPressure;
+
+    pub fn hearPressure(self: *Profile, hearer: PressureHearer) std.mem.Allocator.Error!void {
+        return self.ownThread().hearPressure(hearer);
+    }
+
+    pub fn unhearPressure(self: *Profile, hearer: PressureHearer) void {
+        self.ownThread().unhearPressure(hearer);
+    }
+
+    /// Memory.simulatePressureNotification, for a Profile whose pages are other processes.
+    pub fn simulatePressure(self: *Profile, level: platform.MemoryPressureLevel) void {
+        self.ownThread().simulatePressure(level);
+    }
+
+    fn ownThread(self: *Profile) *profile_thread.ProfileThread {
+        return self.scope.existing(profile_thread.ProfileThread) orelse invariant.fail(@src(), "a Profile is made with its thread");
+    }
 
     /// One more holder: a Browser made with this Profile (Browser.init).
     pub fn retain(self: *Profile) void {
@@ -296,6 +356,8 @@ pub const Profile = struct {
                 .some => registry.joinThoseThatEnd(),
             }
         }
+        // What pages' processes have left to it goes: a beacon of a page that a client closed with its context (GitHub #691, #1549).
+        if (self.scope.existing(fetch.network.NetworkContext)) |network| network.sendKept(self.send_wait_ms);
         // Its thread next: no commit runs from here, and a timer still
         // armed is dropped - the flush below writes what it would have - and
         // so is a worker's end it had not run yet.

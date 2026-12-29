@@ -28,6 +28,9 @@
 //! remaining locks and requests" - removes every one of them before the
 //! Client goes, so no entry outlives the Client it names.
 //!
+//! Where each page has a process of its own, the lock managers are the browser's process's,
+//! and a page's Registry has its environments alone (`away`, away.zig; GitHub #691).
+//!
 //! Stated deviations:
 //! - Termination is per environment (realm), not per agent: a document's
 //!   unloading cleanup ends ITS requests and locks, not those of the
@@ -44,6 +47,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const LockChannel = @import("away.zig").LockChannel;
+const longest_name = @import("away.zig").longest_name;
 
 /// A lock's or a request's mode (section 2.3).
 pub const Mode = enum { shared, exclusive };
@@ -83,17 +88,26 @@ pub const Delivery = struct {
     deinit: *const fn (ctx: *anyopaque) void,
     /// Another environment contends for a lock this environment holds: a
     /// request that cannot be granted now would wait behind it, or a query
-    /// lists it. If the back/forward cache keeps this environment's page -
-    /// its document's, or the page that keeps this worker suspended - doom
-    /// that page (dom.bfcache.doomRealms: it is never restored again), ask
-    /// for its eviction - which ends the environment - and return true: a
-    /// request's contention then breaks the lock at once (`contend`). False
-    /// when the page is shown, or is being restored - or is between its
+    /// lists it, `name` its name. If the back/forward cache keeps this
+    /// environment's page - its document's, or the page that keeps this
+    /// worker suspended - doom that page (dom.bfcache.doomRealms: it is never
+    /// restored again), ask for its eviction - which ends the environment -
+    /// and return `breaks`: a request's contention then breaks the lock at
+    /// once (`contend`). `stays` when the page is shown, or is being restored - or is between its
     /// store steps and the cache's store, when the cache's store asks again
     /// (`contendWaiting`). Runs on any thread,
     /// with the registry's lock held: the same rules as `post`. Null: an
     /// environment that is never kept with a lock.
-    contention: ?*const fn (ctx: *anyopaque) bool = null,
+    contention: ?*const fn (ctx: *anyopaque, name: []const u8) Contention = null,
+};
+
+/// What becomes of a lock that another environment contends for (`Delivery.contention`).
+pub const Contention = enum {
+    stays,
+    /// Its page is doomed: it breaks at once.
+    breaks,
+    /// Its environment is another process's, which says it (`Registry.contentionAnswered`).
+    asked,
 };
 
 /// The length of a clientId: a UUID's string form.
@@ -101,6 +115,8 @@ pub const client_id_len = 36;
 
 /// One environment's side of the lock managers.
 pub const Client = struct {
+    /// This registry's number for it: what `away` calls it.
+    number: u32,
     /// The environment (its realm). Compared, never dereferenced here.
     environment: *const anyopaque,
     /// The environment's LockManager object, handed back by `clientOf`.
@@ -140,6 +156,23 @@ const Manager = struct {
     /// "Each lock manager has a lock request queue map": resource name (an
     /// owned copy, the key) to its queue, in the order the queues were made.
     queues: std.StringArrayHashMapUnmanaged(Queue) = .empty,
+    /// Requests with ifAvailable that are grantable or not by what holders in other processes
+    /// say (`Contention.asked`), in the order made.
+    asked: std.ArrayListUnmanaged(Asked) = .empty,
+};
+
+const Asked = struct {
+    entry: Entry,
+    /// Who has not said it yet.
+    holders: std.ArrayListUnmanaged(*const Client),
+
+    fn hasAnswer(self: *Asked, client: *const Client) void {
+        // (Once for each lock of that name that it holds.)
+        var i: usize = 0;
+        while (i < self.holders.items.len) {
+            if (self.holders.items[i] == client) _ = self.holders.swapRemove(i) else i += 1;
+        }
+    }
 };
 
 /// One lock or request as "snapshot the lock state" lists it: the
@@ -164,9 +197,24 @@ pub const Snapshot = struct {
     }
 };
 
-fn freeInfos(allocator: Allocator, infos: []Info) void {
+pub fn freeInfos(allocator: Allocator, infos: []Info) void {
     for (infos) |info| allocator.free(info.name);
     allocator.free(infos);
+}
+
+/// OWNED: `freeInfos`.
+pub fn copyInfos(allocator: Allocator, infos: []const Info) Allocator.Error![]Info {
+    const copies = try allocator.alloc(Info, infos.len);
+    var made: usize = 0;
+    errdefer {
+        for (copies[0..made]) |info| allocator.free(info.name);
+        allocator.free(copies);
+    }
+    for (copies, infos) |*copy, info| {
+        copy.* = .{ .name = try allocator.dupe(u8, info.name), .mode = info.mode, .client_id = info.client_id };
+        made += 1;
+    }
+    return copies;
 }
 
 /// What `request` takes from the LockOptions (validated by the caller:
@@ -207,6 +255,14 @@ pub const Registry = struct {
     clients: std.ArrayListUnmanaged(*Client) = .empty,
     /// Storage key (an owned copy, the key) to its lock manager.
     managers: std.StringArrayHashMapUnmanaged(*Manager) = .empty,
+    last_client: u32 = 0,
+    last_space: u28 = 0,
+    /// The lock managers are another process's: what is asked of them goes there, and
+    /// `managers` stays empty. Set before the first Client. BORROWED: there as long as a
+    /// Client is.
+    away: ?@import("ipc").Only(*LockChannel) = null,
+    /// With `away`: the requests that nothing has been heard of yet, and whose they are.
+    waiting: std.AutoArrayHashMapUnmanaged(u64, *const Client) = .empty,
 
     pub fn init(allocator: Allocator) Registry {
         var seed: u64 = 0;
@@ -220,6 +276,11 @@ pub const Registry = struct {
         for (self.managers.keys(), self.managers.values()) |key, manager| {
             for (manager.held.items) |entry| self.allocator.free(entry.name);
             manager.held.deinit(self.allocator);
+            for (manager.asked.items) |*asked| {
+                self.allocator.free(asked.entry.name);
+                asked.holders.deinit(self.allocator);
+            }
+            manager.asked.deinit(self.allocator);
             for (manager.queues.keys(), manager.queues.values()) |name, *queue| {
                 for (queue.items) |entry| self.allocator.free(entry.name);
                 queue.deinit(self.allocator);
@@ -230,6 +291,7 @@ pub const Registry = struct {
             self.allocator.free(key);
         }
         self.managers.deinit(self.allocator);
+        self.waiting.deinit(self.allocator);
         for (self.clients.items) |client| self.destroyClient(client);
         self.clients.deinit(self.allocator);
     }
@@ -271,7 +333,9 @@ pub const Registry = struct {
         self.lock();
         defer self.unlock();
         try self.clients.ensureUnusedCapacity(self.allocator, 1);
+        self.last_client += 1;
         client.* = .{
+            .number = self.last_client,
             .environment = environment,
             .owner = owner,
             .id = id orelse self.randomUuid(),
@@ -279,7 +343,16 @@ pub const Registry = struct {
             .delivery = delivery,
         };
         self.clients.appendAssumeCapacity(client);
+        if (self.away) |away| away.register(client);
         return client;
+    }
+
+    /// A number for a page's process, for its requests' ids to be its own (`requestAs`).
+    pub fn newSpace(self: *Registry) u28 {
+        self.lock();
+        defer self.unlock();
+        self.last_space += 1;
+        return self.last_space;
     }
 
     /// The Client registered for `environment`, if any.
@@ -313,6 +386,13 @@ pub const Registry = struct {
     fn terminateLocked(self: *Registry, client: *Client) void {
         if (client.ended) return;
         client.ended = true;
+        if (self.away) |away| {
+            var at: usize = 0;
+            while (at < self.waiting.count()) {
+                if (self.waiting.values()[at] == client) self.waiting.swapRemoveAt(at) else at += 1;
+            }
+            return away.gone(client);
+        }
         const key = client.storage_key orelse return;
         const manager = self.managers.get(key) orelse return;
         // "1. For each lock request request with agent equal to agent: abort
@@ -328,9 +408,17 @@ pub const Registry = struct {
                 } else i += 1;
             }
         }
+        var i: usize = 0;
+        while (i < manager.asked.items.len) {
+            if (manager.asked.items[i].entry.client == client) {
+                var asked = manager.asked.orderedRemove(i);
+                self.allocator.free(asked.entry.name);
+                asked.holders.deinit(self.allocator);
+            } else i += 1;
+        }
         // "2. For each lock lock with agent equal to agent: release the lock
         // lock."
-        var i: usize = 0;
+        i = 0;
         while (i < manager.held.items.len) {
             if (manager.held.items[i].client == client) {
                 const entry = manager.held.orderedRemove(i);
@@ -341,6 +429,7 @@ pub const Registry = struct {
         // their queue: process every queue now (an unchanged one grants
         // nothing new).
         self.processAllQueues(manager);
+        self.settleAsked(manager, client, null);
     }
 
     /// `client`'s environment is gone: terminate it, then forget it. Its
@@ -378,21 +467,42 @@ pub const Registry = struct {
     pub fn request(self: *Registry, client: *Client, name: []const u8, options: RequestOptions) Error!u64 {
         self.lock();
         defer self.unlock();
+        const id = self.next_id;
+        if (self.away) |away| {
+            if (client.ended) return error.Ended;
+            if (client.storage_key == null) return error.NoLockManager;
+            if (name.len > longest_name) return error.OutOfMemory;
+            try self.waiting.put(self.allocator, id, client);
+            away.request(client, id, name, options);
+        } else try self.requestLocked(client, id, name, options);
+        self.next_id += 1;
+        return id;
+    }
+
+    /// `request` with the id that the caller has for it: another process's page, whose ids are
+    /// in a space of its own (`newSpace`).
+    pub fn requestAs(self: *Registry, client: *Client, id: u64, name: []const u8, options: RequestOptions) Error!void {
+        self.lock();
+        defer self.unlock();
+        return self.requestLocked(client, id, name, options);
+    }
+
+    fn requestLocked(self: *Registry, client: *Client, id: u64, name: []const u8, options: RequestOptions) Error!void {
         if (client.ended) return error.Ended;
         const key = client.storage_key orelse return error.NoLockManager;
         const manager = try self.managerOf(key);
-        const id = self.next_id;
-        self.next_id += 1;
 
         // "3.1 Let queueMap be manager's lock request queue map." "3.3 Let
         // held be manager's held lock set."
         if (!options.steal) {
+            var asked: std.ArrayListUnmanaged(*const Client) = .empty;
+            defer asked.deinit(self.allocator);
             // A request that cannot be granted now contends with the
             // holders of `name`: the lock of one whose page the back/forward
             // cache keeps breaks at once, and the page leaves the cache
             // (`contend`); the requests already waiting for it come first.
             if (!newRequestGrantable(manager, name, options.mode)) {
-                if (contend(self, manager, name)) self.processQueue(manager, name);
+                if (contend(self, manager, name, &asked)) self.processQueue(manager, name);
             }
             // "3.5.1 If ifAvailable is true and request is not grantable,
             // then enqueue the following steps on callback's relevant
@@ -400,8 +510,13 @@ pub const Registry = struct {
             // null, resolve promise with the result." The request is not in
             // the queue, so it is grantable only when the queue is empty.
             if (options.if_available and !newRequestGrantable(manager, name, options.mode)) {
-                client.delivery.post(client.delivery.ctx, .{ .kind = .not_granted, .id = id });
-                return id;
+                if (asked.items.len == 0) return client.delivery.post(client.delivery.ctx, .{ .kind = .not_granted, .id = id });
+                // Holders in other processes say it (`contentionAnswered`).
+                const its_name = try self.allocator.dupe(u8, name);
+                errdefer self.allocator.free(its_name);
+                try manager.asked.append(self.allocator, .{ .entry = .{ .id = id, .client = client, .name = its_name, .mode = options.mode }, .holders = asked });
+                asked = .empty;
+                return;
             }
         }
 
@@ -435,7 +550,73 @@ pub const Registry = struct {
         }
         // "3.6 Process the lock request queue queue."
         self.processQueue(manager, name);
-        return id;
+    }
+
+    /// The environment of `client`, which holds a lock named `name`, has said what becomes of
+    /// it (`Contention.asked`): its page is doomed and the lock `breaks`, or it stays.
+    pub fn contentionAnswered(self: *Registry, client: *const Client, name: []const u8, breaks: bool) void {
+        self.lock();
+        defer self.unlock();
+        const manager = self.managers.get(client.storage_key orelse return) orelse return;
+        if (breaks) {
+            var i: usize = 0;
+            while (i < manager.held.items.len) {
+                const held = manager.held.items[i];
+                if (held.client == client and std.mem.eql(u8, held.name, name)) {
+                    _ = manager.held.orderedRemove(i);
+                    self.allocator.free(held.name);
+                } else i += 1;
+            }
+            self.processQueue(manager, name);
+        }
+        self.settleAsked(manager, client, name);
+    }
+
+    /// The requests with ifAvailable that wait for what `client` says of its locks named `name`
+    /// (null: it has none any more) have it, and are granted or not once nobody else is to say
+    /// it.
+    fn settleAsked(self: *Registry, manager: *Manager, client: *const Client, name: ?[]const u8) void {
+        var i: usize = 0;
+        while (i < manager.asked.items.len) {
+            const waits = &manager.asked.items[i];
+            if (name == null or std.mem.eql(u8, waits.entry.name, name.?)) waits.hasAnswer(client);
+            if (waits.holders.items.len > 0) {
+                i += 1;
+                continue;
+            }
+            var settled = manager.asked.orderedRemove(i);
+            settled.holders.deinit(self.allocator);
+            const entry = settled.entry;
+            const delivery = entry.client.delivery;
+            const is_held = if (newRequestGrantable(manager, entry.name, entry.mode)) if (manager.held.append(self.allocator, entry)) true else |_| false else false;
+            if (!is_held) self.allocator.free(entry.name);
+            delivery.post(delivery.ctx, .{ .kind = if (is_held) .granted else .not_granted, .id = entry.id });
+        }
+    }
+
+    /// With `away`: `event` has happened to a request of the Client `number`.
+    pub fn happened(self: *Registry, number: u32, event: Event) void {
+        self.lock();
+        defer self.unlock();
+        const client = self.numbered(number) orelse return;
+        // One that was aborted meanwhile is no more: `abort` has said so there.
+        if (event.kind != .stolen and !self.waiting.swapRemove(event.id)) return;
+        client.delivery.post(client.delivery.ctx, event);
+    }
+
+    /// With `away`: another page wants a lock named `name` that the Client `number` holds.
+    pub fn contended(self: *Registry, number: u32, name: []const u8) void {
+        self.lock();
+        defer self.unlock();
+        const away = self.away orelse return;
+        const client = self.numbered(number) orelse return;
+        const becomes: Contention = if (client.delivery.contention) |hook| hook(client.delivery.ctx, name) else .stays;
+        away.contentionAnswer(client, name, becomes == .breaks);
+    }
+
+    fn numbered(self: *const Registry, number: u32) ?*Client {
+        for (self.clients.items) |client| if (client.number == number) return client;
+        return null;
     }
 
     /// Section 4.2 "release the lock" for the lock `id`: it leaves the held
@@ -444,6 +625,7 @@ pub const Registry = struct {
     pub fn release(self: *Registry, id: u64) void {
         self.lock();
         defer self.unlock();
+        if (self.away) |away| return away.release(id);
         for (self.managers.values()) |manager| {
             for (manager.held.items, 0..) |entry, i| {
                 if (entry.id != id) continue;
@@ -465,6 +647,11 @@ pub const Registry = struct {
     pub fn abort(self: *Registry, id: u64) bool {
         self.lock();
         defer self.unlock();
+        if (self.away) |away| {
+            if (!self.waiting.swapRemove(id)) return false;
+            away.abort(id);
+            return true;
+        }
         for (self.managers.values()) |manager| {
             for (manager.queues.values()) |*queue| {
                 for (queue.items, 0..) |entry, i| {
@@ -485,6 +672,7 @@ pub const Registry = struct {
     /// copies in `allocator`. Pending requests are listed queue by queue, in
     /// queue order; held locks in the order they were granted.
     pub fn snapshot(self: *Registry, client: *Client, allocator: Allocator) Error!Snapshot {
+        if (self.away) |away| return if (client.storage_key == null) error.NoLockManager else away.snapshot(client, allocator);
         self.lock();
         defer self.unlock();
         const key = client.storage_key orelse return error.NoLockManager;
@@ -605,6 +793,7 @@ pub const Registry = struct {
     pub fn contendWaiting(self: *Registry) void {
         self.lock();
         defer self.unlock();
+        if (self.away) |away| return away.stored();
         for (self.managers.values()) |manager| {
             var i: usize = 0;
             while (i < manager.queues.count()) {
@@ -612,7 +801,7 @@ pub const Registry = struct {
                 const name = manager.queues.keys()[i];
                 const queue = manager.queues.values()[i];
                 if (queue.items.len > 0 and !heldAllows(manager, name, queue.items[0].mode)) {
-                    if (contend(self, manager, name)) self.processQueue(manager, name);
+                    if (contend(self, manager, name, null)) self.processQueue(manager, name);
                 }
                 // An emptied queue left the map: the next one is at `i` now.
                 if (manager.queues.count() == before) i += 1;
@@ -692,7 +881,9 @@ pub const Registry = struct {
 /// without waiting (all three). Together that is Chrome's shipping
 /// behaviour, which this is. The page's not restored reason is Chrome's
 /// "weblocks-contention": HTML's list has none for it.
-fn contend(self: *Registry, manager: *Manager, name: []const u8) bool {
+///
+/// `asked`, where there is one, gets each holder that says it later.
+fn contend(self: *Registry, manager: *Manager, name: []const u8, asked: ?*std.ArrayListUnmanaged(*const Client)) bool {
     var broke = false;
     var i: usize = 0;
     while (i < manager.held.items.len) {
@@ -705,7 +896,10 @@ fn contend(self: *Registry, manager: *Manager, name: []const u8) bool {
             i += 1;
             continue;
         };
-        if (!hook(entry.client.delivery.ctx)) {
+        const becomes = hook(entry.client.delivery.ctx, name);
+        if (becomes != .breaks) {
+            // (No memory to wait for it: the lock stays.)
+            if (becomes == .asked) if (asked) |list| list.append(self.allocator, entry.client) catch {};
             i += 1;
             continue;
         }
@@ -722,7 +916,7 @@ fn contend(self: *Registry, manager: *Manager, name: []const u8) bool {
 fn notifyHolders(manager: *Manager) void {
     for (manager.held.items) |entry| {
         const hook = entry.client.delivery.contention orelse continue;
-        _ = hook(entry.client.delivery.ctx);
+        _ = hook(entry.client.delivery.ctx, entry.name);
     }
 }
 

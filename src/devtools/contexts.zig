@@ -252,6 +252,34 @@ pub fn makeWorldsAgain(bc: *frames.BrowsingContext, main: runtime.Context) void 
 /// realms made known (`Runtime.executionContextCreated`). Asked by the LAST
 /// session on the tab only.
 pub fn afterCommit(session: *const PageSession, bc: *frames.BrowsingContext) void {
+    if (frames.mainRealmOf(bc)) |main| if (waits(session.side.?, main, bc)) return;
+    registerNavigable(session, bc);
+}
+
+/// Whether `main`, the realm of `bc`'s first document, waits for the engine, and so does
+/// what the inspector is told of it: Blink tells its own of a context as it makes one
+/// (LocalWindowProxy::Initialize). What asks for the realm later makes it known
+/// (BrowsingContext.touchedByScript). A client that has Runtime enabled in the tab has every
+/// context made at once, as in Blink (V8InspectorClient::beginEnsureAllContextsInGroup:
+/// Settings::SetForceMainWorldInitialization).
+fn waits(side: *const BrowserSide, main: runtime.Context, bc: *frames.BrowsingContext) bool {
+    if (!main.waitsForEngine()) {
+        // The document of a page has come in its place.
+        if (bc.parent == null) bc.inspector_pending = false;
+        return false;
+    }
+    const tab = bc.getTop().id;
+    for (side.sessions.items) |session| if (session.tab == tab and session.states.Runtime.enabled) return false;
+    bc.inspector_pending = true;
+    return true;
+}
+
+/// A command of `session`'s for the inspector may need a context that it does not name: V8
+/// takes the one that it knows for the tab's page, `bc`'s, which is made known first if it
+/// waits.
+pub fn registerWaiting(session: *const PageSession, bc: *frames.BrowsingContext) void {
+    if (!bc.inspector_pending) return;
+    bc.inspector_pending = false;
     registerNavigable(session, bc);
 }
 
@@ -281,7 +309,7 @@ fn showAgainLive(session: *PageSession, bc: *frames.BrowsingContext) void {
         runtime_domain.goOnIn(session, groupOf(session));
     } else if (isEdgeSession(session, .first)) engine.inspectorResetGroup(agent, groupOf(session));
     if (!isEdgeSession(session, .last)) return;
-    registerShown(session.side.?.token, bc);
+    registerShown(session.side.?, bc);
     if (turn.left != turn.shown and !turn.left_is_kept) engine.inspectorResetGroup(agent, host_bridge.Browser.inspectorGroup(session.tab, turn.left));
 }
 
@@ -364,7 +392,7 @@ fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milesto
         const turn = turnOf(browser, tab);
         if (!turn.left_is_kept) engine.inspectorResetGroup(agent, host_bridge.Browser.inspectorGroup(tab, turn.left));
         // The frames of a page that is shown again too, if they are not known.
-        if (committed.restored) return registerShown(side.token, bc);
+        if (committed.restored) return registerShown(side, bc);
     } else if (milestone.navigation_id == 0) {
         // A child's initial about:blank: made known when script reaches it
         // (`onServedTouch`), as page.zig marks it for a tab with sessions.
@@ -372,15 +400,17 @@ fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milesto
         return;
     }
     const main = frames.mainRealmOf(bc) orelse return;
+    if (waits(side, main, bc)) return;
     _ = registerWithToken(side.token, main, bc);
 }
 
 /// Every realm of the page in `bc`, its frames' and their worlds', made known.
-fn registerShown(token: u64, bc: *frames.BrowsingContext) void {
-    registerOne(token, bc);
+fn registerShown(side: *const BrowserSide, bc: *frames.BrowsingContext) void {
+    if (frames.mainRealmOf(bc)) |main| if (waits(side, main, bc)) return;
+    registerOne(side.token, bc);
     for (bc.children.items) |child| {
         if (child.is_closed or child.active_window == null or child.inspector_pending) continue;
-        registerShown(token, child);
+        registerShown(side, child);
     }
 }
 
@@ -446,7 +476,7 @@ fn onServedLive(side: *const BrowserSide) void {
         if (bc.parent != null or bc.is_closed or bc.active_window == null) continue;
         // The page has a record now: the next commit asks what becomes of it.
         if (records) |r| _ = r.loaderOf(bc);
-        registerShown(side.token, bc);
+        registerShown(side, bc);
     }
 }
 

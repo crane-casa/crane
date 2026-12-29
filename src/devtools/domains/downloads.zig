@@ -103,7 +103,7 @@ pub fn changed(server: *Server, context: *targets.Context, change: *const Change
             break;
         };
         state.known.append(server.allocator, .{ .guid = told.guid[0..36].*, .group = context.group().id, .context = context, .total = told.total }) catch {};
-        const frame = ids.frameId(context.side.token, told.navigable);
+        const frame = ids.frameId(context.side.token, if (server.isIts(context, told.tab, told.navigable)) told.navigable else 0);
         for (server.sessions.items) |session| if (session.download_events) session.emit(B.downloadWillBegin, .{
             .frameId = frame.slice(),
             .guid = told.guid,
@@ -184,6 +184,24 @@ pub fn setDownloadBehavior(session: *Session, params: B.setDownloadBehavior.Para
     try say(session, context, .{ .folder = folder, .by = session.id.text, .what = .{ .ask = behavior } }, .{ .link = reply.link, .id = reply.id });
 }
 
+/// Page.setDownloadBehavior on the session of a page that is a process of its own (GitHub #691):
+/// Browser.setDownloadBehavior for its context (domains/page.zig has it for a page of this one).
+pub const DevtoolsThread = struct {
+    const P = protocol.Page;
+
+    pub fn setDownloadBehavior(session: *Session, params: P.setDownloadBehavior.Params) !P.setDownloadBehavior.Result {
+        const saves = params.behavior == .allow;
+        if (saves and params.downloadPath == null) return session.failWithCode(.invalid_params, "downloadPath not provided");
+        const target = session.target orelse return session.fail("Target is closing");
+        try say(session, target.context.group(), .{ .folder = if (saves) params.downloadPath.? else "", .by = session.id.text, .what = .{ .ask = switch (params.behavior) {
+            .default => null,
+            .deny => .deny,
+            .allow => .allow,
+        } } }, null);
+        return .{};
+    }
+};
+
 const save_downloads = "Browser._craneSaveDownloads";
 
 /// dispatch.zig's raw entry of the Browser domain, for Browser._craneSaveDownloads.
@@ -209,7 +227,7 @@ fn saveDownloads(session: *Session, arena: Allocator, command: *const json_rpc.C
 
 /// `session` has it that way in `context` until it ends. `answer` is the caller's still on an
 /// error.
-fn say(session: *Session, context: *targets.Context, said: Said, answer: Answer) error{OutOfMemory}!void {
+fn say(session: *Session, context: *targets.Context, said: Said, answer: ?Answer) error{OutOfMemory}!void {
     const server: *Server = @ptrCast(@alignCast(session.server));
     for (session.download_contexts.items) |one| {
         if (one.eql(context.id.slice())) break;
@@ -309,11 +327,12 @@ const Said = struct {
 };
 
 /// Cancel a download, on the thread of the Browser that it is in.
-const CancelTask = struct {
+pub const CancelTask = struct {
     side: *browser_side.BrowserSide,
     guid: [36]u8,
 
-    fn post(side: *browser_side.BrowserSide, guid: [36]u8) error{OutOfMemory}!void {
+    pub fn post(side: *browser_side.BrowserSide, guid: [36]u8) error{OutOfMemory}!void {
+        if (side.remote) |remote| return remote.tell(.{ .cancel_download = guid }) catch {};
         const task = try side.allocator.create(CancelTask);
         task.* = .{ .side = side.retain(), .guid = guid };
         _ = host_bridge.postSessionMessage(side.host, task, run, drop);

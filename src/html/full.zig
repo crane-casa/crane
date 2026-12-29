@@ -231,6 +231,7 @@ pub const platform_state = @import("platform_state.zig");
 /// IntersectionObserver and ResizeObserver ask (GitHub #281, #320).
 pub const layout_reads = @import("layout_reads.zig");
 pub const relevant_contents = @import("relevant_contents.zig");
+pub const scroll_snap = @import("scroll_snap.zig");
 pub const scrolling = @import("scrolling.zig");
 pub const visible_area = @import("visible_area.zig");
 /// What is next to an element in a direction (GitHub #223).
@@ -273,6 +274,9 @@ pub const structure_commands = @import("structure_commands.zig");
 /// A target object's map of animation frame callbacks (HTML 8.12), a Document's and a worker's.
 pub const animation_frame_callbacks = @import("animation_frame_callbacks.zig");
 pub const worker_host = @import("worker_host.zig");
+/// Shared workers where each page has a process of its own.
+pub const shared_workers_away = @import("shared_workers_away.zig");
+pub const worker_processes = @import("worker_processes.zig");
 pub const WorkerHost = worker_host.WorkerHost;
 
 /// The worker host's DevTools hook (CDP worker targets): the door DevTools

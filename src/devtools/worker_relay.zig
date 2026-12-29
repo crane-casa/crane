@@ -48,6 +48,7 @@ const fetch_domain = @import("domains/fetch.zig");
 const ids = @import("ids.zig");
 const fetch = @import("fetch");
 const AgentFetches = fetch.algorithms.AgentFetches;
+const RemoteRenderer = @import("remote_renderer.zig").RemoteRenderer;
 
 const log = std.log.scoped(.devtools);
 
@@ -66,6 +67,12 @@ pub const WorkerEvent = union(enum) {
     run_if_waiting: struct { relay: *WorkerRelay, session_id: [32]u8 },
     /// The worker is ending: its sessions detach, its target goes.
     destroyed: *WorkerRelay,
+    /// The sessions of a page of another process hear what becomes of the script of a
+    /// shared worker that it made in this one (GitHub #691). `params` is OWNED by the event.
+    page_hears: struct { page: inspection.PageElsewhere, event: ScriptEvent, params: []u8 },
+
+    /// Of a script's request, in its owner's sessions (worker_fetch_observer.zig `scriptAsked`).
+    pub const ScriptEvent = enum { request_will_be_sent, loading_failed };
 
     /// The event will not be handled (the server's inbox closed): what it
     /// carries goes. A hold no session took is released - a held worker
@@ -80,6 +87,7 @@ pub const WorkerEvent = union(enum) {
             },
             .run_if_waiting => |e| e.relay.release(),
             .destroyed => |relay| relay.release(),
+            .page_hears => |e| allocator.free(e.params),
         }
     }
 };
@@ -271,12 +279,12 @@ pub const WorkerDoor = struct {
 
     /// Devtools thread: the sessions that will wait for new workers, as now
     /// counted. A tab missing from `tabs` has none.
-    pub fn setWaiters(self: *WorkerDoor, tabs: []const TabWaiters, shared: u32, service: u32, origins: []const []const u8) void {
+    pub fn setWaiters(self: *WorkerDoor, waiters: Waiters) void {
         self.lock();
         defer self.unlock();
         if (self.closed) return;
         self.clearOrigins();
-        for (origins) |origin| {
+        for (waiters.origins) |origin| {
             if (self.origin_waiters.getPtr(origin)) |count| {
                 count.* += 1;
                 continue;
@@ -286,7 +294,7 @@ pub const WorkerDoor = struct {
             self.origin_waiters.put(self.allocator, key, 1) catch self.allocator.free(key);
         }
         self.tab_waiters.clearRetainingCapacity();
-        for (tabs) |t| {
+        for (waiters.tabs) |t| {
             const entry = self.tab_waiters.getOrPut(self.allocator, t.tab) catch {
                 // No memory: this tab's new workers start unheld - their
                 // sessions are told waitingForDebugger false, as is true.
@@ -294,9 +302,25 @@ pub const WorkerDoor = struct {
             };
             entry.value_ptr.* = if (entry.found_existing) entry.value_ptr.* + t.count else t.count;
         }
-        self.shared_waiters = shared;
-        self.service_waiters = service;
+        self.shared_waiters = waiters.shared;
+        self.service_waiters = waiters.service;
     }
+
+    /// The sessions that will wait for a new worker: a dedicated one's by its tab, a service
+    /// worker's by the origin of their pages too. A tab may be there more than once, and an origin.
+    pub const Waiters = struct {
+        tabs: []const TabWaiters = &.{},
+        shared: u32 = 0,
+        service: u32 = 0,
+        origins: []const []const u8 = &.{},
+
+        /// For who tells another process of them: whether they are the ones that it has.
+        pub fn hash(self: Waiters) u64 {
+            var hasher: std.hash.Wyhash = .init(0);
+            std.hash.autoHashStrat(&hasher, self, .DeepRecursive);
+            return hasher.final();
+        }
+    };
 
     pub const TabWaiters = struct { tab: u64, count: u32 };
 
@@ -423,6 +447,13 @@ pub const WorkerDoor = struct {
         return target.text;
     }
 
+    /// `WorkerEvent.page_hears`. `params` is taken, this allocator's. Any thread.
+    pub fn tellPage(self: *WorkerDoor, page: inspection.PageElsewhere, event: WorkerEvent.ScriptEvent, params: []u8) void {
+        self.lock();
+        defer self.unlock();
+        if (!self.postLocked(.{ .page_hears = .{ .page = page, .event = event, .params = params } })) self.allocator.free(params);
+    }
+
     /// The relay `id`, retained for the caller, while its worker runs. Any
     /// thread.
     pub fn relayOf(self: *WorkerDoor, id: u64) ?*WorkerRelay {
@@ -439,6 +470,10 @@ pub const WorkerRelay = struct {
     refs: std.atomic.Value(u32) = .init(1),
     /// A reference.
     door: *WorkerDoor,
+    /// The page's process that the worker is in (GitHub #691), which knows it by `id`: this
+    /// is the browser's record of it, with no link and nothing in its channel, and what
+    /// is posted to a worker is said there. A reference. Set by who makes the record.
+    remote: ?@import("ipc").Only(*RemoteRenderer) = null,
     /// Set by the door as it opens the relay.
     id: u64 = 0,
     kind: inspection.Kind,
@@ -447,6 +482,8 @@ pub const WorkerRelay = struct {
     /// worker's creator's frame, which its script's held request names
     /// (worker_fetch_observer frameIdOf).
     frame: u64,
+    /// A shared worker's creator, where that is a page of another process.
+    elsewhere: ?inspection.PageElsewhere = null,
     parent: u64,
     /// The URL the worker was made with. OWNED.
     script_url: []u8,
@@ -476,6 +513,7 @@ pub const WorkerRelay = struct {
     /// The worker's inspector channel. A reference (the relay made it).
     channel: *runtime.TaskSink,
     attached_changed: ?inspection.AttachedChanged,
+    closes: ?inspection.Closes = null,
     /// The worker's DevTools override record: its sessions' Network and
     /// Emulation commands write it (domains/worker_network.zig). The
     /// worker's thread only.
@@ -540,6 +578,7 @@ pub const WorkerRelay = struct {
             .kind = opening.kind,
             .tab = opening.tab,
             .frame = opening.frame,
+            .elsewhere = opening.elsewhere,
             .parent = opening.parent,
             .script_url = url,
             .link = opening.link.retain(),
@@ -547,7 +586,37 @@ pub const WorkerRelay = struct {
             .owner_network = opening.network,
             .channel = channel,
             .attached_changed = opening.attached_changed,
+            .closes = opening.closes,
             .overrides = opening.overrides,
+        };
+        return self;
+    }
+
+    /// The record of a worker of `remote`'s process, which it calls `id` there.
+    pub fn createRemote(door: *WorkerDoor, remote: *RemoteRenderer, id: u64, kind: inspection.Kind, tab: u64, frame: u64, elsewhere: ?inspection.PageElsewhere, parent: u64, script_url: []const u8, target_id: ids.Token) Allocator.Error!*WorkerRelay {
+        const allocator = door.allocator;
+        const url = try allocator.dupe(u8, script_url);
+        errdefer allocator.free(url);
+        const channel = try runtime.TaskSink.create(allocator);
+        errdefer channel.release();
+        channel.close();
+        const self = try allocator.create(WorkerRelay);
+        self.* = .{
+            .allocator = allocator,
+            .door = door.retain(),
+            .remote = remote.retain(),
+            .id = id,
+            .kind = kind,
+            .tab = tab,
+            .frame = frame,
+            .elsewhere = elsewhere,
+            .parent = parent,
+            .script_url = url,
+            .link = null,
+            .channel = channel,
+            .attached_changed = null,
+            .overrides = null,
+            .target_id = target_id,
         };
         return self;
     }
@@ -575,8 +644,10 @@ pub const WorkerRelay = struct {
         if (self.report_sink) |sink| sink.release();
         self.allocator.free(self.script_url);
         const door = self.door;
+        const remote = self.remote;
         self.allocator.destroy(self);
         door.release();
+        if (remote) |r| r.release();
     }
 
     /// Any thread: post `task` to the worker's inspector channel, then a
@@ -607,9 +678,13 @@ pub const WorkerRelay = struct {
     /// (result-chrome-1.txt; Server.handleWorkerEvent).
     pub fn closeWorker(self: *WorkerRelay) void {
         self.closed_by_devtools.store(true, .release);
+        if (self.remote) |remote| return remote.tell(.{ .close_worker = self.id }) catch {};
         std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
         defer std.Io.Threaded.mutexUnlock(&self.link_lock);
-        if (self.link) |link| _ = link.terminate();
+        // (Its thread lets go of the link before it ends: it is there.)
+        const link = self.link orelse return;
+        if (self.closes) |closes| closes.call(closes.context);
+        _ = link.terminate();
     }
 
     fn noop(_: ?*anyopaque) void {}
@@ -618,6 +693,7 @@ pub const WorkerRelay = struct {
     /// session told waitingForDebugger ran it or went, or none took the
     /// hold (a release task on its channel, after everything posted before).
     pub fn releaseHold(self: *WorkerRelay) void {
+        if (self.remote) |remote| return remote.tell(.{ .release_worker = self.id }) catch {};
         _ = self.postToWorker(.{ .run = runRelease, .drop = noop, .data = self, .source = .internal });
     }
 
@@ -838,7 +914,7 @@ test "a door that is closed opens no relay and holds nothing" {
     const link = try html.WorkerLink.create(std.testing.allocator, owner);
     defer link.release();
     const tabs = [_]WorkerDoor.TabWaiters{.{ .tab = 7, .count = 1 }};
-    door.setWaiters(&tabs, 0, 0, &.{});
+    door.setWaiters(.{ .tabs = &tabs });
 
     const opened = door.htmlDoor().vtable.open(door, .{ .kind = .dedicated, .script_url = "https://a.test/w.js", .tab = 7, .parent = 0, .link = link }).?;
     try std.testing.expectEqual(@as(usize, 1), sink.posts);

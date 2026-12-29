@@ -138,7 +138,7 @@ A test that needs this build's V8 snapshot imports `test_snapshot` (tests/v8),
 never a path under `zig-out/`. A test build's Browser or Process started with no
 snapshot path restores its own build graph's snapshot and fails
 (`error.SnapshotRefused`) without it; nothing searches the working directory
-(src/browser/process.zig `build_startup_data`, GitHub #105).
+(src/browser/process.zig `own_snapshot`, GitHub #105).
 
 **Logs in a test executable.** The runner compiles `std.log` at .info and
 prints at .warn while a test runs (`testing.log_level`, which a test may lower
@@ -327,7 +327,7 @@ there). Both use the per-directory binaries; the per-file executables of
 `-Dtest-isolation=file` (1,592 of them, about four times the CPU) are retired
 (2026-11-01, lane v8order1, once tests-v8 passed both shapes).
 
-**Three variants.** The first two run every night (tmp/remote/nightly-tests.sh; results in
+**The variants.** The first two run every night (tmp/remote/nightly-tests.sh; results in
 tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
 `test-launch` (lane tsan1, 2026-11-02):
 
@@ -368,9 +368,23 @@ tmp/nightly/, `latest` and `index.tsv`), and each runs by hand with `test` or
   It cannot show a test that waits to see that something does not happen: such a
   test passes when it sees less.
 
+- **`-Dpage-processes`** (GitHub #691): the remote end's tests (tests/devtools) have a process
+  for each page, as `crane --process-per-tab` has: those that make their
+  browser with one of the shared fixtures. One that looks into its own Browser
+  is skipped (`browserHost`), and `Fixture.inside` runs a function on plain data
+  in the page's process. A test that needs one way names it (`own_processes`,
+  `way`). Every plain run of tests/devtools has this one behind it, as
+  `tests-devtools-page-processes`; alone:
+  `zig build test-launch -Dspec=devtools -Dpage-processes -j2`.
+
+  The other way round, **`-Dplatform-without=page_processes`** builds a Crane that has every page in
+  its one process, as iOS has it and as a program does that Crane is built into (GitHub #2149): what
+  stands on a second process is skipped, where its test begins, by `ipc.built_in` or the
+  capability's `.unsupported`. A new test of that kind does the same, or it does not compile there.
+
 The variants combine (`-Dsanitize-thread -Dmany-browsers`: races between two
 instances). A variant's results go beside the suite's own:
-tmp/test-launch/<suite>.tsan.jsonl, .many-browsers.jsonl, .held-loop.jsonl.
+tmp/test-launch/<suite>.tsan.jsonl, .many-browsers.jsonl, .held-loop.jsonl, .page-processes.jsonl.
 
 Two kinds this codebase keeps needing:
 

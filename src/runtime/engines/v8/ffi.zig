@@ -1092,6 +1092,16 @@ extern fn v8_Platform_StartWithDefaultLocale(flags: ?[*:0]const u8, default_loca
 /// calling thread, first in a process's main, before it creates any thread;
 /// V8 starts later (v8_Platform_Start). Nothing once a platform exists.
 pub extern fn v8_Platform_InitializeBeforeThreadCreation() void;
+/// The engine protocol's holdThreads: V8's worker threads take nothing while `held`,
+/// and none is made.
+pub extern fn v8_Platform_HoldWorkers(held: bool) void;
+/// engine.EngineOptions.most_threads. Nothing once V8 has started.
+pub extern fn v8_Platform_LimitWorkers(most: u32) void;
+/// tests/v8 only: how much waits for the first of V8's worker threads.
+pub extern fn v8_test_Platform_WaitingForWorkers() usize;
+/// `isolate`, the current one, has its random number generator from here on, and
+/// whether it had none before (engine.agentCopied).
+pub extern fn v8_Isolate_MakeRandomNumbers(isolate: *Isolate) bool;
 /// Whether V8 runs, or will run, with thread isolation: only on a platform
 /// made by v8_Platform_InitializeBeforeThreadCreation, where libplatform
 /// could allocate a memory protection key (x86-64 Linux with PKU).
@@ -1583,6 +1593,13 @@ pub extern fn v8_Isolate_OweNavigationCollection(isolate: *Isolate) void;
 /// Whether that was owed - and it is not any more. One field of the
 /// isolate's record, no lock: asked at every engine-task step.
 pub extern fn v8_Isolate_TakeNavigationCollectionOwed(isolate: *Isolate) bool;
+/// Whether the full collection that runs, or the last one that did, was to
+/// take all that can be had: somebody asked for it - a client, a script's
+/// gc(), a host short of memory - and V8's own ones never are. No V8 call: a
+/// weak handle's first pass may ask.
+pub extern fn v8_Isolate_CollectsAll(isolate: *Isolate) bool;
+/// The same, once for each such collection.
+pub extern fn v8_Isolate_TakeCollectsAll(isolate: *Isolate) bool;
 /// v8::MemoryPressureLevel.
 pub const MemoryPressureLevel = enum(c_int) { none = 0, moderate = 1, critical = 2 };
 /// Isolate::MemoryPressureNotification, the signal Blink sends when the
@@ -2177,6 +2194,20 @@ pub const PairRead = extern struct {
 pub extern fn v8_FunctionCallbackInfo_ReadPairs(info: *const FunctionCallbackInfo, index: c_int, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
 /// The same of `value`, BORROWED.
 pub extern fn v8_Value_ReadPairs(isolate: *Isolate, value: *const Value, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
+/// Argument `index` of the call `info`, a plain array of texts of ASCII or of small integers: how many, each the `name` of one of `texts`. Below zero,
+/// with nothing done that anybody can tell, for any other value, as for `v8_FunctionCallbackInfo_ReadPairs`.
+pub extern fn v8_FunctionCallbackInfo_ReadTexts(info: *const FunctionCallbackInfo, index: c_int, text: [*]u8, size: u32, texts: [*]PairRead, most: u32) c_int;
+/// The clone of a platform object for `v8_Value_ClonePlainData`: `make` answers its wrapper, the wrapper cache's, BORROWED, or null when it has none this way. It runs
+/// no script.
+pub const PlatformClone = extern struct {
+    data: ?*anyopaque,
+    make: *const fn (data: ?*anyopaque, object: *const Value) callconv(.c) ?*const Value,
+};
+/// The clone of `value` that structuredClone gives in the current context, where it is plain data through and through (v8_wrapper.cpp "PLAIN DATA, CLONED WHERE IT
+/// IS"): OWNED. Null for any other value, with nothing done that anybody can tell and nothing thrown.
+pub extern fn v8_Value_ClonePlainData(isolate: *Isolate, value: *const Value, platform: *const PlatformClone) ?*Value;
+/// How many clones `isolate` made so (tests).
+pub extern fn v8_Debug_PlainClones(isolate: *Isolate) u64;
 /// How many objects and arrays `isolate` read so (tests).
 pub extern fn v8_Debug_PlainPairsRead(isolate: *Isolate) u64;
 /// Whether a page that goes over argument `index` of the call `info` is given the pairs that the object has whose wrapper it is: `entries` is its
@@ -2216,6 +2247,14 @@ pub extern fn v8_AllowSharedBufferSource_Bytes(value: *Value, data: *?*anyopaque
 /// next runs or the buffer is detached.
 pub extern fn v8_BufferSource_UnsharedBytes(value: *Value, data: *?*anyopaque, byte_length: *usize) bool;
 pub extern fn v8_Object_GetOwnPropertyDescriptor(object: *Object, context: *Context, key: *Value) ?*Value;
+
+/// The accessor `name` of `prototype` answers from the object from now on (kept_answers.zig). The keeper is a Global of the caller's own; null, and the accessor
+/// is as it was, where a step of it failed.
+pub extern fn v8_Prototype_AnswerFromObject(isolate: *Isolate, context: *Context, prototype: *Object, name: [*]const u8, name_length: c_int) ?*Function;
+/// `keeper`, which `v8_Prototype_AnswerFromObject` gave, puts `answer` on `object`. False where it did not.
+pub extern fn v8_Object_KeepAnswer(isolate: *Isolate, context: *Context, keeper: *Function, object: *Object, answer: *Value) bool;
+/// The id of the script that those functions are of, for `inspector_own_script.hide`; 0 where the agent has none of them.
+pub extern fn v8_KeptAnswers_ScriptId(isolate: *Isolate) c_int;
 pub extern fn v8_Object_GetOwnPropertyNames(context: *Context, obj: *Object) ?*Array;
 pub extern fn v8_Object_GetOwnPropertyNamesAsStrings(context: *Context, obj: *Object) ?*Array;
 pub extern fn v8_Object_GetOwnPropertySymbols(context: *Context, obj: *Object) ?*Array;
@@ -3018,6 +3057,8 @@ pub extern fn v8_ArrayBufferView_Buffer(view: *Value) ?*Value;
 pub extern fn v8_ArrayBufferView_New(kind: ViewKind, buffer: *Value, byte_offset: usize, length: usize) ?*Value;
 /// AllocateArrayBuffer(%ArrayBuffer%, byteLength). New owned Global, or null on failure.
 pub extern fn v8_ArrayBuffer_Allocate(byte_length: usize) ?*Value;
+/// A new one with a copy of the bytes. Null where there is no memory for them.
+pub extern fn v8_ArrayBuffer_OfBytes(bytes: [*]const u8, length: usize) ?*Value;
 /// Streams § 8.3 CanTransferArrayBuffer(O).
 pub extern fn v8_ArrayBuffer_CanTransfer(buffer: *Value) bool;
 /// Streams § 8.3 TransferArrayBuffer(O): detach and return a new owned
@@ -4584,6 +4625,8 @@ pub extern fn v8_test_Isolate_LeaveYoung(isolate: *Isolate, room: u32) bool;
 pub extern fn v8_Isolate_CollectAt(isolate: *Isolate, place: u32, full: bool) u32;
 /// The same, and V8 begins to mark for a full collection there, beside the page's script.
 pub extern fn v8_test_Isolate_MarkAt(isolate: *Isolate, place: u32) u32;
+/// Such a place: where the adapter makes an object on V8's heap without asking V8 (young_objects.takeCopy). Nothing in a build that has none.
+pub extern fn v8_Isolate_Place(isolate: *Isolate) void;
 /// tests/v8/wr8_anchor_free_test.zig: a full collection V8 does not force
 /// (critical memory pressure), after which the C++ heap sweeps lazily; whether
 /// the C++ heap is still collecting when it returns.
@@ -6186,7 +6229,7 @@ pub const ScriptStream = opaque {};
 /// A streaming parse in `isolate` (entered); `bounded`: the copies of its text
 /// count under the process's bound, and it is refused what would pass it.
 /// `module`: it is parsed as a module's.
-/// `status`: 1 made; -1 busy (the process's four slots are held); -2 out of memory.
+/// `status`: 1 made; -1 busy (the process's slots are held: four, or as many as V8 has worker threads for a `bounded` one); -2 out of memory.
 pub extern fn v8_ScriptStream_New(isolate: *Isolate, bounded: bool, module: bool, status: *c_int) ?*ScriptStream;
 /// The parse, start to stop, on its own thread - never the agent's.
 pub extern fn v8_ScriptStream_Run(stream: *ScriptStream) void;
@@ -6208,6 +6251,7 @@ pub extern fn v8_ScriptStream_Delete(stream: *ScriptStream) void;
 pub extern fn v8_ScriptStream_BytesHeld() usize;
 /// The process's slots held (tests).
 pub extern fn v8_ScriptStream_SlotsInUse() c_int;
+pub extern fn v8_ScriptStream_SlotsOfWhole() c_int;
 // ---- end lane: orb1 ----
 
 // ---- lane: wasmweb1 (WebAssembly Web API 2: compileStreaming, instantiateStreaming) ----
@@ -6267,7 +6311,8 @@ pub const InspectorHooks = extern struct {
     /// beginUserGesture, inside the context that the client's script runs in.
     begin_user_gesture: ?*const fn (host: ?*anyopaque) callconv(.c) void,
 };
-pub extern fn v8_Inspector_New(isolate: *Isolate) ?*Inspector;
+/// `random` fills `bytes` with what no page and no other process can have.
+pub extern fn v8_Inspector_New(isolate: *Isolate, random: *const fn (bytes: [*]u8, length: usize) callconv(.c) void) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;
 pub extern fn v8_Inspector_SetHooks(inspector: *Inspector, hooks: ?*const InspectorHooks) void;
 /// contextCreated for `context` (BORROWED) in `group`; its execution context

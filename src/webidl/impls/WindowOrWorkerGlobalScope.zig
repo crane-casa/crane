@@ -508,6 +508,8 @@ const Microtask = struct {
 pub fn call_structuredClone(instance: *runtime.Instance, value: runtime.JSValue, options: webidl.Opt(dictionaries.StructuredSerializeOptions)) anyerror!runtime.JSValue {
     const allocator = instance.ctx.allocator;
     const transfer: []const runtime.JSValue = if (options.was_passed) (options.value.transfer orelse &.{}) else &.{};
+    // Of plain data the two steps' record is nobody's: its clone is made of itself (GitHub #2044).
+    if (transfer.len == 0) if (try engine.clonePlainData(instance.ctx, value)) |clone| return clone.take();
     // Step 1, and its step 5.5: each transferred object's data holder.
     var serialized = try engine.structuredSerializeWithTransfer(instance.ctx, value, transfer, transferables.check, null, allocator);
     defer serialized.deinit(allocator);
@@ -670,7 +672,7 @@ const FetchCall = struct {
 
     fn alive(context: *anyopaque) bool {
         const self: *Self = @ptrCast(@alignCast(context));
-        return self.ctx.engine_ctx != null;
+        return self.ctx.hasEngine();
     }
 
     /// The realm went away with the fetch in flight; the fetch has been

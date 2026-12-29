@@ -51,6 +51,7 @@ const Instance = @import("instance.zig").Instance;
 const JSValue = @import("js_value.zig").JSValue;
 const ObjectHold = @import("object_hold.zig").ObjectHold;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
+const lifetime = @import("lifetime.zig");
 const invariant = @import("invariant");
 
 pub const InternalPromise = struct {
@@ -83,6 +84,11 @@ pub const InternalPromise = struct {
     pub fn deinit(self: *InternalPromise) void {
         self.releaseResult();
         self.dropWaiting();
+    }
+
+    /// Whether `deinit` has nothing to do: no steps wait, and it keeps no result.
+    pub fn holdsNothing(self: *const InternalPromise) bool {
+        return self.first == null and self.result == null;
     }
 
     /// "Set the slot to a new promise": this one again, pending. What waited
@@ -263,6 +269,11 @@ pub const InternalPromise = struct {
             return .{ .steps = steps, .object = object, .generation = SlabAllocator.generationOf(object), .realm = realm };
         }
 
+        /// The steps wait for something that is no slot of an object's, and that has settled now: with `reason` (BORROWED) where it was rejected.
+        pub fn settled(self: *Reaction, reason: ?JSValue) void {
+            self.queue(if (reason) |r| .{ .reason = r } else null);
+        }
+
         /// The microtask of a settled promise's reaction.
         fn queue(self: *Reaction, rejection: ?Rejection) void {
             // The object went while the reaction waited: its steps have
@@ -335,7 +346,7 @@ pub const InternalPromise = struct {
             if (SlabAllocator.generationOf(self.object) != self.generation) return self.steps.dropped(self);
             self.next = null;
             self.rejected = false;
-            engine.reactToPromiseFor(self.realm, promise, &following, self, self.object) catch return self.end();
+            engine.reactToPromiseFor(self.realm, promise, &following, self, lifetime.rootOf(self.object)) catch return self.end();
         }
 
         const following: engine.PromiseReactionSteps = .{ .fulfilled = runFulfilled, .rejected = runRejected, .dropped = droppedByRealm };

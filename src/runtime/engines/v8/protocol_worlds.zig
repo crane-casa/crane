@@ -183,10 +183,25 @@ pub const AgentWorlds = struct {
 };
 
 /// The worlds of `realm`'s agent; null for a realm of no agent createAgent
-/// made.
+/// made. From the registry of all agents, under the lock of the process: for
+/// what a client asks for, or a page's end. What is asked for each object is
+/// `worldsAround`'s to answer.
 fn worldsOfRealm(realm: Context) ?*AgentWorlds {
     const isolate = isolateOf(realm) orelse return null;
     return protocol_agents.worldsOf(isolate);
+}
+
+/// The worlds of `realm`'s agent while `realm` is one of a page that has a
+/// world realm: its main realm, or a world's (`noteAround`). Null for any
+/// other, whose objects have no wrapper but in their own realm. A field of the
+/// realm's cache, with no look-up and no lock (GitHub #2121): each node that
+/// goes asks, and each object that is wrapped in a world. Blink, WebKit and
+/// Gecko reach what they keep of an isolate through a field too
+/// (`AgentRecord`'s `ownRecordOf` has the names); this one asks nothing of V8,
+/// so that a program without it links.
+fn worldsAround(realm: Context) ?*AgentWorlds {
+    const cache = cacheOf(realm) orelse return null;
+    return cache.page_worlds;
 }
 
 fn isolateOf(realm: Context) ?*ffi.Isolate {
@@ -261,7 +276,7 @@ pub fn wrapperRealm(relevant_realm: Context, world: WorldId) ?Context {
     // An object made in a world realm by a path that did not map it to its
     // main realm is the main realm's all the same.
     const relevant = mainRealmOf(relevant_realm);
-    const worlds = worldsOfRealm(relevant) orelse return relevant;
+    const worlds = worldsAround(relevant) orelse worldsOfRealm(relevant) orelse return relevant;
     if (find(worlds, relevant, world)) |w| return w.realm;
     const facts = protocol_realms.windowRealmFacts(relevant) orelse return relevant;
     if (facts.detached) return null;
@@ -275,7 +290,7 @@ pub fn wrapperRealm(relevant_realm: Context, world: WorldId) ?Context {
 /// `wrapperRealm`'s context, BORROWED from the realm record, or null.
 pub fn wrapperContext(relevant: Context, world: WorldId) ?*ffi.Context {
     const realm = wrapperRealm(relevant, world) orelse return null;
-    const engine_ctx = realm.engine_ctx orelse return null;
+    const engine_ctx = realm.engineContext() orelse return null;
     return @ptrCast(@alignCast(engine_ctx));
 }
 
@@ -351,7 +366,7 @@ pub fn worldInfoOf(realm: Context) ?engine.WorldInfo {
     // No lookup for a Browser that made no world: the host asks on every
     // eval's code generation check.
     if (!realmMayHaveWorlds(realm)) return null;
-    const worlds = worldsOfRealm(realm) orelse return null;
+    const worlds = worldsAround(realm) orelse return null;
     const w = worlds.realms.get(realm) orelse return null;
     const definition = worlds.definitions.get(w.world) orelse return .{ .world = w.world, .name = "", .universal_access = false, .main = w.main };
     return .{
@@ -386,17 +401,15 @@ pub fn installWorldObserver(agent: *engine.Agent, observer: ?*const engine.World
 /// SameOrigin): Blink's isolated world security origin, which
 /// grantUniveralAccess gives every origin's access.
 pub fn hasUniversalAccess(realm: Context) bool {
-    const worlds = worldsOfRealm(realm) orelse return false;
+    const worlds = worldsAround(realm) orelse return false;
     const w = worlds.realms.get(realm) orelse return false;
     const definition = worlds.definitions.get(w.world) orelse return false;
     return definition.universal_access;
 }
 
 fn stateOf(realm: Context) ?*WorldRealm {
-    // A realm of an agent with no world realm is none: one lookup of the
-    // agent's record, and none of the map.
-    const worlds = worldsOfRealm(realm) orelse return null;
-    if (!worlds.active) return null;
+    // A realm of a page with no world realm is none.
+    const worlds = worldsAround(realm) orelse return null;
     return worlds.realms.get(realm);
 }
 
@@ -414,6 +427,8 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     const isolate = facts.isolate;
     const allocator = facts.allocator;
     const world_alloc = worlds.alloc();
+    // Its wrappers are tied to the main realm's (`wrapped`), which has its context first.
+    if (main.engineContext() == null) return error.OperationFailed;
     // The record first: nothing of the engine is made when there is no room.
     const state = world_alloc.create(WorldRealm) catch return error.OutOfMemory;
     errdefer world_alloc.destroy(state);
@@ -492,7 +507,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     // Kept after the realm ends (runtime.ContextData.world).
     realm.world = world;
 
-    if (!restored) interface_bindings.installConditionalConstructs(.Window, context);
+    if (!restored) interface_bindings.installFreshWindowConstructs(isolate, context);
     interface_bindings.installNamespaces(isolate, context);
     shared_array_buffer_exposure.apply(isolate, context, facts.cross_origin_isolated);
 
@@ -524,6 +539,8 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     // Both callers have the definition; nothing below fails.
     if (worlds.definitions.getPtr(world)) |definition| definition.realms += 1;
     noteActive(worlds, isolate, main);
+    noteAround(worlds, main);
+    noteAround(worlds, realm);
     // Its cached `document` (lane docfast1): the Window's Document as this
     // world wraps it, which only a registered world realm can (`wrapperRealm`).
     // A wrapper that could not be made (memory) leaves it undefined until
@@ -544,6 +561,13 @@ fn noteActive(worlds: *AgentWorlds, isolate: *ffi.Isolate, main: Context) void {
     if (worlds.active) return;
     worlds.active = true;
     node_wrappers.noteWorlds(isolate, worlds);
+}
+
+/// `realm` is one of a page that has a world realm from here (`worldsAround`),
+/// or null: it has none any more. A world realm's cache goes with it, so only a
+/// main realm is told of the end.
+fn noteAround(worlds: ?*AgentWorlds, realm: Context) void {
+    if (cacheOf(realm)) |cache| cache.page_worlds = worlds;
 }
 
 /// The WindowProxy a navigation kept for `main`'s `world`, taken - OWNED -
@@ -613,6 +637,7 @@ fn destroyWorldRealmsIn(worlds: *AgentWorlds, main: Context) void {
             list.deinit(alloc);
             _ = worlds.by_main.remove(main);
             worlds.by_main_guard.noteRemoval(&worlds.by_main);
+            noteAround(null, main);
             break;
         };
         endWorldRealm(worlds, w);
@@ -686,7 +711,7 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
     // The realm: its cache lets go of its wrappers (a node wrapper's
     // reference with it), its Window's entry is taken out and the Window
     // left to its main realm (ContextEntry.world), and the entry retired.
-    context_manager.removeContextByKey(w.key);
+    context_manager.removeContextByKey(w.key, .freed);
 
     if (isLive(context)) {
         if (isolate) |iso| ffi.v8_Isolate_ContextDisposedNotification(iso, context, true);
@@ -1262,8 +1287,7 @@ pub fn keepNodeWrappersInYoungCollections(worlds: *const AgentWorlds, isolate: *
 /// each world realm's wrapper of it is severed and its reference forgotten,
 /// as node_wrappers.nodeDestroyed does for the main world's.
 pub fn nodeDestroyed(instance: *engine.Instance) void {
-    const worlds = worldsOfRealm(instance.ctx) orelse return;
-    if (!worlds.active) return;
+    const worlds = worldsAround(instance.ctx) orelse return;
     const list = worlds.by_main.get(instance.ctx) orelse return;
     for (list.items) |w| {
         const storage = w.realm.getV8WrapperCacheStorage() orelse continue;
@@ -1304,8 +1328,7 @@ fn isCache(cache: *const WrapperCache, other: ?*const WrapperCache) bool {
 /// realm.
 fn eachOtherWrapper(owner: *engine.Instance, except: ?*const WrapperCache, context: anytype, comptime visit: fn (@TypeOf(context), WorldId, *ffi.Object) bool) void {
     if (isOwnWindow(owner)) return;
-    const worlds = worldsOfRealm(owner.ctx) orelse return;
-    if (!worlds.active) return;
+    const worlds = worldsAround(owner.ctx) orelse return;
     const main = mainRealmOf(owner.ctx);
     if (cacheOf(main)) |cache| {
         if (!isCache(cache, except) and !cache.is_tearing_down) {
@@ -1330,8 +1353,7 @@ fn eachOtherWrapper(owner: *engine.Instance, except: ?*const WrapperCache, conte
 pub fn eachWorldWrapper(owner: *engine.Instance, context: anytype, comptime visit: fn (@TypeOf(context), *ffi.Object) void) void {
     if (!realmMayHaveWorlds(owner.ctx)) return;
     if (isOwnWindow(owner)) return;
-    const worlds = worldsOfRealm(owner.ctx) orelse return;
-    if (!worlds.active) return;
+    const worlds = worldsAround(owner.ctx) orelse return;
     const list = worlds.by_main.get(mainRealmOf(owner.ctx)) orelse return;
     for (list.items) |w| {
         const cache = cacheOf(w.realm) orelse continue;
@@ -1583,8 +1605,7 @@ fn forEachOtherWorldCache(instance: *engine.Instance, except: *const WrapperCach
     // wrap it): a keep on it there would keep a world's global itself. Asked
     // of the realm, not of the type's name.
     if (isOwnWindow(instance)) return;
-    const worlds = worldsOfRealm(instance.ctx) orelse return;
-    if (!worlds.active) return;
+    const worlds = worldsAround(instance.ctx) orelse return;
     const main = mainRealmOf(instance.ctx);
     if (cacheOf(main)) |cache| {
         if (!isCache(cache, except) and !cache.is_tearing_down) op(cache, instance);

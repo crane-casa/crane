@@ -126,7 +126,7 @@ fn pumpInScope(token: *PollToken, instance: *runtime.Instance) bool {
     // `pump` may run script that frees the WebSocket, so nothing after it
     // reads `instance`: the realm is its own object.
     const realm = instance.ctx;
-    if (realm.engine_ctx == null) return false;
+    if (!realm.hasEngine()) return false;
     var turn = PumpTurn{ .token = token, .instance = instance };
     engine.runTaskInRealm(realm, PumpTurn.steps, &turn) catch return false;
     return turn.live;
@@ -652,6 +652,9 @@ fn pump(token: *PollToken, instance: *runtime.Instance) bool {
         const after_message = getInternal(instance) orelse return false;
         if (after_message.pump_done) return false;
     }
+
+    // The server may never answer our Close frame.
+    connection.endLongClosing(@import("platform").monotonicNow().ns);
 
     // 5. The WebSocket connection is closed: the close task - for a page the
     // back/forward cache keeps (a socket it closed in pagehide finishes its

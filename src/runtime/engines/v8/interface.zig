@@ -3429,6 +3429,9 @@ pub fn V8Interface(comptime Interface: type) type {
         /// template: @@toStringTag, the iterable and async-iterable members and
         /// @@unscopables.
         fn setUpPrototype(isolate: *v8.Isolate, context: *v8.Context, proto: *v8.Object) void {
+            // The attribute whose answer its objects keep is read from them (kept_answers.zig).
+            if (comptime @hasDecl(Interface, "vtable") and Interface.vtable.kept_answer != null) @import("kept_answers.zig").install(&Interface.vtable, isolate, context, proto);
+
             // Non-configurable constants with [Exposed] cannot be removed
             // from a template-created object: define them only in this realm.
             if (comptime @hasDecl(Meta, "constants")) {
@@ -4550,6 +4553,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // (lane docfast1: a property read never runs them -
                     // tests/html/docfast1_read_paths_test).
                     if (comptime is_global_interface and std.mem.eql(u8, iface_name, "Window") and isWindowCachedAttribute(prop_name)) protocol_agents.countReadPath(info.getIsolate(), "window_cached_getter_calls");
+                    if (comptime keeps_answer) protocol_agents.countReadPath(info.getIsolate(), "kept_answer_getter_calls");
                     // WebIDL 3.7.6 "attribute getter": a promise-typed
                     // attribute's exception - its receiver check's included -
                     // rejects the promise it returns. Chosen here, at
@@ -4585,6 +4589,9 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (comptime direct) if (direct_members.answerOfKept(direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), @import("dom").node_base.ofState(of.state), info)) return;
                     binding_plumbing.heldGetter(info, &plumbing, of);
                 }
+
+                /// Its answer is read from the object, and this getter is asked by the few that have none to read (kept_answers.zig).
+                const keeps_answer = @hasDecl(Interface, "vtable") and Interface.vtable.kept_answer != null and std.mem.eql(u8, Interface.vtable.kept_answer.?.attribute, prop_name);
 
                 /// The attribute's steps when no direct member answered.
                 fn indirect(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
@@ -5819,7 +5826,7 @@ pub fn V8Interface(comptime Interface: type) type {
             },
             .html_constructor = is_html_constructor,
             .vtable = &Interface.vtable,
-            .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface),
+            .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface) and Interface.vtable.kept_answer == null,
             .makes_nodes_directly = Interface.vtable.counted != null and (has_direct_constructor or constructs_plainly),
             .traces_construction = std.mem.eql(u8, interface_name, "Worker") or std.mem.eql(u8, interface_name, "MutationObserver"),
             .gets_a_stack = instancesHaveAStack(Interface),

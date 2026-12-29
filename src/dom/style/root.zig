@@ -42,6 +42,7 @@ pub const text_facts = @import("text_facts.zig");
 pub const custom_names = @import("custom_names.zig");
 pub const container_sizes = @import("container_sizes.zig");
 pub const remembered_sizes = @import("remembered_sizes.zig");
+pub const scroll_snaps = @import("scroll_snaps.zig");
 pub const generated_text = @import("generated_text.zig");
 pub const generated_pictures = @import("generated_pictures.zig");
 

@@ -95,3 +95,16 @@ test "Browser.getWindowForTarget on a crashed tab is answered once, never twice"
         try testing.expect(!std.mem.startsWith(u8, text, needle));
     }
 }
+
+test "the news of a crash that nobody hears any more, because the server ended first, leaves nothing of what was kept of the page" {
+    const allocator = testing.allocator;
+    const CrashKeep = devtools.browser_side.CrashKeep;
+    const Entry = devtools.host_bridge.Browser.NavigationHistoryEntry;
+    const keep = try allocator.create(CrashKeep);
+    keep.* = .{ .allocator = allocator };
+    const entries = try allocator.alloc(Entry, 1);
+    entries[0] = .{ .id = 1, .url = try allocator.dupe(u8, "https://a.test/"), .title = try allocator.dupe(u8, "A page"), .transition = .typed, .user_typed_url = try allocator.dupe(u8, "a.test") };
+    try keep.tabs.append(allocator, .{ .tab = 1, .entries = entries, .current = 0, .window = null });
+    const news: devtools.browser_side.TargetEvent = .{ .crashed = keep };
+    news.deinit(allocator);
+}

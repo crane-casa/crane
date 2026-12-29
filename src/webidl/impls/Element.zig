@@ -2950,9 +2950,12 @@ pub fn call_scrollBy__1(instance: *runtime.Instance, x: f64, y: f64) anyerror!ru
 }
 
 fn scrollElementBy(instance: *runtime.Instance, dx: f64, dy: f64) !runtime.JSValue {
-    const left = dx + try interfaces.Element.get_scrollLeft(instance);
-    const top = dy + try interfaces.Element.get_scrollTop(instance);
-    return scrollElement(instance, left, top);
+    if (viewportWindowOf(instance)) |window| return interfaces.Window.call_scrollBy__1(window, dx, dy);
+    const left = try interfaces.Element.get_scrollLeft(instance);
+    const top = try interfaces.Element.get_scrollTop(instance);
+    // One that snaps goes in this direction, or stays (CSS Scroll Snap 1 6.1).
+    const rest = @import("html").scroll_snap.restingPlace(instance, .{ .x = left, .y = top }, .{ .x = left + dx, .y = top + dy }, .by);
+    return scrollElement(instance, rest.x, rest.y);
 }
 
 /// Operation: setAttributeNodeNS
@@ -3402,6 +3405,18 @@ pub fn direct_insertAdjacentText(element: *dom.NodeBase, where: *dom.CallText, d
 /// Spec: https://fullscreen.spec.whatwg.org/#dom-element-requestfullscreen
 pub fn call_requestFullscreen(instance: *runtime.Instance, options: webidl.Opt(dictionaries.FullscreenOptions)) anyerror!runtime.JSValue {
     return @import("html").fullscreen.requestFullscreen(instance, options.getOrDefault(.{}));
+}
+
+/// webkitRequestFullscreen(options), Chrome's and Safari's from before the
+/// standard: requestFullscreen(options) with no promise (specs/supplementary/
+/// fullscreen-prefixed.idl).
+pub fn call_webkitRequestFullscreen(instance: *runtime.Instance, options: webidl.Opt(dictionaries.FullscreenOptions)) anyerror!void {
+    return @import("html").fullscreen.requestFullscreenUnanswered(instance, options.getOrDefault(.{}));
+}
+
+/// The same with the capital S that Firefox's first name had.
+pub fn call_webkitRequestFullScreen(instance: *runtime.Instance, options: webidl.Opt(dictionaries.FullscreenOptions)) anyerror!void {
+    return @import("html").fullscreen.requestFullscreenUnanswered(instance, options.getOrDefault(.{}));
 }
 
 /// Operation: getHTML

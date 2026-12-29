@@ -751,6 +751,20 @@ pub const EngineOptions = struct {
     /// The snapshot blob agents are created from (`AgentOptions.from_snapshot`).
     /// BORROWED until `deinitializeEngine`.
     snapshot: ?[]const u8 = null,
+    /// The process has the pages of one browsing context group alone, or the
+    /// workers of one site (a page's own process, or one of its site's
+    /// workers), which end with it. So an agent that goes on past its memory
+    /// limit, for it does not hear that it is over, takes the process along as
+    /// soon as it has had the room for one more piece
+    /// (`HostHooks.scriptExceededMemoryLimit`): else for as long as the engine
+    /// has any, for the sake of the pages beside it.
+    agents_end_together: bool = false,
+    /// The process is one of many, and may be in a container that allows all of
+    /// them so many threads and no more: how many the engine may have at the
+    /// most for its own work, the agents' not counted. Where the system gives
+    /// it none it goes on without, and asks again. Null: as many as it takes by
+    /// itself.
+    most_threads: ?u32 = null,
 };
 
 /// How hard the host wants memory back (notifyMemoryPressure).
@@ -1121,8 +1135,9 @@ pub const HostHooks = struct {
     /// script, enter or leave a realm, call any operation of the protocol,
     /// allocate on the engine's heap, or wait for anything another thread
     /// may hold. Setting a flag, waking a loop and posting a task are all it
-    /// may do. Not installed: the agent is killed all the same, and its host
-    /// finds out only from its script ending abruptly.
+    /// may do, but for one: where the process is the agent's alone, it may end
+    /// that, all at once. Not installed: the agent is killed all the same, and
+    /// its host finds out only from its script ending abruptly.
     scriptExceededMemoryLimit: ?*const fn (host: ?*anyopaque, agent: *Agent) void = null,
 };
 
@@ -1299,6 +1314,20 @@ pub const WindowRealmOptions = struct {
     /// The realm's origin, serialized; null for an opaque one.
     origin: ?[]const u8 = null,
     global_this: GlobalThis = .new_window_proxy,
+    /// The engine's half of the realm may wait until something asks for it: a
+    /// script, a handler, a client, another realm that reaches for the Window
+    /// (GitHub #1981). The realm is returned with its Window, and whoever has it
+    /// need not know: every operation makes what it needs, and `hasEngine` is
+    /// true. The operations that end something - an object, an edge, the realm -
+    /// make nothing. `create_global_object` is called at once then, with
+    /// undefined for the global this value, and the engine binds the Window to
+    /// its global as it makes that. An engine may make the realm at once.
+    waits: bool = false,
+    /// A realm that waited has the engine's half now, and nothing has run in it:
+    /// told once, before whoever asked goes on. Where the host makes it known to
+    /// an inspector, as Blink does from the making of each context
+    /// (LocalWindowProxy::Initialize, MainThreadDebugger::ContextCreated).
+    engine_made: ?*const fn (realm: Context, host: ?*anyopaque) void = null,
     /// The realm of the navigable's parent - an iframe's container document's
     /// window - or null for a top-level one. A realm with a parent does not
     /// share engine-level access with it: every access from another realm to
@@ -1718,6 +1747,24 @@ fn gate(comptime capability: Capability, comptime operation: []const u8) void {
 /// content main (gin::GetThreadIsolationData().InitializeBeforeThreadCreation()).
 pub inline fn initializeBeforeThreadCreation() void {
     impl.initializeBeforeThreadCreation();
+}
+
+/// Whether the engine's own threads stand still: none is made and none takes work, and
+/// what the engine has for them waits (GitHub #691). For a process that is to be copied as
+/// it stands: a copy has the one thread that made it, so the engine has none before, and in the
+/// copy its threads begin with what waits (`agentCopied`). Before `initializeEngine`, and after
+/// `initializeBeforeThreadCreation`.
+pub inline fn holdThreads() void {
+    impl.holdThreads();
+}
+
+/// This process is the copy of one that called `holdThreads`, and `agent`'s thread its only
+/// one: the engine's threads may be made from here on, and what the agent draws at random, a
+/// page's Math.random() with it, has a seed of this copy's own. False: it has not. The agent had
+/// drawn before it was copied, and every other copy goes along the same row of numbers: this one
+/// may run no page. On the agent's thread, before its next script.
+pub inline fn agentCopied(agent: *Agent) bool {
+    return impl.agentCopied(agent);
 }
 
 /// The engine's own version string, as the engine reports it (V8:
@@ -2976,6 +3023,17 @@ pub inline fn cleanUpAfterRunningScript(scope: ScriptScope) void {
 /// boundary, no checkpoint.
 pub inline fn runInRealm(realm: Context, steps: RealmSteps, data: ?*anyopaque) Error!void {
     return impl.runInRealm(realm, steps, data);
+}
+
+/// `runInRealm` for the host's own steps that a script may hear of: they fire
+/// events, and unload, end or replace what the realm shows. They name the realm in all
+/// that they ask the engine for. In a realm that waits (WindowRealmOptions.waits)
+/// nobody listens and no value is a script's, so the steps run with nothing entered,
+/// and the realm goes on waiting, unless one of them does need it: a handler that
+/// stands in the markup.
+pub fn runStepsOf(realm: Context, steps: RealmSteps, data: ?*anyopaque) Error!void {
+    if (realm.waitsForEngine()) return steps(data);
+    return runInRealm(realm, steps, data);
 }
 
 /// HTML "queue a global task", the task's run side: run `steps` as a task of
@@ -5077,6 +5135,14 @@ pub inline fn structuredDeserialize(realm: Context, bytes: []const u8) Error!Own
 /// result's `platform_objects`, by index. OWNED (`allocator`).
 pub inline fn structuredSerializeWithTransfer(realm: Context, value: JSValue, transfer_list: []const JSValue, check: TransferableCheck, check_data: ?*anyopaque, allocator: std.mem.Allocator) Error!SerializedWithTransfer {
     return impl.structuredSerializeWithTransfer(realm, value, transfer_list, check, check_data, allocator);
+}
+
+/// What StructuredDeserialize gives in `realm` of what StructuredSerialize makes of `value` there, one after the other with nothing between and no transfer list
+/// (HTML 2.7.10 structuredClone), where the engine can make it of the value itself: plain data through and through - objects and arrays of the realm's own with
+/// nothing but data in them, texts, numbers, dates, and platform objects whose record needs nothing of the engine's. OWNED. Null for any other value, with nothing
+/// done that script can see and nothing thrown: it goes through its record. No script runs. An adapter may answer null for all.
+pub inline fn clonePlainData(realm: Context, value: JSValue) Error!?Owned {
+    return impl.clonePlainData(realm, value);
 }
 
 /// StructuredDeserializeWithTransfer into `realm` (targetRealm): its

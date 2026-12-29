@@ -359,7 +359,7 @@ fn settingsStorageKey(instance: *runtime.Instance) error{OutOfMemory}!?[]const u
     defer if (own_site) |site| allocator.free(site);
     const site = internal.storage_top_level_site orelse own_site orelse "null";
     var key = @import("storage").StorageKey.initBorrowed(origin, site, internal.has_cross_site_ancestor);
-    if (internal.origin_record) |record| key.origin_nonce = try record.opaqueNonce(instance.ctx.browserScope());
+    if (internal.origin_record) |record| key.origin_nonce = record.opaqueNonce(instance.ctx.browserScope());
     key.top_level_nonce = if (internal.storage_top_level_site != null) internal.storage_top_level_nonce else key.origin_nonce;
     internal.storage_key = try key.serialize(allocator);
     return internal.storage_key;

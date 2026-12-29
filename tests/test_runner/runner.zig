@@ -40,6 +40,11 @@
 //! has none to spare. The runner keeps the number (`held_loop_ms`), and the
 //! Browser of a test build asks for it (GitHub #1447).
 //!
+//! The page-processes variant (CRANE_TEST_PAGE_PROCESSES=1; build.zig
+//! -Dpage-processes): the remote end's tests have a process for each page
+//! (`pages_have_processes`, which tests/devtools/page_ways.zig asks for; GitHub
+//! #691).
+//!
 //! Not a test file: build.zig copies this directory beside the suite's
 //! generated `suite.zig` and points the executable's `test_runner` here.
 
@@ -59,6 +64,9 @@ const unwind_table = @import("unwind_table.zig");
 /// file reaches it as `@import("root").poisoning` - its `DebugAllocator` is
 /// the one a test makes for itself (a Browser per thread in a race test).
 pub const poisoning = @import("poisoning.zig");
+
+/// How a test looks into a page that has a process of its own (GitHub #691).
+pub const page_look = @import("page_look.zig");
 
 /// What the process logged at warn and above, by scope: a test file reaches
 /// it as `@import("root").logs`. A test that asserts a path logs no warning
@@ -209,6 +217,15 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (suite.engine != null) threads_at_main = threadCount();
     const args = init.args.toSlice(fba.allocator()) catch |err| panic("unable to parse command line args: {t}", .{err});
 
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--type=page")) {
+        for (args[2..]) |arg| {
+            if (std.mem.eql(u8, arg, "--ends-on-purpose")) endAsTheSystemSays();
+            // (The arguments live as long as the process.)
+            if (std.mem.startsWith(u8, arg, page_look.argument)) looked_into_by = arg[page_look.argument.len..];
+        }
+        bePageProcess(init.environ);
+    }
+
     var listen = false;
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--listen=-")) {
@@ -227,12 +244,50 @@ pub fn main(init: std.process.Init.Minimal) void {
     state.configure(init.environ);
     configureNeighbour(init.environ);
     configureHeldLoop(init.environ);
+    pages_have_processes = init.environ.getPosix("CRANE_TEST_PAGE_PROCESSES") != null;
 
     if (listen) {
         return mainServer(init) catch |err| panic("internal test runner failure: {t}", .{err});
     } else {
         return mainTerminal(init);
     }
+}
+
+/// The page-processes variant (the file comment says what it is).
+pub var pages_have_processes = false;
+
+/// In a page's process: the name of the socket where the test waits that may look into it (page_look.zig).
+var looked_into_by: ?[]const u8 = null;
+
+/// A test's browser started this very program as a page's process (GitHub #691,
+/// devtools.renderer_process): it runs no test, and ends with the browser.
+fn bePageProcess(environ: std.process.Environ) noreturn {
+    // (Nor does a program with no engine: src/webdriver's own tests have devtools among their roots. Nor one that is built with every page in
+    // the one process, GitHub #2149.)
+    const built_in = comptime suite.links_engine and if (suite.platform) |platform| platform.capabilities.page_processes != .unsupported else false;
+    if (built_in) inline for (suite.roots) |root| if (comptime std.mem.eql(u8, root[0], "src/devtools/")) {
+        // hasdecl: the devtools module of a build without CDP has none of it.
+        if (comptime @hasDecl(root[1], "renderer_process")) {
+            startEngineOnce(environ);
+            const bridge = root[1].host_bridge;
+            const Look = struct {
+                fn started(host: *bridge.BrowserHost, _: ?root[1].renderer_process.LogSink) void {
+                    page_look.attend(bridge.Browser, host, looked_into_by.?);
+                }
+            };
+            const hooks: root[1].renderer_process.Hooks = if (looked_into_by != null) .{ .started = Look.started } else .{};
+            root[1].renderer_process.main(std.heap.c_allocator, hooks) catch |err| panic("a page's process could not start: {t}", .{err});
+        }
+    };
+    panic("this suite has no page's process", .{});
+}
+
+/// In a page's process that a test ends by a fault or a signal, to see what the browser says of it:
+/// nobody prints a trace, and the end is that signal's.
+fn endAsTheSystemSays() void {
+    if (comptime !std.debug.have_segfault_handling_support or builtin.os.tag == .windows) return;
+    const action: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+    for ([_]std.posix.SIG{ .SEGV, .ILL, .BUS, .FPE, .TRAP }) |signal| std.posix.sigaction(signal, &action, null);
 }
 
 /// SIGTRAP reported as std reports the other faults. A check of the engine's own

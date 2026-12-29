@@ -450,13 +450,7 @@ pub fn get_responseText(instance: *runtime.Instance) anyerror!runtime.USVString 
     // 5. Return the result of running decode on xhr's received bytes using
     //    charset - a BOM overrides it. OWNED, as UTF-8: the interface layer
     //    frees what a USVString getter returns.
-    const code_units = encoding.hooks.decode(allocator, xhr_state.received_bytes.items, charset) catch return error.OutOfMemory;
-    defer allocator.free(code_units);
-    // A decoder's output is scalar values: no surrogate is unpaired.
-    return std.unicode.utf16LeToUtf8Alloc(allocator, code_units) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => unreachable,
-    };
+    return (try encoding.text.of(allocator, xhr_state.received_bytes.items, charset)).toOwned(allocator);
 }
 
 /// Getter for responseXML
@@ -1156,6 +1150,15 @@ pub fn call_send(instance: *runtime.Instance, body: webidl.Opt(?typedefs.Documen
 
     // Step 12: a sync request blocks here, which is what sync MEANS.
     if (xhr_state.synchronous_flag) {
+        // A page that is being left or closed waits for no server: it holds up the one that comes, and its tab's close (GitHub #1881). The
+        // standard has no word of it; Chrome 160 ("Synchronous XHR in page dismissal") and Safari 27.3 have it a network error at once, in
+        // beforeunload as in pagehide, visibilitychange and unload. (docs/deviations.md.)
+        if (relevantDocument(instance)) |document| if (dom_mod.document_lifecycle.isUnloading(document)) {
+            xhr_state.setResponseToNetworkError();
+            var processor = xhr.response.ResponseProcessor.init(xhr_state);
+            processor.handleNetworkError();
+            return error.NetworkError;
+        };
         // Defensive against a future synchronous realm end (row 79 Q13):
         // current frame removal only detaches, and realm ends wait until
         // its script returns. Save Context/generation before dispatch;

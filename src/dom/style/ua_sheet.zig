@@ -31,6 +31,7 @@
 
 const std = @import("std");
 const css = @import("css");
+const invalidation = @import("invalidation.zig");
 const sheet = @import("sheet.zig");
 const style_rules = @import("rules.zig");
 
@@ -79,6 +80,9 @@ const Process = struct {
     state: std.atomic.Value(State) = .init(.none),
     /// Written once, before `state` says so with release order.
     sheets: Sheets = undefined,
+    /// What they ask of a document that changes, when one was first asked for (`features`): the same way, before `asks` says so.
+    asked: invalidation.UserAgent = undefined,
+    asks: std.atomic.Value(bool) = .init(false),
     /// Held by the one who makes or frees them.
     lock: std.Io.Mutex = .init,
 };
@@ -108,6 +112,7 @@ pub fn areMade() bool {
 pub fn release() void {
     std.Io.Threaded.mutexLockUncancelable(&built.lock);
     defer std.Io.Threaded.mutexUnlock(&built.lock);
+    if (built.asks.swap(false, .acq_rel)) built.asked.destroy();
     if (built.state.swap(.none, .acq_rel) == .made) destroySheets(built.sheets);
 }
 
@@ -134,6 +139,20 @@ fn make() ?*const Sheets {
     built.sheets = buildWith(allocator) catch return null;
     built.state.store(.made, .release);
     return &built.sheets;
+}
+
+/// What a document's changes can reach by the UA sheets, as far as those say it (invalidation.zig): each document's own begin as a copy of it. Made at the
+/// first change of a document that has styles, by whichever Browser's thread is first, and never written after; null before the process started.
+pub fn features() std.mem.Allocator.Error!?*const invalidation.UserAgent {
+    if (built.asks.load(.acquire)) return &built.asked;
+    const sheets = get() orelse return null;
+    std.Io.Threaded.mutexLockUncancelable(&built.lock);
+    defer std.Io.Threaded.mutexUnlock(&built.lock);
+    if (!built.asks.load(.monotonic)) {
+        built.asked = try .make(allocator, &sheets.all());
+        built.asks.store(true, .release);
+    }
+    return &built.asked;
 }
 
 pub fn buildWith(a: std.mem.Allocator) std.mem.Allocator.Error!Sheets {

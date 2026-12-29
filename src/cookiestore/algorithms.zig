@@ -10,6 +10,7 @@
 //! - create a CookieListItem
 
 const std = @import("std");
+const invariant = @import("invariant");
 const clock = @import("clock");
 const Cookie = @import("cookie.zig").Cookie;
 const SameSite = @import("cookie.zig").SameSite;
@@ -129,21 +130,24 @@ pub fn queryCookies(
     // empty one. A null name alone means no filter.
     const normalized_name = if (name) |n| normalizeCookieNameOrValue(n) else null;
 
+    const options: RetrieveOptions = .{
+        .host = url_host,
+        .path = url_path,
+        .is_http = false, // CookieStore API is non-HTTP
+        .is_secure = true, // Assume secure context (required by spec)
+        .same_site = same_site,
+        .partition_key = partition,
+        .name = normalized_name,
+    };
+    if (jar.away) |away| return away.query(allocator, options);
+
     // Retrieve cookies from jar (non-HTTP API, so HttpOnly filtered out) -
     // copies, owned once the jar is released (a worker's fetch can store on
     // another thread meanwhile).
     var cookies = blk: {
         jar.lock();
         defer jar.unlock();
-        break :blk try jar.retrieve(.{
-            .host = url_host,
-            .path = url_path,
-            .is_http = false, // CookieStore API is non-HTTP
-            .is_secure = true, // Assume secure context (required by spec)
-            .same_site = same_site,
-            .partition_key = partition,
-            .name = normalized_name,
-        });
+        break :blk try jar.retrieve(options);
     };
     defer {
         for (cookies.items) |*c| c.deinit();
@@ -219,6 +223,16 @@ pub fn setCookieObserved(
     };
 
     // Steps 7-9: Size validation is in validateNameValue
+
+    if (jar.away) |away| {
+        // An observer is a test's, beside a jar of its own.
+        invariant.assert(observer == null, @src());
+        // (The browser's process has the jar, and looks at all of it. What is
+        // too long for any is not said: steps 11 and 15.)
+        if (options.domain) |domain| if (domain.len > validation.MAX_ATTRIBUTE_VALUE_SIZE) return CookieError.DomainError;
+        if (options.path.len > validation.MAX_ATTRIBUTE_VALUE_SIZE) return CookieError.PathError;
+        return away.set(allocator, url_host, options);
+    }
 
     // Step 10: Get host
     const host = url_host;

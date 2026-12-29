@@ -37,6 +37,9 @@ const browser = @import("browser");
 const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
 const platform = @import("platform");
+const page_ways = @import("page_ways.zig");
+const Way = page_ways.Way;
+const ways = page_ways.ways;
 
 const Parsed = std.json.Parsed(std.json.Value);
 
@@ -66,21 +69,22 @@ fn attach(client: *cdp.Client, allocator: std.mem.Allocator, target: []const u8)
 const Fixture = struct {
     allocator: std.mem.Allocator,
     profile: *browser.Profile,
-    host: *browser.BrowserHost,
+    /// The embedder's Browser. Null where the pages have processes.
+    host: ?*browser.BrowserHost,
     server: *devtools.Server,
     client: *cdp.Client,
 
-    fn start(allocator: std.mem.Allocator) !*Fixture {
+    fn start(allocator: std.mem.Allocator, way: Way) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
         const profile = try browser.Profile.create(allocator, .{});
         errdefer profile.release();
         const config: browser.BrowserConfig = .{ .profile = profile, .js_memory_limit = memory_limit };
-        const host = try browser.BrowserHost.start(allocator, config);
-        errdefer host.stop();
+        const host = if (way == .threads) try browser.BrowserHost.start(allocator, config) else null;
+        errdefer if (host) |h| h.stop();
         var context_config = config;
         context_config.profile = null;
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .default_profile = profile, .renderer_limit = 2, .context_config = context_config });
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .page_processes = page_ways.program(way == .processes, .{}), .default_profile = profile, .renderer_limit = 2, .context_config = context_config });
         errdefer server.stop();
         var path_buffer: [96]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()});
@@ -94,7 +98,7 @@ const Fixture = struct {
     fn stop(self: *Fixture) void {
         self.client.close();
         self.server.stop();
-        self.host.stop();
+        if (self.host) |host| host.stop();
         self.profile.release();
         self.allocator.destroy(self);
     }
@@ -140,80 +144,83 @@ const runaway_chain = "function step() { const next = Promise.resolve().then(ste
 const runaway_array = "const keep = []; for (;;) keep.push(new Array(8192).fill(0));";
 
 test "a tab whose page exhausts its heap: Inspector.targetCrashed on its sessions, then Target.targetCrashed, Chrome's way; its target stays; the other renderer's tab answers on" {
-    const f = try Fixture.start(testing.allocator);
-    defer f.stop();
-    const a = try f.firstTarget();
-    defer testing.allocator.free(a);
-    const b = try f.newTarget();
-    defer testing.allocator.free(b);
-    (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
-    _ = f.client.dropQueued("Target.targetCreated");
-    const session_a = try attach(f.client, testing.allocator, a);
-    defer testing.allocator.free(session_a);
-    // A second session on the tab, with Inspector.enable.
-    const session_a2 = try attach(f.client, testing.allocator, a);
-    defer testing.allocator.free(session_a2);
-    (try send(f.client, "Inspector.enable", "{}", session_a2)).deinit();
-    const session_b = try attach(f.client, testing.allocator, b);
-    defer testing.allocator.free(session_b);
-    try f.expectEvaluates(session_b, "'b:' + (1 + 1)", "b:2");
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const f = try Fixture.start(testing.allocator, way);
+        defer f.stop();
+        const a = try f.firstTarget();
+        defer testing.allocator.free(a);
+        const b = try f.newTarget();
+        defer testing.allocator.free(b);
+        (try send(f.client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        _ = f.client.dropQueued("Target.targetCreated");
+        const session_a = try attach(f.client, testing.allocator, a);
+        defer testing.allocator.free(session_a);
+        // A second session on the tab, with Inspector.enable.
+        const session_a2 = try attach(f.client, testing.allocator, a);
+        defer testing.allocator.free(session_a2);
+        (try send(f.client, "Inspector.enable", "{}", session_a2)).deinit();
+        const session_b = try attach(f.client, testing.allocator, b);
+        defer testing.allocator.free(session_b);
+        try f.expectEvaluates(session_b, "'b:' + (1 + 1)", "b:2");
 
-    try f.sendEvaluate(session_a, runaway_chain);
-    // Chrome's order: each session's Inspector.targetCrashed, then the
-    // discoverers' Target.targetCrashed.
-    var crashed_sessions: u32 = 0;
-    while (true) {
-        const event = try f.client.nextEventOf(&.{ "Inspector.targetCrashed", "Target.targetCrashed" });
-        defer event.deinit();
-        const method = cdp.stringAt(event.value, "method").?;
-        if (std.mem.eql(u8, method, "Inspector.targetCrashed")) {
-            const on = cdp.stringAt(event.value, "sessionId") orelse "";
-            try testing.expect(std.mem.eql(u8, on, session_a) or std.mem.eql(u8, on, session_a2));
-            crashed_sessions += 1;
-            continue;
+        try f.sendEvaluate(session_a, runaway_chain);
+        // Chrome's order: each session's Inspector.targetCrashed, then the
+        // discoverers' Target.targetCrashed.
+        var crashed_sessions: u32 = 0;
+        while (true) {
+            const event = try f.client.nextEventOf(&.{ "Inspector.targetCrashed", "Target.targetCrashed" });
+            defer event.deinit();
+            const method = cdp.stringAt(event.value, "method").?;
+            if (std.mem.eql(u8, method, "Inspector.targetCrashed")) {
+                const on = cdp.stringAt(event.value, "sessionId") orelse "";
+                try testing.expect(std.mem.eql(u8, on, session_a) or std.mem.eql(u8, on, session_a2));
+                crashed_sessions += 1;
+                continue;
+            }
+            try testing.expectEqual(@as(u32, 2), crashed_sessions);
+            try testing.expectEqualStrings(a, cdp.stringAt(event.value, "params.targetId").?);
+            try testing.expectEqualStrings("crashed", cdp.stringAt(event.value, "params.status").?);
+            const code = cdp.at(event.value, "params.errorCode").?;
+            try testing.expectEqual(@as(i64, 5), code.integer);
+            break;
         }
-        try testing.expectEqual(@as(u32, 2), crashed_sessions);
-        try testing.expectEqualStrings(a, cdp.stringAt(event.value, "params.targetId").?);
-        try testing.expectEqualStrings("crashed", cdp.stringAt(event.value, "params.status").?);
-        const code = cdp.at(event.value, "params.errorCode").?;
-        try testing.expectEqual(@as(i64, 5), code.integer);
-        break;
-    }
-    // The other renderer's tab answers on.
-    try f.expectEvaluates(session_b, "'b:' + (2 + 2)", "b:4");
-    // Its target stays listed, attached.
-    {
-        const listed = try send(f.client, "Target.getTargets", "{}", "");
-        defer listed.deinit();
-        var found = false;
-        for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
-            if (!std.mem.eql(u8, cdp.stringAt(info, "targetId").?, a)) continue;
-            found = true;
-            try testing.expectEqualStrings("page", cdp.stringAt(info, "type").?);
-            try testing.expect(cdp.at(info, "attached").?.bool);
+        // The other renderer's tab answers on.
+        try f.expectEvaluates(session_b, "'b:' + (2 + 2)", "b:4");
+        // Its target stays listed, attached.
+        {
+            const listed = try send(f.client, "Target.getTargets", "{}", "");
+            defer listed.deinit();
+            var found = false;
+            for (cdp.at(listed.value, "result.targetInfos").?.array.items) |info| {
+                if (!std.mem.eql(u8, cdp.stringAt(info, "targetId").?, a)) continue;
+                found = true;
+                try testing.expectEqualStrings("page", cdp.stringAt(info, "type").?);
+                try testing.expect(cdp.at(info, "attached").?.bool);
+            }
+            try testing.expect(found);
         }
-        try testing.expect(found);
-    }
-    // A session attached after the crash: its Inspector.enable answers {} and
-    // tells the crash again.
-    const late = try attach(f.client, testing.allocator, a);
-    defer testing.allocator.free(late);
-    (try send(f.client, "Inspector.enable", "{}", late)).deinit();
-    const told = try f.client.waitEventOn("Inspector.targetCrashed", late);
-    told.deinit();
-    // A new tab goes to a live renderer, and answers.
-    const c = try f.newTarget();
-    defer testing.allocator.free(c);
-    const session_c = try attach(f.client, testing.allocator, c);
-    defer testing.allocator.free(session_c);
-    try f.expectEvaluates(session_c, "'c:' + (3 + 3)", "c:6");
-    // Closing the crashed tab: success, then its targetDestroyed.
-    var buffer: [160]u8 = undefined;
-    (try send(f.client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{a}), "")).deinit();
-    while (true) {
-        const destroyed = try f.client.waitEvent("Target.targetDestroyed");
-        defer destroyed.deinit();
-        if (std.mem.eql(u8, cdp.stringAt(destroyed.value, "params.targetId").?, a)) break;
+        // A session attached after the crash: its Inspector.enable answers {} and
+        // tells the crash again.
+        const late = try attach(f.client, testing.allocator, a);
+        defer testing.allocator.free(late);
+        (try send(f.client, "Inspector.enable", "{}", late)).deinit();
+        const told = try f.client.waitEventOn("Inspector.targetCrashed", late);
+        told.deinit();
+        // A new tab goes to a live renderer, and answers.
+        const c = try f.newTarget();
+        defer testing.allocator.free(c);
+        const session_c = try attach(f.client, testing.allocator, c);
+        defer testing.allocator.free(session_c);
+        try f.expectEvaluates(session_c, "'c:' + (3 + 3)", "c:6");
+        // Closing the crashed tab: success, then its targetDestroyed.
+        var buffer: [160]u8 = undefined;
+        (try send(f.client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{a}), "")).deinit();
+        while (true) {
+            const destroyed = try f.client.waitEvent("Target.targetDestroyed");
+            defer destroyed.deinit();
+            if (std.mem.eql(u8, cdp.stringAt(destroyed.value, "params.targetId").?, a)) break;
+        }
     }
 }
 
@@ -268,55 +275,61 @@ fn expectCrashedPageSocketEnds(f: *Fixture, target: []const u8, context: []const
 }
 
 test "a crashed tab's own page socket hears Inspector.detached (target_closed) alone, then its end, on Target.closeTarget and on Target.disposeBrowserContext: the renderer's end was told as the crash" {
-    const f = try Fixture.start(testing.allocator);
-    defer f.stop();
-    // A tab of the default context, closed.
-    const a = try f.newTarget();
-    defer testing.allocator.free(a);
-    try expectCrashedPageSocketEnds(f, a, "", .close_target);
-    // A tab of a context the server made: its disposal stops the crashed
-    // renderer's host.
-    const made = try send(f.client, "Target.createBrowserContext", "{}", "");
-    defer made.deinit();
-    const context = cdp.stringAt(made.value, "result.browserContextId").?;
-    var buffer: [160]u8 = undefined;
-    const created = try send(f.client, "Target.createTarget", try std.fmt.bufPrint(&buffer, "{{\"url\":\"about:blank\",\"browserContextId\":\"{s}\"}}", .{context}), "");
-    defer created.deinit();
-    try expectCrashedPageSocketEnds(f, cdp.stringAt(created.value, "result.targetId").?, context, .dispose_context);
-    // The server answers on, and a new tab goes to a live renderer.
-    const c = try f.newTarget();
-    defer testing.allocator.free(c);
-    const session_c = try attach(f.client, testing.allocator, c);
-    defer testing.allocator.free(session_c);
-    try f.expectEvaluates(session_c, "'c:' + (3 + 3)", "c:6");
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        const f = try Fixture.start(testing.allocator, way);
+        defer f.stop();
+        // A tab of the default context, closed.
+        const a = try f.newTarget();
+        defer testing.allocator.free(a);
+        try expectCrashedPageSocketEnds(f, a, "", .close_target);
+        // A tab of a context the server made: its disposal stops the crashed
+        // renderer's host.
+        const made = try send(f.client, "Target.createBrowserContext", "{}", "");
+        defer made.deinit();
+        const context = cdp.stringAt(made.value, "result.browserContextId").?;
+        var buffer: [160]u8 = undefined;
+        const created = try send(f.client, "Target.createTarget", try std.fmt.bufPrint(&buffer, "{{\"url\":\"about:blank\",\"browserContextId\":\"{s}\"}}", .{context}), "");
+        defer created.deinit();
+        try expectCrashedPageSocketEnds(f, cdp.stringAt(created.value, "result.targetId").?, context, .dispose_context);
+        // The server answers on, and a new tab goes to a live renderer.
+        const c = try f.newTarget();
+        defer testing.allocator.free(c);
+        const session_c = try attach(f.client, testing.allocator, c);
+        defer testing.allocator.free(session_c);
+        try f.expectEvaluates(session_c, "'c:' + (3 + 3)", "c:6");
+    }
 }
 
 test "a debugged tab (Debugger.enable) that exhausts its heap is killed the same way: not paused at the limit, then aborted" {
-    // V8's inspector adds a near-heap-limit callback of its own at
-    // Debugger.enable (src/inspector/v8-debugger.cc V8Debugger::enable),
-    // and V8 calls only the newest (src/heap/heap.cc
-    // Heap::InvokeNearHeapLimitCallback): it would pause the tab
-    // (Debugger.paused, reason "OOM"), raise the limit to four times the
-    // initial one, and end the process at the next. The agent's own callback
-    // is put back on top after the Debugger.enable dispatch.
-    const f = try Fixture.start(testing.allocator);
-    defer f.stop();
-    const a = try f.firstTarget();
-    defer testing.allocator.free(a);
-    const b = try f.newTarget();
-    defer testing.allocator.free(b);
-    const session_a = try attach(f.client, testing.allocator, a);
-    defer testing.allocator.free(session_a);
-    const session_b = try attach(f.client, testing.allocator, b);
-    defer testing.allocator.free(session_b);
-    (try send(f.client, "Debugger.enable", "{}", session_a)).deinit();
-    (try send(f.client, "Runtime.enable", "{}", session_a)).deinit();
-    try f.sendEvaluate(session_a, runaway_chain);
-    // The crash, and no pause before it.
-    const first = try f.client.nextEventOf(&.{ "Inspector.targetCrashed", "Debugger.paused" });
-    defer first.deinit();
-    try testing.expectEqualStrings("Inspector.targetCrashed", cdp.stringAt(first.value, "method").?);
-    try f.expectEvaluates(session_b, "'b:' + (1 + 1)", "b:2");
+    for (ways) |way| {
+        errdefer std.debug.print("\nthe pages have {t}\n", .{way});
+        // V8's inspector adds a near-heap-limit callback of its own at
+        // Debugger.enable (src/inspector/v8-debugger.cc V8Debugger::enable),
+        // and V8 calls only the newest (src/heap/heap.cc
+        // Heap::InvokeNearHeapLimitCallback): it would pause the tab
+        // (Debugger.paused, reason "OOM"), raise the limit to four times the
+        // initial one, and end the process at the next. The agent's own callback
+        // is put back on top after the Debugger.enable dispatch.
+        const f = try Fixture.start(testing.allocator, way);
+        defer f.stop();
+        const a = try f.firstTarget();
+        defer testing.allocator.free(a);
+        const b = try f.newTarget();
+        defer testing.allocator.free(b);
+        const session_a = try attach(f.client, testing.allocator, a);
+        defer testing.allocator.free(session_a);
+        const session_b = try attach(f.client, testing.allocator, b);
+        defer testing.allocator.free(session_b);
+        (try send(f.client, "Debugger.enable", "{}", session_a)).deinit();
+        (try send(f.client, "Runtime.enable", "{}", session_a)).deinit();
+        try f.sendEvaluate(session_a, runaway_chain);
+        // The crash, and no pause before it.
+        const first = try f.client.nextEventOf(&.{ "Inspector.targetCrashed", "Debugger.paused" });
+        defer first.deinit();
+        try testing.expectEqualStrings("Inspector.targetCrashed", cdp.stringAt(first.value, "method").?);
+        try f.expectEvaluates(session_b, "'b:' + (1 + 1)", "b:2");
+    }
 }
 
 /// The CPU throttle's pauses of `host`'s Browser report to `record` from now
@@ -361,7 +374,7 @@ test "a page that exhausts its heap in a session message the CPU throttle's paus
     // on 58 ms of the Browser thread's CPU; starved (background QoS beside
     // 18 busy loops) the same fill took 3.66 s on 99 ms of CPU, and the crash
     // came at 5,219 ms. A time bound on that fill measures the host.
-    const f = try Fixture.start(testing.allocator);
+    const f = try Fixture.start(testing.allocator, .threads);
     defer f.stop();
     const a = try f.firstTarget();
     defer testing.allocator.free(a);
@@ -377,7 +390,7 @@ test "a page that exhausts its heap in a session message the CPU throttle's paus
     try f.expectEvaluates(session_a, "addEventListener('message', () => { const t = performance.now(); while (performance.now() - t < 30) {} postMessage('', '*'); }); postMessage('', '*'); 'chain'", "chain");
     // The tab is the default context's first, on the Fixture's own host.
     var record: ThrottleRecord = .{};
-    try recordThrottle(f.host, &record);
+    try recordThrottle(f.host.?, &record);
     (try send(f.client, "Emulation.setCPUThrottlingRate", "{\"rate\":1000}", session_a)).deinit();
     // The runaway goes to a pause that waits, so its post must wake the
     // pause: the pause's first wait, then the message. A give-up limit, not
@@ -415,15 +428,15 @@ test "a crash racing a session's in-flight messages, both ways, and a client's d
         const seed: u64 = 0x0418_0000 + round;
         var prng: std.Random.DefaultPrng = .init(seed);
         const random = prng.random();
-        roundOfRace(random) catch |err| {
-            std.debug.print("round {d} (seed 0x{x}) failed: {t}\n", .{ round, seed, err });
+        for (ways) |way| roundOfRace(random, way) catch |err| {
+            std.debug.print("round {d} (seed 0x{x}, the pages have {t}) failed: {t}\n", .{ round, seed, way, err });
             return err;
         };
     }
 }
 
-fn roundOfRace(random: std.Random) !void {
-    const f = try Fixture.start(testing.allocator);
+fn roundOfRace(random: std.Random, way: Way) !void {
+    const f = try Fixture.start(testing.allocator, way);
     defer f.stop();
     const a = try f.firstTarget();
     defer testing.allocator.free(a);

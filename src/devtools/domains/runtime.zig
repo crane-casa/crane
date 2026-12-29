@@ -47,6 +47,9 @@ pub const State = struct {
     /// The session's own inspector session (Blink: a V8InspectorSession per
     /// DevToolsSession), connected while the page session is attached.
     inspector: SessionHandle = null,
+    /// The client has Runtime enabled: it hears of each context of its tab, so
+    /// none waits for something else to ask for it (contexts.zig, `waits`).
+    enabled: bool = false,
     /// The commands that the inspector has not answered: their script's
     /// promise is not settled yet.
     waiting: std.ArrayListUnmanaged(i64) = .empty,
@@ -61,6 +64,12 @@ pub const State = struct {
     /// client has heard of the frames (`tellContextsOf`). Null: nothing is
     /// held.
     held: ?std.ArrayListUnmanaged(HeldContext) = null,
+    /// The tab leaves a breakpoint for another document, and its script stops at none (`leaveBreakpoint`).
+    passes_breakpoints: bool = false,
+    /// Its client's own Debugger.setSkipAllPauses.
+    skips_pauses: bool = false,
+    /// The inspector has a command of the browser's own now (`tellInspector`).
+    answers_browser: bool = false,
 
     const HeldContext = struct {
         frame: u64,
@@ -71,12 +80,44 @@ pub const State = struct {
     /// On the stack of `passToInspector`.
     const Dispatching = struct {
         outer: ?*Dispatching,
+        /// Whether the command may change what the browser keeps of the session (`Kept`).
+        changes: bool,
         answered: bool = false,
         /// The session ended meanwhile, and is freed: a detach is one of the
         /// messages that a pause runs.
         ended: bool = false,
     };
 };
+
+/// The tab stands at a breakpoint and is on its way to another document, which a client has asked for: its script goes on, and stops at none
+/// that it comes to before the tab is there (`arrived`; GitHub #1266). In Chrome 160 the page's DevTools agent goes with it, and the
+/// script goes on without one.
+pub fn leaveBreakpoint(side: *@import("../browser_side.zig").BrowserSide, tab: u64) void {
+    for (side.sessions.items) |session| if (session.tab == tab and !session.states.Runtime.passes_breakpoints) {
+        session.states.Runtime.passes_breakpoints = true;
+        tellInspector(session, "{\"id\":1,\"method\":\"Debugger.setSkipAllPauses\",\"params\":{\"skip\":true}}");
+    };
+    // One that has the domain enabled takes it; the others are refused.
+    for (side.sessions.items) |session| if (session.tab == tab) tellInspector(session, "{\"id\":1,\"method\":\"Debugger.resume\"}");
+}
+
+/// The tab has come to the document that it was on its way to, or never will: breakpoints stop its page again.
+pub fn arrived(side: *@import("../browser_side.zig").BrowserSide, tab: u64) void {
+    for (side.sessions.items) |session| if (session.tab == tab and session.states.Runtime.passes_breakpoints) {
+        session.states.Runtime.passes_breakpoints = false;
+        if (!session.states.Runtime.skips_pauses) tellInspector(session, "{\"id\":1,\"method\":\"Debugger.setSkipAllPauses\",\"params\":{\"skip\":false}}");
+    };
+}
+
+/// `raw`, a command of the browser's own: the client hears no answer.
+fn tellInspector(session: *PageSession, raw: []const u8) void {
+    if (comptime !have_sessions) return;
+    const s = &session.states.Runtime;
+    const inspector = s.inspector orelse return;
+    s.answers_browser = true;
+    defer s.answers_browser = false;
+    engine.inspectorDispatch(inspector, raw);
+}
 
 pub fn sessionStarted(session: *PageSession) void {
     if (comptime have_sessions) return sessionStartedLive(session);
@@ -91,18 +132,24 @@ fn sessionStartedLive(session: *PageSession) void {
     const browser = session.browser orelse return;
     const agent = browser.agent orelse return;
     const channel = channelOf(session);
-    // A session its tab's crash carried here (GH #420): it takes up its
+    // A session that a page before this one had in the tab (GH #420): it takes up its
     // saved state - Runtime enabled again tells executionContextsCleared and
     // the tab's realms, made known to the inspector first as Runtime.enable
     // makes them.
-    if (comptime @hasDecl(engine, "inspectorConnectWithState")) if (session.carried) |carried| if (carried.Runtime.state) |saved| {
-        if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
-        session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, saved) catch |err| blk: {
-            log.warn("devtools: no inspector session for a page session carried across a crash: {}", .{err});
-            break :blk null;
-        };
-        return;
-    };
+    if (comptime @hasDecl(engine, "inspectorConnectWithState")) {
+        var arena_state = std.heap.ArenaAllocator.init(session.allocator);
+        defer arena_state.deinit();
+        const saved = if (session.kept.get(.Runtime, arena_state.allocator())) |kept| kept.state else "";
+        if (saved.len > 0) {
+            session.states.Runtime.enabled = true;
+            if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
+            session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, saved) catch |err| blk: {
+                log.warn("devtools: no inspector session for a page session that goes on: {}", .{err});
+                break :blk null;
+            };
+            return;
+        }
+    }
     session.states.Runtime.inspector = engine.inspectorConnect(agent, contexts.groupOf(session), channel) catch |err| blk: {
         log.warn("devtools: no inspector session for a page session: {}", .{err});
         break :blk null;
@@ -196,10 +243,14 @@ fn sendToClient(context: ?*anyopaque, message: []const u8) void {
     const session: *PageSession = @ptrCast(@alignCast(context orelse return));
     const s = &session.states.Runtime;
     if (SessionLink.responseId(message)) |id| {
+        if (s.answers_browser) return;
         if (std.mem.indexOfScalar(i64, s.waiting.items, id)) |i| {
             _ = s.waiting.swapRemove(i);
             if (s.leaving) return refuseWaiting(session, id);
-        } else if (s.dispatching) |command| command.answered = true;
+        } else if (s.dispatching) |command| {
+            command.answered = true;
+            if (command.changes) session.changed(.Runtime);
+        }
     } else if (s.held != null and holdContext(session, message)) return;
     session.sendRaw(message);
 }
@@ -257,9 +308,12 @@ pub fn runIfWaitingForDebugger(session: *PageSession, params: R.runIfWaitingForD
 
 /// Every other Runtime method: the inspector's.
 pub fn dispatchRaw(session: *PageSession, _: Allocator, command: *const json_rpc.Command) bool {
-    if (std.mem.eql(u8, command.method, "Runtime.enable")) {
-        if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
-    }
+    if (std.mem.eql(u8, command.method, "Runtime.disable")) {
+        session.states.Runtime.enabled = false;
+    } else if (frames.navigable(session, session.tab)) |top| if (std.mem.eql(u8, command.method, "Runtime.enable")) {
+        session.states.Runtime.enabled = true;
+        contexts.registerTree(session, top);
+    } else contexts.registerWaiting(session, top);
     return passToInspector(session, command);
 }
 
@@ -276,8 +330,11 @@ pub fn passToInspector(session: *PageSession, command: *const json_rpc.Command) 
 fn passToInspectorLive(session: *PageSession, command: *const json_rpc.Command) bool {
     const s = &session.states.Runtime;
     const inspector = s.inspector orelse return false;
+    if (std.mem.eql(u8, command.method, "Debugger.setSkipAllPauses")) {
+        s.skips_pauses = if (command.params == .object) if (command.params.object.get("skip")) |skip| skip == .bool and skip.bool else false else false;
+    }
     if (@hasDecl(engine, "inspectorCanDispatch") and !engine.inspectorCanDispatch(command.method)) return false;
-    var its: State.Dispatching = .{ .outer = s.dispatching };
+    var its: State.Dispatching = .{ .outer = s.dispatching, .changes = session.keeper != null and !onlyAsks(command.method) };
     s.dispatching = &its;
     engine.inspectorDispatch(inspector, command.raw);
     if (its.ended) return true;
@@ -289,6 +346,16 @@ fn passToInspectorLive(session: *PageSession, command: *const json_rpc.Command) 
 /// The Runtime methods that may be answered later, once a promise settles.
 fn awaits(method: []const u8) bool {
     inline for (.{ "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.awaitPromise", "Runtime.runScript" }) |name| {
+        if (std.mem.eql(u8, method, name)) return true;
+    }
+    return false;
+}
+
+/// The Runtime methods that change nothing of the session's own: a client's pages are
+/// spoken to by these.
+fn onlyAsks(method: []const u8) bool {
+    if (awaits(method)) return true;
+    inline for (.{ "Runtime.getProperties", "Runtime.releaseObject", "Runtime.releaseObjectGroup", "Runtime.compileScript", "Runtime.globalLexicalScopeNames", "Runtime.queryObjects", "Runtime.getHeapUsage", "Runtime.getIsolateId" }) |name| {
         if (std.mem.eql(u8, method, name)) return true;
     }
     return false;
@@ -336,34 +403,33 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
 /// cdpworker1).
 pub const DevtoolsThread = struct {
     const targets = @import("../targets.zig");
-    const host_bridge = @import("../host_bridge.zig");
 
     pub fn terminateExecution(session: *targets.Session, _: R.terminateExecution.Params) !R.terminateExecution.Result {
         const target = session.target orelse return .{};
-        host_bridge.abortTabScript(target.context.side.host, target.tab);
+        const server: *@import("../server.zig").Server = @ptrCast(@alignCast(session.server));
+        server.abortScript(target.context, target.tab);
         return .{};
     }
 };
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// The engine's inspector session's state (engine.inspectorSessionState:
 /// V8InspectorSession::state() - Runtime, Debugger, Profiler and
 /// HeapProfiler, what is enabled, bindings, breakpoints), which the session
-/// on the tab's new Browser connects with (`sessionStartedLive`), as Chrome
-/// hands a new renderer the session's state cookie. OWNED.
-pub const Carry = struct { state: ?[]u8 = null };
+/// on the tab's next page connects with (`sessionStartedLive`), as Chrome
+/// hands a new renderer the session's state cookie. Empty: a new session's.
+pub const Kept = struct { state: []const u8 = "" };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
+pub fn keep(session: *PageSession, arena: Allocator) Allocator.Error!Kept {
     if (comptime have_sessions and @hasDecl(engine, "inspectorSessionState")) {
-        const inspector = session.states.Runtime.inspector orelse return;
-        carry.state = engine.inspectorSessionState(inspector, session.allocator) catch null;
+        const inspector = session.states.Runtime.inspector orelse return .{};
+        return .{ .state = engine.inspectorSessionState(inspector, arena) catch return error.OutOfMemory };
     }
+    return .{};
 }
 
-pub fn freeCarry(allocator: Allocator, carry: *Carry) void {
-    if (carry.state) |s| allocator.free(s);
-    carry.* = .{};
-}
+/// `sessionStarted` has taken it up already.
+pub fn restore(_: *PageSession, _: *const Kept) void {}

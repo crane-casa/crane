@@ -163,6 +163,17 @@ pub const Box = struct {
         return .{ .left = self.left -| across, .top = self.top -| down, .right = self.right +| across, .bottom = self.bottom +| down };
     }
 
+    /// What a filter asks for that makes what is in `out`, but no more pixels than one can have: of what is so far away that all between is larger than any page nothing is taken.
+    pub fn near(self: Box, out: Box) Box {
+        var by: i32 = 4096;
+        var box = self;
+        while (box.width() * box.height() > @max(most_at_once, 2 * out.width() * out.height()) and by > 0) : (by = @divFloor(by, 2)) box = self.within(out.wider(by, by));
+        return box;
+    }
+
+    /// (As a filter counts with them, 16 bytes each.)
+    const most_at_once = 1 << 23;
+
     pub fn moved(self: Box, across: i32, down: i32) Box {
         return .{ .left = self.left +| across, .top = self.top +| down, .right = self.right +| across, .bottom = self.bottom +| down };
     }
@@ -179,6 +190,12 @@ pub const Box = struct {
         const y0: f64 = rect.y;
         const x1 = x0 + rect.width;
         const y1 = y0 + rect.height;
+        if (matrix.keepsRectangles()) {
+            // Two corners have all four sides.
+            const a = matrix.apply(.{ .x = x0, .y = y0 });
+            const b = matrix.apply(.{ .x = x1, .y = y1 });
+            return around(.{ .x = @min(a.x, b.x), .y = @min(a.y, b.y) }, .{ .x = @max(a.x, b.x), .y = @max(a.y, b.y) });
+        }
         var least: P = .{ .x = std.math.inf(f64), .y = std.math.inf(f64) };
         var last: P = .{ .x = -std.math.inf(f64), .y = -std.math.inf(f64) };
         for ([_]P{ .{ .x = x0, .y = y0 }, .{ .x = x1, .y = y0 }, .{ .x = x1, .y = y1 }, .{ .x = x0, .y = y1 } }) |corner| {

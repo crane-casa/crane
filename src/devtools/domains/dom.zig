@@ -138,8 +138,7 @@ const WeakNode = struct {
     }
 
     fn get(self: WeakNode) ?*runtime.Instance {
-        if (runtime.SlabAllocator.generationOf(self.node) != self.generation) return null;
-        return self.node;
+        return if (dom.refcount.weakLinkLive(self.node, self.generation)) self.node else null;
     }
 };
 
@@ -732,7 +731,7 @@ pub fn performSearch(session: *PageSession, params: D.performSearch.Params) !D.p
     }
     errdefer releaseHolds(session, holds);
     s.last_search += 1;
-    const token: u64 = if (session.side) |side| side.token % 100000 else 0;
+    const token: u64 = if (session.side) |side| side.own_token % 100000 else 0;
     const id = try std.fmt.allocPrint(session.allocator, "{d}.{d}", .{ token, s.last_search });
     errdefer session.allocator.free(id);
     try s.searches.put(session.allocator, id, holds);
@@ -1343,7 +1342,7 @@ fn adoptedStyleSheetsInvalidated(session: *PageSession) void {
 fn adoptedSheetIds(session: *PageSession, arena: Allocator, owner: *runtime.Instance) error{OutOfMemory}![]const []const u8 {
     const browser = session.browser orelse return &.{};
     const registry = try browser.scope.of(StyleSheetIds);
-    const token: u64 = if (session.side) |side| side.token else 0;
+    const token: u64 = if (session.side) |side| side.own_token else 0;
     var sheets: std.ArrayList(*runtime.Instance) = .empty;
     // The array unreadable (its realm going): no sheets to name.
     dom.style.adopted.sheetsOf(owner, arena, &sheets) catch |err| switch (err) {
@@ -2625,24 +2624,24 @@ fn revealFirstBox(node: *runtime.Instance, arena: Allocator, how: scrolling.Reve
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// InspectorDOMAgent's state: enabled (with its whitespace mode) and the
-/// node stack traces setting. Its node ids name the crashed Browser's nodes:
+/// node stack traces setting. Its node ids name the nodes of a page that is gone:
 /// gone with them.
-pub const Carry = struct {
+pub const Kept = struct {
     enabled: bool = false,
     include_whitespace: bool = false,
     capture_node_stack_traces: bool = false,
 };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
+pub fn keep(session: *PageSession, _: Allocator) Allocator.Error!Kept {
     const s = &session.states.DOM;
-    carry.* = .{ .enabled = s.enabled, .include_whitespace = s.include_whitespace, .capture_node_stack_traces = s.capture_node_stack_traces };
+    return .{ .enabled = s.enabled, .include_whitespace = s.include_whitespace, .capture_node_stack_traces = s.capture_node_stack_traces };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    session.states.DOM.capture_node_stack_traces = carry.capture_node_stack_traces;
-    if (carry.enabled) _ = enable(session, .{ .includeWhitespace = if (carry.include_whitespace) .all else null }) catch {};
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    session.states.DOM.capture_node_stack_traces = kept.capture_node_stack_traces;
+    if (kept.enabled) _ = enable(session, .{ .includeWhitespace = if (kept.include_whitespace) .all else null }) catch {};
 }

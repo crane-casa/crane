@@ -1,4 +1,5 @@
-//! The Storage domain's cookie commands, on the devtools thread (GH #229):
+//! The Storage domain on the devtools thread. What empties a site is site_storage.zig's, and what
+//! a page answers of the domain storage_key.zig's. Here are the cookie commands (GH #229):
 //! Storage.getCookies, Storage.setCookies and Storage.clearCookies - what
 //! Puppeteer's BrowserContext.cookies()/setCookie() and Playwright's
 //! BrowserContext.cookies()/addCookies()/clearCookies() send on the browser
@@ -36,6 +37,7 @@ const browser_side = @import("../browser_side.zig");
 const cookies = @import("../cookies.zig");
 const cookiestore = @import("cookiestore");
 const platform = @import("platform");
+const site_storage = @import("site_storage.zig");
 const Session = targets.Session;
 const Server = @import("../server.zig").Server;
 
@@ -60,7 +62,7 @@ const ClearCookies = struct {
 /// Whether a page session's `method` is answered here rather than by its
 /// page (server.zig routes it).
 pub fn answeredOnDevtoolsThread(method: []const u8) bool {
-    return std.mem.eql(u8, method, get_cookies) or std.mem.eql(u8, method, set_cookies) or std.mem.eql(u8, method, clear_cookies);
+    return std.mem.eql(u8, method, get_cookies) or std.mem.eql(u8, method, set_cookies) or std.mem.eql(u8, method, clear_cookies) or site_storage.takes(method);
 }
 
 /// dispatch.zig's raw entry: the params are read here, for a cookie's
@@ -69,7 +71,7 @@ pub fn dispatchRaw(session: *Session, arena: std.mem.Allocator, command: *const 
     if (!answeredOnDevtoolsThread(command.method)) return false;
     // Only the browser target's and a page's sessions have a StorageHandler.
     if (session.kind != .browser and session.kind != .page) return false;
-    answer(session, arena, command) catch |err| {
+    (if (site_storage.takes(command.method)) site_storage.answer(session, arena, command) else answer(session, arena, command)) catch |err| {
         const message: []const u8 = if (err == error.OutOfMemory) "Out of memory" else @errorName(err);
         dispatch.sendError(session.link, command.id, @backingInt(json_rpc.Code.internal_error), message, null);
     };
@@ -128,8 +130,9 @@ fn answer(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.
     // GetCookieManagerForBrowserProcess(); chromium 354778f756b8). The jar is
     // the one every Browser of the Profile shares across threads; a crashed
     // tab's cookie commands use it here too (network.answerWithJar). A live
-    // renderer answers on its Browser's thread, below, as before.
-    if (context.retired) if (context.profile) |profile| if (profile.scope.existing(cookiestore.CookieJar)) |jar| {
+    // renderer answers on its Browser's thread, below, as before - one that is a process
+    // of its own (GitHub #691) has no cookies, and they are answered here.
+    if (context.retired or context.side.remote != null) if (context.profile) |profile| if (profile.scope.existing(cookiestore.CookieJar)) |jar| {
         // The cookies' JSON is this message's arena's, which outlives the call.
         CookieTask.answerWith(jar, switch (op) {
             .get => .{ .get = .{ .link = link.retain(), .id = command.id } },

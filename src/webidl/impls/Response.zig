@@ -43,8 +43,8 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// In the object's own State (runtime.OwnState): `response` may name `own` there.
     pub const embedded_in_state = true;
-    /// Its wrapper's place for its Headers' (codegen same_object_children.zig, `in_fields`).
-    pub const traced_fields: u8 = 1;
+    /// Its wrapper's places for its Headers' (codegen same_object_children.zig, `in_fields`) and its body's stream's (`body_pin`).
+    pub const traced_fields: u8 = 2;
 
     allocator: std.mem.Allocator,
     /// This's response: `own`, until it takes another - fetch()'s, a clone's - which it owns from then on (`adopt`).
@@ -58,14 +58,14 @@ pub const InternalState = struct {
     /// (an edge: same_object.Traced). (`headers` works the other way round:
     /// the Headers object keeps its owner alive, because its list lives in
     /// the owner.)
-    body_pin: same_object.Traced = .{ .slot = .{ .name = "body" } },
+    body_pin: fetch_body.StreamPin = .{},
     /// The signal of the fetch() call that made this response, which it
     /// follows (`followSignal`), as (address, slab generation), and kept
     /// alive by this object's wrapper (an edge): an abort after the response
     /// errors its body, however long after.
     signal: ?*runtime.Instance = null,
     signal_generation: u64 = 0,
-    signal_pin: same_object.Traced = .{ .slot = .{ .name = "signal" } },
+    signal_pin: same_object.TracedAt(.{ .name = "signal" }) = .{},
 
     /// The followed signal, if it is still the one followed.
     fn liveSignal(self: *const InternalState) ?*runtime.Instance {
@@ -584,6 +584,7 @@ const body_kind = fetch_body.Owner.Kind{
     .package = packageSteps,
     .rejection = abortReason,
     .made = errorWithAbortReason,
+    .gives_bytes = true,
 };
 
 /// This Response as the Body mixin's steps see it.

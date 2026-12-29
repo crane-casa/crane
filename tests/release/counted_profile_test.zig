@@ -8,6 +8,7 @@
 const std = @import("std");
 const testing = std.testing;
 const fixtures = @import("release_fixtures");
+const symbols = @import("object_symbols.zig");
 
 /// Paths of files that build.zig made. "": this build's target has no program
 /// that is optimized as one at its link, or runs elsewhere.
@@ -28,6 +29,20 @@ fn sectionOf(file: []const u8, name: []const u8) !?[2]u64 {
     return null;
 }
 
+const Section = struct { name: []const u8, bytes: []const u8 };
+
+/// What an ELF program's file has in each of its sections.
+fn sectionsOf(arena: std.mem.Allocator, file: []const u8) ![]const Section {
+    const head = std.mem.bytesToValue(std.elf.Elf64_Ehdr, file[0..@sizeOf(std.elf.Elf64_Ehdr)]);
+    const table = std.mem.bytesAsSlice(std.elf.Elf64_Shdr, file[head.e_shoff..][0 .. @as(usize, head.e_shnum) * @sizeOf(std.elf.Elf64_Shdr)]);
+    const sections = try arena.alloc(Section, table.len);
+    for (table, sections) |of, *section| section.* = .{
+        .name = std.mem.sliceTo(file[table[head.e_shstrndx].sh_offset + of.sh_name ..], 0),
+        .bytes = if (of.sh_type == std.elf.SHT_NOBITS) "" else file[of.sh_offset..][0..of.sh_size],
+    };
+    return sections;
+}
+
 /// The address of the function `name` in a program's file; null: it has none.
 fn functionIn(file: []const u8, name: []const u8) !?u64 {
     const head = std.mem.bytesToValue(std.elf.Elf64_Ehdr, file[0..@sizeOf(std.elf.Elf64_Ehdr)]);
@@ -40,6 +55,25 @@ fn functionIn(file: []const u8, name: []const u8) !?u64 {
         }
     }
     return null;
+}
+
+/// Whether a program's file, of Linux or of macOS, has the function `name`.
+fn hasFunction(file: []const u8, name: []const u8) !bool {
+    const macho = std.macho;
+    if (std.mem.readInt(u32, file[0..4], .little) != macho.MH_MAGIC_64) return try functionIn(file, name) != null;
+    const head = std.mem.bytesToValue(macho.mach_header_64, file[0..@sizeOf(macho.mach_header_64)]);
+    var at: usize = @sizeOf(macho.mach_header_64);
+    for (0..head.ncmds) |_| {
+        const command = std.mem.bytesToValue(macho.load_command, file[at..][0..@sizeOf(macho.load_command)]);
+        if (command.cmd == .SYMTAB) {
+            const table = std.mem.bytesToValue(macho.symtab_command, file[at..][0..@sizeOf(macho.symtab_command)]);
+            // C's underscore stands before each.
+            var names = std.mem.splitScalar(u8, file[table.stroff..][0..table.strsize], 0);
+            while (names.next()) |each| if (std.mem.cutPrefix(u8, each, "_")) |own| if (std.mem.eql(u8, own, name)) return true;
+        }
+        at += command.cmdsize;
+    }
+    return false;
 }
 
 fn functionAt(file: []const u8, name: []const u8) !u64 {
@@ -128,6 +162,36 @@ test "a program that is optimized with a profile computes what it did, and its c
     try testing.expect(std.mem.indexOf(u8, refused.stderr, "index out of bounds: index 1000, len 1000") != null);
 }
 
+test "a program that is optimized as one has the system's memcpy, and none of its own" {
+    // Zig's are compiled for the target's oldest processor; the system's C library chooses for the one that it runs on (GitHub #1220).
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const file = try std.Io.Dir.cwd().readFileAllocOptions(testing.io, program, arena, .limited(16 << 20), .@"8", null);
+    // The reader reads: the function that the program has under a name of its own.
+    try testing.expectEqualStrings("counted_step ", try symbols.definedIn(arena, file, &.{ "counted_step", "no such function" }));
+    try testing.expectEqualStrings("", try symbols.definedIn(arena, file, &.{ "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen" }));
+}
+
+test "the machine code that a process makes of each part of a program is the linker's own of the whole (GitHub #2039)" {
+    // A Mac's program is one part, and the linker makes it (kit_build.zig `linkTimeParts`).
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const apart = try read(arena, fixtures.counted_apart);
+    const linker = try read(arena, fixtures.counted_by_linker);
+    if (std.mem.eql(u8, apart, linker)) return;
+    std.debug.print("{s}, whose machine code was made in parts, is not\n{s}. They differ in", .{ fixtures.counted_apart, fixtures.counted_by_linker });
+    const theirs = try sectionsOf(arena, linker);
+    for (try sectionsOf(arena, apart), 0..) |section, i| {
+        if (i >= theirs.len or !std.mem.eql(u8, section.name, theirs[i].name) or !std.mem.eql(u8, section.bytes, theirs[i].bytes)) std.debug.print(" {s}", .{section.name});
+    }
+    std.debug.print("\n", .{});
+    return error.NotTheSameProgram;
+}
+
 test "a library's C code calls a function that the program hides, and hands over its arguments as it knows them" {
     if (program.len == 0) return error.SkipZigTest;
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -163,7 +227,7 @@ test "what a program runs until it rests stands in front, then what it runs with
     const other = try functionAt(file, "counted_library_unasked");
     try testing.expect(rest[0] <= other and other < rest[1]);
     // What the compiler brings itself, and where the program begins.
-    for ([_][]const u8{ "memcpy", "_start" }) |name| {
+    for ([_][]const u8{ "__udivti3", "_start" }) |name| {
         errdefer std.debug.print("{s} does not stand in front\n", .{name});
         const at = try functionAt(file, name);
         try testing.expect(start[0] <= at and at < start[1]);
@@ -181,4 +245,29 @@ test "what nothing in a program calls of a C library is not in the program" {
     const file = try std.Io.Dir.cwd().readFileAlloc(testing.io, program, state.allocator(), .limited(64 << 20));
     try testing.expect(try functionIn(file, "counted_library_unasked") != null);
     try testing.expectEqual(null, try functionIn(file, "counted_library_uncalled"));
+}
+
+test "a function that is inline for its speed alone is in each of its callers, where the optimizer would leave it out" {
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const file = try std.Io.Dir.cwd().readFileAlloc(testing.io, program, state.allocator(), .limited(64 << 20));
+    try testing.expect(try hasFunction(file, "counted_program.unasked"));
+    try testing.expect(!try hasFunction(file, "counted_program.mix"));
+}
+
+test "a check that fails in such a copy names its own line" {
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const refused = try std.process.run(arena, testing.io, .{ .argv = &.{ program, "mix" } });
+    try testing.expect(refused.term == .signal);
+    try testing.expect(std.mem.indexOf(u8, refused.stderr, "index out of bounds: index 1000, len 1000") != null);
+    const source = @embedFile("counted_program.zig");
+    const line = 1 + std.mem.countScalar(u8, source[0..std.mem.indexOf(u8, source, "// the check that `mix` fails").?], '\n');
+    testing.expect(std.mem.indexOf(u8, refused.stderr, try std.fmt.allocPrint(arena, "counted_program.zig:{d}:", .{line})) != null) catch |err| {
+        std.debug.print("line {d} is not in\n{s}\n", .{ line, refused.stderr });
+        return err;
+    };
 }

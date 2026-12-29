@@ -734,6 +734,31 @@ pub const BrowserFetch = struct {
         for (self.entries.items, 0..) |e, i| if (e.session == session) return i;
         return null;
     }
+
+    /// `job`, which `session` held in another process, went with its worker there (GitHub #691). Any thread.
+    pub fn noteAborted(self: *BrowserFetch, session: *const anyopaque, job: u64) void {
+        self.lock();
+        defer self.unlock();
+        if (self.find(session)) |i| self.entries.items[i].noteAborted(job);
+    }
+
+    /// Whether `job`, which `session` held, went with its worker, and what is decided of it is answered here
+    /// (`decideBrowser`).
+    pub fn wasAborted(self: *BrowserFetch, session: *const anyopaque, job: u64) bool {
+        self.lock();
+        defer self.unlock();
+        const entry = &self.entries.items[self.find(session) orelse return false];
+        return std.mem.indexOfScalar(u64, entry.aborted[0..entry.aborted_len], job) != null;
+    }
+};
+
+/// Where one session of the browser target holds requests: in the relays of `doors` and the tables of
+/// `sides`, by `list`, where it is named by `session`. BORROWED.
+pub const BrowserHolds = struct {
+    list: *BrowserFetch,
+    doors: []const *WorkerDoor,
+    sides: []const *BrowserSide,
+    session: *const anyopaque,
 };
 
 /// One browser session's Fetch.enable (BrowserFetch.entries).
@@ -777,6 +802,7 @@ pub const BrowserInterceptor = struct {
     /// Note `job`, which a worker's end took from it (locked by the caller).
     pub fn noteAborted(self: *BrowserInterceptor, job: u64) void {
         for (self.aborted[0..self.aborted_len]) |j| if (j == job) return;
+        if (self.link.away) |away| away.aborted(away.context, away.line, job);
         self.aborted[self.aborted_next] = job;
         self.aborted_next = (self.aborted_next + 1) % aborted_capacity;
         if (self.aborted_len < aborted_capacity) self.aborted_len += 1;
@@ -842,6 +868,22 @@ pub fn enableBrowser(fetch_list: *BrowserFetch, session: *const anyopaque, link:
     };
     fetch_list.clock += 1;
     _ = fetch_list.count.fetchAdd(1, .release);
+}
+
+/// What `session` holds, in `arena`; of none, nothing (the devtools thread).
+pub fn browserFetchCopy(fetch_list: *BrowserFetch, session: *const anyopaque, arena: Allocator) Allocator.Error!fetch_domain.Kept {
+    fetch_list.lock();
+    defer fetch_list.unlock();
+    const entry = &fetch_list.entries.items[fetch_list.find(session) orelse return .{}];
+    return .{ .patterns = try fetch_domain.copyPatterns(arena, entry.patterns), .handle_auth = entry.handle_auth };
+}
+
+/// The `n`-th session of the browser target that holds requests, in the order in which they began to (the
+/// devtools thread). Null: there are no more.
+pub fn browserSessionAt(fetch_list: *BrowserFetch, n: usize) ?*const anyopaque {
+    fetch_list.lock();
+    defer fetch_list.unlock();
+    return if (n < fetch_list.entries.items.len) fetch_list.entries.items[n].session else null;
 }
 
 /// Whether `session` has Fetch enabled on the browser target (any thread).
@@ -1046,6 +1088,11 @@ fn interceptingDoor(side: *BrowserSide) ?*WorkerDoor {
     const door = side.worker_door orelse return null;
     if (door.page_fetch_count.load(.acquire) == 0 and door.browser_fetch.count.load(.acquire) == 0) return null;
     return door;
+}
+
+/// Whether a client may hold `side`'s requests now.
+pub fn mayHold(side: *BrowserSide) bool {
+    return interceptingDoor(side) != null;
 }
 
 /// The browser sessions' clock now, as a factory made now notes it (a
@@ -1256,9 +1303,9 @@ fn emitBrowserPaused(side: *BrowserSide, entry: *const BrowserInterceptor, who: 
         .request_id = idText(id, &id_buffer),
         .frame_id = &frame_buffer,
         .resource_type = interceptionTypeOf(request),
-        .network_id = if (fetch_observer.networkWatched(side, who.tab)) fetch_observer.requestIdTextFor(side.token, request.request_id, &network_buffer) else null,
+        .network_id = if (fetch_observer.networkWatched(side, who.tab)) fetch_observer.requestIdTextFor(side.own_token, request.request_id, &network_buffer) else null,
     }) catch return;
-    entry.emit(F.requestPaused, params);
+    sayPaused(entry.link, params, network_request);
 }
 
 /// Fetch.requestPaused (request stage: `answer` null; response stage: its
@@ -1275,7 +1322,12 @@ fn emitPaused(side: *BrowserSide, holder: *PageSession, who: fetch_observer.Attr
         .resource_type = interceptionTypeOf(request),
         .network_id = fetch_observer.requestIdText(holder, request.request_id, &network_buffer),
     }) catch return;
-    holder.emit(F.requestPaused, params);
+    if (!holder.isGone()) sayPaused(holder.link, params, network_request);
+}
+
+/// Fetch.requestPaused of `waiting` to `link`'s client.
+pub fn sayPaused(link: *outbound.SessionLink, params: F.requestPaused.Params, waiting: *const fetch.network.NetworkRequest) void {
+    link.sendPaused(json_rpc.encodeEvent(link.allocator, F.requestPaused, params, link.sessionId()) catch return, waiting);
 }
 
 /// What names a held request in its Fetch.requestPaused, by holder kind.
@@ -1333,7 +1385,7 @@ pub fn release(side: *BrowserSide, holder: ?*PageSession, which: enum { any, blo
 // Deciding (the devtools thread: server.zig hands these commands here)
 // ============================================================================
 
-const invalid_id = "Invalid InterceptionId.";
+pub const invalid_id = "Invalid InterceptionId.";
 
 /// The Fetch commands the devtools thread answers on a page's session
 /// (Chrome's browser-side FetchHandler): never queued behind the page,

@@ -70,7 +70,13 @@ pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *st
 }
 
 /// It answers for no target: never asked.
-pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step.InstallArtifact) void {
+pub fn finished(b: *std.Build, exe: *std.Build.Step.Compile) std.Build.LazyPath {
+    _ = b;
+    return exe.getEmittedBin();
+}
+
+/// It answers for no target: never asked.
+pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step) void {
     _ = .{ b, exe, install };
 }
 
@@ -86,4 +92,10 @@ pub fn needsStandIns(target: std.Build.ResolvedTarget) bool {
 }
 pub fn addStandIns(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget) void {
     _ = .{ b, module, target };
+}
+
+/// No program of this system is patched (tools/llvm_parts/patched.zig).
+pub fn besidePatched(b: *std.Build, target: std.Build.ResolvedTarget) ?std.Build.LazyPath {
+    _ = .{ b, target };
+    return null;
 }

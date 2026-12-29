@@ -418,7 +418,7 @@ const SlotLog = struct {
 const usage =
     \\usage: crane_release nightly [--dry-run [--commit=<full sha>] [--tool=<full sha>]] [--targets=<target>,...]
     \\       crane_release release <vX.Y.Z> --commit=<full sha> [--dry-run] [--targets=<target>,...]
-    \\       crane_release changes <tag> [--repo=<git dir>]
+    \\       crane_release changes <tag> [--repo=<git dir>] [--commit=<full sha>]
     \\       crane_release steps <vX.Y.Z> --commit=<full sha>
     \\       crane_release step <name> <vX.Y.Z> --commit=<full sha> [--go[=<full sha>]]
     \\       crane_release nightly-hold
@@ -544,11 +544,13 @@ pub fn main(init: std.process.Init) !u8 {
         }
     }
     if (std.mem.eql(u8, command, "nightly")) {
-        const ref = phases.sourceRef(c.dry_run, commit) catch |err| {
+        // Where origin does not answer the run says so at its fetch.
+        const listed = c.capture(null, &.{ "git", "ls-remote", repo_url, "refs/heads/" ++ phases.proven }) catch "";
+        const ref = phases.sourceRef(c.dry_run, commit, listed) catch |err| {
             log.line("crane_release: --commit=<full sha> builds that commit in a dry run only ({t})", .{err});
             return 2;
         };
-        const tool_ref = if (tool) |t| phases.sourceRef(c.dry_run, t) catch |err| {
+        const tool_ref = if (tool) |t| phases.sourceRef(c.dry_run, t, "") catch |err| {
             log.line("crane_release: --tool=<full sha> takes that commit's tool in a dry run only ({t})", .{err});
             return 2;
         } else null;
@@ -721,7 +723,7 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     const ended_note = try std.fmt.allocPrint(c.arena, "{s}: the run ended", .{tag});
     defer releaseQueues(c, &holds, ended_note);
 
-    // main, fetched into the neutral root's checkout.
+    // The source, fetched into the neutral root's checkout.
     try findRoot(c);
     if (Io.Dir.cwd().access(io, try std.fs.path.join(c.arena, &.{ c.paths.repo, ".git" }), .{})) |_| {} else |_| {
         try c.exec(null, &.{ "git", "clone", "--depth", "1", repo_url, c.paths.repo });
@@ -729,13 +731,14 @@ fn publishRun(c: *Context, what: Run, target_list: ?[]const u8, ref: []const u8,
     try c.exec(c.paths.repo, &.{ "git", "fetch", "--depth", "1", "origin", ref });
     try c.exec(c.paths.repo, &.{ "git", "reset", "--hard", "FETCH_HEAD" });
     const full_sha = try c.capture(c.paths.repo, &.{ "git", "rev-parse", "HEAD" });
-    if (!std.mem.eql(u8, ref, "main") and !std.mem.eql(u8, ref, full_sha)) {
+    const is_branch = std.mem.eql(u8, ref, "main") or std.mem.eql(u8, ref, phases.proven);
+    if (!is_branch and !std.mem.eql(u8, ref, full_sha)) {
         c.log.line("crane_release: fetched {s}, not --commit={s}", .{ full_sha, ref });
         return 1;
     }
     try prepareRoot(c, c.paths.repo);
     const short_sha = try c.capture(c.paths.repo, &.{ "git", "rev-parse", "--short=9", "HEAD" });
-    c.log.line("{s} is {s} ({s})", .{ if (std.mem.eql(u8, ref, "main")) "main" else "--commit", short_sha, full_sha });
+    c.log.line("{s} is {s} ({s})", .{ if (is_branch) ref else "--commit", short_sha, full_sha });
     // Nothing waits for this answer, and none holds nothing up.
     if (engineAge(c)) |age| {
         c.log.line("{s}", .{age.text});
@@ -1418,18 +1421,30 @@ fn isFullSha(s: []const u8) bool {
     return true;
 }
 
+/// Whether `commit` is `head` or behind it, in the history at `dir`: a commit
+/// that this history does not have is not.
+fn hasCommit(c: *Context, dir: []const u8, commit: []const u8, head: []const u8) !bool {
+    const result = try std.process.run(c.arena, c.io, .{ .argv = &.{ "git", "-C", dir, "merge-base", "--is-ancestor", commit, head } });
+    return result.term.success();
+}
+
 fn changesInner(c: *Context, this_tag: []const u8, this_sha: []const u8, history: ?[]const u8) !?ChangesText {
     const a = c.arena;
-    const listed = try c.capture(null, &.{ c.gh, "release", "list", "--repo", repo_slug, "--limit", "100", "--json", "tagName" });
-    const Release = struct { tagName: []const u8 };
+    const listed = try c.capture(null, &.{ c.gh, "release", "list", "--repo", repo_slug, "--limit", "100", "--json", "tagName,publishedAt" });
+    const Release = struct { tagName: []const u8, publishedAt: ?[]const u8 = null };
     const releases = try std.json.parseFromSliceLeaky([]const Release, a, listed, .{ .ignore_unknown_fields = true });
     var tags: std.ArrayList([]const u8) = .empty;
-    for (releases) |r| try tags.append(a, r.tagName);
-    const prev_tag = changes.previousNightly(tags.items, this_tag) orelse {
+    var published: std.ArrayList(changes.Published) = .empty;
+    for (releases) |r| {
+        try tags.append(a, r.tagName);
+        // No time: a draft, which nobody has seen.
+        if (r.publishedAt) |at| if (changes.parseIso(at) catch null) |seconds| try published.append(a, .{ .tag = r.tagName, .at = seconds });
+    }
+    const nightly_before = changes.previousNightly(tags.items, this_tag) orelse {
         c.log.line("changes: no nightly before {s}: the notes carry no \"Changes since\" section", .{this_tag});
         return null;
     };
-    const info_json = try c.capture(null, &.{ c.gh, "release", "view", prev_tag, "--repo", repo_slug, "--json", "targetCommitish,createdAt,body" });
+    const info_json = try c.capture(null, &.{ c.gh, "release", "view", nightly_before, "--repo", repo_slug, "--json", "targetCommitish,createdAt,body" });
     const Info = struct { targetCommitish: []const u8, createdAt: []const u8, body: []const u8 = "" };
     const info = try std.json.parseFromSliceLeaky(Info, a, info_json, .{ .ignore_unknown_fields = true });
     if (!isFullSha(info.targetCommitish) or !isFullSha(this_sha)) return error.NotACommit;
@@ -1447,16 +1462,27 @@ fn changesInner(c: *Context, this_tag: []const u8, this_sha: []const u8, history
         try c.exec(path, &.{ "git", "fetch", "--quiet", "--filter=blob:none", try std.fmt.allocPrint(a, "--shallow-since={s}", .{since}), "origin", this_sha });
         break :dir path;
     };
-    const prev_time = try changes.parseIso(try c.capture(null, &.{ "git", "-C", dir, "log", "-1", "--format=%cI", info.targetCommitish }));
+    // From a release that came out since the nightly before, when this nightly has its commit.
+    var prev_tag = nightly_before;
+    var prev_sha = info.targetCommitish;
+    if (changes.releaseSince(published.items, nightly_before)) |release| {
+        const at = targets.tagCommit(try c.capture(null, &.{ "git", "ls-remote", "--tags", repo_url, try std.fmt.allocPrint(a, "refs/tags/{s}*", .{release}) }), release);
+        if (at != null and try hasCommit(c, dir, at.?, this_sha)) {
+            prev_tag = release;
+            prev_sha = at.?;
+        } else c.log.line("changes: {s} came out after {s}, and its commit is not in this nightly's history: the notes begin at the nightly", .{ release, nightly_before });
+    }
+    const prev_time = try changes.parseIso(try c.capture(null, &.{ "git", "-C", dir, "log", "-1", "--format=%cI", prev_sha }));
     const this_time = try changes.parseIso(try c.capture(null, &.{ "git", "-C", dir, "log", "-1", "--format=%cI", this_sha }));
-    const range = try std.fmt.allocPrint(a, "{s}..{s}", .{ info.targetCommitish, this_sha });
+    const range = try std.fmt.allocPrint(a, "{s}..{s}", .{ prev_sha, this_sha });
     const raw_log = try c.capture(null, &.{ "git", "-C", dir, "log", "--first-parent", "--reverse", changes.log_format, range });
     const commits = try changes.parseLog(a, raw_log);
     const issues_json = try c.capture(null, &.{ c.gh, "issue", "list", "--repo", repo_slug, "--state", "all", "--limit", "5000", "--json", "number,closedAt,title" });
     const issues = try changes.parseIssues(a, issues_json);
     var facts: changes.Facts = .{
         .prev_tag = prev_tag,
-        .prev_sha = info.targetCommitish,
+        .nightly_before = if (std.mem.eql(u8, prev_tag, nightly_before)) null else nightly_before,
+        .prev_sha = prev_sha,
         .this_sha = this_sha,
         .commits = commits,
         .issues_closed = try changes.issuesClosed(a, commits, issues, prev_time, this_time),
@@ -1517,7 +1543,8 @@ const CurlTransport = struct {
 /// `crane_release changes <this nightly tag> [--repo=<git dir>]`: the
 /// section the nightly would put in that release's notes, printed (the
 /// dry run of the notes; nothing is published or edited). The window runs
-/// from the nightly before it to that release's commit.
+/// from the nightly before it, or a release since, to that release's commit.
+/// `--commit=<full sha>`: of a nightly that is not made yet, at that commit.
 ///
 /// `crane_release changes vX.Y.Z [--repo=<checkout>]`: what a release's notes
 /// will say is new, from that checkout's CHANGELOG.md (the current directory's
@@ -1525,14 +1552,15 @@ const CurlTransport = struct {
 fn changesCommand(c: *Context, args: []const []const u8) !u8 {
     var tag: ?[]const u8 = null;
     var history: ?[]const u8 = null;
+    var commit: ?[]const u8 = null;
     for (args) |arg| {
-        if (std.mem.startsWith(u8, arg, "--repo=")) history = arg["--repo=".len..] else if (!std.mem.startsWith(u8, arg, "-")) tag = arg else {
+        if (std.mem.startsWith(u8, arg, "--repo=")) history = arg["--repo=".len..] else if (std.mem.startsWith(u8, arg, "--commit=")) commit = arg["--commit=".len..] else if (!std.mem.startsWith(u8, arg, "-")) tag = arg else {
             c.log.line("crane_release: changes: {s}: unknown argument", .{arg});
             return 2;
         }
     }
     const this_tag = tag orelse {
-        c.log.line("usage: crane_release changes <tag> [--repo=<git dir>]", .{});
+        c.log.line("usage: crane_release changes <tag> [--repo=<git dir>] [--commit=<full sha>]", .{});
         return 2;
     };
     if (targets.channelOf(this_tag) == .release) {
@@ -1541,7 +1569,7 @@ fn changesCommand(c: *Context, args: []const []const u8) !u8 {
         try Io.File.stdout().writeStreamingAll(c.io, text.section);
         return 0;
     }
-    const sha = try c.capture(null, &.{ c.gh, "release", "view", this_tag, "--repo", repo_slug, "--json", "targetCommitish", "-q", ".targetCommitish" });
+    const sha = commit orelse try c.capture(null, &.{ c.gh, "release", "view", this_tag, "--repo", repo_slug, "--json", "targetCommitish", "-q", ".targetCommitish" });
     const text = changesFor(c, this_tag, sha, history) orelse return 1;
     try Io.File.stdout().writeStreamingAll(c.io, text.section);
     return 0;

@@ -398,6 +398,7 @@ pub fn installHooks() void {
         .discard_parser = &lifecycleDiscardParser,
         .drop_unobserved_lifecycle_tasks = &lifecycleDropUnobservedTasks,
         .release_own_references = &lifecycleReleaseOwnReferences,
+        .end_before_its_tree = &deinitOwn,
         .parser_finished = &lifecycleParserFinished,
         .finish_without_parser = &lifecycleFinishWithoutParser,
         .parsing_stopped = &lifecycleParsingStopped,
@@ -968,7 +969,8 @@ pub fn getBoundV8Wrapper(instance: *runtime.Instance) ?*anyopaque {
     return internal.bound_v8_wrapper;
 }
 
-/// Document's own teardown: the generated chain runs Node's after it.
+/// Document's own teardown: the generated chain runs Node's after it. A garbage tree that goes in slices has it run ahead of them
+/// (dom.document_lifecycle.endBeforeItsTree): the chain's time finds nothing left of it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     if (autofocusState(instance, false)) |state| state.clear();
     if (getInternal(instance)) |internal| internal.clearTopLayer();
@@ -1193,6 +1195,26 @@ pub fn get_fullscreenEnabled(instance: *runtime.Instance) anyerror!bool {
 /// Spec: https://fullscreen.spec.whatwg.org/#dom-document-fullscreen
 pub fn get_fullscreen(instance: *runtime.Instance) anyerror!bool {
     return @import("html").fullscreen.fullscreenElementOf(instance) != null;
+}
+
+/// webkitFullscreenEnabled, webkitFullscreenElement, webkitIsFullScreen and
+/// webkitCurrentFullScreenElement: fullscreenEnabled, fullscreenElement and
+/// fullscreen by the names that Chrome and Safari had before the standard
+/// (specs/supplementary/fullscreen-prefixed.idl).
+pub fn get_webkitFullscreenEnabled(instance: *runtime.Instance) anyerror!bool {
+    return get_fullscreenEnabled(instance);
+}
+
+pub fn get_webkitFullscreenElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+    return @import("dom").designated_elements.of(instance, .fullscreen);
+}
+
+pub fn get_webkitIsFullScreen(instance: *runtime.Instance) anyerror!bool {
+    return get_fullscreen(instance);
+}
+
+pub fn get_webkitCurrentFullScreenElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+    return @import("dom").designated_elements.of(instance, .fullscreen);
 }
 
 /// Getter for timeline (Web Animations 1 6.9): the default document
@@ -4226,6 +4248,18 @@ pub fn call_exitFullscreen(instance: *runtime.Instance) anyerror!runtime.JSValue
     return @import("html").fullscreen.exitFullscreen(instance);
 }
 
+/// webkitExitFullscreen(), Chrome's and Safari's from before the standard:
+/// exitFullscreen() with no promise (specs/supplementary/
+/// fullscreen-prefixed.idl).
+pub fn call_webkitExitFullscreen(instance: *runtime.Instance) anyerror!void {
+    return @import("html").fullscreen.exitFullscreenUnanswered(instance);
+}
+
+/// The same by the name that was after Firefox's first one.
+pub fn call_webkitCancelFullScreen(instance: *runtime.Instance) anyerror!void {
+    return @import("html").fullscreen.exitFullscreenUnanswered(instance);
+}
+
 /// Operation: adoptNode
 /// DOM §4.6 - Moves node from another document to this document.
 /// Spec: https://dom.spec.whatwg.org/#dom-document-adoptnode
@@ -4748,6 +4782,7 @@ fn lifecycleStop(document: *runtime.Instance) void {
     const had_engine = realm.hasEngine();
     const generation = runtime.SlabAllocator.generationOf(document);
     const internal = getInternal(document) orelse return;
+    giveUpRefresh(document, internal);
     const loads = !internal.ready_for_post_load_tasks;
     if (loads) {
         internal.load_aborted = true;
@@ -4837,6 +4872,8 @@ fn lifecycleEndedLoadIsOver(document: *runtime.Instance) void {
     if (internal.active_parser_was_aborted or internal.load_aborted) endLoadWithoutEvent(document);
 }
 
+const StepsHold = @import("dom").node_holds.StepsHold;
+
 /// Only fetch-owner policy distinguishes provisional navigation here;
 /// parser cancellation and all other lifecycle steps remain shared.
 fn abortDocument(document: *runtime.Instance, for_navigation: bool) void {
@@ -4845,10 +4882,7 @@ fn abortDocument(document: *runtime.Instance, for_navigation: bool) void {
     if (getInternal(document)) |internal| internal.script_delivery_continuation_suppressed = true;
     const realm = document.ctx;
     const had_engine = realm.hasEngine();
-    const pin: ?engine.Owned = if (had_engine)
-        engine.retainValue(realm, .{ .instance = document }) catch return
-    else
-        null;
+    const pin: ?StepsHold = if (had_engine) StepsHold.take(document) catch return else null;
     defer if (pin) |held| held.release();
     const generation = runtime.SlabAllocator.generationOf(document);
     // "Abort a document" cancels its fetches, clearing script/resource
@@ -5796,7 +5830,7 @@ fn lifecycleIsUnloading(document: *runtime.Instance) bool {
 /// that claimed it, or the platform) answers.
 fn lifecycleFireBeforeUnload(document: *runtime.Instance, unload_prompt_shown: bool) BeforeUnloadResult {
     var call: BeforeUnloadCall = .{ .document = document, .unload_prompt_shown = unload_prompt_shown };
-    engine.runInRealm(document.ctx, BeforeUnloadCall.steps, &call) catch return .{};
+    engine.runStepsOf(document.ctx, BeforeUnloadCall.steps, &call) catch return .{};
     return call.result;
 }
 
@@ -5879,7 +5913,7 @@ fn fireBeforeUnload(document: *runtime.Instance, unload_prompt_shown: bool) Befo
 /// timers once this returns - or, for a kept document, suspends them.
 fn lifecycleUnload(document: *runtime.Instance, destroy: @import("dom").document_lifecycle.UnloadDestroy, timing: ?*@import("dom").document_lifecycle.UnloadTimingInfo) void {
     var call: UnloadCall = .{ .document = document, .destroy = destroy, .timing = timing };
-    engine.runInRealm(document.ctx, unloadSteps, &call) catch |err| {
+    engine.runStepsOf(document.ctx, unloadSteps, &call) catch |err| {
         log.debug("unload not run: {}", .{err});
     };
 }
@@ -6196,6 +6230,30 @@ fn armDeclarativeRefresh(document: *runtime.Instance) void {
     if (id == 0) return;
     refresh.timer = timer;
     refresh.timer_id = id;
+    // The Browser's navigation observer hears of it (CDP frameScheduledNavigation).
+    const window = (get_defaultView(document) catch null) orelse return;
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return;
+    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .refresh_scheduled = .{ .url = refresh.url, .delay_ms = refresh.delay_ms, .reason = if (refresh.of_meta) .meta_refresh else .header_refresh } } });
+}
+
+/// A stopped page goes nowhere by itself any more: a refresh that waits is given
+/// up, by window.stop() as by a browser's Stop.
+///
+/// Stated deviation (docs/deviations.md; GitHub #49): HTML's refresh goes "if the
+/// user has not canceled the redirect", and window.stop() ends only what loads.
+/// Chrome 160 (FrameLoader::StopAllLoaders cancels the HttpRefreshScheduler) and
+/// Firefox 162 (nsDocShell::Stop suspends its refreshes) give it up for both;
+/// Safari 27.3 goes there all the same. A page that calls stop() and one whose
+/// user does mean the same: stay here.
+fn giveUpRefresh(document: *runtime.Instance, internal: *InternalState) void {
+    const refresh = internal.declarative_refresh orelse return;
+    const waited = refresh.timer != null;
+    internal.declarative_refresh = null;
+    refresh.cancel();
+    if (!waited) return;
+    const window = (get_defaultView(document) catch null) orelse return;
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return;
+    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .refresh_given_up });
 }
 
 /// Step 13's navigation, once the refresh has come due: "navigate document's

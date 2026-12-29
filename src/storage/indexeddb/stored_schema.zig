@@ -127,6 +127,7 @@ pub fn decodeStoreInto(database: *IDBDatabase, definition_id: u64, bytes: []cons
     var reader: Reader = .{ .bytes = bytes };
     if (try reader.byte() != record_version) return error.Corrupt;
     const name = try readString(&reader);
+    if (database.object_stores.contains(name)) return error.Corrupt;
     var path = try readKeyPath(&reader, allocator);
     defer path.deinit(allocator);
     const auto_increment = try reader.byte() != 0;
@@ -155,6 +156,7 @@ pub fn decodeStoreInto(database: *IDBDatabase, definition_id: u64, bytes: []cons
     for (0..index_count) |_| {
         const index_id = try reader.u64Be();
         const index_name = try readString(&reader);
+        if (data.indexes.contains(index_name)) return error.Corrupt;
         var index_path = try readKeyPath(&reader, allocator);
         defer index_path.deinit(allocator);
         const unique = try reader.byte() != 0;

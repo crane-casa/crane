@@ -108,6 +108,11 @@ const Allocator = std.mem.Allocator;
 // 4.1 Engine and agents
 /// QuickJS keeps no per-process state that threads inherit.
 pub fn initializeBeforeThreadCreation() void {}
+/// Its threads are its own to make: a process with it is not copied.
+pub fn holdThreads() void {}
+pub fn agentCopied(_: *Agent) bool {
+    return false;
+}
 pub fn initializeEngine(_: engine.EngineOptions) Error!void {
     return error.NotSupported;
 }
@@ -889,6 +894,10 @@ pub fn structuredSerializeWithTransfer(_: Context, _: JSValue, _: []const JSValu
 pub fn structuredDeserializeWithTransfer(_: Context, _: []const u8, _: []const []const u8, _: []const *Instance) Error!Owned {
     return error.NotSupported;
 }
+pub fn clonePlainData(_: Context, _: JSValue) Error!?Owned {
+    return null;
+}
+
 pub fn structuredDeserializeWithOptions(_: Context, _: []const u8, _: engine.StructuredDeserializeOptions) Error!Owned {
     return error.NotSupported;
 }

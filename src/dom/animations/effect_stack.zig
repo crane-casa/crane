@@ -129,6 +129,14 @@ pub const TargetIndex = struct {
         self.given.append(allocator, model.Link.to(effect.instance)) catch self.moved();
     }
 
+    /// Time has moved `effect`, or may have: its place in the order stays.
+    pub fn giveTime(self: *TargetIndex, allocator: Allocator, effect: *const model.Effect) void {
+        if (self.whole) return;
+        if (self.given.items.len == given_max) return self.moved();
+        if (self.given.getLastOrNull()) |last| if (last.instance == effect.instance) return;
+        self.given.append(allocator, model.Link.to(effect.instance)) catch self.moved();
+    }
+
     /// A rebuild starts: every target's list empties and KEEPS its storage,
     /// so the frames of a running animation rebuild the index without
     /// allocating. A list freed and allocated again every frame shifted

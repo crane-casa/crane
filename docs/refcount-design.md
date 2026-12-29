@@ -180,7 +180,12 @@ owns it. It frees in slices of `slice_budget` = 512 nodes between tasks, with `h
    safe point frees up to `high_water` nodes so. Any other tree is queued, with what is left of it. The nodes'
    storage waits with their document for its next nodes of the kind (`runtime.DeadStorage`).
 4. **Drains.** The queue drains at realm end (`drainOwner`), at agent end (`drainAll` then `close`), and
-   under memory pressure, all as built.
+   under memory pressure, all as built. A realm that the collector took is the exception (2026-12-30, GitHub #2121):
+   what a page leaves whose tab has gone to another one stays in the queue behind its realm's end, in a row of its own
+   that the event loop frees between the next page's tasks (`DeferredTeardown.left`): while nobody waits, and at the
+   latest in step with the nodes that the next pages make, two for each, so that a tab never has more than the page that
+   it leaves beside the one that comes. Where somebody asks for a collection, it all goes at once. A Document's own
+   teardown runs ahead of the first slice of its tree (`dom.document_lifecycle.endBeforeItsTree`).
 5. **The item.** Today each item is a heap `Item`. For nodes it can be intrusive: a root's
    `previous_sibling` and `next_sibling` are null by invariant, so they can carry the queue links. Measure
    before doing that.

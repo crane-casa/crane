@@ -419,6 +419,68 @@ fn internalStateOf(comptime Field: type) ?type {
     }
 }
 
+/// PARTS (GitHub #2051). An object that the specification made for itself and
+/// that script has not seen - a stream's controller, the TransformStream inside
+/// of a TextDecoderStream, the reader of a pipe - has one owner from its making
+/// to its end, and no wrapper: its owner frees it (`gc.releaseOwned`), and
+/// traces what it keeps with its own (VTable.trace_held_nodes). The owner is an
+/// object with a wrapper, or a part itself. The ROOT of a part is the first
+/// owner upwards that is no part: what a hold keeps (ObjectHold), what an edge
+/// is drawn from and to. The root of any other object is the object.
+///
+/// Chrome's streams have such objects on their collector's own heap and give
+/// them a wrapper when script asks for one (ScriptWrappable), so each is found
+/// dead by the next full collection; here they go with their root, in a young
+/// one too.
+///
+/// A part may be given to script later. It has a wrapper from then on, an edge
+/// between that and its root's in each direction, and its end is its wrapper's;
+/// its root stays what it was.
+pub fn rootOf(instance: *Instance) *Instance {
+    const find = instance.vtable.root_of orelse return instance;
+    return find(instance);
+}
+
+/// VTable.root_of for an interface whose generated `State` is `State`: the
+/// `pub fn rootOf(instance: *Instance) *Instance` that its InternalState
+/// declares, found as `heldNodesOf` finds a tracer; null when none does.
+pub fn rootFinderOf(comptime State: type) ?*const fn (*Instance) *Instance {
+    comptime {
+        var Level: type = State;
+        while (@typeInfo(Level) == .@"struct") {
+            var fields: []const type = &.{};
+            if (@hasField(Level, "_embedded")) fields = fields ++ &[_]type{@FieldType(Level, "_embedded")};
+            if (@hasField(Level, "own")) {
+                const Own = @FieldType(Level, "own");
+                if (@typeInfo(Own) == .@"struct" and @hasField(Own, "_internal")) fields = fields ++ &[_]type{@FieldType(Own, "_internal")};
+            }
+            for (fields) |Field| {
+                const T = internalStateOf(Field) orelse continue;
+                // hasdecl: every level's InternalState; the Streams objects' (dom.streams_*) declare it pub
+                if (@hasDecl(T, "rootOf")) return &T.rootOf;
+            }
+            if (!@hasField(Level, "base")) break;
+            const Base = @FieldType(Level, "base");
+            if (Base == void) break;
+            Level = Base;
+        }
+        return null;
+    }
+}
+
+/// The VTable's `kept_answer` for an interface whose generated `State` is `State`: what the InternalState of the interface's own level
+/// declares; null when it declares none.
+pub fn keptAnswerOf(comptime State: type) ?*const @import("instance.zig").KeptAnswer {
+    comptime {
+        if (@typeInfo(State) != .@"struct" or !@hasField(State, "own")) return null;
+        const Own = @FieldType(State, "own");
+        if (@typeInfo(Own) != .@"struct" or !@hasField(Own, "_internal")) return null;
+        const T = internalStateOf(@FieldType(Own, "_internal")) orelse return null;
+        // hasdecl: an interface's impl InternalState; ImageData's declares it pub, every other one has none
+        return if (@hasDecl(T, "kept_answer")) &T.kept_answer else null;
+    }
+}
+
 /// How many of its traced edges every wrapper of an interface has a place for
 /// (engine.TracedSlot.field), for one whose generated `State` is `State`: the
 /// `pub const traced_fields: u8` its impl's InternalState declares, found as

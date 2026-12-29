@@ -213,18 +213,16 @@ test "an upload over HTTP/1.1 goes on while a request that was made after it wai
         .headers = &.{.{ .name = "content-type", .value = "text/plain" }},
         .body = body,
         .http_version = .http_1_1,
-        .network = &setup.context,
-        .cert_options = setup.context.certOptions(),
         .priority = .{},
     };
     // The server keeps the upload's answer back, so that both wait at once.
     setup.server.answers_uploads.store(false, .release);
     var uploaded: Outcome = .{};
-    _ = try setup.page.start(testing.allocator, &request, Outcome.record, &uploaded);
+    _ = try setup.page.start(testing.allocator, &request, &.{ .network = &setup.context, .cert_options = setup.context.certOptions() }, Outcome.record, &uploaded);
     var other: Outcome = .{};
     var other_url: [160]u8 = undefined;
     request.url = try setup.server.url(&other_url, server_file.upload_prefix ++ "/other");
-    _ = try setup.page.start(testing.allocator, &request, Outcome.record, &other);
+    _ = try setup.page.start(testing.allocator, &request, &.{ .network = &setup.context, .cert_options = setup.context.certOptions() }, Outcome.record, &other);
     try setup.until("both uploads", &setup, struct {
         fn whole(s: *Setup) bool {
             return s.server.taken.load(.acquire) == 2;
@@ -423,14 +421,12 @@ test "an upload goes on when the server changes its keys in the middle" {
         .headers = &.{.{ .name = "content-type", .value = "text/plain" }},
         .body = body,
         .http_version = .http_2,
-        .network = &setup.context,
-        .cert_options = setup.context.certOptions(),
         .priority = .{},
     };
     var uploaded: Outcome = .{};
     {
         defer server.deinit();
-        _ = try setup.page.start(testing.allocator, &request, Outcome.record, &uploaded);
+        _ = try setup.page.start(testing.allocator, &request, &.{ .network = &setup.context, .cert_options = setup.context.certOptions() }, Outcome.record, &uploaded);
         try setup.until("the upload's answer", &uploaded, Outcome.arrived);
     }
     try uploaded.expectOk();

@@ -34,7 +34,7 @@ const Counts = struct {
 
     fn of(h: *Harness) !Counts {
         var c: Counts = .{};
-        try h.host.call(&c, Counts.run);
+        try (try h.browserHost()).call(&c, Counts.run);
         if (!c.ok) return error.NoCounters;
         return c;
     }

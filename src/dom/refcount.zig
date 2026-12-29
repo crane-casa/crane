@@ -589,6 +589,9 @@ pub const DocumentCounts = struct {
     /// The user has moved a caret in this document, or in one in it, or the page has chosen an option of a list box there, since
     /// anybody asked where something is: the first who asks is told after its line is in view, or the option (html.caret_view).
     caret_unseen: bool = false,
+    /// A declaration has reached the document by which a scroll container snaps: a layout may scroll one, before anybody hears where something is
+    /// (html.scroll_snap `settle`).
+    may_snap: bool = false,
     /// The kinds of element, by the places of their names (dom.element_name ElementName.place), of whose attributes the layout read one:
     /// a box may be another one for an attribute of such an element, and for no other's (`attributeChanged`; dom.layout_source).
     boxed_kinds: u64 = 0,
@@ -1594,6 +1597,14 @@ pub fn liveNodeDocument(node: *NodeBase) ?*NodeBase {
 pub fn documentForeignHolds(document: *NodeBase) ?u32 {
     const counts = countsOfDocumentNode(document) orelse return null;
     return counts.foreign_holds;
+}
+
+/// About how much of its Browser's DOM memory the nodes hold that have `document` for their node document, its tree and its detached ones, each as
+/// much as the Browser's nodes do on average.
+pub fn documentHolds(document: *runtime.Instance) usize {
+    const counts = countsOfDocumentNode(instance_bridge.getNodeBase(document) orelse return 0) orelse return 0;
+    const scope = runtime.BrowserScope.ofInstance(document);
+    return scope.dom_memory.live / @max(1, instance_bridge.entryCount(scope)) * counts.referencing_nodes;
 }
 
 /// Whether `document`, a garbage Document whose teardown slice has come,

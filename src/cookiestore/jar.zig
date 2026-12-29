@@ -9,6 +9,7 @@
 const std = @import("std");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
+const infra = @import("infra");
 const Cookie = @import("cookie.zig").Cookie;
 const SameSite = @import("cookie.zig").SameSite;
 const PartitionKey = @import("cookie.zig").PartitionKey;
@@ -20,6 +21,7 @@ const ChangeType = @import("change_observer.zig").ChangeType;
 const platform = @import("platform");
 const storage = @import("storage");
 const CookiePersistence = @import("storage_integration.zig").CookiePersistence;
+const CookieChannel = @import("away.zig").CookieChannel;
 const persistence_log = std.log.scoped(.cookie_persistence);
 
 fn nowMillis() i64 {
@@ -44,11 +46,10 @@ pub const ChangeHook = struct {
 /// allocates nothing; the hearer outlives its `stopHearing`.
 pub const Hearer = struct {
     hook: ChangeHook,
-    /// The jar's list (under its `hearers_mutex`).
+    /// The jar's list's (infra.Hearers), these three.
     next: ?*Hearer = null,
-    /// Calls of `hook` under way, on any thread: `stopHearing` returns once
-    /// none is, so a hearer is never called after it stopped.
     calls: std.atomic.Value(u32) = .init(0),
+    leaves: bool = false,
 };
 
 /// Maximum cookies per domain (per RFC 6265bis recommendations)
@@ -129,10 +130,9 @@ pub const CookieJar = struct {
 
     /// Every `Hearer` told of every change (`hear`, `stopHearing`): one
     /// Browser's listeners for its own jar, each attached Browser's for a
-    /// Profile's. Guarded by `hearers_mutex`, which is never held across a
-    /// hook - a hook runs script, which can change the jar again.
-    hearers: ?*Hearer = null,
-    hearers_mutex: std.Io.Mutex = .init,
+    /// Profile's, and each page's process (away.zig). No lock is held across a
+    /// hook, which runs script and can change the jar again.
+    hearers: infra.Hearers(Hearer) = .{},
 
     /// Protects `cookies`, `pending` and `held` (and so every method here)
     /// for whoever holds it through `lock`/`unlock`; never held across a
@@ -162,6 +162,11 @@ pub const CookieJar = struct {
     /// has one (`attachProfile`; storage_integration.zig): every change to
     /// `cookies` is recorded there. Null: the jar is in memory alone.
     persistence: ?*CookiePersistence = null,
+
+    /// The jar of a page's process (GitHub #691): it holds no cookie, and the entry points
+    /// in http_integration.zig and algorithms.zig ask the browser's process here
+    /// (away.zig). Null: the cookies are here. Set before anything reads or writes the jar.
+    away: ?@import("ipc").Only(*CookieChannel) = null,
 
     const PendingChange = struct {
         change_type: ChangeType,
@@ -220,67 +225,44 @@ pub const CookieJar = struct {
 
     /// `hearer` is told of every change from now until `stopHearing`.
     pub fn hear(self: *Self, hearer: *Hearer) void {
-        std.Io.Threaded.mutexLockUncancelable(&self.hearers_mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
-        hearer.next = self.hearers;
-        self.hearers = hearer;
+        self.hearers.add(hearer);
     }
 
     /// `hearer` hears nothing more: once this returns, no call to its hook
     /// is under way or will start. Never from inside its own hook.
     pub fn stopHearing(self: *Self, hearer: *Hearer) void {
-        {
-            std.Io.Threaded.mutexLockUncancelable(&self.hearers_mutex);
-            defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
-            var link = &self.hearers;
-            while (link.*) |current| : (link = &current.next) {
-                if (current == hearer) {
-                    link.* = current.next;
-                    break;
-                }
-            }
-            hearer.next = null;
-        }
-        // A call another thread began before the unlink ends first.
-        while (hearer.calls.load(.acquire) != 0) std.Thread.yield() catch {};
+        _ = self.hearers.remove(hearer);
     }
 
     fn hasHearers(self: *Self) bool {
-        if (self.on_change != null) return true;
-        std.Io.Threaded.mutexLockUncancelable(&self.hearers_mutex);
-        defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
-        return self.hearers != null;
+        return self.on_change != null or !self.hearers.isEmpty();
     }
-
-    /// The most hearers told of one change: one per Browser attached to a
-    /// Profile, which its renderer pool caps far below this
-    /// (tmp/plans/conc1-design.md 4.1).
-    const max_hearers = 64;
 
     /// Tell `on_change` and every hearer of a change, `cookie` borrowed for
     /// each call - outside every lock of the jar.
     fn tell(self: *Self, change_type: ChangeType, cookie: *const Cookie) void {
-        if (self.on_change) |hook| hook.callback(hook.context, change_type, cookie);
-        var told: [max_hearers]*Hearer = undefined;
-        var told_count: usize = 0;
-        {
-            std.Io.Threaded.mutexLockUncancelable(&self.hearers_mutex);
-            defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
-            var next = self.hearers;
-            while (next) |hearer| : (next = hearer.next) {
-                if (told_count == told.len) {
-                    std.log.scoped(.cookie_jar).warn("a cookie change reaches only the first {d} hearers of a jar", .{told.len});
-                    break;
-                }
-                _ = hearer.calls.fetchAdd(1, .acq_rel);
-                told[told_count] = hearer;
-                told_count += 1;
+        const Said = struct {
+            change_type: ChangeType,
+            cookie: *const Cookie,
+
+            fn to(said: @This(), hearer: *Hearer) void {
+                hearer.hook.callback(hearer.hook.context, said.change_type, said.cookie);
             }
-        }
-        for (told[0..told_count]) |hearer| {
-            hearer.hook.callback(hearer.hook.context, change_type, cookie);
-            _ = hearer.calls.fetchSub(1, .acq_rel);
-        }
+        };
+        if (self.on_change) |hook| hook.callback(hook.context, change_type, cookie);
+        self.hearers.tell(null, Said{ .change_type = change_type, .cookie = cookie }, Said.to);
+    }
+
+    /// Whether anybody behind the hearers listens at all: in a page's process, whether the
+    /// browser's is to say what changes (`away`). Nothing where the cookies are here.
+    pub fn wantsChanges(self: *Self, wanted: bool) void {
+        if (self.away) |away| away.hear(wanted);
+    }
+
+    /// The browser's process says that a cookie changed there (`away`): the hearers here are
+    /// told, on the calling thread.
+    pub fn tellOf(self: *Self, change_type: ChangeType, cookie: *const Cookie) void {
+        self.tell(change_type, cookie);
     }
 
     fn notify(self: *Self, change_type: ChangeType, cookie: *const Cookie) void {
@@ -545,6 +527,17 @@ pub const CookieJar = struct {
             } else i += 1;
         }
         return gone;
+    }
+
+    /// Remove the host-only cookies of `host`, as an origin has it, that are in no partition or in `partition`: the change hook hears each
+    /// as `deleted`.
+    pub fn removeHost(self: *Self, host: []const u8, partition: PartitionKey) void {
+        var i: usize = 0;
+        while (i < self.cookies.items.len) {
+            const cookie = &self.cookies.items[i];
+            const among = if (cookie.partition_key) |its| its.eql(partition) else true;
+            if (among and cookie.host_only and std.ascii.eqlIgnoreCase(cookie.domain orelse "", host)) self.collectAt(i) else i += 1;
+        }
     }
 
     /// Remove all expired cookies (layered cookies "Remove Expired Cookies").
@@ -1176,4 +1169,26 @@ test "CookieJar - every hearer hears every change; one that stopped hears no mor
     jar.stopHearing(&second);
     try jar.store(cookie);
     try std.testing.expectEqual(@as(usize, 3), second_log.changed);
+}
+
+test "CookieJar - each of many hearers hears a change, however many there are" {
+    const allocator = std.testing.allocator;
+    var jar = CookieJar.init(allocator);
+    defer jar.deinit();
+    // The pages of a browser context, each in a process of its own (GitHub #691).
+    var logs: [300]HookLog = @splat(.{});
+    var hearers: [logs.len]Hearer = undefined;
+    for (&hearers, &logs) |*hearer, *log| {
+        hearer.* = .{ .hook = .{ .callback = &HookLog.record, .context = log } };
+        jar.hear(hearer);
+    }
+    var cookie = try Cookie.init(allocator, "a", "1");
+    defer cookie.deinit();
+    try cookie.setDomain("example.com");
+    try jar.store(cookie);
+    var told: usize = 0;
+    for (&logs) |log| told += log.changed;
+    try std.testing.expectEqual(logs.len, told);
+    for (&logs) |log| try std.testing.expectEqual(@as(usize, 1), log.changed);
+    for (&hearers) |*hearer| jar.stopHearing(hearer);
 }

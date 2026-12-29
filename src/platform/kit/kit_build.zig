@@ -121,8 +121,8 @@ pub fn expectedSanitizer(library: []const u8, as_shipped: bool) ?std.zig.Sanitiz
 /// list of the targets it works on: any other gets none until it is tried.
 ///
 /// - Linux and macOS, x86_64 and arm64: as one program, by a step of its own
-///   (`optimizeAtLink`). On arm64 the link leaves the loops as the compile made
-///   them (`vectorizesAtLink`).
+///   (`optimizeAtLink`). On arm64 the link leaves the loops as they come
+///   (`vectorizesAtLink`).
 pub fn linkTimeOptimization(target: std.Target) ?std.zig.LtoMode {
     switch (target.os.tag) {
         .linux, .macos => {},
@@ -134,30 +134,23 @@ pub fn linkTimeOptimization(target: std.Target) ?std.zig.LtoMode {
     };
 }
 
-/// What the compile of a program that is optimized at its link says of that
-/// (`lto`): it leaves the link the work that is done better there, its loops
-/// among it. Null: it compiles as for a program that is not, and the link
-/// optimizes that once more.
-///
-/// The compiler has the mode for what it links with LLD alone ("LTO requires
-/// using LLD"), and it links no Mach-O with it ("using LLD to link macho files
-/// is unsupported").
-pub fn compiledForLink(target: std.Target) ?std.zig.LtoMode {
-    if (target.ofmt != .elf or !vectorizesAtLink(target)) return null;
-    return linkTimeOptimization(target);
+/// Whose C library a program for `target` is linked with, as tools/release/host_runtime.zig is told it: what that library has is not taken from Zig.
+pub fn cLibraryOf(target: std.Target) []const u8 {
+    return @tagName(target.os.tag);
 }
 
 /// Whether the optimizer that makes a program for `target` one at its link
-/// vectorizes its loops as well, as it does where a compile step's `lto` asks
-/// for it: the compile leaves them to it then.
+/// vectorizes its loops. LLVM's first optimization of the program leaves them to it on
+/// every target (tools/llvm_parts/program_in_parts.zig `release_flags`).
 ///
 /// Not on arm64. LLVM's loop vectorizer stops the toolchain there on an
 /// assertion of its own (LLVM 22, llvm/lib/Transforms/Vectorize/
 /// LoopVectorize.cpp, computeBestVF: "VPlan cost model and legacy cost model
 /// disagreed"): two of its cost models name different widths for one loop.
-/// GitHub #746 has the reduced case. So the compile's own -O3 vectorizes them,
-/// as in a program without an optimization at its link, and the link does all
-/// the rest. To look at again when the pinned toolchain changes: remove the
+/// GitHub #746 has the reduced case. Nothing vectorizes them there, as in a
+/// program that the compiler makes by itself: Zig 0.17.1 has LLVM's loop
+/// vectorizer switched off (src/zig_llvm.cpp, for llvm/llvm-project#186922).
+/// To look at again when the pinned toolchain changes: remove the
 /// test's line, and build the release crane for arm64 Linux.
 pub fn vectorizesAtLink(target: std.Target) bool {
     return target.cpu.arch != .aarch64;
@@ -194,15 +187,15 @@ pub fn arrangesByUse(target: std.Target) bool {
     return target.ofmt == .elf;
 }
 
-/// A program `optimizeAtLink` optimizes.
+/// A program that is optimized as a whole (`optimizeAtLink`).
 pub const LinkedCode = struct {
     name: []const u8,
     target: std.Target,
     /// tools/release/counted_profile.zig, which runs the optimizer and reads
     /// what it made.
     tool: *std.Build.Step.Compile,
-    /// Its LLVM code: the engine adapter's own C++, and Crane's Zig
-    /// (`compiledForLink`).
+    /// Its LLVM code: the engine adapter's own C++, and Crane's Zig after
+    /// LLVM's first optimization (tools/llvm_parts/program_in_parts.zig `code`).
     code: []const std.Build.LazyPath,
     /// Every archive of machine code it is linked with. What they use of the
     /// code, or define as well (a function of a C++ header), stays a symbol the
@@ -217,6 +210,9 @@ pub const LinkedCode = struct {
     /// How much of a counted profile must fit, in percent: with less the report
     /// says that the profile is too old (tools/counted_bar.zig).
     least_counted_percent: u8,
+    /// How many bytes its optimization may hold, when it leaves the machine code to others
+    /// (`std.Build.Step.max_rss`); 0 says nothing.
+    memory: u64 = 0,
 };
 
 /// How often the blocks of a program run, for the optimizer that makes it one
@@ -261,7 +257,26 @@ pub fn countedName(b: *std.Build, target: std.Target) []const u8 {
 /// has a profile of: `<name>.profile`, recorded on that target.
 pub const counted_targets = [_][]const u8{ "x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-macos" };
 
-/// What `optimizeAtLink` makes.
+/// What `optimizeAtLink` makes, and `finish` reads.
+pub const Whole = struct {
+    leaves: Leaves,
+    /// The names of its functions, one a line.
+    functions: ?std.Build.LazyPath = null,
+    /// With a profile: how much of it the program has.
+    counted: ?std.Build.LazyPath = null,
+};
+
+/// What the optimization of a program leaves.
+pub const Leaves = union(enum) {
+    /// LLVM's own code of the program, after the last optimization, in one file. Its machine code
+    /// is made of parts of that, each in a process of its own (tools/llvm_parts/program_in_parts.zig
+    /// `machineCode`).
+    code: std.Build.LazyPath,
+    /// The machine code, in `linkTimeParts` objects.
+    objects: []const std.Build.LazyPath,
+};
+
+/// What the last link gets of an optimized program.
 pub const Optimized = struct {
     /// The machine code, in `linkTimeParts` objects.
     objects: []const std.Build.LazyPath,
@@ -279,82 +294,141 @@ pub const Optimized = struct {
     script: ?std.Build.LazyPath = null,
 };
 
-/// The machine code of a program optimized as a whole (`linkTimeOptimization`),
-/// in `linkTimeParts` objects, each made by a thread of its own (GitHub
-/// #805). It is the optimization a compile step's `lto` asks of the linker, the
-/// same passes over the same code; the build system has no word for the
-/// linker's `--lto-partitions`, and without it one thread makes the machine
-/// code. `--disable-verify` leaves out LLVM's check of itself, that the code
-/// between its passes is well formed (half a minute here): nothing in the
-/// program goes with it.
+/// A program optimized as a whole (`linkTimeOptimization`). It is the optimization a compile
+/// step's `lto` asks of the linker, the same passes over the same code. `--disable-verify`
+/// leaves out LLVM's check of itself, that the code between its passes is well formed (half a
+/// minute here): nothing in the program goes with it.
 ///
-/// The step is a link of the executable that lacks its libraries: only the
-/// objects it makes on the way are kept, and the program's own link takes them
-/// with everything else.
+/// Told to leave `code`, the step ends there. Told to leave `objects`, the linker goes on to
+/// the machine code, and holds the whole program beside each thread that makes some (GitHub
+/// #805, #2039). A process for each part has to make the same objects of the code. It is told
+/// in other words (`machineCodeFlags`), and another process divides the program; so a test
+/// holds one to the other (tests/release/counted_profile_test.zig).
 ///
-/// For macOS it is the toolchain's ELF linker as well. The code says itself
-/// what machine code it wants, so the objects are Mach-O ones, and Zig's own
-/// linker links them with the rest. The ELF linker reads no Mach-O library: the
-/// tool reads what they take from the code (tools/release/taken_symbols.zig).
+/// The step is a link of the executable that lacks its libraries: only what is asked for is kept.
 ///
-/// On every system the tool then reads the objects, and fails the build when one
-/// shows the last link a function that the optimizer took for the program's own
-/// under a name that a library uses or has (GitHub #1394).
-///
-/// A profile also says what of the program runs until it rests and what while
-/// pages are open. The tool marks that in the objects and in copies of the
-/// archives, and the last link puts it in front (`arrangesByUse`).
-pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
-    var made: Optimized = .{ .objects = &.{} };
+/// For macOS it is the toolchain's ELF linker as well. The code says itself what machine it
+/// is for, so the objects are Mach-O ones, and Zig's own linker links them with the rest. The
+/// ELF linker reads no Mach-O library: the tool reads what they take from the code
+/// (tools/release/taken_symbols.zig).
+pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode, leaves: std.meta.Tag(Leaves)) Whole {
     const macho = linked.target.ofmt == .macho;
     const run = b.addRunArtifact(linked.tool);
     run.setName(b.fmt("optimize {s} as one program", .{linked.name}));
     run.addArg("optimize");
+    var made: Whole = .{ .leaves = undefined };
     switch (linked.counts) {
         .none => {},
         .profile => |file| {
             run.addPrefixedFileArg("--profile=", file);
             _ = run.addPrefixedOutputFileArg("--indexed=", b.fmt("{s}.profdata", .{linked.name}));
-            made.report = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
+            made.counted = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
             run.addArg(b.fmt("--least={d}", .{linked.least_counted_percent}));
         },
-        .record => made.functions = run.addPrefixedOutputFileArg("--record=", b.fmt("{s}.functions", .{linked.name})),
+        .record => run.addArg("--record=true"),
     }
-    if (linked.counts != .none) for (linked.code) |file| run.addPrefixedFileArg("--code=", file);
+    if (linked.counts != .none) {
+        made.functions = run.addPrefixedOutputFileArg("--functions=", b.fmt("{s}.functions", .{linked.name}));
+        for (linked.code) |file| run.addPrefixedFileArg("--code=", file);
+    }
     if (macho) run.addArg("--format=macho");
     _ = run.addPrefixedOutputFileArg("--taken=", b.fmt("{s}.taken", .{linked.name}));
     for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
-    if (linked.counts == .profile and arrangesByUse(linked.target)) {
-        const arranged = b.allocator.alloc(std.Build.LazyPath, linked.archives.len) catch @panic("OOM");
-        for (arranged, 0..) |*file, i| file.* = run.addPrefixedOutputFileArg("--arranged=", b.fmt("{s}-library-{d}.a", .{ linked.name, i }));
-        made.archives = arranged;
-        made.script = b.path("tools/release/by_use.ld");
-    }
     run.addArg("--");
     run.addFileArg(.zig_exe);
     run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
-    const parts = linkTimeParts(linked.target);
-    run.addArg(b.fmt("--lto-partitions={d}", .{parts}));
     // What the compiler itself tells the linker about the target.
     if (linked.target.cpu.arch == .x86_64) run.addArgs(&.{ "-mllvm", "-float-abi=hard" });
     if (!vectorizesAtLink(linked.target)) run.addArgs(&.{ "-mllvm", "-vectorize-loops=false" });
     // A Mach-O name begins with an underscore, and its code runs at any address.
     if (macho) run.addArgs(&.{ "-m", if (linked.target.cpu.arch == .aarch64) "aarch64linux" else "elf_x86_64", "-pie", "--entry=_main" }) else run.addArg("--entry=main");
-    run.addArgs(&.{ "--unresolved-symbols=ignore-all", "-o", "/dev/null" });
-    // The linker writes one object a part: "<name>.o", "<name>.o1", "<name>.o2".
-    const first = run.addPrefixedOutputFileArg("--lto-obj-path=", b.fmt("{s}.o", .{linked.name}));
+    run.addArg("--unresolved-symbols=ignore-all");
+    switch (leaves) {
+        .code => {
+            run.step.max_rss = linked.memory;
+            run.addArg("--lto-emit-llvm");
+            made.leaves = .{ .code = run.addPrefixedOutputFileArg("-o", b.fmt("{s}.optimized.bc", .{linked.name})) };
+        },
+        .objects => {
+            const flags = machineCodeFlags(b, linked);
+            for (flags, 0..) |flag, i| if (std.mem.eql(u8, flag, "-mllvm")) run.addArgs(flags[i..][0..2]);
+            const objects = b.allocator.alloc(std.Build.LazyPath, linkTimeParts(linked.target)) catch @panic("OOM");
+            run.addArgs(&.{ b.fmt("--lto-partitions={d}", .{objects.len}), "-o", "/dev/null" });
+            // The linker writes one object a part: "<name>.o", "<name>.o1", "<name>.o2".
+            const first = run.addPrefixedOutputFileArg("--lto-obj-path=", b.fmt("{s}.o", .{linked.name}));
+            // Each under a name that says what it is.
+            const named = b.addWriteFiles();
+            for (objects, 0..) |*object, part| {
+                const written = if (part == 0) first else first.dirname().path(b, b.fmt("{s}.o{d}", .{ linked.name, part }));
+                object.* = named.addCopyFile(written, b.fmt("{s}-{d}.o", .{ linked.name, part }));
+            }
+            made.leaves = .{ .objects = objects };
+        },
+    }
     for (linked.code) |file| run.addFileArg(file);
     if (!macho) for (linked.archives) |file| run.addFileArg(file);
-
-    const objects = b.allocator.alloc(std.Build.LazyPath, parts) catch @panic("OOM");
-    // Each under a name that says what it is.
-    const named = b.addWriteFiles();
-    for (objects, 0..) |*object, part| {
-        const written = if (part == 0) first else first.dirname().path(b, b.fmt("{s}.o{d}", .{ linked.name, part }));
-        object.* = named.addCopyFile(written, b.fmt("{s}-{d}.o", .{ linked.name, part }));
-    }
-    made.objects = objects;
     return made;
+}
+
+/// What LLVM is told when it makes the machine code of `linked`, in clang's words: what the
+/// linker would tell it.
+pub fn machineCodeFlags(b: *std.Build, linked: LinkedCode) []const []const u8 {
+    var flags: std.ArrayList([]const u8) = .empty;
+    const add = struct {
+        fn add(owner: *std.Build, list: *std.ArrayList([]const u8), more: []const []const u8) void {
+            list.appendSlice(owner.allocator, more) catch @panic("OOM");
+        }
+    }.add;
+    const macho = linked.target.ofmt == .macho;
+    // A Mach-O program runs at any address. In ELF each function and each variable is a piece
+    // of its own, which the last link may put anywhere or leave out.
+    add(b, &flags, if (macho) &.{"-fPIC"} else &.{ "-fno-pic", "-ffunction-sections", "-fdata-sections" });
+    if (linked.counts == .profile) {
+        // Which blocks follow each other: by the calls and jumps that were counted
+        // ("extended TSP", Newell and Pupyrev, 2020).
+        add(b, &flags, &.{ "-mllvm", "-enable-ext-tsp-block-placement=1" });
+        // And for an ELF program: what never ran of a function that did stands apart
+        // from it. (LLVM has no place for that in a Mach-O program: "Cannot switch to
+        // a null section!".) Without the second option it also moves what ran seldom
+        // beside all the rest of the program, which is most of what a page uses that
+        // is not in a loop: the parts of one short function would lie in two places.
+        if (!macho) add(b, &flags, &.{ "-mllvm", "-enable-split-machine-functions", "-mllvm", "-mfs-psi-cutoff=0" });
+    }
+    return flags.items;
+}
+
+/// Has the finished `objects` of `linked` read before the last link gets them. The build fails
+/// when one shows the last link a function that the optimizer took for the program's own
+/// under a name that a library uses or has (GitHub #1394).
+///
+/// A profile also says what of the program runs until it rests and what while
+/// pages are open. The tool marks that in copies of the objects and of the
+/// archives, and the last link puts it in front (`arrangesByUse`).
+pub fn finish(b: *std.Build, linked: LinkedCode, whole: Whole, objects: []const std.Build.LazyPath) Optimized {
+    const run = b.addRunArtifact(linked.tool);
+    run.setName(b.fmt("read the machine code of {s}", .{linked.name}));
+    run.addArg("finish");
+    if (linked.target.ofmt == .macho) run.addArg("--format=macho");
+    const read = b.allocator.alloc(std.Build.LazyPath, objects.len) catch @panic("OOM");
+    for (objects, read, 0..) |object, *made, i| {
+        run.addPrefixedFileArg("--object=", object);
+        made.* = run.addPrefixedOutputFileArg("--made=", b.fmt("{s}-{d}.o", .{ linked.name, i }));
+    }
+    var optimized: Optimized = .{ .objects = read, .functions = whole.functions };
+    for (linked.archives) |file| run.addPrefixedFileArg("--library=", file);
+    if (linked.counts == .profile) {
+        run.addPrefixedFileArg("--counted=", whole.counted.?);
+        optimized.report = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
+        if (arrangesByUse(linked.target)) {
+            run.addPrefixedFileArg("--profile=", linked.counts.profile);
+            run.addPrefixedFileArg("--functions=", whole.functions.?);
+            const arranged = b.allocator.alloc(std.Build.LazyPath, linked.archives.len) catch @panic("OOM");
+            for (arranged, 0..) |*file, i| file.* = run.addPrefixedOutputFileArg("--arranged=", b.fmt("{s}-library-{d}.a", .{ linked.name, i }));
+            optimized.archives = arranged;
+            optimized.script = b.path("tools/release/by_use.ld");
+        }
+    }
+    return optimized;
 }
 
 /// Whether an unoptimized program for `target` is compiled with a section for
@@ -428,6 +502,8 @@ pub const LibrariesRequest = struct {
     /// compiles against; null when the build's engine names none (BoringSSL
     /// then fails to build, saying so).
     cxx: ?CxxLibrary = null,
+    /// tools/c_units.zig, which looks at the files of the units (`inUnits`): each library adds its own.
+    units: *std.Build.Step.Run,
     /// The libraries are built as they ship (build_mode.RunnerModes.
     /// kit_as_shipped: the release builds).
     as_shipped: bool = false,
@@ -440,13 +516,13 @@ pub const LibrariesRequest = struct {
 /// its own.
 pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.builtin.OptimizeMode, sanitize_c: ?std.zig.SanitizeC, prepare: ?PrepareC, request: LibrariesRequest) Libraries {
     const brotli_libraries = brotli.buildBrotli(b, target, mode, sanitize_c, prepare);
-    const codecs = image_codecs.buildImageCodecs(b, target, mode, sanitize_c, prepare);
+    const codecs = image_codecs.buildImageCodecs(b, target, mode, sanitize_c, request.units, prepare);
     if (request.image_codecs_step) {
         const image_codecs_step = b.step("platform-image-codecs", "Build the testing JPEG, WebP, AV1 and SVG libraries (also for cross targets)");
         if (codecs) |library| image_codecs_step.dependOn(&b.addInstallArtifact(library, .{}).step);
     }
-    const boringssl_libraries: ?boringssl.Libraries = if (request.options.system_library) null else boringssl.build(b, target, mode, sanitize_c, request.cxx, prepare);
-    const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, request.as_shipped, tls, prepare) else null;
+    const boringssl_libraries: ?boringssl.Libraries = if (request.options.system_library) null else boringssl.build(b, target, mode, sanitize_c, request.cxx, request.units, prepare);
+    const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, request.as_shipped, tls, request.units, prepare) else null;
     const sqlite_library = sqlite.buildSqlite(b, target, mode, sanitize_c, prepare);
     const made: Libraries = .{ .brotli = brotli_libraries, .image_codecs = codecs, .static_libcurl = static_libcurl, .sqlite = sqlite_library, .boringssl = boringssl_libraries };
     if (inPieces(target.result, mode)) {
@@ -480,6 +556,117 @@ pub fn takeApart(library: *std.Build.Step.Compile) void {
         .other_step => |other| if (!other.isDynamicLibrary()) takeApart(other),
         else => {},
     };
+}
+
+/// How many C or C++ files one library may have compiled one by one. A library
+/// with more has them compiled in units (`inUnits`), or says why not (the root
+/// build's check-c-files).
+pub const most_one_by_one = 64;
+
+/// The libraries with more that stay as they are.
+pub const one_by_one = [_][]const u8{
+    // libjpeg-turbo compiles one text three times, for samples of 8, 12 and 16
+    // bits: each of its files gives the same macros and functions another meaning.
+    "jpeg",
+    // The assembler of the x86-64 picture decoder, a program for the machine that
+    // builds. A tenth of its files have structures of one name.
+    "nasm",
+};
+
+/// Has the C and C++ files of `library` compiled in units. A unit is a file that
+/// includes up to `unit_size` of them, in their order, and is compiled as one.
+///
+/// What the compile of a small file does is mostly to read headers, and they are
+/// the same for each file of a library: the C++ library's for BoringSSL's 318
+/// files, the one of arm64's vector instructions for mbedTLS's 108. A unit reads
+/// them once (GitHub #1453).
+///
+/// `alone` are the files that stand in no unit. A new version of the library may
+/// bring one more of either kind, and the build says which:
+///
+/// - It gives a name of its own (a static function, a structure) to another thing than a
+///   file of the library that comes before it: its compile fails.
+/// - It gives a macro another meaning, or a header does that it alone reads. The files
+///   after it would have the new one, so the compile of a unit fails there.
+/// - It says to the headers what it wants of them, by a macro before the first one. In a
+///   unit they have been read by then, and the file gets something else without a word:
+///   `check` fails.
+///
+/// `check`: tools/c_units.zig, which is given the files. The lints have it.
+pub fn inUnits(library: *std.Build.Step.Compile, check: *std.Build.Step.Run, alone: []const []const u8) void {
+    const module = library.root_module;
+    const b = module.owner;
+    var others: std.ArrayList(std.Build.Module.AddCSourceFilesOptions) = .empty;
+    var number: usize = 0;
+    for (module.link_objects.items) |*object| {
+        const files = switch (object.*) {
+            // Not what this function has written.
+            .c_source_files => |files| if (files.root == .generated) continue else files,
+            else => continue,
+        };
+        const parted = unitsOf(b.allocator, files.files, alone, unit_size) catch @panic("OOM");
+        if (parted.units.len == 0) continue;
+        check.addPrefixedDirectoryArg("--root=", files.root);
+        const names = b.allocator.alloc([]const u8, parted.units.len) catch @panic("OOM");
+        const written = b.addWriteFiles();
+        for (names, parted.units) |*name, unit| {
+            name.* = b.fmt("{s}-unit-{d}{s}", .{ library.name, number, unit.extension });
+            var text: std.ArrayList(u8) = .empty;
+            for (unit.files) |file| text.print(b.allocator, "#include \"{s}\"\n", .{file}) catch @panic("OOM");
+            _ = written.add(name.*, text.items);
+            check.addArgs(unit.files);
+            for (unit.files) |file| check.addFileInput(files.root.path(b, file));
+            number += 1;
+        }
+        // Another list, never a change of this one: a library that a dependency's
+        // build made has its list in common with every copy (curl_build.zig
+        // copyCLibrary).
+        const own = b.allocator.create(std.Build.Module.CSourceFiles) catch @panic("OOM");
+        own.* = files.*;
+        own.root = written.getDirectory();
+        own.files = names;
+        own.flags = std.mem.concat(b.allocator, []const u8, &.{ files.flags, &.{"-Werror=macro-redefined"} }) catch @panic("OOM");
+        object.* = .{ .c_source_files = own };
+        module.addIncludePath(files.root);
+        if (parted.rest.len > 0) others.append(b.allocator, .{ .root = files.root, .files = parted.rest, .flags = files.flags, .language = files.language }) catch @panic("OOM");
+    }
+    for (others.items) |files| module.addCSourceFiles(files);
+}
+
+/// At sixteen files the headers are a fifth of what a unit of BoringSSL takes. Larger
+/// units would save little more, are fewer compiles side by side, and have more files
+/// in them whose names collide.
+const unit_size = 16;
+
+const Unit = struct { files: []const []const u8, extension: []const u8 };
+
+/// `files` in units of up to `most`, in their order, and what stands in none:
+/// `alone`, and what is neither C nor C++ (assembly). Such a file leaves its place in
+/// its unit empty, so that all others stay with those that they compile with.
+fn unitsOf(gpa: std.mem.Allocator, files: []const []const u8, alone: []const []const u8, most: usize) std.mem.Allocator.Error!struct { units: []const Unit, rest: []const []const u8 } {
+    var units: std.ArrayList(Unit) = .empty;
+    var rest: std.ArrayList([]const u8) = .empty;
+    var in_unit: std.ArrayList([]const u8) = .empty;
+    var place: usize = 0;
+    for (files, 0..) |file, number| {
+        const extension = std.fs.path.extension(file);
+        const is_c = std.mem.eql(u8, extension, ".c") or std.mem.eql(u8, extension, ".cc") or std.mem.eql(u8, extension, ".cpp");
+        const stands_alone = for (alone) |one| {
+            if (std.mem.eql(u8, one, file)) break true;
+        } else false;
+        if (!is_c or stands_alone) {
+            try rest.append(gpa, file);
+            continue;
+        }
+        // One unit is in one language.
+        if (in_unit.items.len > 0 and (number / most != place or !std.mem.eql(u8, extension, units.items[units.items.len - 1].extension)))
+            units.items[units.items.len - 1].files = try in_unit.toOwnedSlice(gpa);
+        place = number / most;
+        if (in_unit.items.len == 0) try units.append(gpa, .{ .files = &.{}, .extension = extension });
+        try in_unit.append(gpa, file);
+    }
+    if (in_unit.items.len > 0) units.items[units.items.len - 1].files = try in_unit.toOwnedSlice(gpa);
+    return .{ .units = try units.toOwnedSlice(gpa), .rest = try rest.toOwnedSlice(gpa) };
 }
 
 /// The kit's own `-D` options.
@@ -918,10 +1105,10 @@ test "libcurl keeps its own C sanitizer, off in every mode; zlib none as shipped
     try testing.expectEqual(@as(?std.zig.SanitizeC, null), expectedSanitizer("z", false));
 }
 
-test "the targets that are optimized at link time: all that the release is built for, on arm64 but for their loops, and the compile leaves its loops to the link on x86-64 Linux" {
-    const Expected = struct { target: []const u8, lto: ?std.zig.LtoMode = .full, vectorizes: bool = true, compile: ?std.zig.LtoMode = null, parts: u8 = 8 };
+test "the targets that are optimized at link time: all that the release is built for, on arm64 but for their loops" {
+    const Expected = struct { target: []const u8, lto: ?std.zig.LtoMode = .full, vectorizes: bool = true, parts: u8 = 8 };
     for ([_]Expected{
-        .{ .target = "x86_64-linux-gnu.2.31", .compile = .full },
+        .{ .target = "x86_64-linux-gnu.2.31" },
         .{ .target = "aarch64-linux-gnu.2.31", .vectorizes = false },
         .{ .target = "aarch64-macos.13.0", .vectorizes = false, .parts = 1 },
         .{ .target = "x86_64-macos.13.0", .parts = 1 },
@@ -930,7 +1117,6 @@ test "the targets that are optimized at link time: all that the release is built
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.lto, linkTimeOptimization(target));
         try testing.expectEqual(expected.vectorizes, vectorizesAtLink(target));
-        try testing.expectEqual(expected.compile, compiledForLink(target));
         try testing.expectEqual(expected.parts, linkTimeParts(target));
     }
 }
@@ -960,6 +1146,33 @@ test "the C libraries whose functions are pieces of their own to a link: an opti
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.pieces, inPieces(target, expected.mode));
     }
+}
+
+fn expectFiles(expected: []const []const u8, files: []const []const u8) !void {
+    try testing.expectEqual(expected.len, files.len);
+    for (expected, files) |want, file| try testing.expectEqualStrings(want, file);
+}
+
+test "a library's C files are compiled in units, in their order, and those that cannot stand with others by themselves" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const files = [_][]const u8{ "a.c", "b.c", "c.c", "d.cc", "e.cc", "asm/x.S", "f.cc", "g.cc", "h.cc", "i.c", "j.cc" };
+    const parted = try unitsOf(arena.allocator(), &files, &.{ "b.c", "f.cc" }, 3);
+    try testing.expectEqual(5, parted.units.len);
+    // The place of b.c stays empty, and d.cc stands with those that it stood with.
+    try expectFiles(&.{ "a.c", "c.c" }, parted.units[0].files);
+    try testing.expectEqualStrings(".c", parted.units[0].extension);
+    try expectFiles(&.{ "d.cc", "e.cc" }, parted.units[1].files);
+    try testing.expectEqualStrings(".cc", parted.units[1].extension);
+    try expectFiles(&.{ "g.cc", "h.cc" }, parted.units[2].files);
+    // A unit is in one language.
+    try expectFiles(&.{"i.c"}, parted.units[3].files);
+    try expectFiles(&.{"j.cc"}, parted.units[4].files);
+    try expectFiles(&.{ "b.c", "asm/x.S", "f.cc" }, parted.rest);
+
+    const none = try unitsOf(arena.allocator(), &.{"asm/x.S"}, &.{}, 2);
+    try testing.expectEqual(0, none.units.len);
+    try testing.expectEqual(1, none.rest.len);
 }
 
 test "the linked-versions test is its directory's suite, named as the launcher names every tests/ directory's" {

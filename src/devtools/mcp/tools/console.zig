@@ -218,7 +218,7 @@ fn resolveArg(ctx: *Context, page: *Page, arg: std.json.Value) ![]const u8 {
     };
     // A page in a dialog answers nothing before that is answered: what the
     // message says of the object itself.
-    if (page.dialog != null) return console.formatRemoteObject(arena, remote);
+    if (page.standsIn() != null) return console.formatRemoteObject(arena, remote);
     // JSHandle.jsonValue: the object by value; JSON can't carry it (a
     // cycle): the preview describes it.
     const params = try std.fmt.allocPrint(arena, "{{\"functionDeclaration\":\"(object => object)\",\"objectId\":{f},\"arguments\":[{{\"objectId\":{f}}}],\"returnByValue\":true,\"awaitPromise\":true}}", .{ std.json.fmt(object_id, .{}), std.json.fmt(object_id, .{}) });
@@ -294,7 +294,7 @@ fn isErrorLike(remote: std.json.ObjectMap) bool {
 fn exceptionDetails(ctx: *Context, page: *Page, remote: std.json.ObjectMap) !?std.json.ObjectMap {
     if (!isErrorLike(remote)) return null;
     const object_id = remote.get("objectId") orelse return null;
-    if (page.dialog != null) return null;
+    if (page.standsIn() != null) return null;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"errorObjectId\":{f}}}", .{std.json.fmt(object_id, .{})});
     var r = try ctx.session.client.call("Runtime.getExceptionDetails", params, page.session_id, session_mod.command_timeout_ms);
     defer r.deinit();
@@ -309,7 +309,7 @@ fn exceptionDetails(ctx: *Context, page: *Page, remote: std.json.ObjectMap) !?st
 fn lookupCause(ctx: *Context, page: *Page, remote: std.json.ObjectMap) !?std.json.ObjectMap {
     if (!isErrorLike(remote)) return null;
     const object_id = remote.get("objectId") orelse return null;
-    if (page.dialog != null) return null;
+    if (page.standsIn() != null) return null;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"objectId\":{f}}}", .{std.json.fmt(object_id, .{})});
     var r = try ctx.session.client.call("Runtime.getProperties", params, page.session_id, session_mod.command_timeout_ms);
     defer r.deinit();

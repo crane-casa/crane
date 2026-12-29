@@ -92,7 +92,11 @@ fn evaluateScript(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, respons
     const uids: []const std.json.Value = if (args.get("args")) |a| (if (a == .array) a.array.items else &.{}) else &.{};
     if (std.mem.eql(u8, format, "script") and uids.len > 0) return ctx.fail("args cannot be used when format is \"script\".", .{});
     // throwIfDialogOpen: evaluate_script is not page-scoped in ToolHandler.
-    if (target.dialog) |d| return ctx.fail("A dialog is open ({s}: {s}).", .{ d.type, d.message });
+    if (try target.dialogText(ctx.arena)) |text| {
+        // (Another page's is said in full, as every page tool says it.)
+        if (target.dialog == null) response.page = target;
+        return ctx.fail("{s}", .{text});
+    }
     // Element uids from the page's snapshot (McpPage.getElementByUid), all
     // in one frame (getPageOrFrame), released when the call is done.
     var handles: std.ArrayList(elements.Element) = .empty;

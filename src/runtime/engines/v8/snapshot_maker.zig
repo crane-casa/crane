@@ -12,15 +12,15 @@
 //!    the same in the program that restores it.
 //! 2. EventTarget's and Window's templates; Window's instance template is the
 //!    global's: its internal fields, an immutable [[Prototype]], the
-//!    WindowProxy's indexed handlers (`frames[i]`), Window's own members
-//!    (installOwnMembersOnTemplate), and every exposed
-//!    construct a Window realm always has as a LAZY DATA PROPERTY
-//!    (interface_bindings.installExposedConstructs) - built when a realm's
-//!    script first reads it.
+//!    WindowProxy's indexed handlers (`frames[i]`) and Window's own members
+//!    (installOwnMembersOnTemplate).
 //! 3. The default context (the base of every Context::New in a restored
 //!    isolate): plain.
 //! 4. The Window contexts, for a page that is a secure context and for one that
-//!    is none (protocol_realms.WindowContext): Window's function instantiated.
+//!    is none (protocol_realms.WindowContext): Window's function instantiated,
+//!    and on the global every exposed construct as a LAZY DATA PROPERTY
+//!    (interface_bindings.installWindowConstructs) - built when a realm's
+//!    script first reads it.
 //!    (Their Intl and the built-ins' toLocaleString are V8's own, from ICU: until
 //!    lane icu1 the generator installed Crane's here.)
 //! 5. The templates attached to the isolate snapshot (AddData), which a restored
@@ -149,21 +149,12 @@ fn fill(creator: *v8.SnapshotCreator, isolate: *v8.Isolate, log: *Log) Error!voi
     // ran on every global identifier lookup. Named elements and child
     // navigable names are both WindowProperties' job.
 
-    // Every Window realm's exposed constructs (WebIDL 3.7): lazy data
-    // properties of the global's template, so the snapshot's context - and
-    // every context restored from it - has them and builds none of them
-    // (Blink: IDLMemberInstaller::InstallExposedConstructs on Window's
-    // instance template). The snapshot holds no interface object: until lane
-    // tmpl1 both of its contexts held all of them, and every realm restored
-    // from it deserialized and replaced them - keeping both - while the
-    // isolate kept the templates twice (tmp/plans/tmpl1-measure.md).
-    interface_bindings.installExposedConstructs(.Window, global_template);
-    // And its members, which a [Global] interface's globals have as their own
+    // Its members, which a [Global] interface's globals have as their own
     // (WebIDL 3.7.6, 3.7.7): accessors whose functions a realm gets when something
     // reads them, and operations. Blink's snapshot has them too
     // (V8ContextSnapshotImpl, InstallInterfaceTemplates).
     interface_bindings.Window.installOwnMembersOnTemplate(.Window, global_template);
-    log.print("Window's template: its members, and its constructs as lazy data properties\n", .{});
+    log.print("Window's template: its members\n", .{});
 
     // The DEFAULT context - the one every Context::New in a restored
     // isolate starts from (a worker or worklet realm's, a plain utility
@@ -194,6 +185,15 @@ fn fill(creator: *v8.SnapshotCreator, isolate: *v8.Isolate, log: *Log) Error!voi
         // object (that is each realm's, as it is first read: its [SecureContext]
         // members depend on the realm).
         if (v8.v8_FunctionTemplate_GetFunction(window_template, window_context)) |window_function| v8.v8_Function_Dispose(window_function);
+        // Every exposed construct (WebIDL 3.7): lazy data properties of the
+        // global, so that every context restored from this one has them and
+        // builds none of them. (Blink has them on Window's instance template,
+        // IDLMemberInstaller::InstallExposedConstructs; installWindowConstructs
+        // says why they are not there.) The snapshot holds no interface object:
+        // until lane tmpl1 both of its contexts held all of them, and every realm
+        // restored from it deserialized and replaced them - keeping both - while
+        // the isolate kept the templates twice (tmp/plans/tmpl1-measure.md).
+        interface_bindings.installWindowConstructs(window_context, which == .secure);
         switch (which) {
             .insecure => {
                 // realm-global: a context of the generator's, which has its first one
@@ -201,7 +201,7 @@ fn fill(creator: *v8.SnapshotCreator, isolate: *v8.Isolate, log: *Log) Error!voi
                 defer v8.v8_Object_Dispose(global);
                 interface_bindings.Window.removeSecureContextMembers(isolate, window_context, global);
             },
-            .secure => interface_bindings.installSecureConstructs(.Window, window_context),
+            .secure => {},
         }
         v8.v8_Context_Exit(window_context);
         const context_index = v8.v8_SnapshotCreator_AddContext(creator, window_context);

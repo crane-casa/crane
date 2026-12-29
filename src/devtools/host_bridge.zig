@@ -73,11 +73,24 @@ const StubHost = struct {
     pub fn abortAnyScript(self: *StubHost) void {
         _ = self;
     }
+    pub fn forgetTabAbort(self: *StubHost, tab: TabId) void {
+        _ = .{ self, tab };
+    }
+    pub fn abortTabEnd(self: *StubHost, tab: TabId) void {
+        _ = .{ self, tab };
+    }
     pub fn renewTabAbort(self: *StubHost, tab: TabId) bool {
         _ = .{ self, tab };
         return false;
     }
+    pub fn leaveUserPrompt(self: *StubHost, tab: TabId, how: DialogLeave) bool {
+        _ = .{ self, tab, how };
+        return false;
+    }
     pub fn postSessionMessageBesideDialogs(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
+        return self.post(ctx, run, drop);
+    }
+    pub fn postSessionMessageOfInput(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
         return self.post(ctx, run, drop);
     }
     pub fn postSessionMessageUrgent(self: *StubHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
@@ -87,6 +100,7 @@ const StubHost = struct {
     pub const navigate_hang_ms: i64 = 0;
     pub const abort_renew_ms: i64 = 0;
     pub const abort_renew_for_ms: i64 = 0;
+    pub const abort_takes_ms: i64 = 0;
 };
 
 /// Post a page session's message to `host`'s Browser: inside the nested
@@ -106,6 +120,11 @@ pub fn postSessionMessageBesideDialogs(host: *BrowserHost, ctx: ?*anyopaque, run
     return host.postSessionMessageBesideDialogs(ctx, run, drop);
 }
 
+/// `postSessionMessage` for a client's input, which a page's own scheduler does not hold up (BrowserHost's of the same name).
+pub fn postSessionMessageOfInput(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn, drop: DropFn) bool {
+    return host.postSessionMessageOfInput(ctx, run, drop);
+}
+
 /// `postSessionMessage` for a message that starts a navigation, which
 /// Chrome's browser process answers without the renderer (Page.navigate,
 /// Page.reload, Page.navigateToHistoryEntry; and the hang watch's marker
@@ -122,6 +141,7 @@ pub fn postSessionMessageUrgent(host: *BrowserHost, ctx: ?*anyopaque, run: RunFn
 pub const navigate_hang_ms: i64 = BrowserHost.navigate_hang_ms;
 pub const abort_renew_ms: i64 = BrowserHost.abort_renew_ms;
 pub const abort_renew_for_ms: i64 = BrowserHost.abort_renew_for_ms;
+pub const abort_takes_ms: i64 = BrowserHost.abort_takes_ms;
 
 pub const CreateTabOptions = struct {
     url: ?[]const u8 = null,
@@ -161,6 +181,18 @@ pub fn reserveTabId() TabId {
 /// another tab's (BrowserHost.abortTabScript; GH #130).
 pub fn abortTabScript(host: *BrowserHost, tab: TabId) void {
     host.abortTabScript(tab);
+}
+
+/// Any thread: stop the handler that `tab`'s page runs as it ends
+/// (BrowserHost.abortTabEnd).
+pub fn abortTabEnd(host: *BrowserHost, tab: TabId) void {
+    host.abortTabEnd(tab);
+}
+
+/// Any thread: an abort asked for `tab` until now stops nothing any more
+/// (BrowserHost.forgetTabAbort).
+pub fn forgetTabAbort(host: *BrowserHost, tab: TabId) void {
+    host.forgetTabAbort(tab);
 }
 
 /// Any thread: interrupt `tab`'s running script again while its abort is
@@ -350,6 +382,14 @@ pub const DialogAnswer = if (have_host_events and @hasDecl(browser.host_events, 
 pub fn answerUserPrompt(host: *BrowserHost, tab: TabId, accept: bool, prompt_text: []const u8) ?bool {
     if (comptime @hasDecl(BrowserHost, "answerUserPrompt")) return host.answerUserPrompt(tab, accept, prompt_text);
     return null;
+}
+
+/// How a client's command leaves a tab, for a dialog that is in the way of that.
+pub const DialogLeave = browser.host_events.DialogLeave;
+
+/// `tab` is left as `how` says, from ANY thread: the dialog that it stands in, if it is in the way of that, is answered no.
+pub fn leaveUserPrompt(host: *BrowserHost, tab: TabId, how: DialogLeave) void {
+    _ = host.leaveUserPrompt(tab, how);
 }
 
 /// Dismiss the simple dialog open in the Browser, if any (any thread): the

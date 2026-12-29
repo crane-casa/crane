@@ -67,12 +67,8 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runti
         const maker: js.Maker = if (try engine.bindConstructed(instance)) .constructor else .algorithm;
         // Step 4.3: SetUpReadableByteStreamControllerFromUnderlyingSource.
         const controller = try srd.newByteController(ctx, instance, dict.source.algorithms(), hwm, dict.auto_allocate_chunk_size);
-        // A start() that throws leaves both to the wrapper cache: the setup
-        // traced the controller from its stream (which made the controller's
-        // wrapper) before start ran. One the engine could not wrap is
-        // nobody's, and freed here (the controller with its algorithms).
-        const controller_generation = runtime.SlabAllocator.generationOf(controller);
-        errdefer controller.releaseIfUnwrapped(controller_generation);
+        // The stream's from here: a start() that throws leaves the two to the
+        // stream's wrapper.
         try srd.setUpByteController(realm, instance, controller, maker);
         return instance;
     }
@@ -88,12 +84,8 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runti
     const maker: js.Maker = if (try engine.bindConstructed(instance)) .constructor else .algorithm;
     // Step 5.4: SetUpReadableStreamDefaultControllerFromUnderlyingSource.
     const controller = try srd.newDefaultController(ctx, instance, dict.source.algorithms(), hwm, size);
-    // start() may throw after the controller reached script: both are the
-    // wrapper cache's then - the setup traced the controller from its stream
-    // (which made the controller's wrapper) before start ran. One the engine
-    // could not wrap is nobody's, and freed here.
-    const controller_generation = runtime.SlabAllocator.generationOf(controller);
-    errdefer controller.releaseIfUnwrapped(controller_generation);
+    // The stream's from here: a start() that throws leaves the two to the
+    // stream's wrapper.
     try srd.setUpDefaultController(realm, instance, controller, maker);
     return instance;
 }
@@ -160,10 +152,9 @@ pub fn call_pipeThrough(instance: *runtime.Instance, transform: dictionaries.Rea
     if (sw.isLocked(dest)) return error.TypeError;
     // Steps 3-4
     const opts = if (options.was_passed) options.value else dictionaries.StreamPipeOptions{};
-    const promise = try srd.pipeTo(realm, instance, writable, opts.preventClose orelse false, opts.preventAbort orelse false, opts.preventCancel orelse false, opts.signal);
-    // Step 5: Set promise.[[PromiseIsHandled]] to true.
-    engine.markPromiseAsHandled(instance.ctx, js.toReturn(promise));
-    js.dispose(promise);
+    // Step 5, "set promise.[[PromiseIsHandled]] to true", is of a promise that
+    // nobody gets.
+    try srd.pipeUnseen(realm, instance, writable, opts.preventClose orelse false, opts.preventAbort orelse false, opts.preventCancel orelse false, opts.signal);
     // Step 6: Return transform["readable"].
     return readable;
 }

@@ -52,11 +52,26 @@ pub const Options = struct {
     /// blob. Never a file found from the working directory or beside the
     /// program.
     snapshot_path: ?[]const u8 = null,
+    /// Whether a page may run in this process. False for a browser's process whose pages are
+    /// processes of their own (GitHub #691): its engine is never started, nor is anything made
+    /// that only documents read, and it has no Browser. (The engine's first step, before
+    /// the process's first thread, is not for it either: engine.initializeBeforeThreadCreation.)
+    runs_pages: bool = true,
+    /// Whether the process has connections of its own: a page's process asks its browser's for
+    /// all that goes over the network, and starts none of what those need.
+    has_network: bool = true,
+    /// It is a page's process, or one of a site's workers: engine.EngineOptions.agents_end_together.
+    agents_end_together: bool = false,
+    /// engine.EngineOptions.most_threads.
+    most_engine_threads: ?u32 = null,
 };
 
 pub const Error = error{
     /// `init` ran already, or is running on another thread.
     ProcessAlreadyStarted,
+    /// It was started for a browser whose pages are other processes (Options.runs_pages): there
+    /// is no engine for a Browser here.
+    RunsNoPages,
     /// `deinit` ran: V8 cannot start its platform twice in one process.
     ProcessEnded,
     /// The platform's process-wide start failed
@@ -124,6 +139,9 @@ pub const Process = struct {
     /// engine started from the snapshot built into the program (static data
     /// nobody frees) or from none.
     snapshot: ?[]u8,
+    /// Options.runs_pages, and .has_network.
+    runs_pages: bool,
+    has_network: bool,
 
     /// The process's own allocations (a snapshot file's bytes): not any
     /// Browser's.
@@ -142,26 +160,28 @@ pub const Process = struct {
             process_start.end();
             return error.PlatformStartFailed;
         };
-        var start: EngineStart = .{};
-        startEngine(&start, options.snapshot_path) catch |err| {
-            process_start.end();
-            return err;
-        };
-        if (!start.taken) engine.initializeEngine(.{}) catch {
-            process_start.end();
-            return error.EngineStartFailed;
-        };
+        var start: EngineStart = .{ .options = .{ .agents_end_together = options.agents_end_together, .most_threads = options.most_engine_threads } };
+        if (options.runs_pages) {
+            startEngine(&start, options.snapshot_path) catch |err| {
+                process_start.end();
+                return err;
+            };
+            if (!start.taken) engine.initializeEngine(start.options) catch {
+                process_start.end();
+                return error.EngineStartFailed;
+            };
+        }
         // curl's global state, held until `deinit`.
-        @import("fetch").network.globalInit() catch {
+        if (options.has_network) @import("fetch").network.globalInit() catch {
             process_start.end();
             return error.NetworkStartFailed;
         };
         installHooks();
         // The UA style sheet's rule sets, which every Browser reads (dom.style;
         // ruling Q2 of the style design).
-        @import("dom").style.ua_sheet.expect();
-        process_start.finish(start.taken);
-        return .{ .snapshot = start.owned };
+        if (options.runs_pages) @import("dom").style.ua_sheet.expect();
+        if (options.runs_pages) process_start.finish(start.taken) else process_start.finishWithoutEngine();
+        return .{ .snapshot = start.owned, .runs_pages = options.runs_pages, .has_network = options.has_network };
     }
 
     /// The process opens an https page before long: what its platform trusts is read from now on, on another thread (fetch/network/trust_ahead.zig).
@@ -172,9 +192,11 @@ pub const Process = struct {
     /// End the process, after its last Browser: the engine forgets the
     /// snapshot, which is freed. V8 keeps its platform until exit.
     pub fn deinit(self: *Process) void {
-        @import("fetch").network.globalCleanup();
-        @import("dom").style.ua_sheet.release();
-        engine.deinitializeEngine();
+        if (self.has_network) @import("fetch").network.globalCleanup();
+        if (self.runs_pages) {
+            @import("dom").style.ua_sheet.release();
+            engine.deinitializeEngine();
+        }
         // A release of the allocator's free memory still running on its
         // detached thread ends first (memory_release.zig): nothing of the
         // process's is written after its end.
@@ -189,7 +211,7 @@ pub const Process = struct {
     /// then stays started until it exits - its snapshot is never freed.
     pub fn ensureStarted(options: Options) Error!void {
         switch (process_start.get().phase) {
-            .running => return,
+            .running => return if (process_start.get().has_no_engine) error.RunsNoPages,
             .ended => return error.ProcessEnded,
             .not_started, .starting => {},
         }
@@ -288,6 +310,8 @@ pub fn hasStreamingOpaqueResponseParser() bool {
 /// The engine, started with the snapshot of the first candidate it takes
 /// (engine.initializeEngine refuses a blob this build cannot restore).
 const EngineStart = struct {
+    /// All but the snapshot.
+    options: engine.EngineOptions = .{},
     /// The engine started from a snapshot.
     taken: bool = false,
     /// A taken FILE's bytes, OWNED by Process.allocator; null for the
@@ -298,20 +322,27 @@ const EngineStart = struct {
     /// the engine takes it.
     fn offerFile(self: *EngineStart, path: []const u8) bool {
         const bytes = readSnapshot(Process.allocator, path) orelse return false;
-        engine.initializeEngine(.{ .snapshot = bytes }) catch {
+        self.initializeWith(bytes) catch {
             Process.allocator.free(bytes);
             return false;
         };
-        self.* = .{ .taken = true, .owned = bytes };
+        self.taken = true;
+        self.owned = bytes;
         return true;
     }
 
     /// Start the engine with the snapshot built into the program, BORROWED
     /// for the process's life: static data, never freed.
     fn offerEmbedded(self: *EngineStart, bytes: []const u8) bool {
-        engine.initializeEngine(.{ .snapshot = bytes }) catch return false;
-        self.* = .{ .taken = true };
+        self.initializeWith(bytes) catch return false;
+        self.taken = true;
         return true;
+    }
+
+    fn initializeWith(self: *const EngineStart, bytes: []const u8) engine.Error!void {
+        var options = self.options;
+        options.snapshot = bytes;
+        return engine.initializeEngine(options);
     }
 };
 

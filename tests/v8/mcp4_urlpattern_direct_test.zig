@@ -59,9 +59,24 @@ test "with no engine, a pattern Chrome's simple matcher refuses is refused" {
     try expectRejected("(");
     try expectRejected("*example*");
     try expectRejected("http://a.test/:id(\\d+)");
-    // ignoreCase is not supported without an engine (Chrome's simple
-    // matcher has none either).
-    try std.testing.expectError(error.NotSupported, up.URLPattern.create(A, null, .{ .string = "http://a.test/*" }, .{ .ignore_case = true }));
+}
+
+test "with no engine, ignoreCase is a pathname's, a search's and a hash's, and what another process has of the pattern matches the same" {
+    var pattern = try up.URLPattern.create(A, null, .{ .init = .{ .protocol = "http", .hostname = "a.test", .pathname = "/One/:rest", .search = "q=*" } }, .{ .ignore_case = true });
+    defer pattern.deinit(A);
+    var there = try up.URLPattern.ofExpressions(A, &pattern.expressions(), pattern.ignore_case);
+    defer there.deinit(A);
+    for ([_]struct { []const u8, bool }{
+        .{ "http://a.test/one/x?Q=1", true },
+        .{ "http://A.test/ONE/x?q=", true },
+        .{ "http://a.test/two/x?q=1", false },
+        .{ "http://b.test/one/x?q=1", false },
+    }) |case| {
+        for ([_]*const up.URLPattern{ &pattern, &there }) |its| try std.testing.expectEqual(case[1], try up.testMatch(A, null, its, case[0], null));
+    }
+    var strange = pattern.expressions();
+    strange[5] = "^(a|b)$";
+    try std.testing.expectError(error.NotSupported, up.URLPattern.ofExpressions(A, &strange, false));
 }
 
 test "with no engine, wildcards, named groups and modifiers match as their regular expressions do" {

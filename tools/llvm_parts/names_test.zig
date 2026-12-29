@@ -1,0 +1,515 @@
+//! names.zig on small programs that Zig's own writer of bitcode makes: what a number of
+//! the compiler's becomes, and what a change of the program changes in the names.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const Builder = std.zig.llvm.Builder;
+const bitstream = @import("bitstream.zig");
+const split = @import("split.zig");
+const check = @import("check.zig");
+const testing = std.testing;
+const Allocator = std.mem.Allocator;
+
+/// A private function that adds a number to its argument, asks for the length of a text and
+/// calls another.
+const Function = struct {
+    name: []const u8,
+    adds: i32 = 0,
+    says: ?[]const u8 = null,
+    calls: ?usize = null,
+    /// Whose address it gives away.
+    gives: ?usize = null,
+    /// The line where it says that it is, as `@src()` does.
+    line: ?i32 = null,
+    /// Whether the program has it only because it had a use for it before.
+    left: bool = false,
+    type: enum { int, long } = .int,
+};
+
+/// The compiler's file for a program of `functions`. The constant of each text has a number that
+/// no function's has. What none of them names has a second name that others know, so that the
+/// program uses it, but where it is `left`; and where each is named, the first has one.
+fn programOf(arena: Allocator, functions: []const Function, first_constant: usize) ![]const u8 {
+    var b: Builder = try .init(.{ .allocator = arena, .name = "program", .target = &builtin.target });
+    const length = try b.addFunction(try b.fnType(.i32, &.{.ptr}, .normal), try b.strtabString("length"), .default);
+    const place = try b.opaqueType(try b.string("lang.SourceLocation"));
+    b.namedTypeSetBody(place, try b.structType(.normal, &.{ .ptr, .i32, .i32 }));
+    const made = try arena.alloc(Builder.Function.Index, functions.len);
+    for (functions, made) |f, *index| {
+        const of: Builder.Type = if (f.type == .int) .i32 else .i64;
+        index.* = try b.addFunction(try b.fnType(of, &.{of}, .normal), try b.strtabString(f.name), .default);
+        index.setLinkage(.internal, &b);
+        index.setUnnamedAddr(.unnamed_addr, &b);
+    }
+    for (functions, made, 0..) |f, index, i| {
+        const of: Builder.Type = if (f.type == .int) .i32 else .i64;
+        var wip: Builder.WipFunction = try .init(&b, .{ .function = index, .strip = true });
+        defer wip.deinit();
+        wip.cursor = .{ .block = try wip.block(0, "") };
+        var value = try wip.bin(.add, wip.arg(0), try b.intValue(of, f.adds), "");
+        if (f.says) |text| {
+            const constant = try b.addVariable(try b.strtabStringFmt("__anon_{d}", .{first_constant + i}), try b.arrayType(text.len + 1, .i8), .default);
+            try constant.setInitializer(try b.stringConst(try b.fmt("{s}\x00", .{text})), &b);
+            constant.setMutability(.constant, &b);
+            constant.ptrConst(&b).global.setLinkage(.internal, &b);
+            constant.ptrConst(&b).global.setUnnamedAddr(.unnamed_addr, &b);
+            const back = try wip.call(.normal, .default, .none, length.typeOf(&b), length.toValue(&b), &.{constant.toValue(&b)}, "");
+            value = try wip.bin(.xor, value, try wip.conv(.unsigned, back, .unneeded, of, ""), "");
+        }
+        if (f.line) |line| {
+            const constant = try b.addVariable(try b.strtabStringFmt("__anon_{d}", .{first_constant + functions.len + i}), place, .default);
+            try constant.setInitializer(try b.structConst(place, &.{ try b.nullConst(.ptr), try b.intConst(.i32, line), try b.intConst(.i32, 5) }), &b);
+            constant.setMutability(.constant, &b);
+            constant.ptrConst(&b).global.setLinkage(.internal, &b);
+            constant.ptrConst(&b).global.setUnnamedAddr(.unnamed_addr, &b);
+            const back = try wip.call(.normal, .default, .none, length.typeOf(&b), length.toValue(&b), &.{constant.toValue(&b)}, "");
+            value = try wip.bin(.xor, value, try wip.conv(.unsigned, back, .unneeded, of, ""), "");
+        }
+        if (f.gives) |other| {
+            const back = try wip.call(.normal, .default, .none, length.typeOf(&b), length.toValue(&b), &.{made[other].toValue(&b)}, "");
+            value = try wip.bin(.xor, value, try wip.conv(.unsigned, back, .unneeded, of, ""), "");
+        }
+        if (f.calls) |other| {
+            const callee: Builder.Type = if (functions[other].type == .int) .i32 else .i64;
+            const back = try wip.call(.normal, .default, .none, made[other].typeOf(&b), made[other].toValue(&b), &.{try wip.conv(.unsigned, value, .unneeded, callee, "")}, "");
+            value = try wip.bin(.xor, value, try wip.conv(.unsigned, back, .unneeded, of, ""), "");
+        }
+        _ = try wip.ret(value);
+        try wip.finish();
+    }
+    var known: std.StringHashMapUnmanaged(usize) = .empty;
+    for (functions, made, 0..) |f, index, i| {
+        for (functions) |other| {
+            if (other.calls == i or other.gives == i) break;
+        } else if (!f.left) {
+            const name = f.name[0 .. std.mem.indexOf(u8, f.name, "__") orelse f.name.len];
+            const times = try known.getOrPutValue(arena, name, 0);
+            times.value_ptr.* += 1;
+            _ = try b.addAlias(try b.strtabStringFmt("known.{s}.{d}", .{ name, times.value_ptr.* }), index.typeOf(&b), .default, index.toConst(&b));
+        }
+    }
+    if (known.count() == 0) _ = try b.addAlias(try b.strtabString("known"), made[0].typeOf(&b), .default, made[0].toConst(&b));
+    return std.mem.sliceAsBytes(try b.toBitcode(arena, .{ .name = "test", .version = .{ .major = 0, .minor = 17, .patch = 1 } }));
+}
+
+/// A program in one part, compared with its file.
+const Made = struct {
+    names: []const []const u8,
+    texts: []const []const u8,
+    parts: []const check.Part,
+    counts: split.Counts,
+
+    fn of(arena: Allocator, functions: []const Function, first_constant: usize, parts: u32) !Made {
+        const text = try programOf(arena, functions, first_constant);
+        const made = try split.split(arena, text, parts);
+        try testing.expectEqual(@as(?check.Fault, null), try check.check(testing.allocator, text, made.names, made.alike, made.parts));
+        var texts: std.ArrayList([]const u8) = .empty;
+        for (made.parts) |part| {
+            var items: check.Items = .init(arena, try bitstream.padded(arena, part.text));
+            while (try items.next()) |item| switch (item) {
+                .block => |block| if (block.id == split.block.module or block.id == split.block.constants) try items.enter(block) else {
+                    items.pass(block);
+                },
+                .record => |record| if (items.depth == 2 and record.code == 9) {
+                    const is = try arena.alloc(u8, record.values.len);
+                    for (is, record.values) |*c, letter| c.* = @intCast(letter);
+                    try texts.append(arena, is);
+                },
+                .end => {},
+            };
+        }
+        // The variables are before the functions in the file.
+        return .{ .names = made.names, .texts = texts.items, .parts = made.parts, .counts = made.counts };
+    }
+
+    /// The new name of the only one whose name began like that.
+    fn named(self: Made, start: []const u8) ![]const u8 {
+        var found: ?[]const u8 = null;
+        for (self.names) |name| if (std.mem.startsWith(u8, name, start)) {
+            if (found != null) return error.TwoOfThem;
+            found = name;
+        };
+        return found orelse error.NoneOfThem;
+    }
+
+    /// How many different ones there are, but for the second names.
+    fn different(self: Made, arena: Allocator) !usize {
+        var each: std.StringHashMapUnmanaged(void) = .empty;
+        for (self.names) |name| if (!std.mem.startsWith(u8, name, "known")) try each.put(arena, name, {});
+        return each.count();
+    }
+
+    fn has(self: Made, name: []const u8) bool {
+        for (self.names) |is| if (std.mem.eql(u8, is, name)) return true;
+        return false;
+    }
+};
+
+test "a copy of a function has the number of its code, whatever the compiler counted before it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before: Made = try .of(arena, &.{ .{ .name = "mem.eql__func_507", .adds = 1 }, .{ .name = "mem.eql__func_912", .adds = 2 }, .{ .name = "mem.eql__func_913", .adds = 2, .type = .long } }, 1000, 1);
+    // Another copy is first, and every number is another.
+    const after: Made = try .of(arena, &.{ .{ .name = "mem.eql__func_8", .adds = 3 }, .{ .name = "mem.eql__func_914", .adds = 2, .type = .long }, .{ .name = "mem.eql__func_1021", .adds = 2 }, .{ .name = "mem.eql__func_1022", .adds = 1 } }, 2000, 1);
+    var different: std.StringHashMapUnmanaged(void) = .empty;
+    for (before.names) |name| {
+        if (!after.has(name)) std.debug.print("{s} is not in {any}\n", .{ name, after.names.len });
+        try different.put(arena, name, {});
+    }
+    for (before.names) |name| try testing.expect(after.has(name));
+    try testing.expectEqual(before.names.len, different.count());
+}
+
+test "copies of one code are told apart by what they call, and then counted" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // Two that call copies of another function, and those two call functions with names.
+    const functions = [_]Function{
+        .{ .name = "main.one" },
+        .{ .name = "main.two", .adds = 1 },
+        .{ .name = "fmt.write__func_1", .calls = 0 },
+        .{ .name = "fmt.write__func_2", .calls = 1 },
+        .{ .name = "fmt.print__func_3", .calls = 2 },
+        .{ .name = "fmt.print__func_4", .calls = 3 },
+    };
+    const before: Made = try .of(arena, &functions, 100, 1);
+    // The same in another order: whichever the compiler counted first.
+    var turned = functions;
+    turned[2].name = "fmt.write__func_7";
+    turned[4].name = "fmt.print__func_9";
+    const after: Made = try .of(arena, &turned, 100, 1);
+    for (before.names) |name| try testing.expect(after.has(name));
+}
+
+test "copies that nothing tells apart are one, where they are only called" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var functions = [_]Function{
+        .{ .name = "mem.eql__func_1", .adds = 1 },
+        .{ .name = "mem.eql__func_2", .adds = 1 },
+        // Another code, another type, another name.
+        .{ .name = "mem.eql__func_3", .adds = 2 },
+        .{ .name = "mem.eql__func_4", .adds = 1, .type = .long },
+        .{ .name = "mem.find__func_5", .adds = 1 },
+        // Two that call the first two.
+        .{ .name = "mem.starts__func_6", .calls = 0 },
+        .{ .name = "mem.starts__func_7", .calls = 1 },
+        .{ .name = "mem.starts__func_8", .calls = 2 },
+        // Two pairs that call each other.
+        .{ .name = "a.even__func_9", .calls = 9 },
+        .{ .name = "a.odd__func_10", .calls = 8 },
+        .{ .name = "a.even__func_11", .calls = 11 },
+        .{ .name = "a.odd__func_12", .calls = 10 },
+        .{ .name = "main.f", .calls = 5 },
+        .{ .name = "main.g", .calls = 6 },
+        .{ .name = "main.h", .calls = 7 },
+        .{ .name = "main.i", .calls = 8 },
+        .{ .name = "main.j", .calls = 10 },
+    };
+    for ([_]u32{ 1, 4 }) |parts| {
+        const made: Made = try .of(arena, &functions, 100, parts);
+        for ([_][2]usize{ .{ 0, 1 }, .{ 5, 6 }, .{ 8, 10 }, .{ 9, 11 } }) |pair| try testing.expectEqualStrings(made.names[1 + pair[0]], made.names[1 + pair[1]]);
+        try testing.expectEqual(1 + functions.len - 4, try made.different(arena));
+        try testing.expectEqual(functions.len - 4, made.counts.functions);
+        try testing.expectEqual(@as(usize, 4), made.counts.alike);
+    }
+    // Somebody may ask whether two addresses are the same: then the two are two, and so are those
+    // that call them.
+    functions[12].gives = 1;
+    const given: Made = try .of(arena, &functions, 100, 4);
+    try testing.expectEqual(1 + functions.len - 2, try given.different(arena));
+    try testing.expectEqual(functions.len - 2, given.counts.functions);
+}
+
+test "a text that several functions say is there once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const functions = [_]Function{
+        .{ .name = "main.f", .says = "a text" },
+        .{ .name = "main.g", .says = "a text" },
+        .{ .name = "main.h", .says = "another" },
+        // What the two say of themselves is another text for each.
+        .{ .name = "mem.eql__func_12", .adds = 1, .says = "eql__func_12" },
+        .{ .name = "mem.eql__func_34", .adds = 2, .says = "eql__func_34" },
+        // And of two copies that are one it is one.
+        .{ .name = "mem.find__func_56", .says = "find__func_56" },
+        .{ .name = "mem.find__func_78", .says = "find__func_78" },
+        .{ .name = "main.i", .calls = 5 },
+        .{ .name = "main.j", .calls = 6 },
+    };
+    const made: Made = try .of(arena, &functions, 100, 3);
+    try testing.expectEqual(@as(usize, 5), made.counts.variables);
+    try testing.expectEqual(functions.len - 1, made.counts.functions);
+}
+
+test "a change of a function does not change the names of those that call it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var functions = [_]Function{ .{ .name = "mem.eql__func_507", .adds = 1 }, .{ .name = "mem.find__func_508", .calls = 0 }, .{ .name = "main.f", .calls = 1 } };
+    const before: Made = try .of(arena, &functions, 100, 1);
+    functions[0].adds = 5;
+    const after: Made = try .of(arena, &functions, 100, 1);
+    try testing.expectEqualStrings(try before.named("mem.find"), try after.named("mem.find"));
+    try testing.expect(!std.mem.eql(u8, try before.named("mem.eql"), try after.named("mem.eql")));
+}
+
+test "a structure has the number of its place among those of its name" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before: Made = try .of(arena, &.{ .{ .name = "main.f__struct_412.g" }, .{ .name = "main.f__struct_733.g" }, .{ .name = "main.h__enum_120__struct_734.g" } }, 100, 1);
+    const after: Made = try .of(arena, &.{ .{ .name = "main.h__enum_999__struct_988.g" }, .{ .name = "main.f__struct_987.g" }, .{ .name = "main.f__struct_501.g" }, .{ .name = "main.a__struct_500.g" } }, 100, 1);
+    for (before.names) |name| try testing.expect(after.has(name));
+    // Nothing else in a name is a number of the compiler's, and what others know keeps its own.
+    const other: Made = try .of(arena, &.{ .{ .name = "main.a__b_12" }, .{ .name = "main.a__structs_12" }, .{ .name = "main.a__struct_" } }, 100, 1);
+    for ([_][]const u8{ "main.a__b_12", "main.a__structs_12", "main.a__struct_", "length" }) |name| try testing.expect(other.has(name));
+}
+
+test "a constant has the number of its value, and what a text says of a function is the function's" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const functions = [_]Function{
+        .{ .name = "main.f", .says = "a text" },
+        .{ .name = "main.g", .says = "another" },
+        .{ .name = "mem.eql__func_12345", .says = "eql__func_12345" },
+        .{ .name = "main.h__struct_678.i", .says = "Box(main.h__struct_678)" },
+        // No name of the file's.
+        .{ .name = "main.j", .says = "eql__func_54321 h__struct_67 a__b_12 __func_" },
+    };
+    const before: Made = try .of(arena, &functions, 100, 1);
+    var turned: [functions.len + 1]Function = undefined;
+    turned[0] = .{ .name = "main.new", .says = "a new text" };
+    for (functions, turned[1..]) |f, *is| is.* = f;
+    turned[3] = .{ .name = "mem.eql__func_99887", .says = "eql__func_99887" };
+    turned[4] = .{ .name = "main.h__struct_999.i", .says = "Box(main.h__struct_999)" };
+    const after: Made = try .of(arena, &turned, 7000, 1);
+    for (before.names) |name| try testing.expect(after.has(name));
+    for (before.texts) |text| {
+        for (after.texts) |other| {
+            if (std.mem.eql(u8, text, other)) break;
+        } else return error.AnotherText;
+    }
+    const eql = try before.named("mem.eql");
+    const structure = try before.named("main.h");
+    var found: usize = 0;
+    for (before.texts) |text| {
+        if (std.mem.startsWith(u8, text, "eql__func_") and text.len == 15) {
+            try testing.expectEqualStrings(eql[eql.len - 5 ..], text[10..]);
+            found += 1;
+        } else if (std.mem.startsWith(u8, text, "Box(")) {
+            try testing.expectEqualStrings(structure[structure.len - 5 .. structure.len - 2], text[text.len - 4 .. text.len - 1]);
+            found += 1;
+        } else if (std.mem.eql(u8, text, functions[4].says.?) or std.mem.eql(u8, text, "a text") or std.mem.eql(u8, text, "another")) found += 1;
+    }
+    try testing.expectEqual(@as(usize, 5), found);
+}
+
+test "one function more changes the parts that have it and its text, and no other" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = try arena.alloc(Function, 200);
+    for (before, 0..) |*f, i| f.* = .{
+        .name = try std.fmt.allocPrint(arena, "module{d}.{s}{d}", .{ i / 5, if (i % 2 == 0) "f" else "copy__func_", if (i % 2 == 0) i else 2 * i }),
+        .adds = @intCast(i),
+        .says = if (i % 3 == 0) try std.fmt.allocPrint(arena, "text {d}", .{i}) else null,
+        .calls = if (i > 0) i - 1 else null,
+    };
+    // In the middle of them, and all that the compiler counts after it is one more.
+    const after = try arena.alloc(Function, 201);
+    for (after, 0..) |*f, i| f.* = if (i < 100) before[i] else if (i == 100) .{ .name = "module100.new__func_200", .says = "a new text", .calls = 7 } else .{
+        .name = if (i % 2 == 1) before[i - 1].name else try std.fmt.allocPrint(arena, "module{d}.copy__func_{d}", .{ (i - 1) / 5, 2 * i + 1 }),
+        .adds = before[i - 1].adds,
+        .says = before[i - 1].says,
+        .calls = if (i == 101) 99 else i - 1,
+    };
+    const parts = 16;
+    const one: Made = try .of(arena, before, 1000, parts);
+    const other: Made = try .of(arena, after, 5000, parts);
+    var changed: usize = 0;
+    for (one.parts, other.parts) |a, b| changed += @intFromBool(!std.mem.eql(u8, a.text, b.text));
+    // The text goes with the function.
+    try testing.expectEqual(1, changed);
+}
+
+test "a function that says another text changes its own part, and no other" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = try arena.alloc(Function, 120);
+    for (before, 0..) |*f, i| f.* = .{
+        .name = try std.fmt.allocPrint(arena, "module{d}.f{d}", .{ i / 4, i }),
+        .adds = @intCast(i),
+        // One for each function, and one that several say: the first of them has it.
+        .says = if (i % 10 == 9) "said by many" else try std.fmt.allocPrint(arena, "text {d}", .{i}),
+    };
+    const after = try arena.dupe(Function, before);
+    // All of one module, as where a line more stands above them.
+    for (after[40..44]) |*f| f.says = try std.fmt.allocPrint(arena, "{s}, a line further on", .{f.says.?});
+    const parts = 16;
+    const one: Made = try .of(arena, before, 1000, parts);
+    const other: Made = try .of(arena, after, 1000, parts);
+    var changed: usize = 0;
+    for (one.parts, other.parts) |a, b| changed += @intFromBool(!std.mem.eql(u8, a.text, b.text));
+    try testing.expectEqual(1, changed);
+}
+
+test "one line more in a file changes the parts of what stands below it, and not of those that call it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = try arena.alloc(Function, 120);
+    for (before, 0..) |*f, i| f.* = .{
+        // Copies of generic functions, each called from other modules.
+        .name = try std.fmt.allocPrint(arena, "module{d}.f{d}__func_{d}", .{ i / 4, i % 2, 1000 + i }),
+        .adds = @intCast(i),
+        .calls = (i + 61) % before.len,
+        .line = @intCast(10 * i),
+    };
+    const after = try arena.dupe(Function, before);
+    for (after[42..44]) |*f| f.line = f.line.? + 1;
+    const parts = 16;
+    const one: Made = try .of(arena, before, 1000, parts);
+    const other: Made = try .of(arena, after, 1000, parts);
+    var changed: usize = 0;
+    for (one.parts, other.parts) |a, b| changed += @intFromBool(!std.mem.eql(u8, a.text, b.text));
+    try testing.expectEqual(1, changed);
+}
+
+/// Functions in the modules of a program, with texts and lines, which call each other.
+fn many(arena: Allocator, n: usize) ![]Function {
+    const all = try arena.alloc(Function, n);
+    for (all, 0..) |*f, i| f.* = .{
+        .name = try std.fmt.allocPrint(arena, "module{d}.f{d}__func_{d}", .{ i / 4, i % 2, 1000 + i }),
+        .adds = @intCast(i),
+        .calls = (i + 61) % n,
+        .says = if (i % 3 == 0) try std.fmt.allocPrint(arena, "text {d}", .{i / 9}) else null,
+        .line = if (i % 5 == 0) @intCast(10 * i) else null,
+    };
+    return all;
+}
+
+test "a part is the same whatever the order was in which the compiler made its functions" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = try many(arena, 120);
+    // The first stays: it has the name that others know. Each other one is somewhere else.
+    const places = try arena.alloc(usize, before.len);
+    for (places, 0..) |*place, i| place.* = i;
+    var random: std.Random.DefaultPrng = .init(1453);
+    random.random().shuffle(usize, places[1..]);
+    const after = try arena.alloc(Function, before.len);
+    for (before, places) |f, place| {
+        after[place] = f;
+        after[place].calls = places[f.calls.?];
+    }
+    for ([_]u32{ 1, 16 }) |parts| {
+        const one: Made = try .of(arena, before, 1000, parts);
+        const other: Made = try .of(arena, after, 1000, parts);
+        for (one.parts, other.parts) |a, b| try testing.expectEqualSlices(u8, a.text, b.text);
+    }
+}
+
+test "what the program does not use any more is in no part, and changes none" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const before = try many(arena, 120);
+    // As a compiler that stays has them after an edit: of some functions there is the one that was
+    // before too. They call what is there still and each other, in a circle, and one has a text
+    // of its own.
+    const after = try arena.alloc(Function, before.len + 6);
+    @memcpy(after[0..before.len], before);
+    for (after[before.len..], 0..) |*f, i| {
+        f.* = before[7 * i];
+        f.left = true;
+        f.name = try std.fmt.allocPrint(arena, "{s}{d}", .{ f.name[0 .. f.name.len - 4], 7000 + i });
+        f.calls = if (i % 2 == 0) before.len + (i + 2) % 6 else i;
+    }
+    after[before.len + 1].says = "said by nobody now";
+    for ([_]u32{ 1, 16 }) |parts| {
+        const one: Made = try .of(arena, before, 1000, parts);
+        const other: Made = try .of(arena, after, 1000, parts);
+        for (one.parts, other.parts) |a, b| try testing.expectEqualSlices(u8, a.text, b.text);
+    }
+}
+
+test "what is said to be used by nothing is found where a part has it, or others know it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const text = try programOf(arena, try many(arena, 12), 1000);
+    const made = try split.split(arena, text, 2);
+    var used: usize = 0;
+    for (0..made.names.len) |wrong| {
+        // For this one another is in the parts.
+        if (made.alike.values[wrong] != wrong) continue;
+        const living = try arena.alloc(bool, made.names.len);
+        @memset(living, true);
+        living[wrong] = false;
+        var said = made.alike;
+        said.living = living;
+        const fault = (try check.check(testing.allocator, text, made.names, said, made.parts)).?;
+        const others_know = !std.mem.startsWith(u8, made.names[wrong], "module") and !std.mem.startsWith(u8, made.names[wrong], "__anon");
+        try testing.expectEqualStrings(if (others_know) "what others know is said to be used by nothing" else "it has what is said to be used by nothing", fault.what);
+        used += 1;
+    }
+    try testing.expect(used > 12);
+}
+
+test "structures of one name are told apart by what they have, and by nothing more than it takes" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // By a function that only one of them has; by code; and by whom it calls.
+    const functions = [_]Function{
+        .{ .name = "main.f__struct_10.g", .adds = 1 },
+        .{ .name = "main.f__struct_20.g", .adds = 1 },
+        .{ .name = "main.f__struct_20.h", .adds = 1 },
+        .{ .name = "main.k__struct_30.g", .adds = 1 },
+        .{ .name = "main.k__struct_40.g", .adds = 2 },
+        .{ .name = "main.n__struct_50.g", .calls = 0 },
+        .{ .name = "main.n__struct_60.g", .calls = 1 },
+    };
+    const before: Made = try .of(arena, &functions, 100, 1);
+    // The compiler came to them the other way round.
+    var turned = functions;
+    for (&turned, [_][]const u8{ "main.f__struct_90.g", "main.f__struct_80.g", "main.f__struct_80.h", "main.k__struct_70.g", "main.k__struct_60.g", "main.n__struct_50.g", "main.n__struct_40.g" }) |*f, name| f.name = name;
+    const after: Made = try .of(arena, &turned, 100, 1);
+    for (0..functions.len) |i| try testing.expectEqualStrings(before.names[1 + i], after.names[1 + i]);
+    // A change of the code of one that is told by its functions alone gives it no other name.
+    turned[1].adds = 7;
+    const changed: Made = try .of(arena, &turned, 100, 1);
+    for ([_]usize{ 0, 1, 2 }) |i| try testing.expectEqualStrings(before.names[1 + i], changed.names[1 + i]);
+}
+
+test "the second function of a name has the name for itself once the first is not used any more" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const alone: Made = try .of(arena, &.{ .{ .name = "main.f", .adds = 1 }, .{ .name = "main.g", .calls = 0 } }, 100, 1);
+    const after: Made = try .of(arena, &.{ .{ .name = "main.f", .adds = 5, .left = true }, .{ .name = "main.g", .calls = 2 }, .{ .name = "main.f.2", .adds = 1 } }, 100, 1);
+    try testing.expectEqualStrings("main.f", after.names[3]);
+    try testing.expectEqualSlices(u8, alone.parts[0].text, after.parts[0].text);
+    // Where both are there, they are counted in the order of their code.
+    const functions = [_]Function{ .{ .name = "main.f", .adds = 1 }, .{ .name = "main.f.2", .adds = 2 }, .{ .name = "main.g", .calls = 0 }, .{ .name = "main.h", .calls = 1 } };
+    const one: Made = try .of(arena, &functions, 100, 1);
+    var turned = functions;
+    turned[0].adds = 2;
+    turned[1].adds = 1;
+    turned[2].calls = 1;
+    turned[3].calls = 0;
+    const other: Made = try .of(arena, &turned, 100, 1);
+    try testing.expectEqualStrings(one.names[1], other.names[2]);
+    try testing.expectEqualStrings(one.names[2], other.names[1]);
+    // A name that ends like that and has no first one keeps it.
+    const own: Made = try .of(arena, &.{.{ .name = "main.f.12" }}, 100, 1);
+    try testing.expectEqualStrings("main.f.12", own.names[1]);
+}

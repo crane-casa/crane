@@ -1821,7 +1821,7 @@ const ImageFetch = struct {
 
     fn alive(context: *anyopaque) bool {
         const self: *ImageFetch = @ptrCast(@alignCast(context));
-        return self.realm.engine_ctx != null and self.elementIsLive();
+        return self.realm.hasEngine() and self.elementIsLive();
     }
 
     /// The element or its realm went with the fetch in flight; the fetch

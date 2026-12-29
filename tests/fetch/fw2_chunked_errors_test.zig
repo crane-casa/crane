@@ -153,8 +153,8 @@ fn errorsOf(site: *const RawSite, path: []const u8) !struct { whole: ?NetworkErr
     const request: NetworkRequest = .{ .url = try site.url(&url_buffer, path), .method = "GET", .headers = &.{}, .body = null };
     var whole: Whole = .{};
     var streamed: Streamed = .{};
-    _ = try scheduler.start(testing.allocator, &request, Whole.record, &whole);
-    _ = try scheduler.startStreaming(testing.allocator, &request, streamed.client());
+    _ = try scheduler.start(testing.allocator, &request, &.{}, Whole.record, &whole);
+    _ = try scheduler.startStreaming(testing.allocator, &request, &.{}, streamed.client());
     const deadline = clock.monotonicMillis() + 10_000;
     while ((whole.calls == 0 or !streamed.ended) and clock.monotonicMillis() < deadline) {
         _ = scheduler.pump();

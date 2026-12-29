@@ -44,6 +44,29 @@ const Reply = dispatch.Reply;
 
 const F = protocol.Fetch;
 const N = protocol.Network;
+
+/// How many `Set-Cookie` headers there are in a client's answer in a server's place, a command as it
+/// came (fulfillRequest, continueResponse; none in any other). Where the page is a process of
+/// its own the browser lets it store so many (cookiestore.CookieRelay.grant).
+pub fn cookiesSetBy(arena: std.mem.Allocator, params: std.json.Value) u32 {
+    if (params != .object) return 0;
+    var count: u32 = 0;
+    if (params.object.get("responseHeaders")) |given| if (given == .array) for (given.array.items) |header| {
+        if (header != .object) continue;
+        const name = header.object.get("name") orelse continue;
+        if (name == .string and std.ascii.eqlIgnoreCase(name.string, "set-cookie")) count += 1;
+    };
+    if (params.object.get("binaryResponseHeaders")) |given| if (given == .string) {
+        const encoded = given.string;
+        const lines = arena.alloc(u8, std.base64.standard.Decoder.calcSizeForSlice(encoded) catch return count) catch return count;
+        std.base64.standard.Decoder.decode(lines, encoded) catch return count;
+        var each = std.mem.splitScalar(u8, lines, 0);
+        while (each.next()) |line| if (std.ascii.startsWithIgnoreCase(std.mem.trim(u8, line, " "), "set-cookie")) {
+            count += 1;
+        };
+    };
+    return count;
+}
 const observer = fetch.network.observer;
 
 pub const PatternStage = enum { request, response };
@@ -164,10 +187,8 @@ const Holder = union(enum) {
             .page => |p| fetch_interception.decide(p.side, p.page, id, decision, intercept_response),
             .worker => |w| worker_fetch_observer.decide(w, id, decision, intercept_response),
             .browser => |b| {
-                const server = serverOf(b);
-                const doors = server.contextDoors(b.arena.?) catch return fetch_interception.fail(.internal_error, "Out of memory");
-                const sides = server.contextSides(b.arena.?) catch return fetch_interception.fail(.internal_error, "Out of memory");
-                return fetch_interception.decideBrowser(server.browser_fetch, doors, sides, b, id, decision, intercept_response);
+                const holds = holdsOf(b) catch return fetch_interception.fail(.internal_error, "Out of memory");
+                return fetch_interception.decideBrowser(holds.list, holds.doors, holds.sides, holds.session, id, decision, intercept_response);
             },
         };
     }
@@ -177,10 +198,8 @@ const Holder = union(enum) {
             .page => |p| fetch_interception.getResponseBody(p.side, p.page, id, reply),
             .worker => |w| worker_fetch_observer.getResponseBody(w, id, reply),
             .browser => |b| {
-                const server = serverOf(b);
-                const doors = server.contextDoors(b.arena.?) catch return reply.fail(.internal_error, "Out of memory");
-                const sides = server.contextSides(b.arena.?) catch return reply.fail(.internal_error, "Out of memory");
-                fetch_interception.browserResponseBody(server.browser_fetch, doors, sides, b, id, reply);
+                const holds = holdsOf(b) catch return reply.fail(.internal_error, "Out of memory");
+                fetch_interception.browserResponseBody(holds.list, holds.doors, holds.sides, holds.session, id, reply);
             },
         }
     }
@@ -188,6 +207,14 @@ const Holder = union(enum) {
 
 fn serverOf(session: *targets.Session) *Server {
     return @ptrCast(@alignCast(session.server));
+}
+
+/// Where the requests are that `session`, the browser target's, holds: with every context, or, in a page's
+/// process, with its own.
+fn holdsOf(session: *targets.Session) std.mem.Allocator.Error!fetch_interception.BrowserHolds {
+    if (session.holds) |its| return its.*;
+    const server = serverOf(session);
+    return .{ .list = server.browser_fetch, .doors = try server.contextDoors(session.arena.?), .sides = try server.contextSides(session.arena.?), .session = session };
 }
 
 /// The commands the devtools thread answers, on the target's session: a
@@ -426,6 +453,7 @@ pub const BrowserHandlers = struct {
             const patterns = try parsePatterns(server.allocator, params.patterns);
             // Taken whatever happens.
             fetch_interception.enableBrowser(server.browser_fetch, session, session.link, server.allocator, patterns, params.handleAuthRequests orelse false);
+            server.tellHolds(session);
             return .{};
         }
 
@@ -438,6 +466,7 @@ pub const BrowserHandlers = struct {
             const doors = try server.contextDoors(session.arena.?);
             const sides = try server.contextSides(session.arena.?);
             fetch_interception.disableBrowser(server.browser_fetch, doors, sides, session);
+            server.tellHolds(session);
             return .{};
         }
 
@@ -481,35 +510,42 @@ test "a header's name is a token and its value has no CR, LF or NUL" {
 }
 
 // ============================================================================
-// Across a renderer's crash (GH #420; page_domains.Carried)
+// What the browser keeps for the tab's next page (GH #420, #691; page_domains.Kept)
 // ============================================================================
 
 /// FetchHandler's state, the browser's: Fetch enabled with its patterns and
 /// handleAuthRequests (a copy of the door's: fetch_interception.
-/// pageFetchCopy), enabled again on the tab's new Browser.
-pub const Carry = struct {
-    /// OWNED (the session's allocator); null: Fetch was not enabled.
-    patterns: ?[]Pattern = null,
+/// pageFetchCopy), enabled again on the tab's next page. And what a session of the browser's own target
+/// holds, as a page's process hears it (renderer_messages.ToPage.hold_for).
+pub const Kept = struct {
+    /// Null: Fetch is not enabled.
+    patterns: ?[]const Pattern = null,
     handle_auth: bool = false,
 };
 
-pub fn carryOut(session: *PageSession, carry: *Carry) void {
-    if (!session.fetch_enabled.load(.acquire)) return;
-    const side = session.side orelse return;
-    const copy = fetch_interception.pageFetchCopy(side, session, session.allocator) orelse return;
-    carry.* = .{ .patterns = copy.patterns, .handle_auth = copy.handle_auth };
+pub fn keep(session: *PageSession, arena: std.mem.Allocator) std.mem.Allocator.Error!Kept {
+    if (!session.fetch_enabled.load(.acquire)) return .{};
+    const side = session.side orelse return .{};
+    const copy = fetch_interception.pageFetchCopy(side, session, arena) orelse return .{};
+    return .{ .patterns = copy.patterns, .handle_auth = copy.handle_auth };
 }
 
-pub fn carryIn(session: *PageSession, carry: *Carry) void {
-    const patterns = carry.patterns orelse return;
-    carry.patterns = null;
-    const side = session.side orelse return freePatterns(session.allocator, patterns);
-    fetch_interception.enablePage(side, session, patterns, carry.handle_auth);
+pub fn restore(session: *PageSession, kept: *const Kept) void {
+    const given = kept.patterns orelse return;
+    const side = session.side orelse return;
+    const patterns = copyPatterns(session.allocator, given) catch return;
+    fetch_interception.enablePage(side, session, patterns, kept.handle_auth);
     session.fetch_enabled.store(true, .release);
     fetch_interception.remakeFactories(side, session.tab);
 }
 
-pub fn freeCarry(allocator: std.mem.Allocator, carry: *Carry) void {
-    if (carry.patterns) |patterns| freePatterns(allocator, patterns);
-    carry.* = .{};
+pub fn copyPatterns(allocator: std.mem.Allocator, given: []const Pattern) std.mem.Allocator.Error![]Pattern {
+    const copy = try allocator.alloc(Pattern, given.len);
+    var made: usize = 0;
+    errdefer freePatterns(allocator, copy[0..made]);
+    for (given, copy) |pattern, *out| {
+        out.* = .{ .url_pattern = try allocator.dupe(u8, pattern.url_pattern), .resource_type = pattern.resource_type, .stage = pattern.stage };
+        made += 1;
+    }
+    return copy;
 }

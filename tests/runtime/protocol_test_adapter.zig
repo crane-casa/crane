@@ -97,6 +97,11 @@ pub fn initializeEngine(_: engine.EngineOptions) Error!void {
     return error.NotSupported;
 }
 pub fn deinitializeEngine() void {}
+/// No engine: it has no threads, and no process that has it is copied.
+pub fn holdThreads() void {}
+pub fn agentCopied(_: *Agent) bool {
+    return false;
+}
 
 /// No engine, no version.
 pub fn engineVersion() error{NotSupported}![]const u8 {
@@ -839,6 +844,9 @@ pub fn structuredSerializeForStorage(_: Context, _: JSValue, _: Allocator) Error
 }
 pub fn structuredSerializeForStorageWithAttachments(_: Context, _: JSValue, _: Allocator) Error!engine.SerializedForStorage {
     return error.NotSupported;
+}
+pub fn clonePlainData(_: Context, _: JSValue) Error!?Owned {
+    return null;
 }
 pub fn structuredDeserialize(_: Context, _: []const u8) Error!Owned {
     return error.NotSupported;

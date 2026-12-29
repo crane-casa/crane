@@ -82,14 +82,13 @@ test "a change of nodes that no range ever started or ended in reads none of the
         .{ "const f = doc.createDocumentFragment(); f.append(second); f.append(made[i]); list.insertBefore(f, first); if (list.firstChild === second) k++; made[i].remove();", 0 },
     };
     try expectCounts(&fixture, "ranges", &cases);
-    // Under a parent that some range starts or ends in, all three are read, and their offsets move.
+    // Under a parent that some range starts or ends in, that one is read, and its offsets move.
     try expectCounts(&fixture, "ranges", &.{
-        .{ "const n = made[i], [, , range] = ranges; box.insertBefore(n, line); const grown = range.startOffset === 0 && range.endOffset === 6; n.remove(); if (grown && range.endOffset === 5) k++;", 6 },
+        .{ "const n = made[i], [, , range] = ranges; box.insertBefore(n, line); const grown = range.startOffset === 0 && range.endOffset === 6; n.remove(); if (grown && range.endOffset === 5) k++;", 2 },
     });
-    // Where a range was once, and is no more, it may be again.
+    // Where a range was once, and is no more, none is read either.
     try fixture.expectOk("ranges[0].selectNodeContents(kept); ranges[0].selectNodeContents(away); 'ok'");
-    try expectCounts(&fixture, "ranges", cases[0..2]);
-    try expectCounts(&fixture, "ranges", &.{.{ cases[2][0], 3 }});
+    try expectCounts(&fixture, "ranges", cases[0..3]);
 }
 
 test "the parent's steps that tell nobody run once for a text or a child in the place of another, a title's own for each change" {

@@ -34,7 +34,7 @@
 //!     .body = null,
 //! };
 //!
-//! var response = try backend.send(allocator, &request);
+//! var response = try backend.send(allocator, &request, &.{});
 //! defer response.deinit();
 //! ```
 
@@ -48,6 +48,15 @@ pub const connection_pool = @import("connection_pool.zig");
 pub const streaming_source = @import("streaming_source.zig");
 pub const scheduler = @import("scheduler.zig");
 pub const network_context = @import("network_context.zig");
+/// The network of a page's process, which the browser's has (GitHub #691): what the
+/// two say, and the end in each.
+pub const messages = @import("messages.zig");
+pub const NetworkChannel = @import("channel.zig").NetworkChannel;
+/// For who has something of the browser's process in a page's: its type where there are such processes.
+pub const Only = @import("ipc").Only;
+pub const relay = @import("relay.zig");
+pub const NetworkRelay = relay.NetworkRelay;
+pub const FarSocket = @import("sockets.zig").FarSocket;
 /// Chrome's wire order for a request's header fields (queue 247).
 pub const wire_order = @import("wire_order.zig");
 /// Local Network Access 2.1: whose network an address is of, and what a
@@ -58,7 +67,9 @@ pub const header_map_order = @import("header_map_order.zig");
 // Re-export main types
 pub const NetworkBackend = backend.NetworkBackend;
 pub const NetworkRequest = backend.NetworkRequest;
+pub const Route = backend.Route;
 pub const NetworkResponse = backend.NetworkResponse;
+pub const Certificate = backend.Certificate;
 pub const NetworkError = backend.NetworkError;
 pub const MockBackend = backend.MockBackend;
 pub const HttpVersion = backend.HttpVersion;
@@ -84,6 +95,8 @@ pub const NetworkScheduler = scheduler.NetworkScheduler;
 pub const NetworkContext = network_context.NetworkContext;
 /// The icons of a browser context's pages that were not there.
 pub const MissingIcons = @import("missing_icons.zig").MissingIcons;
+/// What a client gave a browser context's requests that no page may choose.
+pub const GivenHeaders = @import("given_headers.zig").GivenHeaders;
 /// A Browser's fetch observer (NetworkContext.observer).
 pub const observer = @import("observer.zig");
 
@@ -100,4 +113,5 @@ pub const DEFAULT_CHUNK_SIZE = streaming_source.DEFAULT_CHUNK_SIZE;
 
 test {
     std.testing.refAllDecls(@This());
+    _ = @import("destinations.zig");
 }

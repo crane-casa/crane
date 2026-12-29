@@ -29,6 +29,7 @@ const Allocator = std.mem.Allocator;
 const cookiestore = @import("cookiestore");
 const url = @import("url");
 const protocol = @import("protocol/root.zig");
+const StorageKey = @import("dom").storage_events.StorageKey;
 
 const N = protocol.Network;
 const Cookie = cookiestore.Cookie;
@@ -468,6 +469,19 @@ pub fn clear(jar: *CookieJar) void {
     jar.lock();
     defer jar.unlock();
     jar.deleteAll();
+}
+
+/// Storage.clearDataForOrigin's and clearDataForStorageKey's: the cookies that the host of `key`'s
+/// origin has set for itself, whichever scheme, port and path they are of, in no partition or in the
+/// key's own. (StoragePartitionImpl::ClearData's filter: `host_name` and `cookie_partition_key_
+/// collection`. One of the whole domain is not of that origin alone, and stays.)
+pub fn clearSite(jar: *CookieJar, key: StorageKey) void {
+    const site = cookiestore.RequestUrl.of(key.origin) orelse return;
+    var partition: cookiestore.PartitionKey = .initBorrowed(key.top_level_site);
+    partition.has_cross_site_ancestor = key.has_cross_site_ancestor;
+    jar.lock();
+    defer jar.unlock();
+    jar.removeHost(site.host, partition);
 }
 
 /// BuildCookie: the Network.Cookie of `cookie`, its strings in `arena`.

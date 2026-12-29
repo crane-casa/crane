@@ -197,6 +197,7 @@ pub inline fn destroyBrowserPlatform(browser: *BrowserPlatform) void
 | `proxy: ?ProxyConfig` | Explicit proxies only for 0.1 (docs/instances.md). |
 | `extra_trust_anchors_pem: Bytes` | Added to the platform's trust store (the WPT runner's cacert.pem). |
 | `preferences: UserPreferences` | The user's preferences (Media Queries 5 section 12) that `userPreferences` (6.10.4) answers: the embedder's, never read from the OS (main's ruling icon2-1, 2026-11-29). Default `.{}`: light, no-preference, no forced colors, on every OS - what headless Chrome answers on Linux. BrowserConfig.preferences and the C ABI's `color_scheme` set it; CDP Emulation.setEmulatedMedia overrides it per tab. |
+| `watches_memory: bool` | Whether the platform watches the system's memory for this Browser and posts `memory_pressure` (section 7). False: its host tells it, as the browser's process tells its pages that are processes of their own (6.13), so that one thread watches for all of them. Default: true. |
 | `platform: PlatformBrowserOptions` | The platform's own options (3.2). |
 
 ### 3.2 The platform's own options
@@ -319,6 +320,8 @@ system state (defaults allowed), console output.
 | `deflate_decoding` | native (the zlib build.zig.zon pins, linked by the bundled libcurl); unsupported with -Dsystem-curl | same | same | Fetch's gzip and deflate content codings decode with Zig's std.compress.flate (slower: 1.317x the instructions on a 1 MB body) |
 | `thread_qos` | native | unsupported | as its host OS | default priority |
 | `resident_memory` | native | native | native | diagnostics report nothing |
+| `page_processes` | native on macOS, unsupported on iOS (6.13) | native | native | every page runs in the browser's one process: `--process-per-tab` is refused, and nobody sees another difference. `-Dplatform-without=page_processes` builds Crane so on any platform (GitHub #2149) |
+| `page_process_copies` | unsupported | native with glibc, but where threads are checked | as linux, on Linux | a page's process is the program started once more, and holds what it makes at its start for itself. Taken out with `page_processes` |
 | `address_space` | native (kit/posix: VM tags, MADV_FREE_REUSABLE / REUSE) | native (kit/posix: VMA names, MADV_NOHUGEPAGE on the node cage) | native (the host OS's) | no Browser heap: `Browser.init` fails with NotSupported (6.11); no page sees the difference |
 | `layout` | unsupported (headless) | unsupported | unsupported (headless) | CSSOM View with no layout box: zero boxes, no hit (6.9) |
 | `os_permissions` | native: the OS permission system, per app (section 8) | unsupported (no OS permission system: Crane's store and the platform's policy) | emulated (Crane's store; scripted policy, section 9) | a request in the prompt state is denied |
@@ -506,6 +509,7 @@ them behind the port; only curl's multi calls are the kit's so far.
 | `webSocketHandshakeText` | `(socket) WebSocketHandshakeText` | agent | Of a socket opened with `keeps_text`: `request`, the request's head as it went out (empty until then), and `response`, the answer's as it came - over HTTP/2 their fields alone; and why no connection was made. Borrowed until release. For CDP's Network.webSocket* events (GitHub #1300). |
 | `sendWebSocketFrame` | `(socket, kind, bytes: Bytes) WebSocketError!usize` | agent | Partial writes: returns accepted payload bytes; WouldBlock accepted nothing. The existing API queue accounts for bufferedAmount. |
 | `receiveWebSocketFrame` | `(socket, buffer: []u8) WebSocketError!WebSocketChunk` | agent | Borrowed bytes in caller's buffer, frame kind, bytes left and fragmentation. WouldBlock/ConnectionLost are distinct. |
+| `webSocketWaits` | `(socket, reads: bool, into: []WebSocketWait) ?WebSocketWaits` | agent | What the socket waits for, once a step of it said that there is nothing more: handles of the platform's own, whether something is to arrive or may be sent there, and a time at most. For a thread that sleeps on many sockets at once, as the browser's process does on those of all pages (GitHub #691). Null: the platform cannot say, and whoever waits looks again after a time. |
 | `closeWebSocket`, `releaseWebSocket` | `(socket, code, reason: Str) void`, `(socket) void` | agent | |
 | `systemTrustAnchors` [system_trust_store] | `(allocator, browser: ?*BrowserPlatform, sink: TrustAnchorSink) void` | ANY | Every certificate the platform's TLS trust store trusts as a root for server authentication (`TrustAnchorKind.trusted`) and every one it denies (`.denied`), DER, BORROWED for the `sink.add` call, all before return. `browser` null: the host's own requests. kit/curl's trust store reads it through the Browser's network context (`fetch.network.platformTrustSource`) once per Browser, at the Browser's first TLS handshake, and builds the Browser's chain: the trusted, then `extra_trust_anchors_pem`, less every denied one; a denied certificate anywhere on a server's chain fails it. darwin: the user, admin and system trust settings domains (Security.framework); linux: the distribution's bundle; Windows (a future platform): the ROOT and Disallowed stores. Unsupported: nothing handed. |
 | `readTrustAnchorsAhead` [system_trust_store] | `() ?Thread` | ANY | Read ahead what takes long to read of that store, on a thread of its own: `systemTrustAnchors` then finds it, or waits for the rest of it. The thread, OWNED until `joinThread`, for the first who asks; null for every other. darwin: the system trust settings domain, 75 to 125 ms and the same for every Browser, which it keeps for the process (kit/curl/system_trust.zig `SystemRoots`); linux: null, its bundle is read in a millisecond. Unsupported: null. Asked by `fetch.network.trust_ahead` for a transfer to an https server, and a program started for an https page. |
@@ -1177,6 +1181,32 @@ made from the remote end's own threads; waits take a `DevtoolsWake` so shutdown 
 
 kit/posix implements the group for macOS and Linux; iOS and `-Dcdp=false` alias kit/headless (`NotSupported`).
 
+### 6.13 Processes for pages [page_processes, page_process_copies]
+
+A page in a process of its own (GitHub #691, [the design](research/a-process-for-each-page.md)): started, spoken to over one
+stream of bytes in both directions, and ended. What stands in the stream is `src/ipc`'s, never the platform's. The
+system closes a process's end when the process ends, however it ends, so the other side always hears of it.
+Blocking calls, from threads that a channel has of its own.
+
+| Operation | Signature | Notes |
+|---|---|---|
+| `startPageProcess` | `(options: *const PageProcessOptions) Error!PageProcess` | `program` (empty: this very program) with `arguments` behind its name, on the end of `channel` or of a new pair. Nothing of this process is open in it but its end of the channel and stderr. The process and the channel are owned apart. With `is_copied` it gives copies and has no page. |
+| `pageProcessRoom` | `() PageProcessRoom` | The memory that there is for them, how many there can be, and how many threads all of them can have together where the system counts those: the machine's and the user's limits, a container's where it allows less. |
+| `inheritedPageChannel` | `() Error!InheritedPageChannel` | In the started process, once, before any thread: its end, and where it is asked for copies. The terminal's signals are the browser's from then on. |
+| `copyPageProcess` | `(copier, channel) Error!i64` | The browser asks for a process as that one is by now, on an end of a channel of its own: its id, for `waitPageProcess`. After an error `copier` gives none any more. |
+| `waitForPageCopy` / `copyThisProcess` | `(copier) Error!PageChannel`, `(copier, channel, threads: u32) Error!bool` | In the process that is copied: wait to be asked, and be there twice: true in the copy, which has one thread. `error.Busy` where there are more threads than the caller knows of: one of them might hold a lock. |
+| `waitPageProcess` / `killPageProcess` | `(id: i64) PageProcessEnd`, `(id: i64) void` | How it ended (exited, signaled, a number), once for each started process; SIGKILL. |
+| `newPageChannelPair` | `() Error![2]PageChannel` | Both ends in this process: for a test's two halves. |
+| `pageChannelRead` | `(channel, buffer: []u8) Error!usize` | What has arrived; 0: the other end has gone. |
+| `pageChannelWrite` | `(channel, head: Bytes, body: Bytes, waits: bool) Error!usize` | All of it, or without `waits` what there is room for now: the browser never waits for a page. |
+| `pageChannelShutdown` / `pageChannelClose` | `(channel) void` | Ends another thread's read or write; lets go of the end. |
+
+kit/posix implements the group for macOS and Linux (posix_spawn, a stream socket pair, descriptor 3). A copy is
+Linux's (`clone` with `CLONE_PARENT`, so that the browser waits for it as for a process that it started; asked for over a
+socket at descriptor 4): macOS lets no process that is a copy use Apple's libraries. iOS, whose
+browsers may start a web content process through BrowserEngineKit alone, aliases kit/headless (`NotSupported`), and
+its pages run in the one process.
+
 ## 7. Platform events
 
 What the platform reports unasked - a screen change, a revoked permission, a camera unplugged, a
@@ -1383,11 +1413,14 @@ declared), and it reads what it needs of the machine at make time, through tools
 (`resolve`). It answers `forwarded` (what a cross-target sub-build takes from this build),
 `prepareC` (what C for the target needs beyond what Zig finds: an SDK's paths), `linkArtifact` (what
 crane's library and executable link: darwin's system frameworks on macOS), `afterTestBuild`
-(darwin's dSYM bundle beside a test executable, for a race report's lines), `layOut` (linux's: the
+(darwin's dSYM bundle beside a test executable, for a race report's lines), `finished` (darwin's: the
+release crane's constants with their pointers in chains, which the system writes as it first reads a page, for a Mac
+with an Apple processor: `tools/pointer_chains.zig`, GitHub #1219), `layOut` (linux's: the
 code of a shipped or measured program at addresses that agree with its place in the file modulo 2 MB,
-so that the kernel can map it in large pages; GitHub #790) and `needsStandIns` / `addStandIns` (linux's
+so that the kernel can map it in large pages; GitHub #790), `needsStandIns` / `addStandIns` (linux's
 stand-ins for the system libraries of a cross target with no sysroot here, in a compile that links
-nothing). `bind` is asked of the adapter a graph binds: what its implementation links of its own
+nothing) and `besidePatched` (linux's: an object for what the compiler's own linker cannot do yet, in a
+test program that a compiler which stays links and patches; docs/building.md). `bind` is asked of the adapter a graph binds: what its implementation links of its own
 (darwin's CoreText and CoreFoundation when font decoding is compiled in). `addOptionOwnershipChecks`,
 under `lint-build` and `test`, configures the root once under every other adapter's `example_target`
 with each of the OS side's options and requires the configure to refuse every one - the engine

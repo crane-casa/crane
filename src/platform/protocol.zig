@@ -287,6 +287,10 @@ pub const BrowserOptions = struct {
     /// ui/linux/linux_ui_factory.cc GetLinuxUi). A host's emulation (CDP
     /// Emulation.setEmulatedMedia) overrides it per tab.
     preferences: UserPreferences = .{},
+    /// Whether the platform watches the system's memory for this Browser and posts
+    /// `memory_pressure` when it runs short. False: its host tells it. Where pages are processes of
+    /// their own the browser's watches for all of them (GitHub #691), as WebKit's UI process does.
+    watches_memory: bool = true,
     platform: PlatformBrowserOptions = .{},
 };
 
@@ -456,6 +460,13 @@ pub const Capabilities = struct {
     /// the console's --remote-debugging-port and WebDriver's se:cdp answer
     /// that this build has none (iOS; `-Dcdp=false` compiles it out).
     devtools_transport: Support,
+    /// Every page runs in the program's own process, each Browser on a thread
+    /// of it (6.13): a page that ends its process ends every page.
+    page_processes: Support,
+    /// A page's process is the program started once more, and holds all that it
+    /// makes at its start for itself (6.13). Unsupported wherever
+    /// `page_processes` is (`withoutCapabilities`).
+    page_process_copies: Support,
 };
 
 pub const Capability = std.meta.FieldEnum(Capabilities);
@@ -470,6 +481,8 @@ pub fn withoutCapabilities(declared: Capabilities, comptime without: []const []c
             "`, which is not a platform capability (src/platform/protocol.zig Capabilities)");
         @field(result, capability) = .unsupported;
     }
+    // A copy of a page's process is a process for a page.
+    if (result.page_processes == .unsupported) result.page_process_copies = .unsupported;
     return result;
 }
 
@@ -1590,6 +1603,33 @@ pub inline fn receiveWebSocketFrame(socket: *WebSocket, buffer: []u8) WebSocketE
     return impl.receiveWebSocketFrame(socket, buffer);
 }
 
+/// What a WebSocket waits for, for whoever sleeps on several of them, and on more, at
+/// once (GitHub #691).
+pub const WebSocketWait = extern struct {
+    /// The platform's own handle of a connection, as the platform's network waits on
+    /// one.
+    handle: i64,
+    /// Until something has arrived there, and until something may be sent.
+    reads: bool,
+    writes: bool,
+};
+
+pub const WebSocketWaits = struct {
+    /// How many of `into` were written.
+    count: usize = 0,
+    /// And no longer than this, if anything: a name's lookup, a time that is up.
+    ms: ?u32 = null,
+};
+
+/// What `socket` waits for: nothing is to be done for it before one of those comes.
+/// `reads`: whoever has it takes what arrives; else only what is still to be sent
+/// counts. Asked after a step of it said that there was nothing more
+/// (`pollWebSocketHandshake`'s null, WouldBlock). Null: the platform cannot say, or
+/// `into` is too short; whoever waits looks again after a time.
+pub inline fn webSocketWaits(socket: *WebSocket, reads: bool, into: []WebSocketWait) ?WebSocketWaits {
+    return impl.webSocketWaits(socket, reads, into);
+}
+
 /// Best-effort closing handshake. Protocol state and close-code validation are
 /// above this layer; releaseWebSocket cancels immediately without callbacks.
 pub inline fn closeWebSocket(socket: *WebSocket, code: u16, reason: Str) void {
@@ -1645,8 +1685,10 @@ pub inline fn systemTrustAnchors(allocator: std.mem.Allocator, browser: ?*Browse
 
 /// Read ahead what takes long to read of the trust store, on a thread of its
 /// own: `systemTrustAnchors` then finds it, or waits for what is left of it.
-/// For a program that knows it will speak TLS, or most likely will: a client
-/// has come. The thread, OWNED until `joinThread`, for the one who asks first;
+/// For a program that knows it will speak TLS: it was started for an https
+/// page, or a transfer to an https server begins (fetch/network/
+/// trust_ahead.zig). The thread, OWNED until `joinThread`, for the one who
+/// asks first;
 /// null for every other, and on a platform whose store is read in no time.
 /// Any thread.
 pub inline fn readTrustAnchorsAhead() ?Thread {
@@ -6067,6 +6109,180 @@ pub inline fn devtoolsTlsWrite(stream: *DevtoolsTlsStream, bytes: Bytes) Error!v
 pub inline fn devtoolsTlsClose(stream: *DevtoolsTlsStream) void {
     comptime gate(.devtools_transport, "devtoolsTlsClose");
     return impl.devtoolsTlsClose(stream);
+}
+
+// ============================================================================
+// 6.13 Processes for pages [page_processes]
+// ============================================================================
+//
+// A page may run in a process of its own (GitHub #691): what ends that process -
+// a fault of Crane's, the engine giving up, the system's memory killer - ends the
+// page and nothing else. The browser starts it (`startPageProcess`) and the two
+// talk over one stream of bytes in both directions (`PageChannel`; src/ipc says
+// what stands in it). The system closes a process's end when the process ends,
+// however it ends, so the other side always hears of it. Blocking calls, made
+// from threads of the channel's own. Darwin and Linux: kit/posix. iOS allows a
+// browser no children but through BrowserEngineKit, whose web content extension
+// and its connection would stand behind these same operations: kit/headless
+// answers `error.NotSupported`, and pages run in the one process.
+
+/// One end of the stream of bytes between two processes, OWNED until
+/// `pageChannelClose`.
+pub const PageChannel = extern struct {
+    handle: i64,
+};
+
+/// What `startPageProcess` starts. BORROWED for the call.
+pub const PageProcessOptions = extern struct {
+    /// The program's path; empty: this very program, the file that the process was
+    /// started from.
+    program: Str = .empty,
+    /// Its arguments, behind its name: few and short (what a page's process needs
+    /// comes in the channel's first message).
+    arguments: StrList = .{},
+    /// Its end of its channel, BORROWED for the call: of a pair that the caller has made
+    /// (`newPageChannelPair`) and may have written to. Below 0: a new pair's.
+    channel: PageChannel = .{ .handle = -1 },
+    /// It is to be copied, and has no page itself (`PageProcess.copier`). `error.NotSupported` where
+    /// the platform copies none (`page_process_copies`).
+    is_copied: bool = false,
+};
+
+/// A started process. Its `id` is the system's, OWNED until `waitPageProcess` has
+/// answered; the browser's end of its channel is OWNED on its own.
+pub const PageProcess = extern struct {
+    id: i64,
+    /// Below 0 where the caller gave the process its end.
+    channel: PageChannel,
+    /// Of one that `is_copied`: where `copyPageProcess` asks it. OWNED as the channel. Below 0: none.
+    copier: PageChannel = .{ .handle = -1 },
+};
+
+/// How a process ended.
+pub const PageProcessEnd = extern struct {
+    how: How,
+    /// The exit status, or the signal's number.
+    code: i32,
+
+    pub const How = enum(u8) { exited, signaled, unknown };
+};
+
+/// Start a process for a page: `options.program` with nothing of this process open
+/// in it but its end of the channel and stderr (its stdin and stdout are empty: the
+/// browser's are its clients'). `error.AccessDenied` or `error.NotFound` for a program that
+/// cannot be started. Any thread.
+pub inline fn startPageProcess(options: *const PageProcessOptions) Error!PageProcess {
+    comptime gate(.page_processes, "startPageProcess");
+    return impl.startPageProcess(options);
+}
+
+/// What there is for page's processes.
+pub const PageProcessRoom = extern struct {
+    /// Bytes of memory: the machine's, or the container's where that allows less.
+    memory: u64,
+    /// How many there can be by the system's limits for one user and for a container.
+    processes: u32,
+    /// How many threads all of them can have together, where it is threads that the system counts. The largest number: it does not.
+    threads: u32 = std.math.maxInt(u32),
+};
+
+/// Read afresh: what others of the user's programs have of it is not taken away. Any thread.
+pub inline fn pageProcessRoom() PageProcessRoom {
+    comptime gate(.page_processes, "pageProcessRoom");
+    return impl.pageProcessRoom();
+}
+
+/// What a page's process finds as it starts.
+pub const InheritedPageChannel = extern struct {
+    /// Its end of its channel, OWNED.
+    channel: PageChannel,
+    /// Where it is asked for copies, if it was started for them (`PageProcessOptions.is_copied`): it has
+    /// no page itself. OWNED. Below 0: it was not.
+    copier: PageChannel = .{ .handle = -1 },
+};
+
+/// In a process that `startPageProcess` started, once, before it starts any thread
+/// or program. The terminal's signals are the browser's from here on: this process
+/// does not hear them. `error.NotFound` in any other process.
+pub inline fn inheritedPageChannel() Error!InheritedPageChannel {
+    comptime gate(.page_processes, "inheritedPageChannel");
+    return impl.inheritedPageChannel();
+}
+
+/// A process as the one behind `copier` is now, with `channel` (BORROWED for the call) for its end of
+/// a channel of its own, and as if `startPageProcess` had started it: what that one has made is there,
+/// in memory that the two share until one of them writes to it. Its id. After an error, one that it does
+/// not answer soon among them, `copier` gives none any more. It waits for the answer: any thread that
+/// may, one at a time for each `copier`.
+pub inline fn copyPageProcess(copier: PageChannel, channel: PageChannel) Error!i64 {
+    comptime gate(.page_process_copies, "copyPageProcess");
+    return impl.copyPageProcess(copier, channel);
+}
+
+/// Wait until a copy is asked for: its end of its channel, OWNED. An error: nobody asks any more.
+pub inline fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
+    comptime gate(.page_process_copies, "waitForPageCopy");
+    return impl.waitForPageCopy(copier);
+}
+
+/// This process a second time: true in the copy, which has the calling thread alone and
+/// `channel` in the place of its own; false in this one, which goes on as it was. `threads`: how
+/// many it has, the calling one among them, by what the caller knows. Those others stand still: they
+/// hold no lock, and are in the middle of nothing, that the copy will need. `error.Busy` where there
+/// is one more. What was drawn at random before is the same in both.
+pub inline fn copyThisProcess(copier: PageChannel, channel: PageChannel, threads: u32) Error!bool {
+    comptime gate(.page_process_copies, "copyThisProcess");
+    return impl.copyThisProcess(copier, channel, threads);
+}
+
+/// Wait until process `id` has ended and let go of it: how it ended. Once for each
+/// started process. It may block for as long as the process lives: a caller that
+/// wants the end kills it first.
+pub inline fn waitPageProcess(id: i64) PageProcessEnd {
+    comptime gate(.page_processes, "waitPageProcess");
+    return impl.waitPageProcess(id);
+}
+
+/// End process `id` at once, whatever it does (SIGKILL): nothing of it runs any
+/// more. Before `waitPageProcess` has answered. Any thread.
+pub inline fn killPageProcess(id: i64) void {
+    comptime gate(.page_processes, "killPageProcess");
+    return impl.killPageProcess(id);
+}
+
+/// Two joined ends in this one process, for a channel between two threads (a test's
+/// two halves). Both OWNED.
+pub inline fn newPageChannelPair() Error![2]PageChannel {
+    comptime gate(.page_processes, "newPageChannelPair");
+    return impl.newPageChannelPair();
+}
+
+/// Read what has arrived, at most `buffer.len` bytes, waiting until something has.
+/// 0: the other end has gone, or `pageChannelShutdown` ended the read.
+pub inline fn pageChannelRead(channel: PageChannel, buffer: []u8) Error!usize {
+    comptime gate(.page_processes, "pageChannelRead");
+    return impl.pageChannelRead(channel, buffer);
+}
+
+/// Write `head` and then `body`: how many bytes of the two together were taken. With
+/// `waits` all of them, however long the other end takes to read; without it what
+/// there is room for now, 0 too. `error.Io` when the other end has gone.
+pub inline fn pageChannelWrite(channel: PageChannel, head: Bytes, body: Bytes, waits: bool) Error!usize {
+    comptime gate(.page_processes, "pageChannelWrite");
+    return impl.pageChannelWrite(channel, head, body, waits);
+}
+
+/// End both directions without letting go of the end: a read or a write that blocks
+/// in another thread returns. Any thread.
+pub inline fn pageChannelShutdown(channel: PageChannel) void {
+    comptime gate(.page_processes, "pageChannelShutdown");
+    return impl.pageChannelShutdown(channel);
+}
+
+/// Let go of the end. Nothing may be blocked on it.
+pub inline fn pageChannelClose(channel: PageChannel) void {
+    comptime gate(.page_processes, "pageChannelClose");
+    return impl.pageChannelClose(channel);
 }
 
 // ============================================================================

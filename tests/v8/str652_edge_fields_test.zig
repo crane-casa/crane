@@ -64,9 +64,6 @@ const name_field: c_int = @intFromBool(@import("v8").young_objects.enabled);
 const Fields = struct {
     owner: []const u8,
     children: []const ?[]const u8,
-    /// It keeps a value beside its edges - a BYOB request its view - which is
-    /// a private property: its wrapper is off its template's map for that.
-    keeps_value: bool = false,
 };
 
 test "a stream's edges are fields of its wrapper, which stays as its template made it" {
@@ -84,7 +81,7 @@ test "a stream's edges are fields of its wrapper, which stays as its template ma
         \\globalThis.writer = ws.getWriter();
         \\globalThis.ts = new TransformStream({ start(c) { globalThis.tc = c; } });
         \\globalThis.sides = [ts.readable, ts.writable];
-        \\globalThis.decoder = new TextDecoderStream();
+        \\globalThis.decoder = new TextDecoderStream(); sides.push(decoder.readable, decoder.writable);
         \\'ok'
     , "ok");
     for (0..4) |_| try protocol.performMicrotaskCheckpoint(page.agent);
@@ -92,17 +89,25 @@ test "a stream's edges are fields of its wrapper, which stays as its template ma
     try testing.expect(try readsRequest(page.realm));
 
     const expected = [_]Fields{
-        .{ .owner = "rs", .children = &.{ "rc", "reader" } },
-        .{ .owner = "rc", .children = &.{ "rs", null } },
+        // (The third one of a stream's is what its algorithms run on, a transform for one.)
+        .{ .owner = "rs", .children = &.{ "rc", "reader", null } },
+        .{ .owner = "rc", .children = &.{"rs"} },
         .{ .owner = "reader", .children = &.{"rs"} },
-        .{ .owner = "bytes", .children = &.{ "bc", "byob" } },
-        .{ .owner = "bc", .children = &.{ "bytes", null, "request" } },
+        .{ .owner = "bytes", .children = &.{ "bc", "byob", null } },
+        .{ .owner = "bc", .children = &.{ "bytes", "request" } },
         .{ .owner = "byob", .children = &.{"bytes"} },
-        .{ .owner = "request", .children = &.{"bc"}, .keeps_value = true },
-        .{ .owner = "ws", .children = &.{ "wc", "writer" } },
+        .{ .owner = "request", .children = &.{"bc"} },
+        .{ .owner = "ws", .children = &.{ "wc", "writer", null } },
+        .{ .owner = "wc", .children = &.{ "ws", null } },
         .{ .owner = "writer", .children = &.{"ws"} },
         .{ .owner = "ts", .children = &.{ "tc", "ts.readable", "ts.writable" } },
         .{ .owner = "tc", .children = &.{"ts"} },
+        // Of a transform's sides script has the streams, and nobody their controllers (GitHub #2051).
+        .{ .owner = "ts.readable", .children = &.{ null, null, "ts" } },
+        .{ .owner = "ts.writable", .children = &.{ null, null, "ts" } },
+        // A text decoder's transform is a part of it, and has no wrapper.
+        .{ .owner = "decoder", .children = &.{ "decoder.readable", "decoder.writable" } },
+        .{ .owner = "decoder.readable", .children = &.{ null, null, "decoder" } },
     };
     var wrong = false;
     for (expected) |object| {
@@ -112,27 +117,12 @@ test "a stream's edges are fields of its wrapper, which stays as its template ma
         // one's too: the record says which it is. One that has no anchor yet is
         // held by a weak handle whatever its wrapper is like.
         const cell: *Cell = @ptrCast(@alignCast(wrapper));
-        if (count == @as(c_int, @intCast(object.children.len)) + name_field and (cell.bits.named or cell.bits.weak_handle == object.keeps_value)) continue;
+        if (count == @as(c_int, @intCast(object.children.len)) + name_field and (cell.bits.named or !cell.bits.weak_handle)) continue;
         wrong = true;
         std.debug.print("{s}: {d} fields (expected {d}), held by {s}\n", .{ object.owner, count, object.children.len + @as(usize, @intCast(name_field)), if (cell.bits.weak_handle) "a weak handle" else "a traced reference" });
     }
     if (wrong) return error.NotFields;
     for (expected) |object| for (object.children, 0..) |child, field| try expectField(page.realm, object.owner, @intCast(field), child);
-    // A text decoder keeps its transform, which script cannot reach; a
-    // writable controller has a place for its abort controller.
-    const isolate = page.isolate();
-    try testing.expectEqual(@as(c_int, 3) + name_field, ffi.v8_Object_InternalFieldCount(try wrapperOf(page.realm, "wc")));
-    const transform = ffi.v8_Object_TracedField(isolate, try wrapperOf(page.realm, "decoder"), 0) orelse return error.NoTransform;
-    defer ffi.v8_Global_Dispose(transform);
-    const its_controller = ffi.v8_Object_TracedField(isolate, @ptrCast(transform), 0) orelse return error.NoController;
-    ffi.v8_Global_Dispose(its_controller);
-    // A transform's sides keep it: their controllers' source.
-    const controller = ffi.v8_Object_TracedField(isolate, try wrapperOf(page.realm, "ts.readable"), 0) orelse return error.NoController;
-    defer ffi.v8_Global_Dispose(controller);
-    const source = ffi.v8_Object_TracedField(isolate, @ptrCast(controller), 1) orelse return error.NoSource;
-    defer ffi.v8_Global_Dispose(source);
-    try testing.expect(ffi.v8_Value_StrictEquals(source, @ptrCast(try wrapperOf(page.realm, "ts"))));
-
     // An edge ended: both its fields are empty.
     try rounds_lib.expectEval(page.realm, "reader.releaseLock(); writer.releaseLock(); 'ok'", "ok");
     try expectField(page.realm, "rs", 1, null);
@@ -227,7 +217,7 @@ fn brand(page: *rounds_lib.Page) !void {
     const wrapper = try unheldWrapper(page);
     defer ffi.v8_Object_Dispose(wrapper);
     const child: *ffi.Value = @ptrCast(try wrapperOf(page.realm, "controller"));
-    try testing.expectEqual(@as(c_int, 2) + name_field, ffi.v8_Object_InternalFieldCount(wrapper));
+    try testing.expectEqual(@as(c_int, 3) + name_field, ffi.v8_Object_InternalFieldCount(wrapper));
 
     // Bound: its fields are its edges' still.
     try testing.expect(ffi.v8_PlatformObject_Bind(isolate, wrapper, @ptrCast(instance), false));

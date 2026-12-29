@@ -37,6 +37,7 @@ pub const CEReactions = @import("ce_reactions.zig");
 /// adapter's conversion of it.
 pub const exception_text = @import("exception_text.zig");
 pub const VTable = @import("instance.zig").VTable;
+pub const KeptAnswer = @import("instance.zig").KeptAnswer;
 pub const MethodMap = @import("instance.zig").MethodMap;
 pub const Method = @import("instance.zig").Method;
 

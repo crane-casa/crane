@@ -239,20 +239,70 @@ test "no memory at any moment: nothing is left of what was drawn" {
     }
 }
 
+/// Whether what is seen of `list` goes by how large the picture is, `wide` by `high`. A pattern is a picture of one of its tiles, put down again and again, where the plane that they are on goes out of sight and
+/// where there are thousands to see. And a filter may bring in what is beyond the picture, where nothing is behind anything.
+fn goesBySize(list: *const dl.List, wide: usize, high: usize) bool {
+    const t = &list.tables;
+    var has_filter = false;
+    var has_backdrop = false;
+    for (t.layer) |*layer| {
+        has_filter = has_filter or layer.filters.len != 0;
+        has_backdrop = has_backdrop or layer.backdrop_filters.len != 0;
+    }
+    if (has_filter and has_backdrop) return true;
+    if (t.patterns.len == 0) return false;
+    // How much more of a pattern's plane there is in the picture for the transforms around it, at the most.
+    var more: f64 = 1;
+    var around: [64]f64 = undefined;
+    var depth: usize = 0;
+    var own: f64 = 1;
+    for (t.commands) |command| switch (list.item(command)) {
+        .projection => return true,
+        .pop => if (depth != 0) {
+            depth -= 1;
+            own = around[depth];
+        },
+        else => |item| if (command.op.holds()) {
+            around[depth] = own;
+            depth += 1;
+            if (item == .transform) {
+                const m = item.transform;
+                own *= @max(1, @max(@abs(m.a) + @abs(m.b), @abs(m.c) + @abs(m.d)) / @abs(@as(f64, m.a) * m.d - @as(f64, m.b) * m.c));
+                more = @max(more, own);
+            }
+        },
+    };
+    const w: f64 = @floatFromInt(wide);
+    const h: f64 = @floatFromInt(high);
+    for (t.patterns) |*pattern| {
+        const m = &pattern.matrix;
+        const by = more / @abs(@as(f64, m.a) * m.d - @as(f64, m.b) * m.c);
+        const columns = if (pattern.step.x > 0) @max(1, (@abs(m.d) * w + @abs(m.c) * h) * by / pattern.step.x) else 1;
+        const rows = if (pattern.step.y > 0) @max(1, (@abs(m.b) * w + @abs(m.a) * h) * by / pattern.step.y) else 1;
+        if (!(columns * rows < 4096)) return true;
+    }
+    return false;
+}
+
 /// The first number of a pixel, its place and both of them, that is another one where `list` is `left`, `top` further in a picture `wide` across.
 fn movedFault(list: *const dl.List, left: u32, top: u32, wide: u32) !?[4]usize {
     const allocator = testing.allocator;
     const size = random_lists.size;
+    const high = top + size + 9;
+    const goes_by_size = goesBySize(list, wide, high);
     const one = try raster.draw(allocator, list, .{ .width = size, .height = size });
     defer allocator.free(one);
-    const other = try raster.draw(allocator, list, .{ .x = -@as(f64, @floatFromInt(left)), .y = -@as(f64, @floatFromInt(top)), .width = wide, .height = top + size + 9 });
+    const other = try raster.draw(allocator, list, .{ .x = -@as(f64, @floatFromInt(left)), .y = -@as(f64, @floatFromInt(top)), .width = wide, .height = high });
     defer allocator.free(other);
-    for (0..size) |y| for (one[y * size * 4 ..][0 .. size * 4], other[((y + top) * wide + left) * 4 ..][0 .. size * 4], 0..) |a, b, i| {
-        // (A colour that is hardly there is not multiplied with its alpha here: large numbers of small ones.)
-        const alpha = one[(y * size + i / 4) * 4 + 3];
-        // And each of those that lie on one another may be rounded the other way.
-        const may: u8 = if (alpha == 255) 4 else 40;
-        if (@max(a, b) - @min(a, b) > may) return .{ i / 4, y, a, b };
+    for (0..size) |y| for (0..size) |x| {
+        const pixels: [2]*const [4]u8 = .{ one[(y * size + x) * 4 ..][0..4], other[((y + top) * wide + left + x) * 4 ..][0..4] };
+        for (0..4) |part| {
+            // (As it is seen: a colour that is hardly there has large numbers for small ones, and the one that is next to none is 255 or nothing.)
+            var seen: [2]u32 = undefined;
+            for (&seen, pixels) |*to, pixel| to.* = if (part == 3) pixel[3] else (@as(u32, pixel[part]) * pixel[3] + 127) / 255;
+            const may: u32 = if (goes_by_size) 96 else 4;
+            if (@max(seen[0], seen[1]) - @min(seen[0], seen[1]) > may) return .{ x, y, seen[0], seen[1] };
+        }
     };
     return null;
 }
@@ -301,6 +351,101 @@ test "a list has the same pixels wherever in the picture it is" {
     }
 }
 
+test "what is drawn has the same pixels elsewhere: a turned picture by its nearest ones, a gradient that ends in the middle of pixels, and edges that meet beside the picture or cross in a sliver of a row" {
+    var moves: [60][2]u32 = undefined;
+    for (&moves, 0..) |*move, i| move.* = .{ @intCast(i * 7 % 61), @intCast(i * 13 % 59) };
+    var board: [32 * 32][4]u8 = undefined;
+    for (&board, 0..) |*pixel, i| pixel.* = .{ if ((i / 32 + i) & 1 == 0) 255 else 0, 0, 0, 255 };
+    for (std.enums.values(enum { picture, gradient, plane, line, shape })) |which| {
+        var b: dl.Builder = .init(testing.allocator);
+        defer b.deinit();
+        const black: dl.Paint = .of(.black);
+        switch (which) {
+            // The middle of many a pixel is right between two of the picture's.
+            .picture => {
+                const picture = try b.picture(.{ .width = 32, .height = 32, .pixels = std.mem.sliceAsBytes(&board), .is_opaque = true });
+                try b.add(.transform, .{ .a = 1, .b = -0.75, .c = -0.5, .d = 1, .e = 6, .f = 5.25 });
+                try b.add(.image, .{ .image = picture, .source = .of(0, 0, 32, 32), .target = .of(4, 1, 32, 32), .sampling = .nearest, .edges = .exact });
+                try b.pop();
+            },
+            .gradient => {
+                const stops = [_]dl.Stop{ .{ .offset = 0, .color = .hex(0x00FF00) }, .{ .offset = 1, .color = .black } };
+                const paint = try b.gradient(.{ .kind = .linear, .spread = .none, .from = .{ .x = 18.0137, .y = 0.75 }, .to = .{ .x = 12.5, .y = 13.5 } }, &stops, 1);
+                try b.add(.fill_rect, .{ .rect = .of(-9, 0, 33, 24), .paint = paint });
+            },
+            // Nearly level at the top, and its left side is outside.
+            .plane => {
+                try b.add(.projection, .{ .m = .{ 0.9958044, -0.012698608, 0.20273016, -0.004195571, 0.9873014, 0.20273016, -0.00034963092, -0.0010582174, 1.0168942 } });
+                try b.add(.transform, .{ .e = -1.6666666, .f = 0.016980967 });
+                try b.add(.fill_rect, .{ .rect = .of(-3.6407554, 19.5, 10.390173, 15.75), .paint = black, .edges = .exact });
+                try b.pop();
+                try b.pop();
+            },
+            .line, .shape => {
+                try b.beginPath();
+                if (which == .line) {
+                    try b.moveTo(23, 19.61187);
+                    try b.lineTo(9, 28.63858);
+                    try b.lineTo(26, -1.5);
+                    try b.quadTo(.{ .x = 19.782255, .y = 5.625066 }, .{ .x = 10.674725, .y = 8.170611 });
+                    try b.lineTo(-4, 3);
+                    try b.cubicTo(.{ .x = 9.418286, .y = 1.8658556 }, .{ .x = 19.418287, .y = 7.172831 }, .{ .x = 26, .y = 18.920927 });
+                } else {
+                    try b.moveTo(26.151974, 15.065998);
+                    try b.lineTo(0.5, -4.883736);
+                    try b.lineTo(-1.7219691, 15);
+                    try b.moveTo(0.3071189, 22.083593);
+                    try b.cubicTo(.{ .x = 8.643007, .y = -2 }, .{ .x = 4.2207556, .y = 1.5 }, .{ .x = -1.5080733, .y = 26.5 });
+                    try b.cubicTo(.{ .x = -2, .y = 6 }, .{ .x = 18.105503, .y = 15.5 }, .{ .x = -4.3976145, .y = 16.25 });
+                    try b.cubicTo(.{ .x = 21, .y = 28 }, .{ .x = 15.25, .y = 24.720507 }, .{ .x = 0.835763, .y = -2.5 });
+                    try b.lineTo(-3.3475683, 4.75);
+                    try b.lineTo(5.2194357, 18.25);
+                }
+                const path = try b.endPath();
+                if (which == .line) try b.add(.stroke_path, .{ .path = path, .paint = black, .width = 1, .join = .bevel }) else try b.add(.fill_path, .{ .path = path, .paint = black, .rule = .evenodd });
+            },
+        }
+        var owned = try b.finish(.{ .x = random_lists.size, .y = random_lists.size });
+        defer owned.deinit();
+        for (moves) |move| {
+            errdefer std.debug.print("{t}, moved by {any}\n", .{ which, move });
+            try testing.expectEqual(null, try movedFault(&owned.list, move[0], move[1], move[0] + random_lists.size + 9));
+        }
+    }
+}
+
+test "a pattern on a plane that goes out of sight is there as far as that is seen" {
+    var b: dl.Builder = .init(testing.allocator);
+    defer b.deinit();
+    // Stripes away from who looks, on a floor whose end is at the height of 8 pixels: x' = 12 + 12 u / v and y' = 8 + 16 / v.
+    try b.beginPattern();
+    try b.add(.fill_rect, .{ .rect = .of(0, 0, 0.5, 2000), .paint = .of(.black) });
+    const stripes = try b.endPattern(.{ .tile = .of(0, 0, 1, 2000), .step = .{ .x = 1, .y = 2000 } }, 1);
+    try b.add(.projection, .{ .m = .{ 12, 12, 0, 0, 8, 16, 0, 1, 0 } });
+    try b.add(.fill_rect, .{ .rect = .of(-1000, 0.5, 2000, 1000), .paint = stripes });
+    try b.pop();
+    var owned = try b.finish(.{ .x = 24, .y = 24 });
+    defer owned.deinit();
+    const picture = try raster.draw(testing.allocator, &owned.list, .{ .width = 24, .height = 24 });
+    defer testing.allocator.free(picture);
+    var seen: [24]u8 = undefined;
+    for (&seen, 0..) |*one, x| one.* = if (picture[(23 * 24 + x) * 4] < 64) '#' else if (picture[(23 * 24 + x) * 4] > 192) '.' else '?';
+    for ([_]usize{ 2, 14 }) |x| try testing.expectEqualStrings("#", seen[x..][0..1]);
+    for ([_]usize{ 8, 20 }) |x| try testing.expectEqualStrings(".", seen[x..][0..1]);
+    for (picture[0 .. 7 * 24 * 4]) |byte| try testing.expectEqual(255, byte);
+    // Letters in tiles: in the larger picture a corner of their box is where the plane is no more, and they were gone.
+    var random_one = try random_lists.make(testing.allocator, 549495208);
+    defer random_one.deinit();
+    try testing.expectEqual(null, try movedFault(&random_one.list, 73, 62, 98));
+}
+
+test "a colour that is there by 1 of 255 is the same as none beside it" {
+    // (In one place its blue is 1 of 255, and in the other 0: 255 and 0, divided by how much of it is there.)
+    var owned = try random_lists.make(testing.allocator, 3280103071);
+    defer owned.deinit();
+    try testing.expectEqual(null, try movedFault(&owned.list, 26, 26, 57));
+}
+
 /// Every number in `value` becomes, now and then, one that nobody would send.
 fn shake(random: std.Random, value: anytype) void {
     const T = std.meta.Child(@TypeOf(value));
@@ -321,8 +466,10 @@ test "a good list with any numbers in it is drawn, and in good time" {
     const count: u64 = if (environ.getPosix("CRANE_FAR")) |text| try std.fmt.parseInt(u64, text, 10) else 200;
     const one: ?u64 = if (environ.getPosix("CRANE_LIST")) |text| try std.fmt.parseInt(u64, text, 10) else null;
     var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
-    for (0..count) |_| {
-        const seed = one orelse seeds.random().int(u32);
+    // One had a line wider than anything along two curves (GitHub #2119), and one a blur of what is behind it that asked for more pixels than anybody has.
+    const known = [_]u32{ 1113191644, 2572021838 };
+    for (0..count + known.len) |i| {
+        const seed = one orelse if (i < known.len) known[i] else seeds.random().int(u32);
         if (environ.getPosix("CRANE_SAY") != null) std.debug.print("{d}\n", .{seed});
         var owned = try random_lists.make(testing.allocator, seed);
         defer owned.deinit();
@@ -463,6 +610,37 @@ test "a line along a circle: one wider than that is round goes over what it turn
         try canvas.strokePath(.{ .verbs = verbs[0 .. 1 + case.quarters], .points = points[0 .. 1 + 3 * case.quarters] }, &case.line, .{ .color = .hex(0xFFFFFF) });
         for (case.covered) |at| try testing.expectEqual([4]u8{ 255, 255, 255, 255 }, bytes[at[1] * 100 + at[0]]);
         for (case.free) |at| try testing.expectEqual([4]u8{ 0, 0, 0, 0 }, bytes[at[1] * 100 + at[0]]);
+    }
+}
+
+test "a rectangle whose sides are between pixels is what its path is, in one colour" {
+    var seeds: std.Random.DefaultPrng = .init(testing.random_seed);
+    const random = seeds.random();
+    for (0..2000) |i| {
+        var pictures: [2]Small = .{ .{}, .{} };
+        var sides: [4]f32 = undefined;
+        for (&sides) |*side| side.* = if (i & 1 == 0) @as(f32, @floatFromInt(random.intRangeAtMost(i32, -16, 80))) / 8 else random.float(f32) * 12 - 2;
+        const rect: dl.Rect = .of(sides[0], sides[1], sides[2] - sides[0], sides[3] - sides[1]);
+        const verbs: [5]dl.Verb = .{ .move, .line, .line, .line, .close };
+        const points: [4]dl.Point = .{ .{ .x = sides[0], .y = sides[1] }, .{ .x = sides[2], .y = sides[1] }, .{ .x = sides[2], .y = sides[3] }, .{ .x = sides[0], .y = sides[3] } };
+        const paint: raster.Paint = .{ .color = if (i % 3 == 0) .hex(0x3366CC) else .{ .red = 0.9, .green = 0.2, .blue = 0.4, .alpha = 0.6 } };
+        const turned: raster.Matrix = .{ .m = .{ 0, -1, 8, 0.5, 0, 1, 0, 0, 1 } };
+        for (&pictures, 0..) |*picture, which| {
+            try picture.begin();
+            const canvas = &picture.canvas;
+            defer canvas.deinit();
+            try canvas.fillRect(&.of(0, 0, 8, 8), .exact, .{ .color = .{ .red = 0.1, .green = 0.7, .blue = 0.3, .alpha = 0.5 } });
+            if (i % 5 == 0) try canvas.clipRect(&.{ .rect = .of(1, 1, 5.5, 5), .radii = @splat(.{ .x = 2, .y = 2 }) }, .exact);
+            if (i % 7 == 0) try canvas.clipRect(&.{ .rect = .of(2, 1, 4, 5) }, .exact);
+            if (i % 4 == 1) canvas.setMatrix(&turned);
+            if (which == 0) try canvas.fillRect(&rect, .exact, paint) else try canvas.fillPath(.{ .verbs = &verbs, .points = &points }, .nonzero, paint);
+        }
+        for (std.mem.asBytes(&pictures[0].pixels), std.mem.asBytes(&pictures[1].pixels), 0..) |a, b, at| {
+            // (A run and a mask of one amount are rounded each in its own way.)
+            if (@max(a, b) - @min(a, b) <= 1) continue;
+            std.debug.print("{d}: rectangle {any}, byte {d}: {d} for {d}\n", .{ i, sides, at, a, b });
+            return error.TestUnexpectedResult;
+        }
     }
 }
 

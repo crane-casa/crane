@@ -92,21 +92,40 @@
 //! (cost pair costpair-b14b57373: fetch.loopback-stream's instructions 1.292
 //! when the exchange copied the body into buffers of its own, grown as it
 //! came, and the agent copied each piece again; [ruling netthread1-2]).
+//!
+//! A turn of the thread looks only at the transfers that something has come
+//! for (GitHub #2073): those that curl called back about or says have ended
+//! (`news`), whose agents asked something (`poked`), that were handed a
+//! connection slot (NetworkContext.tellHanded), or whose time has come (`starts`,
+//! `throttles`, `handshakes`, `giving_up`). What depends on the others of a
+//! destination is counted there (destinations.zig). The rest wait for nothing
+//! but these, and cost a turn nothing: a page may ask for 20,000 images at once.
+//! In Debug builds each turn goes through all of them, to find one
+//! that would have been forgotten (`missesNone`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const platform = @import("platform");
 const invariant = @import("invariant");
 const curl_backend = @import("curl_backend.zig");
+const Lent = @import("../internal/body_pipe.zig").Lent;
 const backend = @import("backend.zig");
 const Transfer = curl_backend.Transfer;
 const NetworkRequest = backend.NetworkRequest;
+const Route = backend.Route;
 const NetworkResponse = backend.NetworkResponse;
 const NetworkError = backend.NetworkError;
 const network_context = @import("network_context.zig");
 const kit_curl = @import("kit_curl_share");
 const Multi = kit_curl.multi.Multi;
 const NetworkContext = network_context.NetworkContext;
+const NetworkChannel = @import("channel.zig").NetworkChannel;
+const Relayed = @import("relayed.zig").Relayed;
+const WalkedList = @import("../internal/walked_list.zig").WalkedList;
+const destinations_file = @import("destinations.zig");
+const Destinations = destinations_file.Destinations;
+const Place = destinations_file.Place;
 
 const log = std.log.scoped(.network_scheduler);
 
@@ -155,6 +174,8 @@ pub const StreamClient = struct {
     head: *const fn (context: ?*anyopaque, response: NetworkResponse) void,
     /// More of the body. Borrowed for the call.
     data: *const fn (context: ?*anyopaque, bytes: []const u8) void,
+    /// The same in a buffer of the network's own, the callee's from here, to give back on this thread once it has read it. Null: it hears of all by `data`.
+    lent: ?*const fn (context: ?*anyopaque, lent: Lent) void = null,
     /// The transfer is over: the body ended cleanly, or why not. The last
     /// call. A transfer that failed before its headers were in ends here
     /// without a `head`.
@@ -181,6 +202,9 @@ pub const StreamClient = struct {
         /// resent a reused connection's request that received nothing
         /// (curl_backend `Transfer.requestsSent`).
         requests_sent: u32,
+        /// It went through a proxy that this process does not know of
+        /// (`NetworkRelay`), and what failed may be the proxy's.
+        by_proxy: bool = false,
     };
 };
 
@@ -192,7 +216,7 @@ pub const NetworkScheduler = struct {
     /// A wake target given before the port was made: the port takes it.
     wake: ?Wake = null,
     /// Every transfer not yet finalized.
-    jobs: std.ArrayListUnmanaged(*Job) = .empty,
+    jobs: std.AutoArrayHashMapUnmanaged(*Job, void) = .empty,
     /// The network thread of the requests that carry no network context (a
     /// unit test's): this scheduler's own, made on first use.
     private_thread: ?*NetworkThread = null,
@@ -240,7 +264,7 @@ pub const NetworkScheduler = struct {
     /// made one.
     pub fn deinit(self: *NetworkScheduler) void {
         self.waker.set(null);
-        while (self.jobs.items.len > 0) self.cancel(self.jobs.items[self.jobs.items.len - 1]);
+        while (self.jobs.count() > 0) self.cancel(self.jobs.keys()[self.jobs.count() - 1]);
         self.jobs.deinit(self.allocator);
         for (self.left.items) |port| {
             port.close();
@@ -280,156 +304,97 @@ pub const NetworkScheduler = struct {
         return port;
     }
 
-    /// The network thread `request`'s transfer runs on: its Browser's, or -
-    /// with no network context - this scheduler's own.
+    /// The network thread that a transfer by `route` runs on: its Browser's,
+    /// or - with no network context - this scheduler's own.
     /// curl's global state must be initialized first (Transfer.create does).
-    fn threadFor(self: *NetworkScheduler, request: *const NetworkRequest) NetworkError!*NetworkThread {
-        if (request.network) |context| return context.networkThread() orelse NetworkError.Unknown;
+    fn threadFor(self: *NetworkScheduler, route: *const Route) NetworkError!*NetworkThread {
+        if (route.network) |context| return context.networkThread() orelse NetworkError.Unknown;
         if (self.private_thread) |thread| return thread;
         const thread = NetworkThread.create(self.allocator, .{}) catch return NetworkError.OutOfMemory;
         self.private_thread = thread;
         return thread;
     }
 
-    /// Start a transfer for `request`, whose response `on_complete` receives.
+    /// Start a transfer for `request` by `route`, whose response `on_complete`
+    /// receives.
     /// The job is made with `allocator`; the transfer and the response with
     /// the network thread's. It is under way when this returns, but only
-    /// `pump` delivers its end; and `request` is not needed after this
-    /// returns - the transfer copies what curl reads.
+    /// `pump` delivers its end; and neither is needed after this returns -
+    /// the transfer copies what curl reads.
     pub fn start(
         self: *NetworkScheduler,
         allocator: Allocator,
         request: *const NetworkRequest,
+        route: *const Route,
         on_complete: Completion,
         context: ?*anyopaque,
     ) NetworkError!*Job {
-        return self.startJob(allocator, request, .{ .complete = .{ .callback = on_complete, .context = context } });
+        return self.startJob(allocator, request, route, .{ .complete = .{ .callback = on_complete, .context = context } });
     }
 
-    /// Start a transfer for `request` whose response `client` hears as it
-    /// arrives: headers first, then the body in pieces. Otherwise as `start`.
+    /// Start a transfer for `request` by `route` whose response `client` hears
+    /// as it arrives: headers first, then the body in pieces. Otherwise as `start`.
     pub fn startStreaming(
         self: *NetworkScheduler,
         allocator: Allocator,
         request: *const NetworkRequest,
+        route: *const Route,
         client: StreamClient,
     ) NetworkError!*Job {
-        return self.startJob(allocator, request, .{ .stream = client });
+        return self.startJob(allocator, request, route, .{ .stream = client });
     }
 
-    /// Make what a request to come will need of `request`'s server (`NetworkRequest.early`): its connection, or its address. Nobody hears of it, and it does
-    /// not count as in flight; it goes on when this agent ends. Nothing is made where the site is being connected to, or has all the connections that it may.
-    pub fn startEarly(self: *NetworkScheduler, request: *const NetworkRequest) NetworkError!void {
-        const context = request.network orelse return;
+    /// Make what a request to come will need of `request`'s server (`NetworkRequest.early`), by `route`: its connection, or its address. Nobody hears of it, and
+    /// it does not count as in flight; it goes on when this agent ends. Nothing is made where the site is being connected to, or has all the connections that
+    /// it may.
+    pub fn startEarly(self: *NetworkScheduler, request: *const NetworkRequest, route: *const Route) NetworkError!void {
+        const context = route.network orelse return;
+        // The browser's process has the network of a page's.
+        if (context.channel) |far| return far.startEarly(request);
         if (!kit_curl.options.handshakes_observed) return;
-        const port = try self.ensurePort(context.allocator);
-        if (!port.takeEarly(request.early)) return;
-        const ex = self.earlyExchange(context, port, request) catch |err| {
-            _ = port.earlyOf(request.early).fetchSub(1, .monotonic);
-            return err;
-        };
-        const thread = ex.thread;
-        defer ex.release();
-        const found = network_context.connectionGroupOf(&ex.destination_buf, request.url, request.connection_key) orelse return;
-        ex.destination_len = found.len;
-        ex.network = context;
-        if (request.early == .connection and !ex.takeSlot()) return ex.releaseSlot();
-        if (traced) log.debug("{d} early {x} {t} {s}", .{ traceMs(), @intFromPtr(ex), request.early, ex.destination() });
-        thread.submit(ex.retain()) catch {
-            ex.releaseSlot();
-            ex.release();
-            return NetworkError.OutOfMemory;
-        };
-    }
-
-    /// Its end takes one from the port's count (`Exchange.destroy`).
-    fn earlyExchange(self: *NetworkScheduler, context: *NetworkContext, port: *Port, request: *const NetworkRequest) NetworkError!*Exchange {
-        const transfer = try Transfer.create(context.allocator, request, .{});
-        errdefer transfer.destroy();
-        const thread = try self.threadFor(request);
-        const ex = thread.allocator.create(Exchange) catch return NetworkError.OutOfMemory;
-        ex.* = .{ .allocator = thread.allocator, .thread = thread, .port = port.retain(), .streamed = false, .early = request.early, .transfer = transfer };
-        return ex;
+        return (try self.ensurePort(context.allocator)).startEarly(context, request, route);
     }
 
     fn startJob(
         self: *NetworkScheduler,
         allocator: Allocator,
         request: *const NetworkRequest,
+        route: *const Route,
         client: @FieldType(Job, "client"),
     ) NetworkError!*Job {
-        // Configured here, on the agent's thread, with the network thread's
-        // allocator (the Browser's: NetworkContext.allocator; a context-less
-        // request's, this scheduler's); driven from the hand-over on by the
-        // network thread alone. Made first: it takes curl's global state,
-        // which the thread's multi handle needs too.
-        const thread_allocator = if (request.network) |context| context.allocator else self.allocator;
+        const thread_allocator = if (route.network) |context| context.allocator else self.allocator;
         const port = try self.ensurePort(thread_allocator);
-        const transfer = try Transfer.create(thread_allocator, request, .{});
-        const thread = self.threadFor(request) catch |err| {
-            transfer.destroy();
-            return err;
-        };
-        const ex = thread.allocator.create(Exchange) catch {
-            transfer.destroy();
-            return NetworkError.OutOfMemory;
-        };
-        ex.* = .{
-            .allocator = thread.allocator,
-            .thread = thread,
-            .port = port.retain(),
-            .streamed = client == .stream,
-            .navigation = request.navigation,
-            .slot_ask = .{
-                .class = if (request.urgent_start) .urgent else .normal,
-                // Its internal priority (Fetch "fetch" step 15), as on the
-                // HTTP/2 wire: its place among its destination's waiters.
-                .urgency = if (request.priority) |p| p.urgency else network_context.default_urgency,
-            },
-            .transfer = transfer,
+        // The browser's process has the network of a page's.
+        const channel = if (route.network) |context| context.channel else null;
+        const ex = if (channel) |far|
+            try Exchange.create(far.allocator, .{ .channel = far }, port, request, client == .stream)
+        else made: {
+            // Configured here, on the agent's thread, with the network thread's
+            // allocator (the Browser's: NetworkContext.allocator; a context-less
+            // request's, this scheduler's); driven from the hand-over on by the
+            // network thread alone. Made first: it takes curl's global state,
+            // which the thread's multi handle needs too.
+            const transfer = try Transfer.create(thread_allocator, request, route, .{});
+            if (client == .stream) transfer.handsOnBody();
+            const thread = self.threadFor(route) catch |err| {
+                transfer.destroy();
+                return err;
+            };
+            break :made try Exchange.of(thread, transfer, port, request, route, client == .stream);
         };
         // From here the exchange's end frees the transfer.
         errdefer ex.release();
-        // HTTP/1.x connections to one destination under one connection key
-        // are limited per Browser (network_context.max_connections_per_host,
-        // connectionGroupOf): the context counts them, across its agents.
-        if (request.network) |context| {
-            if (network_context.connectionGroupOf(&ex.destination_buf, request.url, request.connection_key)) |found| {
-                ex.network = context;
-                ex.destination_len = found.len;
-            }
-        }
-        const now = platform.monotonicNow().ns;
-        // Emulated network latency (CDP Network.emulateNetworkConditions*):
-        // the thread holds the transfer until `start_at_ns`.
-        if (request.emulated_latency_ms > 0) ex.start_at_ns = now + @as(u64, request.emulated_latency_ms) * std.time.ns_per_ms;
 
         const job = allocator.create(Job) catch return NetworkError.OutOfMemory;
         errdefer allocator.destroy(job);
         job.* = .{ .allocator = allocator, .exchange = ex, .client = client };
-        self.jobs.append(self.allocator, job) catch return NetworkError.OutOfMemory;
-        errdefer _ = self.jobs.pop();
-
-        // Every slot of its destination is taken (network_context.
-        // ConnectionSlots: a freed slot is handed to the oldest waiter at
-        // once, so a transfer started later never finds it free): it waits,
-        // in order, for the thread to start it. Fetch "obtain a connection"
-        // has not begun, so none of its connection timing has either (step
-        // 4.1 sets the domain lookup start time when the lookup starts).
-        // Asked here, on the agent's thread, so that the transfer's place
-        // among its destination's waiters is its start's.
-        const has_slot = ex.takeSlot();
-        if (!has_slot) {
-            ex.slot_wait_since_ns = now;
-            ex.slot_waiting.store(true, .release);
-        }
-        if (traced) log.debug("{d} queued {x} slot={s} {s} {s}", .{ now / std.time.ns_per_ms, @intFromPtr(ex), if (has_slot) "yes" else "waits", ex.destination(), traceUrl(ex) });
+        self.jobs.put(self.allocator, job, {}) catch return NetworkError.OutOfMemory;
+        errdefer _ = self.jobs.swapRemove(job);
         ex.job = job;
-        thread.submit(ex.retain()) catch {
-            ex.releaseSlot();
-            ex.release();
-            return NetworkError.OutOfMemory;
-        };
+        switch (ex.far) {
+            .thread => ex.handOver() catch return NetworkError.OutOfMemory,
+            .channel => |far| far.start(ex, request) catch return NetworkError.OutOfMemory,
+        }
         return job;
     }
 
@@ -438,13 +403,13 @@ pub const NetworkScheduler = struct {
     /// news is listed and not yet delivered. `job` must not have been
     /// delivered: its callback is the end of it.
     pub fn cancel(self: *NetworkScheduler, job: *Job) void {
-        if (self.indexOf(job) == null) return;
+        if (!self.jobs.contains(job)) return;
         const ex = job.exchange;
         if (traced) log.debug("{d} cancelled {x}", .{ traceMs(), @intFromPtr(ex) });
         lock(&ex.mutex);
         ex.cancelled = true;
         unlock(&ex.mutex);
-        ex.thread.poke();
+        ex.far.cancelled(ex);
         self.finalize(job);
     }
 
@@ -458,8 +423,8 @@ pub const NetworkScheduler = struct {
     /// another at once: whoever looks into it reads what each exchange says of
     /// its job. The network thread has to stay too: it is a network context's.
     pub fn part(self: *NetworkScheduler, job: *Job) void {
-        invariant.assert(job.exchange.thread != self.private_thread, @src());
-        _ = self.jobs.orderedRemove(self.indexOf(job).?);
+        invariant.assert(self.private_thread == null or job.exchange.far != .thread or job.exchange.far.thread != self.private_thread, @src());
+        invariant.assert(self.jobs.swapRemove(job), @src());
         job.exchange.port.parted += 1;
         self.port_leaves = true;
     }
@@ -473,7 +438,7 @@ pub const NetworkScheduler = struct {
         self.left.ensureUnusedCapacity(self.allocator, jobs.len) catch return NetworkError.OutOfMemory;
         const own = try self.ensurePort(jobs[0].exchange.allocator);
         for (jobs) |job| {
-            self.jobs.appendAssumeCapacity(job);
+            self.jobs.putAssumeCapacity(job, {});
             const port = job.exchange.port;
             if (std.mem.indexOfScalar(*Port, self.left.items, port) != null) continue;
             self.left.appendAssumeCapacity(port.retain());
@@ -489,7 +454,7 @@ pub const NetworkScheduler = struct {
         lock(&ex.mutex);
         ex.cancelled = true;
         unlock(&ex.mutex);
-        ex.thread.poke();
+        ex.far.cancelled(ex);
         ex.job = null;
         // The last of those that left with its port: nobody will look there.
         ex.port.parted -= 1;
@@ -503,19 +468,19 @@ pub const NetworkScheduler = struct {
     /// is held back by TCP flow control; what arrived already waits in the
     /// exchange until `unpause`.
     pub fn pause(self: *NetworkScheduler, job: *Job) void {
-        if (self.indexOf(job) == null or job.paused) return;
+        if (!self.jobs.contains(job) or job.paused) return;
         job.paused = true;
         const ex = job.exchange;
         lock(&ex.mutex);
         ex.reader_paused = true;
         unlock(&ex.mutex);
-        ex.thread.poke();
+        ex.far.poke(ex);
     }
 
     /// Go on receiving after `pause`: what waited in the exchange is listed
     /// for the next `pump`.
     pub fn unpause(self: *NetworkScheduler, job: *Job) void {
-        if (self.indexOf(job) == null or !job.paused) return;
+        if (!self.jobs.contains(job) or !job.paused) return;
         job.paused = false;
         const ex = job.exchange;
         lock(&ex.mutex);
@@ -523,12 +488,12 @@ pub const NetworkScheduler = struct {
         const waiting = ex.taken_head < ex.taken.items.len or ex.body.items.len > 0 or ex.end != null;
         unlock(&ex.mutex);
         if (waiting) ex.port.post(ex);
-        ex.thread.poke();
+        ex.far.poke(ex);
     }
 
     /// Transfers not yet finalized.
     pub fn inFlight(self: *const NetworkScheduler) usize {
-        return self.jobs.items.len;
+        return self.jobs.count();
     }
 
     /// Whether a navigation's transfer has news for `pump` (Port.
@@ -541,7 +506,7 @@ pub const NetworkScheduler = struct {
     /// Transfers waiting for a connection slot (counted in `inFlight`).
     pub fn waitingForSlot(self: *const NetworkScheduler) usize {
         var n: usize = 0;
-        for (self.jobs.items) |job| {
+        for (self.jobs.keys()) |job| {
             if (job.exchange.slot_waiting.load(.acquire)) n += 1;
         }
         return n;
@@ -552,7 +517,15 @@ pub const NetworkScheduler = struct {
     /// anybody asks, and what it finds is news (`waitForSockets`).
     pub fn requestHasLeft(_: *const NetworkScheduler, job: *const Job) bool {
         const ex = job.exchange;
-        if (!ex.thread.tells_sent.swap(true, .acq_rel)) ex.thread.poke();
+        switch (ex.far) {
+            .thread => |thread| if (!ex.asked_sent.swap(true, .acq_rel)) {
+                thread.tells_sent.store(true, .release);
+                thread.poke();
+            },
+            // With the browser's process, which sends it whatever becomes of
+            // this one (`NetworkChannel.start`).
+            .channel => {},
+        }
         return ex.sent.load(.acquire);
     }
 
@@ -560,7 +533,7 @@ pub const NetworkScheduler = struct {
     /// something for this agent. Returns at once with nothing in flight, or
     /// with news waiting.
     pub fn waitForSockets(self: *NetworkScheduler, ms: u32) void {
-        if (self.jobs.items.len == 0) return;
+        if (self.jobs.count() == 0) return;
         const port = self.port orelse return;
         port.waitForNews(ms);
     }
@@ -589,7 +562,7 @@ pub const NetworkScheduler = struct {
             const port = self.left.items[i];
             if (self.pumpPort(port)) delivered = true;
             const at = std.mem.indexOfScalar(*Port, self.left.items, port) orelse continue;
-            const goes_on = for (self.jobs.items) |job| {
+            const goes_on = for (self.jobs.keys()) |job| {
                 if (job.exchange.port == port) break true;
             } else false;
             if (goes_on) {
@@ -613,7 +586,7 @@ pub const NetworkScheduler = struct {
         if (port.left_behind.load(.acquire)) {
             @branchHint(.unlikely);
             port.left_behind.store(false, .release);
-            for (self.jobs.items) |job| {
+            for (self.jobs.keys()) |job| {
                 if (job.exchange.port == port) port.listAgain(job.exchange);
             }
         }
@@ -673,7 +646,15 @@ pub const NetworkScheduler = struct {
                     // cancels this very job (the pump holds the exchange), and
                     // it goes back to the thread only once every callback
                     // handed a piece of it has returned (`Exchange.recycle`).
-                    const buffer = ex.taken.items[ex.taken_head].items;
+                    const whole = &ex.taken.items[ex.taken_head];
+                    if (client.lent) |lend| if (ex.taken_off == 0 and whole.items.len <= delivery_piece) {
+                        const lent = ex.lend(whole);
+                        ex.taken_head += 1;
+                        if (client.encoded) |report| report(client.context, ex.taken_encoded);
+                        lend(client.context, lent);
+                        return true;
+                    };
+                    const buffer = whole.items;
                     const n = @min(buffer.len - ex.taken_off, delivery_piece);
                     const piece = buffer[ex.taken_off..][0..n];
                     ex.taken_off += n;
@@ -711,13 +692,17 @@ pub const NetworkScheduler = struct {
                         return false;
                     };
                     ex.body.clearRetainingCapacity();
+                    const taken = ex.body_len;
                     ex.body_len = 0;
                     ex.taken_encoded = ex.encoded;
                     const drained = ex.buffer_full;
                     ex.buffer_full = false;
                     unlock(&ex.mutex);
-                    // The thread stopped reading at its bound: go on.
-                    if (drained) ex.thread.poke();
+                    switch (ex.far) {
+                        // The thread stopped reading at its bound: go on.
+                        .thread => |thread| if (drained) thread.pokeFor(ex),
+                        .channel => |far| far.taken(ex, taken),
+                    }
                     return self.deliverOne(job, ex);
                 }
                 if (ex.end) |end| {
@@ -727,7 +712,7 @@ pub const NetworkScheduler = struct {
                     self.finalize(job);
                     if (traced) log.debug("{d} agent took end {x}", .{ traceMs(), @intFromPtr(ex) });
                     if (client.encoded) |report| report(client.context, encoded);
-                    if (client.ended) |report| report(client.context, .{ .at_ns = end.at_ns, .requests_sent = end.requests_sent });
+                    if (client.ended) |report| report(client.context, .{ .at_ns = end.at_ns, .requests_sent = end.requests_sent, .by_proxy = end.by_proxy });
                     client.end(client.context, end.result.stream);
                     return true;
                 }
@@ -750,25 +735,41 @@ pub const NetworkScheduler = struct {
         }
     }
 
-    /// How much of a body one `data` call hands on at most.
+    /// How much of a body one `data` call hands on at most: a room of the backend's (`body_piece`), which goes on whole.
     const delivery_piece: usize = 64 * 1024;
 
     /// Take `job` out of the scheduler and free it, before its last callback
     /// runs: the exchange forgets it, and the agent's reference goes.
     fn finalize(self: *NetworkScheduler, job: *Job) void {
-        const index = self.indexOf(job).?;
-        _ = self.jobs.orderedRemove(index);
+        invariant.assert(self.jobs.swapRemove(job), @src());
         const ex = job.exchange;
         ex.job = null;
         ex.release();
         job.allocator.destroy(job);
     }
+};
 
-    fn indexOf(self: *const NetworkScheduler, job: *const Job) ?usize {
-        for (self.jobs.items, 0..) |j, i| {
-            if (j == job) return i;
+/// Who drives a transfer, for its agent: the network thread of this process, or
+/// the browser's process, which has the network of a page's (GitHub #691).
+pub const FarEnd = union(enum) {
+    thread: *NetworkThread,
+    channel: @import("ipc").Only(*NetworkChannel),
+
+    /// The agent wants nothing more of `ex`, which says so.
+    fn cancelled(self: FarEnd, ex: *Exchange) void {
+        switch (self) {
+            .thread => |thread| thread.pokeFor(ex),
+            .channel => |channel| channel.cancel(ex),
         }
-        return null;
+    }
+
+    /// The agent's reader has stopped, or goes on. The browser's process is
+    /// told how much is taken, and nothing else (`NetworkChannel.taken`).
+    fn poke(self: FarEnd, ex: *Exchange) void {
+        switch (self) {
+            .thread => |thread| thread.pokeFor(ex),
+            .channel => {},
+        }
     }
 };
 
@@ -833,6 +834,10 @@ pub const Port = struct {
     ready: std.ArrayListUnmanaged(*Exchange) = .empty,
     target: ?WakeTarget = null,
     closed: bool = false,
+    /// The browser's side of a page's process has no agent that looks: it takes
+    /// the news where there is some, on the network thread (`NetworkRelay`).
+    /// Fixed when the port is made.
+    taker: ?Taker = null,
     /// Bumped by every news: the word `waitForNews` waits on.
     seq: std.atomic.Value(u32) = .init(0),
     /// How many `waitForNews` are waiting: news wakes the word only then.
@@ -864,6 +869,41 @@ pub const Port = struct {
     /// 256 sockets; WebKit has no number of its own. Of 43 pages of large sites one names sixteen, the others thirteen at most.
     const max_early = 20;
 
+    /// `NetworkScheduler.startEarly` for whoever has this port: an agent, or the browser's end of a page's process.
+    pub fn startEarly(self: *Port, context: *NetworkContext, request: *const NetworkRequest, route: *const Route) NetworkError!void {
+        if (!kit_curl.options.handshakes_observed) return;
+        if (!self.takeEarly(request.early)) return;
+        const ex = self.earlyExchange(context, request, route) catch |err| {
+            _ = self.earlyOf(request.early).fetchSub(1, .monotonic);
+            return err;
+        };
+        const thread = ex.far.thread;
+        defer ex.release();
+        const found = network_context.connectionGroupOf(&ex.destination_buf, request.url, request.connection_key) orelse return;
+        ex.destination_len = found.len;
+        ex.network = context;
+        if (request.early == .connection and !(context.tryTakeFreeConnectionSlot(ex.destination(), ex, ex.slot_ask) catch return NetworkError.OutOfMemory)) return;
+        if (traced) log.debug("{d} early {x} {t} {s}", .{ traceMs(), @intFromPtr(ex), request.early, ex.destination() });
+        thread.submit(ex.retain()) catch {
+            ex.releaseSlot();
+            // (To one that waits, perhaps, of which the thread is to hear.)
+            thread.poke();
+            ex.release();
+            return NetworkError.OutOfMemory;
+        };
+    }
+
+    /// Its end takes one from the port's count (`Exchange.destroy`).
+    fn earlyExchange(self: *Port, context: *NetworkContext, request: *const NetworkRequest, route: *const Route) NetworkError!*Exchange {
+        const transfer = try Transfer.create(context.allocator, request, route, .{});
+        errdefer transfer.destroy();
+        const thread = context.networkThread() orelse return NetworkError.Unknown;
+        const ex = try Exchange.create(thread.allocator, .{ .thread = thread }, self, request, false);
+        ex.early = request.early;
+        ex.transfer = transfer;
+        return ex;
+    }
+
     fn takeEarly(self: *Port, kind: NetworkRequest.Early) bool {
         const count = self.earlyOf(kind);
         if (count.fetchAdd(1, .monotonic) < max_early) return true;
@@ -874,6 +914,14 @@ pub const Port = struct {
     fn earlyOf(self: *Port, kind: NetworkRequest.Early) *std.atomic.Value(u32) {
         return &self.early[@intFromBool(kind == .lookup)];
     }
+
+    pub const Taker = struct {
+        context: *anyopaque,
+        /// `ex` has news.
+        take: *const fn (context: *anyopaque, ex: *Exchange) void,
+        /// The port is gone: the last call.
+        release: *const fn (context: *anyopaque) void,
+    };
 
     pub fn create(allocator: Allocator) Allocator.Error!*Port {
         const self = try allocator.create(Port);
@@ -890,6 +938,7 @@ pub const Port = struct {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         std.debug.assert(self.ready.items.len == 0);
         self.ready.deinit(self.allocator);
+        if (self.taker) |taker| taker.release(taker.context);
         self.allocator.destroy(self);
     }
 
@@ -923,6 +972,10 @@ pub const Port = struct {
     /// The thread: `ex` has news. Listed once until the agent takes it; the
     /// first news since the agent last looked wakes it.
     pub fn post(self: *Port, ex: *Exchange) void {
+        if (self.taker) |taker| {
+            @branchHint(.unlikely);
+            return taker.take(taker.context, ex);
+        }
         lock(&self.mutex);
         if (self.closed or ex.listed) {
             unlock(&self.mutex);
@@ -1022,6 +1075,24 @@ pub const Port = struct {
         _ = self.waiters.fetchAdd(1, .seq_cst);
         defer _ = self.waiters.fetchSub(1, .release);
         if (self.hasNews()) return;
+        self.sleep(seen, ms);
+    }
+
+    /// Whoever waits looks again (`waitBehind`): a BlockingWait's sleeper.
+    pub fn look(context: *anyopaque) void {
+        const self: *Port = @ptrCast(@alignCast(context));
+        self.bump();
+    }
+
+    /// Wait until something has been said since `seq` was `seen`, or `ms` pass.
+    /// Spurious returns are allowed.
+    pub fn waitBehind(self: *Port, seen: u32, ms: u32) void {
+        _ = self.waiters.fetchAdd(1, .seq_cst);
+        defer _ = self.waiters.fetchSub(1, .release);
+        self.sleep(seen, ms);
+    }
+
+    fn sleep(self: *Port, seen: u32, ms: u32) void {
         const timeout: std.Io.Timeout = .{ .duration = .{
             .raw = .fromNanoseconds(@as(u64, ms) * std.time.ns_per_ms),
             .clock = .awake,
@@ -1070,8 +1141,8 @@ pub const Exchange = struct {
     /// The thread's allocator: this, the transfer, and every byte published.
     allocator: Allocator,
     refs: std.atomic.Value(u32) = .init(1),
-    /// The thread that drives it.
-    thread: *NetworkThread,
+    /// Who drives it.
+    far: FarEnd,
     port: *Port,
     /// Streamed: head, body, end as they come; else only the end, with the
     /// whole response.
@@ -1112,7 +1183,25 @@ pub const Exchange = struct {
     // -- Under the port's mutex --------------------------------------------
     listed: bool = false,
 
+    // -- Under the thread's mutex ------------------------------------------
+    /// Its agent has asked something (`NetworkThread.pokeFor`).
+    in_poked: WalkedList.Node = .{},
+    is_poked: bool = false,
+
     // -- The thread's alone ------------------------------------------------
+    /// The thread's lists, which it goes through instead of all that it drives (GitHub #2073).
+    /// `number`: a transfer that was handed over later has a higher one; 0: it is not driven.
+    number: u64 = 0,
+    /// Where it is in `NetworkThread.driving`.
+    index: usize = 0,
+    in_looks: WalkedList.Node = .{},
+    is_looked_at: bool = false,
+    in_news: WalkedList.Node = .{},
+    has_news: bool = false,
+    /// In the list of those that something ends or begins for by the time: `timed` says which.
+    in_timed: WalkedList.Node = .{},
+    timed: enum { no, start, throttle, handshake } = .no,
+    place: Place = .{},
     transfer: ?*Transfer,
     in_multi: bool = false,
     head_published: bool = false,
@@ -1155,6 +1244,8 @@ pub const Exchange = struct {
     /// Its request has left (`NetworkThread.noteSent`): the thread's word,
     /// which its agent reads.
     sent: std.atomic.Value(bool) = .init(false),
+    /// Its agent wants to know (`NetworkScheduler.requestHasLeft`).
+    asked_sent: std.atomic.Value(bool) = .init(false),
     network: ?*NetworkContext = null,
     destination_buf: [network_context.max_group_key]u8 = undefined,
     destination_len: usize = 0,
@@ -1171,6 +1262,18 @@ pub const Exchange = struct {
     taken_off: usize = 0,
     /// The encoded size when the agent last took the body.
     taken_encoded: u64 = 0,
+    /// Bytes of the body that the agent has taken and the browser's process has
+    /// not been told of (`NetworkChannel.taken`).
+    owed: usize = 0,
+
+    // -- Between two processes (channel.zig, relay.zig) ----------------------
+    /// What the two call it: given by the page's process.
+    id: u64 = 0,
+    /// Under `mutex`, in the browser's process: the bytes of the body that the
+    /// page's was sent and has not said that it took (`NetworkRelay`).
+    under_way: usize = 0,
+    /// And what else that process has of it. OWNED.
+    relayed: ?*Relayed = null,
 
     /// A body buffer: the transfer's `response_body` (curl_backend), with the
     /// thread's allocator.
@@ -1186,7 +1289,78 @@ pub const Exchange = struct {
         /// How many times curl sent the request (`Transfer.requestsSent`):
         /// 2 when libcurl itself resent it; 0 for one never sent.
         requests_sent: u32 = 0,
+        /// `StreamClient.Ended.by_proxy`.
+        by_proxy: bool = false,
     };
+
+    /// One for `request`, whose news goes to `port`.
+    pub fn create(allocator: Allocator, far: FarEnd, port: *Port, request: *const NetworkRequest, streamed: bool) NetworkError!*Exchange {
+        const self = allocator.create(Exchange) catch return NetworkError.OutOfMemory;
+        self.* = .{
+            .allocator = allocator,
+            .far = far,
+            .port = port.retain(),
+            .streamed = streamed,
+            .navigation = request.navigation,
+            .transfer = null,
+        };
+        return self;
+    }
+
+    /// One for `transfer`, which `thread` is to drive (`handOver`). It is the
+    /// exchange's from here on, and gone when there is no memory for one.
+    pub fn of(thread: *NetworkThread, transfer: *Transfer, port: *Port, request: *const NetworkRequest, route: *const Route, streamed: bool) NetworkError!*Exchange {
+        const self = create(thread.allocator, .{ .thread = thread }, port, request, streamed) catch |err| {
+            transfer.destroy();
+            return err;
+        };
+        self.transfer = transfer;
+        self.slot_ask = .{
+            .class = if (request.urgent_start) .urgent else .normal,
+            // Its internal priority (Fetch "fetch" step 15), as on the
+            // HTTP/2 wire: its place among its destination's waiters.
+            .urgency = if (request.priority) |p| p.urgency else network_context.default_urgency,
+        };
+        // HTTP/1.x connections to one destination under one connection key
+        // are limited per Browser (network_context.max_connections_per_host,
+        // connectionGroupOf): the context counts them, across its agents.
+        if (route.network) |context| {
+            if (network_context.connectionGroupOf(&self.destination_buf, request.url, request.connection_key)) |found| {
+                self.network = context;
+                self.destination_len = found.len;
+            }
+        }
+        // Emulated network latency (CDP Network.emulateNetworkConditions*):
+        // the thread holds the transfer until `start_at_ns`.
+        if (request.emulated_latency_ms > 0) self.start_at_ns = nowNs() + @as(u64, request.emulated_latency_ms) * std.time.ns_per_ms;
+        return self;
+    }
+
+    /// To its thread, which has it from here on, with a reference of its own.
+    pub fn handOver(self: *Exchange) Allocator.Error!void {
+        const now = nowNs();
+        // Every slot of its destination is taken (network_context.
+        // ConnectionSlots: a freed slot is handed to the oldest waiter at
+        // once, so a transfer started later never finds it free): it waits,
+        // in order, for the thread to start it. Fetch "obtain a connection"
+        // has not begun, so none of its connection timing has either (step
+        // 4.1 sets the domain lookup start time when the lookup starts).
+        // Asked here, before the thread has it, so that the transfer's place
+        // among its destination's waiters is its start's.
+        const has_slot = self.takeSlot();
+        if (!has_slot) {
+            self.slot_wait_since_ns = now;
+            self.slot_waiting.store(true, .release);
+        }
+        if (traced) log.debug("{d} queued {x} slot={s} {s} {s}", .{ now / std.time.ns_per_ms, @intFromPtr(self), if (has_slot) "yes" else "waits", self.destination(), traceUrl(self) });
+        self.far.thread.submit(self.retain()) catch |err| {
+            self.releaseSlot();
+            // (To one that waits, perhaps, of which the thread is to hear.)
+            self.far.thread.poke();
+            self.release();
+            return err;
+        };
+    }
 
     pub fn retain(self: *Exchange) *Exchange {
         _ = self.refs.fetchAdd(1, .monotonic);
@@ -1202,6 +1376,7 @@ pub const Exchange = struct {
         // The thread destroyed the transfer when it ended or was dropped;
         // one never handed over is destroyed here.
         if (self.transfer) |t| t.destroy();
+        if (self.relayed) |its| its.destroy();
         if (self.head) |*h| h.deinit();
         for ([_]*std.ArrayListUnmanaged(Bytes){ &self.body, &self.spare, &self.taken }) |list| {
             for (list.items) |*b| b.deinit(self.allocator);
@@ -1216,10 +1391,36 @@ pub const Exchange = struct {
         self.allocator.destroy(self);
     }
 
+    /// The agent: `buffer`, which holds a piece of the body, for a reader that gives it back.
+    fn lend(self: *Exchange, buffer: *Bytes) Lent {
+        const lent: Lent = .{ .bytes = buffer.items, .lender = self.retain(), .capacity = buffer.capacity, .takeBack = takeBack };
+        buffer.* = .empty;
+        return lent;
+    }
+
+    /// The agent: it is filled again, by this response alone, as those of `recycle`.
+    fn takeBack(lent: Lent) void {
+        const self: *Exchange = @ptrCast(@alignCast(lent.lender));
+        defer self.release();
+        var buffer: Bytes = .fromOwnedSlice(@constCast(lent.bytes.ptr[0..lent.capacity]));
+        lock(&self.mutex);
+        const kept = self.spare_capacity + buffer.capacity <= max_buffered and if (self.spare.append(self.allocator, emptied(buffer))) |_| true else |_| false;
+        if (kept) self.spare_capacity += buffer.capacity;
+        unlock(&self.mutex);
+        if (!kept) buffer.deinit(self.allocator);
+    }
+
+    /// `buffer` with nothing in it. What it had stays in the memory until it is filled again: `clearRetainingCapacity` would write a pattern over all of it.
+    fn emptied(buffer: Bytes) Bytes {
+        var empty = buffer;
+        empty.items.len = 0;
+        return empty;
+    }
+
     /// The agent: give the buffers it has handed on back to the thread, to
     /// be filled again (`spare`), and keep the rest. Only where no callback
     /// handed a piece of them can still be running (NetworkScheduler.pump).
-    fn recycle(self: *Exchange) void {
+    pub fn recycle(self: *Exchange) void {
         const done = self.taken_head;
         if (done == 0) return;
         const delivered = self.taken.items[0..done];
@@ -1227,8 +1428,8 @@ pub const Exchange = struct {
         lock(&self.mutex);
         for (delivered) |*b| {
             if (self.spare_capacity + b.capacity > max_buffered) break;
-            b.clearRetainingCapacity();
-            self.spare.append(self.allocator, b.*) catch break;
+            // They are filled again at once, by this response alone. (One that was lent is here no more.)
+            if (b.capacity != 0) self.spare.append(self.allocator, emptied(b.*)) catch break;
             self.spare_capacity += b.capacity;
             b.* = .empty;
             kept += 1;
@@ -1243,6 +1444,25 @@ pub const Exchange = struct {
 
     fn destination(self: *const Exchange) []const u8 {
         return self.destination_buf[0..self.destination_len];
+    }
+
+    /// Curl has something for it: its thread publishes that in this turn.
+    pub fn touched(self: *Exchange) void {
+        if (self.has_news or self.number == 0) return;
+        self.has_news = true;
+        self.far.thread.news.append(&self.in_news);
+    }
+
+    fn startedBefore(comptime field: []const u8) fn (*WalkedList.Node, *WalkedList.Node) bool {
+        return struct {
+            fn isBefore(a: *WalkedList.Node, b: *WalkedList.Node) bool {
+                return @as(*Exchange, @fieldParentPtr(field, a)).number < @as(*Exchange, @fieldParentPtr(field, b)).number;
+            }
+        }.isBefore;
+    }
+
+    fn ofPlace(place: *Place) *Exchange {
+        return @fieldParentPtr("place", place);
     }
 
     /// One of its destination's slots, if one is free or it needs none. Out
@@ -1284,19 +1504,52 @@ pub const NetworkThread = struct {
     /// the thread keeps).
     incoming: std.ArrayListUnmanaged(*Exchange) = .empty,
     stopping: bool = false,
-    /// The thread's: every transfer it drives, until it ends or is dropped.
+    /// The thread's: every transfer it drives, until it ends or is dropped, in no order. No turn
+    /// goes through them: what one looks at is in the lists below (GitHub #2073).
     driving: std.ArrayListUnmanaged(*Exchange) = .empty,
+    /// The last number that a transfer was given.
+    last: u64 = 0,
+    /// Under `mutex`: those whose agents have asked something, each with a reference.
+    poked: WalkedList = .{},
+    /// To be started, cancelled, or to have their reading set (`attend`).
+    looks_at: WalkedList = .{},
+    /// Curl has something for each (`publishAll`).
+    news: WalkedList = .{},
+    /// By the time that each is waiting for, the soonest first: to start (`Exchange.start_at_ns`);
+    /// for a session (`endThrottles`).
+    starts: WalkedList = .{},
+    throttles: WalkedList = .{},
+    /// Those with a TLS handshake under way, as many as there are connections being made.
+    handshakes: WalkedList = .{},
+    /// What a page's process that has gone kept alive (`Relayed.give_up_at_ns`), the soonest first.
+    giving_up: WalkedList = .{},
+    destinations: Destinations,
     /// Which connection of each destination first carried an HTTP/2
     /// request in the current turn (`SessionRace`; reset at each
     /// turn): a request of the same race on another new connection is held
     /// back to join it.
     session_race: SessionRace,
+    /// Handed over, not yet taken; and the thread's: what else it looks after
+    /// (`Attendant`).
+    incoming_attendants: std.ArrayListUnmanaged(Attendant) = .empty,
+    attendants: std.ArrayListUnmanaged(Attendant) = .empty,
+    waits: Waits,
     /// An agent asked whether a request has left (NetworkScheduler.
-    /// requestHasLeft): each turn looks from then on.
+    /// requestHasLeft): each turn looks until it has.
     tells_sent: std.atomic.Value(bool) = .init(false),
+    /// Who waits in `sendKept`: the word that is 1 once they all have left. BORROWED, under `mutex`.
+    kept_have_left: std.atomic.Value(?*std.atomic.Value(u32)) = .init(null),
     /// The thread's loop turns: a test's probe that an idle thread does not
     /// spin (ruling netthread1-1 (b)).
     turns: std.atomic.Value(u64) = .init(0),
+    /// Unit tests only: how many transfers its turns looked at (GitHub #2073).
+    looks: std.atomic.Value(u64) = .init(0),
+    /// Debug builds: the turns, for `missesNone`.
+    checked: if (builtin.mode == .debug) u32 else u0 = 0,
+
+    fn look(self: *NetworkThread) void {
+        if (builtin.is_test) _ = self.looks.fetchAdd(1, .monotonic);
+    }
 
     /// How long the thread waits when nothing it drives has a timer: curl
     /// wakes it for its sockets and timers, and a hand-over or a request of
@@ -1317,6 +1570,8 @@ pub const NetworkThread = struct {
         kept_connections: usize = (network_context.Keeping{}).connections,
         early_wait_ns: u64 = (network_context.Keeping{}).early_wait_ns,
         tidier: ?Tidier = null,
+        /// Whose transfers it drives: its slots are theirs. Null: none has a limit.
+        slots: ?*NetworkContext = null,
     };
 
     /// What closes the connections that a Browser has kept for long enough
@@ -1331,6 +1586,62 @@ pub const NetworkThread = struct {
         pub const never: u64 = std.math.maxInt(u64);
     };
 
+    /// Something of the network's that is no transfer of curl's: a WebSocket of a
+    /// page's process (sockets.zig). The thread asks it at every turn.
+    pub const Attendant = struct {
+        context: *anyopaque,
+        /// Do what can be done now, and add what it waits for to `waits`. When it wants
+        /// to be asked again whatever comes (the monotonic clock, ns; `never`: not by
+        /// the time), or null: it is over.
+        turn: *const fn (context: *anyopaque, now: u64, waits: *Waits) ?u64,
+        /// The thread's last call, once it is over or the thread ends.
+        gone: *const fn (context: *anyopaque) void,
+
+        pub const never: u64 = std.math.maxInt(u64);
+    };
+
+    /// The sockets of the attendants that the thread sleeps on, with curl's own.
+    pub const Waits = struct {
+        allocator: Allocator,
+        list: std.ArrayListUnmanaged(kit_curl.multi.WaitFd) = .empty,
+
+        /// False: no memory for it.
+        pub fn add(self: *Waits, waits: []const platform.WebSocketWait) bool {
+            self.list.ensureUnusedCapacity(self.allocator, waits.len) catch return false;
+            for (waits) |wait| self.list.appendAssumeCapacity(.of(wait.handle, wait.reads, wait.writes));
+            return true;
+        }
+    };
+
+    /// `attendant` is this thread's from here on. Any thread.
+    pub fn attendTo(self: *NetworkThread, attendant: Attendant) Allocator.Error!void {
+        lock(&self.mutex);
+        self.incoming_attendants.append(self.allocator, attendant) catch |err| {
+            unlock(&self.mutex);
+            return err;
+        };
+        unlock(&self.mutex);
+        self.multi.wakeup();
+    }
+
+    /// Ask every attendant. When the first of them wants to be asked again.
+    fn askAttendants(self: *NetworkThread) u64 {
+        var soonest = Attendant.never;
+        self.waits.list.clearRetainingCapacity();
+        var i: usize = 0;
+        while (i < self.attendants.items.len) {
+            const attendant = self.attendants.items[i];
+            const again = attendant.turn(attendant.context, nowNs(), &self.waits) orelse {
+                _ = self.attendants.swapRemove(i);
+                attendant.gone(attendant.context);
+                continue;
+            };
+            soonest = @min(soonest, again);
+            i += 1;
+        }
+        return soonest;
+    }
+
     /// The thread's stack (2 MiB of address space; pages only as touched):
     /// curl's state machines and BoringSSL's handshakes (with kit/curl's
     /// verifier, Chrome's path builder) run on it.
@@ -1344,7 +1655,7 @@ pub const NetworkThread = struct {
         errdefer allocator.destroy(self);
         const multi = Multi.create(options.kept_connections) orelse return error.OutOfMemory;
         errdefer multi.destroy();
-        self.* = .{ .allocator = allocator, .multi = multi, .options = options, .thread = undefined, .session_race = .{ .allocator = allocator } };
+        self.* = .{ .allocator = allocator, .multi = multi, .options = options, .thread = undefined, .session_race = .{ .allocator = allocator }, .waits = .{ .allocator = allocator }, .destinations = .{ .allocator = allocator } };
         self.thread = platform.spawnThread(.{ .name = .from("crane-network"), .stack_size = stack_size, .qos = .user_initiated }, threadMain, self) catch return error.ThreadFailed;
         return self;
     }
@@ -1360,7 +1671,14 @@ pub const NetworkThread = struct {
         // Never taken: handed over as the thread stopped.
         for (self.incoming.items) |ex| self.drop(ex);
         self.incoming.deinit(self.allocator);
+        while (self.poked.popFirst()) |node| @as(*Exchange, @fieldParentPtr("in_poked", node)).release();
         self.driving.deinit(self.allocator);
+        self.destinations.deinit();
+        for ([_]*std.ArrayListUnmanaged(Attendant){ &self.incoming_attendants, &self.attendants }) |list| {
+            for (list.items) |attendant| attendant.gone(attendant.context);
+            list.deinit(self.allocator);
+        }
+        self.waits.list.deinit(self.allocator);
         self.session_race.deinit();
         self.multi.destroy();
         self.allocator.destroy(self);
@@ -1379,9 +1697,61 @@ pub const NetworkThread = struct {
         self.multi.wakeup();
     }
 
-    /// Look at what the agents asked (a cancel, a pause, a drained buffer)
-    /// now. Any thread.
+    /// Wait until each request that goes on when its page's process has gone (`Relayed.keepalive`) has left, to its last byte, for at most
+    /// `limit_ms`: the Profile that they belong to ends, and what is not with the system by then is lost. Nobody waits for an answer. Any
+    /// other thread, one at a time.
+    pub fn sendKept(self: *NetworkThread, limit_ms: u32) void {
+        var have_left: std.atomic.Value(u32) = .init(0);
+        self.waitFor(&have_left);
+        self.multi.wakeup();
+        const until = nowNs() + @as(u64, limit_ms) * std.time.ns_per_ms;
+        while (have_left.load(.acquire) == 0) {
+            const now = nowNs();
+            if (now >= until) break;
+            futexIo().futexWaitTimeout(u32, &have_left.raw, 0, .{ .duration = .{ .raw = .fromNanoseconds(until - now), .clock = .awake } }) catch {};
+        }
+        // Under the lock: the thread is done with the word.
+        self.waitFor(null);
+    }
+
+    fn waitFor(self: *NetworkThread, word: ?*std.atomic.Value(u32)) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.kept_have_left.store(word, .release);
+    }
+
+    /// `sendKept` hears of it, if none is left. The thread's, after each turn.
+    fn noteKept(self: *NetworkThread) void {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const word = self.kept_have_left.load(.monotonic) orelse return;
+        if (self.incoming.items.len != 0) return;
+        for (self.driving.items) |ex| {
+            if (ex.ended != null or !(if (ex.relayed) |its| its.keepalive else false)) continue;
+            const transfer = ex.transfer orelse continue;
+            if (!transfer.requestHasLeft()) return;
+        }
+        word.store(1, .release);
+        futexIo().futexWake(u32, &word.raw, std.math.maxInt(u32));
+    }
+
+    /// Turn once more: what the thread looks after beside its transfers has something, or its
+    /// time (`Tidier`) has changed. Any thread.
     pub fn poke(self: *NetworkThread) void {
+        self.multi.wakeup();
+    }
+
+    /// Look at what the agent of `ex` asked (a cancel, a pause, a drained buffer) now. Any thread.
+    pub fn pokeFor(self: *NetworkThread, ex: *Exchange) void {
+        {
+            lock(&self.mutex);
+            defer unlock(&self.mutex);
+            if (!ex.is_poked) {
+                ex.is_poked = true;
+                self.poked.append(&ex.in_poked);
+                _ = ex.retain();
+            }
+        }
         self.multi.wakeup();
     }
 
@@ -1397,13 +1767,36 @@ pub const NetworkThread = struct {
             const stopping = self.stopping;
             var incoming = self.incoming;
             self.incoming = .empty;
+            // (They stay marked until each is looked at: whoever asks again meanwhile is heard by that.)
+            var poked = self.poked;
+            self.poked = .{};
+            if (self.incoming_attendants.items.len != 0) {
+                @branchHint(.unlikely);
+                // (Out of memory they wait for the next turn.)
+                if (self.attendants.appendSlice(self.allocator, self.incoming_attendants.items)) |_| self.incoming_attendants.clearRetainingCapacity() else |_| {}
+            }
             unlock(&self.mutex);
+            while (poked.popFirst()) |node| {
+                const ex: *Exchange = @fieldParentPtr("in_poked", node);
+                lock(&self.mutex);
+                ex.is_poked = false;
+                unlock(&self.mutex);
+                self.lookAt(ex);
+                ex.release();
+            }
             for (incoming.items) |ex| {
                 self.driving.append(self.allocator, ex) catch {
                     // Out of memory: the transfer cannot be driven - its
                     // agent hears it fail.
                     self.failNow(ex, NetworkError.OutOfMemory);
+                    continue;
                 };
+                self.last += 1;
+                ex.number = self.last;
+                ex.index = self.driving.items.len - 1;
+                if (ex.transfer) |t| t.watchFor(ex);
+                if (ex.network != null) self.destinations.join(&ex.place, ex.destination());
+                self.lookAt(ex);
             }
             incoming.deinit(self.allocator);
             if (stopping) break;
@@ -1414,28 +1807,125 @@ pub const NetworkThread = struct {
                 const now = nowNs();
                 self.session_race.reset();
                 if (self.endThrottles(now)) again = true;
-                if (self.attend(now)) again = true;
+                self.lookAtDue(now);
+                self.lookAtHanded();
+                self.attend(now);
                 _ = self.multi.perform();
                 self.noteEnded();
+                self.publishAll();
                 // A slot that came free this round went to a waiter: start it
-                // in this same turn, not after the next wait.
-                if (self.publishAll()) again = true;
+                // in this same turn, not after the next wait, which nothing may end.
+                self.lookAtHanded();
+                if (self.looks_at.len != 0) again = true;
             }
             if (self.tells_sent.load(.acquire)) self.noteSent();
+            if (self.kept_have_left.load(.acquire) != null) {
+                @branchHint(.unlikely);
+                self.noteKept();
+            }
             if (self.options.tidier) |tidier| {
                 const now = nowNs();
                 if (now >= tidier.due_ns.load(.acquire)) tidier.tidy(tidier.context, now);
             }
-            self.multi.poll(self.waitMs(nowNs()));
+            self.missesNone();
+            var wait = self.waitMs(nowNs());
+            if (self.attendants.items.len != 0) {
+                @branchHint(.unlikely);
+                const look_at = self.askAttendants();
+                const ms = (look_at -| nowNs()) / std.time.ns_per_ms;
+                wait = @min(wait, std.math.cast(c_int, ms) orelse idle_wait_ms);
+                self.multi.pollWith(self.waits.list.items, wait);
+            } else self.multi.poll(wait);
         }
         // The Browser's end: what is still driven is dropped, with no news.
-        for (self.driving.items) |ex| self.drop(ex);
-        self.driving.clearRetainingCapacity();
+        while (self.driving.items.len != 0) self.drop(self.driving.items[self.driving.items.len - 1]);
+    }
+
+    /// `ex` is attended to in this turn (`attend`): something of what that reads has changed. On this
+    /// thread alone; its agent says so by `pokeFor`.
+    pub fn lookAt(self: *NetworkThread, ex: *Exchange) void {
+        if (ex.is_looked_at or ex.number == 0) return;
+        ex.is_looked_at = true;
+        self.looks_at.append(&ex.in_looks);
+    }
+
+    /// Those whose time has come.
+    fn lookAtDue(self: *NetworkThread, now: u64) void {
+        while (self.starts.first()) |node| {
+            const ex = ofTimed(node);
+            if (ex.start_at_ns > now) break;
+            self.setTimed(ex, .no);
+            self.lookAt(ex);
+        }
+        while (self.giving_up.first()) |node| {
+            const its: *Relayed = @fieldParentPtr("in_giving_up", node);
+            if (its.give_up_at_ns.load(.acquire) > now) break;
+            const ex = its.given_up_of.?;
+            self.stayOn(its);
+            self.lookAt(ex);
+        }
+    }
+
+    /// Those that ConnectionSlots has given a slot to, or needs none for any more.
+    fn lookAtHanded(self: *NetworkThread) void {
+        const context = self.options.slots orelse return;
+        if (!context.tellHanded(self, lookAtHolder)) {
+            @branchHint(.unlikely);
+            for (self.driving.items) |ex| if (ex.slot_waiting.load(.acquire)) self.lookAt(ex);
+        }
+    }
+
+    fn lookAtHolder(self: *NetworkThread, holder: *const anyopaque) void {
+        // (One that is not driven yet hears so itself, as it is handed over.)
+        self.lookAt(@ptrCast(@alignCast(@constCast(holder))));
+    }
+
+    fn ofTimed(node: *WalkedList.Node) *Exchange {
+        return @fieldParentPtr("in_timed", node);
+    }
+
+    fn setTimed(self: *NetworkThread, ex: *Exchange, to: @FieldType(Exchange, "timed")) void {
+        if (ex.timed == to) return;
+        switch (ex.timed) {
+            .no => {},
+            .start => self.starts.remove(&ex.in_timed),
+            .throttle => self.throttles.remove(&ex.in_timed),
+            .handshake => self.handshakes.remove(&ex.in_timed),
+        }
+        ex.timed = to;
+        switch (to) {
+            .no => {},
+            .start => {
+                // (As a rule the last: a page's requests have one latency.)
+                var before = self.starts.list.last;
+                while (before) |node| : (before = node.prev) if (ofTimed(node).start_at_ns <= ex.start_at_ns) break;
+                self.starts.insertBehind(before, &ex.in_timed);
+            },
+            // Each waits as long as the others.
+            .throttle => self.throttles.append(&ex.in_timed),
+            .handshake => self.handshakes.append(&ex.in_timed),
+        }
+    }
+
+    /// `ex` is in none of the thread's lists any more.
+    fn leave(self: *NetworkThread, ex: *Exchange) void {
+        if (ex.number == 0) return;
+        ex.number = 0;
+        _ = self.driving.swapRemove(ex.index);
+        if (ex.index < self.driving.items.len) self.driving.items[ex.index].index = ex.index;
+        if (ex.is_looked_at) self.looks_at.remove(&ex.in_looks);
+        ex.is_looked_at = false;
+        if (ex.has_news) self.news.remove(&ex.in_news);
+        ex.has_news = false;
+        self.setTimed(ex, .no);
+        if (ex.relayed) |its| self.stayOn(its);
+        self.destinations.leave(&ex.place);
     }
 
     /// Drop `ex` from the thread: off the multi handle, its slot given back,
     /// its transfer destroyed, the thread's reference let go.
     fn drop(self: *NetworkThread, ex: *Exchange) void {
+        self.leave(ex);
         if (ex.in_multi) if (ex.transfer) |t| self.multi.remove(t.handle);
         ex.in_multi = false;
         ex.releaseSlot();
@@ -1459,25 +1949,24 @@ pub const NetworkThread = struct {
 
     /// Cancelled ones go; each other one is given its slot, its start, its
     /// receiving state.
-    /// Whether a cancelled transfer gave a connection slot back (its waiter
-    /// starts in this same turn).
-    fn attend(self: *NetworkThread, now: u64) bool {
-        var freed = false;
-        var i: usize = 0;
-        while (i < self.driving.items.len) {
-            const ex = self.driving.items[i];
+    fn attend(self: *NetworkThread, now: u64) void {
+        // Those that begin in one turn begin in the order that they were handed over in.
+        self.looks_at.sort(Exchange.startedBefore("in_looks"));
+        while (self.looks_at.popFirst()) |node| {
+            const ex: *Exchange = @fieldParentPtr("in_looks", node);
+            ex.is_looked_at = false;
+            self.look();
             lock(&ex.mutex);
-            const cancelled = ex.cancelled;
+            const give_up_at = if (ex.relayed) |its| its.give_up_at_ns.load(.acquire) else 0;
+            const cancelled = ex.cancelled or (give_up_at != 0 and now >= give_up_at);
             const want_receiving = !(ex.reader_paused or ex.buffer_full);
             unlock(&ex.mutex);
             if (cancelled) {
                 if (traced) log.debug("{d} dropped {x} in_curl={} waited_for_slot={}", .{ now / std.time.ns_per_ms, @intFromPtr(ex), ex.in_multi, ex.slot_waiting.load(.acquire) });
-                _ = self.driving.orderedRemove(i);
-                if (ex.network != null and !ex.slot_waiting.load(.acquire)) freed = true;
                 self.drop(ex);
                 continue;
             }
-            i += 1;
+            if (give_up_at != 0) self.giveUpLater(ex);
             if (ex.ended != null) continue;
             // Waiting for a connection slot: it starts once it holds one -
             // handed to it, the oldest waiter, when another transfer of the
@@ -1491,9 +1980,13 @@ pub const NetworkThread = struct {
                 if (ex.transfer) |t| t.queue_wait_ms = @as(f64, @floatFromInt(now -| ex.slot_wait_since_ns)) / std.time.ns_per_ms;
             }
             if (!ex.in_multi) {
-                if (ex.start_at_ns > now) continue;
-                if (ex.early != .no and self.isConnectedTo(ex)) {
+                if (ex.start_at_ns > now) {
+                    self.setTimed(ex, .start);
+                    continue;
+                }
+                if (ex.early != .no and ex.place.destination != null and ex.place.destination.?.isConnectedTo()) {
                     ex.ended = kit_curl.multi.code_ok;
+                    ex.touched();
                     continue;
                 }
                 if (self.awaitEarly(ex, now)) continue;
@@ -1526,12 +2019,21 @@ pub const NetworkThread = struct {
                     }
                 }
                 if (ex.network != null) t.raceFor(&self.session_race, ex.destination(), !ex.waits_for_session);
+                t.beginsAnew();
+                // (Before: curl may have something for it as it is added. A lookup makes no connection.)
+                if (ex.early != .lookup) ex.place.move(if (ex.waits_for_session) .waiting else .connecting);
+                if (ex.early == .connection and !ex.awaited) if (ex.place.destination) |destination| {
+                    destination.early = &ex.place;
+                };
                 if (!self.multi.add(t.handle)) {
+                    ex.place.move(.out);
                     ex.ended = kit_curl.multi.code_out_of_memory;
+                    ex.touched();
                     continue;
                 }
                 ex.in_multi = true;
                 ex.added_at_ns = now;
+                self.setTimed(ex, if (ex.waits_for_session) .throttle else .no);
                 ex.receiving = true;
                 if (traced) log.debug("{d} added {x}", .{ now / std.time.ns_per_ms, @intFromPtr(ex) });
             }
@@ -1540,17 +2042,6 @@ pub const NetworkThread = struct {
                 ex.receiving = want_receiving;
             }
         }
-        return freed;
-    }
-
-    /// Whether another transfer of the thread has a connection to the site of `ex`, or makes one: an early one would be one too many. (One that nobody uses
-    /// curl finds itself.) Chromium's pool counts the same (TransportClientSocketPool::RequestSockets: a group that has the sockets asked for makes none).
-    fn isConnectedTo(self: *const NetworkThread, ex: *const Exchange) bool {
-        for (self.driving.items) |other| {
-            if (other == ex or !other.in_multi or other.early == .lookup or other.ended != null) continue;
-            if (other.network == ex.network and std.mem.eql(u8, other.destination(), ex.destination())) return true;
-        }
-        return false;
     }
 
     /// Whether `ex`, a request, waits for the early connection to its site that is being made, which no other waits for: its own would come later. For
@@ -1560,24 +2051,73 @@ pub const NetworkThread = struct {
     fn awaitEarly(self: *NetworkThread, ex: *Exchange, now: u64) bool {
         if (ex.early != .no or ex.awaits_early) return false;
         const context = ex.network orelse return false;
-        const early = for (self.driving.items) |other| {
-            if (other.early == .connection and !other.awaited and other.in_multi and other.ended == null and other.network == ex.network and std.mem.eql(u8, other.destination(), ex.destination())) break other;
-        } else return false;
+        const destination = ex.place.destination orelse return false;
+        const early = destination.early orelse return false;
         if (context.multiplexes(ex.destination())) return false;
-        early.awaited = true;
+        destination.early = null;
+        destination.awaits_early = &ex.place;
+        Exchange.ofPlace(early).awaited = true;
         ex.awaits_early = true;
         ex.start_at_ns = now + self.options.early_wait_ns;
+        self.setTimed(ex, .start);
         return true;
     }
 
     /// The early connection `ex` is made, or cannot be: the request that waits for it goes on.
     fn earlyIsOver(self: *NetworkThread, ex: *const Exchange) void {
         if (!ex.awaited) return;
-        for (self.driving.items) |other| {
-            if (!other.awaits_early or other.in_multi or other.network != ex.network or !std.mem.eql(u8, other.destination(), ex.destination())) continue;
-            other.start_at_ns = 0;
-            return;
+        const place = (ex.place.destination orelse return).awaits_early orelse return;
+        const other = Exchange.ofPlace(place);
+        other.start_at_ns = 0;
+        self.setTimed(other, .no);
+        self.lookAt(other);
+    }
+
+    /// Debug builds, the unit tests' and the bug-finding runner's: nothing is there for a transfer that the thread has no list for.
+    /// Nothing else would find it: it would stay open for ever.
+    fn missesNone(self: *NetworkThread) void {
+        if (comptime builtin.mode != .debug) return;
+        self.checked +%= 1;
+        // (Of very many each turn would cost what the lists are there to save.)
+        if (self.driving.items.len > 256 and self.checked % 64 != 0) return;
+        invariant.assert(self.looks_at.len == 0 and self.news.len == 0, @src());
+        for (self.driving.items, 0..) |ex, index| {
+            invariant.assert(ex.index == index and ex.number != 0, @src());
+            const t = ex.transfer.?;
+            const what: []const u8 = if (ex.ended != null)
+                "it has ended"
+            else if (!ex.in_multi and !ex.slot_waiting.load(.acquire) and ex.timed != .start)
+                "it does not start"
+            else if (ex.streamed and !ex.head_published and t.headersComplete())
+                "its head has come"
+            else if (ex.streamed and ex.head_published and t.hasBody())
+                "some of its body has come"
+            else if (ex.in_multi and (ex.place.stand == .connecting or ex.place.stand == .waiting) and t.requestIsOut())
+                "its request has gone out"
+            else if (ex.in_multi and ex.timed == .no and (ex.place.stand == .connecting or ex.place.stand == .waiting) and t.tlsHandshakeDeadlineNs() != null)
+                "its handshake has begun"
+            else
+                continue;
+            log.err("a transfer would have been forgotten: {s} ({s})", .{ what, ex.destination() });
+            invariant.fail(@src(), "a transfer is in no list of its thread's");
         }
+    }
+
+    /// Its page's process has gone, and it has until `Relayed.give_up_at_ns`.
+    fn giveUpLater(self: *NetworkThread, ex: *Exchange) void {
+        const its = ex.relayed.?;
+        if (its.given_up_of != null) return;
+        its.given_up_of = ex;
+        const at = its.give_up_at_ns.load(.acquire);
+        var before = self.giving_up.list.last;
+        while (before) |node| : (before = node.prev) if (@as(*Relayed, @fieldParentPtr("in_giving_up", node)).give_up_at_ns.load(.acquire) <= at) break;
+        self.giving_up.insertBehind(before, &its.in_giving_up);
+    }
+
+    fn stayOn(self: *NetworkThread, its: *Relayed) void {
+        if (its.given_up_of == null) return;
+        its.given_up_of = null;
+        self.giving_up.remove(&its.in_giving_up);
     }
 
     /// Read what curl says ended. A connection that could not be made ends
@@ -1590,45 +2130,49 @@ pub const NetworkThread = struct {
     /// under load - 33b45908c, then 6f4faaef1 - a path no browser has.)
     fn noteEnded(self: *NetworkThread) void {
         while (self.multi.nextDone()) |done| {
-            const ex = for (self.driving.items) |e| {
-                if (e.in_multi and e.transfer != null and @as(*anyopaque, e.transfer.?.handle) == done.easy) break e;
-            } else continue;
+            const ex: *Exchange = @ptrCast(@alignCast(kit_curl.options.ownerOf(done.easy) orelse continue));
+            self.look();
             if (traced) log.debug("{d} curl ended {x} code={d}", .{ traceMs(), @intFromPtr(ex), done.result });
             self.multi.remove(done.easy);
             ex.in_multi = false;
+            ex.place.move(.out);
+            self.setTimed(ex, .no);
             // Held back by its pre-request callback to join its
             // destination's session (`SessionRace`): not an end -
             // `attend` adds it again, to wait for that connection.
-            if (ex.transfer.?.joinsSession()) continue;
+            if (ex.transfer.?.joinsSession()) {
+                self.lookAt(ex);
+                continue;
+            }
             ex.ended = done.result;
+            ex.touched();
         }
     }
 
     /// Publish what each transfer received since the last turn - its head,
-    /// its body, its end - and let go of those that ended. Whether a
-    /// connection slot came free.
-    fn publishAll(self: *NetworkThread) bool {
-        var freed = false;
-        var i: usize = 0;
-        while (i < self.driving.items.len) {
-            const ex = self.driving.items[i];
+    /// its body, its end - and let go of those that ended.
+    fn publishAll(self: *NetworkThread) void {
+        // Their agents hear of them in the order that they were handed over in.
+        self.news.sort(Exchange.startedBefore("in_news"));
+        while (self.news.popFirst()) |node| {
+            const ex: *Exchange = @fieldParentPtr("in_news", node);
+            ex.has_news = false;
+            self.look();
+            self.noteStand(ex);
             const result = self.publish(ex);
             // Its destination speaks HTTP/2 from now on: its waiters start in
             // this same turn, and its transfers still connecting become
             // streams of this connection (`joinSession`).
             if (result.multiplexed) {
-                freed = true;
                 self.joinSession(ex);
             }
             if (!result.over) {
                 if (result.news) ex.port.post(ex);
-                i += 1;
                 continue;
             }
-            _ = self.driving.orderedRemove(i);
-            if (traced) log.debug("{d} over {x}", .{ traceMs(), @intFromPtr(ex) });
             if (ex.early == .connection) self.earlyIsOver(ex);
-            if (ex.network != null) freed = true;
+            self.leave(ex);
+            if (traced) log.debug("{d} over {x}", .{ traceMs(), @intFromPtr(ex) });
             // Its connection slot goes back before its agent hears the end,
             // as a browser's socket returns to its pool before the loader
             // completes: a transfer the agent starts on hearing it finds the
@@ -1639,16 +2183,37 @@ pub const NetworkThread = struct {
             ex.transfer = null;
             ex.release();
         }
-        return freed;
+    }
+
+    /// Curl had something for `ex`: whether its request has gone out by now, and by what.
+    fn noteStand(self: *NetworkThread, ex: *Exchange) void {
+        const t = ex.transfer orelse return;
+        switch (ex.place.stand) {
+            .out, .let_go => return,
+            .connecting, .waiting => if (!t.requestIsOut()) {
+                // (One that waits for a session is let go before any handshake is too long.)
+                if (ex.timed != .throttle) self.setTimed(ex, if (t.tlsHandshakeDeadlineNs() == null) .no else .handshake);
+                return;
+            },
+            .sent, .carried => {},
+        }
+        self.setTimed(ex, .no);
+        ex.place.move(if (t.connectionSpeaksHttp2()) .carried else .sent);
     }
 
     /// Tell the agents which requests have left since the last turn. Only
     /// where one asked: an agent whose process ends (AgentFetches.sendKept).
     fn noteSent(self: *NetworkThread) void {
+        // (Before it looks: whoever asks meanwhile is looked for in the next turn.)
+        self.tells_sent.store(false, .release);
         for (self.driving.items) |ex| {
-            if (ex.early != .no or ex.sent.load(.monotonic)) continue;
+            self.look();
+            if (!ex.asked_sent.load(.acquire) or ex.sent.load(.monotonic)) continue;
             const t = ex.transfer orelse continue;
-            if (!t.requestHasLeft()) continue;
+            if (!t.requestHasLeft()) {
+                self.tells_sent.store(true, .release);
+                continue;
+            }
             ex.sent.store(true, .release);
             ex.port.post(ex);
         }
@@ -1680,23 +2245,34 @@ pub const NetworkThread = struct {
     /// for a session is left (it will be one), and so is one whose request
     /// went out: it has its connection.
     fn joinSession(self: *NetworkThread, winner: *Exchange) void {
-        const destination = winner.destination();
-        for (self.driving.items) |ex| {
-            // A transfer waiting for a session is left - curl gives it the
-            // first connection that can carry it - but the one making the
-            // connection the others waited on (`makes_connection`), whose
-            // own connection curl keeps it on: Chromium's blocking request
-            // takes the session too (UpdatePendingRequests hands it to every
-            // request of the key) and its ConnectJob goes.
-            if (ex == winner or !ex.in_multi or ex.ended != null) continue;
-            if (ex.waits_for_session and !ex.makes_connection) continue;
-            if (ex.network != winner.network or !std.mem.eql(u8, ex.destination(), destination)) continue;
-            const t = ex.transfer orelse continue;
-            if (t.requestsSent() != 0) continue;
-            if (traced) log.debug("{d} joins the session {x}", .{ traceMs(), @intFromPtr(ex) });
-            self.multi.remove(t.handle);
-            ex.in_multi = false;
+        const destination = winner.place.destination orelse return;
+        var walk: WalkedList.Walk = undefined;
+        destination.connecting.begin(&walk);
+        while (walk.next()) |node| self.takeOffFor(winner, Exchange.ofPlace(Place.of(node)));
+        walk.end();
+        // A transfer waiting for a session is left - curl gives it the
+        // first connection that can carry it - but the one making the
+        // connection the others waited on (`makes_connection`), whose
+        // own connection curl keeps it on: Chromium's blocking request
+        // takes the session too (UpdatePendingRequests hands it to every
+        // request of the key) and its ConnectJob goes. (It was the first of them.)
+        if (destination.waiting.first()) |node| {
+            const ex = Exchange.ofPlace(Place.of(node));
+            if (ex.makes_connection) self.takeOffFor(winner, ex);
         }
+    }
+
+    fn takeOffFor(self: *NetworkThread, winner: *Exchange, ex: *Exchange) void {
+        self.look();
+        const t = ex.transfer orelse return;
+        // (One that went out in this turn has a connection, whether the thread has heard of it yet.)
+        if (ex == winner or !ex.in_multi or t.requestIsOut()) return;
+        if (traced) log.debug("{d} joins the session {x}", .{ traceMs(), @intFromPtr(ex) });
+        self.multi.remove(t.handle);
+        ex.in_multi = false;
+        ex.place.move(.out);
+        self.setTimed(ex, .no);
+        self.lookAt(ex);
     }
 
     /// Chromium holds a job for a server it believes speaks HTTP/2 at most
@@ -1714,56 +2290,38 @@ pub const NetworkThread = struct {
     /// Whether any was taken off.
     fn endThrottles(self: *NetworkThread, now: u64) bool {
         var any = false;
-        for (self.driving.items, 0..) |ex, index| {
-            if (!ex.in_multi or !ex.waits_for_session or ex.throttle_over or ex.ended != null) continue;
-            if (now -| ex.added_at_ns < session_wait_ns) continue;
-            const t = ex.transfer orelse continue;
-            if (t.requestsSent() != 0) {
-                ex.throttle_over = true;
-                continue;
-            }
+        while (self.throttles.first()) |node| {
+            const ex = ofTimed(node);
+            if (now -| ex.added_at_ns < session_wait_ns) break;
+            self.look();
+            const t = ex.transfer.?;
+            // From here on its handshake is what ends its wait, if there is one.
+            self.setTimed(ex, if (t.tlsHandshakeDeadlineNs() == null) .no else .handshake);
+            ex.throttle_over = true;
+            const destination = ex.place.destination orelse continue;
             // The first of its destination's waiters is the one whose
             // connection the others wait on (curl gives a PIPEWAIT transfer
             // that finds no connection a new one; `attend` adds them in this
             // order): it keeps making it, as Chromium's blocking request
             // does (SpdySessionPool::RequestSession's
             // is_blocking_request_for_session).
-            const maker = for (self.driving.items[0..index]) |other| {
-                if (other.in_multi and other.waits_for_session and other.ended == null and other.network == ex.network and
-                    std.mem.eql(u8, other.destination(), ex.destination())) break false;
-            } else true;
-            if (maker) {
-                ex.throttle_over = true;
+            if (destination.isFirstToWait(&ex.place)) {
                 ex.makes_connection = true;
                 continue;
             }
             // Its destination's connections: one already carries HTTP/2 -
             // the transfer waits for a stream of it, as Chromium queues
             // streams past a session's limit (SpdySession::
-            // pending_create_stream_queues_) - or count those being made.
-            var connecting: usize = 1; // the one the waiters wait on
-            var carries_http2 = false;
-            for (self.driving.items) |other| {
-                if (other == ex or !other.in_multi or other.ended != null) continue;
-                if (other.network != ex.network or !std.mem.eql(u8, other.destination(), ex.destination())) continue;
-                const ot = other.transfer orelse continue;
-                if (ot.requestsSent() != 0 and ot.connectionSpeaksHttp2()) {
-                    carries_http2 = true;
-                    break;
-                }
-                if (ot.requestsSent() == 0 and !other.waits_for_session) connecting += 1;
-            }
-            // And those this pass already let go, which connect when added
-            // again.
-            for (self.driving.items) |other| {
-                if (other != ex and !other.in_multi and other.throttle_over and other.ended == null and other.transfer != null and
-                    other.network == ex.network and std.mem.eql(u8, other.destination(), ex.destination())) connecting += 1;
-            }
-            ex.throttle_over = true;
-            if (carries_http2 or connecting >= network_context.max_connections_per_host) continue;
+            // pending_create_stream_queues_) - or count those being made: the
+            // one that the waiters wait on, and those of transfers that make
+            // their own, the ones that this pass has let go among them.
+            if (destination.carried != 0 or 1 + destination.beingMade() >= network_context.max_connections_per_host) continue;
             if (traced) log.debug("{d} throttle over {x}", .{ now / std.time.ns_per_ms, @intFromPtr(ex) });
             self.multi.remove(t.handle);
             ex.in_multi = false;
+            self.setTimed(ex, .no);
+            ex.place.move(.let_go);
+            self.lookAt(ex);
             any = true;
         }
         return any;
@@ -1819,18 +2377,19 @@ pub const NetworkThread = struct {
                     news = true;
                 }
             }
-            if (!over and ex.head_published and t.bodyReceived().len > 0) {
+            if (!over and ex.head_published and t.hasBody()) {
                 // Read under the lock: the agent clears it when it takes the
                 // body.
                 var full = false;
                 lock(&ex.mutex);
                 if (ex.cancelled) {
                     t.consumeBody();
-                } else if (ex.body.ensureUnusedCapacity(ex.allocator, 1)) |_| {
-                    // The transfer's buffer moves here whole, and the transfer
-                    // goes on in one the agent has handed on (or a new one).
-                    var next = ex.spare.pop() orelse Exchange.Bytes.empty;
-                    ex.spare_capacity -= next.capacity;
+                } else if (ex.body.ensureUnusedCapacity(ex.allocator, t.bodyBuffers())) |_| {
+                    // The transfer's buffers move here whole, and the transfer
+                    // goes on in those that the agent has handed on (or a new one).
+                    const brought = t.takeBody(&ex.body, &ex.spare);
+                    ex.spare_capacity = 0;
+                    for (ex.spare.items) |b| ex.spare_capacity += b.capacity;
                     // A new one, for a body still arriving, starts at the size of
                     // what the last perform brought (at most a piece), so that a
                     // stream's seldom grows (each growth a copy) and a small
@@ -1838,13 +2397,8 @@ pub const NetworkThread = struct {
                     // response read fetch.loopback-small's instructions 1.065
                     // (costpair-be6cf4db0-fetch) against 1.044 without one. A
                     // transfer that is over needs none.
-                    if (next.capacity == 0 and ex.ended == null) {
-                        const want = std.math.ceilPowerOfTwo(usize, t.bodyReceived().len) catch NetworkScheduler.delivery_piece;
-                        next.ensureTotalCapacityPrecise(ex.allocator, @min(want, NetworkScheduler.delivery_piece)) catch {};
-                    }
-                    const filled = t.takeBody(next);
-                    ex.body.appendAssumeCapacity(filled);
-                    ex.body_len += filled.items.len;
+                    if (ex.ended == null) t.makeRoom(std.math.ceilPowerOfTwo(usize, brought) catch NetworkScheduler.delivery_piece);
+                    ex.body_len += brought;
                     ex.encoded = t.encodedBodyBytes();
                     if (ex.body_len >= max_buffered) ex.buffer_full = true;
                     full = ex.buffer_full;
@@ -1896,28 +2450,22 @@ pub const NetworkThread = struct {
             const due = tidier.due_ns.load(.acquire);
             if (due != Tidier.never) wait = due -| now;
         }
-        for (self.driving.items) |ex| {
-            // A wait for a session ends at its throttle (`endThrottles`).
-            if (ex.in_multi and ex.waits_for_session and !ex.throttle_over and ex.ended == null) {
-                wait = @min(wait, (ex.added_at_ns + session_wait_ns) -| now);
-                continue;
-            }
-            // A TLS handshake under way ends at its own cap (Chrome's
-            // kSSLHandshakeTimeout: backend.tls_handshake_cap_ms), which
-            // curl knows nothing of: its next timer is the connect cap,
-            // minutes away. The progress callback ends the handshake in the
-            // perform after this wait (Transfer.tlsHandshakeDeadlineNs) - a
-            // wait of at least `handshake_check_floor_ns`, so that a
-            // deadline already past is never a busy loop.
-            if (ex.in_multi and ex.ended == null) {
-                if (ex.transfer) |transfer| if (transfer.tlsHandshakeDeadlineNs()) |deadline| {
-                    wait = @min(wait, @max(deadline -| now, handshake_check_floor_ns));
-                };
-                continue;
-            }
-            if (ex.in_multi or ex.ended != null or ex.slot_waiting.load(.acquire)) continue;
-            if (ex.start_at_ns == 0) continue;
-            wait = @min(wait, ex.start_at_ns -| now);
+        if (self.giving_up.first()) |node| wait = @min(wait, @as(*Relayed, @fieldParentPtr("in_giving_up", node)).give_up_at_ns.load(.acquire) -| now);
+        // A wait for a session ends at its throttle (`endThrottles`).
+        if (self.throttles.first()) |node| wait = @min(wait, (ofTimed(node).added_at_ns + session_wait_ns) -| now);
+        if (self.starts.first()) |node| wait = @min(wait, ofTimed(node).start_at_ns -| now);
+        // A TLS handshake under way ends at its own cap (Chrome's
+        // kSSLHandshakeTimeout: backend.tls_handshake_cap_ms), which
+        // curl knows nothing of: its next timer is the connect cap,
+        // minutes away. The progress callback ends the handshake in the
+        // perform after this wait (Transfer.tlsHandshakeDeadlineNs) - a
+        // wait of at least `handshake_check_floor_ns`, so that a
+        // deadline already past is never a busy loop.
+        var node = self.handshakes.first();
+        while (node) |its| : (node = its.next) {
+            self.look();
+            const deadline = ofTimed(its).transfer.?.tlsHandshakeDeadlineNs() orelse continue;
+            wait = @min(wait, @max(deadline -| now, handshake_check_floor_ns));
         }
         if (wait == std.math.maxInt(u64)) return idle_wait_ms;
         const ms = (wait + std.time.ns_per_ms - 1) / std.time.ns_per_ms;

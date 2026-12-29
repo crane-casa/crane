@@ -71,6 +71,7 @@ const IDBKey = @import("key.zig").IDBKey;
 const max_nesting = @import("key.zig").max_nesting;
 const sequence_mod = @import("../sequence.zig");
 const server_mod = @import("server.zig");
+const away_mod = @import("away.zig");
 const Changes = @import("changes.zig").Changes;
 
 pub const store_name = "indexeddb";
@@ -473,6 +474,9 @@ pub const BackingStore = struct {
     /// at Browser.init, before any realm). Null - no profile directory, or no
     /// Browser - commits are written on the committing thread.
     sequence: ?*sequence_mod.StorageSequence = null,
+    /// In a page's process (GitHub #691): the browser, which has the store.
+    /// BORROWED (`DatabaseChannel.serve`, before any realm).
+    away: ?@import("ipc").Only(*away_mod.DatabaseChannel) = null,
     /// The store's log has grown large, and transactions that read hold it
     /// (platform.compactStore): each lets go of its snapshot after every
     /// read, until the log was emptied (GitHub #1902).
@@ -506,6 +510,20 @@ pub const BackingStore = struct {
 
     fn open(self: *BackingStore) platform.StoreError!*platform.Store {
         return platform.openStore(self.browser, platform.Str.from(store_name), .{});
+    }
+
+    /// Whether a commit is written elsewhere than on its thread, as a job
+    /// (`CommitJob`).
+    pub fn writesLater(self: *const BackingStore) bool {
+        return self.sequence != null or self.away != null;
+    }
+
+    /// `begin` for the transaction that the server has as `id`.
+    pub fn beginFor(self: *BackingStore, id: server_mod.Id) platform.StoreError!*Transaction {
+        const away = self.away orelse return self.begin();
+        const transaction = try self.allocator.create(Transaction);
+        transaction.* = .{ .backing = self, .store = null, .reads = .{ .channel = away, .transaction = id } };
+        return transaction;
     }
 
     /// A transaction, whose snapshot is taken at its first read.
@@ -637,6 +655,8 @@ pub const CommitJob = struct {
     changes: std.ArrayListUnmanaged(Change) = .empty,
     /// The transaction's (`Transaction.revoked`), which waits for the job.
     revoked: ?*const std.atomic.Value(bool) = null,
+    /// In a page's process: whose batch it is there, for the browser to write.
+    transaction: ?server_mod.Id = null,
     /// Written by the sequence before `done` is set; read after it.
     result: platform.StoreError!void = {},
     done: sequence_mod.Done = .{},
@@ -668,6 +688,7 @@ pub const CommitJob = struct {
     /// server's: a stopped sequence drops it here, and the drop lets go of
     /// its hold). The job is the sequence's and its waiter's from here.
     pub fn post(self: *CommitJob) void {
+        if (self.transaction) |transaction| if (self.backing.away) |away| return away.write(self, transaction);
         self.backing.sequence.?.post(&self.job);
     }
 
@@ -725,6 +746,13 @@ pub const CommitJob = struct {
     fn run(job: *sequence_mod.Job) void {
         const self: *CommitJob = @fieldParentPtr("job", job);
         self.result = self.backing.apply(self.ranges.items, self.changes.items, self.revoked);
+        self.finish();
+    }
+
+    /// The browser has written it, or not: on the channel's reading thread, or
+    /// where nothing was asked, on the poster's.
+    pub fn settle(self: *CommitJob, result: platform.StoreError!void) void {
+        self.result = result;
         self.finish();
     }
 
@@ -826,7 +854,10 @@ pub const Bounds = struct {
 /// changes over it (LevelDBTransaction).
 pub const Transaction = struct {
     backing: *BackingStore,
-    store: *platform.Store,
+    /// Null in a page's process, whose reads are the browser's.
+    store: ?*platform.Store,
+    /// In a page's process: its snapshot.
+    reads: ?@import("ipc").Only(away_mod.DatabaseChannel.Reads) = null,
     /// Taken at the first read (`view`), and ended as the commit begins:
     /// nothing is read after that, and what the commit writes is copied from
     /// the store's log at once only if nobody reads from it (GitHub #1902).
@@ -874,13 +905,13 @@ pub const Transaction = struct {
         for (&self.scratch) |*slot_buffer| slot_buffer.deinit(allocator);
         self.rest();
         self.endSnapshot();
-        platform.closeStore(self.store);
+        if (self.store) |store| platform.closeStore(store);
         allocator.destroy(self);
     }
 
     /// The snapshot, for a read.
     pub fn view(self: *Transaction) platform.StoreError!*platform.StoreTransaction {
-        if (self.snapshot == null) self.snapshot = try platform.beginTransaction(self.store, .read);
+        if (self.snapshot == null) self.snapshot = try platform.beginTransaction(self.store.?, .read);
         return self.snapshot.?;
     }
 
@@ -937,7 +968,7 @@ pub const Transaction = struct {
     /// `hold` is held until then. The snapshot ends. Takes `notify` whatever happens. The job's waiter reference is the
     /// caller's.
     pub fn prepareCommit(self: *Transaction, notify: ?server_mod.Endpoint, hold: ?CommitJob.Hold) Allocator.Error!*CommitJob {
-        invariant.assert(self.backing.sequence != null, @src());
+        invariant.assert(self.backing.writesLater(), @src());
         self.endSnapshot();
         errdefer if (notify) |endpoint| {
             var owned = endpoint;
@@ -946,7 +977,7 @@ pub const Transaction = struct {
         const allocator = self.backing.allocator;
         const job = try allocator.create(CommitJob);
         errdefer allocator.destroy(job);
-        job.* = .{ .backing = self.backing, .ranges = self.ranges, .changes = try self.changes.take(allocator), .revoked = self.revoked, .notify = notify, .hold = hold };
+        job.* = .{ .backing = self.backing, .ranges = self.ranges, .changes = try self.changes.take(allocator), .revoked = self.revoked, .transaction = if (self.reads) |reads| reads.transaction else null, .notify = notify, .hold = hold };
         self.ranges = .empty;
         return job;
     }
@@ -1002,6 +1033,7 @@ pub const Transaction = struct {
             return try allocator.dupe(u8, value);
         }
         if (self.hidden(key)) return null;
+        if (self.reads) |reads| return reads.get(allocator, key);
         defer self.rest();
         return platform.storeGet(try self.view(), allocator, platform.Bytes.from(key));
     }
@@ -1019,15 +1051,28 @@ pub const Transaction = struct {
     pub fn first(self: *Transaction, allocator: Allocator, bounds: Bounds, direction: Direction) platform.StoreError!?Entry {
         var walk = try self.iterate(bounds, direction);
         defer walk.close();
+        // (One of them is wanted.)
+        if (walk.far) |far| far.most = 1;
         return walk.next(allocator);
     }
 
     /// Walk the merged view over `bounds` in `direction`. Close it before
     /// the transaction changes.
     pub fn iterate(self: *Transaction, bounds: Bounds, direction: Direction) platform.StoreError!Iterator {
+        if (self.reads) |reads| return self.iterateFar(reads, bounds, direction);
         const cursor = try platform.openCursor(try self.view(), bounds.platformRange(), if (direction == .forward) .forward else .reverse);
         self.walks += 1;
         var iterator: Iterator = .{ .transaction = self, .bounds = bounds, .direction = direction, .cursor = cursor };
+        iterator.change_at = iterator.firstChange();
+        return iterator;
+    }
+
+    /// `iterate` in a page's process.
+    noinline fn iterateFar(self: *Transaction, reads: away_mod.DatabaseChannel.Reads, bounds: Bounds, direction: Direction) platform.StoreError!Iterator {
+        const walk = try self.backing.allocator.create(away_mod.DatabaseChannel.Walk);
+        walk.* = .init(reads, bounds, direction);
+        self.walks += 1;
+        var iterator: Iterator = .{ .transaction = self, .bounds = bounds, .direction = direction, .cursor = undefined, .far = walk };
         iterator.change_at = iterator.firstChange();
         return iterator;
     }
@@ -1038,6 +1083,7 @@ pub const Transaction = struct {
         transaction: *Transaction,
         bounds: Bounds,
         direction: Direction,
+        /// The snapshot's, but where `far` is.
         cursor: *platform.StoreCursor,
         /// The snapshot's next entry, read ahead. OWNED (`held_allocator`).
         held: ?platform.KeyValue = null,
@@ -1045,10 +1091,15 @@ pub const Transaction = struct {
         snapshot_done: bool = false,
         /// The next change to look at is behind it (forward) or before it.
         change_at: Changes.Place = .{},
+        /// In a page's process: the browser's snapshot, walked. OWNED (`gpa`).
+        far: ?@import("ipc").Only(*away_mod.DatabaseChannel.Walk) = null,
 
         pub fn close(self: *Iterator) void {
             self.dropHeld();
-            platform.closeCursor(self.cursor);
+            if (self.far) |walk| {
+                walk.close();
+                self.transaction.backing.allocator.destroy(walk);
+            } else platform.closeCursor(self.cursor);
             self.transaction.walks -= 1;
             self.transaction.rest();
         }
@@ -1106,6 +1157,19 @@ pub const Transaction = struct {
             return kv;
         }
 
+        /// `peekSnapshot` in a page's process.
+        noinline fn peekFar(self: *Iterator, walk: *away_mod.DatabaseChannel.Walk, allocator: Allocator) platform.StoreError!?platform.KeyValue {
+            if (self.held) |kv| return kv;
+            if (self.snapshot_done) return null;
+            const kv = (try walk.next(allocator)) orelse {
+                self.snapshot_done = true;
+                return null;
+            };
+            self.held = kv;
+            self.held_allocator = allocator;
+            return kv;
+        }
+
         /// Whether `a` comes before `b` in the walk's direction.
         fn before(self: *const Iterator, a: []const u8, b: []const u8) bool {
             const order = std.mem.order(u8, a, b);
@@ -1117,7 +1181,7 @@ pub const Transaction = struct {
         pub fn next(self: *Iterator, allocator: Allocator) platform.StoreError!?Entry {
             while (true) {
                 const from_change = self.peekChange();
-                const from_snapshot = try self.peekSnapshot(allocator);
+                const from_snapshot = if (self.far) |walk| try self.peekFar(walk, allocator) else try self.peekSnapshot(allocator);
                 if (from_change == null and from_snapshot == null) return null;
                 const take_change = if (from_change) |c| if (from_snapshot) |s| !self.before(s.key.slice(), c.key) else true else false;
                 if (take_change) {

@@ -18,6 +18,8 @@ const ids = @import("ids.zig");
 const targets = @import("targets.zig");
 const host_bridge = @import("host_bridge.zig");
 const browser_side = @import("browser_side.zig");
+const messages = @import("renderer_messages.zig");
+const RemoteRenderer = @import("remote_renderer.zig").RemoteRenderer;
 const server_mod = @import("server.zig");
 const Server = server_mod.Server;
 const Session = targets.Session;
@@ -90,11 +92,11 @@ pub const BrowserDomain = struct {
         return .{};
     }
 
-    /// Answered, then the embedder ends (browser_handler.cc Close: replies,
-    /// then closes every window and exits).
+    /// Answered, then every page closes and the embedder ends (browser_handler.cc
+    /// Close: replies, then closes every window and exits).
     pub fn close(session: *Session, _: B.close.Params, reply: Reply(B.close)) !void {
         reply.ok(.{});
-        serverOf(session).requestClose();
+        serverOf(session).sayFarewell(null, null);
     }
 
     pub const setDownloadBehavior = @import("domains/downloads.zig").setDownloadBehavior;
@@ -177,7 +179,7 @@ pub const BrowserDomain = struct {
 
 /// Browser thread: a Browser.* window command for a tab - its bounds read,
 /// or changed - answered from there.
-const WindowTask = struct {
+pub const WindowTask = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
     window_id: i64,
@@ -186,7 +188,7 @@ const WindowTask = struct {
 
     const viewport = @import("browser").viewport;
 
-    const Answer = union(enum) {
+    pub const Answer = union(enum) {
         get_for_target: Reply(B.getWindowForTarget),
         get_bounds: Reply(B.getWindowBounds),
         set: Reply(B.setWindowBounds),
@@ -201,8 +203,34 @@ const WindowTask = struct {
 
     fn post(target: *targets.Target, reply: Answer, change: viewport.WindowChange) !void {
         const side = target.context.side;
+        if (side.remote) |remote| return ask(remote, target, reply, change);
+        return postTo(side, target.tab, target.window_id, reply, change);
+    }
+
+    /// The page's process reads or changes the window, and answers.
+    fn ask(remote: *RemoteRenderer, target: *targets.Target, reply: Answer, change: viewport.WindowChange) void {
+        switch (reply) {
+            .set_contents => |c| askWith(remote, target, c.reply, .{ .set_contents = .{ .width = c.width, .height = c.height } }),
+            .set => |r| askWith(remote, target, r, .{ .set = change }),
+            .get_for_target => |r| askWith(remote, target, r, .get_for_target),
+            .get_bounds => |r| askWith(remote, target, r, .get_bounds),
+        }
+    }
+
+    fn askWith(remote: *RemoteRenderer, target: *targets.Target, reply: anytype, what: messages.ToPage.Window) void {
+        const answer = remote.answerFor(reply) catch return reply.fail(.internal_error, "Out of memory");
+        remote.tell(.{ .window = .{ .answer = answer, .tab = target.tab, .window_id = target.window_id, .what = what } }) catch {
+            remote.forgetAnswer(answer);
+            return reply.fail(.server_error, "Browser window not found");
+        };
+        reply.drop();
+    }
+
+    /// In the process that has the Browser: on its thread, the window is read or changed and the
+    /// command answered.
+    pub fn postTo(side: *browser_side.BrowserSide, tab: host_bridge.TabId, window_id: i64, reply: Answer, change: viewport.WindowChange) !void {
         const task = try side.allocator.create(WindowTask);
-        task.* = .{ .side = side.retain(), .tab = target.tab, .window_id = target.window_id, .change = change, .reply = reply };
+        task.* = .{ .side = side.retain(), .tab = tab, .window_id = window_id, .change = change, .reply = reply };
         // A Browser that is gone - a crashed tab's (GH #420) - drops the
         // task, which answers and frees it: nothing more to answer or undo
         // here (an errdefer freed it a second time, and the dispatcher
@@ -305,8 +333,10 @@ pub const TargetDomain = struct {
         const server = serverOf(session);
         if (session.discover) |*f| f.deinit(server.allocator);
         session.discover = null;
+        defer server.updateDiscovered();
         if (!params.discover) return .{};
         session.discover = try targets.Filter.fromParams(server.allocator, params.filter);
+        if (session.discover.?.matches(.browser)) session.emit(T.targetCreated, .{ .targetInfo = server.browserInfo() });
         for (server.target_list.items) |t| {
             if (session.discover.?.matches(t.type)) session.emit(T.targetCreated, .{ .targetInfo = targets.targetInfo(t) });
         }
@@ -388,19 +418,10 @@ pub const TargetDomain = struct {
 
     pub fn getTargetInfo(session: *Session, params: T.getTargetInfo.Params) !T.getTargetInfo.Result {
         const server = serverOf(session);
-        if (params.targetId == null and session.target == null) {
-            // The browser target (TargetHandler::GetTargetInfo with no id
-            // on the browser session).
-            return .{ .targetInfo = .{
-                .targetId = server.browser_id.slice(),
-                .type = "browser",
-                .title = "",
-                .url = "",
-                .attached = true,
-                .canAccessOpener = false,
-            } };
-        }
-        const target = try targetOrOwn(session, params.targetId);
+        // With no id on the browser session it is the browser's (TargetHandler::GetTargetInfo).
+        const id = params.targetId orelse (session.target orelse return .{ .targetInfo = server.browserInfo() }).id.slice();
+        if (server.browser_id.eql(id)) return .{ .targetInfo = server.browserInfo() };
+        const target = server.findTarget(id) orelse return session.failWithCode(.invalid_params, "No target with given id found");
         return .{ .targetInfo = targets.targetInfo(target) };
     }
 
@@ -456,6 +477,8 @@ pub const TargetDomain = struct {
     /// targetDestroyed follows.
     pub fn closeTarget(session: *Session, params: T.closeTarget.Params) !T.closeTarget.Result {
         const server = serverOf(session);
+        // The browser is closed by Browser.close.
+        if (server.browser_id.eql(params.targetId)) return session.failWithCode(.invalid_params, "Specified target doesn't support closing");
         const target = server.findTarget(params.targetId) orelse return session.failWithCode(.invalid_params, "No target with given id found");
         // A worker is no tab (Chrome 157, tmp/probes/cdpworker1/
         // result-chrome-1.txt; ruling cdpworker1-13): a dedicated worker's
@@ -467,61 +490,13 @@ pub const TargetDomain = struct {
             relay.closeWorker();
             return .{ .success = true };
         }
-        // A tab not made yet (createTarget while its Browser was busy): it
-        // is never reported (GH #130), and its close follows its making on
-        // the Browser's thread, in order - so it is closed whatever runs
-        // between, a server's stop included (GH #199: posted later, from
-        // CreatedTab, it could come after the context's uninstall).
-        const page = if (target.type == .tab) (target.partner orelse target) else target;
-        // A crashed tab (GH #418): its renderer is gone, so nothing is left
-        // to close on a Browser thread - the target goes now, its sessions'
-        // detachedFromTarget and the discoverers' targetDestroyed, as Chrome
-        // closes a crashed tab's target (tmp/oom418-probe
-        // result-chrome-attach.txt: {success: true}, then those events).
-        if (page.crashed) {
-            server.removeTarget(page, true);
-            return .{ .success = true };
-        }
-        if (page.pending != null) {
-            // Read before the cancel: it removes (frees) the target.
-            const side = page.context.side;
-            const tab = page.tab;
-            server.cancelPendingTab(page);
-            CloseTabTask.post(side, tab);
-            return .{ .success = true };
-        }
-        // Chrome ends the target's renderer, its running script included:
-        // answered at once, its targetDestroyed ~0.5 s later while its
-        // script looped (tmp/probes/hungtab/result-chrome-2.txt). Here every
-        // tab of a Browser shares its thread, so what the tab holds the
-        // thread in goes first - a blocking fetch its sessions' Fetch
-        // holds, a dialog open in it, the script it runs now
-        // (host_bridge.abortTabScript: its own, never another tab's) - and
-        // then it closes (GH #130).
-        //
-        // The close goes at the Browser loop's next task boundary
-        // (BrowserHost.postUrgent): none of the tab's queued tasks or due
-        // timers runs ahead of it, as none runs once Chrome has ended the
-        // tab's frame. As an ordinary command it waited for the next turn,
-        // behind the tab's queued tasks and every due timer of the turn's
-        // timer step - 0.75 s for a page of 20 busy intervals, 6 to 13 s on
-        // live sites, while every other tab of the Browser waited too (GH
-        // #417; tests/devtools/cdp417_closed_tab_timers_test.zig). It is
-        // posted before the abort, so the boundary that follows the stopped
-        // script finds it.
-        const side = target.context.side;
-        server.markClosing(target.context, target.tab);
-        server.releaseBlockingHolds(target.context, target.tab);
-        _ = host_bridge.answerUserPrompt(side.host, target.tab, false, "");
-        browser_side.TabClosesTask.post(side, target.tab);
-        CloseTabTask.postAt(side, target.tab, .task_boundary, false);
-        host_bridge.abortTabScript(side.host, target.tab);
-        server.watchAbort(target.context, target.tab);
+        closePage(server, target);
         return .{ .success = true };
     }
 
     pub fn activateTarget(session: *Session, params: T.activateTarget.Params) !T.activateTarget.Result {
         const server = serverOf(session);
+        if (server.browser_id.eql(params.targetId)) return .{};
         const target = server.findTarget(params.targetId) orelse return session.failWithCode(.invalid_params, "No target with given id found");
         // A worker is no tab to bring to the front: answered, nothing done
         // (Chrome 157: result-chrome-1.txt).
@@ -540,6 +515,7 @@ pub const TargetDomain = struct {
     pub fn attachToTarget(session: *Session, params: T.attachToTarget.Params, reply: Reply(T.attachToTarget)) !void {
         const server = serverOf(session);
         if (!(params.flatten orelse false)) return session.fail("Only flatten mode is supported");
+        if (server.browser_id.eql(params.targetId)) return reply.ok(.{ .sessionId = (try server.attachBrowserSession(session)).id.slice() });
         const target = server.findTarget(params.targetId) orelse return session.failWithCode(.invalid_params, "No target with given id found");
         const attached = try server.announce(session, target, false);
         reply.ok(.{ .sessionId = attached.id.slice() });
@@ -559,7 +535,8 @@ pub const TargetDomain = struct {
             if (params.sessionId) |id| break :blk server.findSession(session.connection_id, id);
             if (params.targetId) |id| {
                 for (server.sessions.items) |s| {
-                    if (s.connection_id == session.connection_id and !s.implicit and s.target != null and s.target.?.id.eql(id)) break :blk s;
+                    const on = if (s.target) |target| &target.id else &server.browser_id;
+                    if (s.connection_id == session.connection_id and !s.implicit and on.eql(id)) break :blk s;
                 }
             }
             break :blk null;
@@ -600,10 +577,10 @@ pub const TargetDomain = struct {
         // (Server.retireIfUnused, GH #196), as Chrome keeps an off-the-record
         // context's state in its BrowserContext, never in a renderer. The
         // server's reference, let go with the context.
-        const limit = host_bridge.RendererPool.limitOf(server.options.renderer_limit);
+        const limit = server.rendererLimit();
         // Its testing APIs are the console's (GitHub #601): the Profile's
         // workers serve the context's Browsers, made from the same config.
-        const profile: ?*host_bridge.Profile = try host_bridge.Profile.create(server.allocator, .{ .enable_test_utils = config.enable_test_utils });
+        const profile: ?*host_bridge.Profile = try host_bridge.Profile.create(server.allocator, .{ .enable_test_utils = config.enable_test_utils, .send_wait_ms = config.send_wait_ms });
         var profile_kept = false;
         defer if (!profile_kept) if (profile) |p| p.release();
         config.profile = profile;
@@ -611,11 +588,15 @@ pub const TargetDomain = struct {
         // TargetHandler::CreateBrowserContext makes an off-the-record profile
         // with no window - Playwright's newContext, then its createTarget).
         config.first_page = false;
-        const host = host_bridge.BrowserHost.start(server.allocator, config) catch |err| {
+        const remote = server.options.page_processes != null;
+        const host = if (remote) undefined else host_bridge.BrowserHost.start(server.allocator, config) catch |err| {
             log.warn("devtools: a browser context could not start: {t}", .{err});
             return session.fail("Failed to create browser context");
         };
-        const context = server.addContext(host, true) catch |err| {
+        const context = if (remote) server.addRemoteContext(null, config) catch |err| {
+            log.warn("devtools: a browser context's process could not start: {t}", .{err});
+            return session.fail("Failed to create browser context");
+        } else server.addContext(host, true) catch |err| {
             host.stop();
             return err;
         };
@@ -646,16 +627,14 @@ pub const TargetDomain = struct {
         // The default context's renderer is the server's own once it was
         // revived after a crash (GH #420): asked by identity, not `owned`.
         if (context == server.default_context) return session.fail("Default context cannot be disposed");
-        server.disposeContext(context);
-        // A session of the context's own pages or workers goes with this command.
-        if (server.running_detached) return reply.ok(.{});
-        server.answerWhenEnded(context, reply);
+        // (A session of the context's own pages or workers goes with this command.)
+        server.sayFarewell(context, .{ .reply = reply, .of = if (session.target) |target| (if (target.context.group() == context) session else null) else null });
     }
 
     pub fn getBrowserContexts(session: *Session, _: T.getBrowserContexts.Params) !T.getBrowserContexts.Result {
         const server = serverOf(session);
         var list: std.ArrayList([]const u8) = .empty;
-        for (server.contexts.items) |c| if (c != server.default_context and !c.disposed and c.primary == null) try list.append(session.arena.?, c.id.slice());
+        for (server.contexts.items) |c| if (c != server.default_context and !c.disposed and !c.leaves and c.primary == null) try list.append(session.arena.?, c.id.slice());
         return .{ .browserContextIds = list.items, .defaultBrowserContextId = server.default_context.?.id.slice() };
     }
 
@@ -754,6 +733,18 @@ const CreateTabTask = struct {
     fn post(server: *Server, context: *targets.Context, url: []const u8, background: bool, hold: bool, tab: host_bridge.TabId, history: ?host_bridge.Browser.SavedHistory, current: host_bridge.Browser.RestoreCurrent) error{ OutOfMemory, BrowserGone }!void {
         const side = context.side;
         var owned_history = history;
+        if (side.remote) |remote| {
+            defer if (owned_history) |*h| h.deinit(side.allocator);
+            var arena_state: std.heap.ArenaAllocator = .init(side.allocator);
+            defer arena_state.deinit();
+            return remote.makeTab(.{
+                .tab = tab,
+                .url = url,
+                .background = background,
+                .hold = hold,
+                .restores = if (owned_history) |*h| .{ .history = try h.describe(arena_state.allocator()), .current = current } else null,
+            });
+        }
         const task = side.allocator.create(CreateTabTask) catch |err| {
             if (owned_history) |*h| h.deinit(side.allocator);
             return err;
@@ -820,7 +811,7 @@ const CreateTabTask = struct {
 /// (Server.addTab). Cancelled meanwhile (closeTarget), the tab goes
 /// unreported: closeTarget's close follows its making. Not made, its
 /// pending target goes.
-const CreatedTab = struct {
+pub const CreatedTab = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
     made: ?host_bridge.TabId,
@@ -860,8 +851,15 @@ pub const CloseTabTask = struct {
     tab: host_bridge.TabId,
     /// Whether its documents are asked first (beforeunload).
     prompt_unload: bool = false,
+    departs: browser_side.Departure = .{},
+    after: ?After = null,
 
-    fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+    /// Run on the same thread once the tab has closed, or stays for its user; `drop` instead where
+    /// the thread's Browser has ended.
+    pub const After = struct { context: ?*anyopaque, run: host_bridge.RunFn, drop: host_bridge.DropFn };
+
+    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+        if (side.remote) |remote| return remote.tell(.{ .close_tab = .{ .tab = tab, .prompt_unload = false, .at = .in_order } }) catch {};
         const task = side.allocator.create(CloseTabTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab };
         _ = side.host.post(task, run, drop);
@@ -876,26 +874,59 @@ pub const CloseTabTask = struct {
         session_message,
     };
 
+    /// Page.close, from any thread: the tab's documents are asked whether it may
+    /// close. Nothing else that it asks holds that up (browser_side.zig
+    /// `Departures`; GitHub #1864). Where they are being asked already, or are
+    /// about to be, the answer to that is this one's too, as in Chrome 160.
+    pub fn ask(side: *browser_side.BrowserSide, tab: host_bridge.TabId, after: ?After) void {
+        if (browser_side.Departure.isBegun(side, tab, .closes)) {
+            if (after) |its| _ = host_bridge.postSessionMessageUrgent(side.host, its.context, its.run, its.drop);
+            return;
+        }
+        const task = side.allocator.create(CloseTabTask) catch return if (after) |its| its.drop(its.context);
+        task.* = .{ .side = side.retain(), .tab = tab, .prompt_unload = true, .departs = .begin(side, tab, .closes), .after = after };
+        task.put(.session_message);
+    }
+
     /// `post` for a tab that is made: a tab not made yet is closed behind its
     /// making, in order (`post`).
     pub fn postAt(side: *browser_side.BrowserSide, tab: host_bridge.TabId, at: At, prompt_unload: bool) void {
+        if (side.remote) |remote| return remote.tell(.{ .close_tab = .{ .tab = tab, .prompt_unload = prompt_unload, .at = switch (at) {
+            .task_boundary => .task_boundary,
+            .session_message => .session_message,
+        } } }) catch {};
         const task = side.allocator.create(CloseTabTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab, .prompt_unload = prompt_unload };
+        task.put(at);
+    }
+
+    fn put(task: *CloseTabTask, at: At) void {
         _ = switch (at) {
-            .task_boundary => side.host.postUrgent(task, run, drop),
-            .session_message => host_bridge.postSessionMessageUrgent(side.host, task, run, drop),
+            .task_boundary => task.side.host.postUrgent(task, run, drop),
+            .session_message => host_bridge.postSessionMessageUrgent(task.side.host, task, run, drop),
         };
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
         const task: *CloseTabTask = @ptrCast(@alignCast(context.?));
+        // A script below stands in window.open() for the tab, or is the tab's
+        // own: it ends first (GitHub #1245). The debugger's pause in the tab
+        // ends with it.
+        if (task.prompt_unload and host_bridge.endOpenWaits(b, task.tab)) return task.put(.task_boundary);
         // Freed before the call, its side let go after it: the side may have
         // no other holder by now (BrowserSide.retain; GH #199).
         const side = task.side;
         const tab = task.tab;
         const prompt_unload = task.prompt_unload;
+        var departs = task.departs;
+        var after = task.after;
+        // What was asked to stop was a script before this.
+        host_bridge.forgetTabAbort(side.host, tab);
         side.allocator.destroy(task);
         defer side.release();
+        defer if (after) |its| its.run(its.context, b);
+        // Until its user has answered: a second Page.close adds nothing to it.
+        defer departs.end();
         // It stands at a breakpoint, with its script below this: it is asked
         // now, as Chrome asks it, and closes as Target.closeTarget closes it.
         // Its sessions end, and the pause with them, and it closes once its
@@ -903,7 +934,10 @@ pub const CloseTabTask = struct {
         if (host_bridge.standsAtBreakpoint(b, tab)) {
             if (prompt_unload and !host_bridge.asksToUnload(b, tab)) return;
             browser_side.TabClosesTask.post(side, tab);
-            return postAt(side, tab, .task_boundary, false);
+            const task_below = side.allocator.create(CloseTabTask) catch return;
+            task_below.* = .{ .side = side.retain(), .tab = tab, .after = after };
+            after = null;
+            return task_below.put(.task_boundary);
         }
         host_bridge.closeTab(b, tab, prompt_unload) catch |err| switch (err) {
             // Gone already, or never made (a cancelled createTarget whose
@@ -915,17 +949,141 @@ pub const CloseTabTask = struct {
 
     fn drop(context: ?*anyopaque) void {
         const task: *CloseTabTask = @ptrCast(@alignCast(context.?));
+        task.departs.end();
+        if (task.after) |its| its.drop(its.context);
         const side = task.side;
         side.allocator.destroy(task);
         side.release();
     }
 };
 
-const ActivateTabTask = struct {
+/// The page or tab `target` closes, whatever its page is at, and is not asked: Target.closeTarget, and each page that goes with its
+/// browser or its context (Server.sayFarewell).
+pub fn closePage(server: *Server, target: *targets.Target) void {
+    // A tab not made yet (createTarget while its Browser was busy): it
+    // is never reported (GH #130), and its close follows its making on
+    // the Browser's thread, in order - so it is closed whatever runs
+    // between, a server's stop included (GH #199: posted later, from
+    // CreatedTab, it could come after the context's uninstall).
+    const page = if (target.type == .tab) (target.partner orelse target) else target;
+    // A crashed tab (GH #418): its renderer is gone, so nothing is left
+    // to close on a Browser thread - the target goes now, its sessions'
+    // detachedFromTarget and the discoverers' targetDestroyed, as Chrome
+    // closes a crashed tab's target (tmp/oom418-probe
+    // result-chrome-attach.txt: {success: true}, then those events).
+    if (page.crashed) {
+        server.removeTarget(page, true);
+        return;
+    }
+    if (page.pending != null) {
+        // Read before the cancel: it removes (frees) the target.
+        const side = page.context.side;
+        const tab = page.tab;
+        server.cancelPendingTab(page);
+        CloseTabTask.post(side, tab);
+        return;
+    }
+    // Chrome ends the target's renderer, its running script included:
+    // answered at once, its targetDestroyed ~0.5 s later while its
+    // script looped (tmp/probes/hungtab/result-chrome-2.txt). Here every
+    // tab of a Browser shares its thread, so what the tab holds the
+    // thread in goes first - a blocking fetch its sessions' Fetch
+    // holds, a dialog open in it, the script it runs now
+    // (host_bridge.abortTabScript: its own, never another tab's) - and
+    // then it closes (GH #130).
+    //
+    // The close goes at the Browser loop's next task boundary
+    // (BrowserHost.postUrgent): none of the tab's queued tasks or due
+    // timers runs ahead of it, as none runs once Chrome has ended the
+    // tab's frame. As an ordinary command it waited for the next turn,
+    // behind the tab's queued tasks and every due timer of the turn's
+    // timer step - 0.75 s for a page of 20 busy intervals, 6 to 13 s on
+    // live sites, while every other tab of the Browser waited too (GH
+    // #417; tests/devtools/cdp417_closed_tab_timers_test.zig).
+    //
+    // The script that runs now is stopped, and none that comes after: the
+    // page's `pagehide` has its turn (GitHub #1549). So the abort is asked
+    // for before the close is posted, and is over where the close begins
+    // (`CloseTabTask.run`). Behind the close, it ended the handler that ran
+    // by then, and no beacon of it was sent. A handler that does not return,
+    // or a script that began in between, is stopped later, and where that is
+    // not enough - V8 can have taken the check for it out of a loop (GitHub
+    // #1613) - the page's process is ended (`watchClosing`; GitHub #691).
+    const side = target.context.side;
+    server.markClosing(target.context, target.tab);
+    server.releaseBlockingHolds(target.context, target.tab);
+    if (side.remote) |remote| remote.tell(.{ .answer_dialog = .{ .tab = target.tab, .accept = false, .text = "" } }) catch {} else _ = host_bridge.answerUserPrompt(side.host, target.tab, false, "");
+    server.abortScript(target.context, target.tab);
+    server.watchAbort(target.context, target.tab);
+    browser_side.TabClosesTask.post(side, target.tab);
+    CloseTabTask.postAt(side, target.tab, .task_boundary, false);
+    server.watchClosing(target.context, target.tab, false);
+}
+
+/// Page.stopLoading: what the tab is on its way to, and what its page loads, ends
+/// (Browser.stopTraversable).
+pub const StopLoadingTask = struct {
+    side: *browser_side.BrowserSide,
+    tab: host_bridge.TabId,
+    departs: browser_side.Departure = .{},
+
+    /// Behind what its sessions have sent it, and ahead of what its page has queued. An
+    /// open dialog stays, and holds it up; but the question whether the page may be left for
+    /// an address goes, for that navigation ends (GitHub #1864).
+    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+        if (side.remote) |remote| return remote.tell(.{ .stop_loading = tab }) catch {};
+        const task = make(side, tab) orelse return;
+        task.departs = .begin(side, tab, .stops);
+        _ = host_bridge.postSessionMessageUrgent(side.host, task, run, drop);
+    }
+
+    /// Now, on the tab's thread; or, where its script stands at a breakpoint below this,
+    /// once that has ended: what ends then may run script of the page's.
+    pub fn carryOut(side: *browser_side.BrowserSide, b: *host_bridge.Browser, tab: host_bridge.TabId) void {
+        if (host_bridge.standsAtBreakpoint(b, tab)) {
+            const task = make(side, tab) orelse return;
+            _ = side.host.postUrgent(task, run, drop);
+            return;
+        }
+        b.stopTraversable(tab) catch |err| switch (err) {
+            // It has closed.
+            error.NoSuchTraversable => {},
+            error.OutOfMemory => {},
+        };
+        @import("domains/runtime.zig").arrived(side, tab);
+    }
+
+    fn make(side: *browser_side.BrowserSide, tab: host_bridge.TabId) ?*StopLoadingTask {
+        const task = side.allocator.create(StopLoadingTask) catch return null;
+        task.* = .{ .side = side.retain(), .tab = tab };
+        return task;
+    }
+
+    fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
+        const task: *StopLoadingTask = @ptrCast(@alignCast(context.?));
+        task.departs.end();
+        const side = task.side;
+        const tab = task.tab;
+        side.allocator.destroy(task);
+        defer side.release();
+        carryOut(side, b, tab);
+    }
+
+    fn drop(context: ?*anyopaque) void {
+        const task: *StopLoadingTask = @ptrCast(@alignCast(context.?));
+        task.departs.end();
+        const side = task.side;
+        side.allocator.destroy(task);
+        side.release();
+    }
+};
+
+pub const ActivateTabTask = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
 
-    fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
+        if (side.remote) |remote| return remote.tell(.{ .activate_tab = tab }) catch {};
         const task = side.allocator.create(ActivateTabTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab };
         _ = side.host.post(task, run, drop);

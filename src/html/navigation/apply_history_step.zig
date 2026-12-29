@@ -1340,7 +1340,8 @@ const FinalizeItem = struct {
 };
 
 /// dom.navigation_api.entriesRemoved for a traversable, by id, in a task on
-/// its loop. Not queued (no loop, no memory): no dispose event fires.
+/// its loop, once the kept pages of the entries that are gone have gone too.
+/// Not queued (no loop, no memory): no dispose event fires.
 const EntriesRemovedTask = struct {
     navigables: *Navigables,
     top_id: u64,
@@ -1362,8 +1363,19 @@ const EntriesRemovedTask = struct {
         const navigables = self.navigables;
         const id = self.top_id;
         self.allocator.destroy(self);
+        {
+            // The pages of theirs that the back/forward cache keeps go, as with a push of another document.
+            const top = navigables.byId(id) orelse return;
+            const history = top.joint_history orelse return;
+            if (top.getActiveWindow()) |window| dom.bfcache.pruneIn(@ptrCast(@alignCast(window)), @ptrCast(top), @ptrCast(history), &hasDocumentState);
+        }
         const top = navigables.byId(id) orelse return;
         dom.navigation_api.entriesRemoved(@ptrCast(top));
+    }
+
+    fn hasDocumentState(context: *anyopaque, document_state: u64) bool {
+        const history: *JointHistory = @ptrCast(@alignCast(context));
+        return history.hasDocumentState(document_state);
     }
 
     fn drop(context: ?*anyopaque) void {
@@ -1680,6 +1692,21 @@ pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
     // The tab stays: an address or a reload whose page is on its way ends too.
     const stopped = dom.navigables.endNavigationForReload(@ptrCast(top));
     if (stopped and std.mem.indexOfScalar(u64, ended.items, top.id) == null) ended.append(allocator, top.id) catch {};
+    tellStopped(top, ended.items);
+}
+
+/// The browser's own Stop, for the history of the tab `top`: every traversal and every
+/// reload ends, whatever it changes, and the history stays at its step. HTML 7.5.11,
+/// at "stop loading": "Through their user interface, user agents also allow stopping
+/// traversals", which window.stop() does not. What else is on its way the caller ends
+/// (dom.content_navigables.stopLoading).
+pub fn stopTraversals(top: *BrowsingContext, allocator: Allocator) void {
+    const queue = top.traversal_queue orelse return;
+    var ended: std.ArrayListUnmanaged(u64) = .empty;
+    defer ended.deinit(allocator);
+    giveWayQueued(queue, .user);
+    var begun = queue.waiting();
+    while (begun.next()) |item| if (givesWay(item, .user)) abandonInto(queue, top, item, allocator, &ended);
     tellStopped(top, ended.items);
 }
 

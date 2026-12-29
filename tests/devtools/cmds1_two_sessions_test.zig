@@ -185,14 +185,14 @@ test "a page's network is as late and as narrow as any of its sessions has asked
     for ([_][2]Tab{ .{ scene.one, scene.two }, .{ scene.two, scene.one } }) |order| {
         var network: Network = .{ .tab = scene.fx.tab };
         for ([_]Asked{ late, narrow }, order) |asked, session| _ = try session.ok("Network.emulateNetworkConditions", asked);
-        try scene.fx.host.call(&network, Network.look);
+        try scene.fx.inside(&network, Network.look);
         try testing.expectEqual(both, network.conditions.?);
         // The other way round, and then one of them asks for nothing more.
         for ([_]Asked{ narrow, late }, order) |asked, session| _ = try session.ok("Network.emulateNetworkConditions", asked);
-        try scene.fx.host.call(&network, Network.look);
+        try scene.fx.inside(&network, Network.look);
         try testing.expectEqual(both, network.conditions.?);
         _ = try order[0].ok("Network.emulateNetworkConditions", .{ .offline = false, .latency = 0, .downloadThroughput = -1, .uploadThroughput = -1 });
-        try scene.fx.host.call(&network, Network.look);
+        try scene.fx.inside(&network, Network.look);
         try testing.expectEqual(late_alone, network.conditions.?);
     }
 }

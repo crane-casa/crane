@@ -150,6 +150,8 @@ pub const CURLINFO_PRIVATE: c_uint = 0x100000 + 21;
 /// handle, from curl's callbacks.
 pub const Handshakes = struct {
     begun: u32 = 0,
+    /// Whose transfer it is (`ownerOf`): the maker's word, for whoever has the handle alone.
+    owner: ?*anyopaque = null,
 };
 
 /// Whether this kit sees a handshake begin at all: only the bundled libcurl
@@ -165,6 +167,15 @@ pub fn trackHandshakes(handle: *anyopaque, record: *Handshakes) void {
 }
 
 extern fn curl_easy_getinfo(curl: ?*anyopaque, info: c_uint, ...) c_uint;
+
+/// `Handshakes.owner` of `easy`'s record: who hears of a transfer's end by its handle
+/// (multi.Multi.nextDone) need not look for whose it is. Null: nobody has said.
+pub fn ownerOf(easy: *anyopaque) ?*anyopaque {
+    var private: ?*anyopaque = null;
+    if (curl_easy_getinfo(easy, CURLINFO_PRIVATE, &private) != 0) return null;
+    const record: *const Handshakes = @ptrCast(@alignCast(private orelse return null));
+    return record.owner;
+}
 
 /// chrome_tls's SSL callback: a TLS handshake of `easy`'s is about to begin.
 pub fn noteHandshakeBegins(easy: ?*anyopaque) void {
@@ -377,9 +388,10 @@ pub fn connectAhead(handle: *anyopaque) bool {
 }
 
 /// The transfer on `handle` looks its server's name up, which its pool then knows for a while, and opens no socket: it ends as one that cannot connect. Nothing
-/// is looked up where a proxy does that.
+/// is looked up where a proxy does that. Where the pool has a connection that nobody uses, curl takes that, and needs no socket: only `connectAhead` keeps the
+/// request from going out on it.
 pub fn lookUpAhead(handle: *anyopaque) bool {
-    return curl_easy_setopt(handle, CURLOPT_OPENSOCKETFUNCTION, &opensNone) == 0;
+    return connectAhead(handle) and curl_easy_setopt(handle, CURLOPT_OPENSOCKETFUNCTION, &opensNone) == 0;
 }
 
 fn opensNone(_: ?*anyopaque, _: c_int, _: ?*anyopaque) callconv(.c) c_int {

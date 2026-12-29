@@ -46,7 +46,7 @@ pub fn agentOf(realm: runtime.Context) ?*ffi.Isolate {
 }
 
 pub fn enter(realm: runtime.Context) EngineError!Entered {
-    const engine_ctx = realm.engine_ctx orelse return EngineError.OperationFailed;
+    const engine_ctx = realm.engineContext() orelse return EngineError.OperationFailed;
     const context: *ffi.Context = @ptrCast(@alignCast(engine_ctx));
     const isolate = agentOf(realm) orelse return EngineError.OperationFailed;
     const entered = try enterContext(isolate, context);

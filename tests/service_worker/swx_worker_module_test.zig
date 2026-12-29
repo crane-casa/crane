@@ -15,7 +15,7 @@ const host: sw.manager.Host = .{
     .dispatch_fetch = dispatchFetch,
 };
 
-fn scriptFetch(manager: *sw.Manager, plan: *const registry.FetchPlan) registry.FetchOutcome {
+fn scriptFetch(manager: *sw.Manager, plan: *const registry.FetchPlan) ?registry.FetchOutcome {
     var result: registry.FetchOutcome = .{ .has_updated_resources = true, .checked_network = true };
     const a = manager.allocator;
     const url = a.dupe(u8, plan.script_url) catch return .{ .failure = .network };

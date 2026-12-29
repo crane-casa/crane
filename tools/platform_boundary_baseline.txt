@@ -343,9 +343,6 @@ src/fetch/network/root.zig curl-wrapper.curl_backend.globalCleanup 1
 src/fetch/network/root.zig curl-wrapper.curl_backend.globalInit 1
 src/fetch/network/scheduler.zig curl-wrapper.curl_backend.Transfer 1
 src/file/algorithms/line_endings.zig builtin.os.tag 1
-src/file/blob_url_store.zig clock.@import 1
-src/file/blob_url_store.zig clock.wallMillis 1
-src/file/blob_url_store.zig extern.getentropy 1
 src/file/file_internals.zig clock.@import 1
 src/file/file_internals.zig clock.wallNanos 1
 src/fs/context.zig builtin.os.tag 2
@@ -361,7 +358,6 @@ src/html/navigation/joint_history.zig extern.getentropy 1
 src/html/web_locks/registry.zig extern.getentropy 1
 src/html/window/browsing_context.zig clock.@import 1
 src/html/window/browsing_context.zig clock.monotonicNanos 1
-src/html/worker_thread.zig std.Thread.spawn 1
 src/html/workers/worker_navigator.zig builtin.os.tag 1
 src/html/workers/worker_navigator.zig std.Thread.getCpuCount 1
 src/infra/time.zig clock.@import 1

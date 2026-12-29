@@ -548,6 +548,10 @@ pub const names = [_][]const u8{
     // or an obsolete one. `reflection.Direct` finds an attribute by its static id.
                 "autolocate",                      "containertiming",          "containertimingignore", "elementtiming",
     "manifestid",                  "noresize",                        "stagemode",                "watch",
+
+    // The Fullscreen API's two events by the names of before its standard (GitHub #2173): on any element, as its own two above.
+                    "onwebkitfullscreenchange",
+    "onwebkitfullscreenerror",
 };
 
 /// HTML "adjust foreign attributes": the names the parser puts in a

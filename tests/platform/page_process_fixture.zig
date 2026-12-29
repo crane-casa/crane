@@ -1,0 +1,105 @@
+//! The program that tests/platform/page_process_test.zig starts as a page's
+//! process (platform protocol 6.13): it takes the channel as a page's process does, and
+//! does with it what its first argument says.
+
+const std = @import("std");
+const platform = @import("platform");
+const c = std.c;
+
+extern "c" fn pause() c_int;
+
+fn say(channel: platform.PageChannel, bytes: []const u8) !void {
+    if (try platform.pageChannelWrite(channel, .from(bytes), .empty, true) != bytes.len) return error.CutShort;
+}
+
+fn pauseForGood() void {
+    while (true) _ = pause();
+}
+
+/// What comes goes back, until the other end closes.
+fn echo(channel: platform.PageChannel) u8 {
+    var buffer: [64 * 1024]u8 = undefined;
+    while (true) {
+        const got = platform.pageChannelRead(channel, &buffer) catch return 8;
+        if (got == 0) return 7;
+        say(channel, buffer[0..got]) catch return 8;
+    }
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    // (Nobody starts it then.)
+    if (comptime platform.capabilities.page_processes == .unsupported) return 1;
+    const inherited = try platform.inheritedPageChannel();
+    const channel = inherited.channel;
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const what: []const u8 = if (args.len > 1) args[1] else "";
+    if (std.mem.eql(u8, what, "echo")) return echo(channel);
+    if (comptime platform.capabilities.page_process_copies != .unsupported) if (std.mem.eql(u8, what, "copied") or std.mem.eql(u8, what, "busy")) {
+        // Each copy says how many there were before it, and then what is said to it. A busy one has a thread that
+        // it does not speak of.
+        if (std.mem.eql(u8, what, "busy")) (try std.Thread.spawn(.{}, pauseForGood, .{})).detach();
+        var before: u8 = '0';
+        while (platform.waitForPageCopy(inherited.copier)) |its| : (before += 1) {
+            if (platform.copyThisProcess(inherited.copier, its, 1) catch |err| return if (err == error.Busy) 6 else 9) {
+                try say(channel, &.{before});
+                return echo(channel);
+            }
+            platform.pageChannelClose(its);
+        } else |_| return 5;
+    };
+    if (std.mem.eql(u8, what, "abort")) c.abort();
+    if (std.mem.eql(u8, what, "open")) {
+        // Which descriptors are open, a byte for each.
+        var open: [64]u8 = undefined;
+        for (&open, 0..) |*byte, fd| byte.* = if (c.fcntl(@intCast(fd), c.F.GETFD, @as(c_int, 0)) >= 0) '1' else '0';
+        try say(channel, &open);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "score")) {
+        // What it says to Linux's memory killer.
+        const fd = c.open("/proc/self/oom_score_adj", .{ .ACCMODE = .RDONLY });
+        var buffer: [16]u8 = undefined;
+        const got = c.read(fd, &buffer, buffer.len);
+        if (got > 0) try say(channel, buffer[0..@intCast(got)]);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "name")) {
+        // Linux: what a list of processes has of it.
+        const fd = c.open("/proc/self/comm", .{ .ACCMODE = .RDONLY });
+        var buffer: [16]u8 = undefined;
+        const got = c.read(fd, &buffer, buffer.len);
+        if (got > 0) try say(channel, buffer[0..@intCast(got)]);
+        try say(channel, args[0]);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "surroundings")) {
+        // Two settings that it finds: one of every program's, and one of a page's process on macOS.
+        for ([_][*:0]const u8{ "PATH", "MallocSpaceEfficient" }) |name| {
+            try say(channel, if (c.getenv(name)) |value| std.mem.span(value) else "none");
+            try say(channel, "\n");
+        }
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "again")) {
+        // Told to, it starts one of its own program, and says what that one answers.
+        try say(channel, "up");
+        var buffer: [4]u8 = undefined;
+        if (try platform.pageChannelRead(channel, &buffer) == 0) return 8;
+        const own = platform.startPageProcess(&.{ .arguments = .from(&.{platform.Str.from("echo")}) }) catch |err| {
+            try say(channel, @errorName(err));
+            return 9;
+        };
+        try say(own.channel, "same");
+        const got = try platform.pageChannelRead(own.channel, &buffer);
+        platform.pageChannelClose(own.channel);
+        _ = platform.waitPageProcess(own.id);
+        try say(channel, if (got == 0) "another" else buffer[0..got]);
+        return 0;
+    }
+    if (std.mem.eql(u8, what, "sleep")) {
+        try say(channel, "up");
+        // It reads nothing and ends by nothing of its own.
+        while (true) _ = pause();
+    }
+    return 3;
+}

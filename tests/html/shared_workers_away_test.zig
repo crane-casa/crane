@@ -1,0 +1,222 @@
+//! The browser's end of shared workers whose pages have a process each (src/html/shared_workers_away.zig, worker_processes.zig; GitHub #691): one home for a site,
+//! started when it is first asked for; what is said of a worker reaches whom it is for; a home that ends, however it does, leaves nobody waiting. The processes are this
+//! test, which speaks their words over channels; what a home does with them is tests/devtools/page_process_test.zig's.
+
+const std = @import("std");
+const testing = std.testing;
+const dom = @import("dom");
+const give_up = @import("give_up");
+const html = @import("html");
+const ipc = @import("ipc");
+const platform = @import("platform");
+const away = html.shared_workers_away;
+const PortLink = dom.port_links.PortLink;
+const WorkerProcesses = html.worker_processes.WorkerProcesses;
+
+const allocator = testing.allocator;
+
+/// Who starts processes: which homes it was asked to start and to end, in the order asked.
+const Maker = struct {
+    said: std.ArrayList(u8) = .empty,
+    /// (`Process.say` waits for what is said here, but by way of a socket, which the thread checker does not see through.)
+    mutex: std.Io.Mutex = .init,
+
+    fn of(self: *Maker) WorkerProcesses.Maker {
+        return .{ .context = self, .start = start, .end = end };
+    }
+
+    fn note(context: *anyopaque, sign: u8, home: u64) void {
+        const self: *Maker = @ptrCast(@alignCast(context));
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        self.said.print(allocator, "{c}{d} ", .{ sign, home }) catch @panic("no memory");
+    }
+
+    /// It was asked `expected` by now.
+    fn expect(self: *Maker, expected: []const u8) !void {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        try testing.expectEqualStrings(expected, self.said.items);
+    }
+
+    fn start(context: *anyopaque, _: *WorkerProcesses, home: u64) void {
+        note(context, '+', home);
+    }
+
+    fn end(context: *anyopaque, _: *WorkerProcesses, home: u64) void {
+        note(context, '-', home);
+    }
+};
+
+/// A process, with the browser's end for it: each end read on a thread of its own.
+const Process = struct {
+    browser: *ipc.Channel,
+    process: *ipc.Channel,
+    ports: *PortLink,
+    relay: *away.SharedWorkerRelay,
+    threads: [2]std.Thread,
+    /// What it was told, in words.
+    text: std.ArrayList(u8) = .empty,
+    mutex: std.Io.Mutex = .init,
+
+    fn init(self: *Process, processes: *WorkerProcesses) !void {
+        const streams = try platform.newPageChannelPair();
+        const browser: *ipc.Channel = try .create(allocator, streams[0], .browser);
+        const ports: *PortLink = try .create(allocator, browser);
+        self.* = .{ .browser = browser, .process = try .create(allocator, streams[1], .page), .ports = ports, .relay = try .create(allocator, processes, ports, browser), .threads = undefined };
+        self.process.listen(.workers, .{ .context = self, .heard = heard });
+        for (&self.threads, [_]*ipc.Channel{ self.browser, self.process }) |*thread, channel| thread.* = try .spawn(.{}, ipc.Channel.run, .{channel});
+    }
+
+    fn heard(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
+        const self: *Process = @ptrCast(@alignCast(context));
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        const said = try ipc.wire.decode(message.bytes, arena.allocator(), away.ToProcess);
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        try switch (said) {
+            .connect => |its| self.text.print(allocator, "{d} asks as {d} for {s}, ", .{ its.client, its.number, its.what.url }),
+            .owner => |its| self.text.print(allocator, "owner {d} of {d} is {t}, ", .{ its.owner, its.client, its.state }),
+            .given => |its| self.text.print(allocator, "tab {d} of {?d} has {s}, ", .{ its.what.tab, its.frame_token, switch (its.what.what) {
+                .region => |region| region.time_zone orelse "the machine's time zone",
+                .off_line => |off_line| if (off_line) "no network" else "the network",
+            } }),
+            .client_gone => |client| self.text.print(allocator, "{d} has gone, ", .{client}),
+            .outcome => |its| self.text.print(allocator, "{d} {t}, ", .{ its.number, its.outcome }),
+            .violation, .evict => self.text.appendSlice(allocator, "something else, "),
+        };
+    }
+
+    /// What it was told since this was last asked is `expected`.
+    fn expect(self: *Process, expected: []const u8) !void {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(expected)) {
+            {
+                std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+                defer std.Io.Threaded.mutexUnlock(&self.mutex);
+                if (self.text.items.len >= expected.len) {
+                    try testing.expectEqualStrings(expected, self.text.items);
+                    return self.text.clearRetainingCapacity();
+                }
+            }
+            try std.Thread.yield();
+        }
+        return error.NotTold;
+    }
+
+    /// Say `words`; the browser's end has done all that it does for them when this returns.
+    fn say(self: *Process, words: away.FromProcess) !void {
+        _ = self.process.tell(.workers, away.FromProcess, words);
+        // (Nobody there hears this.)
+        try testing.expectError(error.Refused, self.process.call(.web_locks, "", allocator));
+    }
+
+    fn end(self: *Process) void {
+        self.process.close();
+        for (self.threads) |thread| thread.join();
+        self.relay.destroy();
+        self.ports.release();
+        self.browser.release();
+        self.process.release();
+        self.text.deinit(allocator);
+    }
+};
+
+/// A page's process asks for the shared worker of https://a.test, by its own number for it; `port` is its name for the port, an even one.
+fn asks(number: u64, port: u64) away.FromProcess {
+    return .{ .connect = .{ .site = "https://a.test", .number = number, .what = .{
+        .owner = 1,
+        .port = .{ .goes = port },
+        .url = "https://a.test/w.js",
+        .name = "",
+        .worker_type = .classic,
+        .credentials = .same_origin,
+        .extended_lifetime = false,
+        .creation_time_ns = null,
+        .blob = null,
+        .outside = .{ .origin = "https://a.test", .storage_key = "https://a.test https://a.test 0" },
+    } } };
+}
+
+test "a site has one home, however many pages ask; each answer reaches the page that asked; it ends when nothing runs there or is on its way" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var maker: Maker = .{};
+    defer maker.said.deinit(allocator);
+    var processes: WorkerProcesses = .init(allocator);
+    defer processes.deinit();
+    processes.setMaker(maker.of());
+    var one: Process = undefined;
+    try one.init(&processes);
+    var other: Process = undefined;
+    try other.init(&processes);
+    var home: Process = undefined;
+    try home.init(&processes);
+    // (Their frames' names have a half for each process, which the browser says and no page's process.)
+    one.relay.frame_token = 11;
+    other.relay.frame_token = 22;
+    // (They have the numbers 1, 2 and 3, and the home 4.) Both ask before its process is there.
+    try one.say(asks(7, 2));
+    try other.say(asks(8, 2));
+    try maker.expect("+4 ");
+    try testing.expect(processes.began(4, home.relay));
+    try home.expect("1 asks as 7 for https://a.test/w.js, 2 asks as 8 for https://a.test/w.js, ");
+
+    try home.say(.{ .outcome = .{ .client = 2, .number = 8, .outcome = .started } });
+    try other.expect("8 started, ");
+    try other.say(.{ .owner = .{ .owner = 1, .state = .stored } });
+    try home.expect("owner 1 of 2 is stored, ");
+    try other.say(.{ .given = .{ .tab = 5, .what = .{ .region = .{ .time_zone = "Asia/Tokyo", .locale = null } } } });
+    try other.say(.{ .given = .{ .tab = 5, .what = .{ .off_line = true } } });
+    try home.expect("tab 5 of 22 has Asia/Tokyo, tab 5 of 22 has no network, ");
+    // One of the two is still on its way as far as the home knows: it goes on.
+    try home.say(.{ .idle = 1 });
+    try maker.expect("+4 ");
+    // The first page's process goes.
+    one.end();
+    try home.expect("1 has gone, ");
+    try home.say(.{ .idle = 2 });
+    try maker.expect("+4 -4 ");
+
+    // The next that is asked for is in a new one, which nobody can start.
+    try other.say(asks(9, 4));
+    try maker.expect("+4 -4 +5 ");
+    processes.failed(5);
+    try other.expect("9 start_failed, ");
+    // Nor is there one where nobody starts any: who did so has gone. (Another one's end is not his.)
+    var stranger: Maker = .{};
+    processes.forgetMaker(&stranger);
+    try testing.expect(processes.maker != null);
+    processes.forgetMaker(&maker);
+    try other.say(asks(10, 6));
+    try other.expect("10 start_failed, ");
+    home.end();
+    other.end();
+}
+
+test "a home that goes by itself leaves nobody waiting, and a page that asks for no site is none" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var maker: Maker = .{};
+    defer maker.said.deinit(allocator);
+    var processes: WorkerProcesses = .init(allocator);
+    defer processes.deinit();
+    processes.setMaker(maker.of());
+    var page: Process = undefined;
+    try page.init(&processes);
+    var home: Process = undefined;
+    try home.init(&processes);
+    try page.say(asks(1, 2));
+    try page.say(asks(2, 4));
+    try testing.expect(processes.began(3, home.relay));
+    try home.say(.{ .outcome = .{ .client = 1, .number = 1, .outcome = .started } });
+    home.end();
+    try page.expect("1 started, 2 start_failed, ");
+    try testing.expectEqual(0, processes.homes.count());
+
+    var words = asks(3, 6);
+    words.connect.site = "";
+    _ = page.process.tell(.workers, away.FromProcess, words);
+    try testing.expectError(error.Gone, page.process.call(.web_locks, "", allocator));
+    try testing.expectEqual(ipc.End.malformed, page.browser.ended.load(.acquire));
+    page.end();
+}

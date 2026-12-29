@@ -21,7 +21,6 @@ const List = @import("hook.zig").List;
 
 const Value = js.Value;
 const Realm = js.Realm;
-const Deferred = js.Deferred;
 const InternalPromise = runtime.InternalPromise;
 
 // ============================================================================
@@ -29,9 +28,9 @@ const InternalPromise = runtime.InternalPromise;
 // ============================================================================
 
 /// § 6.2.2 TransformStream internal slots. [[controller]], [[readable]] and
-/// [[writable]] are traced edges (js.slot), and each of them keeps this
-/// stream back: a script that keeps only `readable` keeps the transform it
-/// pulls through.
+/// [[writable]] are parts of the stream, until script is given them (js.give),
+/// and then each keeps it: a script that keeps only `readable` keeps the
+/// transform it pulls through.
 pub const Stream = struct {
     /// Kept in the object's own State (runtime.OwnState).
     pub const embedded_in_state = true;
@@ -40,9 +39,18 @@ pub const Stream = struct {
     allocator: std.mem.Allocator,
     /// [[backpressure]]; null is the spec's initial undefined.
     backpressure: ?bool = null,
+    /// A part of the stream (js.give) until script is given it.
     controller: ?*runtime.Instance = null,
+    controller_given: bool = false,
     readable: ?*runtime.Instance = null,
+    readable_given: bool = false,
     writable: ?*runtime.Instance = null,
+    writable_given: bool = false,
+    /// The TextDecoderStream, TextEncoderStream, CompressionStream or
+    /// DecompressionStream that this is the [[transform]] of: a part of that,
+    /// which script never has.
+    part_of: ?*runtime.Instance = null,
+    parts: js.PartBytes = .{},
     // The promises of 6.4's algorithms that no script can reach
     // (runtime.InternalPromise). Each is reacted to before control returns to
     // script, by the only algorithm that is given it, so none is ever an
@@ -81,6 +89,93 @@ pub const Stream = struct {
         self.start_promise.deinit();
         self.write_promise.deinit();
         self.transform_promise.deinit();
+        if (self.ownController()) |controller| js.endPart(controller);
+        if (self.ownReadable()) |side| js.endPart(side.instance);
+        if (self.ownWritable()) |side| js.endPart(side.instance);
+    }
+
+    /// The sides, while they are parts of the stream.
+    fn ownReadable(self: *const Stream) ?*srd.Stream {
+        return if (self.readable_given) null else srd.streamOf(self.readable orelse return null);
+    }
+
+    fn ownWritable(self: *const Stream) ?*sw.Stream {
+        return if (self.writable_given) null else sw.streamOf(self.writable orelse return null);
+    }
+
+    /// VTable.root_of.
+    pub fn rootOf(instance: *runtime.Instance) *runtime.Instance {
+        const self = streamOf(instance) orelse return instance;
+        return self.part_of orelse instance;
+    }
+
+    /// Which parts `instance` has is not what it was, as a ReadableStream's. Those of a coder's transform are the coder's (`Coder.outsideBytes`).
+    fn partsChanged(self: *Stream, instance: *runtime.Instance) void {
+        self.parts = .{};
+        if (self.ownController()) |controller| self.parts.add(controller);
+        if (self.ownReadable()) |side| {
+            self.parts.add(side.instance);
+            self.parts.bytes += side.parts.bytes;
+        }
+        if (self.ownWritable()) |side| {
+            self.parts.add(side.instance);
+            self.parts.bytes += side.parts.bytes;
+        }
+        engine.instanceStorageChanged(self.part_of orelse instance);
+    }
+
+    /// [[controller]], while it is a part of the stream.
+    fn ownController(self: *const Stream) ?*runtime.Instance {
+        return if (self.controller_given) null else self.controller;
+    }
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf), and for the
+    /// object that this is a part of: what its own parts keep.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const self = streamOf(instance) orelse return;
+        if (self.ownController()) |controller| Controller.traceHeldNodes(controller, tracer);
+        if (self.ownReadable()) |side| srd.Stream.traceHeldNodes(side.instance, tracer);
+        if (self.ownWritable()) |side| sw.Stream.traceHeldNodes(side.instance, tracer);
+    }
+
+    /// runtime.VTable.ends_plainly: no promise of its algorithms keeps a reason or another promise. (An edge is its wrapper's, and goes with that.)
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(Stream, &.{ "allocator", "backpressure", "controller", "controller_given", "readable", "readable_given", "writable", "writable_given", "part_of", "parts", "backpressure_change_promise", "start_promise", "write_promise", "write_wait", "transform_promise", "detached" });
+        const self: *const Stream = &state._embedded;
+        return self.isPlain();
+    }
+
+    pub fn isPlain(self: *const Stream) bool {
+        if (self.ownController()) |controller| if (!controllerOf(controller).?.isPlain()) return false;
+        if (self.ownReadable()) |side| if (!side.isPlain()) return false;
+        if (self.ownWritable()) |side| if (!side.isPlain()) return false;
+        return self.backpressure_change_promise.result == null and self.start_promise.result == null and self.write_promise.result == null and self.transform_promise.result == null;
+    }
+
+    /// The room of the steps that wait for one: a stream that has ended mostly has those of its readable side's last pull, which nothing will let run.
+    /// And its parts.
+    pub fn letGo(state: anytype) void {
+        const self: *Stream = &state._embedded;
+        self.letPartsGo();
+    }
+
+    pub fn letPartsGo(self: *Stream) void {
+        const controller = self.ownController();
+        const readable = self.ownReadable();
+        const writable = self.ownWritable();
+        self.controller = null;
+        self.readable = null;
+        self.writable = null;
+        self.deinit();
+        if (controller) |part| js.letPartGo(part);
+        if (readable) |side| {
+            side.letPartsGo();
+            js.letPartGo(side.instance);
+        }
+        if (writable) |side| {
+            side.letPartsGo();
+            js.letPartGo(side.instance);
+        }
     }
 };
 
@@ -126,30 +221,53 @@ pub const Controller = struct {
 
     allocator: std.mem.Allocator,
     /// The controller these are the slots of: the owner of [[finishPromise]]
-    /// and of the reason its steps carry (js.slot.finish_promise,
-    /// js.slot.finish_reason).
+    /// and of the reason its steps carry.
     instance: *runtime.Instance,
-    /// Kept by a traced edge (js.slot.stream), as the stream keeps this.
+    /// Whose part this is; once script has this, an edge (js.slot.stream) keeps
+    /// it.
     stream: *runtime.Instance,
     /// Null once ClearAlgorithms has run.
     transformer: ?Transformer,
     /// What `transformer` runs with when it is script's own.
     script: JsTransformer = .{},
-    /// [[finishPromise]], traced from the controller (Deferred.traceFrom):
-    /// "if it is not undefined, return it" reads it settled too.
-    finish_promise: ?Deferred = null,
+    /// [[finishPromise]]: "if it is not undefined, return it" reads it settled
+    /// too. No page has it - an abort or a cancel hands on a promise of its
+    /// own - and a close, which most transforms end with, needs no engine's.
+    finish_promise: ?js.LazyPromise = null,
+    /// The reason that its abort or cancel steps carry to the reaction that settles that (Blink keeps it in the reaction's callable, a traced
+    /// member).
+    finish_reason: js.Kept = .{},
 
     pub fn deinit(self: *Controller) void {
         clearAlgorithms(self);
-        if (self.finish_promise) |d| d.deinit();
+        self.finish_reason.clear(self.allocator);
+        if (self.finish_promise) |*finish| finish.deinit();
     }
 
-    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): a pending
-    /// [[finishPromise]]'s capability (lane leak2), and what the algorithms
-    /// run with, traced from the controller.
+    /// runtime.VTable.ends_plainly: its algorithms are cleared, as those of a transform that has ended are.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(Controller, &.{ "allocator", "instance", "stream", "transformer", "script", "finish_promise", "finish_reason" });
+        const self: *const Controller = &state._embedded;
+        return self.isPlain();
+    }
+
+    fn isPlain(self: *const Controller) bool {
+        return self.transformer == null and !self.finish_reason.isSet() and (self.finish_promise == null or self.finish_promise.?.holdsNothing());
+    }
+
+    /// VTable.root_of.
+    pub fn rootOf(instance: *runtime.Instance) *runtime.Instance {
+        const self = controllerOf(instance) orelse return instance;
+        return runtime.lifetime.rootOf(self.stream);
+    }
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf), and for its
+    /// stream while it is a part of that: what [[finishPromise]] keeps (lane
+    /// leak2), and what the algorithms run with.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = controllerOf(instance) orelse return;
-        if (self.finish_promise) |*finish| finish.traceCapability(tracer);
+        if (self.finish_promise) |*finish| finish.trace(tracer);
+        self.finish_reason.trace(tracer);
         if (self.transformer) |transformer| if (transformer.vtable.trace) |trace| trace(transformer.ctx, tracer);
     }
 };
@@ -225,14 +343,14 @@ pub const JsTransformer = struct {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Step 5: invoke transform with « chunk, controller ».
         const f = self.values.get(realm, .transform) orelse return defaultTransform(realm, controller, chunk);
-        return realm.invokeAlgorithm(callbacks.call.TransformerTransformCallback, f, self.values.get(realm, .this), .{ .chunk = chunk.value, .controller = controller });
+        return realm.invokeAlgorithm(callbacks.call.TransformerTransformCallback, f, self.values.get(realm, .this), .{ .chunk = chunk.value, .controller = try giveController(controller) });
     }
 
     fn flushErased(ctx: ?*anyopaque, realm: Realm, controller: *runtime.Instance) js.Error!js.Promised {
         const self: *JsTransformer = @ptrCast(@alignCast(ctx.?));
         // Steps 3 and 6: invoke flush with « controller ».
         const f = self.values.get(realm, .flush) orelse return .resolved;
-        return realm.invokeAlgorithm(callbacks.call.TransformerFlushCallback, f, self.values.get(realm, .this), .{ .controller = controller });
+        return realm.invokeAlgorithm(callbacks.call.TransformerFlushCallback, f, self.values.get(realm, .this), .{ .controller = try giveController(controller) });
     }
 
     fn cancelErased(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value) js.Error!js.Promised {
@@ -334,20 +452,13 @@ pub fn initialize(
     const stream = streamSlots(stream_instance);
     // Step 1: Let startAlgorithm be an algorithm that returns startPromise -
     // run by each side's setup below, once (`startAlgorithm`).
-    // Both sides keep this stream (their controllers trace it, `attachSide`)
-    // and it keeps both: each side's start step holds this stream until a
-    // microtask at the soonest, so the new stream is its maker's by
-    // then (until the first side's setup traces it, it has no wrapper to be
-    // collected with).
+    // Both sides are parts of this stream: each side's start step holds its
+    // root until a microtask at the soonest, so the new stream is its maker's
+    // by then.
     // Steps 1-5: the writable side, whose sink is this stream.
-    stream.writable = try sw.createWritableStream(realm, stream_instance.ctx, .{ .ctx = stream_instance, .vtable = &sink_vtable }, writable_hwm, writable_size);
-    try engine.traceChildChecked(stream_instance, stream.writable.?, js.slot.writable);
+    stream.writable = try sw.createWritableStream(realm, stream_instance.ctx, .{ .ctx = stream_instance, .vtable = &sink_vtable }, writable_hwm, writable_size, stream_instance);
     // Steps 6-8: the readable side, whose source is this stream.
-    stream.readable = try srd.createReadableStream(realm, stream_instance.ctx, .{ .ctx = stream_instance, .vtable = &source_vtable }, readable_hwm, readable_size);
-    try engine.traceChildChecked(stream_instance, stream.readable.?, js.slot.readable);
-    // The sides' controllers traced this stream, which made its wrapper; one
-    // the engine could not cache leaves it nobody's (the caller frees it).
-    if (!engine.hasWrapper(stream_instance)) return error.OutOfMemory;
+    stream.readable = try srd.createReadableStream(realm, stream_instance.ctx, .{ .ctx = stream_instance, .vtable = &source_vtable }, readable_hwm, readable_size, stream_instance);
     // Steps 9-10: backpressure starts undefined and is set to true.
     stream.backpressure = null;
     setBackpressure(stream, true);
@@ -415,18 +526,29 @@ pub fn newController(ctx: runtime.Context, stream_instance: *runtime.Instance, t
     return instance;
 }
 
+/// The controller `instance`, for script: given it (js.give) if it was not yet. BORROWED.
+pub fn giveController(instance: *runtime.Instance) js.Error!*runtime.Instance {
+    const stream_instance = controllerOf(instance).?.stream;
+    const stream = streamSlots(stream_instance);
+    if (!stream.controller_given) {
+        try js.give(stream_instance, js.slot.controller, instance, js.slot.stream);
+        stream.controller_given = true;
+        if (stream.parts.bytes != 0) stream.partsChanged(stream_instance);
+    }
+    return instance;
+}
+
 /// SetUpTransformStreamDefaultController(stream, controller, ...)
 pub fn setUpController(realm: Realm, stream_instance: *runtime.Instance, controller_instance: *runtime.Instance) !void {
     _ = realm;
-    // Steps 3-7: link them - each keeps the other; the algorithms are in the
+    // Steps 3-7: link them - a part of the stream from here, which frees it
+    // with itself, however the setup ends; the algorithms are in the
     // controller's slots, and it takes them over (their values traced).
     streamSlots(stream_instance).controller = controller_instance;
-    js.traceBoth(stream_instance, js.slot.controller, controller_instance, js.slot.stream) catch |err| {
-        streamSlots(stream_instance).controller = null;
-        return err;
-    };
     const c = controllerOf(controller_instance).?;
     if (c.transformer) |t| if (t.vtable.attach) |attach| try attach(t.ctx, controller_instance);
+    const stream = streamSlots(stream_instance);
+    if (stream.part_of == null) stream.partsChanged(stream_instance);
 }
 
 /// TransformStreamDefaultControllerClearAlgorithms(controller)
@@ -453,7 +575,7 @@ pub fn controllerEnqueueCompletion(realm: Realm, controller_instance: *runtime.I
         errorWritableAndUnblockWrite(realm, c.stream, e);
         // 5.2 Throw stream.[[readable]].[[storedError]].
         const readable = srd.streamOf(stream.readable.?).?;
-        if (!readable.has_stored_error) return try js.clone(e);
+        if (!readable.stored_error.isSet()) return try js.clone(e);
         return srd.storedError(readable);
     }
     // Steps 6-7: publish backpressure.
@@ -608,19 +730,19 @@ fn writeFailed(reaction: *InternalPromise.Reaction, reason: runtime.JSValue) voi
 /// TransformStreamDefaultSinkAbortAlgorithm(stream, reason)
 fn sinkAbort(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value) js.Error!Value {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
-    return finishWith(realm, stream_instance, .abort, reason);
+    return (try finishWith(realm, stream_instance, .abort, reason)).read();
 }
 
 /// TransformStreamDefaultSinkCloseAlgorithm(stream)
 fn sinkClose(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance) js.Error!js.Promised {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
-    return .{ .promise = try finishWith(realm, stream_instance, .close, null) };
+    return .{ .lazy = try finishWith(realm, stream_instance, .close, null) };
 }
 
 /// TransformStreamDefaultSourceCancelAlgorithm(stream, reason)
 fn sourceCancel(ctx: ?*anyopaque, realm: Realm, _: *runtime.Instance, reason: Value) js.Error!Value {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
-    return finishWith(realm, stream_instance, .cancel, reason);
+    return (try finishWith(realm, stream_instance, .cancel, reason)).read();
 }
 
 /// TransformStreamDefaultSourcePullAlgorithm(stream)
@@ -637,16 +759,13 @@ const FinishKind = enum { abort, close, cancel };
 
 /// The three algorithms that settle controller.[[finishPromise]]: the sink's
 /// abort (§ 6.4.3) and close, and the source's cancel (§ 6.4.4).
-fn finishWith(realm: Realm, stream_instance: *runtime.Instance, comptime kind: FinishKind, reason: ?Value) js.Error!Value {
+fn finishWith(realm: Realm, stream_instance: *runtime.Instance, comptime kind: FinishKind, reason: ?Value) js.Error!*js.LazyPromise {
     const stream = streamSlots(stream_instance);
     const c = controllerOf(stream.controller.?).?;
     // Step 2: already finishing: the same promise.
-    if (c.finish_promise) |f| return f.promiseOf() orelse error.OutOfMemory;
-    // Step 4: Let controller.[[finishPromise]] be a new promise, traced from
-    // the controller (step 2 reads it again, settled or not).
-    c.finish_promise = try Deferred.init(realm);
-    c.finish_promise.?.traceFrom(c.instance, js.slot.finish_promise);
-    c.finish_promise.?.keepCapabilityTraced(c.instance);
+    if (c.finish_promise) |*f| return f;
+    // Step 4: Let controller.[[finishPromise]] be a new promise.
+    c.finish_promise = .init(c.instance);
     // Step 5: Let the algorithm's promise be the result of cancel or flush.
     const p: js.Promised = blk: {
         const t = c.transformer orelse break :blk .resolved;
@@ -660,21 +779,16 @@ fn finishWith(realm: Realm, stream_instance: *runtime.Instance, comptime kind: F
     clearAlgorithms(c);
     // Step 7: react, holding the stream until the flush or cancel promise
     // settles. The reason the steps use is traced from the controller until
-    // they run (js.slot.finish_reason): Blink's reaction traces it, as a
+    // they run: Blink's reaction traces it, as a
     // member of its callable; a strong hold of it was a root a flush or
     // cancel that never settles kept, with its realm (lane leak2). The
     // controller sets a finish going once ([[finishPromise]], step 2), so
-    // the slot is this reaction's.
-    if (reason) |r| try js.keepTracedChecked(c.instance, js.slot.finish_reason, r);
+    // the member is this reaction's.
+    if (reason) |r| try c.finish_reason.set(c.allocator, r);
     const steps = FinishSteps(kind);
-    realm.reactToPromised(p, stream_instance, null, steps.fulfilled, steps.rejected) catch forgetFinishReason(c);
+    realm.reactToPromised(p, stream_instance, null, steps.fulfilled, steps.rejected) catch c.finish_reason.clear(c.allocator);
     // Step 8: Return controller.[[finishPromise]].
-    return c.finish_promise.?.promiseOf() orelse error.OutOfMemory;
-}
-
-/// The reason the abort or cancel steps use has done its work.
-fn forgetFinishReason(c: *Controller) void {
-    js.forgetTraced(c.instance, js.slot.finish_reason);
+    return &c.finish_promise.?;
 }
 
 /// Step 7's reaction to the flush or cancel promise.
@@ -685,12 +799,11 @@ fn FinishSteps(comptime kind: FinishKind) type {
             const stream = streamOf(stream_instance) orelse return;
             const realm = Realm.of(stream_instance) catch return;
             const c = controllerOf(stream.controller.?).?;
-            const finish_promise = c.finish_promise orelse return;
-            // The abort's or cancel's reason: undefined when its slot could
-            // not be read.
-            const reason: Value = if (kind == .close) .{ .value = .undefined, .realm = realm.ctx } else js.readTraced(realm, c.instance, js.slot.finish_reason) orelse .{ .value = .undefined, .realm = realm.ctx };
+            const finish_promise = if (c.finish_promise) |*finish| finish else return;
+            // The abort's or cancel's reason (a close has none).
+            const reason = c.finish_reason.getOrUndefined(realm);
             defer js.dispose(reason);
-            if (kind != .close) forgetFinishReason(c);
+            c.finish_reason.clear(c.allocator);
             switch (kind) {
                 .abort, .close => {
                     const readable = srd.streamOf(stream.readable.?).?;
@@ -698,12 +811,12 @@ fn FinishSteps(comptime kind: FinishKind) type {
                     if (readable.state == .errored) {
                         const stored_error = srd.storedError(readable);
                         defer js.dispose(stored_error);
-                        return finish_promise.reject(realm, stored_error);
+                        return finish_promise.reject(stored_error);
                     }
                     // 7.1.2 Otherwise error (abort) or close (close) it, and resolve.
                     const readable_controller = readable.controller.?;
                     if (kind == .abort) srd.defaultControllerError(realm, readable_controller, reason) else srd.defaultControllerClose(realm, readable_controller);
-                    finish_promise.resolveUndefined(realm);
+                    finish_promise.resolve();
                 },
                 .cancel => {
                     const writable = sw.streamOf(stream.writable.?).?;
@@ -711,12 +824,12 @@ fn FinishSteps(comptime kind: FinishKind) type {
                     if (writable.state == .errored) {
                         const stored_error = sw.storedError(writable);
                         defer js.dispose(stored_error);
-                        return finish_promise.reject(realm, stored_error);
+                        return finish_promise.reject(stored_error);
                     }
                     // 7.1.2 Otherwise error it if needed, unblock, and resolve.
                     sw.controllerErrorIfNeeded(realm, writable.controller.?, reason);
                     unblockWrite(stream);
-                    finish_promise.resolveUndefined(realm);
+                    finish_promise.resolve();
                 },
             }
         }
@@ -726,8 +839,8 @@ fn FinishSteps(comptime kind: FinishKind) type {
             const stream = streamOf(stream_instance) orelse return;
             const realm = Realm.of(stream_instance) catch return;
             const c = controllerOf(stream.controller.?).?;
-            const finish_promise = c.finish_promise orelse return;
-            if (kind != .close) forgetFinishReason(c);
+            const finish_promise = if (c.finish_promise) |*finish| finish else return;
+            c.finish_reason.clear(c.allocator);
             switch (kind) {
                 .abort, .close => srd.defaultControllerError(realm, srd.streamOf(stream.readable.?).?.controller.?, r),
                 .cancel => {
@@ -735,7 +848,7 @@ fn FinishSteps(comptime kind: FinishKind) type {
                     unblockWrite(stream);
                 },
             }
-            finish_promise.reject(realm, r);
+            finish_promise.reject(r);
         }
     };
 }
@@ -763,41 +876,53 @@ fn noDeinit(_: ?*anyopaque, _: std.mem.Allocator) void {}
 /// (`ctx`): `readable` alone keeps the transform it pulls through.
 fn attachSide(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
     const stream_instance: *runtime.Instance = @ptrCast(@alignCast(ctx.?));
-    engine.traceChildChecked(controller, stream_instance, js.slot.source) catch return error.OutOfMemory;
+    return js.keepFrom(controller, stream_instance, js.slot.source);
 }
 
-/// newWithSides' edges: the stream keeps both sides, and each side's
-/// controller the stream (lane traceerr1: any that fails fails the steps).
-fn drawSideEdges(stream_instance: *runtime.Instance, readable: *runtime.Instance, writable: *runtime.Instance) engine.Error!void {
-    try engine.traceChildChecked(stream_instance, writable, js.slot.writable);
-    try engine.traceChildChecked(stream_instance, readable, js.slot.readable);
-    if (srd.streamOf(readable)) |side| if (side.controller) |controller| try engine.traceChildChecked(controller, stream_instance, js.slot.source);
-    if (sw.streamOf(writable)) |side| if (side.controller) |controller| try engine.traceChildChecked(controller, stream_instance, js.slot.source);
+/// [[readable]] of `stream_instance`, for script: given it (js.give) if it was not yet. BORROWED. Null for a stream whose setup failed.
+pub fn giveReadable(stream_instance: *runtime.Instance) error{OutOfMemory}!?*runtime.Instance {
+    const stream = streamSlots(stream_instance);
+    const side = stream.readable orelse return null;
+    if (!stream.readable_given) {
+        if (stream.part_of) |coder| try js.give(coder, js.slot.coder_readable, side, js.slot.source) else try js.give(stream_instance, js.slot.readable, side, js.slot.source);
+        stream.readable_given = true;
+        stream.partsChanged(stream_instance);
+    }
+    return side;
+}
+
+/// [[writable]], as `giveReadable`.
+pub fn giveWritable(stream_instance: *runtime.Instance) error{OutOfMemory}!?*runtime.Instance {
+    const stream = streamSlots(stream_instance);
+    const side = stream.writable orelse return null;
+    if (!stream.writable_given) {
+        if (stream.part_of) |coder| try js.give(coder, js.slot.coder_writable, side, js.slot.source) else try js.give(stream_instance, js.slot.writable, side, js.slot.source);
+        stream.writable_given = true;
+        stream.partsChanged(stream_instance);
+    }
+    return side;
 }
 
 /// TransformStream's transfer-receiving steps 3-5 (§ 6.2.5): a new
 /// TransformStream of `ctx` whose [[readable]] and [[writable]] are the sides
 /// already received in this realm, with [[backpressure]],
 /// [[backpressureChangePromise]] and [[controller]] undefined - no
-/// transformer runs here; the transform happens where the original is. Each
-/// side's controller keeps it, as an initialized stream's sides do
-/// (`attachSide`), and that edge makes its wrapper: the wrapper cache owns it.
+/// transformer runs here; the transform happens where the original is. The
+/// sides have wrappers of their own: each is given, and their edges make this
+/// one's: the wrapper cache owns it.
 pub fn newWithSides(ctx: runtime.Context, readable: *runtime.Instance, writable: *runtime.Instance) !*runtime.Instance {
     const stream_instance = try newStream(ctx);
     const generation = runtime.SlabAllocator.generationOf(stream_instance);
+    errdefer stream_instance.releaseIfUnwrapped(generation);
+    try js.give(stream_instance, js.slot.readable, readable, js.slot.source);
+    try js.give(stream_instance, js.slot.writable, writable, js.slot.source);
+    // Steps 3-4. Step 5: backpressure, its promise and the controller stay
+    // undefined.
     const stream = streamSlots(stream_instance);
-    // Steps 3-4.
     stream.readable = readable;
+    stream.readable_given = true;
     stream.writable = writable;
-    // Step 5: backpressure, its promise and the controller stay undefined.
-    drawSideEdges(stream_instance, readable, writable) catch |err| {
-        stream_instance.releaseIfUnwrapped(generation);
-        return err;
-    };
-    if (!engine.hasWrapper(stream_instance)) {
-        stream_instance.releaseIfUnwrapped(generation);
-        return error.OutOfMemory;
-    }
+    stream.writable_given = true;
     return stream_instance;
 }
 
@@ -806,17 +931,18 @@ pub fn newWithSides(ctx: runtime.Context, readable: *runtime.Instance, writable:
 // ============================================================================
 
 /// Set up a new TransformStream whose algorithms are `transformer`'s: HWM 1
-/// and 0, size 1, startPromise resolved with undefined. The stream is
-/// wrapped, so the wrapper cache owns it.
-/// Ownership of `transformer` passes at this call, including on failure.
-/// Failed setup destroys its native algorithms once. Objects already held by
-/// the realm's wrapper cache remain its responsibility until realm teardown.
-pub fn setUp(realm: Realm, ctx: runtime.Context, transformer: Transformer) !*runtime.Instance {
+/// and 0, size 1, startPromise resolved with undefined. It is the
+/// [[transform]] of `coder`, and a part of it (js.give): `coder` has it in its
+/// state, traces and frees it (`Coder`).
+/// Ownership of `transformer` passes at this call, including on failure, which
+/// ends its native algorithms once.
+pub fn setUp(realm: Realm, coder: *runtime.Instance, transformer: Transformer) !*runtime.Instance {
+    const ctx = coder.ctx;
     var owns_transformer = true;
     errdefer if (owns_transformer) transformer.vtable.deinit(transformer.ctx, ctx.allocator);
     const stream_instance = try newStream(ctx);
-    const stream_generation = runtime.SlabAllocator.generationOf(stream_instance);
-    errdefer stream_instance.releaseIfUnwrapped(stream_generation);
+    streamSlots(stream_instance).part_of = coder;
+    errdefer js.endPart(stream_instance);
     // Step 8: Let startPromise be a promise resolved with undefined.
     streamSlots(stream_instance).start_promise.fulfill();
     // Step 9: InitializeTransformStream(stream, startPromise, 1, size 1, 0, size 1).
@@ -824,14 +950,63 @@ pub fn setUp(realm: Realm, ctx: runtime.Context, transformer: Transformer) !*run
     // Steps 10-11: a new controller with the given algorithms.
     const controller = try newController(ctx, stream_instance, transformer);
     owns_transformer = false;
-    const controller_generation = runtime.SlabAllocator.generationOf(controller);
-    errdefer {
-        clearAlgorithms(controllerOf(controller).?);
-        controller.releaseIfUnwrapped(controller_generation);
-    }
+    // The stream's from here, which a failed setup ends with it.
     try setUpController(realm, stream_instance, controller);
     return stream_instance;
 }
+
+/// What a GenericTransformStream's object has of its transform (§ 7), in its
+/// own state: the TransformStream, a part of it.
+pub const Coder = struct {
+    transform: ?*runtime.Instance = null,
+
+    /// How many edges its wrapper has a place for: to its two sides.
+    pub const traced_fields = js.fieldsOf(&.{ js.slot.coder_readable, js.slot.coder_writable });
+
+    /// The object's constructor: the object of the call is `coder`'s wrapper
+    /// from here (engine.bindConstructed), which its transform's first steps
+    /// hold. (Made natively - dom.text_stream -, it gets one with its first
+    /// side.) `transformer` is OWNED, as `setUp`'s.
+    pub fn begin(self: *Coder, realm: Realm, coder: *runtime.Instance, transformer: Transformer) !void {
+        _ = engine.bindConstructed(coder) catch |err| {
+            transformer.vtable.deinit(transformer.ctx, coder.ctx.allocator);
+            return err;
+        };
+        const transform = try setUp(realm, coder, transformer);
+        self.transform = transform;
+        streamSlots(transform).partsChanged(transform);
+    }
+
+    /// What the transform holds, itself included, as a js.PartBytes says it.
+    pub fn outsideBytes(self: *const Coder) usize {
+        const transform = self.transform orelse return 0;
+        return runtime.SlabAllocator.heldBytes(transform.vtable) + streamSlots(transform).parts.outsideBytes();
+    }
+
+    /// The object's end.
+    pub fn deinit(self: *Coder) void {
+        const transform = self.transform orelse return;
+        self.transform = null;
+        js.endPart(transform);
+    }
+
+    /// From the object's `traceHeldNodes`.
+    pub fn trace(self: Coder, tracer: *engine.Tracer) void {
+        if (self.transform) |transform| Stream.traceHeldNodes(transform, tracer);
+    }
+
+    /// Whether `letGo` may end it.
+    pub fn isPlain(self: Coder) bool {
+        return if (self.transform) |transform| streamSlots(transform).isPlain() else true;
+    }
+
+    pub fn letGo(self: *Coder) void {
+        const transform = self.transform orelse return;
+        self.transform = null;
+        streamSlots(transform).letPartsGo();
+        js.letPartGo(transform);
+    }
+};
 
 /// "Enqueue" `chunk` into a TransformStream (§ 9.3). Returns the abrupt
 /// completion's value (owned), if any.

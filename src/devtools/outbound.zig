@@ -30,6 +30,9 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const dom = @import("dom");
+const runtime = @import("runtime");
+const NetworkRequest = @import("fetch").network.NetworkRequest;
 
 fn futexIo() std.Io {
     return std.Io.Threaded.global_single_threaded.io();
@@ -52,8 +55,8 @@ pub const Item = struct {
 
 /// What the writer finds (`Outbound.next`).
 pub const Next = union(enum) {
-    /// OWNED by the writer.
-    item: Item,
+    /// One at least, oldest first; OWNED by the writer.
+    items: []Item,
     /// Closed, or finished with nothing left to write: the writer stops.
     ended,
     /// The client does not read what it is sent, and nothing waits for it any
@@ -102,6 +105,9 @@ pub const Outbound = struct {
     /// Bumped by every push, `finish` and `close`: the futex word the writer
     /// waits on.
     wake: std.atomic.Value(u32) = .init(0),
+    /// Who waits on it, or is about to: with nobody there, nobody is woken. A
+    /// page says forty things to its client while the writer is at work.
+    sleepers: std.atomic.Value(u32) = .init(0),
     /// Bumped when no more than `limit` waits any more, and by all that ends the
     /// connection: the futex word of `waitForRoom`.
     room: std.atomic.Value(u32) = .init(0),
@@ -256,23 +262,56 @@ pub const Outbound = struct {
         return self.queue.len;
     }
 
-    fn wakeWriter(self: *Outbound) void {
-        _ = self.wake.fetchAdd(1, .release);
-        futexIo().futexWake(u32, &self.wake.raw, 1);
+    /// Whoever waits for something to take looks again (`waitSince`).
+    pub fn wakeAll(self: *Outbound) void {
+        self.wakeSleepers(std.math.maxInt(u32));
     }
 
-    /// The writer: the oldest message, or why there is none any more; waits
-    /// until there is one or the other. One at a time: what the writer holds is
-    /// what a client that has stopped reading keeps for good.
-    pub fn next(self: *Outbound) Next {
+    fn wakeWriter(self: *Outbound) void {
+        self.wakeSleepers(1);
+    }
+
+    /// The word changes first, then the sleepers are read; whoever goes to sleep
+    /// is among them first, then the system compares the word (`sleep`). So one of
+    /// the two sees the other, whichever comes first.
+    fn wakeSleepers(self: *Outbound, most: u32) void {
+        _ = self.wake.fetchAdd(1, .seq_cst);
+        if (self.sleepers.load(.seq_cst) != 0) futexIo().futexWake(u32, &self.wake.raw, most);
+    }
+
+    /// Until `wake` is another than `seen`, or `timeout` has gone by.
+    fn sleep(self: *Outbound, seen: u32, timeout: std.Io.Timeout) void {
+        _ = self.sleepers.fetchAdd(1, .seq_cst);
+        defer _ = self.sleepers.fetchSub(1, .seq_cst);
+        futexIo().futexWaitTimeout(u32, &self.wake.raw, seen, timeout) catch {};
+    }
+
+    /// The writer: the oldest messages, or why there is none any more; waits
+    /// until there is one or the other. As many as `into` has room for and as come
+    /// to no more than `most_bytes`, but one whatever its size: what the writer
+    /// holds is what a client that has stopped reading keeps for good.
+    pub fn next(self: *Outbound, into: []Item, most_bytes: usize) Next {
         while (true) {
             const seen = self.wake.load(.acquire);
             std.Io.Threaded.mutexLockUncancelable(&self.mutex);
-            const found: ?Next = if (self.closed) .ended else if (self.overrun) .overrun else if (self.pop()) |item| .{ .item = item } else if (self.finishing) .ended else null;
+            const found: ?Next = if (self.closed) .ended else if (self.overrun) .overrun else if (self.popFew(into, most_bytes)) |items| .{ .items = items } else if (self.finishing) .ended else null;
             std.Io.Threaded.mutexUnlock(&self.mutex);
             if (found) |what| return what;
-            futexIo().futexWaitTimeout(u32, &self.wake.raw, seen, .none) catch {};
+            self.sleep(seen, .none);
         }
+    }
+
+    /// Under the lock.
+    fn popFew(self: *Outbound, into: []Item, most_bytes: usize) ?[]Item {
+        var count: usize = 0;
+        var bytes: usize = 0;
+        while (count < into.len) : (count += 1) {
+            const oldest = self.queue.front() orelse break;
+            if (count != 0 and bytes + oldest.bytes.len > most_bytes) break;
+            bytes += oldest.bytes.len;
+            into[count] = self.pop().?;
+        }
+        return if (count == 0) null else into[0..count];
     }
 
     /// Under the lock: the oldest item, and the room of a queue that was long.
@@ -303,7 +342,11 @@ pub const Outbound = struct {
     /// With nothing to take (`takeAll`): block until a push, `finish`,
     /// `close`, or `timeout_ns` (null: none). Spurious returns are allowed.
     pub fn wait(self: *Outbound, timeout_ns: ?u64) void {
-        const seen = self.wake.load(.acquire);
+        self.waitSince(self.wake.load(.acquire), timeout_ns);
+    }
+
+    /// `wait`, which returns at once if anything has been pushed, or everybody been woken, since `wake` was `seen`.
+    pub fn waitSince(self: *Outbound, seen: u32, timeout_ns: ?u64) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         const ready = self.queue.len != 0 or self.closed or self.finishing;
         std.Io.Threaded.mutexUnlock(&self.mutex);
@@ -312,7 +355,7 @@ pub const Outbound = struct {
             .raw = .fromNanoseconds(ns),
             .clock = .awake,
         } } else .none;
-        futexIo().futexWaitTimeout(u32, &self.wake.raw, seen, timeout) catch {};
+        self.sleep(seen, timeout);
     }
 
     /// Write what is queued, then end (an HTTP response, a Browser.close
@@ -375,6 +418,8 @@ pub const SessionLink = struct {
     tracks: bool = false,
     expect_lock: std.Io.Mutex = .init,
     expected: std.ArrayListUnmanaged(i64) = .empty,
+    /// There was no memory for one of them, once. Under the same lock.
+    is_not_all: bool = false,
     /// A page half's: its session has sessions on workers, which end on the devtools thread as
     /// the page is left. Written there.
     has_workers: std.atomic.Value(bool) = .init(false),
@@ -383,6 +428,47 @@ pub const SessionLink = struct {
     holds: std.atomic.Value(u32) = .init(0),
     hold_lock: std.Io.Mutex = .init,
     held: std.ArrayListUnmanaged([]u8) = .empty,
+    /// The navigations of the client's among them, as they came: Chrome's browser carries those
+    /// out, and a page that goes before it has answered one takes none with it
+    /// (Server.rendererCrashed). OWNED, under the same lock.
+    navigations: std.ArrayListUnmanaged(Navigation) = .empty,
+    /// In a page's process (GitHub #691): what is sent goes to the browser's, which has
+    /// the connection. Null: `outbound` takes it.
+    away: ?Away = null,
+    /// A page half's, while it is attached (`speakFor`): its Browser's, and that one's thread, to
+    /// which alone it is there as long as it is set. BORROWED.
+    speaks_for: std.atomic.Value(?*runtime.BrowserScope) = .init(null),
+    speaks_on: std.Thread.Id = undefined,
+
+    const Navigation = struct { id: i64, raw: []u8 };
+
+    /// The other process, and what it knows this session by.
+    pub const Away = struct {
+        context: *anyopaque,
+        line: u64,
+        /// BORROWED for the call. Any thread.
+        say: *const fn (context: *anyopaque, line: u64, message: []const u8) void,
+        /// The other process answers Network.getCookies `command` for `urls`: the cookies
+        /// are there. BORROWED for the call.
+        cookies_of: *const fn (context: *anyopaque, line: u64, command: i64, urls: []const []const u8, top_level_url: ?[]const u8) void,
+        /// `say`, of the event of a request that is held, which the jar's cookies go with: the
+        /// other process has them (paused_cookies.zig). BORROWED for the call.
+        say_paused: *const fn (context: *anyopaque, line: u64, message: []const u8, waiting: *const NetworkRequest) void,
+        /// The other process has the network, and tells the session what goes over it.
+        hears_network: *const fn (context: *anyopaque, line: u64, hears: bool) void,
+        /// `hold` and `letGo`: the other process knows whether the session has sessions on workers, and holds
+        /// what this one says from here on.
+        hold: *const fn (context: *anyopaque, line: u64, holds: bool) void,
+        /// The request of the interception job `job`, which this session held, went with its worker, and this process may go
+        /// too: the other answers what the client still decides of it (fetch_interception.BrowserInterceptor.aborted). Any
+        /// thread.
+        aborted: *const fn (context: *anyopaque, line: u64, job: u64) void,
+    };
+
+    /// The session's Network domain was enabled, or disabled.
+    pub fn hearNetwork(self: *const SessionLink, hears: bool) void {
+        if (self.away) |away| away.hears_network(away.context, away.line, hears);
+    }
 
     pub fn create(allocator: Allocator, outbound: *Outbound, session_id: []const u8) Allocator.Error!*SessionLink {
         std.debug.assert(session_id.len <= 32);
@@ -401,6 +487,8 @@ pub const SessionLink = struct {
     pub fn release(self: *SessionLink) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         self.expected.deinit(self.allocator);
+        for (self.navigations.items) |navigation| self.allocator.free(navigation.raw);
+        self.navigations.deinit(self.allocator);
         for (self.held.items) |message| self.allocator.free(message);
         self.held.deinit(self.allocator);
         self.outbound.release();
@@ -411,15 +499,42 @@ pub const SessionLink = struct {
         return self.id_buffer[0..self.id_len];
     }
 
+    /// The Browser's thread: what is sent from here on is what a page of `scope`'s Browser says or
+    /// does; null: no more, before that Browser ends.
+    pub fn speakFor(self: *SessionLink, scope: ?*runtime.BrowserScope) void {
+        if (scope != null) self.speaks_on = std.Thread.getCurrentId();
+        self.speaks_for.store(scope, .release);
+    }
+
     /// Send `message` (OWNED, allocated with `allocator`) unless the
     /// session has ended. A tracking link forgets the id a response answers
     /// (`expected`); an ended link forgets nothing.
     pub fn send(self: *SessionLink, message: []u8) void {
+        self.sendAbout(message, null);
+    }
+
+    /// `send` of a Fetch.requestPaused, whose request is `waiting`.
+    pub fn sendPaused(self: *SessionLink, message: []u8, waiting: *const NetworkRequest) void {
+        // (In one process they are in the event, as a client's own always are.)
+        self.sendAbout(message, if (waiting.cookies != null and !waiting.cookie_given) waiting else null);
+    }
+
+    fn sendAbout(self: *SessionLink, message: []u8, waiting: ?*const NetworkRequest) void {
         if (self.ended.load(.acquire)) {
             self.allocator.free(message);
             return;
         }
-        if (self.tracks) if (responseId(message)) |id| self.answered(id);
+        // Who hears it may ask a page of another thread, or of another process, for what this one has
+        // written to localStorage by now, and its task may go on for long. (Chrome's and Safari's
+        // pages send each write as it is made, Firefox's once the task ends.)
+        if (self.speaks_for.load(.acquire)) |scope| if (self.speaks_on == std.Thread.getCurrentId()) dom.storage_checkpoint.flushIn(scope);
+        if (self.away) |away| {
+            defer self.allocator.free(message);
+            return if (waiting) |request| away.say_paused(away.context, away.line, message, request) else away.say(away.context, away.line, message);
+        }
+        if (self.tracks) if (responseId(message)) |id| {
+            _ = self.answered(id);
+        };
         if (self.holds.load(.acquire) != 0 and self.keep(message)) return;
         self.outbound.pushLinked(&self.ended, message);
     }
@@ -429,6 +544,7 @@ pub const SessionLink = struct {
     /// what the one says of a commit comes before what the other says of the new page
     /// (GitHub #1967). Once for each such news.
     pub fn hold(self: *SessionLink) void {
+        if (self.away) |away| return away.hold(away.context, away.line, true);
         std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
         defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
         _ = self.holds.fetchAdd(1, .acq_rel);
@@ -436,6 +552,7 @@ pub const SessionLink = struct {
 
     /// `hold` is over: with the last one what has waited goes out. Any thread.
     pub fn letGo(self: *SessionLink) void {
+        if (self.away) |away| return away.hold(away.context, away.line, false);
         std.Io.Threaded.mutexLockUncancelable(&self.hold_lock);
         defer std.Io.Threaded.mutexUnlock(&self.hold_lock);
         const holds = self.holds.load(.monotonic);
@@ -472,18 +589,48 @@ pub const SessionLink = struct {
         if (!self.tracks) return true;
         std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
         defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
-        self.expected.append(self.allocator, id) catch return false;
+        self.expected.append(self.allocator, id) catch {
+            self.is_not_all = true;
+            return false;
+        };
         return true;
     }
 
-    /// `id`'s answer will not come through this link (it went elsewhere).
-    pub fn answered(self: *SessionLink, id: i64) void {
+    /// `expect`, for `raw`, which starts a navigation. (With no memory for it a crash leaves it as
+    /// it leaves the rest.)
+    pub fn expectNavigation(self: *SessionLink, id: i64, raw: []const u8) void {
+        if (!self.expect(id) or !self.tracks) return;
         std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
         defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        const copy = self.allocator.dupe(u8, raw) catch return;
+        self.navigations.append(self.allocator, .{ .id = id, .raw = copy }) catch self.allocator.free(copy);
+    }
+
+    /// The first navigation that has no answer yet, as it came: the caller's (`allocator`).
+    pub fn takeNavigation(self: *SessionLink) ?[]u8 {
+        std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        if (self.navigations.items.len == 0) return null;
+        const navigation = self.navigations.orderedRemove(0);
+        if (std.mem.indexOfScalar(i64, self.expected.items, navigation.id)) |i| _ = self.expected.orderedRemove(i);
+        return navigation.raw;
+    }
+
+    /// `id` has its answer, through this link or elsewhere. False: it was not awaited, or had one. (True of any where
+    /// one could not be noted: `expect`.)
+    pub fn answered(self: *SessionLink, id: i64) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.expect_lock);
+        defer std.Io.Threaded.mutexUnlock(&self.expect_lock);
+        for (self.navigations.items, 0..) |navigation, i| if (navigation.id == id) {
+            self.allocator.free(navigation.raw);
+            _ = self.navigations.orderedRemove(i);
+            break;
+        };
         for (self.expected.items, 0..) |e, i| if (e == id) {
             _ = self.expected.orderedRemove(i);
-            return;
+            return true;
         };
+        return self.is_not_all;
     }
 
     /// The ids still awaiting an answer, in the order they were expected,
@@ -580,6 +727,62 @@ test "pushed messages come out in order and a closed queue drops pushes" {
     try std.testing.expectEqual(@as(usize, 0), after.items.len);
 }
 
+test "the writer takes what waits together, in order, up to its room, and a large one by itself" {
+    const out = try Outbound.create(std.testing.allocator);
+    defer out.release();
+    for ([_]usize{ 10, 20, 30, 500, 40, 50 }) |n| out.push(try testMessage("", n));
+    var few: [4]Item = undefined;
+    var lengths: [6]usize = undefined;
+    var taken: usize = 0;
+    // Three come to 60 of 100 bytes, the large one goes alone, and the last two are what is there.
+    for ([_]usize{ 3, 1, 2 }) |expected| {
+        const items = out.next(&few, 100).items;
+        try std.testing.expectEqual(expected, items.len);
+        for (items) |item| {
+            lengths[taken] = item.bytes.len;
+            taken += 1;
+            std.testing.allocator.free(item.bytes);
+        }
+    }
+    try std.testing.expectEqualSlices(usize, &.{ 10, 20, 30, 500, 40, 50 }, &lengths);
+    try std.testing.expectEqual(0, out.queued());
+}
+
+test "a writer that sleeps is woken by the next message, whenever it went to sleep, and one that works by nobody" {
+    const messages = 20_000;
+    const Writer = struct {
+        out: *Outbound,
+        taken: usize = 0,
+
+        fn run(self: *@This()) void {
+            var few: [8]Item = undefined;
+            while (true) switch (self.out.next(&few, 1024)) {
+                .items => |items| for (items) |item| {
+                    self.taken += 1;
+                    std.testing.allocator.free(item.bytes);
+                },
+                else => return,
+            };
+        }
+    };
+    const out = try Outbound.create(std.testing.allocator);
+    defer out.release();
+    // Nobody sleeps: nobody is woken, and the word says that something came.
+    out.push(try testMessage("", 1));
+    try std.testing.expectEqual(0, out.sleepers.load(.seq_cst));
+    try std.testing.expectEqual(1, out.wake.load(.seq_cst));
+    var writer: Writer = .{ .out = out };
+    const thread = try std.Thread.spawn(.{}, Writer.run, .{&writer});
+    for (1..messages) |i| {
+        out.push(try testMessage("", 1 + i % 7));
+        // Every so often the writer has time to go to sleep.
+        if (i % 100 == 0) while (out.sleepers.load(.seq_cst) == 0) std.Thread.yield() catch {};
+    }
+    out.finish();
+    thread.join();
+    try std.testing.expectEqual(messages, writer.taken);
+}
+
 test "finish keeps what is queued and drops later pushes" {
     const out = try Outbound.create(std.testing.allocator);
     defer out.release();
@@ -594,6 +797,11 @@ test "finish keeps what is queued and drops later pushes" {
     const state = try out.takeAll(&taken);
     try std.testing.expect(state.finishing);
     try std.testing.expectEqual(@as(usize, 1), taken.items.len);
+}
+
+/// What a writer that takes one at a time finds. (`one` is the caller's until the next call: a test has one writer.)
+fn takeOneInto(out: *Outbound, one: *[1]Item) Next {
+    return out.next(one, 0);
 }
 
 /// One message of a kind, of `n` bytes, for a queue.
@@ -613,6 +821,7 @@ const Rung = struct {
 };
 
 test "a client that lets more than the limit wait of what it did not ask for is over, and what it asked for never counts (GH #1872)" {
+    var one: [1]Item = undefined;
     const out = try Outbound.create(std.testing.allocator);
     defer out.release();
     var rung: Rung = .{};
@@ -626,7 +835,7 @@ test "a client that lets more than the limit wait of what it did not ask for is 
     out.push(try testMessage("{\"method\":\"Runtime.consoleAPICalled\"", 5000));
     try std.testing.expectEqual(@as(usize, 12), out.queued());
     // Once the writer has taken them, more join.
-    for (0..12) |_| std.testing.allocator.free(out.next().item.bytes);
+    for (0..12) |_| std.testing.allocator.free(takeOneInto(out, &one).items[0].bytes);
     try std.testing.expectEqual(@as(usize, 0), out.told + out.waiting);
     out.push(try testMessage("{\"method\":\"Page.loadEventFired\"", 5000));
     try std.testing.expect(!out.isOver() and rung.times == 0);
@@ -636,14 +845,15 @@ test "a client that lets more than the limit wait of what it did not ask for is 
     out.push(try testMessage("{\"id\":2,\"result\":{}}", 100));
     out.pushRaw(try testMessage("pong", 100));
     try std.testing.expectEqual(@as(usize, 0), out.queued());
-    try std.testing.expect(out.next() == .overrun);
+    try std.testing.expect(takeOneInto(out, &one) == .overrun);
     try std.testing.expect(!out.waitForRoom());
     out.close();
-    try std.testing.expect(out.next() == .ended);
+    try std.testing.expect(takeOneInto(out, &one) == .ended);
     try std.testing.expectEqual(@as(usize, 1), rung.times);
 }
 
 test "a client is not heard while more than the limit waits for it, and is again once it has read (GH #1872)" {
+    var one: [1]Item = undefined;
     const Reader = struct {
         fn run(out: *Outbound, waited: *usize, heard: *bool) void {
             heard.* = out.waitForRoom();
@@ -663,7 +873,7 @@ test "a client is not heard while more than the limit waits for it, and is again
         const reader = try std.Thread.spawn(.{}, Reader.run, .{ out, &waited, &heard });
         // Read by the client, or its connection finishes, or is closed.
         switch (turn % 3) {
-            0 => for (0..10) |_| std.testing.allocator.free(out.next().item.bytes),
+            0 => for (0..10) |_| std.testing.allocator.free(takeOneInto(out, &one).items[0].bytes),
             1 => out.finish(),
             else => out.close(),
         }
@@ -738,6 +948,18 @@ test "a tracking link forgets each id its response answers, keeps the rest in or
     defer left.deinit(std.testing.allocator);
     try link.takeExpected(std.testing.allocator, &left);
     try std.testing.expectEqualSlices(i64, &.{ 3, 5, 6 }, left.items);
+    // A navigation is kept as it came, until it is answered or taken.
+    const again = try SessionLink.create(std.testing.allocator, out, "T");
+    defer again.release();
+    again.tracks = true;
+    for ([_]i64{ 7, 8, 9 }) |id| again.expectNavigation(id, "{\"method\":\"Page.navigate\"}");
+    try std.testing.expect(again.answered(7) and !again.answered(7));
+    const taken_back = again.takeNavigation().?;
+    defer std.testing.allocator.free(taken_back);
+    try std.testing.expectEqualStrings("{\"method\":\"Page.navigate\"}", taken_back);
+    left.clearRetainingCapacity();
+    try again.takeExpected(std.testing.allocator, &left);
+    try std.testing.expectEqualSlices(i64, &.{9}, left.items);
     var taken: std.ArrayList(Item) = .empty;
     defer {
         for (taken.items) |m| std.testing.allocator.free(m.bytes);

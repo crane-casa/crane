@@ -87,3 +87,95 @@ test "a page that opens a dialog as it loads is navigated to, and the answer nam
         try answer(&h);
     }
 }
+
+test "a dialog of another page on the same thread ends a tool as the page's own does, and the answer names that page" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    const arena = h.arena.allocator();
+    const opened = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { w = open('about:blank'); w.document.write('<title>its own</title>there'); return 1 }\"}");
+    errdefer std.debug.print("{s}\n", .{opened.text});
+    try testing.expect(std.mem.indexOf(u8, opened.text, "## Opened pages\n2: ") != null);
+    // The page that has opened the other one stands in that one's dialog, and that one in its.
+    for ([_]struct { asks: u8, held: u8, by: []const u8 }{
+        .{ .asks = 2, .held = 1, .by = "w.setTimeout(\"alert('meanwhile')\", 100)" },
+        .{ .asks = 1, .held = 2, .by = "setTimeout(() => alert('meanwhile'), 100)" },
+    }) |one| for ([_][2][]const u8{
+        // The first is at work when the dialog opens.
+        .{ "wait_for", "\"text\":[\"never there\"]," ++ limit },
+        .{ "take_snapshot", "" },
+        .{ "evaluate_script", "\"function\":\"() => 1\"" },
+        .{ "get_page_markdown", "" },
+        .{ "navigate_page", "\"type\":\"reload\"," ++ limit },
+        .{ "press_key", "\"key\":\"Tab\"" },
+        .{ "emulate", "\"colorScheme\":\"dark\"" },
+    }, 0..) |call, i| {
+        errdefer std.debug.print("page {d}: {s} {s}\n", .{ one.held, call[0], call[1] });
+        if (i == 0) try h.evaluateBetweenCalls(one.by);
+        const said = try h.tool(call[0], try std.fmt.allocPrint(arena, "{{\"pageId\":{d}{s}{s}}}", .{ one.held, if (call[1].len != 0) "," else "", call[1] }));
+        errdefer std.debug.print("{s}\n", .{said.text});
+        try testing.expect(said.is_error and std.mem.indexOf(u8, said.text, try std.fmt.allocPrint(arena, "A dialog is open on page {d} (" ++ dialog ++ ")", .{one.asks})) != null);
+        const way = try std.fmt.allocPrint(arena, "# Open dialog on page {d}\n" ++ dialog ++ ".\nCall handle_dialog with pageId {d} to handle it before continuing.", .{ one.asks, one.asks });
+        try testing.expect(std.mem.indexOf(u8, said.text, way) != null);
+        if (i != 6) continue;
+        // Its dialog is not this page's to answer, and once it is answered, this one is there again.
+        const refused = try h.tool("handle_dialog", try std.fmt.allocPrint(arena, "{{\"pageId\":{d},\"action\":\"accept\"}}", .{one.held}));
+        try testing.expect(refused.is_error and std.mem.indexOf(u8, refused.text, way) != null);
+        const answered = try h.tool("handle_dialog", try std.fmt.allocPrint(arena, "{{\"pageId\":{d},\"action\":\"accept\"}}", .{one.asks}));
+        try testing.expect(!answered.is_error);
+        const after = try h.tool("evaluate_script", try std.fmt.allocPrint(arena, "{{\"pageId\":{d},\"function\":\"() => 6 * 7\"}}", .{one.held}));
+        try testing.expect(std.mem.indexOf(u8, after.text, "42") != null);
+    };
+}
+
+/// The first page's dialog is open.
+fn standing(h: *Harness) !void {
+    const open = try h.tool("wait_for_event", "{\"pageId\":1," ++ limit ++ ",\"events\":[{\"type\":\"dialog\"}]}");
+    try names(open.text);
+}
+
+test "a page that is asked for beside another page's open dialog is not made, and the answer names the dialog at once" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    try soon(&h, 0);
+    try standing(&h);
+    // Its thread is the one that stands: nobody told of the dialog there, and the tool waited for the new page until its time was up.
+    const blank = "\"url\":\"data:text/html,<title>new</title>\"," ++ limit;
+    const refused = try h.tool("new_page", "{" ++ blank ++ "}");
+    errdefer std.debug.print("{s}\n", .{refused.text});
+    if (h.way == .processes) {
+        // It has a process of its own, and with that a thread that stands in nothing.
+        try testing.expect(!refused.is_error and std.mem.indexOf(u8, refused.text, "\n2: new (") != null);
+        return answer(&h);
+    }
+    try testing.expect(refused.is_error);
+    try testing.expect(std.mem.indexOf(u8, refused.text, "A dialog is open on page 1 (" ++ dialog ++ "). Call handle_dialog with pageId 1 to handle it, and then new_page again.") != null);
+    const left = try h.tool("list_pages", "{}");
+    errdefer std.debug.print("{s}\n", .{left.text});
+    try testing.expect(std.mem.indexOf(u8, left.text, "1: about:blank [selected]") != null and std.mem.indexOf(u8, left.text, "\n2: ") == null);
+    // A browser context of its own has a thread of its own.
+    const apart = try h.tool("new_page", "{\"isolatedContext\":\"apart\"," ++ blank ++ "}");
+    errdefer std.debug.print("{s}\n", .{apart.text});
+    try testing.expect(!apart.is_error and std.mem.indexOf(u8, apart.text, "[selected]") != null);
+    try answer(&h);
+    const made = try h.tool("new_page", "{" ++ blank ++ "}");
+    errdefer std.debug.print("{s}\n", .{made.text});
+    try testing.expect(!made.is_error);
+}
+
+test "a page that is opened by one that says something right after is known to stand with it" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    // The thread goes from the one to the other without a turn for what a client sends.
+    try h.evaluateBetweenCalls("setTimeout(() => { open('about:blank'); alert('meanwhile') }, 0)");
+    try standing(&h);
+    const said = try h.tool("take_snapshot", "{\"pageId\":2}");
+    errdefer std.debug.print("{s}\n", .{said.text});
+    try testing.expect(said.is_error and std.mem.indexOf(u8, said.text, "A dialog is open on page 1 (" ++ dialog ++ ")") != null);
+    try answer(&h);
+    const after = try h.tool("evaluate_script", "{\"pageId\":2,\"function\":\"() => 6 * 7\"}");
+    errdefer std.debug.print("{s}\n", .{after.text});
+    try testing.expect(std.mem.indexOf(u8, after.text, "42") != null);
+}

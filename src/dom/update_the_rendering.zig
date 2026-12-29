@@ -294,7 +294,9 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 // - 16.2.1, the layout, where something is scrolled: it is moved back when there
 //   is less of it (scroll_events.zig `settle`). And where a page that was loaded
 //   again is shorter than it was: it goes on when it grows (fragment_scroll.zig
-//   `grown`).
+//   `grown`);
+// - a scroll container that is snapped goes with what it is snapped to
+//   (html.scroll_snap `settle`).
 //
 // The browsers know of a change when it happens and schedule the next frame
 // there: Blink marks the style or the layout dirty (Document::
@@ -426,7 +428,7 @@ fn somebodyWaits(document: *runtime.Instance) bool {
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
     return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or heardInFrames(document).animations or boxesAreWaitedFor(document) or
-        @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document);
+        @import("scroll_events.zig").isScrolled(document) or @import("fragment_scroll.zig").isShort(document) or @import("html").scroll_snap.isSnapped(document);
 }
 
 /// Something of `document`, which is watched, changed: it is looked at when
@@ -493,6 +495,10 @@ pub fn look(document: *runtime.Instance) Look {
         if (scroll_events.mayMoveBack(document)) return .work;
     }
     if (@import("fragment_scroll.zig").isShort(document)) {
+        waits = true;
+        if (!@import("html").layout_reads.isCurrent(document)) return .work;
+    }
+    if (@import("html").scroll_snap.isSnapped(document)) {
         waits = true;
         if (!@import("html").layout_reads.isCurrent(document)) return .work;
     }
@@ -604,6 +610,8 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     @import("scroll_events.zig").settle(document);
     // 4.
     const html = @import("html");
+    // (A layout moves what its scroll containers are snapped to, CSS Scroll Snap 1 4.1.3, and nobody may read where they are.)
+    if (html.scroll_snap.isSnapped(document)) html.scroll_snap.settle(document);
     while (html.relevant_contents.look(document)) {}
     html.layout_reads.rememberSizes(document);
     @import("resize_observations.zig").run(document);
@@ -648,8 +656,7 @@ pub fn styleAsItLoads(document: *runtime.Instance) void {
 fn recalculateStyles(context: ?*anyopaque) void {
     const document: *runtime.Instance = @ptrCast(@alignCast(context orelse return));
     style_engine.recalculateStyles(document);
-    @import("animations/css_transitions.zig").sweep(document);
-    @import("animations/css_animations.zig").sweep(document);
+    animations.sweep(document);
 }
 
 const style_engine = @import("style/engine.zig");

@@ -572,7 +572,7 @@ test "document.all() with no argument is null" {
 // handle left behind.
 
 const engine = @import("engine");
-const clock = @import("clock");
+const Begun = @import("begun.zig").Begun;
 
 var second_context: ?*ffi.Context = null;
 
@@ -672,19 +672,14 @@ test "an indexed getter's and a length getter's success paths leave no handle" {
 // V8. Each of those calls returns empty, and each caller must take its error
 // path: nothing it made may be left behind.
 
-const AbortAfter = struct {
-    agent: *engine.Agent,
-    after_ms: u64,
-    fn run(self: *const AbortAfter) void {
-        clock.sleep(self.after_ms * std.time.ns_per_ms);
-        engine.abortRunningScript(self.agent);
-    }
-};
+fn abortWhenBegun(agent: *engine.Agent, begun: *Begun) void {
+    begun.wait();
+    engine.abortRunningScript(agent);
+}
 
-fn abortedRound(comptime body: []const u8) !void {
+fn abortedRound(comptime body: []const u8, begun: *Begun) !void {
     const agent: *engine.Agent = @ptrCast(test_isolate.?);
-    const aborter: AbortAfter = .{ .agent = agent, .after_ms = 20 };
-    const thread = try std.Thread.spawn(.{}, AbortAfter.run, .{&aborter});
+    const thread = try std.Thread.spawn(.{}, abortWhenBegun, .{ agent, begun });
     const outcome = scriptInt(body);
     thread.join();
     engine.resumeScripts(agent);
@@ -694,9 +689,11 @@ fn abortedRound(comptime body: []const u8) !void {
 test "an abort inside a listener the binding dispatched to leaves no handle and no realm bytes" {
     defer test_agent.close();
     try allInterfaces();
+    var begun: Begun = .{};
+    try begun.define(try v8.context_manager.getOrCreate(test_context.?, realm_allocator.allocator()));
     try std.testing.expectEqual(@as(i32, 1), try scriptInt(
         \\globalThis.abortTarget = new EventTarget();
-        \\abortTarget.addEventListener('spin', () => { for (;;) {} });
+        \\abortTarget.addEventListener('spin', () => { begun(); for (;;) {} });
         \\1
     ));
     const body = "abortTarget.dispatchEvent(new Event('spin')); 1";
@@ -712,11 +709,11 @@ test "an abort inside a listener the binding dispatched to leaves no handle and 
     // later window +0; forty rounds each followed by its own collection left
     // 0 (lane v8order1's probe, 2026-11-02). A leak per aborted dispatch
     // would grow with every round.
-    for (0..8) |_| try abortedRound(body);
+    for (0..8) |_| try abortedRound(body, &begun);
     ffi.v8_Isolate_RequestGarbageCollection(isolate);
     const bytes_before: i64 = @intCast(ffi.v8_Isolate_GetGlobalHandleBytes(isolate));
     const realm_before = realm_allocator.live;
-    for (0..8) |_| try abortedRound(body);
+    for (0..8) |_| try abortedRound(body, &begun);
     ffi.v8_Isolate_RequestGarbageCollection(isolate);
     const left: Left = .{
         .handle_bytes = @as(i64, @intCast(ffi.v8_Isolate_GetGlobalHandleBytes(isolate))) - bytes_before,

@@ -19,6 +19,12 @@
 //! `{text, truncated, fellBackToRaw, url, title}` - the URL and title of the
 //! document the dumped node is in. Answers MCP get_page_markdown (markdown)
 //! and list_page_links (links, [ruling md1-6]).
+//!
+//! And `Crane._craneServedMarkdown`, for `crane --html-dump=markdown` of a page that has a process
+//! of its own (tools/dump_client.zig, GitHub #691): what the server gave as Markdown, which is
+//! printed as it is. No params. Result: `{url, contentType, text, alternate}` - the text of
+//! a text/plain or text/markdown document, or null, and the URL of the Markdown version that
+//! the page links to, or null.
 
 const std = @import("std");
 const html = @import("html");
@@ -38,13 +44,18 @@ pub const State = document_watch.State;
 pub const sessionEnded = document_watch.sessionEnded;
 
 pub const method = "Crane._craneDumpDocument";
+pub const served_method = "Crane._craneServedMarkdown";
 
 pub fn dispatchRaw(session: *PageSession, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
     if (!session.link.is_local) return false;
-    const watches = std.mem.eql(u8, command.method, document_watch.method);
-    const tells = std.mem.eql(u8, command.method, document_watch.tell_loaded);
-    if (!watches and !tells and !std.mem.eql(u8, command.method, method)) return false;
-    const result = (if (tells) tellLoaded(session) else if (watches) watchDocument(session, command.params) else dumpDocument(session, arena, command.params)) catch |err| {
+    const Which = enum { dump, served, watch, tell };
+    const which: Which = if (std.mem.eql(u8, command.method, document_watch.method)) .watch else if (std.mem.eql(u8, command.method, document_watch.tell_loaded)) .tell else if (std.mem.eql(u8, command.method, method)) .dump else if (std.mem.eql(u8, command.method, served_method)) .served else return false;
+    const result = (switch (which) {
+        .watch => watchDocument(session, command.params),
+        .tell => tellLoaded(session),
+        .dump => dumpDocument(session, arena, command.params),
+        .served => servedMarkdown(session, arena),
+    }) catch |err| {
         const code: i32 = if (err == error.Protocol) session.failure.code else @backingInt(json_rpc.Code.server_error);
         const message: []const u8 = if (err == error.Protocol and session.failure.len != 0) session.failure.message() else switch (err) {
             error.NoMatch => "No element matches the selector",
@@ -103,6 +114,23 @@ fn watchDocument(session: *PageSession, params: std.json.Value) ![]const u8 {
     for (std.enums.values(document_watch.What)) |what| if (boolParam(params, @tagName(what))) on.insert(what);
     try document_watch.watch(session, on);
     return "{}";
+}
+
+/// `Crane._craneServedMarkdown`.
+fn servedMarkdown(session: *PageSession, arena: std.mem.Allocator) ![]const u8 {
+    const document = dom_domain.topDocument(session) orelse return session.fail("Document is not available");
+    var content_type = try interfaces.Document.get_contentType(document);
+    defer content_type.deinit(document.ctx.allocator);
+    const url = try interfaces.Document.get_URL(document);
+    defer document.ctx.allocator.free(url);
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try std.json.Stringify.value(.{
+        .url = url,
+        .contentType = content_type.asSlice(),
+        .text = try document_dump.plainText(arena, document),
+        .alternate = try document_dump.markdownAlternate(arena, document),
+    }, .{}, &out.writer);
+    return out.written();
 }
 
 /// The dump's result object, as JSON text in `arena`.

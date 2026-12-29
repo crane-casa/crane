@@ -158,9 +158,11 @@ pub const sandbox_allocator = @import("sandbox_allocator.zig");
 /// tests' hooks.
 pub const sandbox_allocator_exports = @import("sandbox_allocator_exports.zig");
 comptime {
-    // v8_wrapper.cpp links against the file's `export fn`s in every binary
+    // v8_wrapper.cpp links against the files' `export fn`s in every binary
     // that links V8, whether or not any Zig code names them.
     _ = sandbox_allocator_exports;
+    _ = @import("worker_threads.zig");
+    _ = @import("entropy.zig");
 }
 /// The young generation's size, a build option of this adapter
 /// (-Dv8-young-generation-mb), as V8's ResourceConstraints take it
@@ -177,6 +179,7 @@ pub const young_nodes = @import("young_nodes.zig");
 
 // What V8's inspector says, as JSON text (GitHub #845).
 pub const inspector_json = @import("inspector_json.zig");
+pub const inspector_own_script = @import("inspector_own_script.zig");
 /// V8's page pool, a build option of this adapter (-Dv8-memory-pool-timeout-s).
 pub const memory_pool = @import("memory_pool.zig");
 /// How far a heap may grow until its next full collection, a build option of

@@ -254,6 +254,13 @@ pub fn initializeBeforeThreadCreation() void {
     ffi.v8_Platform_InitializeBeforeThreadCreation();
 }
 
+/// V8's worker threads are the platform's that it is given (v8_wrapper.cpp CranePlatform).
+pub fn holdThreads() void {
+    ffi.v8_Platform_HoldWorkers(true);
+}
+
+pub const agentCopied = protocol_agents.agentCopied;
+
 pub fn initializeEngine(options: engine.EngineOptions) Error!void {
     return protocol_agents.initializeEngine(options);
 }
@@ -376,6 +383,7 @@ pub fn requestGarbageCollection(agent: *Agent) void {
     }
     protocol_agents.collectGarbageNow(agent);
     protocol_agents.drainDeferredTeardown(agent);
+    _ = ffi.v8_Isolate_TakeCollectsAll(isolateOf(agent));
 }
 
 pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
@@ -1228,6 +1236,7 @@ pub fn newDOMException(realm: Context, exception_name: []const u8, message: []co
 pub fn createPromise(realm: Context) Error!engine.PromiseCapability {
     const entered = try enter(realm);
     defer entered.leave();
+    protocol_agents.countReadPath(entered.isolate, "promises_made");
     const state = v8_engine.v8CreatePromise(@ptrCast(entered.context()), protocol_agents.allocatorOf(entered.isolate)) catch |err| return protocolError(err);
     // The capability owns the promise's Global; capabilityPromise reads it
     // from the state, which every copy of the capability shares.
@@ -1485,7 +1494,7 @@ pub fn createPromiseResolvedWithDictionary(realm: Context, shape: *const engine.
 }
 
 fn contextOf(realm: Context) ?*ffi.Context {
-    return @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    return @ptrCast(@alignCast(realm.engineContext() orelse return null));
 }
 
 pub fn createResolvedPromise(realm: Context, value: JSValue) Error!Owned {
@@ -1702,6 +1711,10 @@ pub fn structuredDeserializeWithTransfer(realm: Context, serialized: []const u8,
     return structuredDeserializeWithOptions(realm, serialized, .{ .array_buffers = array_buffers, .transferred = transferred });
 }
 
+pub fn clonePlainData(realm: Context, value: JSValue) Error!?Owned {
+    return owned((structured_serialization.clonePlainData(realm, value) catch |err| return protocolError(err)) orelse return null);
+}
+
 pub fn structuredDeserializeWithOptions(realm: Context, serialized: []const u8, options: engine.StructuredDeserializeOptions) Error!Owned {
     return owned(structured_serialization.structuredDeserializeWithOptions(realm, serialized, options) catch |err| return protocolError(err));
 }
@@ -1750,7 +1763,7 @@ pub fn hasWrapper(instance: *Instance) bool {
 /// A wrapper in `instance`'s own realm's cache - a node's, in its own slot
 /// (node_wrappers).
 fn hasOwnRealmWrapper(instance: *Instance) bool {
-    const cache = instance.ctx.getV8WrapperCacheStorage() orelse return false;
+    const cache = instance.ctx.getV8WrapperCacheStorage() orelse return @import("waiting_realm.zig").keeps(instance);
     if (instance.vtable.counted != null) return @import("node_wrappers.zig").hasWrapper(instance);
     return v8_engine.v8GetWrapperForInstance(cache, cache, instance) != null;
 }
@@ -2105,6 +2118,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // The constructs that the current agent's realms have built so far
         // (isolate_templates.countConstruct).
         .{ .name = "constructs_made", .value = @intCast(isolate_templates.constructsMadeOfCurrent()) },
+        // The contexts that its Window realms have got: a realm that waits for
+        // its own has none (waiting_realm.zig).
+        .{ .name = "window_contexts_made", .value = @intCast(isolate_templates.windowContextsMadeOfCurrent()) },
         // The members that were put on its objects by a call each, a new
         // realm's global among them (v8_Debug_MembersDefined).
         .{ .name = "members_defined", .value = @intCast(ffi.v8_Debug_MembersDefined(ffi.v8_Isolate_GetCurrent())) },
@@ -2155,6 +2171,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // the global's and a Document's read paths make into the binding.
         .{ .name = "document_named_interceptor_gets", .value = @intCast(protocol_agents.readPathCountsOfCurrent().document_named_interceptor_gets) },
         .{ .name = "window_cached_getter_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().window_cached_getter_calls) },
+        .{ .name = "kept_answer_getter_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().kept_answer_getter_calls) },
         // Lane lean1 (GitHub #621): the member calls the binding's lean path
         // answered, and the [SameObject] links the binding ran.
         .{ .name = "lean_member_calls", .value = @intCast(protocol_agents.readPathCountsOfCurrent().lean_member_calls) },
@@ -2179,6 +2196,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "script_traces_shared", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 1)) else 0 },
         .{ .name = "script_traces_alive", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 2)) else 0 },
         .{ .name = "throws_with_no_message", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_ScriptTraces(isolate, 3)) else 0 },
+        .{ .name = "plain_clones", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_PlainClones(isolate)) else 0 },
         .{ .name = "plain_pairs_read", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_PlainPairsRead(isolate)) else 0 },
         .{ .name = "dictionary_shapes_learned", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Debug_DictionaryShapesLearned(isolate)) else 0 },
         .{ .name = "current_global_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().current_global_calls) },

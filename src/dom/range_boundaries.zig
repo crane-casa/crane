@@ -15,7 +15,11 @@ const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 
 const runtime = @import("runtime");
+const invariant = @import("invariant");
+const hot = invariant.hot;
 const NodeBase = @import("node_base.zig").NodeBase;
+/// A document's live ranges, as document_internals has them.
+const LiveObjects = @import("live_range_list.zig").LiveList(*runtime.Instance);
 
 /// A range's start and end.
 pub const Boundaries = struct {
@@ -69,6 +73,78 @@ pub inline fn noteContainer(node: *runtime.Instance) void {
     @import("node_base.zig").ofState(node.state).child_facts.range_point = true;
 }
 
+/// Whether a live range may start or end in `node`: one did once. Where none ever did a change moves no boundary point, and no
+/// range has to be asked: a page keeps each that it dropped until it is collected, and an editor makes one at each key.
+pub fn mayBeIn(node: *const NodeBase) callconv(hot) bool {
+    return node.child_facts.range_point;
+}
+
+/// The nodes in which a change can move an end of a live range, of those where one ever was (`mayBeIn`). A step's pass asks only the ranges with an end in one of
+/// them (`next`); the others cost it two comparisons. None of them: no pass.
+pub const Places = struct {
+    nodes: [most]*runtime.Instance = undefined,
+    len: usize = 0,
+    /// There are more of them, or `under` has more nodes than the document has ranges, so that it is not looked through: every range is asked.
+    every: bool = false,
+
+    /// (A Range has a pass of its own for each number of them.)
+    pub const most = 4;
+
+    /// Those of `at`, and of `under`, if there is one, and all that is under it.
+    pub fn of(ranges: *const LiveObjects, at: []const ?*NodeBase, under: ?*NodeBase) Places {
+        var self: Places = .{};
+        for (at) |node| if (node) |one| self.add(one);
+        if (under) |tree| self.addTree(tree, ranges.count());
+        return self;
+    }
+
+    fn add(self: *Places, node: *NodeBase) void {
+        if (!mayBeIn(node)) return;
+        if (self.len == self.nodes.len) {
+            self.every = true;
+            return;
+        }
+        self.nodes[self.len] = node.registeredInstance() orelse {
+            self.every = true;
+            return;
+        };
+        self.len += 1;
+    }
+
+    fn addTree(self: *Places, tree: *NodeBase, ranges: usize) void {
+        self.add(tree);
+        var left = ranges;
+        var at = tree;
+        while (!self.every) {
+            if (at.firstChild()) |child| {
+                at = child;
+            } else while (true) {
+                if (at == tree) return;
+                if (at.next_sibling) |sibling| {
+                    at = sibling;
+                    break;
+                }
+                at = at.parent_node.?;
+            }
+            if (left == 0) {
+                self.every = true;
+                return;
+            }
+            left -= 1;
+            self.add(at);
+        }
+    }
+
+    pub fn isNone(self: *const Places) callconv(hot) bool {
+        return self.len == 0 and !self.every;
+    }
+
+    /// The next range of `walk` that a step has to ask.
+    pub fn next(self: *const Places, live: *const LiveRange, walk: *LiveObjects.Walk) callconv(hot) ?*runtime.Instance {
+        return if (self.every) walk.nextEntry() else live.next_in(walk, self.nodes[0..self.len]);
+    }
+};
+
 /// A live range's boundary points as it keeps them. A container is null only
 /// before the range has boundary points.
 pub const LivePoints = struct {
@@ -104,6 +180,8 @@ pub const LiveRange = struct {
     update_owner_document: *const fn (range: *runtime.Instance) anyerror!void,
     /// `range`'s boundary points, or null for an object with no Range state.
     points: *const fn (range: *runtime.Instance) ?LivePoints,
+    /// The next range of `walk` that starts or ends in one of `nodes`; the others are passed over, and nothing more is read of them.
+    next_in: *const fn (walk: *LiveObjects.Walk, nodes: []const *runtime.Instance) ?*runtime.Instance,
     /// Set `range`'s start to (node, offset).
     set_start: *const fn (range: *runtime.Instance, node: *runtime.Instance, offset: u32) void,
     /// Set `range`'s end to (node, offset).

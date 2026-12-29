@@ -255,6 +255,7 @@ INCLUDE = [
     ('css/css-multicol/', 'columns: where the pieces of the boxes in them are, and what is under a pointer'),
     ('css/css-overflow/', 'how far a box is scrolled, what it clips, line-clamp, scroll markers and buttons'),
     ('css/css-position/', 'positioned and sticky boxes: where they are'),
+    ('css/css-scroll-snap/', 'scroll snap: where a box comes to rest when it is scrolled, and where it stays when what is in it changes (GitHub #1656)'),
     ('css/css-shapes/', 'shapes: their animations and where a line ends beside one'),
     ('css/css-sizing/', 'sizes: ratios, the keywords of a size, contain-intrinsic-size'),
     ('css/css-tables/', 'tables: where their cells are'),
@@ -411,6 +412,12 @@ INCLUDE = [
     ('css/css-box/margin-trim/computed-margin-values/block-container-style-change-triggers-layout-block.html', 'the margins that a box is laid out with; no text is measured'),
     ('css/css-box/margin-trim/margin-trim-computed-value.html', 'margin resolved values with mixed measured trimming assertions'),
     ('css/css-cascade/at-scope-parsing.html', 'cascade syntax and value parsing outside the parsing directory'),
+    ('css/css-cascade/all-prop-revert-', 'what the keywords that roll back compute to, for every property; computed style only (GitHub #2164)'),
+    ('css/css-cascade/duplicate-stylesheets.html', 'the same sheet many times, with layers and without; computed style only (GitHub #2164)'),
+    ('css/css-cascade/presentational-hints-rollback.html', 'what the keywords roll back to with an attribute that is a style; computed style only (GitHub #2166)'),
+    ('css/css-cascade/revert-layer-008.html', 'revert-layer starts a transition; computed style only (GitHub #2166)'),
+    ('css/css-cascade/revert-rule-', 'what revert-rule rolls back to; computed style only (GitHub #2164)'),
+    ('css/css-cascade/revert-val-', 'what revert rolls back to; computed style only (GitHub #2166)'),
     ('css/css-color/color-mix-currentcolor-visited-getcomputedstyle.html', 'color computed style and inheritance; no rendered box assertions'),
     ('css/css-color/relative-currentcolor-visited-getcomputedstyle.html', 'color computed style and inheritance; no rendered box assertions'),
     ('css/css-color-hdr/computed.html', 'color hdr computed style and inheritance; no rendered box assertions'),
@@ -1880,6 +1887,23 @@ EXCLUDE = [
     # those that are about something else.
     ('css/css-grid/grid-lanes/', 'grid lanes (CSS Grid 3, a working draft), which only Safari ships and the layout has not'),
     ('css/css-ui/accent-color-keyword-resolution.html', 'asks the pixels of a canvas'),
+    # css/css-scroll-snap/ (GitHub #1656): wpt.fyi's stable runs of 2026-12-28 at 459f22f9df, Chrome 159 and Safari 27.3, and of 2026-12-18 at 378208ebc4, Firefox 162.
+    ('css/css-scroll-snap/capturing-snap-positions.html', 'no browser passes it: 0 of 1'),
+    ('css/css-scroll-snap/single-axis-001.html', 'no browser passes it: 0 of 2: a box that scrolls on one axis alone, by `overflow: auto clip`'),
+    ('css/css-scroll-snap/single-axis-003.html', 'no browser passes it: 0 of 1: a box that scrolls on one axis alone, by `overflow: auto clip`'),
+    ('css/css-scroll-snap/single-axis-004.html', 'no browser passes it: 0 of 2: a box that scrolls on one axis alone, by `overflow: auto clip`'),
+    ('css/css-scroll-snap/single-axis-005.html', 'no browser passes it: 0 of 2: a box that scrolls on one axis alone, by `overflow: auto clip`'),
+    ('css/css-scroll-snap/single-axis-006.html', 'no browser passes it: 0 of 2: a box that scrolls on one axis alone, by `overflow: auto clip`'),
+    ('css/css-scroll-snap/single-axis-007.html', 'no browser passes it: 0 of 1: a box that scrolls on one axis alone, by `overflow: auto clip`'),
+    ('css/css-scroll-snap/single-axis-008.html', 'no browser passes it: 0 of 2: a box that scrolls on one axis alone, by `overflow: auto clip`'),
+    ('css/css-scroll-snap/single-axis-009.html', 'no browser passes it: 0 of 1: a box that scrolls on one axis alone, by `overflow: auto clip`'),
+    ('css/css-scroll-snap/snap-events/', 'scrollsnapchange and scrollsnapchanging (CSS Scroll Snap 2, a draft), which only Chrome has'),
+    ('css/css-scroll-snap/scroll-snap-type-pair-005.html', 'scrollsnapchange (CSS Scroll Snap 2, a draft), which only Chrome has'),
+    ('css/css-scroll-snap/snap-to-column-scroll-origin.html', 'snaps to ::column (CSS Multi-column Layout 2, a draft), which only Chrome has'),
+    ('css/css-scroll-snap/snap-after-style-change-respects-scroll-behavior.html', 'a snap that is a smooth scroll, which only Chrome has'),
+    ('css/css-scroll-snap/overflowing-snap-areas-nested.html', 'the scrollport keeps clear of an area within one that covers it, in Chrome alone: CSS Scroll Snap 1 5.2.2 has it rest there, and so have Firefox and Safari'),
+    ('css/css-scroll-snap/scroll-snap-nested-snap-area-layout-changed.html', 'as overflowing-snap-areas-nested.html: Chrome alone'),
+    ('css/css-scroll-snap/scroll-snap-stop-002-nested.html', 'as overflowing-snap-areas-nested.html: Chrome alone'),
     # A choice of Crane's: its scroll bars take no room, as those of a phone and of macOS.
     ('css/css-overflow/scrollbar-gutter-propagation-001.html', 'a scroll bar that takes room, and Crane\'s take none'),
     ('css/css-overflow/scrollbar-gutter-propagation-002.html', 'a scroll bar that takes room, and Crane\'s take none'),
@@ -2337,10 +2361,8 @@ def main():
         f.write("# Crane 0.1 WPT worklist - GENERATED by tools/wpt_subset.py\n")
         f.write("# Do not hand-edit. Change the INCLUDE/EXCLUDE tables in that\n")
         f.write("# script, which carry the reason for every decision, and re-run it.\n")
-        f.write(f"# {len(chosen)} sources ({len(harness)} testharness, {len(crash)} crashtests: "
-                f"tests/wpt_0_1_crashtests.txt), {n_urls} test URLs\n")
-        f.write(f"# of which {len(crane)} are Crane's own tests (crane/, the WPT fork at {crane_head[:10]}): "
-                f"{sum(n for _, n in crane.values())} test URLs\n")
+        # No counts: each change that adds a test would change that line, and any two of them
+        # would conflict in it (GitHub #2178). They are printed below.
         for path in sorted(chosen):
             f.write(path + '\n')
 

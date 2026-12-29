@@ -38,6 +38,7 @@ pub const full_domains = [_][]const u8{
     // The DOM snapshot agent (lane cdp2a, GitHub #503;
     // src/devtools/domains/dom_snapshot.zig).
     "DOMSnapshot",
+    "DOMStorage",
     "Emulation",
     "Fetch",
     "IO",
@@ -49,6 +50,7 @@ pub const full_domains = [_][]const u8{
     "Performance",
     "Runtime",
     "Security",
+    "Storage",
     "Target",
     // The virtual authenticator environment (lane webauthn1;
     // src/devtools/domains/webauthn.zig).

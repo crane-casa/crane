@@ -107,7 +107,7 @@ const CBrowser = struct {
         const self: *CBrowser = @ptrCast(@alignCast(context));
         // A dialog is claimed whether or not anyone listens: the embedder
         // said it answers them.
-        if (event.* == .dialog_opening and self.answers_dialogs) event.dialog_opening.claim.* = true;
+        if (event.* == .dialog_opening and self.answers_dialogs) event.dialog_opening.claim.* = .host;
         const callback = self.on_event orelse return;
         var strings: CallStrings = .{};
         defer strings.deinit();
@@ -255,9 +255,9 @@ fn navigationEvent(out: *Event, strings: *CallStrings, milestone: *const host_ev
         .network_idle => out.kind = @backingInt(EventKind.network_idle),
         // The request's start is DevTools' (its command hold), and so are the
         // end of a restored page's pageshow, a popup that stays at the
-        // document it was made with and the unload of a closing tab, no C
-        // event.
-        .navigable_created, .navigable_destroyed, .request_started, .reactivated, .stayed, .unloading, .unloaded => return false,
+        // document it was made with, the unload of a closing tab and what a
+        // page is about to do, no C event.
+        .navigable_created, .navigable_destroyed, .request_started, .reactivated, .stayed, .unloading, .unloaded, .refresh_scheduled, .refresh_given_up, .script_address => return false,
     }
     return true;
 }

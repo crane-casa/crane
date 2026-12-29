@@ -11,6 +11,7 @@
 //! Spec: https://httpwg.org/http-extensions/draft-ietf-httpbis-layered-cookies.html
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Cookie = @import("cookie.zig").Cookie;
 const jar_mod = @import("jar.zig");
 const CookieJar = jar_mod.CookieJar;
@@ -44,10 +45,12 @@ pub const ParsedCookie = struct {
     }
 };
 
-/// Layered cookies "Parse a Cookie" given `input` and the request URL's
-/// path (serialized) - isSecure and host are only Store a Cookie's
-/// concern. Null for failure.
-pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path: []const u8) !?ParsedCookie {
+/// A `Set-Cookie` value's parts, BORROWED of it: the attributes with the `;`
+/// before them.
+pub const Parts = struct { name: []const u8, value: []const u8, attributes: []const u8 };
+
+/// "Parse a Cookie" steps 1-12. Null for failure.
+fn partsOf(input: []const u8) ?Parts {
     // 1. A CTL byte other than HTAB is failure.
     for (input) |byte| {
         if ((byte <= 0x08) or (byte >= 0x0A and byte <= 0x1F) or byte == 0x7F) return null;
@@ -56,7 +59,6 @@ pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path
     //      attributes the rest (with that `;`).
     const semicolon = std.mem.indexOfScalar(u8, input, ';');
     const name_value_input = if (semicolon) |i| input[0..i] else input;
-    var attributes_input = if (semicolon) |i| input[i..] else "";
     // 7-10 / RFC 6265bis 5.6 step 3: no `=` means a nameless cookie whose
     // value is the whole pair. Chrome is nameless, Firefox uses the token
     // as a name with an empty value, Safari stores nothing: three-way
@@ -81,9 +83,19 @@ pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path
     // rejection (2026-10-12; gr2audit).
     // 12. Empty, or longer than 4096 bytes together: failure.
     if (name.len + value.len == 0 or name.len + value.len > max_name_value_size) return null;
+    return .{ .name = name, .value = value, .attributes = if (semicolon) |i| input[i..] else "" };
+}
+
+/// Layered cookies "Parse a Cookie" given `input` and the request URL's
+/// path (serialized) - isSecure and host are only Store a Cookie's
+/// concern. Null for failure.
+pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path: []const u8) !?ParsedCookie {
+    // 1-12.
+    const parts = partsOf(input) orelse return null;
+    var attributes_input = parts.attributes;
 
     // 13. A new cookie with that name and value.
-    var parsed: ParsedCookie = .{ .cookie = try Cookie.init(allocator, name, value) };
+    var parsed: ParsedCookie = .{ .cookie = try Cookie.init(allocator, parts.name, parts.value) };
     errdefer parsed.deinit();
     parsed.cookie.same_site = .unset;
     // 14. Its path is the Cookie Default Path of the request path.
@@ -311,6 +323,8 @@ pub const StoreResult = enum {
     /// The cookie is in the store - replacing one of the same identity, if
     /// there was one - or, if it had already expired, removed that one.
     stored,
+    /// In a page's process (CookieJar.away): the browser's decides, and nobody waits for what.
+    said,
 };
 
 /// Layered cookies "Store a Cookie": `parsed`'s cookie into `jar`, as
@@ -450,6 +464,13 @@ fn startsWithLower(bytes: []const u8, prefix: []const u8) bool {
 /// path is `request_path`. Then "Garbage Collect Cookies" for its host
 /// (the jar does, as it stores).
 pub fn parseAndStoreCookie(allocator: std.mem.Allocator, jar: *CookieJar, input: []const u8, request_path: []const u8, options: StoreOptions) !StoreResult {
+    if (jar.away) |away| {
+        // (The browser's process parses it. What is no cookie is not said, for
+        // a script may make it as long as it likes.)
+        const parts = partsOf(input) orelse return .ignored;
+        try away.storeLine(input, parts, request_path, options);
+        return .said;
+    }
     // 1-2. Parse it; failure stores nothing.
     var parsed = (try parseCookie(allocator, input, request_path)) orelse return .ignored;
     defer parsed.deinit();
@@ -463,14 +484,20 @@ pub fn parseAndStoreCookie(allocator: std.mem.Allocator, jar: *CookieJar, input:
 /// Layered cookies "Serialize Cookies": `name=value` pairs joined by `; `,
 /// a nameless cookie as its value alone. OWNED.
 pub fn serializeCookies(allocator: std.mem.Allocator, cookies: []const Cookie) ![]u8 {
+    return serializeNoting(allocator, cookies, null);
+}
+
+/// `starts`, one for each of `cookies`: where its value begins in the text.
+pub fn serializeNoting(allocator: std.mem.Allocator, cookies: []const Cookie, starts: ?[]usize) ![]u8 {
     var output: std.ArrayListUnmanaged(u8) = .empty;
     errdefer output.deinit(allocator);
-    for (cookies) |cookie| {
+    for (cookies, 0..) |cookie, i| {
         if (output.items.len > 0) try output.appendSlice(allocator, "; ");
         if (cookie.name.len > 0) {
             try output.appendSlice(allocator, cookie.name);
             try output.append(allocator, '=');
         }
+        if (starts) |all| all[i] = output.items.len;
         try output.appendSlice(allocator, cookie.value);
     }
     return output.toOwnedSlice(allocator);
@@ -480,6 +507,8 @@ pub fn serializeCookies(allocator: std.mem.Allocator, cookies: []const Cookie) !
 /// and SameSite still belong to retrieval; a false result proves no stored
 /// cookie's host could match, so a site/PSL comparison cannot affect output.
 pub fn hasCookiesForHost(jar: *CookieJar, host: []const u8) bool {
+    // The answer with the cookies costs no more than this one.
+    if (jar.away != null) return true;
     jar.lock();
     defer jar.unlock();
     for (jar.cookies.items) |cookie| {
@@ -494,6 +523,7 @@ pub fn hasCookiesForHost(jar: *CookieJar, host: []const u8) bool {
 /// Whether one of the cookies for `host` is partitioned: whether the partition
 /// of a request, a comparison of sites, makes a difference to what is sent.
 pub fn hasPartitionedCookiesForHost(jar: *CookieJar, host: []const u8) bool {
+    if (jar.away != null) return true;
     jar.lock();
     defer jar.unlock();
     for (jar.cookies.items) |cookie| {
@@ -512,6 +542,7 @@ pub fn generateCookieHeader(
     jar: *CookieJar,
     options: RetrieveOptions,
 ) ![]u8 {
+    if (jar.away) |away| return away.header(allocator, options);
     // The cookies come back as copies: owned once the jar is released.
     var cookies = blk: {
         jar.lock();
@@ -550,6 +581,8 @@ pub fn webdriverAssociatedCookies(jar: *CookieJar, url: []const u8, name: ?[]con
 /// Of the domains that match, a public suffix below `registered` is somebody else's site: amazonaws.com does not clear the cookies of what is on
 /// compute.amazonaws.com (Chromium's CookieDeletionInfo compares each cookie's own registered domain).
 pub fn clearSiteCookies(allocator: std.mem.Allocator, jar: *CookieJar, url: []const u8, partition: ?PartitionKey) std.mem.Allocator.Error!usize {
+    // A response's header is read where the cookies are.
+    invariant.assert(jar.away == null, @src());
     const parts = RequestUrl.of(url) orelse return 0;
     const domain = try domain_matching.siteDomain(allocator, parts.host);
     defer allocator.free(domain);
