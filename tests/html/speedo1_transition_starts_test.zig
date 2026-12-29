@@ -95,6 +95,25 @@ test "a transition's two values are cascaded once, and the index is built again 
     try testing.expectEqual(@as(u64, 0), counts.keyframe_cascades);
 }
 
+test "a transition that a frame starts has one style for that frame, for its layout and for a script behind it too" {
+    // GitHub #2253. The start time that it gets at the frame's end leaves it where it was: at its beginning. (In steps, so that no later
+    // frame moves it either.)
+    const page = try Page.open();
+    defer page.close();
+    try page.expect("fill(40); for (const p of rows.children) p.style.transitionTimingFunction = 'steps(2, end)'; rows.offsetHeight; styles() === Array(40).fill('1').join()", "true");
+    var counts: dom.work_counts.Counts = .{};
+    const counting = dom.work_counts.overrideForTest(&counts);
+    defer counting.restore();
+    try page.expect(
+        \\globalThis.frames = 0; globalThis.read = [];
+        \\const frame = () => { frames++; if (frames < 4) requestAnimationFrame(frame); setTimeout(() => read.push(rows.offsetHeight === rows.scrollHeight && styles() === Array(40).fill('1').join())); };
+        \\rows.className = 'on'; requestAnimationFrame(frame); 'asked'
+    , "asked");
+    try page.until("read.length >= 4");
+    try page.expect("read.join() + ' ' + all().length + ' ' + all().every((a) => a.startTime !== null && !a.pending)", "true,true,true,true 40 true");
+    try testing.expectEqual(@as(u64, 40), counts.animated_styles);
+}
+
 test "the values between are those of the computed ends, in the order in which one needs the other" {
     const page = try Page.open();
     defer page.close();
