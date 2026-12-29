@@ -19,6 +19,7 @@ const Event = @import("interfaces").Event;
 const Observable = @import("interfaces").Observable;
 const AnimationEffect = @import("interfaces").AnimationEffect;
 const AnimationEffectOrSequenceOfAnimationEffect = @import("typedefs").AnimationEffectOrSequenceOfAnimationEffect;
+const TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString = @import("typedefs").TimelineRangeOffsetOrCSSNumericValueOrCSSKeywordValueOrDOMString;
 const EventListenerOptionsOrBoolean = @import("typedefs").EventListenerOptionsOrBoolean;
 const AnimationReplaceState = @import("enums").AnimationReplaceState;
 const EventListener = @import("interfaces").EventListener;

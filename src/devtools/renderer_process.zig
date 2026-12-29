@@ -347,9 +347,9 @@ const RendererProcess = struct {
             .attach_worker => |a| try self.attachWorker(a.line, a.session_id, a.worker, a.is_local),
             .worker_message => |m| {
                 const half = self.worker_sessions.get(m.line) orelse return;
-                if (!m.at_once) {
+                if (m.order != .at_once) {
                     // (Not taken: the worker is ending, and its detach follows.)
-                    _ = worker_session.MessageTask.post(half, m.raw);
+                    _ = worker_session.MessageTask.post(half, m.order, m.raw);
                     return;
                 }
                 const arena = arena_state.allocator();
@@ -376,6 +376,10 @@ const RendererProcess = struct {
             .close_worker => |worker| if (self.workerOf(worker)) |relay| {
                 defer relay.release();
                 relay.closeWorker();
+            },
+            .end_worker_script => |worker| if (self.workerOf(worker)) |relay| {
+                defer relay.release();
+                relay.endScript();
             },
             .worker_waiters => |waiters| self.door.?.setWaiters(waiters),
 

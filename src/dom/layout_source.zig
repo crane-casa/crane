@@ -4565,6 +4565,14 @@ pub fn usedLength(allocator: std.mem.Allocator, value: Value, basis: f64) f64 {
     return bounded(calculation.evaluate(steps.items, basis));
 }
 
+/// The same of a number in a list of values, computed.
+pub fn usedNumber(allocator: std.mem.Allocator, number: css.numeric_values.Number, basis: f64) f64 {
+    return switch (number) {
+        .literal => |n| bounded(if (n.unit == .percent) n.value / 100 * basis else n.value),
+        .calculation => |expression| usedLength(allocator, .{ .calculation = expression }, basis),
+    };
+}
+
 /// Where the steps of a style's calculations go (LayoutStyle.steps).
 pub const Calculations = struct {
     steps: *std.ArrayList(platform.LayoutStep),

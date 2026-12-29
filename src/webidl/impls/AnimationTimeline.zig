@@ -43,15 +43,16 @@ pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made:
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
+    if (timelineOf(instance)) |timeline| timeline.deinit();
     Own.remove(instance);
 }
 
 /// Getter for currentTime: the timeline's current time, null while
-/// inactive (6.2).
+/// inactive (6.2). A percentage of one that goes by the scrolling.
 pub fn get_currentTime(instance: *runtime.Instance) anyerror!?typedefs.CSSNumberish {
     const timeline = timelineOf(instance) orelse return null;
-    const time = timeline.currentTime() orelse return null;
-    return .{ .double = time };
+    animations.registry.askedOf(timeline);
+    return animations.times.toScript(instance.ctx, timeline.currentTime(), timeline.progress != null);
 }
 
 /// Web Animations 2 2.3: the duration of a timeline that goes with the time is unresolved, and of one that goes by how far something is

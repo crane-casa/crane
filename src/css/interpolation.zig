@@ -116,7 +116,8 @@ const not_animatable = [_]Longhand{
     .transition_property,   .transition_duration,       .transition_timing_function, .transition_delay,
     .transition_behavior,   .direction,                 .unicode_bidi,               .writing_mode,
     .text_orientation,      .contain,                   .interpolate_size,           .forced_color_adjust,
-    .text_combine_upright,
+    .text_combine_upright,  .scroll_timeline_name,      .scroll_timeline_axis,       .view_timeline_name,
+    .view_timeline_axis,    .view_timeline_inset,       .timeline_scope,
 };
 
 const type_table: [std.meta.fieldNames(Longhand).len]AnimationType = blk: {

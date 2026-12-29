@@ -683,6 +683,21 @@ fn hitAt(document: *runtime.Instance, x: f64, y: f64) ?*runtime.Instance {
 // 2026-11-23 12:51 PM ET, tmp/plans/mcp1-design.md §6 & §11)
 // ============================================================================
 
+const private_methods = [_]struct { name: []const u8, handle: *const fn (session: *PageSession, params: std.json.ObjectMap) anyerror!void }{
+    .{ .name = "Input._craneCheckElement", .handle = handleCheckElement },
+    .{ .name = "Input._craneClickElement", .handle = handleClickElement },
+    .{ .name = "Input._craneHoverElement", .handle = handleHoverElement },
+    .{ .name = "Input._craneDragStart", .handle = handleDragStart },
+    .{ .name = "Input._craneDragDrop", .handle = handleDragDrop },
+};
+
+/// What `dispatchRaw` may take: a command of the domain that has no function here is refused at once (dispatch.handles).
+pub const raw_methods = names: {
+    var names: [private_methods.len][]const u8 = undefined;
+    for (&names, private_methods) |*name, private| name.* = private.name;
+    break :names names;
+};
+
 /// Local-only commands invoked exclusively by Crane's in-process MCP server
 /// (`SessionLink.is_local == true`). External WebSocket/pipe CDP clients
 /// always receive standard method-not-found (-32601).
@@ -703,29 +718,9 @@ fn hitAt(document: *runtime.Instance, x: f64, y: f64) ?*runtime.Instance {
 /// sequence.
 pub fn dispatchRaw(session: *PageSession, _: std.mem.Allocator, command: *const json_rpc.Command) bool {
     if (!session.link.is_local) return false;
-    const method = command.method;
-    const Action = enum { check, click, hover, drag_start, drag_drop };
-    const action: Action = if (std.mem.eql(u8, method, "Input._craneCheckElement"))
-        .check
-    else if (std.mem.eql(u8, method, "Input._craneClickElement"))
-        .click
-    else if (std.mem.eql(u8, method, "Input._craneHoverElement"))
-        .hover
-    else if (std.mem.eql(u8, method, "Input._craneDragStart"))
-        .drag_start
-    else if (std.mem.eql(u8, method, "Input._craneDragDrop"))
-        .drag_drop
-    else
-        return false;
-
-    const obj = command.params.object;
-    const outcome: anyerror!void = switch (action) {
-        .check => handleCheckElement(session, obj),
-        .click => handleClickElement(session, obj),
-        .hover => handleHoverElement(session, obj),
-        .drag_start => handleDragStart(session, obj),
-        .drag_drop => handleDragDrop(session, obj),
-    };
+    const outcome = for (private_methods) |private| {
+        if (std.mem.eql(u8, command.method, private.name)) break private.handle(session, command.params.object);
+    } else return false;
     outcome catch |err| {
         const code: i32 = if (err == error.Protocol) session.failure.code else @backingInt(json_rpc.Code.server_error);
         const message: []const u8 = if (err == error.Protocol and session.failure.len != 0) session.failure.message() else @errorName(err);

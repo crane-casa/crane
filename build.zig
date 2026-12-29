@@ -434,6 +434,9 @@ const TestLaunch = struct {
     /// Every test executable `addSuiteRun` runs, for the instrumentation
     /// pass at the end of `build` (`instrumentForThreadSanitizer`).
     test_exes: *std.ArrayList(*std.Build.Step.Compile),
+    /// A library that a test program links as an embedder does, an archive and no
+    /// module of the program's (`instrumentForThreadSanitizer`).
+    test_libraries: *std.ArrayList(*std.Build.Step.Compile),
     /// The suite run of each of `test_exes`, at the same index: the
     /// thread-local block check of an executable hangs off its own suite's
     /// run, so it is made exactly when that suite is - by whichever step,
@@ -1657,10 +1660,7 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
 /// one took more than it says. The figures are the most that was seen of each kind on
 /// any system in December 2026 and a fifth more. The steps of a program in parts and
-/// those of a release say theirs where they are made (`compileInParts`, `addProgram`). One says
-/// none: the second optimization of a release where it makes the machine code as well
-/// (kit_build.zig `linkTimeParts`). It takes 18 to 33 GB, as the counted profile fits, and
-/// runs when the others are over.
+/// those of a release say theirs where they are made (`compileInParts`, `addProgram`).
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -2952,6 +2952,22 @@ fn instrumentForThreadSanitizer(b: *std.Build, engine: *const engine_build.Engin
         program.root_module = copyOf(b, &copies, program.root_module);
     }
     for (modulesOfTests(b, launch).keys()) |module| module.sanitize_thread = true;
+    // An archive's modules are no import of the test program that links it. They are its own too: a program of
+    // the product has the same ones. Without the checker in them their locks are invisible to it, and every
+    // block of memory that two threads hand on is a race (GitHub #2219).
+    var of_libraries: std.AutoHashMapUnmanaged(*std.Build.Module, *std.Build.Module) = .empty;
+    for (launch.test_libraries.items) |library| {
+        library.root_module = copyOf(b, &of_libraries, library.root_module);
+        // With the checker it is larger than a call within one section reaches on arm64 (`giveFunctionsTheirSections`,
+        // which sees no archive: it hangs on the test program by its file alone).
+        if (library.root_module.resolved_target) |target| if (kit_build.sectionPerFunction(target.result)) {
+            library.link_function_sections = true;
+        };
+    }
+    var originals = of_libraries.iterator();
+    while (originals.next()) |entry| if (entry.key_ptr.*.owner == b) {
+        entry.value_ptr.*.sanitize_thread = true;
+    };
 }
 
 /// A module that is as `module` is, with all that it links and compiles; its imports are
@@ -4472,7 +4488,7 @@ pub fn build(b: *std.Build) void {
     // Each is read where it is made. The memory: the most that was seen of a release on any
     // system in December 2026, and a fifth more.
     var release_graph: ModuleGraph = .{ .gpa = b.allocator };
-    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 18_200_000_000, .llvm_memory_bare = 10_600_000_000, .machine_code_memory = 6_200_000_000 };
+    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 11_100_000_000, .machine_code_memory = 4_200_000_000 };
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -4843,6 +4859,11 @@ pub fn build(b: *std.Build) void {
                 list.* = .empty;
                 break :test_exes list;
             },
+            .test_libraries = test_libraries: {
+                const list = b.allocator.create(std.ArrayList(*std.Build.Step.Compile)) catch @panic("OOM");
+                list.* = .empty;
+                break :test_libraries list;
+            },
             .test_runs = test_runs: {
                 const list = b.allocator.create(std.ArrayList(*std.Build.Step.Run)) catch @panic("OOM");
                 list.* = .empty;
@@ -5063,6 +5084,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
+                    options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
                     // A small program through the whole way of a counted profile. It takes no memory to speak of.
                     var small: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1 };
                     const counted = countedFixture(b, &small, counted_profile_tool, target);
@@ -6613,6 +6635,7 @@ pub fn build(b: *std.Build) void {
         platform_build.linkArtifact(mod, target);
         break :made b.addLibrary(.{ .linkage = .static, .name = "crane", .root_module = mod });
     };
+    if (sanitize_thread_option) launch.test_libraries.append(b.allocator, c_api_lib) catch @panic("OOM");
     const crane_lib_bundle = libraryBundle(b, c_api_lib, true);
     // The suite's C files (its *_test.zig files each declare the cases of
     // one, so a file left out here fails the link). tests/c_abi/
@@ -8251,7 +8274,7 @@ pub fn build(b: *std.Build) void {
     // How this tree links the crane it is frozen beside, for BUILD_INFO
     // (`perf_bench toolchain`'s link=, GitHub #805).
     const crane_link_options = b.addOptions();
-    crane_link_options.addOption([]const u8, "link", if (crane_release.lto == null) "plain" else b.fmt("whole-{d}", .{kit_build.linkTimeParts(target.result)}));
+    crane_link_options.addOption([]const u8, "link", if (crane_release.lto == null) "plain" else b.fmt("whole-{d}", .{machine_code_parts}));
     const perf_bench_module = b.createModule(.{
         .root_source_file = b.path("tools/perf_bench/main.zig"),
         .target = target,
@@ -11475,9 +11498,9 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .archives = archives.items,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-        // 15,170 MB with debug information and 8,860 without, the most that was seen in December
+        // 10.7 GB with debug information and 9.3 without, the most that was seen in December
         // 2026, and a fifth more.
-        .memory = if (program.strip == true) 10_600_000_000 else 18_200_000_000,
+        .memory = if (program.strip == true) 11_100_000_000 else 12_800_000_000,
     }, .in_parts);
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
@@ -11491,19 +11514,21 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
 /// object of each part of that, each made by a process of its own, as many beside each other
 /// as the build's memory holds; and what the last link has to know of the objects.
 fn optimizeWhole(b: *std.Build, apart: *program_in_parts.Programs, linked: kit_build.LinkedCode, machine_code: MachineCode) kit_build.Optimized {
-    const parts = kit_build.linkTimeParts(linked.target);
-    const whole = kit_build.optimizeAtLink(b, linked, if (machine_code == .by_linker or parts == 1) .objects else .code);
+    const whole = kit_build.optimizeAtLink(b, linked, if (machine_code == .by_linker) .objects else .code);
     const objects = switch (whole.leaves) {
-        .code => |code| apart.machineCode(linked.name, linked.target, code, parts, kit_build.machineCodeFlags(b, linked)),
+        .code => |code| apart.machineCode(linked.name, linked.target, code, machine_code_parts, kit_build.machineCodeFlags(b, linked)),
         .objects => |made| made,
     };
     return kit_build.finish(b, linked, whole, objects);
 }
 
+/// In how many parts that is, on every system. For an ELF program they are those that the linker
+/// would make (kit_build.zig `linkTimeParts`), and a test holds the two to be the same files.
+const machine_code_parts = 8;
+
 /// Who makes the machine code of a program that is optimized as a whole. The linker can, in the
-/// process that optimizes it. It does where a program is made in one part, as a Mac's is: a
-/// process of its own for that part would hold as much (23.1 GB where the two in one hold 24.4,
-/// GitHub #2039). And a test holds the parts to what it makes.
+/// process that optimizes it, and holds both then: 13.3 GB for a Mac's program, where the
+/// optimization alone holds 6.0 and each part 2.0 (GitHub #2039). Only a test has it do so.
 const MachineCode = enum { in_parts, by_linker };
 
 /// Has `exe` link the archives that `optimized` has marked in the places of its

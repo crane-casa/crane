@@ -535,7 +535,7 @@ pub fn boxesMoved(document: *runtime.Instance) bool {
 
 /// The layout that a read of a box of `document` made now would answer from (platform.currentLayout), 0 where the read would
 /// lay the document out first or no renderer can say.
-fn currentLayout(document: *runtime.Instance) u32 {
+pub fn currentLayout(document: *runtime.Instance) u32 {
     if (platform.capabilities.layout == .unsupported) {
         return 0;
     } else {

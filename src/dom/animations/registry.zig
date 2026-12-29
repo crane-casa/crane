@@ -23,6 +23,7 @@ const webidl = @import("webidl");
 const dictionaries = @import("dictionaries");
 const model = @import("model.zig");
 const hooks = @import("hooks.zig");
+const times = @import("times.zig");
 const bridge = @import("../instance_bridge.zig");
 const update_the_rendering = @import("../update_the_rendering.zig");
 const fire_event = @import("../fire_event.zig");
@@ -86,6 +87,8 @@ const Playback = struct {
     event_type: []const u8,
     current_time: ?f64,
     timeline_time: ?f64,
+    /// Both are percentages of a timeline that the scrolling drives.
+    is_percentage: bool,
     /// Its timeStamp: "inner event creation steps" ran when it was queued.
     /// Null for a global with no Performance.
     moment: ?performance_timeline.Moment,
@@ -96,8 +99,8 @@ const Playback = struct {
             runtime.DOMString.initInterned(self.event_type),
             webidl.Opt(dictionaries.AnimationPlaybackEventInit).passed(.{
                 .base = .{},
-                .currentTime = if (self.current_time) |t| .{ .double = t } else null,
-                .timelineTime = if (self.timeline_time) |t| .{ .double = t } else null,
+                .currentTime = times.toScript(realm, self.current_time, self.is_percentage) catch return null,
+                .timelineTime = times.toScript(realm, self.timeline_time, self.is_percentage) catch return null,
             }),
         ) catch return null;
         if (self.moment) |moment| event_construction.setTimeStamp(event, moment);
@@ -182,6 +185,22 @@ const DocumentEntry = struct {
     /// whether an element of it has lost its style since without that (css_transitions.styleEnded).
     swept_at: ?u64 = null,
     to_sweep: bool = false,
+    /// What the document was like when it was looked last who has the names of the timelines of its animations.
+    names_settled: ?NamesMoment = null,
+};
+
+/// What may move who has the name of a timeline: the tree, and what the elements say of names (style/timeline_names.zig).
+pub const NamesMoment = struct {
+    tree: u64,
+    names: u64,
+
+    pub fn of(document: *runtime.Instance, names: ?*const @import("../style/timeline_names.zig").TimelineNames) NamesMoment {
+        return .{ .tree = refcount.treeVersion(document) orelse 0, .names = if (names) |its| its.version else 0 };
+    }
+
+    pub fn eql(a: NamesMoment, b: NamesMoment) bool {
+        return a.tree == b.tree and a.names == b.names;
+    }
 };
 
 pub const Registry = struct {
@@ -199,6 +218,10 @@ pub const Registry = struct {
     /// Retire dead links once the list doubles since the last pass.
     retire_at: usize = 64,
     documents: std.ArrayListUnmanaged(DocumentEntry) = .empty,
+    /// The scroll and the view progress timelines of this tab's documents, in the order that they were made: borrowed, and those that are gone leave with the next look.
+    progress: std.ArrayListUnmanaged(Link) = .empty,
+    /// A style of the tab has given a name for the timeline of an animation: who has it is looked for (css_animations.settleNames).
+    has_names: bool = false,
     /// Moves on every change that can move an effect value (any animation's
     /// timing, state, effect, target or keyframes, and each frame in which one
     /// goes on): the style key component of an element is the one since which
@@ -237,6 +260,7 @@ pub const Registry = struct {
         self.documents.deinit(self.allocator);
         self.animations.deinit(self.allocator);
         self.awake.deinit(self.allocator);
+        self.progress.deinit(self.allocator);
         self.targets.deinit(self.allocator);
         self.* = .{ .allocator = self.allocator };
     }
@@ -259,6 +283,7 @@ pub const Registry = struct {
         }
         self.animations.clearAndFree(self.allocator);
         self.awake.clearAndFree(self.allocator);
+        self.progress.clearAndFree(self.allocator);
         self.targets.deinit(self.allocator);
         self.values_revision +%= 1;
     }
@@ -331,6 +356,15 @@ pub const Registry = struct {
             if (animation.rests or animation.documentForTiming() != document) continue;
             if (animation.effectModel()) |effect| self.targets.giveTime(self.allocator, effect);
         }
+    }
+
+    pub fn namesSettled(self: *Registry, document: *runtime.Instance) ?NamesMoment {
+        return if (self.entryFor(document)) |entry| entry.names_settled else null;
+    }
+
+    pub fn settleNamesAt(self: *Registry, document: *runtime.Instance, moment: NamesMoment) void {
+        const entry = self.ensureEntry(document) catch return;
+        entry.names_settled = moment;
     }
 
     fn entryFor(self: *Registry, document: *runtime.Instance) ?*DocumentEntry {
@@ -539,9 +573,116 @@ pub fn needsFrames(document: *runtime.Instance) bool {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
         if (animation.documentForTiming() != document) continue;
-        if (animation.hasPendingTask() or animation.playState() == .running) return true;
+        if (animation.waitsForFrame()) return true;
     }
     return false;
+}
+
+// ============================================================================
+// Timelines that the scrolling drives (Scroll-driven Animations 1, 5.1)
+// ============================================================================
+
+/// `timeline`, a scroll or a view progress timeline that was just made, is looked at in the frames of its document from here on.
+pub fn registerProgress(timeline: *model.Timeline) void {
+    const registry = of(timeline.instance.ctx) orelse return;
+    // (One that is not in the list stays inactive: a page without memory for it has other worries.)
+    registry.progress.append(registry.allocator, Link.to(timeline.instance)) catch return;
+    const document = timeline.documentInstance() orelse return;
+    refcount.watchRendering(document, true);
+    requestFrameFor(document);
+}
+
+/// Whether somebody hears of a change of the boxes of `document` by one of these: a frame looks at them then (dom.update_the_rendering).
+pub fn hasProgress(document: *runtime.Instance) bool {
+    const registry = of(document.ctx) orelse return false;
+    if (registry.progress.items.len == 0) return false;
+    for (registry.progress.items) |link| {
+        const timeline = hooks.timelineOf(link.get() orelse continue) orelse continue;
+        if (timeline.documentInstance() == document) return true;
+    }
+    return false;
+}
+
+const Look = enum {
+    /// "Update the current time of all timelines associated with doc" (Web Animations 1 4.4 step 1).
+    all,
+    /// Those that nobody has looked at: a style of this very frame made them.
+    new,
+    /// "The stale timelines" (5.1), once in a frame: those whose places its layout has moved, and new ones.
+    stale,
+};
+
+/// Looks where the timelines of `document` are that go by its scrolling, and wakes the animations of those that moved. Lays the document out where it has any.
+fn sampleTimelines(registry: *Registry, document: *runtime.Instance, which: Look) void {
+    if (registry.progress.items.len == 0) return;
+    var write: usize = 0;
+    for (registry.progress.items) |link| {
+        const timeline = hooks.timelineOf(link.get() orelse continue) orelse continue;
+        timeline.progress.?.moved = .nothing;
+        registry.progress.items[write] = link;
+        write += 1;
+    }
+    registry.progress.shrinkRetainingCapacity(write);
+    var any = false;
+    // (The first that is looked at lays the document out, and a style of that may make more of them. All are where they were until all were looked at.)
+    var i: usize = 0;
+    while (i < registry.progress.items.len) : (i += 1) {
+        const progress = progressOf(registry.progress.items[i], document) orelse continue;
+        if (which == .new and progress.looked_at) continue;
+        // (What the animations have changed since is told to the layout first, for it to say whether it is that of now.)
+        if (!any) @import("effect_stack.zig").layoutAsks(document.ctx);
+        progress.look();
+        any = true;
+    }
+    if (!any) return;
+    // (Whoever is told of the boxes says so, for the next change of one to be news.)
+    @import("html").layout_reads.asked(document);
+    var moved = false;
+    for (registry.progress.items[0..i]) |link| {
+        const progress = progressOf(link, document) orelse continue;
+        if (which == .new and progress.looked_at) continue;
+        progress.moved = if (which == .stale and progress.looked_at) progress.takeAgain() else progress.take();
+        moved = moved or progress.moved != .nothing;
+    }
+    if (!moved) return;
+    for (registry.animations.items) |link| {
+        const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+        const timeline = animation.timelineModel() orelse continue;
+        const progress = timeline.progress orelse continue;
+        if (progress.moved == .nothing) continue;
+        if (progress.moved == .places) _ = animation.attach();
+        if (animation.effectModel()) |effect| effectMoved(effect);
+        wake(animation);
+    }
+}
+
+fn progressOf(link: Link, document: *runtime.Instance) ?*@import("../scroll_timelines.zig").Progress {
+    const timeline = hooks.timelineOf(link.get() orelse return null) orelse return null;
+    const progress = timeline.progress orelse return null;
+    return if (progress.document.get() == document) progress else null;
+}
+
+/// A script asks something of `timeline`: one that it made is where it is as it is made, in the three browsers ("The values of subject, source, and currentTime are all computed when any of
+/// them is requested or updated", Scroll-driven Animations 1 3.3.2). What is not asked lays nothing out before the next frame does.
+pub fn askedOf(timeline: *model.Timeline) void {
+    const progress = timeline.progress orelse return;
+    if (!progress.of_script or progress.looked_at) return;
+    @import("effect_stack.zig").layoutAsks(timeline.instance.ctx);
+    progress.look();
+    if (progress.take() == .nothing) return;
+    const registry = of(timeline.instance.ctx) orelse return;
+    for (registry.animations.items) |link| {
+        const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+        if (animation.timelineModel() != timeline) continue;
+        _ = animation.attach();
+        animation.settle();
+    }
+}
+
+/// `registry.updateAnimationsAndSendEvents`, behind the layout of the frame and all that it brings about (5.1): what moved then is where it is before anybody sees the page.
+pub fn sampleAgain(document: *runtime.Instance) void {
+    const registry = of(document.ctx) orelse return;
+    if (registry.progress.items.len != 0) commitWhatWaits(document, .stale);
 }
 
 /// How long those of `document`'s animations still go on that come to their end within `most` milliseconds, the longest of them; 0 where none does.
@@ -550,7 +691,8 @@ pub fn restWithin(document: *runtime.Instance, most: f64) f64 {
     var rest: f64 = 0;
     for (registry.animations.items) |link| {
         const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
-        if (animation.documentForTiming() != document or animation.playState() != .running) continue;
+        // (One that the scrolling drives comes to no end by itself.)
+        if (animation.documentForTiming() != document or animation.isOnProgress() or animation.playState() != .running) continue;
         const rate = animation.effectivePlaybackRate();
         const now = animation.currentTime() orelse 0;
         const left = if (rate > 0) (animation.effectEnd() - now) / rate else if (rate < 0) now / -rate else continue;
@@ -580,6 +722,7 @@ pub fn queuePlaybackEvent(animation: *model.Animation, event_type: []const u8, c
         .event_type = event_type,
         .current_time = current_time,
         .timeline_time = timeline_time,
+        .is_percentage = animation.isOnProgress(),
         .moment = performance_timeline.momentNow(realm),
     } }, animation.instance, scheduled);
 }
@@ -747,6 +890,8 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
         const entry = registry.ensureEntry(document) catch return;
         entry.time = @max(entry.time orelse 0, now);
     }
+    // (Of those that go by the scrolling, where they are now.)
+    sampleTimelines(registry, document, .all);
     // Every animation that a frame looks at may be at another place, and a script may ask for the values before the frame has come to
     // each (effect_stack.madeFrom).
     registry.timeMoves(document);
@@ -766,6 +911,7 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
         if (animation.documentForTiming() != document) continue;
+        animation.alignStart();
         animation.runPendingTasks();
         const is_finished = animation.holdAtItsEnd(false);
         // (Nothing moves its time from here on.)
@@ -814,8 +960,13 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
 /// animation made in a task between two updates still completes at the next
 /// update's step 11 (`updateAnimationsAndSendEvents`).
 pub fn commitPendingAnimations(document: *runtime.Instance) void {
+    commitWhatWaits(document, .new);
+}
+
+fn commitWhatWaits(document: *runtime.Instance, which: Look) void {
     const registry = of(document.ctx) orelse return;
     if (registry.animations.items.len == 0) return;
+    sampleTimelines(registry, document, which);
     // Snapshot first: resolving the ready promise can reach script (a
     // `then` getter on the animation).
     var snapshot = registry.awakeTimedBy(document) catch return;
@@ -826,11 +977,19 @@ pub fn commitPendingAnimations(document: *runtime.Instance) void {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
         if (animation.documentForTiming() != document) continue;
-        if (!animation.hasPendingTask()) {
+        const on_progress = animation.isOnProgress();
+        if (!animation.hasPendingTask() and !on_progress) {
             if (waited and @import("css_events.zig").isToTell(animation)) requestFrameFor(document);
             continue;
         }
+        // (A script that has scrolled and calls play() waits for the frame that sees both.)
+        if (on_progress and animation.hasPendingTask()) if (animation.timelineModel().?.progress) |its| if (its.of_script and (which == .new or its.is_behind)) {
+            if (which == .stale) requestFrameFor(document);
+            continue;
+        };
+        animation.alignStart();
         animation.runPendingTasks();
+        if (on_progress) animation.updateFinishedState(false, false);
         // A CSS animation or transition's phase moved with its start time:
         // its events are queued now and dispatched at the next "update
         // animations and send events" (Blink's event delegate sees the phase

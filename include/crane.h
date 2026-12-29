@@ -109,7 +109,12 @@ typedef struct {
 } crane_process_options_t;
 
 /* Once, first in main, before the embedder makes any thread that will run
- * Crane. */
+ * Crane.
+ *
+ * The standard streams are the embedder's: one that is open stays what it is.
+ * One that is closed when this is called is /dev/null from then on, or a file
+ * that Crane opens later would have its number, and what the program writes
+ * to stderr would go into that file. */
 crane_status crane_process_init(const crane_process_options_t *options);
 /* After the last Browser. The engine keeps its platform until exit. */
 void crane_process_shutdown(void);

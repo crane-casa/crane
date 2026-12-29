@@ -10,11 +10,8 @@
 #include "c_api.h"
 
 #include <ctype.h>
-#include <errno.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/types.h>
-#include <sys/wait.h>
 
 static const char list_pages[] =
     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list_pages\",\"arguments\":{},"
@@ -139,8 +136,8 @@ CRANE_C_CASE(mcp_options) {
  * sites, one that a client of the MCP server opens, and a shared worker. The
  * library has them in the process that calls it, whatever the system could
  * give: that process has no child, neither one that lives nor one that has
- * ended (waitpid: ECHILD). And it can ask, to tell its user what a page that
- * fails takes with it. */
+ * ended. And it can ask, to tell its user what a page that fails takes with
+ * it. */
 CRANE_C_CASE(mcp_and_tabs_start_no_process) {
     crane_browser_options_t options = crane_c_options();
     crane_browser_t *b = NULL;
@@ -170,9 +167,7 @@ CRANE_C_CASE(mcp_and_tabs_start_no_process) {
     crane_mcp_info_free(&info);
 
     CHECK(!crane_has_page_processes());
-    int status = 0;
-    errno = 0;
-    CHECK(waitpid(-1, &status, WNOHANG) == -1);
-    CHECK_U64(errno, ECHILD);
+    char which[512];
+    CHECK_MSG(!crane_c_has_child(which, sizeof which), "a process beside this one: %s", which);
     return 0;
 }

@@ -62,6 +62,27 @@ pub const Timing = struct {
         return duration * self.iterations;
     }
 
+    /// Web Animations 2 2.3, "normalize specified timing" for a timeline that has an end: what it says in seconds is in relation to `length`, how much of the timeline the
+    /// animation has. An iteration of no said duration has its part of that, and no delay; one without end has none, and neither has one that ends at once.
+    /// (An iteration that lasts for ever is one of no said duration, in the three
+    /// browsers.) The easing is this one's.
+    pub fn within(self: *const Timing, length: f64) Timing {
+        var out = self.*;
+        const said: ?f64 = if (self.duration) |duration| (if (duration < inf) duration else null) else null;
+        if (said) |duration| {
+            const all = self.endTime();
+            const scale: f64 = if (all > 0 and all < inf) length / all else 0;
+            out.delay = self.delay * scale;
+            out.end_delay = self.end_delay * scale;
+            out.duration = duration * scale;
+        } else {
+            out.delay = 0;
+            out.end_delay = 0;
+            out.duration = if (self.iterations > 0 and self.iterations < inf) length / self.iterations else 0;
+        }
+        return out;
+    }
+
     /// 4.6.5.3: "max(start delay + active duration + end delay, 0)".
     pub fn endTime(self: *const Timing) f64 {
         return @max(self.delay + self.activeDuration() + self.end_delay, 0);
@@ -90,7 +111,8 @@ pub const Computed = struct {
 
 /// 4.6.6 an animation effect's phase, given its local time and whether its
 /// animation plays backwards ("animation direction"). `inclusive` is the
-/// endpoint-inclusive active interval flag (commit computed styles).
+/// endpoint-inclusive active interval flag (commit computed styles), and of a
+/// timeline with an end that is at one of its boundaries (Web Animations 2 2.4.4).
 pub fn phase(timing: *const Timing, local_time: ?f64, backwards: bool, inclusive: bool) Phase {
     const local = local_time orelse return .idle;
     const end_time = timing.endTime();

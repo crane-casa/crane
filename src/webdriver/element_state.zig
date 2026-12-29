@@ -186,8 +186,8 @@ pub fn source(remote: *RemoteEnd, completion: Completion) void {
 
 // ------------------------------------------------------------------------------- the text of an element
 
-/// 12.4.5 step 4: what Selenium's bot.dom.getVisibleText gives for `element` (javascript/atoms/dom.js,
-/// Apache-2.0; the steps, not the code). A text counts where its parent is shown; a block begins and
+/// 12.4.5 step 4: what Selenium's bot.dom.getVisibleText gives for `element` (javascript/atoms/dom.js
+/// at 5d90b1dce341, Apache-2.0: THIRD_PARTY_NOTICES.md), whose steps these are. A text counts where its parent is shown; a block begins and
 /// ends a line; the white space of each line is collapsed and trimmed, and a no-break space is one of
 /// the answer's spaces. What it asks of boxes - that one has a size, and is not cut off by the
 /// overflow of another - is not asked here.

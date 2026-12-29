@@ -23,6 +23,8 @@ pub const effect_values = @import("effect_values.zig");
 pub const effect_stack = @import("effect_stack.zig");
 pub const groups = @import("groups.zig");
 pub const options = @import("options.zig");
+pub const times = @import("times.zig");
+pub const ranges = @import("ranges.zig");
 pub const hooks = @import("hooks.zig");
 pub const promise = @import("promise.zig");
 pub const css_events = @import("css_events.zig");
@@ -92,7 +94,10 @@ pub fn setKeyframes(effect: *model.Effect, keyframe_input: ?JSValue) !void {
     effect.setKeyframes(list);
     css_transitions.keyframesReplaced(effect);
     css_animations.keyframesReplaced(effect);
-    if (effect.animationModel()) |animation| animation.settle();
+    if (effect.animationModel()) |animation| {
+        _ = animation.attach();
+        animation.settle();
+    }
 }
 
 /// KeyframeEffect(source): a copy of `source`'s target, keyframes,
@@ -150,6 +155,11 @@ pub fn animate(target: *runtime.Instance, keyframe_input: ?JSValue, options_valu
     // 5.
     if (converted.id) |id| {
         animation.id = try allocator.dupe(u8, id);
+    }
+    // (Web Animations 2: "Set the animation attachment range".)
+    for (&converted.range, 0..) |*end, i| {
+        animation.setRange(@intCast(i), end.*);
+        end.* = .{};
     }
     // 6.
     try animation.play(true);
@@ -249,6 +259,7 @@ test {
     _ = easing;
     _ = keyframes;
     _ = options;
+    _ = ranges;
 }
 
 // ============================================================================

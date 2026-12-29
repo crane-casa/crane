@@ -452,6 +452,12 @@ border-start-start-radius: 0px
 border-start-end-radius: 0px
 border-end-start-radius: 0px
 border-end-end-radius: 0px
+scroll-timeline-name: none
+scroll-timeline-axis: block
+view-timeline-name: none
+view-timeline-axis: block
+view-timeline-inset: auto
+timeline-scope: none
 == initial root and child / 0
 display: block
 == initial root and child / 1

@@ -16,11 +16,14 @@ const std = @import("std");
 const sorting = @import("sorting");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const invariant = @import("invariant");
 const dictionaries = @import("dictionaries");
 const enums = @import("enums");
 const typedefs = @import("typedefs");
 const css = @import("css");
 const easing_mod = @import("easing.zig");
+const interfaces = @import("interfaces");
+const ranges = @import("ranges.zig");
 
 const Allocator = std.mem.Allocator;
 const JSValue = runtime.JSValue;
@@ -64,11 +67,25 @@ pub const Origin = struct {
 
 const resource_loading = @import("../style/resource_loading.zig");
 
+pub const RangePlace = struct {
+    name: css.keyframe_values.Range,
+    percentage: f64,
+    /// The computed offset that it had last on a timeline with an end, which stays when that is inactive. NaN where it had none.
+    known: f64 = std.math.nan(f64),
+
+    pub fn eql(a: RangePlace, b: RangePlace) bool {
+        return a.name == b.name and a.percentage == b.percentage;
+    }
+};
+
 pub const Keyframe = struct {
     /// 5.3.1 the keyframe offset; null for one spaced automatically.
     offset: ?f64 = null,
-    /// 5.3.3 the computed keyframe offset.
+    /// 5.3.3 the computed keyframe offset. NaN for one that a named range says the place of, on a timeline that has not that range: it is no part of the animation there.
     computed_offset: f64 = 0,
+    /// The place in a named range of the timeline that the keyframe is at, in percent of the range (Scroll-driven Animations 1, "Named Timeline Range Keyframe Selectors"). `offset`
+    /// is null then, and `List.place` computes the other.
+    range: ?RangePlace = null,
     /// The keyframe-specific easing function. OWNED.
     easing: easing_mod.Easing = .{},
     /// The keyframe-specific composite operation; `.auto` is unset.
@@ -89,7 +106,7 @@ pub const Keyframe = struct {
     }
 
     fn clone(self: *const Keyframe, allocator: Allocator) Allocator.Error!Keyframe {
-        var copy: Keyframe = .{ .offset = self.offset, .computed_offset = self.computed_offset, .composite = self.composite };
+        var copy: Keyframe = .{ .offset = self.offset, .computed_offset = self.computed_offset, .range = self.range, .composite = self.composite };
         errdefer copy.deinit(allocator);
         copy.easing = try self.easing.clone(allocator);
         try copy.properties.ensureTotalCapacity(allocator, self.properties.items.len);
@@ -148,6 +165,47 @@ pub const List = struct {
     /// What the values can bring, once it was asked of the finished list
     /// (dom.style animated_resources `broughtBy`).
     brings: ?Brings = null,
+    /// They are a style's: those at places in named ranges, which are behind the others, stand in the order of their places (what the three browsers' getKeyframes() says; a script's
+    /// stand as it gave them).
+    of_style: bool = false,
+
+    /// Computes the offsets of the keyframes whose place a named range says: in relation to the part of the timeline that the animation is attached to, from `attached[0]` to
+    /// `attached[1]`, whatever its iterations. `sample`: where the timeline is, null for an inactive one and for one that has no end (`on_progress` false). Whether any is another.
+    pub fn place(self: *List, allocator: Allocator, on_progress: bool, sample: ?*const @import("../scroll_timelines.zig").Sample, attached: [2]f64) bool {
+        var moved = false;
+        for (self.frames.items) |*frame| {
+            const range = if (frame.range) |*range| range else continue;
+            const length = attached[1] - attached[0];
+            const time: ?f64 = if (sample) |now| now.placeIn(allocator, range.name, .percent(range.percentage)) else null;
+            const offset = if (time != null and length > 0) (time.? - attached[0]) / length else std.math.nan(f64);
+            if (sample != null or !on_progress) range.known = offset;
+            if (offset == frame.computed_offset or (std.math.isNan(offset) and std.math.isNan(frame.computed_offset))) continue;
+            frame.computed_offset = offset;
+            moved = true;
+        }
+        if (moved and self.of_style) sorting.stable(Keyframe, self.frames.items, {}, struct {
+            fn lessThan(_: void, a: Keyframe, b: Keyframe) bool {
+                if (a.range == null or b.range == null) return a.range == null and b.range != null;
+                return a.computed_offset < b.computed_offset;
+            }
+        }.lessThan);
+        return moved;
+    }
+
+    /// The keyframes that take part, in the order of their computed offsets, as places in `frames`: OWNED. Null where that is all of them as they stand, which it is but for named ranges.
+    pub fn order(self: *const List, allocator: Allocator) Allocator.Error!?[]usize {
+        for (self.frames.items) |*frame| {
+            if (frame.range != null) break;
+        } else return null;
+        var out: std.ArrayListUnmanaged(usize) = try .initCapacity(allocator, self.frames.items.len);
+        for (self.frames.items, 0..) |*frame, i| if (!std.math.isNan(frame.computed_offset)) out.appendAssumeCapacity(i);
+        sorting.stable(usize, out.items, self, struct {
+            fn lessThan(list: *const List, a: usize, b: usize) bool {
+                return list.frames.items[a].computed_offset < list.frames.items[b].computed_offset;
+            }
+        }.lessThan);
+        return try out.toOwnedSlice(allocator);
+    }
 
     pub fn deinit(self: *List, allocator: Allocator) void {
         for (self.frames.items) |*frame| frame.deinit(allocator);
@@ -156,7 +214,7 @@ pub const List = struct {
     }
 
     pub fn clone(self: *const List, allocator: Allocator) Allocator.Error!List {
-        var copy: List = .{};
+        var copy: List = .{ .of_style = self.of_style };
         errdefer copy.deinit(allocator);
         try copy.frames.ensureTotalCapacity(allocator, self.frames.items.len);
         for (self.frames.items) |*frame| copy.frames.appendAssumeCapacity(try frame.clone(allocator));
@@ -323,33 +381,39 @@ pub fn process(realm: runtime.Context, allocator: Allocator, object: ?JSValue) E
     return list;
 }
 
-/// 5.3.3 "compute missing keyframe offsets".
+/// 5.3.3 "compute missing keyframe offsets", of all but those at a place in a named range of a timeline, which are no neighbours of the others: `List.place` computes theirs.
 pub fn computeMissingOffsets(frames: []Keyframe) void {
-    if (frames.len == 0) return;
     // 1. (NaN stands for null while computing.)
-    for (frames) |*frame| frame.computed_offset = frame.offset orelse std.math.nan(f64);
+    var first: ?usize = null;
+    var last: usize = 0;
+    for (frames, 0..) |*frame, i| {
+        frame.computed_offset = frame.offset orelse std.math.nan(f64);
+        if (frame.range != null) continue;
+        if (first == null) first = i;
+        last = i;
+    }
     // 2.
-    if (frames.len > 1 and std.math.isNan(frames[0].computed_offset)) frames[0].computed_offset = 0;
+    const start_at = first orelse return;
+    if (last != start_at and std.math.isNan(frames[start_at].computed_offset)) frames[start_at].computed_offset = 0;
     // 3.
-    if (std.math.isNan(frames[frames.len - 1].computed_offset)) frames[frames.len - 1].computed_offset = 1;
+    if (std.math.isNan(frames[last].computed_offset)) frames[last].computed_offset = 1;
     // 4.
-    var a: usize = 0;
-    while (a < frames.len) {
-        if (std.math.isNan(frames[a].computed_offset)) {
-            a += 1;
-            continue;
-        }
-        var b = a + 1;
-        while (b < frames.len and std.math.isNan(frames[b].computed_offset)) b += 1;
-        if (b >= frames.len) break;
-        const n: f64 = @floatFromInt(b - a);
+    var a = start_at;
+    while (a < last) {
+        var between: usize = 0;
+        const b = for (frames[a + 1 .. last + 1], a + 1..) |*frame, i| {
+            if (frame.range != null) continue;
+            if (!std.math.isNan(frame.computed_offset)) break i;
+            between += 1;
+        } else invariant.fail(@src(), "the last keyframe has an offset");
         const start = frames[a].computed_offset;
         const end = frames[b].computed_offset;
-        var k = a + 1;
-        while (k < b) : (k += 1) {
-            const index: f64 = @floatFromInt(k - a);
-            frames[k].computed_offset = start + (end - start) * index / n;
-        }
+        const n: f64 = @floatFromInt(between + 1);
+        var index: f64 = 1;
+        for (frames[a + 1 .. b]) |*frame| if (frame.range == null) {
+            frame.computed_offset = start + (end - start) * index / n;
+            index += 1;
+        };
         a = b;
     }
 }
@@ -410,7 +474,7 @@ const Builder = struct {
         if (held.value.composite) |c| frame.composite = compositeFromEnum(c);
         const easing_text = try self.here.dupe(u8, if (held.value.easing) |e| e.asSlice() else "linear");
         errdefer self.here.free(easing_text);
-        frame.offset = held.value.offset;
+        if (held.value.offset) |given| self.placeAt(&frame, try self.placeOf(given));
         // 2-8.
         if (!isNullish(self.realm, input)) try self.readProperties(input, &frame, false);
         try self.easing_texts.ensureUnusedCapacity(self.here, 1);
@@ -434,7 +498,7 @@ const Builder = struct {
             for (easings.items) |text| self.allocator.free(text);
             easings.deinit(self.allocator);
         }
-        var offsets: std.ArrayListUnmanaged(?f64) = .empty;
+        var offsets: std.ArrayListUnmanaged(ranges.Place) = .empty;
         defer offsets.deinit(self.allocator);
         {
             const held = try self.convert(dictionaries.BasePropertyIndexedKeyframe, input);
@@ -451,9 +515,9 @@ const Builder = struct {
                 // Present `null` is a single null offset; absent `offset` (or
                 // undefined) takes the member default `[]`.
                 if (held.value.offset.value) |o| switch (o) {
-                    .double => |d| try offsets.append(self.allocator, d),
-                    .double_sequence => |seq| try offsets.appendSlice(self.allocator, seq),
-                } else try offsets.append(self.allocator, null);
+                    .double_or_cssnumeric_value_or_timeline_range_offset_or_domstring_sequence => |seq| for (seq) |one| try offsets.append(self.allocator, if (one) |given| try self.placeOf(given) else .{}),
+                    inline else => |_, tag| try offsets.append(self.allocator, try self.placeOf(@unionInit(typedefs.DoubleOrCSSNumericValueOrTimelineRangeOffsetOrDOMString, @tagName(tag), @field(o, @tagName(tag))))),
+                } else try offsets.append(self.allocator, .{});
             }
         }
         // The property values, each a list.
@@ -513,7 +577,7 @@ const Builder = struct {
         }
         // 5-6. Offsets, by position.
         for (merged.items, 0..) |*frame, i| {
-            frame.offset = if (i < offsets.items.len) offsets.items[i] else null;
+            self.placeAt(frame, if (i < offsets.items.len) offsets.items[i] else .{});
         }
         // 7-11. Easings, repeated; the excess kept as unused.
         if (easings.items.len == 0) try easings.append(self.allocator, try self.allocator.dupe(u8, "linear"));
@@ -531,6 +595,16 @@ const Builder = struct {
         try self.frames.appendSlice(self.allocator, merged.items);
         merged.deinit(self.allocator);
         merged = .empty;
+    }
+
+    /// A keyframe's `offset`, which may be a place in a named range of a timeline.
+    fn placeOf(self: *Builder, given: typedefs.DoubleOrCSSNumericValueOrTimelineRangeOffsetOrDOMString) engine.Error!ranges.Place {
+        return ranges.placeFromScript(self.allocator, given);
+    }
+
+    fn placeAt(_: *Builder, frame: *Keyframe, place: ranges.Place) void {
+        frame.offset = place.offset;
+        frame.range = place.range;
     }
 
     /// `input` converted to the IDL type `T`: what it throws is left pending.
@@ -773,7 +847,16 @@ pub fn toObjects(realm: runtime.Context, allocator: Allocator, list: *const List
             .accumulate => "accumulate",
             .auto => "auto",
         };
-        try members.append(allocator, .{ .name = "offset", .value = if (frame.offset) |o| .{ .number = o } else .null });
+        // (Web Animations 2 4.10.2: a TimelineRangeOffset for one at a place in a named range.)
+        var place: ?engine.Owned = null;
+        defer if (place) |object| object.release();
+        if (frame.range) |range| {
+            const percentage = try interfaces.CSSUnitValue.call_constructor(realm, range.percentage, "percent");
+            const held = try engine.retainValue(realm, .fromInstance(percentage));
+            defer held.release();
+            place = try engine.createDictionaryObject(realm, &.{ .{ .name = "rangeName", .value = JSValue.fromStringRef(range.name.name()) }, .{ .name = "offset", .value = held.borrow() } });
+        }
+        try members.append(allocator, .{ .name = "offset", .value = if (place) |object| object.borrow() else if (frame.offset) |o| .{ .number = o } else .null });
         try members.append(allocator, .{ .name = "computedOffset", .value = .{ .number = frame.computed_offset } });
         try members.append(allocator, .{ .name = "easing", .value = JSValue.fromStringRef(easing_text.items) });
         try members.append(allocator, .{ .name = "composite", .value = JSValue.fromStringRef(composite_name) });
@@ -818,4 +901,10 @@ test "missing offsets are spaced between their neighbours (5.3.3)" {
     var single = [_]Keyframe{.{}};
     computeMissingOffsets(&single);
     try std.testing.expectEqual(@as(f64, 1), single[0].computed_offset);
+    // Those at a place in a named range are not counted.
+    const range: RangePlace = .{ .name = .cover, .percentage = 0 };
+    var named = [_]Keyframe{ .{}, .{ .range = range }, .{}, .{ .range = range }, .{} };
+    computeMissingOffsets(&named);
+    for ([_]usize{ 0, 2, 4 }, [_]f64{ 0, 0.5, 1 }) |i, offset| try std.testing.expectEqual(offset, named[i].computed_offset);
+    try std.testing.expect(std.math.isNan(named[1].computed_offset));
 }

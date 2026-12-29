@@ -2076,11 +2076,12 @@ pub const InterruptCallback = *const fn (agent: *Agent, data: ?*anyopaque) callc
 /// lock, as WorkerLink.agent_lock keeps its worker's).
 ///
 /// The callback runs between two steps of the script, inside it: it must
-/// not run script, enter or leave a realm, or allocate on the engine's
-/// heap, and it must not wait for anything another thread holds while it
-/// waits on this one. It may read `entryRealm` and `hasRunningScript`, call
-/// `abortInterruptedScript` and request another interrupt; nothing else of
-/// the protocol. An engine may run it in a call of the host's as well, with
+/// not run script, and it must not wait for anything another thread holds
+/// while it waits on this one. It may read `entryRealm` and
+/// `hasRunningScript`, call `abortInterruptedScript`, request another
+/// interrupt, and hand the inspector a command that runs no script
+/// (`inspectorDispatch`; one that pauses the script does so as the callback
+/// has returned); nothing else of the protocol. An engine may run it in a call of the host's as well, with
 /// no script there: `hasRunningScript` says so. It is how a host
 /// outside the agent's thread reaches script that will not return - CDP's
 /// Target.closeTarget, Page.navigate and Runtime.terminateExecution on a
@@ -2091,6 +2092,28 @@ pub const InterruptCallback = *const fn (agent: *Agent, data: ?*anyopaque) callc
 pub inline fn requestInterrupt(agent: *Agent, callback: InterruptCallback, data: ?*anyopaque) void {
     comptime gate(.script_interrupt, "requestInterrupt");
     impl.requestInterrupt(agent, callback, data);
+}
+
+/// `requestInterrupt` in `after_ms`, on the process's own clock: for what a
+/// script that runs on and on is to be interrupted for, and one that is over
+/// by then is not. One waits for each agent at a time: a request that comes
+/// meanwhile takes its place, and is asked for when it would have been.
+/// Callable from ANY thread, as `requestInterrupt`.
+pub inline fn requestInterruptLater(agent: *Agent, callback: InterruptCallback, data: ?*anyopaque, after_ms: u32) void {
+    comptime gate(.script_interrupt, "requestInterruptLater");
+    impl.requestInterruptLater(agent, callback, data, after_ms);
+}
+
+/// Run `run(data)` on `agent`'s thread inside a script that the debugger has
+/// paused (InspectorClient.runMessageLoopOnPause): a message of a client's,
+/// which may run a script of its own. An interrupt (`requestInterrupt`) comes
+/// to that script as to any other, where an engine holds interrupts back for
+/// as long as the debugger has one paused, and an `abortInterruptedScript` in
+/// it is over with `run`: the paused script goes on from where it stands.
+/// `interruptedInMicrotask` is false in it, whatever was paused.
+pub inline fn runInPause(agent: *Agent, run: *const fn (data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) void {
+    comptime gate(.script_interrupt, "runInPause");
+    impl.runInPause(agent, run, data);
 }
 
 /// From inside an interrupt callback (`requestInterrupt`) only: whether

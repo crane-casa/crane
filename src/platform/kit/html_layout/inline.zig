@@ -2292,13 +2292,14 @@ const Breaker = struct {
                             const width = try self.floatWidth(p.box);
                             // (An edge is on the line before the float as a letter is.)
                             // (Nor do the spaces before an edge count: Chrome and Firefox.)
-                            var fits = !(has_content or opened.wide) or (!floats_wait and x - @max(spaces, opened.spaces) + width <= band_right + 0.001);
+                            const needs = x - @max(spaces, opened.spaces) + width;
+                            var fits = !(has_content or opened.wide) or (!floats_wait and needs <= band_right + 0.001);
                             // In a word that goes to the next line, the float
                             // goes with it. One behind its last letter goes below
                             // the line where there is no room for it and the edges
-                            // that the word has there.
+                            // that the word has there. (A line that does not wrap is one word with the spaces in it.)
                             if (in_word and isLastOfWord(pieces, i)) {
-                                fits = fits and x + width + edgesAfter(pieces, i) <= band_right + grain;
+                                fits = fits and needs + edgesAfter(pieces, i) <= band_right + grain;
                             } else if (in_word) if (last_break) |at| {
                                 const beside = if (fits) self.takesOfLine(p.box, width) else 0;
                                 if (x + beside + restOfWord(pieces, i) > band_right + grain) {

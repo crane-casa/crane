@@ -1062,6 +1062,11 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
             };
         }
     }
+    // Those at a place in a named range of the timeline are where that is, and some may be nowhere.
+    const frames = effect.keyframes.frames.items;
+    const order = try effect.keyframes.order(allocator);
+    defer if (order) |places| allocator.free(places);
+    const count = if (order) |places| places.len else frames.len;
     // Each target property in turn (5.3.4).
     var keyframe_list: std.ArrayListUnmanaged(PK) = .empty;
     defer keyframe_list.deinit(allocator);
@@ -1076,11 +1081,14 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
         // holding an implicit value samples the underlying value with its
         // own easing (CSS Animations 2 3.2 step 3; Blink's neutral
         // keyframes).
-        for (effect.keyframes.frames.items, 0..) |*frame, frame_index| {
+        for (0..count) |i| {
+            const frame_index = if (order) |places| places[i] else i;
+            const frame = &frames[frame_index];
             const declared = for (computed_values.items) |c| {
                 if (c.longhand == seed.longhand and c.frame == frame_index) break true;
             } else false;
             if (!declared and implicitIn(frame, base, seed.longhand, null)) {
+                if (order) |places| if (hasBeyond(frames, places, frame.computed_offset, computed_values.items, seed.longhand)) continue;
                 try keyframe_list.append(allocator, .{
                     .offset = frame.computed_offset,
                     .easing = if (frame.easing.value != null) &frame.easing else null,
@@ -1135,11 +1143,14 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
         custom_keyframes.clearRetainingCapacity();
         const existing = customIndex(composited_customs, seed.name.bytes);
         const underlying: CustomValue = if (existing) |i| composited_customs.items[i].value else base.customValue(seed.name.bytes);
-        for (effect.keyframes.frames.items, 0..) |*frame, frame_index| {
+        for (0..count) |i| {
+            const frame_index = if (order) |places| places[i] else i;
+            const frame = &frames[frame_index];
             const declared = for (computed_customs.items) |c| {
                 if (c.frame == frame_index and std.mem.eql(u8, c.name.bytes, seed.name.bytes)) break true;
             } else false;
             if (!declared and implicitIn(frame, base, null, seed.name.bytes)) {
+                if (order) |places| if (hasBeyond(frames, places, frame.computed_offset, computed_customs.items, seed.name.bytes)) continue;
                 try custom_keyframes.append(allocator, .{
                     .offset = frame.computed_offset,
                     .easing = if (frame.easing.value != null) &frame.easing else null,
@@ -1189,6 +1200,20 @@ fn applyEffect(allocator: Allocator, effect: *model.Effect, base: *const Compute
         }
         if (commit) |c| if (effect.animationModel() == c.animation) try c.targetCustom(seed.name);
     }
+}
+
+/// "The automatic from (0%) and to (100%) keyframes are only generated for properties that don't have keyframes at or earlier than 0% or at or after 100% (respectively)" (Scroll-driven
+/// Animations 1, "Named Timeline Range Keyframe Selectors"): whether one of `order` is such for `target`, which `values` has a value of, and the one that asks at `end`, 0 or 1.
+fn hasBeyond(frames: []const keyframes_mod.Keyframe, order: []const usize, end: f64, values: anytype, target: anytype) bool {
+    for (order) |index| {
+        const offset = frames[index].computed_offset;
+        if (frames[index].range == null or (if (end == 0) offset > 0 else offset < 1)) continue;
+        for (values) |value| {
+            if (value.frame != index) continue;
+            if (if (@TypeOf(target) == Longhand) value.longhand == target else std.mem.eql(u8, value.name.bytes, target)) return true;
+        }
+    }
+    return false;
 }
 
 /// A custom property's computed value in the stack: its token text (one

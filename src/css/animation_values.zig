@@ -1,4 +1,5 @@
-//! CSS Animations 1/2 and Transitions 1/2 value lists, plus scroll attachment ranges.
+//! CSS Animations 1/2 and Transitions 1/2 value lists, plus scroll attachment ranges, and those that name a timeline, say its axis and its inset, and how far its
+//! name goes (Scroll-driven Animations 1).
 //! Stores declarations and computes their values; it does not run animations.
 //! Q69: CSSWG #6946/issuecomment-1233190360 makes timeline/ranges reset-only
 //! in animation. Composition is independent of that shorthand.
@@ -19,23 +20,84 @@ const Value = values.Value;
 const Error = Allocator.Error || error{Invalid};
 const TreeScopeRef = @FieldType(@import("cascade.zig").Source, "tree_scope");
 
-const Range = struct { name: ?names.Range = null, offset: Number };
-const Timeline = struct {
-    kind: enum { scroll, view },
-    axis: enum { block, @"inline", x, y } = .block,
-    scroller: enum { nearest, root, self } = .nearest,
-    insets: [2]?Number = .{ null, null },
+pub const Range = struct { name: ?names.Range = null, offset: Number };
 
-    fn release(self: Timeline) void {
-        for (self.insets) |n| if (n) |number| number.unref();
+/// `<'view-timeline-inset'>`: how far from the start and the end of what a scroll container shows a box is in view. Null is `auto`.
+pub const Insets = struct {
+    sides: [2]?Number = .{ null, null },
+
+    pub fn release(self: Insets) void {
+        for (self.sides) |n| if (n) |number| number.unref();
     }
-    fn eql(a: Timeline, b: Timeline) bool {
-        if (a.kind != b.kind or a.axis != b.axis or a.scroller != b.scroller) return false;
-        for (a.insets, b.insets) |x, y| {
-            if ((x == null) != (y == null)) return false;
-            if (x) |n| if (!n.eql(y.?)) return false;
-        }
+    pub fn ref(self: Insets) void {
+        for (self.sides) |n| if (n) |number| number.ref();
+    }
+    pub fn eql(a: Insets, b: Insets) bool {
+        for (a.sides, b.sides) |x, y| if (!sameSide(x, y)) return false;
         return true;
+    }
+    fn sameSide(a: ?Number, b: ?Number) bool {
+        if ((a == null) != (b == null)) return false;
+        return if (a) |n| n.eql(b.?) else true;
+    }
+    fn isAuto(self: Insets) bool {
+        return self.sides[0] == null and self.sides[1] == null;
+    }
+    /// The second one is the first where it is left out. Null where there is none.
+    fn consume(options: properties.ParseOptions, stream: *Stream) Error!?Insets {
+        var out: Insets = .{};
+        errdefer out.release();
+        if (!ident(stream, "auto")) out.sides[0] = try consumeLength(options, stream) orelse return null;
+        if (ident(stream, "auto")) return out;
+        out.sides[1] = try consumeLength(options, stream) orelse {
+            out.sides[1] = out.sides[0];
+            if (out.sides[1]) |n| n.ref();
+            return out;
+        };
+        return out;
+    }
+    fn consumeLength(options: properties.ParseOptions, stream: *Stream) Allocator.Error!?Number {
+        return Number.consume(options, stream, .{ .kind = .length_percentage }, true);
+    }
+    pub fn compute(self: Insets, allocator: Allocator, context: math.Context) Allocator.Error!Insets {
+        var out: Insets = .{};
+        errdefer out.release();
+        for (&out.sides, self.sides) |*to, side| if (side) |number| {
+            to.* = try number.compute(allocator, context);
+        };
+        return out;
+    }
+    fn computesToItself(self: Insets, allocator: Allocator, context: math.Context) bool {
+        for (self.sides) |side| if (side) |number| if (!literalComputesToItself(number, allocator, context)) return false;
+        return true;
+    }
+    fn serialize(self: Insets, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        if (self.sides[0]) |n| try n.serialize(out, allocator) else try out.appendSlice(allocator, "auto");
+        if (sameSide(self.sides[0], self.sides[1])) return;
+        try out.append(allocator, ' ');
+        if (self.sides[1]) |n| try n.serialize(out, allocator) else try out.appendSlice(allocator, "auto");
+    }
+    /// Whether one of the two is asked something that is not known yet, or changes from one element to another.
+    fn asks(self: Insets, comptime what: enum { metrics, tree_counts, random_base }) bool {
+        for (self.sides) |side| if (side) |number| if (switch (what) {
+            .metrics => number.needsUnavailableMetrics(true),
+            .tree_counts => number.needsTreeCounts(),
+            .random_base => number.needsRandomBase(),
+        }) return true;
+        return false;
+    }
+};
+
+pub const Axis = enum { block, @"inline", x, y };
+
+pub const Timeline = struct {
+    kind: enum { scroll, view },
+    axis: Axis = .block,
+    scroller: enum { nearest, root, self } = .nearest,
+    insets: Insets = .{},
+
+    pub fn eql(a: Timeline, b: Timeline) bool {
+        return a.kind == b.kind and a.axis == b.axis and a.scroller == b.scroller and a.insets.eql(b.insets);
     }
     fn serialize(self: Timeline, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         try out.appendSlice(allocator, if (self.kind == .scroll) "scroll(" else "view(");
@@ -49,14 +111,9 @@ const Timeline = struct {
             try out.appendSlice(allocator, @tagName(self.axis));
             wrote = true;
         }
-        if (self.insets[0] != null or self.insets[1] != null) {
+        if (!self.insets.isAuto()) {
             if (wrote) try out.append(allocator, ' ');
-            if (self.insets[0]) |n| try n.serialize(out, allocator) else try out.appendSlice(allocator, "auto");
-            const same = if (self.insets[0]) |n| if (self.insets[1]) |m| n.eql(m) else false else self.insets[1] == null;
-            if (!same) {
-                try out.append(allocator, ' ');
-                if (self.insets[1]) |n| try n.serialize(out, allocator) else try out.appendSlice(allocator, "auto");
-            }
+            try self.insets.serialize(out, allocator);
         }
         try out.append(allocator, ')');
     }
@@ -69,6 +126,8 @@ pub const Item = union(enum) {
     easing: *Easing,
     range: Range,
     timeline: Timeline,
+    /// No two that are `auto`: that is a keyword.
+    insets: Insets,
 
     /// A native Typed OM list borrows existing items. Strings become owned
     /// copies; immutable numeric/easing subtrees keep their normal references.
@@ -80,7 +139,8 @@ pub const Item = union(enum) {
             .number => |number| number.ref(),
             .easing => |easing| easing.ref(),
             .range => |range| range.offset.ref(),
-            .timeline => |timeline| for (timeline.insets) |maybe| if (maybe) |number| number.ref(),
+            .timeline => |timeline| timeline.insets.ref(),
+            .insets => |insets| insets.ref(),
         }
         return result;
     }
@@ -92,7 +152,8 @@ pub const Item = union(enum) {
             .name => |name| allocator.free(name),
             .easing => |e| e.unref(),
             .range => |r| r.offset.unref(),
-            .timeline => |t| t.release(),
+            .timeline => |t| t.insets.release(),
+            .insets => |insets| insets.release(),
         }
     }
     fn eql(a: Item, b: Item) bool {
@@ -104,6 +165,7 @@ pub const Item = union(enum) {
             .easing => |e| e.eql(b.easing),
             .range => |r| r.name == b.range.name and r.offset.eql(b.range.offset),
             .timeline => |t| t.eql(b.timeline),
+            .insets => |insets| insets.eql(b.insets),
         };
     }
     fn compute(self: Item, allocator: Allocator, context: math.Context) Allocator.Error!Item {
@@ -115,13 +177,10 @@ pub const Item = union(enum) {
             .range => |r| .{ .range = .{ .name = r.name, .offset = try r.offset.compute(allocator, context) } },
             .timeline => |t| blk: {
                 var result = t;
-                result.insets = .{ null, null };
-                errdefer result.release();
-                for (t.insets, 0..) |n, i| if (n) |number| {
-                    result.insets[i] = try number.compute(allocator, context);
-                };
+                result.insets = try t.insets.compute(allocator, context);
                 break :blk .{ .timeline = result };
             },
+            .insets => |insets| .{ .insets = try insets.compute(allocator, context) },
         };
     }
     /// Whether `compute` gives back a value no reader can tell from this
@@ -135,9 +194,8 @@ pub const Item = union(enum) {
             .number => |n| literalComputesToItself(n, allocator, context),
             .easing => |e| e.kind == .keyword,
             .range => |r| literalComputesToItself(r.offset, allocator, context),
-            .timeline => |t| for (t.insets) |maybe| {
-                if (maybe) |n| if (!literalComputesToItself(n, allocator, context)) break false;
-            } else true,
+            .timeline => |t| t.insets.computesToItself(allocator, context),
+            .insets => |insets| insets.computesToItself(allocator, context),
         };
     }
     pub fn serialize(self: Item, l: Longhand, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
@@ -147,6 +205,7 @@ pub const Item = union(enum) {
             .name => |name| try names.serializeName(name, out, allocator),
             .easing => |e| try e.serialize(out, allocator),
             .timeline => |t| try t.serialize(out, allocator),
+            .insets => |insets| try insets.serialize(out, allocator),
             .range => |r| {
                 if (r.name) |name| {
                     try out.appendSlice(allocator, name.name());
@@ -162,10 +221,8 @@ pub const Item = union(enum) {
             .number => |n| n.needsUnavailableMetrics(false),
             .range => |r| r.offset.needsUnavailableMetrics(true),
             .easing => |e| e.needsUnavailableMetrics(),
-            .timeline => |t| blk: {
-                for (t.insets) |n| if (n) |number| if (number.needsUnavailableMetrics(true)) break :blk true;
-                break :blk false;
-            },
+            .timeline => |t| t.insets.asks(.metrics),
+            .insets => |insets| insets.asks(.metrics),
             .keyword, .name => false,
         };
     }
@@ -174,10 +231,8 @@ pub const Item = union(enum) {
             .number => |n| n.needsTreeCounts(),
             .range => |r| r.offset.needsTreeCounts(),
             .easing => |e| e.needsTreeCounts(),
-            .timeline => |t| blk: {
-                for (t.insets) |n| if (n) |number| if (number.needsTreeCounts()) break :blk true;
-                break :blk false;
-            },
+            .timeline => |t| t.insets.asks(.tree_counts),
+            .insets => |insets| insets.asks(.tree_counts),
             .keyword, .name => false,
         };
     }
@@ -187,10 +242,8 @@ pub const Item = union(enum) {
             .number => |n| n.needsRandomBase(),
             .range => |r| r.offset.needsRandomBase(),
             .easing => |e| e.needsRandomBase(),
-            .timeline => |t| blk: {
-                for (t.insets) |n| if (n) |number| if (number.needsRandomBase()) break :blk true;
-                break :blk false;
-            },
+            .timeline => |t| t.insets.asks(.random_base),
+            .insets => |insets| insets.asks(.random_base),
             .keyword, .name => false,
         };
     }
@@ -313,8 +366,9 @@ pub const List = struct {
             _ = stream.next();
             try self.append(try consumeItem(options, l, stream) orelse return null);
         }
-        // Transitions 1 §2.1: none is the entire property list.
+        // Transitions 1 §2.1: none is the entire property list; and of the names of a scope, none and all.
         if (l == .transition_property and !self.validTransitionProperties()) return null;
+        if (l == .timeline_scope and !self.namesAlone()) return null;
         success = true;
         return .{ .animation_list = self };
     }
@@ -337,6 +391,10 @@ pub const List = struct {
     fn validTransitionProperties(self: *const List) bool {
         if (self.items.items.len <= 1) return true;
         for (self.items.items) |item| if (item.isKeyword(.none)) return false;
+        return true;
+    }
+    fn namesAlone(self: *const List) bool {
+        for (self.items.items) |item| if (item != .name) return false;
         return true;
     }
     /// The computed list: each item computes on its own (Animations 1 and
@@ -432,6 +490,9 @@ fn parseItem(options: properties.ParseOptions, l: Longhand, stream: *Stream) All
         .animation_direction => &.{ .normal, .reverse, .alternate, .alternate_reverse },
         .animation_play_state => &.{ .running, .paused },
         .animation_composition => &.{ .replace, .add, .accumulate },
+        .scroll_timeline_name, .view_timeline_name => &.{.none},
+        .timeline_scope => &.{ .none, .all },
+        .scroll_timeline_axis, .view_timeline_axis => &.{ .block, .@"inline", .x, .y },
         else => &.{},
     };
     for (keywords) |keyword| if (ident(stream, keyword.name())) return .{ .keyword = keyword };
@@ -469,23 +530,34 @@ fn parseItem(options: properties.ParseOptions, l: Longhand, stream: *Stream) All
         },
         .animation_timeline => {
             if (ident(stream, "none")) return .{ .keyword = .none };
-            const t = stream.peek();
-            if (t.token_type == .ident) {
-                _ = stream.next();
-                const name = try tokens.decode(options.allocator, t.value);
-                if (name.len <= 2 or !std.mem.startsWith(u8, name, "--")) {
-                    options.allocator.free(name);
-                    return null;
-                }
-                return .{ .name = name };
-            }
+            if (stream.peek().token_type == .ident) return consumeDashedName(options.allocator, stream);
             return parseTimeline(options, stream) catch |err| switch (err) {
                 error.Invalid => null,
                 error.OutOfMemory => error.OutOfMemory,
             };
         },
+        .scroll_timeline_name, .view_timeline_name, .timeline_scope => return consumeDashedName(options.allocator, stream),
+        .view_timeline_inset => {
+            const insets = Insets.consume(options, stream) catch |err| switch (err) {
+                error.Invalid => return null,
+                error.OutOfMemory => return error.OutOfMemory,
+            } orelse return null;
+            return if (insets.isAuto()) .{ .keyword = .auto } else .{ .insets = insets };
+        },
         else => return null,
     }
+}
+
+/// A <dashed-ident>, which every name of a timeline is.
+fn consumeDashedName(allocator: Allocator, stream: *Stream) Allocator.Error!?Item {
+    const t = stream.next();
+    if (t.token_type != .ident) return null;
+    const name = try tokens.decode(allocator, t.value);
+    if (name.len <= 2 or !std.mem.startsWith(u8, name, "--")) {
+        allocator.free(name);
+        return null;
+    }
+    return .{ .name = name };
 }
 
 /// Scroll Animations 1 §§2.2.1,3.3.1,3.4.3: unordered components,
@@ -494,7 +566,7 @@ fn parseTimeline(options: properties.ParseOptions, stream: *Stream) Error!Item {
     const function = stream.next();
     if (function.token_type != .function) return error.Invalid;
     var result = Timeline{ .kind = if (tokens.nameEql(function.value, "scroll")) .scroll else if (tokens.nameEql(function.value, "view")) .view else return error.Invalid };
-    errdefer result.release();
+    errdefer result.insets.release();
     if (stream.next().token_type != .left_paren) return error.Invalid;
     var axis = false;
     var scroller = false;
@@ -530,15 +602,7 @@ fn parseTimeline(options: properties.ParseOptions, stream: *Stream) Error!Item {
         }
         if (result.kind != .view or inset) return error.Invalid;
         inset = true;
-        if (!ident(stream, "auto")) result.insets[0] = try Number.consume(options, stream, .{ .kind = .length_percentage }, true) orelse return error.Invalid;
-        if (!ident(stream, "auto")) {
-            if (try Number.consume(options, stream, .{ .kind = .length_percentage }, true)) |n| {
-                result.insets[1] = n;
-            } else {
-                result.insets[1] = result.insets[0];
-                if (result.insets[1]) |n| n.ref();
-            }
-        }
+        result.insets = try Insets.consume(options, stream) orelse return error.Invalid;
     }
     _ = stream.next();
     return .{ .timeline = result };
@@ -566,6 +630,15 @@ fn valueItem(l: Longhand, v: Value, index: usize) Item {
         else => invariant.fail(@src(), "an animation longhand's value is a list, a keyword or a number"),
     };
 }
+/// What a value list of `l` has for the animation, or the timeline, `index` of its list: shorter ones begin again (CSS Values 4, "coordinating list-valued properties"). Null for a value that is
+/// no list.
+pub fn itemAt(l: Longhand, v: Value, index: usize) ?Item {
+    return switch (v) {
+        .animation_list => |list| if (list.items.items.len == 0) null else list.items.items[index % list.items.items.len],
+        .keyword, .number => valueItem(l, v, 0),
+        else => null,
+    };
+}
 fn omittedEnd(start: Item) Item {
     if (start == .range and start.range.name != null) return .{ .range = .{ .name = start.range.name, .offset = Number.percent(100) } };
     return .{ .keyword = .normal };
@@ -575,6 +648,7 @@ fn omittedEnd(start: Item) Item {
 /// Both time positions are ordered; other components are unordered.
 pub fn consumeShorthand(options: properties.ParseOptions, shorthand: properties.Shorthand, stream: *Stream, out: *std.ArrayList(properties.Assignment)) Allocator.Error!bool {
     if (shorthand == .transition) return consumeTransition(options, stream, out);
+    if (shorthand == .scroll_timeline or shorthand == .view_timeline) return consumeNamed(options, shorthand.longhands(), stream, out);
     const longhands = shorthand.longhands();
     const count: usize = if (shorthand == .animation) 8 else 2;
     var fields: Fields(8) = .{ .longhands = longhands[0..count] };
@@ -628,6 +702,7 @@ pub fn serializeDurationResolved(duration: Value, timeline: Value, out: *std.Arr
 
 pub fn serializeShorthand(shorthand: properties.Shorthand, assigned: []const properties.Assigned, mode: properties.ShorthandMode, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!bool {
     if (shorthand == .transition) return serializeTransition(assigned, mode, out, allocator);
+    if (shorthand == .scroll_timeline or shorthand == .view_timeline) return serializeNamed(shorthand.longhands(), assigned, out, allocator);
     const longhands = shorthand.longhands();
     const count: usize = if (shorthand == .animation) 8 else 2;
     const length = valueCount(assigned[0].value);
@@ -849,6 +924,49 @@ fn consumeTransition(options: properties.ParseOptions, stream: *Stream, out: *st
     if (fields.made[0].? == .animation_list and !fields.made[0].?.animation_list.validTransitionProperties()) return false;
     try out.ensureUnusedCapacity(options.allocator, longhands.len);
     fields.give(out);
+    return true;
+}
+
+/// Scroll-driven Animations 1 2.3.3 and 3.4.4, `scroll-timeline` and `view-timeline`: a name, and behind it, in any order, what `longhands` has besides.
+fn consumeNamed(options: properties.ParseOptions, longhands: []const Longhand, stream: *Stream, out: *std.ArrayList(properties.Assignment)) Allocator.Error!bool {
+    var fields: Fields(3) = .{ .longhands = longhands };
+    defer fields.deinit();
+    while (true) {
+        var items: [3]?Item = @splat(null);
+        defer for (items) |item| if (item) |owned| owned.release(options.allocator);
+        items[0] = try consumeItem(options, longhands[0], stream) orelse return false;
+        while (!stream.atEnd() and stream.peek().token_type != .comma) {
+            for (longhands[1..], items[1..longhands.len]) |l, *item| {
+                if (item.* != null) continue;
+                item.* = try consumeItem(options, l, stream) orelse continue;
+                break;
+            } else return false;
+        }
+        const last = stream.atEnd();
+        try fields.append(options.allocator, items[0..longhands.len], last);
+        if (last) break;
+        if (stream.next().token_type != .comma) return false;
+    }
+    try out.ensureUnusedCapacity(options.allocator, longhands.len);
+    fields.give(out);
+    return true;
+}
+
+/// Each timeline's name, and what it has that is not initial. Lists of other lengths are no value of the shorthand's
+/// (https://github.com/w3c/csswg-drafts/issues/13500).
+fn serializeNamed(longhands: []const Longhand, assigned: []const properties.Assigned, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!bool {
+    const length = valueCount(assigned[0].value);
+    for (assigned[1..]) |v| if (valueCount(v.value) != length) return false;
+    for (0..length) |index| {
+        if (index > 0) try out.appendSlice(allocator, ", ");
+        try valueItem(longhands[0], assigned[0].value, index).serialize(longhands[0], out, allocator);
+        for (longhands[1..], assigned[1..]) |l, v| {
+            const item = valueItem(l, v.value, index);
+            if (isInitial(item, l)) continue;
+            try out.append(allocator, ' ');
+            try item.serialize(l, out, allocator);
+        }
+    }
     return true;
 }
 

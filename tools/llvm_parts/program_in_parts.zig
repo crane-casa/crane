@@ -96,6 +96,9 @@ pub const Programs = struct {
         analysis.step.max_rss = self.analysis_memory;
         if (self.least) |bytes| analysis.addArg(b.fmt("--least={d}", .{bytes}));
         if (self.stay) analysis.addDirectoryArg2(stay_at, .{ .prefix = "--stay=" });
+        // What a crash says of a release are names and lines. Its types and variables would be
+        // the larger part of what LLVM holds of it, and nobody reads them.
+        if (copied and program.root_module.strip != true) analysis.addArg("--lines");
         _ = analysis.addDepFileOutputArg2("inputs.d", .{ .prefix = "--inputs=" });
         const files = b.allocator.alloc(LazyPath, parts) catch @panic("OOM");
         const sums = b.allocator.alloc(LazyPath, parts) catch @panic("OOM");

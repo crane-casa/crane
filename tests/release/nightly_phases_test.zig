@@ -523,6 +523,28 @@ const two = [_]phases.Build{
     .{ .part = .library, .target = 0, .memory_mb = 1 },
 };
 
+test "a program whose build holds more than 12 GB is said where somebody reads it in the morning, and a build that holds more than is kept free for it in the log" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const program: phases.Build = .{ .part = .program, .target = 0, .memory_mb = 11 * 1024 };
+    try testing.expectEqual(null, try phases.remarkOn(arena, "linux-x86_64 program", program, 11 * 1024));
+    try testing.expectEqualDeep(phases.Remark{
+        .alert = false,
+        .text = "WARNING: linux-x86_64 program: its processes held 11265 MB together, and 11264 MB are kept free for it: tools/release/targets.zig says too little",
+    }, (try phases.remarkOn(arena, "linux-x86_64 program", program, 11 * 1024 + 1)).?);
+    // 12 GB are 11,444 of the MB that a host counts in.
+    try testing.expect(!(try phases.remarkOn(arena, "linux-x86_64 program", program, 11_444)).?.alert);
+    try testing.expectEqualDeep(phases.Remark{
+        .alert = true,
+        .text = "linux-x86_64 program: its processes held 11445 MB together, and a release may hold 11444, which are 12 GB (GitHub #2039)",
+    }, (try phases.remarkOn(arena, "linux-x86_64 program", program, 11_445)).?);
+    // A library is optimized and made in one process, and holds what it holds.
+    const library: phases.Build = .{ .part = .library, .target = 0, .memory_mb = 20 * 1024 };
+    try testing.expectEqual(null, try phases.remarkOn(arena, "linux-arm64 library", library, 19 * 1024));
+    try testing.expect(!(try phases.remarkOn(arena, "linux-arm64 library", library, 21 * 1024)).?.alert);
+}
+
 test "the two hosts work beside each other, and each is given back after its own last build, whatever fails on the other" {
     var there: Stage = .{ .builds = &two };
     defer there.deinit();

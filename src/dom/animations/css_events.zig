@@ -166,7 +166,8 @@ pub fn canceled(animation: *model.Animation) void {
         state.canceled_active_time = 0;
         return;
     };
-    var both = effect.timing;
+    var room: timing_mod.Timing = undefined;
+    var both = effect.usedTiming(&room).*;
     both.fill = .both;
     const local = animation.currentTime();
     const backwards = animation.playback_rate < 0;
@@ -286,7 +287,8 @@ pub fn updateAt(animation: *model.Animation, at: ?timing_mod.Computed) void {
                     // † the iteration boundary.
                     const boundary = if (state.previous_iteration.? > iteration.?) iteration.? + 1 else iteration.?;
                     const effect = animation.effectModel().?;
-                    const elapsed = (boundary - effect.timing.iteration_start) * effect.timing.iterationDuration();
+                    var room: timing_mod.Timing = undefined;
+                    const elapsed = (boundary - effect.timing.iteration_start) * effect.usedTiming(&room).iterationDuration();
                     queue(animation, state, target, "animationiteration", elapsed);
                 }
             } else if (previous == .active and now == .after) {
@@ -339,7 +341,8 @@ const Intervals = struct { start: f64, end: f64 };
 /// duration), 0)".
 fn intervals(animation: *const model.Animation) Intervals {
     const effect = animation.effectModel() orelse return .{ .start = 0, .end = 0 };
-    const t = &effect.timing;
+    var room: timing_mod.Timing = undefined;
+    const t = effect.usedTiming(&room);
     const active = t.activeDuration();
     return .{
         .start = @max(@min(-t.delay, active), 0),
@@ -364,10 +367,14 @@ fn queueCancel(animation: *model.Animation, state: *const State, target: *runtim
 fn queue(animation: *model.Animation, state: *const State, target: *runtime.Instance, event_type: []const u8, elapsed_ms: f64) void {
     // The scheduled event time: when the event's moment - its elapsed time
     // into the active interval - falls on the timeline, origin-relative.
-    const delay = if (animation.effectModel()) |effect| effect.timing.delay else 0;
+    var room: timing_mod.Timing = undefined;
+    const delay = if (animation.effectModel()) |effect| effect.usedTiming(&room).delay else 0;
     queueAt(animation, state, target, event_type, elapsed_ms, animation.animationTimeToOriginRelative(delay + elapsed_ms));
 }
 
 fn queueAt(animation: *model.Animation, state: *const State, target: *runtime.Instance, event_type: []const u8, elapsed_ms: f64, scheduled: ?f64) void {
-    registry.queueStyleEvent(animation, state.kind, event_type, state.name, state.pseudo, elapsed_ms / 1000, target, scheduled);
+    // "The amount of time the animation has been running, in seconds": no text says what it is on a timeline that the scrolling drives, of which nothing is in seconds. It is
+    // how many percent of the timeline here, as in Firefox 162. (Chrome 160 has a thousandth of a part of that, and Safari 27.3 0.)
+    const elapsed = if (animation.isOnProgress()) elapsed_ms else elapsed_ms / 1000;
+    registry.queueStyleEvent(animation, state.kind, event_type, state.name, state.pseudo, elapsed, target, scheduled);
 }
