@@ -550,7 +550,8 @@ fn takeArrayFlag(args: []const []const u8, index: *usize, names: []const []const
 
 pub fn writeOptionsError(w: *std.Io.Writer, program: []const u8, err: OptionsError, bad: []const u8, usage: []const u8) std.Io.Writer.Error!void {
     switch (err) {
-        error.RefusedOption => return w.print("{s}: {s}: not supported ({s})\n", .{ program, bad, refusalReason(bad) orelse external_browser }),
+        // (`parse` takes --process-per-tab wherever there are processes: `refusalReason` knows nothing of it.)
+        error.RefusedOption => return w.print("{s}: {s}: not supported ({s})\n", .{ program, bad, if (std.mem.eql(u8, bad, "--process-per-tab")) one_process else refusalReason(bad) orelse external_browser }),
         // The option's coerce (src/config/mcp-options.ts): "Invalid
         // maxNavigationSaved ${value}. Expected an integer between 1 and
         // ${MAX_NAVIGATION_SAVED_LIMIT}.", the value as JavaScript prints it.
@@ -695,6 +696,8 @@ const Refusal = struct {
 
 const external_browser = "Crane's MCP server runs in-process; it does not launch or attach to an external browser";
 const not_implemented = "Crane's MCP server does not implement it yet";
+/// Said where `page_processes_built_in` is false (GitHub #2149).
+pub const one_process = "this Crane is built to have every page in its one process";
 
 /// The flags refused by name, in every spelling (`--name`, `--name=<v>`,
 /// `--no-name`): an unknown flag is a mistake to report, and these are
@@ -2586,7 +2589,7 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         .user_data_dir = options.user_data_dir,
         .user_agent = options.user_agent orelse "",
         .default_host = own_host,
-        .page_processes = if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
+        .page_processes = if (comptime !page_processes_built_in) null else if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
         .first_window = firstWindow(&options),
         .context_config = config,
         .default_profile = default_profile,

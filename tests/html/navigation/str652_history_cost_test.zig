@@ -78,6 +78,8 @@ fn frameComes(h: *JointHistory, frame: u64, place: u32, document: *u8) !void {
 fn costOf(count: usize, behind: Behind) !u64 {
     var h = JointHistory.init(testing.allocator);
     defer h.deinit();
+    // (More than a tab keeps.)
+    h.most_steps = std.math.maxInt(u32);
     try tabWith(&h, count, behind);
     const frames = 20;
     var documents: [frames]u8 = undefined;
@@ -103,6 +105,8 @@ test "a frame's first navigation costs the history as much with 1,000 entries be
 fn visitsOf(count: usize, behind: Behind) !u64 {
     var h = JointHistory.init(testing.allocator);
     defer h.deinit();
+    // (More than a tab keeps.)
+    h.most_steps = std.math.maxInt(u32);
     try tabWith(&h, count, behind);
     var documents: [2]u8 = undefined;
     try frameComes(&h, 100_000, 0, &documents[0]);

@@ -38,8 +38,7 @@ const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 const Context = browser_mod.Context;
 
-const BrowserSideEnd = @import("browser_side_end.zig").BrowserSideEnd;
-const WorkerHomes = @import("browser_side_end.zig").WorkerHomes;
+const ends = @import("browser_side_end.zig");
 const test_harness = @import("test_harness.zig");
 const testdriver_client = @import("testdriver_client.zig");
 const test_parser = @import("test_parser.zig");
@@ -105,9 +104,9 @@ pub const WptBrowser = struct {
     /// --isolated. This holds it, as the Browser does, and lets it go last.
     profile: *browser_mod.Profile,
     /// Where the Browser asks for what is in `profile`; null: it has it.
-    side_end: ?*BrowserSideEnd = null,
+    side_end: ?ends.Only(*ends.BrowserSideEnd) = null,
     /// And where its shared workers are then.
-    worker_homes: ?*WorkerHomes = null,
+    worker_homes: ?ends.Only(*ends.WorkerHomes) = null,
     /// WPT root directory for loading scripts
     wpt_root: []const u8,
     /// wptrunner's executors/test-wait.js with its class name filled in
@@ -142,6 +141,7 @@ pub const WptBrowser = struct {
     };
 
     pub fn initWith(allocator: std.mem.Allocator, wpt_root: []const u8, make: Make) !*WptBrowser {
+        if (!ends.supported and make.process_per_tab) return error.NoPageProcesses;
         const self = try allocator.create(WptBrowser);
         errdefer allocator.destroy(self);
 
@@ -193,9 +193,9 @@ pub const WptBrowser = struct {
             .downloads = .{ .max_files = std.math.maxInt(u32) },
             .address_space_overrides = wpt_address_spaces,
         };
-        const side_end: ?*BrowserSideEnd = if (make.process_per_tab) try .start(allocator, profile, browser_config) else null;
+        const side_end: @FieldType(WptBrowser, "side_end") = if (!ends.supported) null else if (make.process_per_tab) try .start(allocator, profile, browser_config) else null;
         errdefer if (side_end) |end| end.stop();
-        const worker_homes: ?*WorkerHomes = if (make.process_per_tab) try .start(allocator, profile, browser_config) else null;
+        const worker_homes: @FieldType(WptBrowser, "worker_homes") = if (!ends.supported) null else if (make.process_per_tab) try .start(allocator, profile, browser_config) else null;
         errdefer if (worker_homes) |homes| homes.stop();
         if (side_end) |end| browser_config = end.configOf(browser_config);
         const browser_instance = try Browser.init(allocator, browser_config);
@@ -349,12 +349,14 @@ pub const WptBrowser = struct {
         var out: Settle = .{ .settled = false, .rounds = 0, .pending_work = false, .extra_agents = 0 };
         self.closeOldWindows();
         self.browser.navigateWithOptions("about:blank", .window, .{ .skip_load = true }) catch return out;
-        _ = dom.service_worker_clients.terminateRunning(self.browser.scope);
+        _ = dom.service_worker_clients.terminateRunning(self.profile.scope);
         if (self.browser.scope.existing(html.worker_host.SharedWorkerManager)) |shared| _ = shared.closeOrphansNow();
         const page = self.browser.current_context orelse return out;
         const window = page.window_instance orelse return out;
         const agent = window.ctx.agent orelse return out;
         while (out.rounds < settle_max_rounds) : (out.rounds += 1) {
+            // (Those in Browsers of their own hear of the page's end in their own time.)
+            if (self.worker_homes) |homes| homes.closeOrphansNow();
             engine.requestGarbageCollection(agent);
             self.browser.agent_host.deferred_teardown.drainAll();
             out.pending_work = if (self.browser.event_loop) |loop| loop.hasPendingWork() else false;
@@ -404,6 +406,7 @@ pub const WptBrowser = struct {
         if (self.resume_js) |js| self.allocator.free(js);
         self.allocator.free(self.wpt_root);
         const downloads: ?[]u8 = if (self.profile.scope.existing(html.downloads.Store)) |store| if (store.temporary) |folder| self.allocator.dupe(u8, folder) catch null else null else null;
+        if (self.side_end) |end| end.close();
         self.browser.deinit();
         if (self.worker_homes) |homes| homes.stop();
         if (self.side_end) |end| end.stop();

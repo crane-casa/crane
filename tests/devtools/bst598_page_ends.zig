@@ -34,6 +34,8 @@ pub const Two = struct {
     server: *devtools.Server = undefined,
     /// The most processes that pages may have.
     processes: u32 = 8,
+    /// Its pages' `BrowserConfig.unix_epoch`.
+    unix_epoch: ?i64 = null,
     /// The page that ends, and the one that goes on, each its own client's.
     mine: Page = undefined,
     other: Page = undefined,
@@ -56,7 +58,7 @@ pub const Two = struct {
         self.origin = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{self.site.listener.port()});
         self.profile = try browser.Profile.create(allocator, .{});
         errdefer self.profile.release();
-        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = .{ .arguments = &.{ "--type=page", "--ends-on-purpose" } }, .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit } });
+        self.server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = @import("page_ways.zig").program(true, .{ .arguments = &.{ "--type=page", "--ends-on-purpose" } }), .default_profile = self.profile, .renderer_limit = self.processes, .context_config = .{ .js_memory_limit = memory_limit, .unix_epoch = self.unix_epoch } });
         errdefer self.server.stop();
         self.mine = try self.connect();
         errdefer self.mine.close();
@@ -122,10 +124,46 @@ pub const Two = struct {
 
     /// The system's number of the process that `target`'s page runs in.
     pub fn processOf(self: *Two, target: []const u8) !i64 {
-        for (self.server.target_list.items) |t| {
-            if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.process;
-        }
-        return error.NoTarget;
+        return (try self.find(.{ .page = target })) orelse error.NoTarget;
+    }
+
+    /// A process: of the page of a target, of the workers of a site (the only one that has some), or the one that waits for the next tab.
+    pub const Which = union(enum) { page: []const u8, workers, ready };
+
+    /// The system's number of that process; null: there is none. (The server's own thread looks: its lists are that thread's.)
+    pub fn find(self: *Two, which: Which) !?i64 {
+        const Search = struct {
+            which: Which,
+            found: ?i64 = null,
+            is_over: std.Io.Event = .unset,
+
+            const Self = @This();
+            const Task = struct {
+                search: *Self,
+
+                pub fn run(task: *const Task, server: *devtools.Server) void {
+                    task.search.found = in(server, task.search.which);
+                    task.search.is_over.set(testing.io);
+                }
+            };
+
+            fn in(server: *devtools.Server, wanted: Which) ?i64 {
+                switch (wanted) {
+                    .page => |target| for (server.target_list.items) |t| {
+                        if (t.type == .page and t.id.eql(target)) return t.context.side.remote.?.processId();
+                    },
+                    .workers => for (server.contexts.items) |context| {
+                        if (context.workers != 0 and !context.disposed) return context.side.remote.?.processId();
+                    },
+                    .ready => if (server.ready) |ready| return ready.process.runs,
+                }
+                return null;
+            }
+        };
+        var search: Search = .{ .which = which };
+        if (!self.server.postTask(Search.Task, .{ .search = &search })) return error.NoServer;
+        search.is_over.waitUncancelable(testing.io);
+        return search.found;
     }
 
     /// Whether process `id` is there. One that has ended and was not waited for is.

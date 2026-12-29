@@ -11,11 +11,14 @@ const testing = std.testing;
 const browser = @import("browser");
 const devtools = @import("devtools");
 const platform = @import("platform");
+const NetworkContext = @import("fetch").network.NetworkContext;
 const give_up = @import("give_up");
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
 
 const Parsed = std.json.Parsed(std.json.Value);
+/// Who asks the server for the processes of a site's workers (html's worker_processes.zig, by way of what the browser has for each page's process).
+const WorkerProcesses = std.meta.Child(@FieldType(std.meta.Child(@FieldType(browser.shared_state.Relays, "shared_workers")), "processes"));
 
 /// Before an expression: it is asked once the document is there, whole. (A closing parenthesis ends it.)
 const loaded = "new Promise((r) => { const look = () => document.readyState === 'complete' && location.href !== 'about:blank' ? r() : setTimeout(look, 1); look(); }).then(() => ";
@@ -32,12 +35,16 @@ const Fixture = struct {
     }
 
     fn startWith(allocator: std.mem.Allocator, program: devtools.remote_renderer.Program) !*Fixture {
+        return startLimited(allocator, program, 8);
+    }
+
+    fn startLimited(allocator: std.mem.Allocator, program: devtools.remote_renderer.Program, most: u32) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
         // (A host that is short of memory for a moment takes no process away from a test.)
         const profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
         errdefer profile.release();
-        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = 8 });
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = most });
         errdefer server.stop();
         self.* = .{ .allocator = allocator, .profile = profile, .server = server, .client = undefined };
         self.client = try self.connect();
@@ -51,6 +58,15 @@ const Fixture = struct {
         errdefer client.close();
         if (client.upgrade_status != 101) return error.UpgradeRefused;
         return client;
+    }
+
+    /// The number of the process that waits ready, as soon as one does.
+    fn waitsReady(self: *Fixture) !i64 {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
+            if (try Look.at(self.server, .ready)) |ready| return ready;
+            if (!waiting.on("a process that waits ready")) return error.NoneReady;
+        }
     }
 
     /// Every page answers: what the processes had to say of their start has been heard, that of the tab
@@ -92,7 +108,11 @@ const Tab = struct {
     session: []u8,
 
     fn open(client: *cdp.Client, allocator: std.mem.Allocator) !Tab {
-        const made = try send(client, "Target.createTarget", "{\"url\":\"about:blank\"}", "");
+        return openIn(client, allocator, "{\"url\":\"about:blank\"}");
+    }
+
+    fn openIn(client: *cdp.Client, allocator: std.mem.Allocator, params: []const u8) !Tab {
+        const made = try send(client, "Target.createTarget", params, "");
         defer made.deinit();
         const target = try allocator.dupe(u8, cdp.stringAt(made.value, "result.targetId").?);
         errdefer allocator.free(target);
@@ -121,11 +141,16 @@ const Tab = struct {
         return self.navigate(client, url);
     }
 
-    /// `expression`, whose value is a promise or not, gives the text `expected`.
-    fn expect(self: Tab, client: *cdp.Client, expression: []const u8, expected: []const u8) !void {
+    /// The answer to the evaluation of `expression`, whose value is a promise or not. OWNED.
+    fn evaluate(self: Tab, client: *cdp.Client, expression: []const u8) !Parsed {
         const params = try std.fmt.allocPrint(self.allocator, "{{\"expression\":{f},\"returnByValue\":true,\"awaitPromise\":true}}", .{std.json.fmt(expression, .{})});
         defer self.allocator.free(params);
-        const answer = try send(client, "Runtime.evaluate", params, self.session);
+        return send(client, "Runtime.evaluate", params, self.session);
+    }
+
+    /// `expression`'s value is the text `expected`.
+    fn expect(self: Tab, client: *cdp.Client, expression: []const u8, expected: []const u8) !void {
+        const answer = try self.evaluate(client, expression);
         defer answer.deinit();
         try testing.expectEqualStrings(expected, cdp.stringAt(answer.value, "result.result.value") orelse "");
     }
@@ -140,12 +165,13 @@ fn attach(client: *cdp.Client, allocator: std.mem.Allocator, target: []const u8)
 
 /// What the devtools thread finds in the server's lists, which are its own to read: the system's number of a process.
 const Look = struct {
-    /// A tab's page, by its target; the shared workers of the only site that has some; the one that waits for the next tab.
+    /// A tab's page, by its target; the shared workers of the only site that has some; the one that waits for the next tab. Or how many
+    /// messages the browser has said to a tab's page; or 1 as long as a tab is still to be made there.
     of: Of,
     found: ?i64 = null,
     is_over: std.Io.Event = .unset,
 
-    const Of = union(enum) { page: []const u8, workers, ready };
+    const Of = union(enum) { page: []const u8, workers, ready, said_to: []const u8, is_pending: []const u8 };
 
     const Task = struct {
         look: *Look,
@@ -154,12 +180,18 @@ const Look = struct {
             const look = self.look;
             look.found = switch (look.of) {
                 .page => |target| for (server.target_list.items) |t| {
-                    if (t.type == .page and t.id.eql(target)) break t.context.side.remote.?.process;
+                    if (t.type == .page and t.id.eql(target)) break t.context.side.remote.?.processId();
                 } else null,
                 .workers => for (server.contexts.items) |c| {
-                    if (c.workers != 0 and !c.disposed) break c.side.remote.?.process;
+                    if (c.workers != 0 and !c.disposed) break c.side.remote.?.processId();
                 } else null,
-                .ready => if (server.ready) |ready| ready.process else null,
+                .ready => if (server.ready) |ready| ready.process.runs else null,
+                .said_to => |target| for (server.target_list.items) |t| {
+                    if (t.type == .page and t.id.eql(target)) break @intCast(t.context.side.remote.?.channel.sent.load(.monotonic));
+                } else null,
+                .is_pending => |target| for (server.target_list.items) |t| {
+                    if (t.type == .page and t.id.eql(target)) break @intFromBool(t.pending != null);
+                } else null,
             };
             look.is_over.set(testing.io);
         }
@@ -189,6 +221,85 @@ test "a page in a process of its own: it navigates, its script runs, and it lies
     try one.expect(fixture.client, "new Promise((r) => { const look = () => document.readyState === 'complete' ? r(document.title + ' ' + document.body.textContent) : setTimeout(look, 1); look(); })", "one 42");
     try other.expect(fixture.client, "location.href", "about:blank");
     try testing.expect(try processOf(fixture.server, one.target) != try processOf(fixture.server, other.target));
+}
+
+test "a page's texts that hold half of a surrogate pair reach its client as they are, and its process goes on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/page", "<!doctype html><title>page</title><p>text", "" }, .{ "/x", "x", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, allocator);
+    defer tab.deinit();
+    try tab.navigateIn(client, site, "/page");
+    try tab.expect(client, loaded ++ "document.title)", "page");
+    // (No JSON reader of ours has a text for such a half: the messages are read as they stand.)
+    const texts =
+        \\(() => {
+        \\  const half = '\ud800', add = (name, more) => document.body.appendChild(Object.assign(document.createElement(name), more));
+        \\  document.title = 'title ' + half; document.body.setAttribute('class', half); document.body.append(half, new Comment(half));
+        \\  add('style', { textContent: `.x::before { content: "${half}" }` }); add('script', { textContent: `// ${half}\n//# sourceURL=${half}` }); add('input', { value: half, placeholder: half });
+        \\  console.log(half, { [half]: half }); console.error(new Error(half)); history.pushState(half, half, '#' + half); localStorage[half] = half; fetch('/x?' + half);
+        \\  return 'half ' + half;
+        \\})()
+    ;
+    const evaluated = try std.fmt.allocPrint(allocator, "{{\"returnByValue\":true,\"expression\":{f}}}", .{std.json.fmt(texts, .{})});
+    defer allocator.free(evaluated);
+    const commands = [_]struct { []const u8, []const u8 }{
+        .{ "Page.enable", "{}" },
+        .{ "Runtime.enable", "{}" },
+        .{ "Log.enable", "{}" },
+        .{ "Network.enable", "{}" },
+        .{ "DOM.enable", "{}" },
+        .{ "CSS.enable", "{}" },
+        .{ "Debugger.enable", "{}" },
+        .{ "Runtime.evaluate", evaluated },
+        .{ "DOM.getDocument", "{\"depth\":-1}" },
+        .{ "DOMSnapshot.captureSnapshot", "{\"computedStyles\":[\"content\"]}" },
+        .{ "Accessibility.getFullAXTree", "{}" },
+        .{ "Page.getNavigationHistory", "{}" },
+        // Behind this one, the page that comes again.
+        .{ "Page.reload", "{}" },
+        .{ "Runtime.evaluate", "{\"expression\":\"Object.keys(localStorage)[0] + history.state\"}" },
+    };
+    const last = commands.len - 1;
+    for (commands[0..last], 5000..) |command, id| {
+        const text = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"method\":\"{s}\",\"params\":{s},\"sessionId\":\"{s}\"}}", .{ id, command[0], command[1], tab.session });
+        defer allocator.free(text);
+        try client.sendText(text);
+    }
+    var answers: usize = 0;
+    var halves: usize = 0;
+    while (answers < commands.len) {
+        const text = (try client.receive()) orelse return error.ConnectionClosed;
+        defer allocator.free(text);
+        try testing.expect(std.unicode.utf8ValidateSlice(text));
+        if (std.ascii.findIgnoreCase(text, "\\ud800") != null) halves += 1;
+        if (std.mem.indexOf(u8, text, "targetCrashed") != null) return error.PageEnded;
+        if (std.mem.startsWith(u8, text, "{\"method\":\"Page.loadEventFired\"")) {
+            var again: [200]u8 = undefined;
+            try client.sendText(try tab.commandText(&again, 5000 + last, commands[last][0], commands[last][1]));
+        }
+        if (!std.mem.startsWith(u8, text, "{\"id\":50")) continue;
+        answers += 1;
+        if (std.mem.indexOf(u8, text, "\"error\":") != null or std.mem.indexOf(u8, text, "exceptionDetails") != null) {
+            std.debug.print("{s}\n", .{text[0..@min(text.len, 600)]});
+            return error.CommandFailed;
+        }
+    }
+    try testing.expect(halves > 6);
+    // What the browser holds of it says it too.
+    try client.sendText("{\"id\":6000,\"method\":\"Target.getTargets\"}");
+    while (true) {
+        const text = (try client.receive()) orelse return error.ConnectionClosed;
+        defer allocator.free(text);
+        try testing.expect(std.unicode.utf8ValidateSlice(text) and std.mem.indexOf(u8, text, "targetCrashed") == null);
+        if (!std.mem.startsWith(u8, text, "{\"id\":6000")) continue;
+        try testing.expect(std.ascii.findIgnoreCase(text, "/page#") != null);
+        break;
+    }
 }
 
 test "pages in two processes have the browser's cookies and its network" {
@@ -330,6 +441,31 @@ test "two pages of a site in two processes have one localStorage, and hear each 
     try other.expect(fixture.client, "localStorage.mark", "now");
 }
 
+test "two pages work at the same time: a script of each waits, without an end, for what the script of the other does next" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const one = try Tab.open(fixture.client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(fixture.client, allocator);
+    defer other.deinit();
+    try one.navigateIn(fixture.client, site, "/one");
+    try one.expect(fixture.client, loaded ++ "(document.cookie = 'turn=one'))", "turn=one");
+    try other.navigateIn(fixture.client, site, "/two");
+    try other.expect(fixture.client, loaded ++ "document.cookie)", "turn=one");
+    // (Two pages of one thread would stand in the first of the two scripts for ever.)
+    const ones = "for (let i = 0; i < 100; i++) { while (document.cookie !== 'turn=one'); document.cookie = 'turn=two' } 'done'";
+    var buffer: [400]u8 = undefined;
+    try fixture.client.sendText(try one.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"" ++ ones ++ "\"}"));
+    try other.expect(fixture.client, "for (let i = 0; i < 100; i++) { while (document.cookie !== 'turn=two'); document.cookie = 'turn=one' } 'done'", "done");
+    const answer = try fixture.client.answerTo(9001);
+    defer answer.deinit();
+    try testing.expectEqualStrings("done", cdp.stringAt(answer.value, "result.result.value") orelse "");
+}
+
 test "a BroadcastChannel reaches a page in another process, after what was stored before it" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const allocator = testing.allocator;
@@ -461,6 +597,49 @@ test "a shared worker is one for the pages of a site in all their processes, in 
     var buffer: [80]u8 = undefined;
     (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{other.target}), "")).deinit();
     try expectNoWorkersProcess(fixture.server);
+}
+
+/// What a worker says of the tab that it is of.
+const says = "const says = () => new Date(0).getHours() + ' ' + (1234.5).toLocaleString() + (navigator.onLine ? ' on line' : ' off line'); ";
+
+test "a shared worker has the time zone and the locale that a client gives its page, and is off line with it, though it runs in a process of its own" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{
+        .{ "/page", "a page", "" },
+        // (Its nested worker is of the same tab.)
+        .{ "/shared.js", says ++ "const nested = new Worker('/nested.js'); onconnect = (e) => { const port = e.ports[0]; port.onmessage = () => nested.postMessage(0); nested.onmessage = (m) => port.postMessage(says() + ', ' + m.data); };", "Content-Type: text/javascript\r\n" },
+        .{ "/nested.js", says ++ "onmessage = () => postMessage(says());", "Content-Type: text/javascript\r\n" },
+    });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    // Two tabs of one site, whose workers are in one process: only the first is given something.
+    const one = try Tab.open(client, allocator);
+    defer one.deinit();
+    const other = try Tab.open(client, allocator);
+    defer other.deinit();
+    for ([_]Tab{ one, other }, [_][]const u8{ "one", "other" }) |tab, name| {
+        try tab.navigateIn(client, site, "/page");
+        var buffer: [512]u8 = undefined;
+        const asks = "globalThis.ask = () => new Promise((r) => { worker.port.onmessage = (e) => r(e.data); worker.port.postMessage(0); })";
+        try tab.expect(client, try std.fmt.bufPrint(&buffer, "{s}(globalThis.worker = new SharedWorker('/shared.js', '{s}'), {s}, 'made'))", .{ loaded, name, asks }), "made");
+    }
+    const machine = try other.evaluate(client, "ask()");
+    defer machine.deinit();
+    (try one.evaluate(client, "ask()")).deinit();
+    (try send(client, "Emulation.setTimezoneOverride", "{\"timezoneId\":\"Asia/Tokyo\"}", one.session)).deinit();
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "Emulation.setLocaleOverride", "{\"locale\":\"de-DE\"}", "9 1.234,5 on line, 9 1.234,5 on line" },
+        .{ "Network.emulateNetworkConditions", "{\"offline\":true,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}", "9 1.234,5 off line, 9 1.234,5 off line" },
+        .{ "Network.emulateNetworkConditions", "{\"offline\":false,\"latency\":0,\"downloadThroughput\":-1,\"uploadThroughput\":-1}", "9 1.234,5 on line, 9 1.234,5 on line" },
+    }) |given| {
+        errdefer std.debug.print("\n{s} {s}\n", .{ given[0], given[1] });
+        (try send(client, given[0], given[1], one.session)).deinit();
+        try one.expect(client, "ask()", given[2]);
+        try other.expect(client, "ask()", cdp.stringAt(machine.value, "result.result.value").?);
+    }
 }
 
 fn expectNoWorkersProcess(server: *devtools.Server) !void {
@@ -908,6 +1087,89 @@ fn waitDownload(client: *cdp.Client, guid: []const u8, state: []const u8) !Parse
     }
 }
 
+test "the pages of all browser contexts have as many processes as there may be in all, and share from then on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.startLimited(testing.allocator, .{}, 4);
+    defer fixture.stop();
+    const made = try send(fixture.client, "Target.createBrowserContext", "{}", "");
+    defer made.deinit();
+    var buffer: [128]u8 = undefined;
+    const own = "{\"url\":\"about:blank\"}";
+    const others = try std.fmt.bufPrint(&buffer, "{{\"url\":\"about:blank\",\"browserContextId\":\"{s}\"}}", .{cdp.stringAt(made.value, "result.browserContextId").?});
+    var processes: [5]i64 = undefined;
+    for (&processes, [_][]const u8{ own, own, others, own, others }) |*process, params| {
+        const tab = try Tab.openIn(fixture.client, testing.allocator, params);
+        defer tab.deinit();
+        try tab.expect(fixture.client, "String(6 * 7)", "42");
+        process.* = try processOf(fixture.server, tab.target);
+    }
+    // The first tab, which the server starts with, has the fourth; the third shares that one, being its context's.
+    try testing.expectEqual(@as(usize, 4), fixture.server.renderers.items.len);
+    try testing.expect(processes[0] != processes[1] and processes[2] != processes[0] and processes[2] != processes[1] and processes[3] != processes[2]);
+    // A context's pages share with none of another's.
+    try testing.expectEqual(processes[2], processes[4]);
+}
+
+test "a tab whose script hangs in a microtask closes, or goes elsewhere, and the tab that shares its process goes on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.startLimited(testing.allocator, .{}, 1);
+    defer fixture.stop();
+    const client = fixture.client;
+    const other = try Tab.open(client, testing.allocator);
+    defer other.deinit();
+    try other.expect(client, "'is there'", "is there");
+    const process = try processOf(fixture.server, other.target);
+    for ([_]bool{ true, false }) |closes| {
+        const tab = try Tab.open(client, testing.allocator);
+        defer tab.deinit();
+        (try send(client, "Runtime.enable", "{}", tab.session)).deinit();
+        try testing.expectEqual(process, try processOf(fixture.server, tab.target));
+        var buffer: [320]u8 = undefined;
+        try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"Promise.resolve().then(() => { console.log('hangs'); for (;;); })\"}"));
+        (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
+        if (closes) {
+            (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{tab.target}), "")).deinit();
+        } else {
+            try tab.navigate(client, "data:text/html,<title>there</title>");
+            try tab.expect(client, loaded ++ "document.title)", "there");
+        }
+        try other.expect(client, "'goes on'", "goes on");
+        try testing.expectEqual(process, try processOf(fixture.server, other.target));
+    }
+    try testing.expectEqual(@as(usize, 0), client.dropQueued("Inspector.targetCrashed"));
+}
+
+test "a tab that opens, has its client and closes is told to no other page's process" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    // Clients that wait for each new worker of their pages, as Playwright does, and one page's that does not.
+    const waits = "{\"autoAttach\":true,\"waitForDebuggerOnStart\":true,\"flatten\":true}";
+    (try send(client, "Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}", "")).deinit();
+    var there: [3]Tab = undefined;
+    var opened: usize = 0;
+    defer for (there[0..opened]) |tab| tab.deinit();
+    for (&there, 0..) |*tab, i| {
+        tab.* = try Tab.open(client, testing.allocator);
+        opened += 1;
+        if (i > 0) (try send(client, "Target.setAutoAttach", waits, tab.session)).deinit();
+        try tab.expect(client, "'is there'", "is there");
+    }
+    var before: [there.len]i64 = undefined;
+    for (there, &before) |tab, *said| said.* = (try Look.at(fixture.server, .{ .said_to = tab.target })).?;
+    for ([_]bool{ true, false }) |its_client_waits| {
+        const next = try Tab.open(client, testing.allocator);
+        defer next.deinit();
+        if (its_client_waits) (try send(client, "Target.setAutoAttach", waits, next.session)).deinit();
+        try next.navigate(client, "data:text/html,<title>next</title>");
+        try next.expect(client, loaded ++ "document.title)", "next");
+        var buffer: [96]u8 = undefined;
+        (try send(client, "Target.closeTarget", try std.fmt.bufPrint(&buffer, "{{\"targetId\":\"{s}\"}}", .{next.target}), "")).deinit();
+    }
+    for (there, before) |tab, said| try testing.expectEqual(said, (try Look.at(fixture.server, .{ .said_to = tab.target })).?);
+}
+
 test "a process waits ready for the next tab, and one that was killed as it waited is not missed" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true });
@@ -916,9 +1178,7 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         const tab = try Tab.open(fixture.client, testing.allocator);
         defer tab.deinit();
         try tab.expect(fixture.client, "String(6 * 7)", "42");
-        // The devtools thread has heard by now that the tab was made, and has nothing to do.
-        (try send(fixture.client, "Browser.getVersion", "{}", "")).deinit();
-        const ready = (try Look.at(fixture.server, .ready)).?;
+        const ready = try fixture.waitsReady();
         if (killed) {
             platform.killPageProcess(ready);
             // It goes a little later: its end of the channel is closed then. (One that is killed as it is taken is a page that crashed.)
@@ -928,7 +1188,276 @@ test "a process waits ready for the next tab, and one that was killed as it wait
         const next = try Tab.open(fixture.client, testing.allocator);
         defer next.deinit();
         try next.expect(fixture.client, "String(6 * 7)", "42");
-        try testing.expectEqual(!killed, try processOf(fixture.server, next.target) == ready);
+        const then = try fixture.waitsReady();
+        const is_copied = fixture.server.ready.?.copier != null;
+        try testing.expectEqual(!killed and !is_copied, try processOf(fixture.server, next.target) == ready);
+        // One that is copied stays for the next.
+        if (is_copied) try testing.expectEqual(!killed, then == ready);
+    }
+}
+
+/// The next page's process is given the number that `target`'s has, as it comes again: as if as many processes had been made between the two as there are
+/// numbers for them.
+const SameNumber = struct {
+    target: []const u8,
+    is_over: std.Io.Event = .unset,
+
+    const Task = struct {
+        same: *SameNumber,
+
+        pub fn run(self: *const Task, server: *devtools.Server) void {
+            for (server.target_list.items) |t| if (t.type == .page and t.id.eql(self.same.target)) {
+                const first = t.context.side.remote.?.first_id;
+                while (devtools.renderer_messages.firstIdOf(server.processes_made) != first) server.processes_made += 1;
+            };
+            self.same.is_over.set(testing.io);
+        }
+    };
+};
+
+test "a request that a client holds at the browser's own session goes on in its page, however many pages came and went since an older one was opened" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{ .{ "/one", "one", "" }, .{ "/two", "two", "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    (try send(client, "Fetch.enable", "{}", "")).deinit();
+    var tabs: [2]Tab = undefined;
+    var made: usize = 0;
+    defer for (tabs[0..made]) |tab| tab.deinit();
+    var buffer: [256]u8 = undefined;
+    for (&tabs, [_][]const u8{ "/one", "/two" }, 9001..) |*tab, path, id| {
+        if (made == 1) {
+            var same: SameNumber = .{ .target = tabs[0].target };
+            if (!fixture.server.postTask(SameNumber.Task, .{ .same = &same })) return error.OutOfMemory;
+            same.is_over.waitUncancelable(testing.io);
+        }
+        tab.* = try .open(client, allocator);
+        made += 1;
+        var params: [80]u8 = undefined;
+        try client.sendText(try tab.commandText(&buffer, @intCast(id), "Page.navigate", try std.fmt.bufPrint(&params, "{{\"url\":\"http://127.0.0.1:{d}{s}\"}}", .{ site.listener.port(), path })));
+    }
+    // (Each page asks for its site's icon as well.)
+    for ([_][]const u8{ "/one", "/two" }) |path| {
+        const held = try client.waitNetworkEventFor("Fetch.requestPaused", .{ .url_suffix = path });
+        defer held.deinit();
+        errdefer std.debug.print("the request of {s} is {s}\n", .{ path, cdp.stringAt(held.value, "params.requestId").? });
+        (try send(client, "Fetch.continueRequest", try std.fmt.bufPrint(&buffer, "{{\"requestId\":\"{s}\"}}", .{cdp.stringAt(held.value, "params.requestId").?}), "")).deinit();
+    }
+    for (tabs, [_][]const u8{ "one", "two" }, 9001..) |tab, text, id| {
+        (try client.answerTo(@intCast(id))).deinit();
+        try tab.expect(client, loaded ++ "document.body.textContent)", text);
+    }
+}
+
+/// Stands before the process that is copied, and keeps the number of its first copy to himself: as where that process ends in the moment in which it has
+/// made one. He keeps it until the copy has begun to work, and has said something of its tab.
+const NumberLost = struct {
+    /// The process's own end of what it is asked over, and the one that the browser has in its place.
+    copier: ?platform.PageChannel = null,
+    asked: platform.PageChannel = undefined,
+    thread: ?std.Thread = null,
+    copy: std.atomic.Value(i64) = .init(0),
+
+    fn stand(context: *anyopaque, process: platform.PageProcess) platform.PageProcess {
+        const self: *NumberLost = @ptrCast(@alignCast(context));
+        if (process.copier.handle < 0 or self.copier != null) return process;
+        var pair: [2]std.c.fd_t = undefined;
+        if (std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.SEQPACKET | std.c.SOCK.CLOEXEC, 0, &pair) != 0) return process;
+        self.copier = process.copier;
+        self.asked = .{ .handle = pair[1] };
+        self.thread = std.Thread.spawn(.{}, lose, .{self}) catch @panic("no thread for a lost number");
+        var its = process;
+        its.copier = .{ .handle = pair[0] };
+        return its;
+    }
+
+    fn lose(self: *NumberLost) void {
+        defer platform.pageChannelClose(self.asked);
+        const channel = platform.waitForPageCopy(self.asked) catch return;
+        defer platform.pageChannelClose(channel);
+        const copy = platform.copyPageProcess(self.copier.?, channel) catch 0;
+        self.copy.store(copy, .release);
+        const waiting: give_up.Deadline = .default();
+        while (copy != 0 and unheard(channel) == 0 and waiting.on("the first word of a copy")) std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+
+    /// How many bytes were said at this end that nobody has read (unix(7), SIOCOUTQ).
+    fn unheard(channel: platform.PageChannel) c_int {
+        var bytes: c_int = 0;
+        return if (std.c.ioctl(@intCast(channel.handle), std.os.linux.T.IOCOUTQ, &bytes) == 0) bytes else -1;
+    }
+
+    fn end(self: *NumberLost) void {
+        if (self.thread) |thread| thread.join();
+        if (self.copier) |copier| platform.pageChannelClose(copier);
+    }
+};
+
+test "a copy whose number nobody heard ends by itself, and the tab that it was made for has another process" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    var lost: NumberLost = .{};
+    defer lost.end();
+    const fixture = try Fixture.startWith(testing.allocator, .{ .keeps_one_ready = true, .between = .{ .context = &lost, .stand = NumberLost.stand } });
+    defer fixture.stop();
+    const client = fixture.client;
+    const first = try Tab.open(client, testing.allocator);
+    defer first.deinit();
+    try first.expect(client, "String(6 * 7)", "42");
+    _ = try fixture.waitsReady();
+    (try send(client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+    const tab = try Tab.open(client, testing.allocator);
+    defer tab.deinit();
+    // (A tab that has crashed answers nothing until somebody loads it again.)
+    var buffer: [256]u8 = undefined;
+    try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"String(6 * 7)\"}"));
+    while (true) {
+        const text = (try client.receive()) orelse return error.ConnectionClosed;
+        defer testing.allocator.free(text);
+        if (std.mem.indexOf(u8, text, "\"method\":\"Target.targetCrashed\"") != null) return error.TheTabHasCrashed;
+        if (std.mem.indexOf(u8, text, "\"id\":9001") == null) continue;
+        try testing.expect(std.mem.indexOf(u8, text, "\"value\":\"42\"") != null);
+        break;
+    }
+    const copy = lost.copy.load(.acquire);
+    try testing.expect(copy != 0);
+    const waiting: give_up.Deadline = .default();
+    while (std.c.waitpid(@intCast(copy), null, std.c.W.NOHANG) == 0) {
+        if (!waiting.on("the end of a copy that nobody knows")) {
+            // (Whoever ends the browser would wait for it for good.)
+            platform.killPageProcess(copy);
+            return error.StillThere;
+        }
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+    try testing.expect(try processOf(fixture.server, tab.target) != 0);
+}
+
+test "pages whose processes are copies of one draw different random numbers, have threads of the engine's, and one that is killed takes none of the others with it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{.{ "/", "page", "" }});
+    defer site.stop();
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    const client = fixture.client;
+    // (The first page's process is none: it was there before that one, and so may the second's be.)
+    var tabs: [4]Tab = undefined;
+    var made: usize = 0;
+    defer for (tabs[0..made]) |tab| tab.deinit();
+    for (&tabs) |*tab| {
+        tab.* = try .open(client, allocator);
+        made += 1;
+        try tab.navigateIn(client, site, "/");
+        try tab.expect(client, loaded ++ "'loaded')", "loaded");
+        _ = try fixture.waitsReady();
+    }
+    // The numbers that each draws, of the page and of a frame of it, its ids and its keys.
+    const drawn = "(async () => { const frame = document.body.appendChild(document.createElement('iframe')), key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, true, ['encrypt']), pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])," ++
+        " told = async (key) => new Uint8Array(await crypto.subtle.exportKey('raw', key)).join(); return [Math.random(), frame.contentWindow.Math.random(), crypto.randomUUID(), crypto.getRandomValues(new Uint32Array(2)).join(), await told(key), await told(pair.publicKey)," ++
+        " URL.createObjectURL(new Blob(['a'])).split('/').pop(), new Response(new FormData()).headers.get('content-type').replace(' ', '')].join(' '); })()";
+    var seen: std.StringArrayHashMapUnmanaged(void) = .empty;
+    defer {
+        for (seen.keys()) |key| allocator.free(key);
+        seen.deinit(allocator);
+    }
+    for (tabs) |tab| {
+        const answer = try tab.evaluate(client, drawn);
+        defer answer.deinit();
+        // And what the engine calls itself: a page's objects have it in their names, which no other page's answer to.
+        const engine = try send(client, "Runtime.getIsolateId", "{}", tab.session);
+        defer engine.deinit();
+        const all = try std.mem.concat(allocator, u8, &.{ cdp.stringAt(answer.value, "result.result.value").?, " ", cdp.stringAt(engine.value, "result.id").? });
+        defer allocator.free(all);
+        var each = std.mem.splitScalar(u8, all, ' ');
+        while (each.next()) |number| {
+            const copy = try allocator.dupe(u8, number);
+            const place = seen.getOrPut(allocator, copy) catch |err| {
+                allocator.free(copy);
+                return err;
+            };
+            if (place.found_existing) {
+                std.debug.print("two pages drew {s}\n", .{copy});
+                allocator.free(copy);
+                return error.SameNumber;
+            }
+        }
+    }
+    // What the engine does on threads of its own is done: WebAssembly's compiler, and a collection beside the script.
+    for (tabs[2..]) |tab| try tab.expect(client, "WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then((m) => { let kept = []; for (let i = 0; i < 3e5; i++) kept.push({ i }); return String(m instanceof WebAssembly.Module && kept.length); })", "300000");
+    platform.killPageProcess(try processOf(fixture.server, tabs[2].target));
+    (try client.waitEventOn("Inspector.targetCrashed", tabs[2].session)).deinit();
+    for ([_]Tab{ tabs[0], tabs[1], tabs[3] }) |tab| try tab.expect(client, "String(6 * 7)", "42");
+    try tabs[2].navigateIn(client, site, "/");
+    try tabs[2].expect(client, loaded ++ "'again')", "again");
+}
+
+/// How many pieces of code V8 has made for the page's functions, its baseline compiler's and its optimizing one's: a heap snapshot lists them.
+fn compiledCode(client: *cdp.Client, tab: Tab) !usize {
+    const allocator = tab.allocator;
+    (try send(client, "HeapProfiler.takeHeapSnapshot", "{}", tab.session)).deinit();
+    // Its pieces came before the answer.
+    var whole: std.ArrayList(u8) = .empty;
+    defer whole.deinit(allocator);
+    const piece = "HeapProfiler.addHeapSnapshotChunk";
+    var pieces: usize = 0;
+    for (client.queued.items) |text| pieces += @intFromBool(std.mem.indexOf(u8, text[0..@min(text.len, 100)], piece) != null);
+    for (0..pieces) |_| {
+        const event = try client.waitEventOn(piece, tab.session);
+        defer event.deinit();
+        try whole.appendSlice(allocator, cdp.stringAt(event.value, "params.chunk").?);
+    }
+    const Snapshot = struct { snapshot: struct { meta: struct { node_fields: []const []const u8 } }, nodes: []const u64, strings: []const []const u8 };
+    const read = try std.json.parseFromSlice(Snapshot, allocator, whole.items, .{ .ignore_unknown_fields = true });
+    defer read.deinit();
+    const fields = read.value.snapshot.meta.node_fields;
+    const name = for (fields, 0..) |field, i| {
+        if (std.mem.eql(u8, field, "name")) break i;
+    } else return error.NoNames;
+    var found: usize = 0;
+    var at = name;
+    while (at < read.value.nodes.len) : (at += fields.len) found += @intFromBool(std.mem.eql(u8, read.value.strings[read.value.nodes[at]], "system / InstructionStream"));
+    return found;
+}
+
+test "V8's optimizing compiler makes code for a page's hot functions in the third tab as in the first, in one process and in processes that are copies" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const functions = 6;
+    for ([_]bool{ false, true }) |processes| {
+        const profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
+        defer profile.release();
+        const host: ?*browser.BrowserHost = if (processes) null else try .start(allocator, .{ .profile = profile });
+        defer if (host) |its| its.stop();
+        if (host) |its| _ = try its.createTab(.{});
+        const server = try devtools.Server.start(allocator, .{ .port = 0, .default_host = host, .page_processes = if (processes) .{ .keeps_one_ready = true } else null, .default_profile = profile });
+        defer server.stop();
+        var path_buffer: [96]u8 = undefined;
+        const client = try cdp.Client.openWebSocket(allocator, server.port, try std.fmt.bufPrint(&path_buffer, "/devtools/browser/{s}", .{server.browser_id.slice()}), null);
+        defer client.close();
+        var tabs: [3]Tab = undefined;
+        var made: usize = 0;
+        defer for (tabs[0..made]) |tab| tab.deinit();
+        for (&tabs) |*tab| {
+            tab.* = try .open(client, allocator);
+            made += 1;
+            // One waits for the next tab from here on, and it is that one's copy where the system has such.
+            const waiting: give_up.Deadline = .default();
+            while (processes and try Look.at(server, .ready) == null) try waiting.check("a process that waits ready");
+        }
+        for ([_]Tab{ tabs[0], tabs[2] }) |tab| {
+            errdefer std.debug.print("\nthe tab {s}, with processes: {}\n", .{ if (std.mem.eql(u8, tab.target, tabs[0].target)) "that is the first" else "that is the third", processes });
+            try tab.expect(client, std.fmt.comptimePrint("globalThis.hot = Array.from({{ length: {d} }}, (_, c) => new Function('n', 'let s = ' + c + '; for (let i = 0; i < n; i++) s = (s + i * 3) | 0; return s;')); String(hot.length)", .{functions}), std.fmt.comptimePrint("{d}", .{functions}));
+            const before = try compiledCode(client, tab);
+            // A baseline compiler's piece for each, and an optimizing one's, once a thread has had the time for that.
+            const compiling: give_up.Deadline = .default();
+            while (try compiledCode(client, tab) < before + 2 * functions) {
+                try compiling.check("the code of the page's hot functions");
+                try tab.expect(client, "for (const f of hot) for (let k = 0; k < 2000; k++) f(1000); 'ran'", "ran");
+            }
+        }
     }
 }
 
@@ -942,7 +1471,7 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     try fixture.pagesAnswer();
     // Nothing else holds it: a page that is told collects it.
     try tab.expect(fixture.client, "globalThis.weak = new WeakRef({}), 'held'", "held");
-    try testing.expect(try Look.at(fixture.server, .ready) != null);
+    _ = try fixture.waitsReady();
     (try send(fixture.client, "Memory.simulatePressureNotification", "{\"level\":\"critical\"}", "")).deinit();
     try tab.expect(fixture.client, "new Promise((r) => { const look = () => weak.deref() ? setTimeout(look, 1) : r('gone'); look(); })", "gone");
     // (The browser may hear of it after its page has.)
@@ -955,7 +1484,56 @@ test "the system's memory runs short: the browser tells its pages, and lets the 
     const next = try Tab.open(fixture.client, testing.allocator);
     defer next.deinit();
     try next.expect(fixture.client, "String(6 * 7)", "42");
-    try testing.expect(try Look.at(fixture.server, .ready) != null);
+    _ = try fixture.waitsReady();
+}
+
+test "what a page has loaded leaves no memory in the browser's process: what its Profile's heap has free goes back" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const much = try allocator.alloc(u8, 3 << 20);
+    defer allocator.free(much);
+    @memset(much, 'x');
+    const site = try events.Site.start(allocator, &.{ .{ "/page", "<!doctype html><title>page</title>", "" }, .{ "/much", much, "" } });
+    defer site.stop();
+    const fixture = try Fixture.start(allocator);
+    defer fixture.stop();
+    // (None where general memory is the host's.)
+    const heap = (if (fixture.profile.scope.general) fixture.profile.scope.existingHeapEngine() else null) orelse return error.SkipZigTest;
+    // (The network's thread looks after what is left 5 s after a transfer. It was asked for nothing yet.)
+    fixture.profile.scope.existing(NetworkContext).?.keeping.look_ns = 20 * std.time.ns_per_ms;
+    const tab = try Tab.open(fixture.client, allocator);
+    defer tab.deinit();
+    try tab.navigateIn(fixture.client, site, "/page");
+    try tab.expect(fixture.client, "fetch('/much').then((r) => r.arrayBuffer()).then((b) => String(b.byteLength))", "3145728");
+    const waiting: give_up.Deadline = .default();
+    while (true) {
+        const stats = heap.stats();
+        const free = stats.bytes.spans_empty + stats.objects.spans_empty;
+        if (free == 0) break;
+        waiting.check("the Profile's heap to give back what is free") catch |err| {
+            std.debug.print("{d} spans are free and take memory still\n", .{free});
+            return err;
+        };
+        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
+    }
+}
+
+test "a server that has ended is asked for no process any more, though its Profile and the thread that starts its service workers go on" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    const profile = fixture.profile;
+    profile.retain();
+    defer profile.release();
+    {
+        defer fixture.stop();
+        try fixture.pagesAnswer();
+    }
+    // As that thread asks (service_worker/away_host.zig `start`).
+    const processes = profile.scope.existing(WorkerProcesses).?;
+    processes.lock();
+    defer processes.unlock();
+    try testing.expect(processes.maker == null);
+    try testing.expectEqual(null, try processes.homeOf("http://a.test"));
 }
 
 test "a server that cannot start leaves no page's process behind" {
@@ -964,6 +1542,38 @@ test "a server that cannot start leaves no page's process behind" {
     defer fixture.stop();
     // Its port is taken; its first page's process has been started by then.
     try testing.expect(std.meta.isError(devtools.Server.start(testing.allocator, .{ .port = fixture.server.port, .page_processes = .{}, .default_profile = fixture.profile })));
+}
+
+test "a page that hangs in its first script is the entry that its tab is at, for the browser that is asked meanwhile, and the one that is loaded again" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    const tab = try Tab.open(client, testing.allocator);
+    defer tab.deinit();
+    try tab.navigate(client, "data:text/html,<title>before</title>");
+    try tab.expect(client, loaded ++ "document.title)", "before");
+    (try send(client, "Runtime.enable", "{}", tab.session)).deinit();
+    var buffer: [320]u8 = undefined;
+    try client.sendText(try tab.commandText(&buffer, 9001, "Page.navigate", "{\"url\":\"data:text/html,<title>hangs</title><script>console.log('hangs'); while (performance.navigation.type !== 1);</script>\"}"));
+    (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
+    for ([_][]const u8{ "as it hangs", "as its process has gone", "loaded again" }) |when| {
+        errdefer std.debug.print("\n{s}\n", .{when});
+        const listed = try send(client, "Page.getNavigationHistory", "{}", tab.session);
+        defer listed.deinit();
+        const entries = cdp.at(listed.value, "result.entries").?.array.items;
+        try testing.expectEqual(@as(i64, @intCast(entries.len - 1)), cdp.at(listed.value, "result.currentIndex").?.integer);
+        try testing.expect(std.mem.indexOf(u8, cdp.stringAt(entries[entries.len - 1], "url").?, "hangs") != null);
+        if (std.mem.eql(u8, when, "as it hangs")) {
+            platform.killPageProcess(try processOf(fixture.server, tab.target));
+            (try client.waitEventOn("Inspector.targetCrashed", tab.session)).deinit();
+        } else if (std.mem.eql(u8, when, "as its process has gone")) {
+            (try send(client, "Page.reload", "{}", tab.session)).deinit();
+            // (It says so again, and goes on.)
+            (try client.waitEventOn("Runtime.consoleAPICalled", tab.session)).deinit();
+            try tab.expect(client, loaded ++ "document.title)", "hangs");
+        }
+    }
 }
 
 test "a page's process is killed: its client hears it, and the other page, its client and the browser go on" {
@@ -1020,4 +1630,33 @@ test "a navigation that a page's process had not answered as it was killed is ca
     const script = try client.answerTo(9001);
     defer script.deinit();
     try testing.expectEqualStrings("Target crashed", cdp.stringAt(script.value, "error.message").?);
+}
+
+test "a navigation that was asked for before its tab was there is carried out by the next process too" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const fixture = try Fixture.start(testing.allocator);
+    defer fixture.stop();
+    const client = fixture.client;
+    var buffer: [256]u8 = undefined;
+    const looking: give_up.Deadline = .default();
+    const tab = while (true) {
+        const tab = try Tab.open(client, testing.allocator);
+        errdefer tab.deinit();
+        try client.sendText(try tab.commandText(&buffer, 9001, "Runtime.evaluate", "{\"expression\":\"while (true);\"}"));
+        try client.sendText(try tab.commandText(&buffer, 9002, "Page.navigate", "{\"url\":\"data:text/html,<title>again</title>\"}"));
+        // Its process has only just been started, as a rule, and what is asked of it waits in the browser.
+        if ((try Look.at(fixture.server, .{ .is_pending = tab.target })).? == 1) break tab;
+        if (!looking.on("a tab whose client asks before it is there")) return error.NeverPending;
+        tab.deinit();
+    };
+    defer tab.deinit();
+    // It is there now, and has been told all of it.
+    const waiting: give_up.Deadline = .default();
+    while ((try Look.at(fixture.server, .{ .is_pending = tab.target })).? == 1) if (!waiting.on("the tab")) return error.NotMade;
+    platform.killPageProcess(try processOf(fixture.server, tab.target));
+
+    const navigated = try client.answerTo(9002);
+    defer navigated.deinit();
+    try testing.expect(cdp.stringAt(navigated.value, "result.frameId") != null);
+    try tab.expect(client, loaded ++ "document.title)", "again");
 }

@@ -192,7 +192,10 @@ pub const usage =
     \\  --max-download-bytes=<n>         How many bytes in all (default 1073741824)
     \\  --renderer-process-limit=<n>     Run a context's tabs on up to n threads (default:
     \\                                   Chrome's figure for this machine, at most
-    \\                                   max(4, its logical processors))
+    \\                                   max(4, its logical processors)); with
+    \\                                   --process-per-tab all tabs in up to n processes
+    \\                                   (default: as many as a quarter of the memory
+    \\                                   has room for)
     \\  --viewport=<WxH>                 Initial viewport in CSS px (e.g. 1280x720)
     \\  --no-system-fonts                The page's fonts and Crane's own only: the same
     \\                                   widths of letters on every machine
@@ -211,9 +214,8 @@ pub const usage =
     \\  --no-startup-window              Do not navigate the initial tab on startup
     \\  --process-per-tab                Run every tab in a process of its own: what ends
     \\                                   one tab's process ends no other tab. Being built:
-    \\                                   such tabs do not share their service workers, and
-    \\                                   nothing protects the other tabs yet from a page
-    \\                                   that takes over its process
+    \\                                   a page that takes over its process is not held
+    \\                                   back by a sandbox yet
     \\  --disable-back-forward-cache     Keep no page in the back/forward cache (a
     \\                                   traversal back loads the page again)
     \\  --enable-automation              Tell pages that a program runs the browser:
@@ -611,7 +613,7 @@ pub fn serveDaemon(allocator: std.mem.Allocator, options: Options, mcp_token: br
                 .user_data_dir = options.user_data_dir,
                 .user_agent = options.user_agent orelse "",
                 .default_host = own_host,
-                .page_processes = if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
+                .page_processes = if (comptime !browser_cli.page_processes_built_in) null else if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
                 .first_window = browser_cli.firstWindow(&options),
                 .log = if (processes) .{ .context = &logger, .write = writePageLog } else null,
                 .context_config = config,

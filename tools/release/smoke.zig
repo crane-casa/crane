@@ -19,7 +19,9 @@
 //!
 //! A third start gives every page a process of its own (`--process-per-tab`, GitHub
 //! #691), and kills them all as the system's memory killer does: the browser and its
-//! client's connection go on, and a page is loaded again (`runProcesses`).
+//! client's connection go on, and a page is loaded again (`runProcesses`). A program
+//! that is built with one process for every page has to refuse that instead, and to say
+//! why (`runOneProcess`, GitHub #2149).
 //!
 //! `zig build crane-smoke` does all of it with the release crane that the build
 //! makes, and says what did not pass. By hand, on any program:
@@ -481,6 +483,30 @@ pub fn runProcesses(gpa: Allocator, io: Io, binary: []const u8, log_path: []cons
     return .{ .ran = served.ran, .evaluated = client.right, .killed = client.pages_killed, .came_back = client.came_back, .exit_status = served.exit_status, .snapshot = !startedWithoutSnapshot(served.text), .failure = client.failure, .refusal = client.refusal };
 }
 
+/// What a program does with Chrome's switch for a process a page that is built to have every page in its one process
+/// (-Dplatform-without=page_processes; GitHub #2149): it says so, and does not start.
+pub const OneProcess = struct {
+    exit_status: ?u8,
+    said: bool,
+
+    pub fn passed(p: OneProcess) bool {
+        return p.said and p.exit_status != null and p.exit_status.? != 0;
+    }
+};
+
+/// tools/browser_cli.zig `one_process`.
+pub const refusal_of_processes = "--process-per-tab: not supported (this Crane is built to have every page in its one process)";
+
+pub fn runOneProcess(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !OneProcess {
+    const ended = try runToItsEnd(gpa, io, prefix, &.{ binary, "--process-per-tab", "--no-startup-window" }, log_path);
+    defer gpa.free(ended.text);
+    return .{ .exit_status = ended.status, .said = std.mem.indexOf(u8, ended.text, refusal_of_processes) != null };
+}
+
+pub fn wordsOfOneProcess(gpa: Allocator, p: OneProcess) ![]u8 {
+    return std.fmt.allocPrint(gpa, "every page in the one process: --process-per-tab is {s}, exit status {?d}", .{ if (p.said) "refused" else "NOT REFUSED", p.exit_status });
+}
+
 pub fn wordsOfProcesses(gpa: Allocator, p: Processes) ![]u8 {
     return std.fmt.allocPrint(gpa, "with a process for each page: {s}, an evaluation {s}, {d} processes killed, {s}{s}{s}{s}{s}; exit status after SIGINT: {?d}", .{
         if (p.ran) "ran 42" else "NO ran 42",
@@ -555,14 +581,16 @@ pub fn words(gpa: Allocator, r: Result) ![]u8 {
     });
 }
 
-/// `crane_smoke <crane>`: the smoke of one program. It ends with 1, and shows
-/// what the program printed, when anything did not pass.
+/// `crane_smoke <crane> [--one-process]`: the smoke of one program, which has a process
+/// for each page if it is asked to, or, with `--one-process`, is built to have none. It
+/// ends with 1, and shows what the program printed, when anything did not pass.
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 2) {
-        std.debug.print("usage: crane_smoke <crane>\n", .{});
+    const has_one = args.len == 3 and std.mem.eql(u8, args[2], "--one-process");
+    if (args.len != 2 and !has_one) {
+        std.debug.print("usage: crane_smoke <crane> [--one-process]\n", .{});
         return 2;
     }
     const dir = try std.fmt.allocPrint(arena, "{s}/crane-smoke-{d}", .{ init.environ_map.get("TMPDIR") orelse "/tmp", std.c.getpid() });
@@ -570,13 +598,20 @@ pub fn main(init: std.process.Init) !u8 {
     defer Io.Dir.cwd().deleteTree(io, dir) catch {};
     const log_path = try std.fmt.allocPrint(arena, "{s}/log", .{dir});
     const result = try run(arena, io, &.{}, args[1], log_path);
-    const processes = try runProcesses(arena, io, args[1], try std.fmt.allocPrint(arena, "{s}.processes", .{log_path}));
-    const passed = result.passed() and processes.passed();
+    const processes_log = try std.fmt.allocPrint(arena, "{s}.processes", .{log_path});
+    const passes, const said = if (has_one) one: {
+        const one = try runOneProcess(arena, io, &.{}, args[1], processes_log);
+        break :one .{ one.passed(), try wordsOfOneProcess(arena, one) };
+    } else each: {
+        const processes = try runProcesses(arena, io, args[1], processes_log);
+        break :each .{ processes.passed(), try wordsOfProcesses(arena, processes) };
+    };
+    const passed = result.passed() and passes;
     if (!passed) for ([_][]const u8{ "", ".mcp", ".processes" }) |which| {
         const text = try readLog(arena, io, try std.fmt.allocPrint(arena, "{s}{s}", .{ log_path, which }));
         std.debug.print("{s}\n", .{text[text.len -| 4000..]});
     };
-    std.debug.print("crane-smoke: {s}: {s}: {s}; {s}\n", .{ if (passed) "PASS" else "FAIL", result.banner, try words(arena, result), try wordsOfProcesses(arena, processes) });
+    std.debug.print("crane-smoke: {s}: {s}: {s}; {s}\n", .{ if (passed) "PASS" else "FAIL", result.banner, try words(arena, result), said });
     return if (passed) 0 else 1;
 }
 
@@ -601,11 +636,18 @@ pub const failed_check = "panic: index out of bounds";
 /// Runs the deliberate crash. Its log is left as `log_path`. It is reported to
 /// nobody, whatever the settings of who builds the release say.
 pub fn runHotCheck(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Crash {
+    const ended = try runToItsEnd(gpa, io, prefix, &.{ binary, "--smoke-crash=hot-check" }, log_path);
+    defer gpa.free(ended.text);
+    return .{ .exit_status = ended.status, .said = std.mem.indexOf(u8, ended.text, failed_check) != null };
+}
+
+/// `argv` behind `prefix`, which ends by itself. Null: it had to be killed. `text`: what it printed, OWNED.
+fn runToItsEnd(gpa: Allocator, io: Io, prefix: []const []const u8, rest: []const []const u8, log_path: []const u8) !struct { status: ?u8, text: []u8 } {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, &.{ "/usr/bin/env", "CRANE_CRASH_REPORTS=0" });
     try argv.appendSlice(gpa, prefix);
-    try argv.appendSlice(gpa, &.{ binary, "--smoke-crash=hot-check" });
+    try argv.appendSlice(gpa, rest);
     var log = try Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true, .read = true });
     defer log.close(io);
     var child = try std.process.spawn(io, .{ .argv = argv.items, .stdin = .ignore, .stdout = .{ .file = log }, .stderr = .{ .file = log } });
@@ -623,9 +665,7 @@ pub fn runHotCheck(gpa: Allocator, io: Io, prefix: []const []const u8, binary: [
         std.posix.kill(pid, .KILL) catch {};
         _ = child.wait(io) catch {};
     } else child.id = null;
-    const text = try readLog(gpa, io, log_path);
-    defer gpa.free(text);
-    return .{ .exit_status = status, .said = std.mem.indexOf(u8, text, failed_check) != null };
+    return .{ .status = status, .text = try readLog(gpa, io, log_path) };
 }
 
 fn readLog(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
