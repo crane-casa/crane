@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-grid/"><code>css-<wbr>grid/</code></a></li><li aria-current="page"><code>layout-<wbr>algorithm/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/</code></h1>
 <div class="figures" role="group" aria-label="css/css-grid/layout-algorithm/">
-<p class="figures-main"><span class="fg-pass">766</span><span class="fg-of"> / 895</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>129</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>64</dd></div><div class="blk"><dt>Blocking files</dt><dd>7</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">894</span><span class="fg-of"> / 895</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>1</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>64</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">64 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-grid/layout-algorithm/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">64 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="53 clean, 4 with failures, 7 blocking, 0 with no subtests, 0 not run, of 64 files"><span class="m-clean" style="width:82.813%"></span><span class="m-partial" style="width:6.250%"></span><span class="m-blocking" style="width:10.938%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>53</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>7</dd></div><p class="kinds"><b>7</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="63 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 64 files"><span class="m-clean" style="width:98.438%"></span><span class="m-partial" style="width:1.563%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>63</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -51,797 +51,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="baseline-alignment-affects-intrinsic-size-001.html" data-gate="none-passed" data-pass="0" data-of="48" data-failed="48"><summary><span class="tf-name"><code>baseline-<wbr>alignment-<wbr>affects-<wbr>intrinsic-<wbr>size-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>0</b> / 48<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">48</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="baseline-alignment-affects-intrinsic-size-001.html" data-gate="clean" data-pass="48" data-of="48" data-failed="0"><summary><span class="tf-name"><code>baseline-<wbr>alignment-<wbr>affects-<wbr>intrinsic-<wbr>size-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>48</b> / 48<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>baseline-<wbr>alignment-<wbr>affects-<wbr>intrinsic-<wbr>size-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-f77e41f47e15"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-auto-auto 1</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-auto-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-f77e41f47e15" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-175e280c1e3b"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-auto-auto 2</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-auto-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-175e280c1e3b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9118c5e27965"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-auto-auto 3</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-auto-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-9118c5e27965" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ff295fdaba0f"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-auto-auto 4</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-auto-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-ff295fdaba0f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3eb66da4ff9b"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-auto-min-content 5</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-auto-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(auto, min-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-3eb66da4ff9b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fb3266987091"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-auto-min-content 6</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-auto-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(auto, min-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-fb3266987091" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6534c2d29ce9"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-auto-min-content 7</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-auto-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(auto, min-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-6534c2d29ce9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7e26d19c4924"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-auto-min-content 8</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-auto-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(auto, min-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-7e26d19c4924" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d7e2b6054eac"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-auto-max-content 9</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-auto-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(auto, max-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-d7e2b6054eac" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-48129a2ee61a"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-auto-max-content 10</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-auto-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(auto, max-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-48129a2ee61a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1ede6cc52cc3"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-auto-max-content 11</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-auto-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(auto, max-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-1ede6cc52cc3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-114ccb569d4b"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-auto-max-content 12</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-auto-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(auto, max-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-114ccb569d4b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8c3b2319e945"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-min-content-auto 13</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-min-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(min-content, auto);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-8c3b2319e945" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c0f1055b1364"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-min-content-auto 14</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-min-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(min-content, auto);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-c0f1055b1364" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-eb850266894f"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-min-content-auto 15</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-min-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(min-content, auto);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-eb850266894f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b79b1146f2e1"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-min-content-auto 16</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-min-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(min-content, auto);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-b79b1146f2e1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-700e5986a086"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-min-content-min-content 17</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-min-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(min-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-700e5986a086" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8298efef7952"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-min-content-min-content 18</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-min-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(min-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-8298efef7952" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9e60fb91ac0c"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-min-content-min-content 19</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-min-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(min-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-9e60fb91ac0c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-eadb9d5d0d5f"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-min-content-min-content 20</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-min-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(min-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-eadb9d5d0d5f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d5898c4b2f2f"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-min-content-max-content 21</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-min-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(min-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-d5898c4b2f2f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b071b57cf3d8"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-min-content-max-content 22</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-min-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(min-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-b071b57cf3d8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-13b044bfd57d"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-min-content-max-content 23</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-min-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(min-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-13b044bfd57d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a2d2d670d6de"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-min-content-max-content 24</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-min-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(min-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-a2d2d670d6de" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fc10b702fd93"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-max-content-auto 25</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-max-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(max-content, auto);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-fc10b702fd93" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0c1db0d7103e"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-max-content-auto 26</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-max-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(max-content, auto);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-0c1db0d7103e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c1fbde86b7c7"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-max-content-auto 27</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-max-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(max-content, auto);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-c1fbde86b7c7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-05af2878f27e"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-max-content-auto 28</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-max-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(max-content, auto);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-05af2878f27e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1870e7dbf72b"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-max-content-min-content 29</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-max-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(max-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-1870e7dbf72b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9c689503f594"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-max-content-min-content 30</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-max-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(max-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-9c689503f594" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bb75f44dd83c"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-max-content-min-content 31</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-max-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(max-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-bb75f44dd83c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0aaad2ceacd5"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-max-content-min-content 32</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-max-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(max-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-0aaad2ceacd5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-888b26fcbf77"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-max-content-max-content 33</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-max-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(max-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-888b26fcbf77" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-60baee140bc8"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-max-content-max-content 34</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-max-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(max-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-60baee140bc8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0c1a77de209c"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-max-content-max-content 35</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-max-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(max-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-0c1a77de209c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-358fd572885c"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-max-content-max-content 36</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-max-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(max-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-358fd572885c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-14594209c9cd"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-0px-auto 37</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-0px-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(0px, auto);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-14594209c9cd" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-72253e5b09ed"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-0px-auto 38</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-0px-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(0px, auto);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-72253e5b09ed" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5588dcb04556"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-0px-auto 39</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-0px-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(0px, auto);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-5588dcb04556" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-52b6ce19fe8a"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-0px-auto 40</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-0px-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(0px, auto);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-52b6ce19fe8a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cb4cd3515ca5"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-0px-min-content 41</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-0px-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(0px, min-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-cb4cd3515ca5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-02b74fb96594"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-0px-min-content 42</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-0px-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(0px, min-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-02b74fb96594" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a386f68d4c1f"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-0px-min-content 43</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-0px-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(0px, min-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-a386f68d4c1f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fee2eb1a0011"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-0px-min-content 44</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-0px-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(0px, min-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-fee2eb1a0011" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-065dbe0231c0"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-0px-max-content 45</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-0px-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;112&quot; style=&quot;grid-template-columns: minmax(0px, max-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;36&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 112 but got 98</pre></details><a class="self" href="#s-065dbe0231c0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-86a6abc4c5f3"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-0px-max-content 46</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-0px-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;165&quot; style=&quot;grid-template-columns: minmax(0px, max-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;72&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 165 but got 110</pre></details><a class="self" href="#s-86a6abc4c5f3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a295f767c7f7"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-0px-max-content 47</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-0px-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(0px, max-content);&quot;&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 18 but got 12</pre></details><a class="self" href="#s-a295f767c7f7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-42e444907f8c"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-0px-max-content 48</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-0px-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;134&quot; style=&quot;grid-template-columns: minmax(0px, max-content);&quot;&gt;
-    &lt;div class=&quot;item extraRightPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 134 but got 110</pre></details><a class="self" href="#s-42e444907f8c" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>48 passing subtests</summary><ol class="pass-list"><li>#grid1-auto-auto 1</li><li>#grid2-auto-auto 2</li><li>#grid3-auto-auto 3</li><li>#grid4-auto-auto 4</li><li>#grid1-auto-min-content 5</li><li>#grid2-auto-min-content 6</li><li>#grid3-auto-min-content 7</li><li>#grid4-auto-min-content 8</li><li>#grid1-auto-max-content 9</li><li>#grid2-auto-max-content 10</li><li>#grid3-auto-max-content 11</li><li>#grid4-auto-max-content 12</li><li>#grid1-min-content-auto 13</li><li>#grid2-min-content-auto 14</li><li>#grid3-min-content-auto 15</li><li>#grid4-min-content-auto 16</li><li>#grid1-min-content-min-content 17</li><li>#grid2-min-content-min-content 18</li><li>#grid3-min-content-min-content 19</li><li>#grid4-min-content-min-content 20</li><li>#grid1-min-content-max-content 21</li><li>#grid2-min-content-max-content 22</li><li>#grid3-min-content-max-content 23</li><li>#grid4-min-content-max-content 24</li><li>#grid1-max-content-auto 25</li><li>#grid2-max-content-auto 26</li><li>#grid3-max-content-auto 27</li><li>#grid4-max-content-auto 28</li><li>#grid1-max-content-min-content 29</li><li>#grid2-max-content-min-content 30</li><li>#grid3-max-content-min-content 31</li><li>#grid4-max-content-min-content 32</li><li>#grid1-max-content-max-content 33</li><li>#grid2-max-content-max-content 34</li><li>#grid3-max-content-max-content 35</li><li>#grid4-max-content-max-content 36</li><li>#grid1-0px-auto 37</li><li>#grid2-0px-auto 38</li><li>#grid3-0px-auto 39</li><li>#grid4-0px-auto 40</li><li>#grid1-0px-min-content 41</li><li>#grid2-0px-min-content 42</li><li>#grid3-0px-min-content 43</li><li>#grid4-0px-min-content 44</li><li>#grid1-0px-max-content 45</li><li>#grid2-0px-max-content 46</li><li>#grid3-0px-max-content 47</li><li>#grid4-0px-max-content 48</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="baseline-alignment-affects-intrinsic-size-002.html" data-gate="none-passed" data-pass="0" data-of="48" data-failed="48"><summary><span class="tf-name"><code>baseline-<wbr>alignment-<wbr>affects-<wbr>intrinsic-<wbr>size-<wbr>002.<wbr>html</code></span><span class="tf-n"><b>0</b> / 48<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">48</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="baseline-alignment-affects-intrinsic-size-002.html" data-gate="clean" data-pass="48" data-of="48" data-failed="0"><summary><span class="tf-name"><code>baseline-<wbr>alignment-<wbr>affects-<wbr>intrinsic-<wbr>size-<wbr>002.<wbr>html</code></span><span class="tf-n"><b>48</b> / 48<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/baseline-alignment-affects-intrinsic-size-002.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>baseline-<wbr>alignment-<wbr>affects-<wbr>intrinsic-<wbr>size-<wbr>002.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-9306b9e6c040"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-auto-auto 1</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-auto-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-9306b9e6c040" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f099bb8fd81b"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-auto-auto 2</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-auto-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-f099bb8fd81b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4a2abf67d5f2"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-auto-auto 3</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-auto-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-4a2abf67d5f2" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-16d973f24b94"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-auto-auto 4</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-auto-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-16d973f24b94" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-019aaaa1db0b"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-auto-min-content 5</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-auto-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(auto, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-019aaaa1db0b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c01986b8d896"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-auto-min-content 6</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-auto-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(auto, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-c01986b8d896" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-56052f2db64b"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-auto-min-content 7</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-auto-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(auto, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-56052f2db64b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-521833cd4680"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-auto-min-content 8</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-auto-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(auto, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-521833cd4680" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b5c9a11b1f45"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-auto-max-content 9</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-auto-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(auto, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-b5c9a11b1f45" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9f6da2e3de66"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-auto-max-content 10</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-auto-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(auto, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-9f6da2e3de66" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-55a648971ee1"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-auto-max-content 11</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-auto-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(auto, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-55a648971ee1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3ccb8547a1af"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-auto-max-content 12</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-auto-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(auto, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-3ccb8547a1af" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-da3ebc7d87c8"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-min-content-auto 13</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-min-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(min-content, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-da3ebc7d87c8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4719be0d858d"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-min-content-auto 14</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-min-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(min-content, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-4719be0d858d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e0040b8defb6"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-min-content-auto 15</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-min-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(min-content, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-e0040b8defb6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-87d4697ef24d"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-min-content-auto 16</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-min-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(min-content, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-87d4697ef24d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d2a68276291c"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-min-content-min-content 17</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-min-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(min-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-d2a68276291c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fd3ab0fc88a6"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-min-content-min-content 18</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-min-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(min-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-fd3ab0fc88a6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-96914f146c4a"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-min-content-min-content 19</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-min-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(min-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-96914f146c4a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-18cfa5b9f5ac"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-min-content-min-content 20</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-min-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(min-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-18cfa5b9f5ac" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5cc497b71559"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-min-content-max-content 21</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-min-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(min-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-5cc497b71559" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d02ec0268526"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-min-content-max-content 22</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-min-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(min-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-d02ec0268526" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-05cba5565702"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-min-content-max-content 23</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-min-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(min-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-05cba5565702" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-16131a5db140"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-min-content-max-content 24</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-min-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(min-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-16131a5db140" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-628b617045b1"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-max-content-auto 25</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-max-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(max-content, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-628b617045b1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-22f00da36208"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-max-content-auto 26</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-max-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(max-content, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-22f00da36208" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5430b1f7ca46"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-max-content-auto 27</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-max-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(max-content, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-5430b1f7ca46" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b3ea3106c43f"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-max-content-auto 28</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-max-content-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(max-content, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-b3ea3106c43f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bccb57f6013d"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-max-content-min-content 29</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-max-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(max-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-bccb57f6013d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a910c1753bf7"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-max-content-min-content 30</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-max-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(max-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-a910c1753bf7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6de5300ef0d3"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-max-content-min-content 31</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-max-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(max-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-6de5300ef0d3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c241045c6d45"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-max-content-min-content 32</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-max-content-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(max-content, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-c241045c6d45" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3c4e9eea8e3e"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-max-content-max-content 33</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-max-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(max-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-3c4e9eea8e3e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3fcd4548af1c"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-max-content-max-content 34</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-max-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(max-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-3fcd4548af1c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-63f8f96f3383"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-max-content-max-content 35</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-max-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(max-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-63f8f96f3383" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d3226e2a026e"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-max-content-max-content 36</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-max-content-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(max-content, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-d3226e2a026e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-35938e9dd89f"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-0px-auto 37</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-0px-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(0px, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-35938e9dd89f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b417041cdb1a"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-0px-auto 38</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-0px-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(0px, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-b417041cdb1a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a2fa1826a5d8"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-0px-auto 39</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-0px-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(0px, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-a2fa1826a5d8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7f1703d19132"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-0px-auto 40</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-0px-auto&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(0px, auto);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-7f1703d19132" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-622e412bb36b"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-0px-min-content 41</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-0px-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(0px, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-622e412bb36b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d901de156121"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-0px-min-content 42</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-0px-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(0px, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-d901de156121" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f2a875f4c6ed"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-0px-min-content 43</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-0px-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(0px, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-f2a875f4c6ed" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3c7cd2e019bc"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-0px-min-content 44</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-0px-min-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(0px, min-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-3c7cd2e019bc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d053ad430ad9"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid1-0px-max-content 45</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid1-0px-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(0px, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-d053ad430ad9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4ebe2cf21b63"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid2-0px-max-content 46</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2-0px-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(0px, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalLR extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalLR&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-4ebe2cf21b63" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1f7b647e7f9e"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid3-0px-max-content 47</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid3-0px-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;98&quot; style=&quot;grid-template-columns: minmax(0px, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;18&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;14&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 20 but got 12</pre></details><a class="self" href="#s-1f7b647e7f9e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bd5ad7ca71b7"><details><summary><span class="mark">FAIL</span><span class="sub-name">#grid4-0px-max-content 48</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid4-0px-max-content&quot; class=&quot;grid contentStart itemsBaseline&quot; data-expected-width=&quot;149&quot; style=&quot;grid-template-columns: minmax(0px, max-content);&quot;&gt;
-    &lt;div class=&quot;item verticalRL extraRightPadding&quot; data-offset-x=&quot;56&quot; data-offset-y=&quot;10&quot; data-expected-width=&quot;87&quot; data-expected-height=&quot;38&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL extraLeftPadding&quot; data-offset-x=&quot;12&quot; data-offset-y=&quot;62&quot; data-expected-width=&quot;92&quot; data-expected-height=&quot;48&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;124&quot; data-expected-width=&quot;70&quot; data-expected-height=&quot;68&quot;&gt;É&lt;/div&gt;
-    &lt;div class=&quot;item verticalRL&quot; data-offset-x=&quot;48&quot; data-offset-y=&quot;206&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;78&quot;&gt;É&lt;/div&gt;
-&lt;/div&gt;
-width expected 149 but got 110</pre></details><a class="self" href="#s-bd5ad7ca71b7" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>48 passing subtests</summary><ol class="pass-list"><li>#grid1-auto-auto 1</li><li>#grid2-auto-auto 2</li><li>#grid3-auto-auto 3</li><li>#grid4-auto-auto 4</li><li>#grid1-auto-min-content 5</li><li>#grid2-auto-min-content 6</li><li>#grid3-auto-min-content 7</li><li>#grid4-auto-min-content 8</li><li>#grid1-auto-max-content 9</li><li>#grid2-auto-max-content 10</li><li>#grid3-auto-max-content 11</li><li>#grid4-auto-max-content 12</li><li>#grid1-min-content-auto 13</li><li>#grid2-min-content-auto 14</li><li>#grid3-min-content-auto 15</li><li>#grid4-min-content-auto 16</li><li>#grid1-min-content-min-content 17</li><li>#grid2-min-content-min-content 18</li><li>#grid3-min-content-min-content 19</li><li>#grid4-min-content-min-content 20</li><li>#grid1-min-content-max-content 21</li><li>#grid2-min-content-max-content 22</li><li>#grid3-min-content-max-content 23</li><li>#grid4-min-content-max-content 24</li><li>#grid1-max-content-auto 25</li><li>#grid2-max-content-auto 26</li><li>#grid3-max-content-auto 27</li><li>#grid4-max-content-auto 28</li><li>#grid1-max-content-min-content 29</li><li>#grid2-max-content-min-content 30</li><li>#grid3-max-content-min-content 31</li><li>#grid4-max-content-min-content 32</li><li>#grid1-max-content-max-content 33</li><li>#grid2-max-content-max-content 34</li><li>#grid3-max-content-max-content 35</li><li>#grid4-max-content-max-content 36</li><li>#grid1-0px-auto 37</li><li>#grid2-0px-auto 38</li><li>#grid3-0px-auto 39</li><li>#grid4-0px-auto 40</li><li>#grid1-0px-min-content 41</li><li>#grid2-0px-min-content 42</li><li>#grid3-0px-min-content 43</li><li>#grid4-0px-min-content 44</li><li>#grid1-0px-max-content 45</li><li>#grid2-0px-max-content 46</li><li>#grid3-0px-max-content 47</li><li>#grid4-0px-max-content 48</li></ol></details>
 </div>
 </div>
 </details>
@@ -1101,21 +331,15 @@ width expected 149 but got 110</pre></details><a class="self" href="#s-bd5ad7ca7
 </div>
 </div>
 </details>
-<details class="tf" id="grid-content-distribution-must-account-for-track-sizing-002.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>grid-<wbr>content-<wbr>distribution-<wbr>must-<wbr>account-<wbr>for-<wbr>track-<wbr>sizing-<wbr>002.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="grid-content-distribution-must-account-for-track-sizing-002.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>content-<wbr>distribution-<wbr>must-<wbr>account-<wbr>for-<wbr>track-<wbr>sizing-<wbr>002.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/grid-content-distribution-must-account-for-track-sizing-002.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>grid-<wbr>content-<wbr>distribution-<wbr>must-<wbr>account-<wbr>for-<wbr>track-<wbr>sizing-<wbr>002.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-c27518bdcff6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid justifyContentStart alignContentSpaceBetween&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;200&quot;&gt;
-        &lt;div class=&quot;item&quot; data-expected-width=&quot;40&quot; data-expected-height=&quot;200&quot;&gt;XXX XX X XX X XXX&lt;/div&gt;
-    &lt;/div&gt;
-width expected 40 but got 340</pre></details><a class="self" href="#s-c27518bdcff6" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>.grid 1</li></ol></details>
 </div>
 </div>
 </details>
@@ -1239,51 +463,15 @@ width expected 40 but got 340</pre></details><a class="self" href="#s-c27518bdcf
 </div>
 </div>
 </details>
-<details class="tf" id="grid-intrinsic-size-with-orthogonal-items.html" data-gate="none-passed" data-pass="0" data-of="7" data-failed="7"><summary><span class="tf-name"><code>grid-<wbr>intrinsic-<wbr>size-<wbr>with-<wbr>orthogonal-<wbr>items.<wbr>html</code></span><span class="tf-n"><b>0</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">7</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="grid-intrinsic-size-with-orthogonal-items.html" data-gate="clean" data-pass="7" data-of="7" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>intrinsic-<wbr>size-<wbr>with-<wbr>orthogonal-<wbr>items.<wbr>html</code></span><span class="tf-n"><b>7</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/grid-intrinsic-size-with-orthogonal-items.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>grid-<wbr>intrinsic-<wbr>size-<wbr>with-<wbr>orthogonal-<wbr>items.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-1968ec544600"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;
-    &lt;div class=&quot;item&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;XXX XX X XXX XX X&lt;/div&gt;
-&lt;/div&gt;
-width expected 75 but got 425</pre></details><a class="self" href="#s-1968ec544600" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0fa16b4e664e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-100-200&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;
-    &lt;div class=&quot;item&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;XXX XX X XXX XX X&lt;/div&gt;
-&lt;/div&gt;
-width expected 75 but got 425</pre></details><a class="self" href="#s-0fa16b4e664e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4410366c0c1e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-auto-200&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;
-    &lt;div class=&quot;item&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;XXX XX X XXX XX X&lt;/div&gt;
-&lt;/div&gt;
-width expected 75 but got 425</pre></details><a class="self" href="#s-4410366c0c1e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-504ac5c3bb90"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-100-auto&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;
-    &lt;div class=&quot;item&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;XXX XX X XXX XX X&lt;/div&gt;
-&lt;/div&gt;
-width expected 75 but got 425</pre></details><a class="self" href="#s-504ac5c3bb90" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-436431c6e93c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-auto-100&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;150&quot;&gt;
-    &lt;div class=&quot;item&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;XXX XX X XXX XX X&lt;/div&gt;
-&lt;/div&gt;
-width expected 100 but got 425</pre></details><a class="self" href="#s-436431c6e93c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c25d4cea4ebb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-auto-fitcontent&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;
-    &lt;div class=&quot;item&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;XXX XX X XXX XX X&lt;/div&gt;
-&lt;/div&gt;
-width expected 75 but got 425</pre></details><a class="self" href="#s-c25d4cea4ebb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2623a4475a28"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid minmax-auto-1fr&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;
-    &lt;div class=&quot;item&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot;&gt;XXX XX X XXX XX X&lt;/div&gt;
-&lt;/div&gt;
-width expected 75 but got 425</pre></details><a class="self" href="#s-2623a4475a28" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 7</li></ol></details>
 </div>
 </div>
 </details>
@@ -1391,61 +579,27 @@ width expected 110 but got 80</pre></details><a class="self" href="#s-81cdf0ef78
 </div>
 </div>
 </details>
-<details class="tf" id="grid-item-positioning-orthogonal-flows-001.html" data-gate="partial" data-pass="2" data-of="4" data-failed="2"><summary><span class="tf-name"><code>grid-<wbr>item-<wbr>positioning-<wbr>orthogonal-<wbr>flows-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>2</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="grid-item-positioning-orthogonal-flows-001.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>item-<wbr>positioning-<wbr>orthogonal-<wbr>flows-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/grid-item-positioning-orthogonal-flows-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>grid-<wbr>item-<wbr>positioning-<wbr>orthogonal-<wbr>flows-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-1bc13e1f9455"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-    &lt;div class=&quot;grid itemsStart contentStart&quot; data-expected-width=&quot;300&quot; data-expected-height=&quot;160&quot;&gt;
-        &lt;div class=&quot;firstRowFirstColumn   verticalLR&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-        &lt;div class=&quot;firstRowSecondColumn  verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-        &lt;div class=&quot;secondRowFirstColumn  verticalLR&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;80&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-        &lt;div class=&quot;secondRowSecondColumn verticalLR&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;80&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-    &lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 110</pre></details><a class="self" href="#s-1bc13e1f9455" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7bc0bcbaf752"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-    &lt;div class=&quot;grid itemsStart contentStart&quot; data-expected-width=&quot;300&quot; data-expected-height=&quot;160&quot;&gt;
-        &lt;div class=&quot;firstRowFirstColumn   verticalRL&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-        &lt;div class=&quot;firstRowSecondColumn  verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-        &lt;div class=&quot;secondRowFirstColumn  verticalRL&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;80&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-        &lt;div class=&quot;secondRowSecondColumn verticalRL&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;80&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-    &lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 110</pre></details><a class="self" href="#s-7bc0bcbaf752" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.grid 3</li><li>.grid 4</li></ol></details>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="grid-item-sizing-orthogonal-flows-001.html" data-gate="partial" data-pass="2" data-of="4" data-failed="2"><summary><span class="tf-name"><code>grid-<wbr>item-<wbr>sizing-<wbr>orthogonal-<wbr>flows-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>2</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="grid-item-sizing-orthogonal-flows-001.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>item-<wbr>sizing-<wbr>orthogonal-<wbr>flows-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/grid-item-sizing-orthogonal-flows-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>grid-<wbr>item-<wbr>sizing-<wbr>orthogonal-<wbr>flows-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-27aeec4bde48"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot;&gt;
-        &lt;div class=&quot;verticalLR firstRowFirstColumn&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-    &lt;/div&gt;
-width expected 20 but got 110</pre></details><a class="self" href="#s-27aeec4bde48" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0da7bcce18bf"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid itemsStart&quot;&gt;
-        &lt;div class=&quot;verticalRL firstRowFirstColumn&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;80&quot;&gt;X X X X X X&lt;/div&gt;
-    &lt;/div&gt;
-width expected 20 but got 110</pre></details><a class="self" href="#s-0da7bcce18bf" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.grid 3</li><li>.grid 4</li></ol></details>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li></ol></details>
 </div>
 </div>
 </details>
@@ -1461,113 +615,27 @@ width expected 20 but got 110</pre></details><a class="self" href="#s-0da7bcce18
 </div>
 </div>
 </details>
-<details class="tf" id="grid-minimum-contribution-baseline-shim-vertical-lr.html" data-gate="none-passed" data-pass="0" data-of="6" data-failed="6"><summary><span class="tf-name"><code>grid-<wbr>minimum-<wbr>contribution-<wbr>baseline-<wbr>shim-<wbr>vertical-<wbr>lr.<wbr>html</code></span><span class="tf-n"><b>0</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="grid-minimum-contribution-baseline-shim-vertical-lr.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>minimum-<wbr>contribution-<wbr>baseline-<wbr>shim-<wbr>vertical-<wbr>lr.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-lr.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>grid-<wbr>minimum-<wbr>contribution-<wbr>baseline-<wbr>shim-<wbr>vertical-<wbr>lr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-a4e07f888620"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 0px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-a4e07f888620" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-59e962875bae"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 75px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-59e962875bae" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-568622549bc8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 88px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;88&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-568622549bc8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3156f9ba2ca8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 100px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-3156f9ba2ca8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3536af34fad0"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 150px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-3536af34fad0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-232b2b71f4d6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-232b2b71f4d6" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="grid-minimum-contribution-baseline-shim-vertical-rl.html" data-gate="none-passed" data-pass="0" data-of="6" data-failed="6"><summary><span class="tf-name"><code>grid-<wbr>minimum-<wbr>contribution-<wbr>baseline-<wbr>shim-<wbr>vertical-<wbr>rl.<wbr>html</code></span><span class="tf-n"><b>0</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="grid-minimum-contribution-baseline-shim-vertical-rl.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>minimum-<wbr>contribution-<wbr>baseline-<wbr>shim-<wbr>vertical-<wbr>rl.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim-vertical-rl.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>grid-<wbr>minimum-<wbr>contribution-<wbr>baseline-<wbr>shim-<wbr>vertical-<wbr>rl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-32f2090d3c5e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 0px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;-25&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;25&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected -25 but got 0</pre></details><a class="self" href="#s-32f2090d3c5e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0f541886205f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 75px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;-25&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;25&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected -25 but got 0</pre></details><a class="self" href="#s-0f541886205f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1a02039d34c0"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 88px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;-12&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;38&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;88&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected -12 but got 0</pre></details><a class="self" href="#s-1a02039d34c0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cd845fee6111"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 100px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-cd845fee6111" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-612b0cea7f21"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, 150px);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-612b0cea7f21" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8527a7156ee0"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot; style=&quot;grid-template-columns: minmax(auto, auto);&quot;&gt;
-  &lt;div class=&quot;item1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;item2&quot; data-offset-x=&quot;50&quot; data-offset-y=&quot;50&quot;&gt;&lt;/div&gt;
-  &lt;div class=&quot;area&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-8527a7156ee0" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li></ol></details>
 </div>
 </div>
 </details>
@@ -1679,98 +747,27 @@ offsetLeft expected 50 but got 0</pre></details><a class="self" href="#s-8527a71
 </div>
 </div>
 </details>
-<details class="tf" id="grid-relayout-orthogonal-items-same-result-001.html" data-gate="partial" data-pass="1" data-of="3" data-failed="2"><summary><span class="tf-name"><code>grid-<wbr>relayout-<wbr>orthogonal-<wbr>items-<wbr>same-<wbr>result-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>1</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="grid-relayout-orthogonal-items-same-result-001.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>relayout-<wbr>orthogonal-<wbr>items-<wbr>same-<wbr>result-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/grid-relayout-orthogonal-items-same-result-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>grid-<wbr>relayout-<wbr>orthogonal-<wbr>items-<wbr>same-<wbr>result-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-bd2278afe5aa"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content&quot; data-expected-width=&quot;160&quot; data-expected-height=&quot;60&quot;&gt;
-  &lt;div class=&quot;firstRowFirstColumn verticalLR&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;50&quot;&gt;XX X&lt;/div&gt;
-  &lt;div class=&quot;firstRowSecondColumn&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;XX X&lt;/div&gt;
-&lt;/div&gt;
-width expected 160 but got 210</pre></details><a class="self" href="#s-bd2278afe5aa" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9a8ac11a6fc9"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid max-content&quot; data-expected-width=&quot;160&quot; data-expected-height=&quot;60&quot;&gt;
-  &lt;div class=&quot;firstRowFirstColumn verticalLR&quot; data-expected-width=&quot;50&quot; data-expected-height=&quot;50&quot;&gt;XX X&lt;/div&gt;
-  &lt;div class=&quot;firstRowSecondColumn&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;50&quot;&gt;XX X&lt;/div&gt;
-&lt;/div&gt;
-width expected 160 but got 210</pre></details><a class="self" href="#s-9a8ac11a6fc9" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>.grid 2</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="grid-spanning-items-orthogonal-flows-001.html" data-gate="none-passed" data-pass="0" data-of="6" data-failed="6"><summary><span class="tf-name"><code>grid-<wbr>spanning-<wbr>items-<wbr>orthogonal-<wbr>flows-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>0</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="grid-spanning-items-orthogonal-flows-001.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>spanning-<wbr>items-<wbr>orthogonal-<wbr>flows-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/layout-algorithm/grid-spanning-items-orthogonal-flows-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>layout-<wbr>algorithm/<wbr>grid-<wbr>spanning-<wbr>items-<wbr>orthogonal-<wbr>flows-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-9360a92e5184"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-    &lt;p&gt;Grid: &lt;b&gt;auto&lt;/b&gt; | align: &lt;b&gt;start&lt;/b&gt; | fixed-sized: &lt;b&gt;300 x 200&lt;/b&gt; | font: &lt;b&gt;10px&lt;/b&gt; | Blue(LR) - row: 1 col: 1 | Magenta - row: 1 col: 3 | Orange(LR) - row: 2 col: 2&lt;/p&gt;
-    &lt;div class=&quot;grid fixedSize itemsStart&quot;&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 1; grid-column: 1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;105&quot;&gt;XX XXX X XXX XX&lt;/div&gt;
-        &lt;div class=&quot;&quot; style=&quot;grid-row: 1; grid-column: 3&quot; data-offset-x=&quot;180&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;120&quot; data-expected-height=&quot;60&quot;&gt;XXXX XX X XX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX X XXX XX XX&lt;/div&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 2; grid-column: 2&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;105&quot; data-expected-width=&quot;200&quot; data-expected-height=&quot;95&quot;&gt;XXX X XXX XXX XXX XX X XXXXX XXX XX X XXXXX XX X XX XX X XXX XXX XXX XX X XXXX XXX XXX XXX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX  XXX XXX XX X XXX XX X XXX XX XX&lt;/div&gt;
-    &lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 87</pre></details><a class="self" href="#s-9360a92e5184" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-163d8815ef8b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-    &lt;p&gt;Grid: &lt;b&gt;auto&lt;/b&gt; | align: &lt;b&gt;start&lt;/b&gt; | fixed-sized: &lt;b&gt;300 x 200&lt;/b&gt; | font: &lt;b&gt;10px&lt;/b&gt; | Blue(LR) - &lt;b&gt;row: 1 / 3&lt;/b&gt; col: 1 | Magenta - row: 1 col: 3 | Orange(LR) - row: 2 &lt;b&gt;col: 2 / 4&lt;/b&gt;&lt;/p&gt;
-    &lt;div class=&quot;grid fixedSize itemsStart&quot;&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 1 / 3; grid-column: 1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;10&quot; data-expected-height=&quot;150&quot;&gt;XX XXX X XXX XX&lt;/div&gt;
-        &lt;div class=&quot;&quot; style=&quot;grid-row: 1;     grid-column: 3&quot; data-offset-x=&quot;35&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;265&quot; data-expected-height=&quot;30&quot;&gt;XXXX XX X XX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX X XXX XX XX&lt;/div&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 2;     grid-column: 2 / 4;&quot; data-offset-x=&quot;10&quot; data-offset-y=&quot;30&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;170&quot;&gt;XXX X XXX XXX XXX XX X XXXXX XXX XX X XXXXX XX X XX XX X XXX XXX XXX XX X XXXX XXX XXX XXX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX  XXX XXX XX X XXX XX X XXX XX XX&lt;/div&gt;
-    &lt;/div&gt;
-&lt;/div&gt;
-width expected 10 but got 103</pre></details><a class="self" href="#s-163d8815ef8b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-561717b1fb86"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-    &lt;p&gt;Grid: &lt;b&gt;auto&lt;/b&gt; | align: &lt;b&gt;start&lt;/b&gt; | fixed-sized: &lt;b&gt;300 x 200&lt;/b&gt; | font: &lt;b&gt;10px&lt;/b&gt; | Blue(LR) - &lt;b&gt;row: 1 / 3&lt;/b&gt; col: 1 | Magenta - &lt;b&gt;row: 1 / 3&lt;/b&gt; col: 3 | Orange(LR) - &lt;b&gt;row: 3 col: 2 / 3&lt;/b&gt;&lt;/p&gt;
-    &lt;div class=&quot;grid fixedSize itemsStart&quot; data-expected-width=&quot;300&quot; data-expected-height=&quot;200&quot;&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 1 / 3; grid-column: 1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;130&quot;&gt;XX XXX X XXX XX&lt;/div&gt;
-        &lt;div class=&quot;&quot; style=&quot;grid-row: 1 / 3; grid-column: 3&quot; data-offset-x=&quot;220&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;80&quot; data-expected-height=&quot;90&quot;&gt;XXXX XX X XX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX X XXX XX XX&lt;/div&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 3;     grid-column: 2 / 3;&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;130&quot; data-expected-width=&quot;250&quot; data-expected-height=&quot;70&quot;&gt;XXX X XXX XXX XXX XX X XXXXX XXX XX X XXXXX XX X XX XX X XXX XXX XXX XX X XXXX XXX XXX XXX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX  XXX XXX XX X XXX XX X XXX XX XX&lt;/div&gt;
-    &lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 87</pre></details><a class="self" href="#s-561717b1fb86" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-aee4567f20d8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-    &lt;p&gt;Grid: &lt;b&gt;auto&lt;/b&gt; | align: &lt;b&gt;start&lt;/b&gt; | fixed-sized: &lt;b&gt;300 x 200&lt;/b&gt; | font: &lt;b&gt;10px&lt;/b&gt; | Blue(LR) - &lt;b&gt;row: 1 / 3&lt;/b&gt; col: 1 | Magenta - row: 1 col: 3 | Orange(LR) - row: 2 &lt;b&gt;col: 2 / 3&lt;/b&gt;&lt;/p&gt;
-    &lt;div class=&quot;grid fixedSize itemsStart&quot;&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 1 / 3; grid-column: 1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;10&quot; data-expected-height=&quot;150&quot;&gt;XX XXX X XXX XX&lt;/div&gt;
-        &lt;div class=&quot;&quot; style=&quot;grid-row: 1;     grid-column: 3&quot; data-offset-x=&quot;110&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;190&quot; data-expected-height=&quot;40&quot;&gt;XXXX XX X XX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX X XXX XX XX&lt;/div&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 2;     grid-column: 2 / 3;&quot; data-offset-x=&quot;10&quot; data-offset-y=&quot;40&quot; data-expected-width=&quot;110&quot; data-expected-height=&quot;160&quot;&gt;XXX X XXX XXX XXX XX X XXXXX XXX XX X XXXXX XX X XX XX X XXX XXX XXX XX X XXXX XXX XXX XXX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX  XXX XXX XX X XXX XX X XXX XX XX&lt;/div&gt;
-    &lt;/div&gt;
-&lt;/div&gt;
-width expected 10 but got 87</pre></details><a class="self" href="#s-aee4567f20d8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d306031698df"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-    &lt;p&gt;Grid: &lt;b&gt;auto&lt;/b&gt; | align: &lt;b&gt;start&lt;/b&gt; | fixed-sized: &lt;b&gt;300 x 200&lt;/b&gt; | font: &lt;b&gt;10px&lt;/b&gt; | Blue(LR) - &lt;b&gt;row: 1 / 3&lt;/b&gt; col: 1 | Magenta - row: 1 col: 3 | Orange(LR) - &lt;b&gt;row: 2 / 4 col: 2 / 3&lt;/b&gt;&lt;/p&gt;
-    &lt;div class=&quot;grid fixedSize itemsStart&quot;&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 1 / 3; grid-column: 1&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;115&quot;&gt;XX XXX X XXX XX&lt;/div&gt;
-        &lt;div class=&quot;&quot; style=&quot;grid-row: 1;     grid-column: 2&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;0&quot; data-expected-width=&quot;280&quot; data-expected-height=&quot;30&quot;&gt;XXXX XX X XX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX X XXX XX XX&lt;/div&gt;
-        &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 2 / 4; grid-column: 2 / 3;&quot; data-offset-x=&quot;20&quot; data-offset-y=&quot;30&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;170&quot;&gt;XXX X XXX XXX XXX XX X XXXXX XXX XX X XXXXX XX X XX XX X XXX XXX XXX XX X XXXX XXX XXX XXX XX X XXX XX XXXXX XXX XXX XX X XXX XX XXX  XXX XXX XX X XXX XX X XXX XX XX&lt;/div&gt;
-    &lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 140</pre></details><a class="self" href="#s-d306031698df" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7f2514363b30"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid itemsStart oneMinContentColTwoMinContentRows fit-content&quot; data-expected-width=&quot;150&quot; data-expected-height=&quot;100&quot;&gt;
-    &lt;div class=&quot;verticalLR&quot; style=&quot;grid-row: 1 / 3; grid-column: 1&quot; data-expected-width=&quot;150&quot; data-expected-height=&quot;100&quot;&gt;XX X X&lt;/div&gt;
-    &lt;div class=&quot;&quot; style=&quot;grid-row: 1;     grid-column: 1&quot; data-expected-width=&quot;150&quot; data-expected-height=&quot;50&quot;&gt;X X&lt;/div&gt;
-&lt;/div&gt;
-width expected 150 but got 100</pre></details><a class="self" href="#s-7f2514363b30" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li></ol></details>
 </div>
 </div>
 </details>

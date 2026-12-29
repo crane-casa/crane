@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-align/"><code>css-<wbr>align/</code></a></li><li aria-current="page"><code>blocks/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>align/<wbr>blocks/</code></h1>
 <div class="figures" role="group" aria-label="css/css-align/blocks/">
-<p class="figures-main"><span class="fg-pass">312</span><span class="fg-of"> / 556</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>244</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>37</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">555</span><span class="fg-of"> / 556</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>1</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>37</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">37 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-align/blocks/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">37 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="13 clean, 24 with failures, 0 blocking, 0 with no subtests, 0 not run, of 37 files"><span class="m-clean" style="width:35.135%"></span><span class="m-partial" style="width:64.865%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>13</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>24</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="36 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 37 files"><span class="m-clean" style="width:97.297%"></span><span class="m-partial" style="width:2.703%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>36</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -210,1520 +210,279 @@
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-block-in-inline.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>block-<wbr>in-<wbr>inline.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-block-in-inline.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>block-<wbr>in-<wbr>inline.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-block-in-inline.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>block-<wbr>in-<wbr>inline.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-d2ab0a410299"><details><summary><span class="mark">FAIL</span><span class="sub-name">.block-in-inline 1</span></summary><pre class="msg">assert_equals: 
-&lt;div style=&quot;background: orange; height: 50px;&quot; class=&quot;block-in-inline&quot; data-expected-width=&quot;200&quot;&gt;
-    block-in-inline
-  &lt;/div&gt;
-width expected 200 but got 782</pre></details><a class="self" href="#s-d2ab0a410299" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>.block-in-inline 2</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.block-in-inline 1</li><li>.block-in-inline 2</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-htb-ltr-htb.html" data-gate="partial" data-pass="2" data-of="16" data-failed="14"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>ltr-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>2</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">14</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-htb-ltr-htb.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>ltr-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-htb-ltr-htb.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>htb-<wbr>ltr-<wbr>htb.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-833483ef962a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-833483ef962a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-11be6a2f46a0"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-11be6a2f46a0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fe3e317e32ff"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-fe3e317e32ff" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5cd2b235e1f6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-5cd2b235e1f6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a6a107fc93d3"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-a6a107fc93d3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f728cbf678c0"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-f728cbf678c0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0cf3505dd53d"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-0cf3505dd53d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-30e8803a0b53"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-30e8803a0b53" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fd0f2315de50"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-fd0f2315de50" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d1c66dad745a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-d1c66dad745a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8210ab7fca64"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-8210ab7fca64" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-42b766f34ab5"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-42b766f34ab5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fbd919b39f68"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-fbd919b39f68" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d360f0b9eadd"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-d360f0b9eadd" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.item 8</li><li>.item 16</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-htb-ltr-vlr.html" data-gate="partial" data-pass="2" data-of="16" data-failed="14"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>ltr-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>2</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">14</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-htb-ltr-vlr.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>ltr-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-htb-ltr-vlr.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>htb-<wbr>ltr-<wbr>vlr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-5167a03ebe58"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-5167a03ebe58" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8cd38dba2f3d"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-8cd38dba2f3d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2b1ddbf07eb7"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-2b1ddbf07eb7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3cb87dc9df60"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-3cb87dc9df60" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-65dc8f92c713"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-65dc8f92c713" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e205e26750a8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-e205e26750a8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5c8a064c0b57"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-5c8a064c0b57" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-41b3080a32e2"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-41b3080a32e2" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8f9c4c6419bc"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-8f9c4c6419bc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a51deb5b1ac9"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-a51deb5b1ac9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ea0734ea2691"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-ea0734ea2691" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-676dcf003248"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-676dcf003248" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-82648ab940ae"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-82648ab940ae" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-53d96813ae8e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-53d96813ae8e" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.item 8</li><li>.item 16</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-htb-ltr-vrl.html" data-gate="partial" data-pass="2" data-of="16" data-failed="14"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>ltr-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>2</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">14</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-htb-ltr-vrl.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>ltr-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-htb-ltr-vrl.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>htb-<wbr>ltr-<wbr>vrl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-a6f3222ffa33"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-a6f3222ffa33" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4231f23dd1d5"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-4231f23dd1d5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d199b62b2871"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-d199b62b2871" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5c98e670d84d"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-5c98e670d84d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b8c54384feab"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-b8c54384feab" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4071134cadc8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-4071134cadc8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c58e6fe14bde"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-c58e6fe14bde" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f263e93b65f6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-f263e93b65f6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6fe4aff5d6e7"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-6fe4aff5d6e7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2575ffb40398"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-2575ffb40398" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-042e0d25bf04"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-042e0d25bf04" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-db04309c6e32"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-db04309c6e32" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0a57591086a9"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-0a57591086a9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-936924df152d"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-936924df152d" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.item 8</li><li>.item 16</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-htb-rtl-htb.html" data-gate="partial" data-pass="2" data-of="16" data-failed="14"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>rtl-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>2</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">14</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-htb-rtl-htb.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>rtl-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-htb-rtl-htb.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>htb-<wbr>rtl-<wbr>htb.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-6775401a6548"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-6775401a6548" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bf7479607ff3"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-bf7479607ff3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9f785b02e3b1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-9f785b02e3b1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bd5416de9a57"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-bd5416de9a57" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-99de283b0bc8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-99de283b0bc8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-989ca244e58d"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-989ca244e58d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d4f57da60a7a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-d4f57da60a7a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3b1e590e26a2"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-3b1e590e26a2" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5a7d49c8b0b6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-5a7d49c8b0b6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c3f71bcbe8d5"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-c3f71bcbe8d5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bf0602b84244"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-bf0602b84244" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-340548ed1bb0"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-340548ed1bb0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b236735c8455"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-b236735c8455" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-900154ba6655"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-900154ba6655" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.item 8</li><li>.item 16</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-htb-rtl-vlr.html" data-gate="partial" data-pass="2" data-of="16" data-failed="14"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>rtl-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>2</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">14</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-htb-rtl-vlr.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>rtl-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-htb-rtl-vlr.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>htb-<wbr>rtl-<wbr>vlr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-507ed95141a6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-507ed95141a6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5aa237a02cf5"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-5aa237a02cf5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-49499d6db845"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-49499d6db845" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fdc6d1d6e830"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-fdc6d1d6e830" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-eaf1471836a1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-eaf1471836a1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-621444876313"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-621444876313" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f97262c51874"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-f97262c51874" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cdd7642b9278"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-cdd7642b9278" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d6446a1644ef"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-d6446a1644ef" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9d7931d397f5"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-9d7931d397f5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6135e7bff378"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-6135e7bff378" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d90e0888ee1c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-d90e0888ee1c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-654e2c29158b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-654e2c29158b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-34e226195992"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-34e226195992" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.item 8</li><li>.item 16</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-htb-rtl-vrl.html" data-gate="partial" data-pass="2" data-of="16" data-failed="14"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>rtl-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>2</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">14</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-htb-rtl-vrl.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>htb-<wbr>rtl-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-htb-rtl-vrl.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>htb-<wbr>rtl-<wbr>vrl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-2e766bc7b4d2"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-2e766bc7b4d2" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-246eef117663"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-246eef117663" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-904123f6104b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-904123f6104b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9c1a3bf17e3e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 4</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-9c1a3bf17e3e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e8d155573295"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-e8d155573295" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d38424b19a9e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-d38424b19a9e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-dae2f46811f1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-dae2f46811f1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-86b65175ef00"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-86b65175ef00" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d65ff275017a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-d65ff275017a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-75c4d1d5751c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-75c4d1d5751c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5742892754eb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-5742892754eb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4cc6cdcc0083"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-4cc6cdcc0083" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-53b3f74cbddb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: left;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-53b3f74cbddb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8849e4028615"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-width=&quot;20&quot; data-offset-x=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-width expected 20 but got 40</pre></details><a class="self" href="#s-8849e4028615" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.item 8</li><li>.item 16</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-text-align-2.html" data-gate="partial" data-pass="1" data-of="3" data-failed="2"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>text-<wbr>align-<wbr>2.<wbr>html</code></span><span class="tf-n"><b>1</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-text-align-2.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>text-<wbr>align-<wbr>2.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-text-align-2.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>text-<wbr>align-<wbr>2.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-62b63627266f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: normal;&quot; data-offset-x=&quot;100&quot;&gt;
-    normal
-  &lt;/div&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: auto;&quot; data-offset-x=&quot;50&quot;&gt;
-    auto
-  &lt;/div&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: left;&quot; data-offset-x=&quot;0&quot;&gt;
-    left
-  &lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 50 but got 100</pre></details><a class="self" href="#s-62b63627266f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c12c48f72d01"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: normal;&quot; data-offset-x=&quot;100&quot;&gt;
-    normal
-  &lt;/div&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: auto;&quot; data-offset-x=&quot;50&quot;&gt;
-    auto
-  &lt;/div&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: left;&quot; data-offset-x=&quot;0&quot;&gt;
-    left
-  &lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected 0 but got 100</pre></details><a class="self" href="#s-c12c48f72d01" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>.item 1</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vlr-ltr-htb.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>ltr-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vlr-ltr-htb.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>ltr-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vlr-ltr-htb.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vlr-<wbr>ltr-<wbr>htb.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-4502daf3b8cc"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-4502daf3b8cc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8caed6ba88dd"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-8caed6ba88dd" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-04b77541a793"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-04b77541a793" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a61864eb6739"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-a61864eb6739" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-49902c4e4694"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-49902c4e4694" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-50485ec5fe34"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-50485ec5fe34" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-76113ebca550"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-76113ebca550" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5d3e2a716604"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-5d3e2a716604" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1b4c3d11a021"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-1b4c3d11a021" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f150d4ca012c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-f150d4ca012c" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 4</li><li>.item 6</li><li>.item 9</li><li>.item 12</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vlr-ltr-vlr.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>ltr-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vlr-ltr-vlr.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>ltr-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vlr-ltr-vlr.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vlr-<wbr>ltr-<wbr>vlr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-7d6701407ec6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-7d6701407ec6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-18f73265745e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-18f73265745e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0c40ddd76e9a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-0c40ddd76e9a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d3eef2a24d86"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-d3eef2a24d86" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9b37e011f325"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-9b37e011f325" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-733c2960e703"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-733c2960e703" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2ed395094985"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-2ed395094985" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-34d3539b36e4"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-34d3539b36e4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-233c0db2c433"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-233c0db2c433" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7f52a27f20b4"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-7f52a27f20b4" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 4</li><li>.item 6</li><li>.item 9</li><li>.item 13</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vlr-ltr-vrl.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>ltr-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vlr-ltr-vrl.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>ltr-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vlr-ltr-vrl.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vlr-<wbr>ltr-<wbr>vrl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-957867afb2cd"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-957867afb2cd" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ce23af3dde10"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-ce23af3dde10" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-dfc7fc303f69"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-dfc7fc303f69" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ea24efe78e94"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-ea24efe78e94" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2acd70e6a198"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-2acd70e6a198" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9b5e5d074cfc"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-9b5e5d074cfc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5cb9eb433498"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-5cb9eb433498" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-36f256a49a7f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-36f256a49a7f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9b746c2544b6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-9b746c2544b6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d46ffb28588e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-d46ffb28588e" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 4</li><li>.item 6</li><li>.item 9</li><li>.item 13</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vlr-rtl-htb.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>rtl-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vlr-rtl-htb.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>rtl-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vlr-rtl-htb.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vlr-<wbr>rtl-<wbr>htb.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-916a5f488ee3"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-916a5f488ee3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-904fc32be600"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-904fc32be600" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2c1dbef12e3a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-2c1dbef12e3a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c4d6b2d2b634"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-c4d6b2d2b634" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a7ae4d03d76e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-a7ae4d03d76e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-98cb98764d66"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-98cb98764d66" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ab1e2dcc2504"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-ab1e2dcc2504" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ef728761dc6c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-ef728761dc6c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-529f49a8a7cf"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-529f49a8a7cf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a968754a569a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-a968754a569a" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 3</li><li>.item 4</li><li>.item 6</li><li>.item 11</li><li>.item 12</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vlr-rtl-vlr.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>rtl-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vlr-rtl-vlr.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>rtl-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vlr-rtl-vlr.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vlr-<wbr>rtl-<wbr>vlr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-aa3321d6c392"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-aa3321d6c392" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c9ddb67871ba"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-c9ddb67871ba" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5cc2f4d3af18"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-5cc2f4d3af18" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1ba708725278"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-1ba708725278" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6bf77e83d7f5"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-6bf77e83d7f5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9b862e95da1c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-9b862e95da1c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4acfadce25ab"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-4acfadce25ab" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-51ffe590c460"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-51ffe590c460" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ca3d33c8857e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-ca3d33c8857e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5ca6adfb09f8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-5ca6adfb09f8" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 3</li><li>.item 4</li><li>.item 6</li><li>.item 11</li><li>.item 13</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vlr-rtl-vrl.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>rtl-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vlr-rtl-vrl.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vlr-<wbr>rtl-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vlr-rtl-vrl.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vlr-<wbr>rtl-<wbr>vrl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ec98cfd8fd65"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-ec98cfd8fd65" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d725ebaf660c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-d725ebaf660c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a28afa678120"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-a28afa678120" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-26caeaf80321"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-26caeaf80321" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ca7cd7b7a33a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-ca7cd7b7a33a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b39a2f4595d3"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-b39a2f4595d3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e11093ebe723"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-e11093ebe723" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d70957d99536"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-d70957d99536" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-db01edf2d615"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-db01edf2d615" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-faf97a46a917"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-faf97a46a917" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 3</li><li>.item 4</li><li>.item 6</li><li>.item 11</li><li>.item 13</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vrl-ltr-htb.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>ltr-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vrl-ltr-htb.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>ltr-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vrl-ltr-htb.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vrl-<wbr>ltr-<wbr>htb.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-021d80cd0ad4"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-021d80cd0ad4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9603ef2ce5db"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-9603ef2ce5db" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-daeac74c5ca7"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-daeac74c5ca7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d8f9d7c927bf"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-d8f9d7c927bf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f254137ae450"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-f254137ae450" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5e5e70172e4b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-5e5e70172e4b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-63aee6f1b017"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-63aee6f1b017" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-839763a8b43c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-839763a8b43c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1b51530c7c3b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-1b51530c7c3b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-de5e62a60b6f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-de5e62a60b6f" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 4</li><li>.item 6</li><li>.item 9</li><li>.item 12</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vrl-ltr-vlr.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>ltr-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vrl-ltr-vlr.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>ltr-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vrl-ltr-vlr.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vrl-<wbr>ltr-<wbr>vlr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-cd50b615b2ce"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-cd50b615b2ce" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ed40d1e77b5a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-ed40d1e77b5a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9086481d2807"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-9086481d2807" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-651e833d5056"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-651e833d5056" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-493a23ca1b3e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-493a23ca1b3e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e4536bfb0136"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-e4536bfb0136" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-addcf5e67558"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-addcf5e67558" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-40c31a2dfe89"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-40c31a2dfe89" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bcf6213c32d1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-bcf6213c32d1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b42be3869604"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-b42be3869604" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 4</li><li>.item 6</li><li>.item 9</li><li>.item 13</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vrl-ltr-vrl.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>ltr-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vrl-ltr-vrl.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>ltr-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vrl-ltr-vrl.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vrl-<wbr>ltr-<wbr>vrl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-1585da6a5994"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-1585da6a5994" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-adc80170a8c9"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-adc80170a8c9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4726ef7577b8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-4726ef7577b8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-64e7ec163194"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-64e7ec163194" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1829ffaf7460"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-1829ffaf7460" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bdb16c26d120"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-bdb16c26d120" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ae340fae26ec"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-ae340fae26ec" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ae404c959bcb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-ae404c959bcb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e371489c472f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-e371489c472f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-143afffdbbc7"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-143afffdbbc7" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 4</li><li>.item 6</li><li>.item 9</li><li>.item 13</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vrl-rtl-htb.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>rtl-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vrl-rtl-htb.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>rtl-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vrl-rtl-htb.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vrl-<wbr>rtl-<wbr>htb.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-91a5bd2eae5f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-91a5bd2eae5f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-22942612a981"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-22942612a981" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-764e61d04246"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-764e61d04246" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-57d530a1e451"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-57d530a1e451" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0e6b9ce7586c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-0e6b9ce7586c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e76e11af2498"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-e76e11af2498" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cd3d45a35c59"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-cd3d45a35c59" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c1a685978a1b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-c1a685978a1b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6f4f804c866f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-6f4f804c866f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-23b2dcff3f67"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-23b2dcff3f67" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 3</li><li>.item 4</li><li>.item 6</li><li>.item 11</li><li>.item 12</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vrl-rtl-vlr.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>rtl-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vrl-rtl-vlr.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>rtl-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vrl-rtl-vlr.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vrl-<wbr>rtl-<wbr>vlr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-288c16e743f0"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-288c16e743f0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fe55f7810973"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-fe55f7810973" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6761b2161d27"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-6761b2161d27" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c4eb50958209"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-c4eb50958209" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-eec02d683571"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-eec02d683571" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a4f5ac1da3d8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-a4f5ac1da3d8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-50449ead6f2f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-50449ead6f2f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-44a01c36b569"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-44a01c36b569" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d3a8a24b2687"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-d3a8a24b2687" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e05591264a0d"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-e05591264a0d" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 3</li><li>.item 4</li><li>.item 6</li><li>.item 11</li><li>.item 13</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="justify-self-vrl-rtl-vrl.html" data-gate="partial" data-pass="6" data-of="16" data-failed="10"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>rtl-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>6</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="justify-self-vrl-rtl-vrl.html" data-gate="clean" data-pass="16" data-of="16" data-failed="0"><summary><span class="tf-name"><code>justify-<wbr>self-<wbr>vrl-<wbr>rtl-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>16</b> / 16<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/justify-self-vrl-rtl-vrl.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>justify-<wbr>self-<wbr>vrl-<wbr>rtl-<wbr>vrl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ce222d540bbb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-ce222d540bbb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-15c7327596ba"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-15c7327596ba" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1d700fe8feb9"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: self-end;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-1d700fe8feb9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e2143cd81aa1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-e2143cd81aa1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1ba4c42783ae"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-1ba4c42783ae" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6f56bc340992"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-6f56bc340992" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-52ee199b8f1a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: center;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 10 but got 0</pre></details><a class="self" href="#s-52ee199b8f1a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c5a861c459ec"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: self-start;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-c5a861c459ec" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f1bb14d53e0b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: right;&quot; data-expected-height=&quot;20&quot; data-offset-y=&quot;20&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected 20 but got 0</pre></details><a class="self" href="#s-f1bb14d53e0b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5e9bdd550e39"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item rtl&quot; style=&quot;justify-self: stretch;&quot; data-expected-height=&quot;40&quot; data-offset-y=&quot;0&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-height expected 40 but got 20</pre></details><a class="self" href="#s-5e9bdd550e39" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.item 3</li><li>.item 4</li><li>.item 6</li><li>.item 11</li><li>.item 13</li><li>.item 14</li></ol></details>
+<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="safe-justify-self-htb.html" data-gate="partial" data-pass="12" data-of="24" data-failed="12"><summary><span class="tf-name"><code>safe-<wbr>justify-<wbr>self-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>12</b> / 24<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">12</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="safe-justify-self-htb.html" data-gate="clean" data-pass="24" data-of="24" data-failed="0"><summary><span class="tf-name"><code>safe-<wbr>justify-<wbr>self-<wbr>htb.<wbr>html</code></span><span class="tf-n"><b>24</b> / 24<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/safe-justify-self-htb.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>safe-<wbr>justify-<wbr>self-<wbr>htb.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ff807c18f65c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: horizontal-tb; direction: ltr;&quot; data-offset-x=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected -10 but got 0</pre></details><a class="self" href="#s-ff807c18f65c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-626fd81303ce"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: horizontal-tb; direction: rtl;&quot; data-offset-x=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected -10 but got 0</pre></details><a class="self" href="#s-626fd81303ce" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8a232df72b3c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: veritcal-rl; direction: ltr;&quot; data-offset-x=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected -10 but got 0</pre></details><a class="self" href="#s-8a232df72b3c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4e9c447ca878"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-rl; direction: rtl;&quot; data-offset-x=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected -10 but got 0</pre></details><a class="self" href="#s-4e9c447ca878" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-22cc3b3a56d2"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-lr; direction: ltr;&quot; data-offset-x=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected -10 but got 0</pre></details><a class="self" href="#s-22cc3b3a56d2" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a960b9aadb25"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-lr; direction: rtl;&quot; data-offset-x=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetLeft expected -10 but got 0</pre></details><a class="self" href="#s-a960b9aadb25" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e610e9541ac0"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 19</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: horizontal-tb; direction: ltr;&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-offsetLeft expected 0 but got -10</pre></details><a class="self" href="#s-e610e9541ac0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-766c89b89b7f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 20</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: horizontal-tb; direction: rtl;&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-offsetLeft expected 0 but got -10</pre></details><a class="self" href="#s-766c89b89b7f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-958a975fdf50"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 21</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: veritcal-rl; direction: ltr;&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-offsetLeft expected 0 but got -10</pre></details><a class="self" href="#s-958a975fdf50" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7c8877948ac4"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 22</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-rl; direction: rtl;&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-offsetLeft expected 0 but got -10</pre></details><a class="self" href="#s-7c8877948ac4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-43b0213e7aa8"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 23</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-lr; direction: ltr;&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-offsetLeft expected 0 but got -10</pre></details><a class="self" href="#s-43b0213e7aa8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-270709d8fa43"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 24</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-lr; direction: rtl;&quot; data-offset-x=&quot;0&quot;&gt;&lt;/div&gt;
-offsetLeft expected 0 but got -10</pre></details><a class="self" href="#s-270709d8fa43" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li><li>.item 17</li><li>.item 18</li></ol></details>
+<details class="passing"><summary>24 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li><li>.item 17</li><li>.item 18</li><li>.item 19</li><li>.item 20</li><li>.item 21</li><li>.item 22</li><li>.item 23</li><li>.item 24</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="safe-justify-self-vlr.html" data-gate="partial" data-pass="12" data-of="24" data-failed="12"><summary><span class="tf-name"><code>safe-<wbr>justify-<wbr>self-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>12</b> / 24<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">12</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="safe-justify-self-vlr.html" data-gate="clean" data-pass="24" data-of="24" data-failed="0"><summary><span class="tf-name"><code>safe-<wbr>justify-<wbr>self-<wbr>vlr.<wbr>html</code></span><span class="tf-n"><b>24</b> / 24<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/safe-justify-self-vlr.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>safe-<wbr>justify-<wbr>self-<wbr>vlr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-7da94ff198d1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: horizontal-tb; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-7da94ff198d1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-43ed150b0b11"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: horizontal-tb; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-43ed150b0b11" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-486244481e37"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: veritcal-rl; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-486244481e37" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0b7a7e99cc7b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-rl; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-0b7a7e99cc7b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fe583ccbffeb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-lr; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-fe583ccbffeb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b38cf448705a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-lr; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-b38cf448705a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3e42b632947c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: horizontal-tb; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-3e42b632947c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4ede45e08f26"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: horizontal-tb; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-4ede45e08f26" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c0073bc7794d"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: veritcal-rl; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-c0073bc7794d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3e7a59d429cb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: vertical-rl; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-3e7a59d429cb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f1e8df4b3899"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 17</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: vertical-lr; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-f1e8df4b3899" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5f3e406628d4"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 18</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: vertical-lr; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-5f3e406628d4" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 19</li><li>.item 20</li><li>.item 21</li><li>.item 22</li><li>.item 23</li><li>.item 24</li></ol></details>
+<details class="passing"><summary>24 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li><li>.item 17</li><li>.item 18</li><li>.item 19</li><li>.item 20</li><li>.item 21</li><li>.item 22</li><li>.item 23</li><li>.item 24</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="safe-justify-self-vrl.html" data-gate="partial" data-pass="12" data-of="24" data-failed="12"><summary><span class="tf-name"><code>safe-<wbr>justify-<wbr>self-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>12</b> / 24<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">12</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="safe-justify-self-vrl.html" data-gate="clean" data-pass="24" data-of="24" data-failed="0"><summary><span class="tf-name"><code>safe-<wbr>justify-<wbr>self-<wbr>vrl.<wbr>html</code></span><span class="tf-n"><b>24</b> / 24<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-align/blocks/safe-justify-self-vrl.html"><code>css/<wbr>css-<wbr>align/<wbr>blocks/<wbr>safe-<wbr>justify-<wbr>self-<wbr>vrl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-af71b774ce9e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: horizontal-tb; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-af71b774ce9e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fe5e4a47be51"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: horizontal-tb; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-fe5e4a47be51" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-db4010f99593"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: veritcal-rl; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-db4010f99593" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cf9a7a8ad8a6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-rl; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-cf9a7a8ad8a6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7c37d58548b1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-lr; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-7c37d58548b1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e6eba315d4d1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;container&quot;&gt;
-  &lt;div class=&quot;item unsafe&quot; style=&quot;writing-mode: vertical-lr; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-e6eba315d4d1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3750448d85bb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 13</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: horizontal-tb; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-3750448d85bb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e76b3157cd6f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: horizontal-tb; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-e76b3157cd6f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-901eb36d94cb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 15</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: veritcal-rl; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-901eb36d94cb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bfe7459855eb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 16</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: vertical-rl; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-bfe7459855eb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8f0e5b6caf0b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 17</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: vertical-lr; direction: ltr;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-8f0e5b6caf0b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6ebdb3582808"><details><summary><span class="mark">FAIL</span><span class="sub-name">.item 18</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;item safe&quot; style=&quot;writing-mode: vertical-lr; direction: rtl;&quot; data-offset-y=&quot;-10&quot;&gt;&lt;/div&gt;
-offsetTop expected -10 but got 0</pre></details><a class="self" href="#s-6ebdb3582808" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 19</li><li>.item 20</li><li>.item 21</li><li>.item 22</li><li>.item 23</li><li>.item 24</li></ol></details>
+<details class="passing"><summary>24 passing subtests</summary><ol class="pass-list"><li>.item 1</li><li>.item 2</li><li>.item 3</li><li>.item 4</li><li>.item 5</li><li>.item 6</li><li>.item 7</li><li>.item 8</li><li>.item 9</li><li>.item 10</li><li>.item 11</li><li>.item 12</li><li>.item 13</li><li>.item 14</li><li>.item 15</li><li>.item 16</li><li>.item 17</li><li>.item 18</li><li>.item 19</li><li>.item 20</li><li>.item 21</li><li>.item 22</li><li>.item 23</li><li>.item 24</li></ol></details>
 </div>
 </div>
 </details>

@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>selectors/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.75</span><code>css/<wbr>selectors/</code></h1>
 <div class="figures" role="group" aria-label="css/selectors/">
-<p class="figures-main"><span class="fg-pass">6,114</span><span class="fg-of"> / 6,148</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>17</dd></div><div><dt>Timed out</dt><dd>8</dd></div><div><dt>Not run</dt><dd>9</dd></div><div><dt>Test files</dt><dd>480</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">6,115</span><span class="fg-of"> / 6,148</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>16</dd></div><div><dt>Timed out</dt><dd>8</dd></div><div><dt>Not run</dt><dd>9</dd></div><div><dt>Test files</dt><dd>480</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>4,906</b> / 5,910 WPT subtests passing on the same files, <span class="blk">21 blocking</span>, <span class="quiet">240 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/selectors/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">480 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="459 clean, 13 with failures, 0 blocking, 0 with no subtests, 0 not run, 8 exempt, of 480 files"><span class="m-clean" style="width:95.625%"></span><span class="m-partial" style="width:2.708%"></span><span class="m-exempt" style="width:1.667%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>459</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>13</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>8</dd></div></dl>
+<div class="meter" role="img" aria-label="460 clean, 12 with failures, 0 blocking, 0 with no subtests, 0 not run, 8 exempt, of 480 files"><span class="m-clean" style="width:95.833%"></span><span class="m-partial" style="width:2.500%"></span><span class="m-exempt" style="width:1.667%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>460</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>12</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>8</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -609,18 +609,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="focus-visible-020.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="1" data-ref-of="2"><summary><span class="tf-name"><code>focus-<wbr>visible-<wbr>020.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="focus-visible-020.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0" data-ref-pass="1" data-ref-of="2"><summary><span class="tf-name"><code>focus-<wbr>visible-<wbr>020.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 2</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-partial">With failures</span> <b>1</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/selectors/focus-visible-020.html"><code>css/<wbr>selectors/<wbr>focus-<wbr>visible-<wbr>020.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-aab76df50363"><details><summary><span class="mark">FAIL</span><span class="sub-name">:focus-visible doesn&#39;t match on ShadowRoot</span></summary><pre class="msg">assert_not_equals: backgroundColor for DIV#host should NOT be red got disallowed value &quot;rgb(255, 0, 0)&quot;</pre></details><a class="self" href="#s-aab76df50363" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>&quot;:focus-visible&quot; should be a valid selector</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>&quot;:focus-visible&quot; should be a valid selector</li><li>:focus-visible doesn&#39;t match on ShadowRoot</li></ol></details>
 </div>
 </div>
 </details>

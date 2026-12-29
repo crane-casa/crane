@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>css-<wbr>scroll-<wbr>snap/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.48</span><code>css/<wbr>css-<wbr>scroll-<wbr>snap/</code></h1>
 <div class="figures" role="group" aria-label="css/css-scroll-snap/">
-<p class="figures-main"><span class="fg-pass">727</span><span class="fg-of"> / 745</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>18</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>140</dd></div><div class="blk"><dt>Blocking files</dt><dd>2</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">734</span><span class="fg-of"> / 745</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>11</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>140</dd></div><div class="blk"><dt>Blocking files</dt><dd>1</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>447</b> / 447 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">111 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-scroll-snap/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">140 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="133 clean, 5 with failures, 2 blocking, 0 with no subtests, 0 not run, of 140 files"><span class="m-clean" style="width:95.000%"></span><span class="m-partial" style="width:3.571%"></span><span class="m-blocking" style="width:1.429%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>133</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>5</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>2</dd></div><p class="kinds"><b>2</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="135 clean, 4 with failures, 1 blocking, 0 with no subtests, 0 not run, of 140 files"><span class="m-clean" style="width:96.429%"></span><span class="m-partial" style="width:2.857%"></span><span class="m-blocking" style="width:0.714%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>135</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>1</dd></div><p class="kinds"><b>1</b> NONE-PASSED</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -603,23 +603,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="snap-inline-block.html" data-gate="partial" data-pass="2" data-of="8" data-failed="6"><summary><span class="tf-name"><code>snap-<wbr>inline-<wbr>block.<wbr>html</code></span><span class="tf-n"><b>2</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="snap-inline-block.html" data-gate="clean" data-pass="8" data-of="8" data-failed="0"><summary><span class="tf-name"><code>snap-<wbr>inline-<wbr>block.<wbr>html</code></span><span class="tf-n"><b>8</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-scroll-snap/snap-inline-block.html"><code>css/<wbr>css-<wbr>scroll-<wbr>snap/<wbr>snap-<wbr>inline-<wbr>block.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ee5cdb58b831"><details><summary><span class="mark">FAIL</span><span class="sub-name">Snaps correctly for vertical-rl writing mode with &#39;scroll-snap-align: end start&#39; alignment</span></summary><pre class="msg">assert_equals: aligns correctly on x expected -300 but got 0</pre></details><a class="self" href="#s-ee5cdb58b831" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0eff2bdd0a37"><details><summary><span class="mark">FAIL</span><span class="sub-name">Snaps correctly for horizontal-tb writing mode with &#39;scroll-snap-align: start end&#39; alignment</span></summary><pre class="msg">assert_equals: aligns correctly on x expected 100 but got 0</pre></details><a class="self" href="#s-0eff2bdd0a37" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3dc96de1187e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Snaps correctly for vertical-lr writing mode with &#39;scroll-snap-align: start end&#39; alignment</span></summary><pre class="msg">assert_equals: aligns correctly on x expected 300 but got 0</pre></details><a class="self" href="#s-3dc96de1187e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-56ce3be2a052"><details><summary><span class="mark">FAIL</span><span class="sub-name">Snaps correctly for vertical-rl writing mode with &#39;scroll-snap-align: start end&#39; alignment</span></summary><pre class="msg">assert_equals: aligns correctly on x expected -500 but got 0</pre></details><a class="self" href="#s-56ce3be2a052" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-538269bc370e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Snaps correctly for &#39;direction: rtl&#39; with &#39;scroll-snap-align: end start&#39; alignment</span></summary><pre class="msg">assert_equals: aligns correctly on x expected -500 but got 0</pre></details><a class="self" href="#s-538269bc370e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-478d6847b890"><details><summary><span class="mark">FAIL</span><span class="sub-name">Snaps correctly for &#39;direction: rtl&#39; with &#39;scroll-snap-align: start end&#39; alignment</span></summary><pre class="msg">assert_equals: aligns correctly on x expected -300 but got 0</pre></details><a class="self" href="#s-478d6847b890" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Snaps correctly for horizontal-tb writing mode with &#39;scroll-snap-align: end start&#39; alignment</li><li>Snaps correctly for vertical-lr writing mode with &#39;scroll-snap-align: end start&#39; alignment</li></ol></details>
+<details class="passing"><summary>8 passing subtests</summary><ol class="pass-list"><li>Snaps correctly for horizontal-tb writing mode with &#39;scroll-snap-align: end start&#39; alignment</li><li>Snaps correctly for vertical-lr writing mode with &#39;scroll-snap-align: end start&#39; alignment</li><li>Snaps correctly for vertical-rl writing mode with &#39;scroll-snap-align: end start&#39; alignment</li><li>Snaps correctly for horizontal-tb writing mode with &#39;scroll-snap-align: start end&#39; alignment</li><li>Snaps correctly for vertical-lr writing mode with &#39;scroll-snap-align: start end&#39; alignment</li><li>Snaps correctly for vertical-rl writing mode with &#39;scroll-snap-align: start end&#39; alignment</li><li>Snaps correctly for &#39;direction: rtl&#39; with &#39;scroll-snap-align: end start&#39; alignment</li><li>Snaps correctly for &#39;direction: rtl&#39; with &#39;scroll-snap-align: start end&#39; alignment</li></ol></details>
 </div>
 </div>
 </details>
@@ -863,17 +855,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="unreachable-snap-positions-004.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>unreachable-<wbr>snap-<wbr>positions-<wbr>004.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="unreachable-snap-positions-004.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>unreachable-<wbr>snap-<wbr>positions-<wbr>004.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-scroll-snap/unreachable-snap-positions-004.html"><code>css/<wbr>css-<wbr>scroll-<wbr>snap/<wbr>unreachable-<wbr>snap-<wbr>positions-<wbr>004.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-b5f0884a9fc3"><details><summary><span class="mark">FAIL</span><span class="sub-name">Snaps to the positions defined by the element as much as possible</span></summary><pre class="msg">assert_equals: expected 10 but got 0</pre></details><a class="self" href="#s-b5f0884a9fc3" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Snaps to the positions defined by the element as much as possible</li></ol></details>
 </div>
 </div>
 </details>

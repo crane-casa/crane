@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>css-<wbr>tables/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.55</span><code>css/<wbr>css-<wbr>tables/</code></h1>
 <div class="figures" role="group" aria-label="css/css-tables/">
-<p class="figures-main"><span class="fg-pass">574</span><span class="fg-of"> / 605</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>31</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>157</dd></div><div class="blk"><dt>Blocking files</dt><dd>4</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">583</span><span class="fg-of"> / 605</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>22</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>157</dd></div><div class="blk"><dt>Blocking files</dt><dd>1</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>164</b> / 166 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">139 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-tables/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">157 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="146 clean, 7 with failures, 4 blocking, 0 with no subtests, 0 not run, of 157 files"><span class="m-clean" style="width:92.994%"></span><span class="m-partial" style="width:4.459%"></span><span class="m-blocking" style="width:2.548%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>146</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>7</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>4</dd></div><p class="kinds"><b>4</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="151 clean, 5 with failures, 1 blocking, 0 with no subtests, 0 not run, of 157 files"><span class="m-clean" style="width:96.178%"></span><span class="m-partial" style="width:3.185%"></span><span class="m-blocking" style="width:0.637%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>151</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>5</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>1</dd></div><p class="kinds"><b>1</b> NONE-PASSED</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -43,7 +43,7 @@
 <tr><th scope="row"><a href="../../css/css-tables/crashtests/"><code>crashtests/</code></a></th><td class="n" data-v="0" data-of="0"><span class="quiet">none reported</span></td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="33">33</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:100.000%"></span></span></span></td></tr>
 <tr><th scope="row"><a href="../../css/css-tables/height-distribution/"><code>height-<wbr>distribution/</code></a></th><td class="n" data-v="19" data-of="20"><b>19</b> / 20</td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="5">5</td><td data-v="1"><span class="tally"><span class="blk">1 blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:80.000%"></span><span class="m-blocking" style="width:20.000%"></span></span></span></td></tr>
 <tr><th scope="row"><a href="../../css/css-tables/parsing/"><code>parsing/</code></a></th><td class="n" data-v="40" data-of="40"><b>40</b> / 40</td><td class="n" data-v="38" data-of="40"><b>38</b> / 40</td><td class="n" data-v="15">15</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:100.000%"></span></span></span></td></tr>
-<tr><th scope="row"><a href="../../css/css-tables/width-distribution/"><code>width-<wbr>distribution/</code></a></th><td class="n" data-v="34" data-of="35"><b>34</b> / 35</td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="15">15</td><td data-v="1"><span class="tally"><span class="blk">1 blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:93.333%"></span><span class="m-blocking" style="width:6.667%"></span></span></span></td></tr>
+<tr><th scope="row"><a href="../../css/css-tables/width-distribution/"><code>width-<wbr>distribution/</code></a></th><td class="n" data-v="35" data-of="35"><b>35</b> / 35</td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="15">15</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:100.000%"></span></span></span></td></tr>
 </tbody>
 </table>
 <div class="tf-list has-ref">
@@ -86,35 +86,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="absolute-tables-003.html" data-gate="partial" data-pass="2" data-of="4" data-failed="2"><summary><span class="tf-name"><code>absolute-<wbr>tables-<wbr>003.<wbr>html</code></span><span class="tf-n"><b>2</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="absolute-tables-003.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>absolute-<wbr>tables-<wbr>003.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-tables/absolute-tables-003.html"><code>css/<wbr>css-<wbr>tables/<wbr>absolute-<wbr>tables-<wbr>003.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ab93745e45e7"><details><summary><span class="mark">FAIL</span><span class="sub-name">.table 3</span></summary><pre class="msg">assert_equals: 
-&lt;table class=&quot;table vertical&quot; data-expected-width=&quot;108&quot; data-offset-x=&quot;92&quot;&gt;
-    &lt;tbody&gt;&lt;tr&gt;
-      &lt;td class=&quot;cell&quot; data-expected-width=&quot;104&quot;&gt;
-        &lt;div&gt;&lt;/div&gt;
-      &lt;/td&gt;
-    &lt;/tr&gt;
-  &lt;/tbody&gt;&lt;/table&gt;
-width expected 108 but got 50</pre></details><a class="self" href="#s-ab93745e45e7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-dab9c5f27ecc"><details><summary><span class="mark">FAIL</span><span class="sub-name">.table 4</span></summary><pre class="msg">assert_equals: 
-&lt;table class=&quot;table vertical&quot; data-expected-width=&quot;108&quot; data-offset-x=&quot;92&quot;&gt;
-    &lt;tbody&gt;&lt;tr&gt;
-      &lt;td class=&quot;cell&quot; data-expected-width=&quot;104&quot;&gt;
-        &lt;div&gt;&lt;/div&gt;
-      &lt;/td&gt;
-    &lt;/tr&gt;
-  &lt;/tbody&gt;&lt;/table&gt;
-width expected 108 but got 50</pre></details><a class="self" href="#s-dab9c5f27ecc" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.table 1</li><li>.table 2</li></ol></details>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>.table 1</li><li>.table 2</li><li>.table 3</li><li>.table 4</li></ol></details>
 </div>
 </div>
 </details>
@@ -130,35 +110,15 @@ width expected 108 but got 50</pre></details><a class="self" href="#s-dab9c5f27e
 </div>
 </div>
 </details>
-<details class="tf" id="absolute-tables-005.html" data-gate="partial" data-pass="2" data-of="4" data-failed="2"><summary><span class="tf-name"><code>absolute-<wbr>tables-<wbr>005.<wbr>html</code></span><span class="tf-n"><b>2</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="absolute-tables-005.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>absolute-<wbr>tables-<wbr>005.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-tables/absolute-tables-005.html"><code>css/<wbr>css-<wbr>tables/<wbr>absolute-<wbr>tables-<wbr>005.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-e235b3334bcc"><details><summary><span class="mark">FAIL</span><span class="sub-name">.table 3</span></summary><pre class="msg">assert_equals: 
-&lt;table class=&quot;table vertical&quot; data-expected-width=&quot;8&quot; data-expected-height=&quot;50&quot; data-offset-x=&quot;192&quot;&gt;
-    &lt;tbody&gt;&lt;tr&gt;
-      &lt;td class=&quot;cell&quot;&gt;
-        &lt;div&gt;&lt;/div&gt;
-      &lt;/td&gt;
-    &lt;/tr&gt;
-  &lt;/tbody&gt;&lt;/table&gt;
-height expected 50 but got 108</pre></details><a class="self" href="#s-e235b3334bcc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e97d3cde7789"><details><summary><span class="mark">FAIL</span><span class="sub-name">.table 4</span></summary><pre class="msg">assert_equals: 
-&lt;table class=&quot;table vertical&quot; data-expected-width=&quot;8&quot; data-expected-height=&quot;50&quot; data-offset-x=&quot;192&quot;&gt;
-    &lt;tbody&gt;&lt;tr&gt;
-      &lt;td class=&quot;cell&quot;&gt;
-        &lt;div&gt;&lt;/div&gt;
-      &lt;/td&gt;
-    &lt;/tr&gt;
-  &lt;/tbody&gt;&lt;/table&gt;
-height expected 50 but got 108</pre></details><a class="self" href="#s-e97d3cde7789" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.table 1</li><li>.table 2</li></ol></details>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>.table 1</li><li>.table 2</li><li>.table 3</li><li>.table 4</li></ol></details>
 </div>
 </div>
 </details>
@@ -286,18 +246,15 @@ height expected 50 but got 108</pre></details><a class="self" href="#s-e97d3cde7
 </div>
 </div>
 </details>
-<details class="tf" id="caption-orthogonal-margin-in-table-block-axis.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>caption-<wbr>orthogonal-<wbr>margin-<wbr>in-<wbr>table-<wbr>block-<wbr>axis.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="caption-orthogonal-margin-in-table-block-axis.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>caption-<wbr>orthogonal-<wbr>margin-<wbr>in-<wbr>table-<wbr>block-<wbr>axis.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-tables/caption-orthogonal-margin-in-table-block-axis.html"><code>css/<wbr>css-<wbr>tables/<wbr>caption-<wbr>orthogonal-<wbr>margin-<wbr>in-<wbr>table-<wbr>block-<wbr>axis.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-1e269c5dbe36"><details><summary><span class="mark">FAIL</span><span class="sub-name">A caption in the table&#39;s writing mode adds its horizontal margins to the table&#39;s block size</span></summary><pre class="msg">assert_equals: expected 80 but got 40</pre></details><a class="self" href="#s-1e269c5dbe36" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1af1ee7aa12f"><details><summary><span class="mark">FAIL</span><span class="sub-name">A caption in an orthogonal writing mode adds its horizontal margins to the table&#39;s block size</span></summary><pre class="msg">assert_equals: expected 80 but got 40</pre></details><a class="self" href="#s-1af1ee7aa12f" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>A caption in the table&#39;s writing mode adds its horizontal margins to the table&#39;s block size</li><li>A caption in an orthogonal writing mode adds its horizontal margins to the table&#39;s block size</li></ol></details>
 </div>
 </div>
 </details>
@@ -313,18 +270,15 @@ height expected 50 but got 108</pre></details><a class="self" href="#s-e97d3cde7
 </div>
 </div>
 </details>
-<details class="tf" id="caption-writing-mode-001.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>caption-<wbr>writing-<wbr>mode-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="caption-writing-mode-001.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>caption-<wbr>writing-<wbr>mode-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-tables/caption-writing-mode-001.html"><code>css/<wbr>css-<wbr>tables/<wbr>caption-<wbr>writing-<wbr>mode-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-a7a9683c725f"><details><summary><span class="mark">FAIL</span><span class="sub-name">Caption percent margins are resolved against table&#39;s height for vertical-lr tables</span></summary><pre class="msg">assert_equals: expected &quot;40px&quot; but got &quot;60px&quot;</pre></details><a class="self" href="#s-a7a9683c725f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-266582910b0d"><details><summary><span class="mark">FAIL</span><span class="sub-name">Caption with auto top/bottom margins is centered vertically for vertical-lr tables</span></summary><pre class="msg">assert_equals: expected &quot;75px&quot; but got &quot;0px&quot;</pre></details><a class="self" href="#s-266582910b0d" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Caption percent margins are resolved against table&#39;s height for vertical-lr tables</li><li>Caption with auto top/bottom margins is centered vertically for vertical-lr tables</li></ol></details>
 </div>
 </div>
 </details>

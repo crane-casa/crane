@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../../">Crane WPT results</a></li><li><a href="../../../../css/"><code>css/</code></a></li><li><a href="../../../../css/css-grid/"><code>css-<wbr>grid/</code></a></li><li><a href="../../../../css/css-grid/alignment/"><code>alignment/</code></a></li><li aria-current="page"><code>self-<wbr>baseline/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>grid/<wbr>alignment/<wbr>self-<wbr>baseline/</code></h1>
 <div class="figures" role="group" aria-label="css/css-grid/alignment/self-baseline/">
-<p class="figures-main"><span class="fg-pass">3</span><span class="fg-of"> / 12</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>9</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>1</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">12</span><span class="fg-of"> / 12</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>1</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">1 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-grid/alignment/self-baseline/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">1 file</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="0 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 1 file"><span class="m-partial" style="width:100.000%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>0</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="1 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 1 file"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>1</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -39,196 +39,15 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="grid-self-baseline-two-dimensional.html" data-gate="partial" data-pass="3" data-of="12" data-failed="9"><summary><span class="tf-name"><code>grid-<wbr>self-<wbr>baseline-<wbr>two-<wbr>dimensional.<wbr>html</code></span><span class="tf-n"><b>3</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="grid-self-baseline-two-dimensional.html" data-gate="clean" data-pass="12" data-of="12" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>self-<wbr>baseline-<wbr>two-<wbr>dimensional.<wbr>html</code></span><span class="tf-n"><b>12</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/alignment/self-baseline/grid-self-baseline-two-dimensional.html"><code>css/<wbr>css-<wbr>grid/<wbr>alignment/<wbr>self-<wbr>baseline/<wbr>grid-<wbr>self-<wbr>baseline-<wbr>two-<wbr>dimensional.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-581345983cb7"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content itemsBaseline&quot;&gt;
-        &lt;span class=&quot;firstRowFirstColumn verticalLR font20&quot; data-offset-x=&quot;25&quot; data-offset-y=&quot;30&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowSecondColumn horizontalTB font30 extraTopPadding&quot; data-offset-x=&quot;126&quot; data-offset-y=&quot;17&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowThirdColumn verticalLR font40 extraLeftPadding&quot; data-offset-x=&quot;224&quot; data-offset-y=&quot;10&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;324&quot; data-offset-y=&quot;17&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFirstColumn verticalLR font30 extraTopPadding&quot; data-offset-x=&quot;23&quot; data-offset-y=&quot;114&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowSecondColumn horizontalTB font40&quot; data-offset-x=&quot;126&quot; data-offset-y=&quot;151&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowThirdColumn verticalLR font20&quot; data-offset-x=&quot;250&quot; data-offset-y=&quot;148&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;324&quot; data-offset-y=&quot;135&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFirstColumn verticalLR font60&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;235&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowSecondColumn horizontalTB font20&quot; data-offset-x=&quot;126&quot; data-offset-y=&quot;294&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowThirdColumn verticalLR font40 extraBottomPadding&quot; data-offset-x=&quot;246&quot; data-offset-y=&quot;232&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFourthColumn horizontalTB font30 extraTopPadding&quot; data-offset-x=&quot;324&quot; data-offset-y=&quot;262&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFirstColumn verticalLR font40 extraRightPadding&quot; data-offset-x=&quot;21&quot; data-offset-y=&quot;353&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowSecondColumn horizontalTB font60 extraBottomPadding&quot; data-offset-x=&quot;126&quot; data-offset-y=&quot;360&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowThirdColumn verticalLR font30&quot; data-offset-x=&quot;248&quot; data-offset-y=&quot;363&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFourthColumn horizontalTB font20&quot; data-offset-x=&quot;324&quot; data-offset-y=&quot;392&quot;&gt;A&lt;/span&gt;
-    &lt;/div&gt;
-offsetLeft expected 25 but got 17</pre></details><a class="self" href="#s-581345983cb7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-62d7cff084e6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 3</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content itemsBaseline&quot;&gt;
-        &lt;span class=&quot;firstRowFirstColumn verticalLR font20 extraLeftPadding&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;30&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowSecondColumn horizontalTB font30&quot; data-offset-x=&quot;149&quot; data-offset-y=&quot;41&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowThirdColumn verticalLR font40 extraRightPadding&quot; data-offset-x=&quot;217&quot; data-offset-y=&quot;10&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;346&quot; data-offset-y=&quot;17&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFirstColumn horizontalTB font30&quot; data-offset-x=&quot;55&quot; data-offset-y=&quot;188&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowSecondColumn verticalLR font40&quot; data-offset-x=&quot;129&quot; data-offset-y=&quot;157&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowThirdColumn horizontalTB font20&quot; data-offset-x=&quot;237&quot; data-offset-y=&quot;196&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFourthColumn verticalLR font60 extraBottomPadding&quot; data-offset-x=&quot;322&quot; data-offset-y=&quot;114&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFirstColumn verticalLR font60 extraBottomPadding&quot; data-offset-x=&quot;31&quot; data-offset-y=&quot;255&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowThirdColumn verticalLR font40 extraTopPadding&quot; data-offset-x=&quot;217&quot; data-offset-y=&quot;274&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFourthColumn horizontalTB font30&quot; data-offset-x=&quot;149&quot; data-offset-y=&quot;329&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFirstColumn horizontalTB font40&quot; data-offset-x=&quot;346&quot; data-offset-y=&quot;321&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowSecondColumn verticalLR font60&quot; data-offset-x=&quot;31&quot; data-offset-y=&quot;398&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowThirdColumn horizontalTB font30&quot; data-offset-x=&quot;149&quot; data-offset-y=&quot;449&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFourthColumn verticalLR font20&quot; data-offset-x=&quot;221&quot; data-offset-y=&quot;438&quot;&gt;A&lt;/span&gt;
-    &lt;/div&gt;
-offsetLeft expected 149 but got 115</pre></details><a class="self" href="#s-62d7cff084e6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-524115c4df2f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content itemsBaseline verticalLR&quot;&gt;
-        &lt;span class=&quot;firstRowFirstColumn verticalLR font20&quot; data-offset-x=&quot;21&quot; data-offset-y=&quot;73&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowSecondColumn horizontalTB font30 extraTopPadding&quot; data-offset-x=&quot;37&quot; data-offset-y=&quot;130&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowThirdColumn verticalLR font40 extraBottomPadding&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;227&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;37&quot; data-offset-y=&quot;327&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFirstColumn verticalLR font30&quot; data-offset-x=&quot;135&quot; data-offset-y=&quot;63&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowSecondColumn horizontalTB font40&quot; data-offset-x=&quot;153&quot; data-offset-y=&quot;146&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowThirdColumn verticalLR font20&quot; data-offset-x=&quot;137&quot; data-offset-y=&quot;270&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;153&quot; data-offset-y=&quot;327&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFirstColumn verticalLR font60 extraBottomPadding&quot; data-offset-x=&quot;251&quot; data-offset-y=&quot;10&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowSecondColumn horizontalTB font20 extraTopPadding&quot; data-offset-x=&quot;275&quot; data-offset-y=&quot;138&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowThirdColumn verticalLR font40&quot; data-offset-x=&quot;255&quot; data-offset-y=&quot;250&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFourthColumn horizontalTB font30 extraTopPadding&quot; data-offset-x=&quot;275&quot; data-offset-y=&quot;327&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFirstColumn verticalLR font40&quot; data-offset-x=&quot;349&quot; data-offset-y=&quot;53&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowSecondColumn horizontalTB font60&quot; data-offset-x=&quot;369&quot; data-offset-y=&quot;130&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowThirdColumn verticalLR font30&quot; data-offset-x=&quot;351&quot; data-offset-y=&quot;260&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFourthColumn horizontalTB font20&quot; data-offset-x=&quot;369&quot; data-offset-y=&quot;359&quot;&gt;A&lt;/span&gt;
-    &lt;/div&gt;
-offsetLeft expected 21 but got 17</pre></details><a class="self" href="#s-524115c4df2f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9d57cb16d7ad"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content itemsBaseline verticalLR&quot;&gt;
-        &lt;span class=&quot;firstRowFirstColumn verticalLR font20 extraBottomPadding&quot; data-offset-x=&quot;21&quot; data-offset-y=&quot;51&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowSecondColumn horizontalTB font30 extraTopPadding&quot; data-offset-x=&quot;37&quot; data-offset-y=&quot;181&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowThirdColumn verticalLR font40&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;272&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;37&quot; data-offset-y=&quot;418&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFirstColumn horizontalTB font30&quot; data-offset-x=&quot;159&quot; data-offset-y=&quot;85&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowSecondColumn verticalLR font40&quot; data-offset-x=&quot;139&quot; data-offset-y=&quot;174&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowThirdColumn horizontalTB font20 extraBottomPadding&quot; data-offset-x=&quot;159&quot; data-offset-y=&quot;311&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFourthColumn verticalLR font60&quot; data-offset-x=&quot;135&quot; data-offset-y=&quot;391&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFirstColumn verticalLR font60 extraTopPadding&quot; data-offset-x=&quot;233&quot; data-offset-y=&quot;10&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowSecondColumn horizontalTB font20&quot; data-offset-x=&quot;257&quot; data-offset-y=&quot;213&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowThirdColumn verticalLR font40&quot; data-offset-x=&quot;237&quot; data-offset-y=&quot;272&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFourthColumn horizontalTB font30&quot; data-offset-x=&quot;257&quot; data-offset-y=&quot;442&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFirstColumn horizontalTB font40&quot; data-offset-x=&quot;355&quot; data-offset-y=&quot;77&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowSecondColumn verticalLR font60&quot; data-offset-x=&quot;331&quot; data-offset-y=&quot;154&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowThirdColumn horizontalTB font30 extraTopPadding&quot; data-offset-x=&quot;355&quot; data-offset-y=&quot;279&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFourthColumn verticalLR font20&quot; data-offset-x=&quot;339&quot; data-offset-y=&quot;431&quot;&gt;A&lt;/span&gt;
-    &lt;/div&gt;
-offsetLeft expected 21 but got 17</pre></details><a class="self" href="#s-9d57cb16d7ad" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4740bd65bcd3"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content itemsBaseline verticalRL&quot;&gt;
-        &lt;span class=&quot;firstRowFirstColumn horizontalTB font20 extraTopPadding&quot; data-offset-x=&quot;333&quot; data-offset-y=&quot;18&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowSecondColumn horizontalTB font30&quot; data-offset-x=&quot;333&quot; data-offset-y=&quot;155&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowThirdColumn horizontalTB font40&quot; data-offset-x=&quot;333&quot; data-offset-y=&quot;267&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowFourthColumn horizontalTB font60 extraBottomPadding&quot; data-offset-x=&quot;333&quot; data-offset-y=&quot;344&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFirstColumn horizontalTB font30&quot; data-offset-x=&quot;235&quot; data-offset-y=&quot;34&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowSecondColumn horizontalTB font40 extraTopPadding&quot; data-offset-x=&quot;235&quot; data-offset-y=&quot;123&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowThirdColumn horizontalTB font20&quot; data-offset-x=&quot;235&quot; data-offset-y=&quot;283&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;235&quot; data-offset-y=&quot;344&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFirstColumn horizontalTB font60 extraLeftPadding&quot; data-offset-x=&quot;115&quot; data-offset-y=&quot;10&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowSecondColumn horizontalTB font20 extraBottomPadding&quot; data-offset-x=&quot;115&quot; data-offset-y=&quot;163&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowThirdColumn horizontalTB font40 extraTopPadding&quot; data-offset-x=&quot;115&quot; data-offset-y=&quot;243&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFourthColumn horizontalTB font30 extraTopPadding&quot; data-offset-x=&quot;115&quot; data-offset-y=&quot;344&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFirstColumn horizontalTB font40&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;26&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowSecondColumn horizontalTB font60 extraTopPadding&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;107&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowThirdColumn horizontalTB font30&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;275&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFourthColumn horizontalTB font20&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;376&quot;&gt;A&lt;/span&gt;
-    &lt;/div&gt;
-offsetLeft expected 333 but got 373</pre></details><a class="self" href="#s-4740bd65bcd3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4b50e8e57510"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 8</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content itemsBaseline verticalRL&quot;&gt;
-        &lt;span class=&quot;firstRowFirstColumn verticalLR font20&quot; data-offset-x=&quot;315&quot; data-offset-y=&quot;73&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowSecondColumn horizontalTB font30&quot; data-offset-x=&quot;311&quot; data-offset-y=&quot;162&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowThirdColumn verticalLR font40 extraTopPadding&quot; data-offset-x=&quot;311&quot; data-offset-y=&quot;235&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowFourthColumn horizontalTB font60 extraRightPadding&quot; data-offset-x=&quot;311&quot; data-offset-y=&quot;336&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFirstColumn verticalLR font30&quot; data-offset-x=&quot;213&quot; data-offset-y=&quot;63&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowSecondColumn horizontalTB font40 extraTopPadding&quot; data-offset-x=&quot;213&quot; data-offset-y=&quot;130&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowThirdColumn verticalLR font20&quot; data-offset-x=&quot;215&quot; data-offset-y=&quot;279&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;213&quot; data-offset-y=&quot;336&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFirstColumn verticalLR font60 extraBottomPadding&quot; data-offset-x=&quot;115&quot; data-offset-y=&quot;10&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowSecondColumn horizontalTB font20&quot; data-offset-x=&quot;145&quot; data-offset-y=&quot;170&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowThirdColumn verticalLR font40&quot; data-offset-x=&quot;119&quot; data-offset-y=&quot;259&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFourthColumn horizontalTB font30&quot; data-offset-x=&quot;145&quot; data-offset-y=&quot;360&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFirstColumn verticalLR font40 extraTopPadding&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;29&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowSecondColumn horizontalTB font60&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;138&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowThirdColumn verticalLR font30 extraBottomPadding&quot; data-offset-x=&quot;19&quot; data-offset-y=&quot;246&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFourthColumn horizontalTB font20&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;368&quot;&gt;A&lt;/span&gt;
-    &lt;/div&gt;
-offsetLeft expected 315 but got 378</pre></details><a class="self" href="#s-4b50e8e57510" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2dc5bccad959"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content itemsBaseline verticalRL&quot;&gt;
-        &lt;span class=&quot;firstRowFirstColumn verticalLR font20&quot; data-offset-x=&quot;315&quot; data-offset-y=&quot;50&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowSecondColumn horizontalTB font30 extraBottomPadding&quot; data-offset-x=&quot;311&quot; data-offset-y=&quot;202&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowThirdColumn verticalLR font40&quot; data-offset-x=&quot;311&quot; data-offset-y=&quot;292&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;311&quot; data-offset-y=&quot;440&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFirstColumn horizontalTB font30 extraBottomPadding&quot; data-offset-x=&quot;243&quot; data-offset-y=&quot;61&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowSecondColumn verticalLR font40&quot; data-offset-x=&quot;217&quot; data-offset-y=&quot;171&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowThirdColumn horizontalTB font20&quot; data-offset-x=&quot;243&quot; data-offset-y=&quot;331&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFourthColumn verticalLR font60&quot; data-offset-x=&quot;213&quot; data-offset-y=&quot;413&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFirstColumn verticalLR font60&quot; data-offset-x=&quot;115&quot; data-offset-y=&quot;10&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowSecondColumn horizontalTB font20 extraLeftPadding&quot; data-offset-x=&quot;133&quot; data-offset-y=&quot;210&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowThirdColumn verticalLR font40&quot; data-offset-x=&quot;119&quot; data-offset-y=&quot;292&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFourthColumn horizontalTB font30&quot; data-offset-x=&quot;133&quot; data-offset-y=&quot;464&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFirstColumn horizontalTB font40&quot; data-offset-x=&quot;37&quot; data-offset-y=&quot;53&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowSecondColumn verticalLR font60&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;151&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowThirdColumn horizontalTB font30 extraBottomPadding&quot; data-offset-x=&quot;37&quot; data-offset-y=&quot;323&quot;&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFourthColumn verticalLR font20&quot; data-offset-x=&quot;25&quot; data-offset-y=&quot;453&quot;&gt;A&lt;/span&gt;
-    &lt;/div&gt;
-offsetLeft expected 315 but got 351</pre></details><a class="self" href="#s-2dc5bccad959" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c6ad1726167a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 11</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content itemsBaseline&quot;&gt;
-        &lt;span class=&quot;firstRowFirstColumn verticalLR font20 extraLeftPadding&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;30&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowSecondColumn horizontalTB font30 extraBottomPadding&quot; data-offset-x=&quot;189&quot; data-offset-y=&quot;41&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowThirdColumn verticalLR font40&quot; data-offset-x=&quot;287&quot; data-offset-y=&quot;10&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;405&quot; data-offset-y=&quot;17&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFirstColumn verticalLR font30 extraTopPadding&quot; data-offset-x=&quot;37&quot; data-offset-y=&quot;174&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowSecondColumn horizontalTB font40&quot; data-offset-x=&quot;189&quot; data-offset-y=&quot;211&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowThirdColumn verticalLR font20 extraTopPadding&quot; data-offset-x=&quot;291&quot; data-offset-y=&quot;184&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFourthColumn horizontalTB font60 extraLeftPadding&quot; data-offset-x=&quot;405&quot; data-offset-y=&quot;195&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFirstColumn verticalLR font60&quot; data-offset-x=&quot;31&quot; data-offset-y=&quot;352&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowSecondColumn horizontalTB font20 extraTopPadding&quot; data-offset-x=&quot;189&quot; data-offset-y=&quot;387&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowThirdColumn verticalLR font40&quot; data-offset-x=&quot;287&quot; data-offset-y=&quot;372&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFourthColumn horizontalTB font30&quot; data-offset-x=&quot;405&quot; data-offset-y=&quot;403&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFirstColumn verticalLR font40&quot; data-offset-x=&quot;35&quot; data-offset-y=&quot;513&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowSecondColumn horizontalTB font60&quot; data-offset-x=&quot;189&quot; data-offset-y=&quot;520&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowThirdColumn verticalLR font30 extraBottomPadding&quot; data-offset-x=&quot;289&quot; data-offset-y=&quot;500&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFourthColumn horizontalTB font20 extraTopPadding&quot; data-offset-x=&quot;405&quot; data-offset-y=&quot;528&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-    &lt;/div&gt;
-offsetTop expected 30 but got 50</pre></details><a class="self" href="#s-c6ad1726167a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1043bedd62c1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid fit-content itemsBaseline&quot;&gt;
-        &lt;span class=&quot;firstRowFirstColumn verticalLR font20 extraTopPadding&quot; data-offset-x=&quot;25&quot; data-offset-y=&quot;10&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowSecondColumn horizontalTB font30 extraBottomPadding&quot; data-offset-x=&quot;199&quot; data-offset-y=&quot;45&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowThirdColumn verticalLR font40&quot; data-offset-x=&quot;355&quot; data-offset-y=&quot;14&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;firstRowFourthColumn horizontalTB font60&quot; data-offset-x=&quot;497&quot; data-offset-y=&quot;21&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFirstColumn horizontalTB font30&quot; data-offset-x=&quot;41&quot; data-offset-y=&quot;229&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowSecondColumn verticalLR font40&quot; data-offset-x=&quot;179&quot; data-offset-y=&quot;198&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowThirdColumn horizontalTB font20 extraTopPadding&quot; data-offset-x=&quot;375&quot; data-offset-y=&quot;213&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;secondRowFourthColumn verticalLR font60&quot; data-offset-x=&quot;473&quot; data-offset-y=&quot;178&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFirstColumn verticalLR font60&quot; data-offset-x=&quot;17&quot; data-offset-y=&quot;326&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowSecondColumn horizontalTB font20 extraTopPadding&quot; data-offset-x=&quot;199&quot; data-offset-y=&quot;361&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowThirdColumn verticalLR font40 extraLeftPadding&quot; data-offset-x=&quot;333&quot; data-offset-y=&quot;346&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;thirdRowFourthColumn horizontalTB font30 extraTopPadding&quot; data-offset-x=&quot;497&quot; data-offset-y=&quot;353&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFirstColumn horizontalTB font40&quot; data-offset-x=&quot;41&quot; data-offset-y=&quot;517&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowSecondColumn verticalLR font60&quot; data-offset-x=&quot;175&quot; data-offset-y=&quot;474&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowThirdColumn horizontalTB font30&quot; data-offset-x=&quot;375&quot; data-offset-y=&quot;525&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-        &lt;span class=&quot;fourthRowFourthColumn verticalLR font20&quot; data-offset-x=&quot;481&quot; data-offset-y=&quot;514&quot;&gt;A&lt;br&gt;A&lt;/span&gt;
-    &lt;/div&gt;
-offsetLeft expected 25 but got 17</pre></details><a class="self" href="#s-1043bedd62c1" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 4</li><li>.grid 10</li></ol></details>
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 7</li><li>.grid 8</li><li>.grid 9</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li></ol></details>
 </div>
 </div>
 </details>

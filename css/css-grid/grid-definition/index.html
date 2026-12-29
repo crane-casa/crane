@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-grid/"><code>css-<wbr>grid/</code></a></li><li aria-current="page"><code>grid-<wbr>definition/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>grid/<wbr>grid-<wbr>definition/</code></h1>
 <div class="figures" role="group" aria-label="css/css-grid/grid-definition/">
-<p class="figures-main"><span class="fg-pass">1,141</span><span class="fg-of"> / 1,143</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>52</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">1,143</span><span class="fg-of"> / 1,143</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>52</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">52 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-grid/grid-definition/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">52 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="51 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 52 files"><span class="m-clean" style="width:98.077%"></span><span class="m-partial" style="width:1.923%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>51</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="52 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 52 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>52</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -330,27 +330,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="grid-change-fit-content-argument-001.html" data-gate="partial" data-pass="6" data-of="8" data-failed="2"><summary><span class="tf-name"><code>grid-<wbr>change-<wbr>fit-<wbr>content-<wbr>argument-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>6</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="grid-change-fit-content-argument-001.html" data-gate="clean" data-pass="8" data-of="8" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>change-<wbr>fit-<wbr>content-<wbr>argument-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>8</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/grid-definition/grid-change-fit-content-argument-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>grid-<wbr>definition/<wbr>grid-<wbr>change-<wbr>fit-<wbr>content-<wbr>argument-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-336d5dfbc794"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 6</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2&quot; class=&quot;grid&quot; style=&quot;grid-template-rows: fit-content(100px); grid-template-columns: none;&quot;&gt;
-  &lt;div id=&quot;item2&quot; class=&quot;autoRowAutoColumn verticalLR&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;XXXX XXX XX X X&lt;/div&gt;
-&lt;/div&gt;
-width expected 100 but got 375</pre></details><a class="self" href="#s-336d5dfbc794" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2eec9545325b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 8</span></summary><pre class="msg">assert_equals: 
-&lt;div id=&quot;grid2&quot; class=&quot;grid&quot; style=&quot;grid-template-rows: fit-content(150px); grid-template-columns: none;&quot;&gt;
-  &lt;div id=&quot;item2&quot; class=&quot;autoRowAutoColumn verticalLR&quot; data-expected-width=&quot;75&quot; data-expected-height=&quot;150&quot; data-offset-x=&quot;0&quot; data-offset-y=&quot;0&quot;&gt;XXXX XXX XX X X&lt;/div&gt;
-&lt;/div&gt;
-width expected 75 but got 375</pre></details><a class="self" href="#s-2eec9545325b" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 7</li></ol></details>
+<details class="passing"><summary>8 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 7</li><li>.grid 8</li></ol></details>
 </div>
 </div>
 </details>

@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-values/"><code>css-<wbr>values/</code></a></li><li aria-current="page"><code>tree-<wbr>counting/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/</code></h1>
 <div class="figures" role="group" aria-label="css/css-values/tree-counting/">
-<p class="figures-main"><span class="fg-pass">132</span><span class="fg-of"> / 137</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>5</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>22</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">136</span><span class="fg-of"> / 137</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>1</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>22</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>47</b> / 47 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">21 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-values/tree-counting/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">22 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="19 clean, 3 with failures, 0 blocking, 0 with no subtests, 0 not run, of 22 files"><span class="m-clean" style="width:86.364%"></span><span class="m-partial" style="width:13.636%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>19</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="21 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 22 files"><span class="m-clean" style="width:95.455%"></span><span class="m-partial" style="width:4.545%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>21</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -78,35 +78,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="sibling-function-container-query-invalidation.html" data-gate="partial" data-pass="6" data-of="8" data-failed="2"><summary><span class="tf-name"><code>sibling-<wbr>function-<wbr>container-<wbr>query-<wbr>invalidation.<wbr>html</code></span><span class="tf-n"><b>6</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="sibling-function-container-query-invalidation.html" data-gate="clean" data-pass="8" data-of="8" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>function-<wbr>container-<wbr>query-<wbr>invalidation.<wbr>html</code></span><span class="tf-n"><b>8</b> / 8<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-function-container-query-invalidation.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>function-<wbr>container-<wbr>query-<wbr>invalidation.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-76c23d4bec98"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-index() in @container style() query matching after removal</span></summary><pre class="msg">assert_equals: expected &quot;yes&quot; but got &quot;no&quot;</pre></details><a class="self" href="#s-76c23d4bec98" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8789d28fc8c0"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-count() in @container style() query matching after removal</span></summary><pre class="msg">assert_equals: expected &quot;yes&quot; but got &quot;no&quot;</pre></details><a class="self" href="#s-8789d28fc8c0" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>sibling-index() in @container width query initially not matching</li><li>sibling-count() in @container width query initially not matching</li><li>sibling-index() in @container style() query initially not matching</li><li>sibling-count() in @container style() query initially not matching</li><li>sibling-index() in @container width query matching after removal</li><li>sibling-count() in @container width query matching after removal</li></ol></details>
+<details class="passing"><summary>8 passing subtests</summary><ol class="pass-list"><li>sibling-index() in @container width query initially not matching</li><li>sibling-count() in @container width query initially not matching</li><li>sibling-index() in @container style() query initially not matching</li><li>sibling-count() in @container style() query initially not matching</li><li>sibling-index() in @container width query matching after removal</li><li>sibling-count() in @container width query matching after removal</li><li>sibling-index() in @container style() query matching after removal</li><li>sibling-count() in @container style() query matching after removal</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="sibling-function-container-query.html" data-gate="partial" data-pass="4" data-of="6" data-failed="2"><summary><span class="tf-name"><code>sibling-<wbr>function-<wbr>container-<wbr>query.<wbr>html</code></span><span class="tf-n"><b>4</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="sibling-function-container-query.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>sibling-<wbr>function-<wbr>container-<wbr>query.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-values/tree-counting/sibling-function-container-query.html"><code>css/<wbr>css-<wbr>values/<wbr>tree-<wbr>counting/<wbr>sibling-<wbr>function-<wbr>container-<wbr>query.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-3a31eb54e612"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-index() in @container style() query</span></summary><pre class="msg">assert_equals: expected &quot;yes&quot; but got &quot;no&quot;</pre></details><a class="self" href="#s-3a31eb54e612" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a467acab5df8"><details><summary><span class="mark">FAIL</span><span class="sub-name">sibling-count() in @container style() query</span></summary><pre class="msg">assert_equals: expected &quot;yes&quot; but got &quot;no&quot;</pre></details><a class="self" href="#s-a467acab5df8" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>sibling-index() in @container width query</li><li>sibling-count() in @container width query</li><li>sibling-index() in @container style() query range</li><li>sibling-count() in @container style() query range</li></ol></details>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>sibling-index() in @container width query</li><li>sibling-count() in @container width query</li><li>sibling-index() in @container style() query</li><li>sibling-count() in @container style() query</li><li>sibling-index() in @container style() query range</li><li>sibling-count() in @container style() query range</li></ol></details>
 </div>
 </div>
 </details>

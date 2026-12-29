@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-sizing/"><code>css-<wbr>sizing/</code></a></li><li aria-current="page"><code>contain-<wbr>intrinsic-<wbr>size/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>sizing/<wbr>contain-<wbr>intrinsic-<wbr>size/</code></h1>
 <div class="figures" role="group" aria-label="css/css-sizing/contain-intrinsic-size/">
-<p class="figures-main"><span class="fg-pass">773</span><span class="fg-of"> / 808</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>35</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>31</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">808</span><span class="fg-of"> / 808</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>31</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>88</b> / 88 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">28 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-sizing/contain-intrinsic-size/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">31 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="27 clean, 4 with failures, 0 blocking, 0 with no subtests, 0 not run, of 31 files"><span class="m-clean" style="width:87.097%"></span><span class="m-partial" style="width:12.903%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>27</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="31 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 31 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>31</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -202,18 +202,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="auto-014.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>auto-<wbr>014.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="auto-014.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>auto-<wbr>014.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-sizing/contain-intrinsic-size/auto-014.html"><code>css/<wbr>css-<wbr>sizing/<wbr>contain-<wbr>intrinsic-<wbr>size/<wbr>auto-<wbr>014.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-904162b9bf9a"><details><summary><span class="mark">FAIL</span><span class="sub-name">Multicol test</span></summary><pre class="msg">assert_equals: initial multicolumn clientWidth expected 50 but got 0</pre></details><a class="self" href="#s-904162b9bf9a" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Basic usage</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Basic usage</li><li>Multicol test</li></ol></details>
 </div>
 </div>
 </details>
@@ -277,77 +274,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="contain-intrinsic-size-028.html" data-gate="partial" data-pass="28" data-of="48" data-failed="20"><summary><span class="tf-name"><code>contain-<wbr>intrinsic-<wbr>size-<wbr>028.<wbr>html</code></span><span class="tf-n"><b>28</b> / 48<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">20</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="contain-intrinsic-size-028.html" data-gate="clean" data-pass="48" data-of="48" data-failed="0"><summary><span class="tf-name"><code>contain-<wbr>intrinsic-<wbr>size-<wbr>028.<wbr>html</code></span><span class="tf-n"><b>48</b> / 48<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-028.html"><code>css/<wbr>css-<wbr>sizing/<wbr>contain-<wbr>intrinsic-<wbr>size/<wbr>contain-<wbr>intrinsic-<wbr>size-<wbr>028.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-d218eca666d3"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 13</span></summary><pre class="msg">assert_equals: 
-&lt;img class=&quot;test cis-none vertical&quot; src=&quot;/css/support/60x60-green.png&quot; data-expected-client-width=&quot;60&quot; data-expected-client-height=&quot;0&quot;&gt;
-clientWidth expected 60 but got 0</pre></details><a class="self" href="#s-d218eca666d3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ca9c8c3548cf"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 14</span></summary><pre class="msg">assert_equals: 
-&lt;img class=&quot;test cis-height vertical&quot; src=&quot;/css/support/60x60-green.png&quot; data-expected-client-width=&quot;60&quot; data-expected-client-height=&quot;50&quot;&gt;
-clientWidth expected 60 but got 0</pre></details><a class="self" href="#s-ca9c8c3548cf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-36681d3e94af"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 15</span></summary><pre class="msg">assert_equals: 
-&lt;img class=&quot;test cis-width vertical&quot; src=&quot;/css/support/60x60-green.png&quot; data-expected-client-width=&quot;60&quot; data-expected-client-height=&quot;0&quot;&gt;
-clientWidth expected 60 but got 100</pre></details><a class="self" href="#s-36681d3e94af" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a8ea68af1f3c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 16</span></summary><pre class="msg">assert_equals: 
-&lt;img class=&quot;test cis-both vertical&quot; src=&quot;/css/support/60x60-green.png&quot; data-expected-client-width=&quot;60&quot; data-expected-client-height=&quot;50&quot;&gt;
-clientWidth expected 60 but got 100</pre></details><a class="self" href="#s-a8ea68af1f3c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ce38e65c1dcb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 21</span></summary><pre class="msg">assert_equals: 
-&lt;svg class=&quot;test cis-none vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/svg&gt;
-clientWidth expected 300 but got 0</pre></details><a class="self" href="#s-ce38e65c1dcb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b9f68026a0f7"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 22</span></summary><pre class="msg">assert_equals: 
-&lt;svg class=&quot;test cis-height vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/svg&gt;
-clientWidth expected 300 but got 0</pre></details><a class="self" href="#s-b9f68026a0f7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6ff5a92eef61"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 23</span></summary><pre class="msg">assert_equals: 
-&lt;svg class=&quot;test cis-width vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/svg&gt;
-clientWidth expected 300 but got 100</pre></details><a class="self" href="#s-6ff5a92eef61" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c830e8d8cf7c"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 24</span></summary><pre class="msg">assert_equals: 
-&lt;svg class=&quot;test cis-both vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/svg&gt;
-clientWidth expected 300 but got 100</pre></details><a class="self" href="#s-c830e8d8cf7c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-716522ba5cdf"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 29</span></summary><pre class="msg">assert_equals: 
-&lt;canvas class=&quot;test cis-none vertical&quot; width=&quot;40&quot; height=&quot;20&quot; data-expected-client-width=&quot;40&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/canvas&gt;
-clientWidth expected 40 but got 0</pre></details><a class="self" href="#s-716522ba5cdf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e1c2ea6d4bfc"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 30</span></summary><pre class="msg">assert_equals: 
-&lt;canvas class=&quot;test cis-height vertical&quot; width=&quot;40&quot; height=&quot;20&quot; data-expected-client-width=&quot;40&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/canvas&gt;
-clientWidth expected 40 but got 0</pre></details><a class="self" href="#s-e1c2ea6d4bfc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-269f2c428392"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 31</span></summary><pre class="msg">assert_equals: 
-&lt;canvas class=&quot;test cis-width vertical&quot; width=&quot;40&quot; height=&quot;20&quot; data-expected-client-width=&quot;40&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/canvas&gt;
-clientWidth expected 40 but got 100</pre></details><a class="self" href="#s-269f2c428392" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-06d6dc11fb76"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 32</span></summary><pre class="msg">assert_equals: 
-&lt;canvas class=&quot;test cis-both vertical&quot; width=&quot;40&quot; height=&quot;20&quot; data-expected-client-width=&quot;40&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/canvas&gt;
-clientWidth expected 40 but got 100</pre></details><a class="self" href="#s-06d6dc11fb76" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-50c8eb36cae6"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 37</span></summary><pre class="msg">assert_equals: 
-&lt;iframe class=&quot;test cis-none vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/iframe&gt;
-clientWidth expected 300 but got 0</pre></details><a class="self" href="#s-50c8eb36cae6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7d6a64b26099"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 38</span></summary><pre class="msg">assert_equals: 
-&lt;iframe class=&quot;test cis-height vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/iframe&gt;
-clientWidth expected 300 but got 0</pre></details><a class="self" href="#s-7d6a64b26099" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2bbdad5cc944"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 39</span></summary><pre class="msg">assert_equals: 
-&lt;iframe class=&quot;test cis-width vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/iframe&gt;
-clientWidth expected 300 but got 100</pre></details><a class="self" href="#s-2bbdad5cc944" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3f18063892fb"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 40</span></summary><pre class="msg">assert_equals: 
-&lt;iframe class=&quot;test cis-both vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/iframe&gt;
-clientWidth expected 300 but got 100</pre></details><a class="self" href="#s-3f18063892fb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-55a912a37618"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 45</span></summary><pre class="msg">assert_equals: 
-&lt;video class=&quot;test cis-none vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/video&gt;
-clientWidth expected 300 but got 0</pre></details><a class="self" href="#s-55a912a37618" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-67c8edfd7c8a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 46</span></summary><pre class="msg">assert_equals: 
-&lt;video class=&quot;test cis-height vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/video&gt;
-clientWidth expected 300 but got 0</pre></details><a class="self" href="#s-67c8edfd7c8a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3fd889641363"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 47</span></summary><pre class="msg">assert_equals: 
-&lt;video class=&quot;test cis-width vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/video&gt;
-clientWidth expected 300 but got 100</pre></details><a class="self" href="#s-3fd889641363" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d45a99d4b88a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 48</span></summary><pre class="msg">assert_equals: 
-&lt;video class=&quot;test cis-both vertical&quot; data-expected-client-width=&quot;300&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/video&gt;
-clientWidth expected 300 but got 100</pre></details><a class="self" href="#s-d45a99d4b88a" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>28 passing subtests</summary><ol class="pass-list"><li>.test 1</li><li>.test 2</li><li>.test 3</li><li>.test 4</li><li>.test 5</li><li>.test 6</li><li>.test 7</li><li>.test 8</li><li>.test 9</li><li>.test 10</li><li>.test 11</li><li>.test 12</li><li>.test 17</li><li>.test 18</li><li>.test 19</li><li>.test 20</li><li>.test 25</li><li>.test 26</li><li>.test 27</li><li>.test 28</li><li>.test 33</li><li>.test 34</li><li>.test 35</li><li>.test 36</li><li>.test 41</li><li>.test 42</li><li>.test 43</li><li>.test 44</li></ol></details>
+<details class="passing"><summary>48 passing subtests</summary><ol class="pass-list"><li>.test 1</li><li>.test 2</li><li>.test 3</li><li>.test 4</li><li>.test 5</li><li>.test 6</li><li>.test 7</li><li>.test 8</li><li>.test 9</li><li>.test 10</li><li>.test 11</li><li>.test 12</li><li>.test 13</li><li>.test 14</li><li>.test 15</li><li>.test 16</li><li>.test 17</li><li>.test 18</li><li>.test 19</li><li>.test 20</li><li>.test 21</li><li>.test 22</li><li>.test 23</li><li>.test 24</li><li>.test 25</li><li>.test 26</li><li>.test 27</li><li>.test 28</li><li>.test 29</li><li>.test 30</li><li>.test 31</li><li>.test 32</li><li>.test 33</li><li>.test 34</li><li>.test 35</li><li>.test 36</li><li>.test 37</li><li>.test 38</li><li>.test 39</li><li>.test 40</li><li>.test 41</li><li>.test 42</li><li>.test 43</li><li>.test 44</li><li>.test 45</li><li>.test 46</li><li>.test 47</li><li>.test 48</li></ol></details>
 </div>
 </div>
 </details>
@@ -375,73 +310,27 @@ clientWidth expected 300 but got 100</pre></details><a class="self" href="#s-d45
 </div>
 </div>
 </details>
-<details class="tf" id="contain-intrinsic-size-031.html" data-gate="partial" data-pass="6" data-of="12" data-failed="6"><summary><span class="tf-name"><code>contain-<wbr>intrinsic-<wbr>size-<wbr>031.<wbr>html</code></span><span class="tf-n"><b>6</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="contain-intrinsic-size-031.html" data-gate="clean" data-pass="12" data-of="12" data-failed="0"><summary><span class="tf-name"><code>contain-<wbr>intrinsic-<wbr>size-<wbr>031.<wbr>html</code></span><span class="tf-n"><b>12</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-031.html"><code>css/<wbr>css-<wbr>sizing/<wbr>contain-<wbr>intrinsic-<wbr>size/<wbr>contain-<wbr>intrinsic-<wbr>size-<wbr>031.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-48eac3acb82e"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;test columns-60px-1 cis-none&quot; data-expected-client-width=&quot;60&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/div&gt;
-clientWidth expected 60 but got 0</pre></details><a class="self" href="#s-48eac3acb82e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-819718250d46"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;test columns-60px-1 cis-height&quot; data-expected-client-width=&quot;60&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/div&gt;
-clientWidth expected 60 but got 0</pre></details><a class="self" href="#s-819718250d46" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-68a4a313ab04"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 5</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;test columns-120px-1 cis-none&quot; data-expected-client-width=&quot;120&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/div&gt;
-clientWidth expected 120 but got 0</pre></details><a class="self" href="#s-68a4a313ab04" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0d876c5f6a9f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 6</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;test columns-120px-1 cis-height&quot; data-expected-client-width=&quot;120&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/div&gt;
-clientWidth expected 120 but got 0</pre></details><a class="self" href="#s-0d876c5f6a9f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d7e037f4fb0b"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;test columns-60px-2 cis-none&quot; data-expected-client-width=&quot;125&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/div&gt;
-clientWidth expected 125 but got 0</pre></details><a class="self" href="#s-d7e037f4fb0b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-152f30e26f74"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 10</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;test columns-60px-2 cis-height&quot; data-expected-client-width=&quot;125&quot; data-expected-client-height=&quot;50&quot;&gt;&lt;/div&gt;
-clientWidth expected 125 but got 0</pre></details><a class="self" href="#s-152f30e26f74" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>.test 3</li><li>.test 4</li><li>.test 7</li><li>.test 8</li><li>.test 11</li><li>.test 12</li></ol></details>
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>.test 1</li><li>.test 2</li><li>.test 3</li><li>.test 4</li><li>.test 5</li><li>.test 6</li><li>.test 7</li><li>.test 8</li><li>.test 9</li><li>.test 10</li><li>.test 11</li><li>.test 12</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="contain-intrinsic-size-032.html" data-gate="partial" data-pass="1" data-of="9" data-failed="8"><summary><span class="tf-name"><code>contain-<wbr>intrinsic-<wbr>size-<wbr>032.<wbr>html</code></span><span class="tf-n"><b>1</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">8</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="contain-intrinsic-size-032.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>contain-<wbr>intrinsic-<wbr>size-<wbr>032.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-032.html"><code>css/<wbr>css-<wbr>sizing/<wbr>contain-<wbr>intrinsic-<wbr>size/<wbr>contain-<wbr>intrinsic-<wbr>size-<wbr>032.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-24a38f49d9ee"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 2</span></summary><pre class="msg">assert_equals: 
-&lt;select class=&quot;test ciw-none cih-0&quot; data-expected-client-width=&quot;20&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/select&gt;
-clientHeight expected 0 but got 17</pre></details><a class="self" href="#s-24a38f49d9ee" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f2599ec11e07"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 3</span></summary><pre class="msg">assert_equals: 
-&lt;select class=&quot;test ciw-none cih-100&quot; data-expected-client-width=&quot;20&quot; data-expected-client-height=&quot;100&quot;&gt;&lt;/select&gt;
-clientHeight expected 100 but got 17</pre></details><a class="self" href="#s-f2599ec11e07" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6f5fb94b9032"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 4</span></summary><pre class="msg">assert_equals: 
-&lt;select class=&quot;test ciw-0 cih-none&quot; data-expected-client-width=&quot;0&quot; data-expected-client-height=&quot;17&quot;&gt;&lt;/select&gt;
-clientWidth expected 0 but got 20</pre></details><a class="self" href="#s-6f5fb94b9032" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-86088bc4fa6f"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 5</span></summary><pre class="msg">assert_equals: 
-&lt;select class=&quot;test ciw-0 cih-0&quot; data-expected-client-width=&quot;0&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/select&gt;
-clientWidth expected 0 but got 20</pre></details><a class="self" href="#s-86088bc4fa6f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b42fd6a3347a"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 6</span></summary><pre class="msg">assert_equals: 
-&lt;select class=&quot;test ciw-0 cih-100&quot; data-expected-client-width=&quot;0&quot; data-expected-client-height=&quot;100&quot;&gt;&lt;/select&gt;
-clientWidth expected 0 but got 20</pre></details><a class="self" href="#s-b42fd6a3347a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cd57a4b7e29d"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 7</span></summary><pre class="msg">assert_equals: 
-&lt;select class=&quot;test ciw-100 cih-none&quot; data-expected-client-width=&quot;100&quot; data-expected-client-height=&quot;17&quot;&gt;&lt;/select&gt;
-clientWidth expected 100 but got 20</pre></details><a class="self" href="#s-cd57a4b7e29d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0164daa2fc24"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 8</span></summary><pre class="msg">assert_equals: 
-&lt;select class=&quot;test ciw-100 cih-0&quot; data-expected-client-width=&quot;100&quot; data-expected-client-height=&quot;0&quot;&gt;&lt;/select&gt;
-clientWidth expected 100 but got 20</pre></details><a class="self" href="#s-0164daa2fc24" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4181e588afa1"><details><summary><span class="mark">FAIL</span><span class="sub-name">.test 9</span></summary><pre class="msg">assert_equals: 
-&lt;select class=&quot;test ciw-100 cih-100&quot; data-expected-client-width=&quot;100&quot; data-expected-client-height=&quot;100&quot;&gt;&lt;/select&gt;
-clientWidth expected 100 but got 20</pre></details><a class="self" href="#s-4181e588afa1" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>.test 1</li></ol></details>
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>.test 1</li><li>.test 2</li><li>.test 3</li><li>.test 4</li><li>.test 5</li><li>.test 6</li><li>.test 7</li><li>.test 8</li><li>.test 9</li></ol></details>
 </div>
 </div>
 </details>

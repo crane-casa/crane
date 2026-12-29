@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>css-<wbr>writing-<wbr>modes/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.67</span><code>css/<wbr>css-<wbr>writing-<wbr>modes/</code></h1>
 <div class="figures" role="group" aria-label="css/css-writing-modes/">
-<p class="figures-main"><span class="fg-pass">271</span><span class="fg-of"> / 396</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>125</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>96</dd></div><div class="blk"><dt>Blocking files</dt><dd>16</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">386</span><span class="fg-of"> / 396</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>10</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>96</dd></div><div class="blk"><dt>Blocking files</dt><dd>1</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>137</b> / 137 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">66 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-writing-modes/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">96 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="67 clean, 13 with failures, 16 blocking, 0 with no subtests, 0 not run, of 96 files"><span class="m-clean" style="width:69.792%"></span><span class="m-partial" style="width:13.542%"></span><span class="m-blocking" style="width:16.667%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>67</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>13</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>16</dd></div><p class="kinds"><b>16</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="95 clean, 0 with failures, 1 blocking, 0 with no subtests, 0 not run, of 96 files"><span class="m-clean" style="width:98.958%"></span><span class="m-blocking" style="width:1.042%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>95</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>1</dd></div><p class="kinds"><b>1</b> NONE-PASSED</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -40,7 +40,7 @@
 <thead><tr><th scope="col">Directory</th><th scope="col" class="n">Subtests passing</th><th scope="col" class="n">Chrome</th><th scope="col" class="n">Test files</th><th scope="col">Standing</th></tr></thead>
 <tbody>
 <tr><th scope="row"><a href="../../css/css-writing-modes/crashtests/"><code>crashtests/</code></a></th><td class="n" data-v="0" data-of="0"><span class="quiet">none reported</span></td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="8">8</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:100.000%"></span></span></span></td></tr>
-<tr><th scope="row"><a href="../../css/css-writing-modes/forms/"><code>forms/</code></a></th><td class="n" data-v="71" data-of="161"><b>71</b> / 161</td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="18">18</td><td data-v="2"><span class="tally"><span class="blk">2 blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:33.333%"></span><span class="m-partial" style="width:55.556%"></span><span class="m-blocking" style="width:11.111%"></span></span></span></td></tr>
+<tr><th scope="row"><a href="../../css/css-writing-modes/forms/"><code>forms/</code></a></th><td class="n" data-v="151" data-of="161"><b>151</b> / 161</td><td class="n"><span class="quiet">&mdash;</span></td><td class="n" data-v="18">18</td><td data-v="1"><span class="tally"><span class="blk">1 blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:94.444%"></span><span class="m-blocking" style="width:5.556%"></span></span></span></td></tr>
 <tr><th scope="row"><a href="../../css/css-writing-modes/parsing/"><code>parsing/</code></a></th><td class="n" data-v="42" data-of="42"><b>42</b> / 42</td><td class="n" data-v="42" data-of="42"><b>42</b> / 42</td><td class="n" data-v="15">15</td><td data-v="0"><span class="tally"><span class="quiet">none blocking</span><span class="mini" aria-hidden="true"><span class="m-clean" style="width:100.000%"></span></span></span></td></tr>
 </tbody>
 </table>
@@ -119,17 +119,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-block-in-inline-block-axis-position-001.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>block-<wbr>in-<wbr>inline-<wbr>block-<wbr>axis-<wbr>position-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-block-in-inline-block-axis-position-001.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>block-<wbr>in-<wbr>inline-<wbr>block-<wbr>axis-<wbr>position-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-block-in-inline-block-axis-position-001.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>block-<wbr>in-<wbr>inline-<wbr>block-<wbr>axis-<wbr>position-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-f9866507c472"><details><summary><span class="mark">FAIL</span><span class="sub-name">A block level box on a line in an orthogonal writing mode starts after the line it follows on its container&#39;s block axis</span></summary><pre class="msg">assert_equals: the line before the box takes 20px of the container&#39;s block axis expected 20 but got 0</pre></details><a class="self" href="#s-f9866507c472" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>A block level box on a line in an orthogonal writing mode starts after the line it follows on its container&#39;s block axis</li></ol></details>
 </div>
 </div>
 </details>
@@ -169,29 +167,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001.html" data-gate="partial" data-pass="12" data-of="24" data-failed="12"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>12</b> / 24<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">12</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001.html" data-gate="clean" data-pass="24" data-of="24" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>24</b> / 24<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-f4f3c80cfdaa"><details><summary><span class="mark">FAIL</span><span class="sub-name">3: Shrink-to-fit inline-block with a child of orthogonal block with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-f4f3c80cfdaa" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ac66d976dfe1"><details><summary><span class="mark">FAIL</span><span class="sub-name">4: Shrink-to-fit inline-block with a child of orthogonal inline with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-ac66d976dfe1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7cbbe7812455"><details><summary><span class="mark">FAIL</span><span class="sub-name">7: Shrink-to-fit inline-block with a child of orthogonal block with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-7cbbe7812455" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-692f24895021"><details><summary><span class="mark">FAIL</span><span class="sub-name">8: Shrink-to-fit inline-block with a child of orthogonal inline with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-692f24895021" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-440885fea8fb"><details><summary><span class="mark">FAIL</span><span class="sub-name">11: Shrink-to-fit float with a child of orthogonal block with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-440885fea8fb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0a0114fcb50f"><details><summary><span class="mark">FAIL</span><span class="sub-name">12: Shrink-to-fit float with a child of orthogonal inline with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-0a0114fcb50f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8df6fe20c993"><details><summary><span class="mark">FAIL</span><span class="sub-name">15: Shrink-to-fit float with a child of orthogonal block with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-8df6fe20c993" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a78a0ac56c34"><details><summary><span class="mark">FAIL</span><span class="sub-name">16: Shrink-to-fit float with a child of orthogonal inline with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-a78a0ac56c34" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6c78c5d2bae3"><details><summary><span class="mark">FAIL</span><span class="sub-name">19: Shrink-to-fit table-cell with a child of orthogonal block with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-6c78c5d2bae3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bdd4eeeb29ee"><details><summary><span class="mark">FAIL</span><span class="sub-name">20: Shrink-to-fit table-cell with a child of orthogonal inline with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-bdd4eeeb29ee" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-aca33a675621"><details><summary><span class="mark">FAIL</span><span class="sub-name">23: Shrink-to-fit table-cell with a child of orthogonal block with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-aca33a675621" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-649a26aa80a8"><details><summary><span class="mark">FAIL</span><span class="sub-name">24: Shrink-to-fit table-cell with a child of orthogonal inline with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-649a26aa80a8" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>1: Shrink-to-fit inline-block with a child of orthogonal block</li><li>2: Shrink-to-fit inline-block with a child of orthogonal inline</li><li>5: Shrink-to-fit inline-block with a child of orthogonal block in inline-block</li><li>6: Shrink-to-fit inline-block with a child of orthogonal inline in inline-block</li><li>9: Shrink-to-fit float with a child of orthogonal block</li><li>10: Shrink-to-fit float with a child of orthogonal inline</li><li>13: Shrink-to-fit float with a child of orthogonal block in inline-block</li><li>14: Shrink-to-fit float with a child of orthogonal inline in inline-block</li><li>17: Shrink-to-fit table-cell with a child of orthogonal block</li><li>18: Shrink-to-fit table-cell with a child of orthogonal inline</li><li>21: Shrink-to-fit table-cell with a child of orthogonal block in inline-block</li><li>22: Shrink-to-fit table-cell with a child of orthogonal inline in inline-block</li></ol></details>
+<details class="passing"><summary>24 passing subtests</summary><ol class="pass-list"><li>1: Shrink-to-fit inline-block with a child of orthogonal block</li><li>2: Shrink-to-fit inline-block with a child of orthogonal inline</li><li>3: Shrink-to-fit inline-block with a child of orthogonal block with borders</li><li>4: Shrink-to-fit inline-block with a child of orthogonal inline with borders</li><li>5: Shrink-to-fit inline-block with a child of orthogonal block in inline-block</li><li>6: Shrink-to-fit inline-block with a child of orthogonal inline in inline-block</li><li>7: Shrink-to-fit inline-block with a child of orthogonal block with borders in inline-block</li><li>8: Shrink-to-fit inline-block with a child of orthogonal inline with borders in inline-block</li><li>9: Shrink-to-fit float with a child of orthogonal block</li><li>10: Shrink-to-fit float with a child of orthogonal inline</li><li>11: Shrink-to-fit float with a child of orthogonal block with borders</li><li>12: Shrink-to-fit float with a child of orthogonal inline with borders</li><li>13: Shrink-to-fit float with a child of orthogonal block in inline-block</li><li>14: Shrink-to-fit float with a child of orthogonal inline in inline-block</li><li>15: Shrink-to-fit float with a child of orthogonal block with borders in inline-block</li><li>16: Shrink-to-fit float with a child of orthogonal inline with borders in inline-block</li><li>17: Shrink-to-fit table-cell with a child of orthogonal block</li><li>18: Shrink-to-fit table-cell with a child of orthogonal inline</li><li>19: Shrink-to-fit table-cell with a child of orthogonal block with borders</li><li>20: Shrink-to-fit table-cell with a child of orthogonal inline with borders</li><li>21: Shrink-to-fit table-cell with a child of orthogonal block in inline-block</li><li>22: Shrink-to-fit table-cell with a child of orthogonal inline in inline-block</li><li>23: Shrink-to-fit table-cell with a child of orthogonal block with borders in inline-block</li><li>24: Shrink-to-fit table-cell with a child of orthogonal inline with borders in inline-block</li></ol></details>
 </div>
 </div>
 </details>
@@ -219,31 +203,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001c.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001c.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001c.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001c.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001c.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001c.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-9fe08498cc20"><details><summary><span class="mark">FAIL</span><span class="sub-name">3: Shrink-to-fit inline-block with a child of orthogonal block with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-9fe08498cc20" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>3: Shrink-to-fit inline-block with a child of orthogonal block with borders</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001d.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001d.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001d.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001d.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001d.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001d.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-6d82dd8901a6"><details><summary><span class="mark">FAIL</span><span class="sub-name">4: Shrink-to-fit inline-block with a child of orthogonal inline with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-6d82dd8901a6" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>4: Shrink-to-fit inline-block with a child of orthogonal inline with borders</li></ol></details>
 </div>
 </div>
 </details>
@@ -271,31 +251,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001g.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001g.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001g.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001g.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001g.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001g.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-a8d127e8edc8"><details><summary><span class="mark">FAIL</span><span class="sub-name">7: Shrink-to-fit inline-block with a child of orthogonal block with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-a8d127e8edc8" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>7: Shrink-to-fit inline-block with a child of orthogonal block with borders in inline-block</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001h.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001h.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001h.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001h.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001h.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001h.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-047cca3cdbf1"><details><summary><span class="mark">FAIL</span><span class="sub-name">8: Shrink-to-fit inline-block with a child of orthogonal inline with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-047cca3cdbf1" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>8: Shrink-to-fit inline-block with a child of orthogonal inline with borders in inline-block</li></ol></details>
 </div>
 </div>
 </details>
@@ -323,31 +299,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001k.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001k.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001k.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001k.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001k.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001k.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-9348a4122529"><details><summary><span class="mark">FAIL</span><span class="sub-name">11: Shrink-to-fit float with a child of orthogonal block with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-9348a4122529" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>11: Shrink-to-fit float with a child of orthogonal block with borders</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001l.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001l.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001l.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001l.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001l.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001l.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-af478d35bcc8"><details><summary><span class="mark">FAIL</span><span class="sub-name">12: Shrink-to-fit float with a child of orthogonal inline with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-af478d35bcc8" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>12: Shrink-to-fit float with a child of orthogonal inline with borders</li></ol></details>
 </div>
 </div>
 </details>
@@ -375,31 +347,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001o.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001o.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001o.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001o.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001o.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001o.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-b05443981ae4"><details><summary><span class="mark">FAIL</span><span class="sub-name">15: Shrink-to-fit float with a child of orthogonal block with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-b05443981ae4" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>15: Shrink-to-fit float with a child of orthogonal block with borders in inline-block</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001p.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001p.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001p.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001p.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001p.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001p.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-c1b9642e4b66"><details><summary><span class="mark">FAIL</span><span class="sub-name">16: Shrink-to-fit float with a child of orthogonal inline with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-c1b9642e4b66" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>16: Shrink-to-fit float with a child of orthogonal inline with borders in inline-block</li></ol></details>
 </div>
 </div>
 </details>
@@ -427,31 +395,27 @@
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001s.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001s.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001s.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001s.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001s.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001s.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-b90f7d010a32"><details><summary><span class="mark">FAIL</span><span class="sub-name">19: Shrink-to-fit table-cell with a child of orthogonal block with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-b90f7d010a32" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>19: Shrink-to-fit table-cell with a child of orthogonal block with borders</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001t.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001t.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001t.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001t.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001t.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001t.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-7d841cd0fe64"><details><summary><span class="mark">FAIL</span><span class="sub-name">20: Shrink-to-fit table-cell with a child of orthogonal inline with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-7d841cd0fe64" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>20: Shrink-to-fit table-cell with a child of orthogonal inline with borders</li></ol></details>
 </div>
 </div>
 </details>
@@ -479,66 +443,51 @@
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001w.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001w.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001w.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001w.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001w.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001w.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-6a4a778fdfdd"><details><summary><span class="mark">FAIL</span><span class="sub-name">23: Shrink-to-fit table-cell with a child of orthogonal block with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-6a4a778fdfdd" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>23: Shrink-to-fit table-cell with a child of orthogonal block with borders in inline-block</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-001x.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001x.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-001x.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001x.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-001x.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>001x.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-b2555eda8f1a"><details><summary><span class="mark">FAIL</span><span class="sub-name">24: Shrink-to-fit table-cell with a child of orthogonal inline with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-b2555eda8f1a" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>24: Shrink-to-fit table-cell with a child of orthogonal inline with borders in inline-block</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="orthogonal-parent-shrink-to-fit-002.html" data-gate="partial" data-pass="6" data-of="12" data-failed="6"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>002.<wbr>html</code></span><span class="tf-n"><b>6</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="orthogonal-parent-shrink-to-fit-002.html" data-gate="clean" data-pass="12" data-of="12" data-failed="0"><summary><span class="tf-name"><code>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>002.<wbr>html</code></span><span class="tf-n"><b>12</b> / 12<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/orthogonal-parent-shrink-to-fit-002.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>orthogonal-<wbr>parent-<wbr>shrink-<wbr>to-<wbr>fit-<wbr>002.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-3160d994845f"><details><summary><span class="mark">FAIL</span><span class="sub-name">2: Shrink-to-fit inline-block with a child of orthogonal atomic inline with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-3160d994845f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ea45ab300c33"><details><summary><span class="mark">FAIL</span><span class="sub-name">4: Shrink-to-fit inline-block with a child of orthogonal atomic inline with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-ea45ab300c33" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3476dbe608e4"><details><summary><span class="mark">FAIL</span><span class="sub-name">6: Shrink-to-fit float with a child of orthogonal atomic inline with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-3476dbe608e4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cb8a890085e2"><details><summary><span class="mark">FAIL</span><span class="sub-name">8: Shrink-to-fit float with a child of orthogonal atomic inline with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-cb8a890085e2" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3750783ae58d"><details><summary><span class="mark">FAIL</span><span class="sub-name">10: Shrink-to-fit table-cell with a child of orthogonal atomic inline with borders</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-3750783ae58d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3c20217aec45"><details><summary><span class="mark">FAIL</span><span class="sub-name">12: Shrink-to-fit table-cell with a child of orthogonal atomic inline with borders in inline-block</span></summary><pre class="msg">assert_less_than_equal: writing-mode is vertical expected a number less than or equal to 40.199999999999996 but got 70</pre></details><a class="self" href="#s-3c20217aec45" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>1: Shrink-to-fit inline-block with a child of orthogonal atomic inline</li><li>3: Shrink-to-fit inline-block with a child of orthogonal atomic inline in inline-block</li><li>5: Shrink-to-fit float with a child of orthogonal atomic inline</li><li>7: Shrink-to-fit float with a child of orthogonal atomic inline in inline-block</li><li>9: Shrink-to-fit table-cell with a child of orthogonal atomic inline</li><li>11: Shrink-to-fit table-cell with a child of orthogonal atomic inline in inline-block</li></ol></details>
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>1: Shrink-to-fit inline-block with a child of orthogonal atomic inline</li><li>2: Shrink-to-fit inline-block with a child of orthogonal atomic inline with borders</li><li>3: Shrink-to-fit inline-block with a child of orthogonal atomic inline in inline-block</li><li>4: Shrink-to-fit inline-block with a child of orthogonal atomic inline with borders in inline-block</li><li>5: Shrink-to-fit float with a child of orthogonal atomic inline</li><li>6: Shrink-to-fit float with a child of orthogonal atomic inline with borders</li><li>7: Shrink-to-fit float with a child of orthogonal atomic inline in inline-block</li><li>8: Shrink-to-fit float with a child of orthogonal atomic inline with borders in inline-block</li><li>9: Shrink-to-fit table-cell with a child of orthogonal atomic inline</li><li>10: Shrink-to-fit table-cell with a child of orthogonal atomic inline with borders</li><li>11: Shrink-to-fit table-cell with a child of orthogonal atomic inline in inline-block</li><li>12: Shrink-to-fit table-cell with a child of orthogonal atomic inline with borders in inline-block</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="padding-percent-orthogonal-dynamic.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>padding-<wbr>percent-<wbr>orthogonal-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="padding-percent-orthogonal-dynamic.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>padding-<wbr>percent-<wbr>orthogonal-<wbr>dynamic.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/padding-percent-orthogonal-dynamic.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>padding-<wbr>percent-<wbr>orthogonal-<wbr>dynamic.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-d27f470c2326"><details><summary><span class="mark">FAIL</span><span class="sub-name">400px minus 100px padding based on #child height</span></summary><pre class="msg">assert_equals: expected 300 but got 0</pre></details><a class="self" href="#s-d27f470c2326" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-221df7c4c1c7"><details><summary><span class="mark">FAIL</span><span class="sub-name">200px minus 100px padding based on #child height</span></summary><pre class="msg">assert_equals: expected 100 but got 0</pre></details><a class="self" href="#s-221df7c4c1c7" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>400px minus 100px padding based on #child height</li><li>200px minus 100px padding based on #child height</li></ol></details>
 </div>
 </div>
 </details>
@@ -725,19 +674,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="wm-propagation-body-scroll-offset-vertical-rl.html" data-gate="partial" data-pass="1" data-of="3" data-failed="2"><summary><span class="tf-name"><code>wm-<wbr>propagation-<wbr>body-<wbr>scroll-<wbr>offset-<wbr>vertical-<wbr>rl.<wbr>html</code></span><span class="tf-n"><b>1</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="wm-propagation-body-scroll-offset-vertical-rl.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>wm-<wbr>propagation-<wbr>body-<wbr>scroll-<wbr>offset-<wbr>vertical-<wbr>rl.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-writing-modes/wm-propagation-body-scroll-offset-vertical-rl.html"><code>css/<wbr>css-<wbr>writing-<wbr>modes/<wbr>wm-<wbr>propagation-<wbr>body-<wbr>scroll-<wbr>offset-<wbr>vertical-<wbr>rl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-768baed8f7a9"><details><summary><span class="mark">FAIL</span><span class="sub-name">Scroll to scrollLeft = -1000 should be possible.</span></summary><pre class="msg">assert_equals: scrollLeft should be -1000. expected -1000 but got 0</pre></details><a class="self" href="#s-768baed8f7a9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-057b7d093f28"><details><summary><span class="mark">FAIL</span><span class="sub-name">Scroll to scrollLeft = 1000 should not be possible.</span></summary><pre class="msg">assert_equals: scrollLeft should be 0. expected 0 but got 1000</pre></details><a class="self" href="#s-057b7d093f28" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Check initial scroll position of viewport.</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Check initial scroll position of viewport.</li><li>Scroll to scrollLeft = -1000 should be possible.</li><li>Scroll to scrollLeft = 1000 should not be possible.</li></ol></details>
 </div>
 </div>
 </details>

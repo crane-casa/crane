@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-contain/"><code>css-<wbr>contain/</code></a></li><li aria-current="page"><code>content-<wbr>visibility/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>contain/<wbr>content-<wbr>visibility/</code></h1>
 <div class="figures" role="group" aria-label="css/css-contain/content-visibility/">
-<p class="figures-main"><span class="fg-pass">278</span><span class="fg-of"> / 300</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>16</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>5</dd></div><div><dt>Test files</dt><dd>129</dd></div><div class="blk"><dt>Blocking files</dt><dd>10</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">279</span><span class="fg-of"> / 300</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>15</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>5</dd></div><div><dt>Test files</dt><dd>129</dd></div><div class="blk"><dt>Blocking files</dt><dd>10</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>12</b> / 12 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">125 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-contain/content-visibility/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">129 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="116 clean, 3 with failures, 10 blocking, 0 with no subtests, 0 not run, of 129 files"><span class="m-clean" style="width:89.922%"></span><span class="m-partial" style="width:2.326%"></span><span class="m-blocking" style="width:7.752%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>116</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>3</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>10</dd></div><p class="kinds"><b>9</b> NONE-PASSED, <b>1</b> TIMEOUT</p></dl>
+<div class="meter" role="img" aria-label="117 clean, 2 with failures, 10 blocking, 0 with no subtests, 0 not run, of 129 files"><span class="m-clean" style="width:90.698%"></span><span class="m-partial" style="width:1.550%"></span><span class="m-blocking" style="width:7.752%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>117</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>10</dd></div><p class="kinds"><b>9</b> NONE-PASSED, <b>1</b> TIMEOUT</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -1018,18 +1018,15 @@ from becoming skipped</span></summary><pre class="msg">assert_equals: #positione
 </div>
 </div>
 </details>
-<details class="tf" id="content-visibility-svg-textpath.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>content-<wbr>visibility-<wbr>svg-<wbr>textpath.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="content-visibility-svg-textpath.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>content-<wbr>visibility-<wbr>svg-<wbr>textpath.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-contain/content-visibility/content-visibility-svg-textpath.html"><code>css/<wbr>css-<wbr>contain/<wbr>content-<wbr>visibility/<wbr>content-<wbr>visibility-<wbr>svg-<wbr>textpath.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-063527aa29d7"><details><summary><span class="mark">FAIL</span><span class="sub-name">getBBox() computes layout for offset-path referencing &lt;path&gt; in a content-visibility: hidden subtree</span></summary><pre class="msg">assert_equals: expected 100 but got 0</pre></details><a class="self" href="#s-063527aa29d7" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>getBBox() computes layout for &lt;textPath&gt; referencing &lt;path&gt; in a content-visibility: hidden subtree</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>getBBox() computes layout for &lt;textPath&gt; referencing &lt;path&gt; in a content-visibility: hidden subtree</li><li>getBBox() computes layout for offset-path referencing &lt;path&gt; in a content-visibility: hidden subtree</li></ol></details>
 </div>
 </div>
 </details>

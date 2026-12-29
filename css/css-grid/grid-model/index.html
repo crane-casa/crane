@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-grid/"><code>css-<wbr>grid/</code></a></li><li aria-current="page"><code>grid-<wbr>model/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>grid/<wbr>grid-<wbr>model/</code></h1>
 <div class="figures" role="group" aria-label="css/css-grid/grid-model/">
-<p class="figures-main"><span class="fg-pass">179</span><span class="fg-of"> / 188</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>9</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>22</dd></div><div class="blk"><dt>Blocking files</dt><dd>2</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">188</span><span class="fg-of"> / 188</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div><dt>Failed</dt><dd>0</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>22</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>6</b> / 6 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">21 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-grid/grid-model/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">22 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="18 clean, 2 with failures, 2 blocking, 0 with no subtests, 0 not run, of 22 files"><span class="m-clean" style="width:81.818%"></span><span class="m-partial" style="width:9.091%"></span><span class="m-blocking" style="width:9.091%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>18</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>2</dd></div><p class="kinds"><b>2</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="22 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, of 22 files"><span class="m-clean" style="width:100.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>22</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -159,29 +159,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="grid-container-sizing-constraints-001.html" data-gate="partial" data-pass="11" data-of="15" data-failed="4"><summary><span class="tf-name"><code>grid-<wbr>container-<wbr>sizing-<wbr>constraints-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>11</b> / 15<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="grid-container-sizing-constraints-001.html" data-gate="clean" data-pass="15" data-of="15" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>container-<wbr>sizing-<wbr>constraints-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>15</b> / 15<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/grid-model/grid-container-sizing-constraints-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>grid-<wbr>model/<wbr>grid-<wbr>container-<wbr>sizing-<wbr>constraints-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-1496c5561d85"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 7</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid min-content grid-columns-minmax-100-200 grid-rows-minmax-50-100&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-width expected 100 but got 50</pre></details><a class="self" href="#s-1496c5561d85" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d8532f0d86e3"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 9</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid grid-columns-minmax-100-200 grid-rows-minmax-50-100&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-width expected 100 but got 50</pre></details><a class="self" href="#s-d8532f0d86e3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-331bd062de72"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 12</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid min-content grid-columns-minmax-100-200 grid-rows-minmax-50-100&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-width expected 100 but got 50</pre></details><a class="self" href="#s-331bd062de72" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-85cd04ff60ea"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 14</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid grid-columns-minmax-100-200 grid-rows-minmax-50-100&quot; data-expected-width=&quot;100&quot; data-expected-height=&quot;100&quot;&gt;&lt;/div&gt;
-width expected 100 but got 50</pre></details><a class="self" href="#s-85cd04ff60ea" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 8</li><li>.grid 10</li><li>.grid 11</li><li>.grid 13</li><li>.grid 15</li></ol></details>
+<details class="passing"><summary>15 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 7</li><li>.grid 8</li><li>.grid 9</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li><li>.grid 13</li><li>.grid 14</li><li>.grid 15</li></ol></details>
 </div>
 </div>
 </details>
@@ -209,25 +195,15 @@ width expected 100 but got 50</pre></details><a class="self" href="#s-85cd04ff60
 </div>
 </div>
 </details>
-<details class="tf" id="grid-gutters-and-tracks-001.html" data-gate="partial" data-pass="16" data-of="17" data-failed="1"><summary><span class="tf-name"><code>grid-<wbr>gutters-<wbr>and-<wbr>tracks-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>16</b> / 17<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="grid-gutters-and-tracks-001.html" data-gate="clean" data-pass="17" data-of="17" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>gutters-<wbr>and-<wbr>tracks-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>17</b> / 17<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/grid-model/grid-gutters-and-tracks-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>grid-<wbr>model/<wbr>grid-<wbr>gutters-<wbr>and-<wbr>tracks-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-464cd90402ac"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid 17</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid gridFixed100 verticalRL directionRTL gridGap&quot;&gt;
-        &lt;div class=&quot;gridItemMargins firstRowFirstColumn&quot; data-offset-x=&quot;168&quot; data-offset-y=&quot;140&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;40&quot;&gt;&lt;/div&gt;
-        &lt;div class=&quot;gridItemMargins firstRowSecondColumn&quot; data-offset-x=&quot;168&quot; data-offset-y=&quot;24&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;40&quot;&gt;&lt;/div&gt;
-        &lt;div class=&quot;gridItemMargins secondRowFirstColumn&quot; data-offset-x=&quot;52&quot; data-offset-y=&quot;140&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;40&quot;&gt;&lt;/div&gt;
-        &lt;div class=&quot;gridItemMargins secondRowSecondColumn&quot; data-offset-x=&quot;52&quot; data-offset-y=&quot;24&quot; data-expected-width=&quot;20&quot; data-expected-height=&quot;40&quot;&gt;&lt;/div&gt;
-    &lt;/div&gt;
-offsetLeft expected 168 but got 742</pre></details><a class="self" href="#s-464cd90402ac" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>16 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 7</li><li>.grid 8</li><li>.grid 9</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li><li>.grid 13</li><li>.grid 14</li><li>.grid 15</li><li>.grid 16</li></ol></details>
+<details class="passing"><summary>17 passing subtests</summary><ol class="pass-list"><li>.grid 1</li><li>.grid 2</li><li>.grid 3</li><li>.grid 4</li><li>.grid 5</li><li>.grid 6</li><li>.grid 7</li><li>.grid 8</li><li>.grid 9</li><li>.grid 10</li><li>.grid 11</li><li>.grid 12</li><li>.grid 13</li><li>.grid 14</li><li>.grid 15</li><li>.grid 16</li><li>.grid 17</li></ol></details>
 </div>
 </div>
 </details>
@@ -243,53 +219,27 @@ offsetLeft expected 168 but got 742</pre></details><a class="self" href="#s-464c
 </div>
 </div>
 </details>
-<details class="tf" id="grid-item-accepts-first-letter-001.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>grid-<wbr>item-<wbr>accepts-<wbr>first-<wbr>letter-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="grid-item-accepts-first-letter-001.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>item-<wbr>accepts-<wbr>first-<wbr>letter-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/grid-model/grid-item-accepts-first-letter-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>grid-<wbr>model/<wbr>grid-<wbr>item-<wbr>accepts-<wbr>first-<wbr>letter-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-df0696e58cd9"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid,.inline-grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot;&gt;
-  &lt;div class=&quot;item&quot; data-expected-height=&quot;100&quot;&gt;The first item.&lt;/div&gt;
-  &lt;div class=&quot;item&quot; data-expected-height=&quot;100&quot;&gt;The second item.&lt;/div&gt;
-&lt;/div&gt;
-height expected 100 but got 18</pre></details><a class="self" href="#s-df0696e58cd9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e7d0cd08f4dd"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid,.inline-grid 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;inline-grid&quot;&gt;
-  &lt;div class=&quot;item&quot; data-expected-height=&quot;100&quot;&gt;The first item.&lt;/div&gt;
-  &lt;div class=&quot;item&quot; data-expected-height=&quot;100&quot;&gt;The second item.&lt;/div&gt;
-&lt;/div&gt;
-height expected 100 but got 18</pre></details><a class="self" href="#s-e7d0cd08f4dd" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.grid,.inline-grid 1</li><li>.grid,.inline-grid 2</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="grid-item-accepts-first-line-001.html" data-gate="none-passed" data-pass="0" data-of="2" data-failed="2"><summary><span class="tf-name"><code>grid-<wbr>item-<wbr>accepts-<wbr>first-<wbr>line-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="grid-item-accepts-first-line-001.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>grid-<wbr>item-<wbr>accepts-<wbr>first-<wbr>line-<wbr>001.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-grid/grid-model/grid-item-accepts-first-line-001.html"><code>css/<wbr>css-<wbr>grid/<wbr>grid-<wbr>model/<wbr>grid-<wbr>item-<wbr>accepts-<wbr>first-<wbr>line-<wbr>001.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-3929f4f448ab"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid,.inline-grid 1</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;grid&quot;&gt;
-  &lt;div class=&quot;item&quot; data-expected-height=&quot;100&quot;&gt;The first item.&lt;/div&gt;
-  &lt;div class=&quot;item&quot; data-expected-height=&quot;100&quot;&gt;The second item.&lt;/div&gt;
-&lt;/div&gt;
-height expected 100 but got 18</pre></details><a class="self" href="#s-3929f4f448ab" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-892c0eac5cbe"><details><summary><span class="mark">FAIL</span><span class="sub-name">.grid,.inline-grid 2</span></summary><pre class="msg">assert_equals: 
-&lt;div class=&quot;inline-grid&quot;&gt;
-  &lt;div class=&quot;item&quot; data-expected-height=&quot;100&quot;&gt;The first item.&lt;/div&gt;
-  &lt;div class=&quot;item&quot; data-expected-height=&quot;100&quot;&gt;The second item.&lt;/div&gt;
-&lt;/div&gt;
-height expected 100 but got 18</pre></details><a class="self" href="#s-892c0eac5cbe" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>.grid,.inline-grid 1</li><li>.grid,.inline-grid 2</li></ol></details>
 </div>
 </div>
 </details>

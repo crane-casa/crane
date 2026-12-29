@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>cssom-<wbr>view/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.68</span><code>css/<wbr>cssom-<wbr>view/</code></h1>
 <div class="figures" role="group" aria-label="css/cssom-view/">
-<p class="figures-main"><span class="fg-pass">2,193</span><span class="fg-of"> / 2,524</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>331</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>221</dd></div><div class="blk"><dt>Blocking files</dt><dd>19</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">2,294</span><span class="fg-of"> / 2,524</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>230</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>221</dd></div><div class="blk"><dt>Blocking files</dt><dd>6</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>7</b> / 7 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">218 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/cssom-view/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">221 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="167 clean, 35 with failures, 19 blocking, 0 with no subtests, 0 not run, of 221 files"><span class="m-clean" style="width:75.566%"></span><span class="m-partial" style="width:15.837%"></span><span class="m-blocking" style="width:8.597%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>167</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>35</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>19</dd></div><p class="kinds"><b>19</b> NONE-PASSED</p></dl>
+<div class="meter" role="img" aria-label="189 clean, 26 with failures, 6 blocking, 0 with no subtests, 0 not run, of 221 files"><span class="m-clean" style="width:85.520%"></span><span class="m-partial" style="width:11.765%"></span><span class="m-blocking" style="width:2.715%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>189</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>26</dd></div><div class="blk"><dt><span class="key key-blocking"></span>Blocking</dt><dd>6</dd></div><p class="kinds"><b>6</b> NONE-PASSED</p></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -290,18 +290,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="client-scroll-props-input.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>client-<wbr>scroll-<wbr>props-<wbr>input.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="client-scroll-props-input.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>client-<wbr>scroll-<wbr>props-<wbr>input.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/client-scroll-props-input.html"><code>css/<wbr>cssom-<wbr>view/<wbr>client-<wbr>scroll-<wbr>props-<wbr>input.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-c75f0618b202"><details><summary><span class="mark">FAIL</span><span class="sub-name">vertical writing mode</span></summary><pre class="msg">assert_equals: clientLeft is the border expected 5 but got 15</pre></details><a class="self" href="#s-c75f0618b202" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>horizontal writing mode</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>horizontal writing mode</li><li>vertical writing mode</li></ol></details>
 </div>
 </div>
 </details>
@@ -897,45 +894,39 @@
 </div>
 </div>
 </details>
-<details class="tf" id="elementsFromPoint-inline-vlr-rtl.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>elementsFromPoint-<wbr>inline-<wbr>vlr-<wbr>rtl.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="elementsFromPoint-inline-vlr-rtl.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>elementsFromPoint-<wbr>inline-<wbr>vlr-<wbr>rtl.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/elementsFromPoint-inline-vlr-rtl.html"><code>css/<wbr>cssom-<wbr>view/<wbr>elementsFromPoint-<wbr>inline-<wbr>vlr-<wbr>rtl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-8a32a5f1c1ab"><details><summary><span class="mark">FAIL</span><span class="sub-name">elementsFromPoint should return all elements under a point</span></summary><pre class="msg">assert_equals: expected 4 but got 3</pre></details><a class="self" href="#s-8a32a5f1c1ab" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>elementsFromPoint should return all elements under a point</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="elementsFromPoint-inline-vrl-ltr.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>elementsFromPoint-<wbr>inline-<wbr>vrl-<wbr>ltr.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="elementsFromPoint-inline-vrl-ltr.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>elementsFromPoint-<wbr>inline-<wbr>vrl-<wbr>ltr.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/elementsFromPoint-inline-vrl-ltr.html"><code>css/<wbr>cssom-<wbr>view/<wbr>elementsFromPoint-<wbr>inline-<wbr>vrl-<wbr>ltr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-a8d0ba156dc7"><details><summary><span class="mark">FAIL</span><span class="sub-name">elementsFromPoint should return all elements under a point</span></summary><pre class="msg">assert_equals: expected 4 but got 3</pre></details><a class="self" href="#s-a8d0ba156dc7" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>elementsFromPoint should return all elements under a point</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="elementsFromPoint-inline-vrl-rtl.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>elementsFromPoint-<wbr>inline-<wbr>vrl-<wbr>rtl.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="elementsFromPoint-inline-vrl-rtl.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>elementsFromPoint-<wbr>inline-<wbr>vrl-<wbr>rtl.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/elementsFromPoint-inline-vrl-rtl.html"><code>css/<wbr>cssom-<wbr>view/<wbr>elementsFromPoint-<wbr>inline-<wbr>vrl-<wbr>rtl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-82fa164fb72f"><details><summary><span class="mark">FAIL</span><span class="sub-name">elementsFromPoint should return all elements under a point</span></summary><pre class="msg">assert_equals: expected 4 but got 3</pre></details><a class="self" href="#s-82fa164fb72f" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>elementsFromPoint should return all elements under a point</li></ol></details>
 </div>
 </div>
 </details>
@@ -1003,18 +994,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="elementsFromPoint-table.html" data-gate="partial" data-pass="3" data-of="4" data-failed="1"><summary><span class="tf-name"><code>elementsFromPoint-<wbr>table.<wbr>html</code></span><span class="tf-n"><b>3</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="elementsFromPoint-table.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0"><summary><span class="tf-name"><code>elementsFromPoint-<wbr>table.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/elementsFromPoint-table.html"><code>css/<wbr>cssom-<wbr>view/<wbr>elementsFromPoint-<wbr>table.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-518b1e1cdb81"><details><summary><span class="mark">FAIL</span><span class="sub-name">elementsFromPoint for points inside cells in a flipped (writing-mode:vertical-lr) table</span></summary><pre class="msg">assert_equals: document.elementsFromPoint(125,275) expected &quot;TD#td14, TABLE#testtable, DIV#sandbox, BODY, HTML&quot; but got &quot;TD#td41, TABLE#testtable, DIV#sandbox, BODY, HTML&quot;</pre></details><a class="self" href="#s-518b1e1cdb81" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>elementsFromPoint for points inside table cells</li><li>elementsFromPoint for points between table cells</li><li>elementsFromPoint for points inside cells in a right-to-left table</li></ol></details>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>elementsFromPoint for points inside table cells</li><li>elementsFromPoint for points between table cells</li><li>elementsFromPoint for points inside cells in a right-to-left table</li><li>elementsFromPoint for points inside cells in a flipped (writing-mode:vertical-lr) table</li></ol></details>
 </div>
 </div>
 </details>
@@ -1114,20 +1102,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="getBoundingClientRect-zoom.html" data-gate="partial" data-pass="2" data-of="5" data-failed="3"><summary><span class="tf-name"><code>getBoundingClientRect-<wbr>zoom.<wbr>html</code></span><span class="tf-n"><b>2</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="getBoundingClientRect-zoom.html" data-gate="clean" data-pass="5" data-of="5" data-failed="0"><summary><span class="tf-name"><code>getBoundingClientRect-<wbr>zoom.<wbr>html</code></span><span class="tf-n"><b>5</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/getBoundingClientRect-zoom.html"><code>css/<wbr>cssom-<wbr>view/<wbr>getBoundingClientRect-<wbr>zoom.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-aea8d863ea34"><details><summary><span class="mark">FAIL</span><span class="sub-name">getBoundingClientRect for elements with css zoom 2</span></summary><pre class="msg">assert_equals: x4 zoom width expected 256 but got 64</pre></details><a class="self" href="#s-aea8d863ea34" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8bfaee8dd272"><details><summary><span class="mark">FAIL</span><span class="sub-name">getBoundingClientRect for elements with css zoom 3</span></summary><pre class="msg">assert_equals: nested zoom top expected 328 but got 136</pre></details><a class="self" href="#s-8bfaee8dd272" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ba674ee9403a"><details><summary><span class="mark">FAIL</span><span class="sub-name">getBoundingClientRect for elements with css zoom 4</span></summary><pre class="msg">assert_equals: transform and zoom top expected 456 but got 200</pre></details><a class="self" href="#s-ba674ee9403a" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>getBoundingClientRect for elements with css zoom</li><li>getBoundingClientRect for elements with css zoom 1</li></ol></details>
+<details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>getBoundingClientRect for elements with css zoom</li><li>getBoundingClientRect for elements with css zoom 1</li><li>getBoundingClientRect for elements with css zoom 2</li><li>getBoundingClientRect for elements with css zoom 3</li><li>getBoundingClientRect for elements with css zoom 4</li></ol></details>
 </div>
 </div>
 </details>
@@ -1155,59 +1138,51 @@
 </div>
 </div>
 </details>
-<details class="tf" id="getClientRects-br-vlr-ltr.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vlr-<wbr>ltr.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getClientRects-br-vlr-ltr.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vlr-<wbr>ltr.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/getClientRects-br-vlr-ltr.html"><code>css/<wbr>cssom-<wbr>view/<wbr>getClientRects-<wbr>br-<wbr>vlr-<wbr>ltr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-0df87165159d"><details><summary><span class="mark">FAIL</span><span class="sub-name">Position of the BR element</span></summary><pre class="msg">assert_equals: expected 0 but got 0.140625</pre></details><a class="self" href="#s-0df87165159d" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Position of the BR element</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getClientRects-br-vlr-rtl.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vlr-<wbr>rtl.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getClientRects-br-vlr-rtl.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vlr-<wbr>rtl.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/getClientRects-br-vlr-rtl.html"><code>css/<wbr>cssom-<wbr>view/<wbr>getClientRects-<wbr>br-<wbr>vlr-<wbr>rtl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-085418a7c77b"><details><summary><span class="mark">FAIL</span><span class="sub-name">Position of the BR element</span></summary><pre class="msg">assert_less_than: expected a number less than 50 but got 200</pre></details><a class="self" href="#s-085418a7c77b" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Position of the BR element</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getClientRects-br-vrl-ltr.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vrl-<wbr>ltr.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getClientRects-br-vrl-ltr.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vrl-<wbr>ltr.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/getClientRects-br-vrl-ltr.html"><code>css/<wbr>cssom-<wbr>view/<wbr>getClientRects-<wbr>br-<wbr>vrl-<wbr>ltr.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-bd11719b7066"><details><summary><span class="mark">FAIL</span><span class="sub-name">Position of the BR element</span></summary><pre class="msg">assert_greater_than: expected a number greater than 150 but got 0</pre></details><a class="self" href="#s-bd11719b7066" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Position of the BR element</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="getClientRects-br-vrl-rtl.html" data-gate="none-passed" data-pass="0" data-of="1" data-failed="1"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vrl-<wbr>rtl.<wbr>html</code></span><span class="tf-n"><b>0</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="getClientRects-br-vrl-rtl.html" data-gate="clean" data-pass="1" data-of="1" data-failed="0"><summary><span class="tf-name"><code>getClientRects-<wbr>br-<wbr>vrl-<wbr>rtl.<wbr>html</code></span><span class="tf-n"><b>1</b> / 1<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/getClientRects-br-vrl-rtl.html"><code>css/<wbr>cssom-<wbr>view/<wbr>getClientRects-<wbr>br-<wbr>vrl-<wbr>rtl.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-99c9772b7cc4"><details><summary><span class="mark">FAIL</span><span class="sub-name">Position of the BR element</span></summary><pre class="msg">assert_less_than: expected a number less than 200 but got 200</pre></details><a class="self" href="#s-99c9772b7cc4" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Position of the BR element</li></ol></details>
 </div>
 </div>
 </details>
@@ -1247,20 +1222,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="getClientRects-zoom.html" data-gate="partial" data-pass="2" data-of="5" data-failed="3"><summary><span class="tf-name"><code>getClientRects-<wbr>zoom.<wbr>html</code></span><span class="tf-n"><b>2</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="getClientRects-zoom.html" data-gate="clean" data-pass="5" data-of="5" data-failed="0"><summary><span class="tf-name"><code>getClientRects-<wbr>zoom.<wbr>html</code></span><span class="tf-n"><b>5</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/getClientRects-zoom.html"><code>css/<wbr>cssom-<wbr>view/<wbr>getClientRects-<wbr>zoom.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-40b064cab2bc"><details><summary><span class="mark">FAIL</span><span class="sub-name">getBoundingClientRect for elements with css zoom 2</span></summary><pre class="msg">assert_equals: x4 zoom width expected 256 but got 64</pre></details><a class="self" href="#s-40b064cab2bc" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fdb81704a5d1"><details><summary><span class="mark">FAIL</span><span class="sub-name">getBoundingClientRect for elements with css zoom 3</span></summary><pre class="msg">assert_equals: nested zoom top expected 328 but got 136</pre></details><a class="self" href="#s-fdb81704a5d1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8a5855bc35db"><details><summary><span class="mark">FAIL</span><span class="sub-name">getBoundingClientRect for elements with css zoom 4</span></summary><pre class="msg">assert_equals: transform and zoom top expected 456 but got 200</pre></details><a class="self" href="#s-8a5855bc35db" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>getBoundingClientRect for elements with css zoom</li><li>getBoundingClientRect for elements with css zoom 1</li></ol></details>
+<details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>getBoundingClientRect for elements with css zoom</li><li>getBoundingClientRect for elements with css zoom 1</li><li>getBoundingClientRect for elements with css zoom 2</li><li>getBoundingClientRect for elements with css zoom 3</li><li>getBoundingClientRect for elements with css zoom 4</li></ol></details>
 </div>
 </div>
 </details>
@@ -1347,18 +1317,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="image-x-y-zoom.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1"><summary><span class="tf-name"><code>image-<wbr>x-<wbr>y-<wbr>zoom.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="image-x-y-zoom.html" data-gate="clean" data-pass="2" data-of="2" data-failed="0"><summary><span class="tf-name"><code>image-<wbr>x-<wbr>y-<wbr>zoom.<wbr>html</code></span><span class="tf-n"><b>2</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/image-x-y-zoom.html"><code>css/<wbr>cssom-<wbr>view/<wbr>image-<wbr>x-<wbr>y-<wbr>zoom.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-7227c6a8db72"><details><summary><span class="mark">FAIL</span><span class="sub-name">x and y properties for image elements with css zoom 1</span></summary><pre class="msg">assert_equals: no zoom image x4 zoom container y expected 148 but got 118</pre></details><a class="self" href="#s-7227c6a8db72" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>x and y properties for image elements with css zoom</li></ol></details>
+<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>x and y properties for image elements with css zoom</li><li>x and y properties for image elements with css zoom 1</li></ol></details>
 </div>
 </div>
 </details>
@@ -1607,19 +1574,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="offsetTopLeft-trailing-space-inline.html" data-gate="partial" data-pass="1" data-of="3" data-failed="2"><summary><span class="tf-name"><code>offsetTopLeft-<wbr>trailing-<wbr>space-<wbr>inline.<wbr>html</code></span><span class="tf-n"><b>1</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="offsetTopLeft-trailing-space-inline.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>offsetTopLeft-<wbr>trailing-<wbr>space-<wbr>inline.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/offsetTopLeft-trailing-space-inline.html"><code>css/<wbr>cssom-<wbr>view/<wbr>offsetTopLeft-<wbr>trailing-<wbr>space-<wbr>inline.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-372c9b247e58"><details><summary><span class="mark">FAIL</span><span class="sub-name">offsetTop/Left of empty inline elements should work as if they were not empty: 1</span></summary><pre class="msg">assert_equals: offsetLeft expected 16 but got 34</pre></details><a class="self" href="#s-372c9b247e58" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e756af9a486e"><details><summary><span class="mark">FAIL</span><span class="sub-name">offsetTop/Left of empty inline elements should work as if they were not empty: 2</span></summary><pre class="msg">assert_equals: offsetLeft expected 16 but got 34</pre></details><a class="self" href="#s-e756af9a486e" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>offsetTop/Left of empty inline elements should work as if they were not empty: 0</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>offsetTop/Left of empty inline elements should work as if they were not empty: 0</li><li>offsetTop/Left of empty inline elements should work as if they were not empty: 1</li><li>offsetTop/Left of empty inline elements should work as if they were not empty: 2</li></ol></details>
 </div>
 </div>
 </details>
@@ -2145,18 +2108,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="scroll-zoom.html" data-gate="partial" data-pass="2" data-of="3" data-failed="1"><summary><span class="tf-name"><code>scroll-<wbr>zoom.<wbr>html</code></span><span class="tf-n"><b>2</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="scroll-zoom.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0"><summary><span class="tf-name"><code>scroll-<wbr>zoom.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scroll-zoom.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scroll-<wbr>zoom.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-7e9a4043a32b"><details><summary><span class="mark">FAIL</span><span class="sub-name">scroll{Width, Height}</span></summary><pre class="msg">assert_equals: scroll height for zoomed content expected 250 but got 500</pre></details><a class="self" href="#s-7e9a4043a32b" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>scroll properties for elements with css zoom</li><li>scroll{Top, Left}</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>scroll properties for elements with css zoom</li><li>scroll{Width, Height}</li><li>scroll{Top, Left}</li></ol></details>
 </div>
 </div>
 </details>
@@ -2404,91 +2364,51 @@
 </div>
 </div>
 </details>
-<details class="tf" id="scrollIntoView-sideways-lr-writing-mode-and-rtl-direction.html" data-gate="none-passed" data-pass="0" data-of="9" data-failed="9"><summary><span class="tf-name"><code>scrollIntoView-<wbr>sideways-<wbr>lr-<wbr>writing-<wbr>mode-<wbr>and-<wbr>rtl-<wbr>direction.<wbr>html</code></span><span class="tf-n"><b>0</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="scrollIntoView-sideways-lr-writing-mode-and-rtl-direction.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>scrollIntoView-<wbr>sideways-<wbr>lr-<wbr>writing-<wbr>mode-<wbr>and-<wbr>rtl-<wbr>direction.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scrollIntoView-sideways-lr-writing-mode-and-rtl-direction.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scrollIntoView-<wbr>sideways-<wbr>lr-<wbr>writing-<wbr>mode-<wbr>and-<wbr>rtl-<wbr>direction.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-e1fb4ed2a531"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 200 +/- 0.5 but got 0</pre></details><a class="self" href="#s-e1fb4ed2a531" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6f8f7bd72487"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 200 +/- 0.5 but got 0</pre></details><a class="self" href="#s-6f8f7bd72487" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-dd626ed0e717"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 200 +/- 0.5 but got 0</pre></details><a class="self" href="#s-dd626ed0e717" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8d7cbee68101"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-8d7cbee68101" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9ba3f3e444e5"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-9ba3f3e444e5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-bbc37777b7e4"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-bbc37777b7e4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3ac1c1964f8c"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 100 +/- 0.5 but got 0</pre></details><a class="self" href="#s-3ac1c1964f8c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-746fdaf2eece"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 100 +/- 0.5 but got 0</pre></details><a class="self" href="#s-746fdaf2eece" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e8b21c987488"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 100 +/- 0.5 but got 0</pre></details><a class="self" href="#s-e8b21c987488" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="scrollIntoView-sideways-lr-writing-mode.html" data-gate="none-passed" data-pass="0" data-of="9" data-failed="9"><summary><span class="tf-name"><code>scrollIntoView-<wbr>sideways-<wbr>lr-<wbr>writing-<wbr>mode.<wbr>html</code></span><span class="tf-n"><b>0</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="scrollIntoView-sideways-lr-writing-mode.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>scrollIntoView-<wbr>sideways-<wbr>lr-<wbr>writing-<wbr>mode.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scrollIntoView-sideways-lr-writing-mode.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scrollIntoView-<wbr>sideways-<wbr>lr-<wbr>writing-<wbr>mode.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-15e77a9d4c37"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollY expected -200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-15e77a9d4c37" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-05707aa219b2"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollY expected -150 +/- 0.5 but got 150</pre></details><a class="self" href="#s-05707aa219b2" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-21fedd6914a6"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollY expected -100 +/- 0.5 but got 200</pre></details><a class="self" href="#s-21fedd6914a6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a7a2fbed4903"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollY expected -200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-a7a2fbed4903" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8511136bc8f9"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollY expected -150 +/- 0.5 but got 150</pre></details><a class="self" href="#s-8511136bc8f9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-11525d1658f5"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollY expected -100 +/- 0.5 but got 200</pre></details><a class="self" href="#s-11525d1658f5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-30daba568f72"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollY expected -200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-30daba568f72" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3b2dc8eaecdb"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollY expected -150 +/- 0.5 but got 150</pre></details><a class="self" href="#s-3b2dc8eaecdb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ea69bc99be91"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollY expected -100 +/- 0.5 but got 200</pre></details><a class="self" href="#s-ea69bc99be91" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="scrollIntoView-sideways-rl-writing-mode-and-rtl-direction.html" data-gate="none-passed" data-pass="0" data-of="9" data-failed="9"><summary><span class="tf-name"><code>scrollIntoView-<wbr>sideways-<wbr>rl-<wbr>writing-<wbr>mode-<wbr>and-<wbr>rtl-<wbr>direction.<wbr>html</code></span><span class="tf-n"><b>0</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="scrollIntoView-sideways-rl-writing-mode-and-rtl-direction.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>scrollIntoView-<wbr>sideways-<wbr>rl-<wbr>writing-<wbr>mode-<wbr>and-<wbr>rtl-<wbr>direction.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scrollIntoView-sideways-rl-writing-mode-and-rtl-direction.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scrollIntoView-<wbr>sideways-<wbr>rl-<wbr>writing-<wbr>mode-<wbr>and-<wbr>rtl-<wbr>direction.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ff85d0c1e64d"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -200 +/- 0.5 but got 0</pre></details><a class="self" href="#s-ff85d0c1e64d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cfd98dae8015"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -200 +/- 0.5 but got 0</pre></details><a class="self" href="#s-cfd98dae8015" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fbd81124c10c"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -200 +/- 0.5 but got 0</pre></details><a class="self" href="#s-fbd81124c10c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a8491dd66904"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-a8491dd66904" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b5d5015bd432"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-b5d5015bd432" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b676f46282ed"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-b676f46282ed" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-36b91bbb7cc1"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -100 +/- 0.5 but got 0</pre></details><a class="self" href="#s-36b91bbb7cc1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-20fbfe5c9517"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -100 +/- 0.5 but got 0</pre></details><a class="self" href="#s-20fbfe5c9517" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-520aea6c705b"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -100 +/- 0.5 but got 0</pre></details><a class="self" href="#s-520aea6c705b" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</li></ol></details>
 </div>
 </div>
 </details>
-<details class="tf" id="scrollIntoView-sideways-rl-writing-mode.html" data-gate="none-passed" data-pass="0" data-of="9" data-failed="9"><summary><span class="tf-name"><code>scrollIntoView-<wbr>sideways-<wbr>rl-<wbr>writing-<wbr>mode.<wbr>html</code></span><span class="tf-n"><b>0</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="scrollIntoView-sideways-rl-writing-mode.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>scrollIntoView-<wbr>sideways-<wbr>rl-<wbr>writing-<wbr>mode.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scrollIntoView-sideways-rl-writing-mode.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scrollIntoView-<wbr>sideways-<wbr>rl-<wbr>writing-<wbr>mode.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-612c2c1779d7"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-612c2c1779d7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ca5ae2864ef1"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-ca5ae2864ef1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d2a2ef36ef0b"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-d2a2ef36ef0b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0c52df2314db"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -150 +/- 0.5 but got 150</pre></details><a class="self" href="#s-0c52df2314db" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0babbfb62cc1"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -150 +/- 0.5 but got 150</pre></details><a class="self" href="#s-0babbfb62cc1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-76f40f14370b"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -150 +/- 0.5 but got 150</pre></details><a class="self" href="#s-76f40f14370b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-086899db710a"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -100 +/- 0.5 but got 200</pre></details><a class="self" href="#s-086899db710a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1b36d625a111"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -100 +/- 0.5 but got 200</pre></details><a class="self" href="#s-1b36d625a111" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cbadb1dfdb92"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -100 +/- 0.5 but got 200</pre></details><a class="self" href="#s-cbadb1dfdb92" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</li></ol></details>
 </div>
 </div>
 </details>
@@ -2528,25 +2448,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html" data-gate="none-passed" data-pass="0" data-of="9" data-failed="9"><summary><span class="tf-name"><code>scrollIntoView-<wbr>vertical-<wbr>lr-<wbr>writing-<wbr>mode-<wbr>and-<wbr>rtl-<wbr>direction.<wbr>html</code></span><span class="tf-n"><b>0</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>scrollIntoView-<wbr>vertical-<wbr>lr-<wbr>writing-<wbr>mode-<wbr>and-<wbr>rtl-<wbr>direction.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scrollIntoView-vertical-lr-writing-mode-and-rtl-direction.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scrollIntoView-<wbr>vertical-<wbr>lr-<wbr>writing-<wbr>mode-<wbr>and-<wbr>rtl-<wbr>direction.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-1fc9c75621bb"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 200 +/- 0.5 but got 0</pre></details><a class="self" href="#s-1fc9c75621bb" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9f8e705ae717"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 200 +/- 0.5 but got 0</pre></details><a class="self" href="#s-9f8e705ae717" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-14af39de4e0e"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 200 +/- 0.5 but got 0</pre></details><a class="self" href="#s-14af39de4e0e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-faa00aa7fb81"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-faa00aa7fb81" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0f5257e9b5c7"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-0f5257e9b5c7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-0ac89e4ea262"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-0ac89e4ea262" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c427402a7456"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 100 +/- 0.5 but got 0</pre></details><a class="self" href="#s-c427402a7456" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-efec7134a0d3"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 100 +/- 0.5 but got 0</pre></details><a class="self" href="#s-efec7134a0d3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ee36f089b74c"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected 100 +/- 0.5 but got 0</pre></details><a class="self" href="#s-ee36f089b74c" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</li></ol></details>
 </div>
 </div>
 </details>
@@ -2562,25 +2472,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="scrollIntoView-vertical-rl-writing-mode.html" data-gate="none-passed" data-pass="0" data-of="9" data-failed="9"><summary><span class="tf-name"><code>scrollIntoView-<wbr>vertical-<wbr>rl-<wbr>writing-<wbr>mode.<wbr>html</code></span><span class="tf-n"><b>0</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">9</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-none-passed g-block">NONE-PASSED</span></span></summary>
+<details class="tf" id="scrollIntoView-vertical-rl-writing-mode.html" data-gate="clean" data-pass="9" data-of="9" data-failed="0"><summary><span class="tf-name"><code>scrollIntoView-<wbr>vertical-<wbr>rl-<wbr>writing-<wbr>mode.<wbr>html</code></span><span class="tf-n"><b>9</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-none-passed g-block">NONE-PASSED</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scrollIntoView-vertical-rl-writing-mode.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scrollIntoView-<wbr>vertical-<wbr>rl-<wbr>writing-<wbr>mode.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-e394b779ed8c"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-e394b779ed8c" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-6bad25640d76"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-6bad25640d76" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-cd4b540d7b54"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -200 +/- 0.5 but got 100</pre></details><a class="self" href="#s-cd4b540d7b54" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-eae9a6f4f8db"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -150 +/- 0.5 but got 150</pre></details><a class="self" href="#s-eae9a6f4f8db" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-5b75faf707b7"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -150 +/- 0.5 but got 150</pre></details><a class="self" href="#s-5b75faf707b7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f11c3670c5c5"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -150 +/- 0.5 but got 150</pre></details><a class="self" href="#s-f11c3670c5c5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-078277770ad1"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -100 +/- 0.5 but got 200</pre></details><a class="self" href="#s-078277770ad1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-75709a25673d"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -100 +/- 0.5 but got 200</pre></details><a class="self" href="#s-75709a25673d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4e28f162f630"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</span></summary><pre class="msg">assert_approx_equals: scrollX expected -100 +/- 0.5 but got 200</pre></details><a class="self" href="#s-4e28f162f630" aria-label="Link to this subtest">&para;</a></li>
-</ol>
+<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;start&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;center&quot;,&quot;inline&quot;:&quot;end&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;start&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;center&quot;})</li><li>scrollIntoView({&quot;block&quot;:&quot;end&quot;,&quot;inline&quot;:&quot;end&quot;})</li></ol></details>
 </div>
 </div>
 </details>
@@ -2596,20 +2496,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="scrollLeftTop.html" data-gate="partial" data-pass="3" data-of="6" data-failed="3"><summary><span class="tf-name"><code>scrollLeftTop.<wbr>html</code></span><span class="tf-n"><b>3</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="scrollLeftTop.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>scrollLeftTop.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scrollLeftTop.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scrollLeftTop.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-45dbab13efe3"><details><summary><span class="mark">FAIL</span><span class="sub-name">writing-mode:vertical-lr; direction:rtl</span></summary><pre class="msg">assert_approx_equals: ending scrollLeft expected 150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-45dbab13efe3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8abc0d5454b1"><details><summary><span class="mark">FAIL</span><span class="sub-name">writing-mode:vertical-rl; direction:ltr</span></summary><pre class="msg">assert_approx_equals: ending scrollLeft expected -150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-8abc0d5454b1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-782b1b399f58"><details><summary><span class="mark">FAIL</span><span class="sub-name">writing-mode:vertical-rl; direction:rtl</span></summary><pre class="msg">assert_approx_equals: ending scrollLeft expected -150 +/- 0.5 but got 0</pre></details><a class="self" href="#s-782b1b399f58" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>writing-mode:horizontal-tb; direction:ltr</li><li>writing-mode:horizontal-tb; direction:rtl</li><li>writing-mode:vertical-lr; direction:ltr</li></ol></details>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>writing-mode:horizontal-tb; direction:ltr</li><li>writing-mode:horizontal-tb; direction:rtl</li><li>writing-mode:vertical-lr; direction:ltr</li><li>writing-mode:vertical-lr; direction:rtl</li><li>writing-mode:vertical-rl; direction:ltr</li><li>writing-mode:vertical-rl; direction:rtl</li></ol></details>
 </div>
 </div>
 </details>
@@ -2649,42 +2544,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="scrollWidthHeight-negative-margin-002.html" data-gate="partial" data-pass="575" data-of="600" data-failed="25"><summary><span class="tf-name"><code>scrollWidthHeight-<wbr>negative-<wbr>margin-<wbr>002.<wbr>html</code></span><span class="tf-n"><b>575</b> / 600<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">25</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="scrollWidthHeight-negative-margin-002.html" data-gate="clean" data-pass="600" data-of="600" data-failed="0"><summary><span class="tf-name"><code>scrollWidthHeight-<wbr>negative-<wbr>margin-<wbr>002.<wbr>html</code></span><span class="tf-n"><b>600</b> / 600<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/cssom-view/scrollWidthHeight-negative-margin-002.html"><code>css/<wbr>cssom-<wbr>view/<wbr>scrollWidthHeight-<wbr>negative-<wbr>margin-<wbr>002.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ad68ec66d86d"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: visible; direction: ltr; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 216</pre></details><a class="self" href="#s-ad68ec66d86d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-94193dd8eac7"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: hidden; direction: ltr; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 216</pre></details><a class="self" href="#s-94193dd8eac7" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-02a1f625c8a4"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: auto; direction: ltr; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 216</pre></details><a class="self" href="#s-02a1f625c8a4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-53d93831440b"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: clip; direction: ltr; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 216</pre></details><a class="self" href="#s-53d93831440b" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8beb6fcbfc7f"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: scroll; direction: ltr; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 216</pre></details><a class="self" href="#s-8beb6fcbfc7f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-b9c360410926"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: visible; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 216 but got 196</pre></details><a class="self" href="#s-b9c360410926" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-10a06d2ac205"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: visible; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-10a06d2ac205" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-00cc8eb0b37e"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: hidden; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 216 but got 196</pre></details><a class="self" href="#s-00cc8eb0b37e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1abfc6d40dd9"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: hidden; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-1abfc6d40dd9" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-20057837f1b1"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: auto; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 216 but got 196</pre></details><a class="self" href="#s-20057837f1b1" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c19229fe05fa"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: auto; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-c19229fe05fa" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-96c3b56c5b69"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: clip; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 216 but got 196</pre></details><a class="self" href="#s-96c3b56c5b69" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a8239af46099"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: clip; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-a8239af46099" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-34add24e8366"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: scroll; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 216 but got 196</pre></details><a class="self" href="#s-34add24e8366" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e7ba0be1f778"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: scroll; direction: rtl; writing-mode: vertical-lr; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-e7ba0be1f778" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8b73703116cf"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: visible; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 196</pre></details><a class="self" href="#s-8b73703116cf" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-1f27ea198424"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: visible; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-1f27ea198424" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-551564bb6018"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: hidden; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 196</pre></details><a class="self" href="#s-551564bb6018" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a53e644acbee"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: hidden; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-a53e644acbee" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9edfa416c7f4"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: auto; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 196</pre></details><a class="self" href="#s-9edfa416c7f4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-20f9fe0e5a99"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: auto; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-20f9fe0e5a99" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-25ba232badba"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: clip; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 196</pre></details><a class="self" href="#s-25ba232badba" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ca9e3002e757"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: clip; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-ca9e3002e757" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-7133027173b8"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollWidth with negative margins: display: flow-root; overflow: scroll; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollWidth expected 204 but got 196</pre></details><a class="self" href="#s-7133027173b8" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c460e88fab52"><details><summary><span class="mark">FAIL</span><span class="sub-name">scrollHeight with negative margins: display: flow-root; overflow: scroll; direction: rtl; writing-mode: vertical-rl; flex-direction: row;</span></summary><pre class="msg">assert_equals: scrollHeight expected 208 but got 201</pre></details><a class="self" href="#s-c460e88fab52" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<p class="omitted">575 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
+<p class="omitted">600 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
 </div>
 </div>
 </details>

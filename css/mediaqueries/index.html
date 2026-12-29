@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>mediaqueries/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">18.73</span><code>css/<wbr>mediaqueries/</code></h1>
 <div class="figures" role="group" aria-label="css/mediaqueries/">
-<p class="figures-main"><span class="fg-pass">1,618</span><span class="fg-of"> / 1,667</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>49</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>27</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">1,624</span><span class="fg-of"> / 1,667</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>43</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>27</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>43</b> / 50 WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">23 without a result</span></p>
 </header>
@@ -39,7 +39,7 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="aspect-ratio-calc-negative.html" data-gate="partial" data-pass="8" data-of="18" data-failed="10"><summary><span class="tf-name"><code>aspect-<wbr>ratio-<wbr>calc-<wbr>negative.<wbr>html</code></span><span class="tf-n"><b>8</b> / 18<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">10</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="aspect-ratio-calc-negative.html" data-gate="partial" data-pass="12" data-of="18" data-failed="6"><summary><span class="tf-name"><code>aspect-<wbr>ratio-<wbr>calc-<wbr>negative.<wbr>html</code></span><span class="tf-n"><b>12</b> / 18<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">6</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -48,10 +48,6 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-94845caffd3f"><details><summary><span class="mark">FAIL</span><span class="sub-name">@media (min-aspect-ratio: calc(1)/2)</span></summary><pre class="msg">assert_equals: expected true but got false</pre></details><a class="self" href="#s-94845caffd3f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-50a10505b8b6"><details><summary><span class="mark">FAIL</span><span class="sub-name">@media (min-aspect-ratio: calc(-1)/2)</span></summary><pre class="msg">assert_equals: expected true but got false</pre></details><a class="self" href="#s-50a10505b8b6" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-72d779f17caa"><details><summary><span class="mark">FAIL</span><span class="sub-name">@media not (max-aspect-ratio: calc(-1)/2)</span></summary><pre class="msg">assert_equals: expected true but got false</pre></details><a class="self" href="#s-72d779f17caa" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-10e1f6769a9f"><details><summary><span class="mark">FAIL</span><span class="sub-name">@media (max-aspect-ratio: 2/calc(-1))</span></summary><pre class="msg">assert_equals: expected true but got false</pre></details><a class="self" href="#s-10e1f6769a9f" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-5d7a18b2175b"><details><summary><span class="mark">FAIL</span><span class="sub-name">@media (aspect-ratio &gt; calc(-1))</span></summary><pre class="msg">assert_equals: expected true but got false</pre></details><a class="self" href="#s-5d7a18b2175b" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-2b3d4bff93b8"><details><summary><span class="mark">FAIL</span><span class="sub-name">@media not (aspect-ratio &lt; calc(-1))</span></summary><pre class="msg">assert_equals: expected true but got false</pre></details><a class="self" href="#s-2b3d4bff93b8" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-94929af4eb18"><details><summary><span class="mark">FAIL</span><span class="sub-name">@container (min-aspect-ratio: calc(-1)/2)</span></summary><pre class="msg">assert_equals: expected true but got false</pre></details><a class="self" href="#s-94929af4eb18" aria-label="Link to this subtest">&para;</a></li>
@@ -59,7 +55,7 @@
 <li class="sub s-fail" id="s-21f92892d881"><details><summary><span class="mark">FAIL</span><span class="sub-name">@container (aspect-ratio &gt; calc(-1))</span></summary><pre class="msg">assert_equals: expected true but got false</pre></details><a class="self" href="#s-21f92892d881" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-9e20a77b249b"><details><summary><span class="mark">FAIL</span><span class="sub-name">@container not (aspect-ratio &lt; calc(-1))</span></summary><pre class="msg">assert_equals: expected true but got false</pre></details><a class="self" href="#s-9e20a77b249b" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>8 passing subtests</summary><ol class="pass-list"><li>@media (min-aspect-ratio: 0/2)</li><li>@media (aspect-ratio &gt; 0)</li><li>@media (aspect-ratio &lt; calc(-1))</li><li>@media (aspect-ratio &gt; -1)</li><li>@media not (aspect-ratio &gt; -1)</li><li>@container (aspect-ratio &gt; calc(1))</li><li>@container (aspect-ratio &gt; -1)</li><li>@container not (aspect-ratio &gt; -1)</li></ol></details>
+<details class="passing"><summary>12 passing subtests</summary><ol class="pass-list"><li>@media (min-aspect-ratio: calc(1)/2)</li><li>@media (min-aspect-ratio: 0/2)</li><li>@media (min-aspect-ratio: calc(-1)/2)</li><li>@media not (max-aspect-ratio: calc(-1)/2)</li><li>@media (max-aspect-ratio: 2/calc(-1))</li><li>@media (aspect-ratio &gt; 0)</li><li>@media (aspect-ratio &lt; calc(-1))</li><li>@media (aspect-ratio &gt; -1)</li><li>@media not (aspect-ratio &gt; -1)</li><li>@container (aspect-ratio &gt; calc(1))</li><li>@container (aspect-ratio &gt; -1)</li><li>@container not (aspect-ratio &gt; -1)</li></ol></details>
 </div>
 </div>
 </details>
@@ -368,7 +364,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="test_media_queries.html" data-gate="partial" data-pass="1322" data-of="1349" data-failed="27"><summary><span class="tf-name"><code>test_<wbr>media_<wbr>queries.<wbr>html</code></span><span class="tf-n"><b>1,322</b> / 1,349<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">27</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="test_media_queries.html" data-gate="partial" data-pass="1324" data-of="1349" data-failed="25"><summary><span class="tf-name"><code>test_<wbr>media_<wbr>queries.<wbr>html</code></span><span class="tf-n"><b>1,324</b> / 1,349<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">25</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -389,8 +385,6 @@
 <li class="sub s-fail" id="s-4598eb4ae581"><details><summary><span class="mark">FAIL</span><span class="sub-name">expression_should_be_parseable: max-aspect-ratio</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-4598eb4ae581" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-803980d9f8ab"><details><summary><span class="mark">FAIL</span><span class="sub-name">expression_should_be_parseable: min-device-aspect-ratio</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-803980d9f8ab" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-7f4dba314f3d"><details><summary><span class="mark">FAIL</span><span class="sub-name">expression_should_be_parseable: max-device-aspect-ratio</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-7f4dba314f3d" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-12f3da28f856"><details><summary><span class="mark">FAIL</span><span class="sub-name">expression_should_be_known: max-aspect-ratio: 0/0</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-12f3da28f856" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4e5fe1834d2d"><details><summary><span class="mark">FAIL</span><span class="sub-name">expression_should_be_known: device-aspect-ratio: 0/0</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-4e5fe1834d2d" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-c84409eb4b56"><details><summary><span class="mark">FAIL</span><span class="sub-name">expression_should_be_parseable: max-color</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-c84409eb4b56" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-db98e5eff5f4"><details><summary><span class="mark">FAIL</span><span class="sub-name">expression_should_be_parseable: min-color</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-db98e5eff5f4" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-824f0a474a61"><details><summary><span class="mark">FAIL</span><span class="sub-name">expression_should_be_parseable: max-monochrome</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-824f0a474a61" aria-label="Link to this subtest">&para;</a></li>
@@ -405,7 +399,7 @@
 <li class="sub s-fail" id="s-0e5a543a72a3"><details><summary><span class="mark">FAIL</span><span class="sub-name">should_apply: not all and (scan: progressive)</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-0e5a543a72a3" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-513c46605603"><details><summary><span class="mark">FAIL</span><span class="sub-name">should_apply: not all and (scan: interlace)</span></summary><pre class="msg">assert_true: expected true got false</pre></details><a class="self" href="#s-513c46605603" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<p class="omitted">1,322 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
+<p class="omitted">1,324 passing subtests are not listed: this file has more than 500 subtests, so only those that did not pass are kept.</p>
 </div>
 </div>
 </details>
