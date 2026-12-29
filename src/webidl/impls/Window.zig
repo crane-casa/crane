@@ -266,6 +266,8 @@ pub const InternalState = struct {
     /// CSSOM View "run the resize steps": the viewport size the last run saw
     /// for this window's document, null before its first.
     resize_seen: ?[2]i32 = null,
+    /// The scale of the visual viewport that they saw.
+    scale_seen: ?f64 = null,
     /// A frame's: its Window has a listener of `resize` (`listenersChanged`).
     resize_heard: bool = false,
     outer_width: i32 = 1024,
@@ -1499,6 +1501,7 @@ pub fn setDocument(instance: *runtime.Instance, document: *runtime.Instance) voi
         // The resize steps' "since the last time these steps were run" is
         // per document: the new one starts with no run.
         internal.resize_seen = null;
+        internal.scale_seen = null;
     };
     internal.document = document;
     // The Window holds its document counted from here (refcount step 5i),
@@ -2421,8 +2424,11 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     internal.resize_seen = size;
     const from = if (internal.browsing_context.parent == null) internal.browsing_context.resized_from else null;
     if (from != null) internal.browsing_context.resized_from = null;
+    const scale: f64 = if (internal.browsing_context.parent == null) if (internal.browsing_context.phone) |phone| phone.scale else 1 else 1;
+    const seen_scale = internal.scale_seen;
+    internal.scale_seen = scale;
     const last = seen orelse if (from) |before| [2]i32{ before.width, before.height } else return;
-    if (last[0] == size[0] and last[1] == size[1]) return;
+    if (last[0] == size[0] and last[1] == size[1]) return if (seen_scale != null and seen_scale.? != scale) visualViewportMoved(window);
     // Its rules may be others for it: this update's style step finds them,
     // and starts the transitions they bring.
     if (@import("dom").style.engine.engineOf(document)) |engine_of| engine_of.viewportMoved();
@@ -2432,11 +2438,14 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     // Step 2: "If the VisualViewport associated with doc has had its scale,
     // width, or height properties changed since the last time these steps were
     // run, fire an event named resize at the VisualViewport." It is as large as
-    // the viewport. (On a phone that a host has the tab emulate its scale can
-    // change by itself, where one device is exactly larger than the other: not
-    // told.) Nobody listens to one that no script has asked for. Its listener
-    // may have ended the Window.
+    // the viewport, but on a phone that a host has the tab emulate, whose scale
+    // moves by itself too. The window's listener may have ended the Window.
     if (runtime.SlabAllocator.generationOf(window) != generation) return;
+    visualViewportMoved(window);
+}
+
+/// (Nobody listens to one that no script has asked for.)
+fn visualViewportMoved(window: *runtime.Instance) void {
     const state = window.getState(State);
     const visual = state.own.cached_visualViewport orelse return;
     if (@import("dom").same_object_cache.liveChild(visual, state.own.cached_visualViewport_generation)) @import("dom").navigables.fireSimpleEvent(visual, "resize");
