@@ -1265,11 +1265,11 @@ pub fn waits(document: *runtime.Instance) bool {
 }
 
 /// HTML update the rendering, after rAF and its microtasks: resolve used
-/// values for connected boxes. runInRealm only supplies the current realm;
+/// values for connected boxes. runStepsOf only supplies the current realm;
 /// this is not a new task, checkpoint or rendering phase (liaison Q1).
 pub fn updateRendering(document: *runtime.Instance) void {
     if (!hasPending(document) and !animated_resources.isDue(document)) return;
-    @import("engine").runInRealm(document.ctx, renderingSteps, document) catch {};
+    @import("engine").runStepsOf(document.ctx, renderingSteps, document) catch {};
 }
 
 fn renderingSteps(context: ?*anyopaque) void {

@@ -176,7 +176,7 @@ pub const Resource = struct {
         var parse_context = ParseContext{ .resource = self, .response = result.response };
         // The parser requires the resource's realm, without a script
         // checkpoint inside Fetch's completion callback.
-        engine.runInRealm(self.realm, ParseContext.run, &parse_context) catch {};
+        engine.runStepsOf(self.realm, ParseContext.run, &parse_context) catch {};
         self.complete(parse_context.valid);
     }
 

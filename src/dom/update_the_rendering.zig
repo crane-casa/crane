@@ -597,7 +597,7 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     _ = frame;
     // 1.
     if (style_engine.declaresAnimations(document)) {
-        @import("engine").runInRealm(document.ctx, recalculateStyles, document) catch {};
+        @import("engine").runStepsOf(document.ctx, recalculateStyles, document) catch {};
     }
     // CDP's DOM agents (dom.inspector_probes; one load while none is
     // enabled): Blink's lifecycle update recalculates slot assignment and
@@ -654,7 +654,7 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
 /// between DOMContentLoaded and the load event).
 pub fn styleAsItLoads(document: *runtime.Instance) void {
     if (style_engine.declaresAnimations(document)) {
-        @import("engine").runInRealm(document.ctx, recalculateStyles, document) catch {};
+        @import("engine").runStepsOf(document.ctx, recalculateStyles, document) catch {};
     }
     const inspector_probes = @import("inspector_probes.zig");
     if (inspector_probes.active()) inspector_probes.renderingUpdated(document);

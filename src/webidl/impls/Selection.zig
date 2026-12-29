@@ -1297,15 +1297,13 @@ fn scheduleSelectionchange(selection: *runtime.Instance) !void {
     if (internal.selectionchange_scheduled) return; // Scheduling step 1.
     const document = associatedDocument(internal) orelse return;
     const loop = document.ctx.getOptionalEventLoop() orelse return;
-    const hold = try engine.retainValue(document.ctx, .{ .instance = document });
-    errdefer hold.release();
     const task = try internal.allocator.create(SelectionchangeTask);
     task.* = .{
         .allocator = internal.allocator,
         .selection = Link.to(selection),
         .document = Link.to(document),
-        .document_hold = hold,
     };
+    task.document_hold.take(document);
     // Step 2, before handoff: a closing queue may synchronously drop/free task.
     internal.selectionchange_scheduled = true;
     // Step 3: user interaction task source. The existing runtime loop is one
@@ -1325,7 +1323,7 @@ const SelectionchangeTask = struct {
     allocator: std.mem.Allocator,
     selection: Link,
     document: Link,
-    document_hold: engine.Owned,
+    document_hold: dom.node_holds.TaskHold = .{},
 
     fn clearFlag(self: *SelectionchangeTask) void {
         if (self.selection.isLive()) {
@@ -1344,7 +1342,8 @@ const SelectionchangeTask = struct {
         const event = interfaces.Event.call_constructor(document.ctx, .initInterned("selectionchange"), .notPassed()) catch return;
         const generation = runtime.SlabAllocator.generationOf(event);
         defer event.releaseIfUnwrapped(generation);
-        const event_hold = engine.retainValue(document.ctx, .{ .instance = event }) catch return;
+        var event_hold: dom.node_holds.TaskHold = .{};
+        event_hold.take(event);
         defer event_hold.release();
         _ = dom.fire_event.dispatchTrusted(document, event) catch {};
     }

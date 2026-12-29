@@ -11019,7 +11019,7 @@ fn shadowTreeMoved(root: *NodeBase) bool {
 pub fn updateStyleForRead(element: *runtime.Instance) void {
     const document = connectedDocument(@import("../node_base.zig").ofState(element.state)) orelse return;
     if (!declaresAnimations(document)) return;
-    @import("engine").runInRealm(document.ctx, recalculateForRead, document) catch {};
+    @import("engine").runStepsOf(document.ctx, recalculateForRead, document) catch {};
 }
 
 /// Whether `updateStyleForRead` has something to do for `node`: what a direct
@@ -12379,7 +12379,7 @@ pub fn flushForAnimations(root: *runtime.Instance, subtree: bool) void {
     // The document's, as in the browsers (Blink's Document::UpdateStyleAndLayoutTreeForSubtree, WebKit's Document::updateStyleIfNeeded, Gecko's
     // FlushPendingNotifications). One of this tree alone took the marks off a slot in it, and no later one came to what is slotted there
     // (GitHub #1454).
-    @import("engine").runInRealm(document.ctx, recalculateForAnimations, document) catch {};
+    @import("engine").runStepsOf(document.ctx, recalculateForAnimations, document) catch {};
 }
 
 /// The update of `flushForAnimations`. Which rules hold is asked first, as a read of a style asks: where the document's frame has another size than the active

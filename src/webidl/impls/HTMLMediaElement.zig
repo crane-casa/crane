@@ -1258,7 +1258,7 @@ fn abortDocument(document: *runtime.Instance) void {
         self.document_abort_pending = null;
         if (generation != self.load.generation or !self.activity.fetching) continue;
         const instance = self.activity.instance orelse continue;
-        engine.runInRealm(instance.ctx, documentAbortSteps, self) catch self.cancel();
+        engine.runStepsOf(instance.ctx, documentAbortSteps, self) catch self.cancel();
     }
 }
 fn documentAbortSteps(context: ?*anyopaque) void {

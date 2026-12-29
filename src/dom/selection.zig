@@ -2,6 +2,7 @@
 //! lint-impls: hook for Selection, Range
 const std = @import("std");
 const runtime = @import("runtime");
+const TaskHold = @import("node_holds.zig").TaskHold;
 const element_tasks = @import("element_tasks.zig");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -186,17 +187,15 @@ pub fn scheduleTextControlSelectionchange(element: *runtime.Instance, flag: Sele
 
     if ((flag(element) orelse return).*) return; // Scheduling step 1.
     if (element.ctx.getOptionalEventLoop() == null) return;
-    const hold = try engine.retainValue(element.ctx, .{ .instance = element });
-    errdefer hold.release();
     const allocator = element.ctx.allocator;
     const task = try allocator.create(TextControlSelectionchangeTask);
     task.* = .{
         .allocator = allocator,
         .element = element,
         .generation = runtime.SlabAllocator.generationOf(element),
-        .hold = hold,
         .flag = flag,
     };
+    task.hold.take(element);
     // Step 2 before handing ownership to the queue, which may drop/free the
     // task synchronously. Re-read the flag instead of retaining a map entry.
     const scheduled = flag(element) orelse {
@@ -215,7 +214,7 @@ const TextControlSelectionchangeTask = struct {
     allocator: std.mem.Allocator,
     element: *runtime.Instance,
     generation: u64,
-    hold: engine.Owned,
+    hold: TaskHold = .{},
     flag: SelectionchangeFlag,
 
     fn clearFlag(self: *TextControlSelectionchangeTask) void {
@@ -239,7 +238,8 @@ const TextControlSelectionchangeTask = struct {
         const event = interfaces.Event.call_constructor(self.element.ctx, .initInterned("selectionchange"), .passed(.{ .bubbles = true })) catch return;
         const generation = runtime.SlabAllocator.generationOf(event);
         defer event.releaseIfUnwrapped(generation);
-        const hold = engine.retainValue(self.element.ctx, .{ .instance = event }) catch return;
+        var hold: TaskHold = .{};
+        hold.take(event);
         defer hold.release();
         _ = fire_event.dispatchTrusted(self.element, event) catch {};
     }
