@@ -265,6 +265,7 @@ pub const Arguments = struct {
         const key: u32 = @truncate(object);
         const text = if (self.textBeside(key, first)) |kept| found: {
             protocol_agents.countReadPath(isolate, "argument_string_hits");
+            protocol_agents.countReadPath(isolate, "argument_strings_beside");
             break :found kept;
         } else read: {
             const place = self.placeFor(key, first, &self.once[@as(u1, @truncate(@as(u32, @bitCast(index))))]);

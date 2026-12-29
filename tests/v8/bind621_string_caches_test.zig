@@ -165,6 +165,50 @@ test "two Strings that share a slot are read no oftener than two that do not" {
     try testing.expect(found >= 1150);
 }
 
+test "a String that is found in its second place again and again gets the first (GitHub #2221)" {
+    if (!counts) return error.SkipZigTest;
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm, sharing);
+    try page_mod.ok(page.realm, "el.setAttribute('data-other', ''); globalThis.two = sharing((i) => 'data-turned-' + i, 2); 'ok'");
+    // Behind a collection, so no text of before has a place. The one gets the first of the two, and nobody passes it any more. The other gets the second.
+    try page_mod.ok(page.realm, "collectYoung(); for (const s of two) { el.hasAttribute(s); el.hasAttribute(s); } 'ok'");
+    const before = try counter(&page, "argument_strings_beside");
+    try expectHits(&page, 1000, 0, "for (let i = 0; i < 1000; i++) el.hasAttribute(two[1]); 'ok'");
+    const beside = try counter(&page, "argument_strings_beside") - before;
+    errdefer std.debug.print("{d} of 1000 were found in the second place\n", .{beside});
+    try testing.expect(beside > 0 and beside <= 32);
+    // Both in turn: each is found, and one of the two in the second place, as before.
+    try expectHits(&page, 2000, 0, "for (let i = 0; i < 1000; i++) { el.hasAttribute(two[0]); el.hasAttribute(two[1]); } 'ok'");
+    const in_turn = try counter(&page, "argument_strings_beside") - before - beside;
+    errdefer std.debug.print("{d} of 2000 in turn were\n", .{in_turn});
+    try testing.expect(in_turn >= 900 and in_turn <= 1100);
+}
+
+test "texts of Strings that change places are each its own, long ones too (GitHub #2221)" {
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm, sharing);
+    try page_mod.ok(page.realm,
+        \\const names = [], selectors = [], bad = [];
+        \\for (const s of sharing((i) => i % 2 ? '.of-many-in-one-place-of-the-table.c' + i : 'data-n' + i, 8, 1)) (s[0] === '.' ? selectors : names).push(s);
+        \\// More long ones than the table of these has places, each in slots of its own.
+        \\const others = Array.from({ length: 40 }, (_, i) => Object.keys({ ['.of-many-in-one-place-of-the-table.d' + i]: 1 })[0]);
+        \\for (const name of names) el.setAttribute(name, 'v' + name);
+        \\const some = selectors.filter((s, i) => i % 2 === 0); el.className = 'of-many-in-one-place-of-the-table ' + some.map((s) => s.slice(s.lastIndexOf('.') + 1)).join(' ');
+        \\let seed = 11; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; };
+        \\const all = [...names, ...selectors], right = (s) => s[0] === '.' ? el.matches(s) === some.includes(s) : el.getAttribute(s) === 'v' + s;
+        \\for (let i = 0; i < 400 && bad.length < 4; i++) {
+        \\  // Two of them in turn, for so long that they change places, or not quite.
+        \\  const one = all[next(all.length)], other = all[next(all.length)], often = next(80);
+        \\  for (let k = 0; k < often; k++) if (!right(one) || !right(other)) { bad.push(one + ' or ' + other + ' has the text of another'); break; }
+        \\  if (next(3) === 0) for (const s of others) if (el.matches(s)) bad.push(s + ' matches');
+        \\  if (next(40) === 0) collectYoung();
+        \\}
+        \\names.length === 0 || selectors.length === 0 ? 'one kind alone' : bad.length === 0 ? 'ok' : bad.join('; ')
+    );
+}
+
 test "Strings that are made for one call take no place from those that are kept" {
     if (!counts) return error.SkipZigTest;
     var page = try open();
