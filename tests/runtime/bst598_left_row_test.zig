@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const DeferredTeardown = runtime.gc.DeferredTeardown;
+const ExternalMemory = runtime.gc.ExternalMemory;
 
 /// A tree of `nodes` nodes, which its steps free as many at a time as they are asked for.
 const Tree = struct {
@@ -122,7 +123,6 @@ test "bst598: who asks for what the pages left has all of it, and nothing of wha
 }
 
 test "bst598: nodes that the engine is not told of yet take a page that was left along with them, and cost nothing where none waits" {
-    const ExternalMemory = runtime.gc.ExternalMemory;
     const step = ExternalMemory.report_step;
     var scope = runtime.BrowserScope.init(testing.allocator);
     defer scope.deinit();
@@ -168,4 +168,84 @@ test "bst598: nodes that the engine is not told of yet take a page that was left
     q.drainLeft();
     Script.makes(&q, &memory, &scope, 2 * step / 128);
     try testing.expectEqual(ExternalMemory.untold_most, memory.looks_at);
+}
+
+/// A page that was left whose nodes, of 128 bytes each, are counted in `memory`.
+const Counted = struct {
+    memory: *ExternalMemory,
+    tree: Tree,
+
+    const node = 128;
+
+    fn run(item: *DeferredTeardown.Item, budget: usize) DeferredTeardown.Progress {
+        const self: *Counted = @ptrCast(@alignCast(item.data.?));
+        const before = self.tree.freed;
+        item.data = &self.tree;
+        defer item.data = self;
+        const progress = Tree.run(item, budget);
+        self.memory.sub(node * (self.tree.freed - before));
+        return progress;
+    }
+
+    const steps: DeferredTeardown.Steps = .{ .run = run, .at_return = false, .left = true };
+
+    fn queue(self: *Counted, q: *DeferredTeardown) !void {
+        try testing.expect(q.push(.{ .instance = &self.tree.instance, .generation = 1, .owner = null, .steps = &steps, .data = self, .dying = .{ .memory = self.memory, .bytes = self.memory.predicted } }));
+    }
+};
+
+test "bst598: what the pages have made since the last collection is what it was while a page that was left goes" {
+    var q = DeferredTeardown.init(testing.allocator);
+    defer q.deinit();
+    var memory: ExternalMemory = .{};
+    memory.claim(&q);
+    defer memory.release();
+    var page: Counted = .{ .memory = &memory, .tree = .{ .nodes = 10_000 } };
+    memory.add(Counted.node * page.tree.nodes);
+    // The tab's page has more than that, and makes some between the slices.
+    memory.add(1_000_000);
+    memory.collected();
+    try page.queue(&q);
+    var made: usize = 0;
+    var slices: usize = 0;
+    while (q.runLeft(DeferredTeardown.left_slice) != 0) : (slices += 1) {
+        // (Less than goes: what the pages hold falls all the while.)
+        try testing.expectEqual(made, memory.grown());
+        memory.add(Counted.node * DeferredTeardown.left_least);
+        made += Counted.node * DeferredTeardown.left_least;
+        try testing.expectEqual(made, memory.grown());
+    }
+    try testing.expect(slices > 10);
+    try testing.expectEqual(page.tree.nodes, page.tree.freed);
+    // What they drop themselves is not of what they made: it was there before, or is there no more.
+    memory.sub(made / 2);
+    try testing.expectEqual(made / 2, memory.grown());
+}
+
+test "bst598: the engine is told of a page that was left as gone when its collection finds it, and never as there again" {
+    var q = DeferredTeardown.init(testing.allocator);
+    defer q.deinit();
+    var memory: ExternalMemory = .{};
+    memory.claim(&q);
+    defer memory.release();
+    var page: Counted = .{ .memory = &memory, .tree = .{ .nodes = 10_000 } };
+    const others = 50 * Counted.node;
+    memory.add(Counted.node * page.tree.nodes + others + 1_000_000);
+    // The end of the collection's marking: it takes the page for dead, and with it a small tree that somebody holds still.
+    _ = memory.predictDead(Counted.node * page.tree.nodes + others, 2);
+    try testing.expectEqual(1_000_000, memory.live);
+    // The safe point behind it.
+    try page.queue(&q);
+    try testing.expectEqual(0, memory.settlePredictions());
+    memory.collected();
+    memory.markReported(memory.told());
+    while (page.tree.freed < page.tree.nodes) {
+        try testing.expectEqual(1_000_000, memory.live);
+        try testing.expect(!memory.due and memory.grown() == 0);
+        try testing.expect(q.runLeft(DeferredTeardown.left_slice) != 0);
+    }
+    // What is held still is there again once the page has gone, and nobody has made it since.
+    try testing.expectEqual(1_000_000 + others, memory.live);
+    try testing.expectEqual(0, memory.dying);
+    try testing.expectEqual(0, memory.grown());
 }

@@ -124,6 +124,19 @@ const Tab = struct {
     fn collectionsSent(self: Tab) u64 {
         return v8.protocol_agents.navigationCollectionsOf(self.isolate());
     }
+
+    /// What the agent's collections were worth, and when it may ask for the next young one.
+    fn pace(self: Tab) *v8.young_rounds.Pace {
+        return &v8.isolate_templates.getTemplateStorage(self.isolate()).?.young_pace;
+    }
+
+    fn fullCollections(self: Tab) u64 {
+        var count: u64 = 0;
+        var most: u64 = 0;
+        var usual: u64 = 0;
+        v8.ffi.v8_Debug_FullGCPauses(self.isolate(), &count, &most, &usual);
+        return count;
+    }
 };
 
 test "a navigation that leaves much DOM behind and little heap is collected: the measure counts the DOM the agent reports" {
@@ -168,4 +181,86 @@ test "a navigation that leaves little DOM and little heap behind is not collecte
     try tab.navigate();
     _ = protocol.runEngineTasks(tab.agent);
     try testing.expectEqual(sent_before, tab.collectionsSent());
+}
+
+/// A page's nodes, `bytes` each, on the agent's queue as those of a page that was left are (DeferredTeardown.left).
+const Left = struct {
+    memory: *ExternalMemory,
+    nodes: usize,
+    instance: runtime.Instance = undefined,
+
+    const bytes = 256;
+
+    fn run(item: *DeferredTeardown.Item, budget: usize) DeferredTeardown.Progress {
+        const self: *Left = @ptrCast(@alignCast(item.data.?));
+        const n = @min(budget, self.nodes);
+        self.nodes -= n;
+        self.memory.sub(n * bytes);
+        return .{ .freed = n, .done = self.nodes == 0 };
+    }
+
+    fn queue(self: *Left, q: *DeferredTeardown) !void {
+        const steps: *const DeferredTeardown.Steps = &.{ .run = run, .at_return = false, .left = true };
+        try testing.expect(q.push(.{ .instance = &self.instance, .generation = 1, .owner = null, .steps = steps, .data = self, .dying = .{ .memory = self.memory, .bytes = 0 } }));
+    }
+};
+
+test "bst598: the collection that a navigation owes says nothing of what the page that is there now keeps" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var memory: ExternalMemory = .{};
+    var tab = try Tab.open(&queue, &memory);
+    defer tab.close();
+    // The nodes of a page that the tab leaves, which have been there for a while.
+    memory.add(32 * megabyte);
+    defer memory.sub(memory.live);
+    v8.ffi.v8_Isolate_RequestGarbageCollection(tab.isolate());
+    try tab.callBinding();
+    v8.protocol_agents.setNavigationCollectionThreshold(tab.isolate(), megabyte);
+    const sent_before = tab.collectionsSent();
+
+    // The next page has made much in its tasks, less than brings a young collection, and drops nothing of it.
+    try tab.navigate();
+    memory.add(2 * v8.young_rounds.least_told);
+    v8.young_rounds.betweenTasks(tab.isolate());
+    try testing.expect(tab.pace().before_task >= 2 * v8.young_rounds.least_told);
+    // The collection comes, and takes nothing of the nodes: those of the page that was left go behind it.
+    _ = protocol.runEngineTasks(tab.agent);
+    try testing.expectEqual(sent_before + 1, tab.collectionsSent());
+    _ = protocol.runEngineTasks(tab.agent);
+    try testing.expect(tab.pace().mayAsk());
+    try testing.expectEqual(v8.young_rounds.most_grown, tab.pace().due());
+}
+
+test "bst598: what a full collection found dead is counted once a page that was left, and that it may have found, has gone" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var memory: ExternalMemory = .{};
+    var tab = try Tab.open(&queue, &memory);
+    defer tab.close();
+    const made = 2 * v8.young_rounds.least_told;
+    for ([_]bool{ true, false }) |one_was_left| {
+        // The agent's pages have made much in their tasks, and what one of them made was left with it.
+        memory.add(made);
+        v8.young_rounds.betweenTasks(tab.isolate());
+        try testing.expect(tab.pace().before_task >= made);
+        const before = tab.fullCollections();
+        v8.ffi.v8_Isolate_RequestGarbageCollection(tab.isolate());
+        try testing.expect(tab.fullCollections() > before);
+        try tab.callBinding();
+        var left: Left = .{ .memory = &memory, .nodes = made / Left.bytes };
+        if (one_was_left) try left.queue(&queue);
+
+        v8.young_rounds.betweenTasks(tab.isolate());
+        try testing.expectEqual(one_was_left, tab.pace().mayAsk());
+        // It goes a few nodes at a time while the next page makes as many.
+        while (queue.runLeft(DeferredTeardown.left_slice) != 0) {
+            memory.add(DeferredTeardown.left_slice * Left.bytes / 2);
+            v8.young_rounds.betweenTasks(tab.isolate());
+        }
+        // Then it is said: a page that has let go of all it had made does not keep what it makes, and one that has let go of nothing does.
+        try testing.expect(tab.pace().last == null);
+        try testing.expectEqual(one_was_left, tab.pace().mayAsk());
+        memory.sub(memory.live);
+    }
 }
