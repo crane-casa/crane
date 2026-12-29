@@ -905,6 +905,7 @@ test "main that moves meanwhile is checked again as it would become; a lander th
     try d.handIn("one", "main", "src/a.zig", "1", 7);
     try testing.expectEqual(.again, try d.lander.step(arena));
     try testing.expectEqual(.wait, try d.lander.step(arena));
+    const first = (try d.lander.read(arena, State, "round.json")).?.round.head();
     const git = d.world.repository.git;
     try join.World.write(arena, git, "by-hand", "x");
     const by_hand = try d.world.repository.commit("by hand", 5);
@@ -918,6 +919,9 @@ test "main that moves meanwhile is checked again as it would become; a lander th
     try testing.expectEqualStrings("began\nbegan\nround_green\nlanded one\n", try d.told());
     try testing.expectEqualStrings(by_hand, try d.at("main~1"));
     try testing.expectEqual(2, d.fake.started.items.len);
+    // What ran about the tree that main will never be is ended: it has the next one's place.
+    try testing.expectEqual(1, d.fake.ended.items.len);
+    try testing.expectEqualStrings(first, d.fake.ended.items[0]);
 
     // Main has moved, and the process ended before it wrote that down.
     try d.handIn("two", "main", "src/b.zig", "2", 8);
