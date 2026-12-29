@@ -653,14 +653,16 @@ pub const conformance: []const Conformance = rows: {
     break :rows rows ++ &compiled_out;
 };
 
-/// The contract with capabilities compiled out: the testing platform, and
-/// darwin without its CoreText fonts (decision 20).
+/// The contract with capabilities compiled out: the testing platform - with
+/// every page in one process, too (GitHub #2149) - and darwin without its
+/// CoreText fonts (decision 20).
 const compiled_out = [_]Conformance{
     .{ .name = "testing_without_camera_clipboard", .platform = .testing, .without = &.{ "camera", "clipboard" } },
     .{ .name = "testing_without_brotli_and_deflate_decoding", .platform = .testing, .without = &.{ "brotli", "deflate_decoding" } },
     .{ .name = "testing_without_image_decoding", .platform = .testing, .without = &.{"image_decoding"} },
     .{ .name = "testing_without_image_encoding", .platform = .testing, .without = &.{"image_encoding"} },
     .{ .name = "testing_without_font_decoding", .platform = .testing, .without = &.{"font_decoding"} },
+    .{ .name = "testing_without_page_processes", .platform = .testing, .without = &.{"page_processes"} },
     .{ .name = "darwin_without_font_decoding", .platform = .darwin, .without = &.{"font_decoding"} },
 };
 
@@ -897,6 +899,7 @@ test "the conformance bindings: each listed platform but the tests' own, then th
         .{ "testing_without_image_decoding", .testing, 1, false, false },
         .{ "testing_without_image_encoding", .testing, 1, false, false },
         .{ "testing_without_font_decoding", .testing, 1, false, false },
+        .{ "testing_without_page_processes", .testing, 1, false, false },
         .{ "darwin_without_font_decoding", .darwin, 1, false, false },
     };
     try testing.expectEqual(expected.len, conformance.len);
