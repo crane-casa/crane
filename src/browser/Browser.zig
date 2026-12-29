@@ -1089,8 +1089,10 @@ pub const Browser = struct {
             registry.joinAll();
         }
         // What the pages want sent whatever becomes of them leaves, as at `leave`: a client that has closed a tab, or disposed of its
-        // context, does not lose the beacon of its `pagehide` (GitHub #1549). (A crashed one's agent answers nothing any more.)
-        if (self.crashed() == null) self.agent_host.fetches.sendKept(self.config.send_wait_ms);
+        // context, does not lose the beacon of its `pagehide` (GitHub #1549), nor what a page put off, though it has crashed (GitHub
+        // #2237). (A crashed one's agent answers nothing any more.)
+        @import("dom").deferred_fetches.terminateAll(self.scope);
+        if (self.crashed() == null) self.agent_host.fetches.sendKept(self.config.send_wait_ms) else self.agent_host.fetches.letLeave(self.config.send_wait_ms);
         // The pages the back/forward cache keeps leave first: their realms
         // are children of the page's (which would end them), and their
         // eviction needs the loop, which ends below.

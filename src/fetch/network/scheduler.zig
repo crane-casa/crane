@@ -538,6 +538,26 @@ pub const NetworkScheduler = struct {
         port.waitForNews(ms);
     }
 
+    /// Whether something of the answer to `job` waits to be delivered: its
+    /// request has left, though nobody was told so (`requestHasLeft`).
+    pub fn hasAnswer(_: *const NetworkScheduler, job: *const Job) bool {
+        const ex = job.exchange;
+        lock(&ex.mutex);
+        defer unlock(&ex.mutex);
+        return ex.head != null or ex.end != null;
+    }
+
+    /// How much news there has been for this agent, for `waitForMore`.
+    pub fn newsSoFar(self: *const NetworkScheduler) u32 {
+        return if (self.port) |port| port.seq.load(.acquire) else 0;
+    }
+
+    /// Wait at most `ms` for news behind the `seen` that there were, which
+    /// nobody takes meanwhile.
+    pub fn waitForMore(self: *NetworkScheduler, seen: u32, ms: u32) void {
+        if (self.port) |port| port.waitBehind(seen, ms);
+    }
+
     /// Hand each client what the network thread published since the last
     /// pump, in the order it arrived: a streamed transfer's head, its body,
     /// its end; a whole response at its end. Returns whether any callback
@@ -1745,7 +1765,11 @@ pub const NetworkThread = struct {
         const word = self.kept_have_left.load(.monotonic) orelse return;
         if (self.incoming.items.len != 0) return;
         for (self.driving.items) |ex| {
-            if (ex.ended != null or !(if (ex.relayed) |its| its.keepalive else false)) continue;
+            const its = ex.relayed orelse continue;
+            if (ex.ended != null) continue;
+            // (A preflight, for whose answer a request waits: no other goes on when its page's process has gone.)
+            if (its.preflight != null and its.give_up_at_ns.load(.acquire) != 0) return;
+            if (!its.keepalive) continue;
             const transfer = ex.transfer orelse continue;
             if (!transfer.requestHasLeft()) return;
         }

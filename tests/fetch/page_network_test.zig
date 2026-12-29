@@ -674,6 +674,13 @@ test "a page's process that says what no such process says is cut off" {
     try expectCutOff(&.{.{ .cancel = 9 }});
     try expectCutOff(&.{.{ .taken = .{ .id = 9, .bytes = 0 } }});
     try expectCutOff(&.{.{ .decided = .{ .id = 9, .keep = true } }});
+    const later: messages.FromPage = .{ .later = .{ .id = 5, .request = request, .preflight = null, .behind = 0 } };
+    try expectCutOff(&.{ later, later });
+    try expectCutOff(&.{.{ .later = .{ .id = 1, .request = request, .preflight = request, .behind = 0 } }});
+    try expectCutOff(&.{.{ .later = .{ .id = 1, .request = request, .preflight = null, .behind = 1 } }});
+    var instead = request;
+    instead.instead_of = 1;
+    try expectCutOff(&.{.{ .start = .{ .id = 1, .request = instead, .body_len = 0 } }});
 }
 
 test "more taken than was sent is no word of a page's process" {

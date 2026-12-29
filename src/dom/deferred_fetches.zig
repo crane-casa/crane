@@ -286,6 +286,8 @@ pub fn queue(global: *runtime.Instance, request: *InternalRequest, options: Queu
     owns_request = false;
     // From here the record is the group's: a failure below leaves it
     // queued, as the spec has it, without what failed.
+    // (It is to be sent though this process may go before its document does.)
+    fetch.algorithms.put_off.keepWithBrowser(request);
 
     // fetchLater() step 16: "Add the following abort steps to
     // requestObject's signal: Set deferredRecord's invoke state to

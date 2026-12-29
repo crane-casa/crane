@@ -70,6 +70,8 @@ pub const TimingReporter = struct {
 /// "Handle Fetch"; service_worker_fetch.zig).
 pub const ServiceWorkerRoute = @import("service_worker_fetch.zig").Route;
 pub const DocumentResourcesRoute = @import("document_resources.zig").Route;
+/// `InternalRequest.put_off`: the channel is BORROWED, and there after every request.
+pub const PutOff = struct { channel: *@import("../network/channel.zig").NetworkChannel, id: u64 };
 
 /// SRI §3.8.3: all strings and endpoint names are BORROWED for the call.
 pub const IntegrityViolation = struct {
@@ -790,6 +792,10 @@ pub const InternalRequest = struct {
     /// no Browser's realm made, which uses the defaults and shares nothing.
     network: ?*NetworkContext = null,
 
+    /// In a page's process: the browser's keeps this request, which the page has put off, by this number of its channel's
+    /// (algorithms/put_off.zig). It is taken back with the request's end, and no copy of the request has it.
+    put_off: ?@import("ipc").Only(PutOff) = null,
+
     /// Where CSP violations this request causes are reported (CSP §2.4.2:
     /// a request's violation's global object is its client's global), as
     /// "populate request from client" takes it from the client. BORROWED:
@@ -1178,6 +1184,7 @@ pub const InternalRequest = struct {
 
     /// Deinitialize the request.
     pub fn deinit(self: *Self) void {
+        if (self.put_off) |its| its.channel.takeBack(its.id);
         if (self.override_snapshot) |snapshot| snapshot.destroy(self.allocator);
         if (self.blob_url_entry) |entry| entry.release();
         if (self.network_partition_key) |key| self.allocator.free(key);

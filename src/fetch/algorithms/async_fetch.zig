@@ -76,6 +76,7 @@ const service_worker_fetch = @import("../internal/service_worker_fetch.zig");
 const BodyRelay = service_worker_fetch.BodyRelay;
 const Body = @import("../internal/body.zig").Body;
 const LeftFetches = @import("left_fetches.zig").LeftFetches;
+const put_off = @import("put_off.zig");
 const WalkedList = @import("../internal/walked_list.zig").WalkedList;
 const invariant = @import("invariant");
 
@@ -828,6 +829,8 @@ pub const AsyncFetch = struct {
             self.awaiting_head = false;
             return err;
         };
+        // (In a page's process, whose browser's let go of its copy as this came: `NetworkRequest.instead_of`.)
+        if (self.job.isPreflight()) put_off.keepBehindPreflight(self.job, self.transfer.?.exchange.id) else self.job.request.put_off = null;
     }
 
     /// The handle the observer answers a hold of this fetch through.
@@ -2291,6 +2294,30 @@ pub const AgentFetches = struct {
             // preflight.
             if (!self.pump()) self.scheduler.waitForSockets(@intCast(@as(i64, limit_ms) - gone));
         }
+    }
+
+    /// `sendKept` for an agent that takes no step any more, for its Browser has
+    /// crashed: what the network has of that leaves, for at most `limit_ms`. A
+    /// request behind its preflight does not, whose next step is the agent's.
+    pub fn letLeave(self: *AgentFetches, limit_ms: u32) void {
+        const began = platform.monotonicMillis();
+        while (true) {
+            const seen = self.scheduler.newsSoFar();
+            if (!self.isLeaving()) return;
+            const gone = platform.monotonicMillis() - began;
+            if (gone >= limit_ms) return;
+            self.scheduler.waitForMore(seen, @intCast(@as(i64, limit_ms) - gone));
+        }
+    }
+
+    fn isLeaving(self: *const AgentFetches) bool {
+        var node = self.live.first();
+        while (node) |its| : (node = its.next) {
+            const f = ofLive(its);
+            const transfer = f.transfer orelse continue;
+            if (f.isToBeSent() and !f.job.isPreflight() and !self.scheduler.hasAnswer(transfer)) return true;
+        }
+        return false;
     }
 
     /// Whether a keepalive request of the agent's has not left yet, or one that

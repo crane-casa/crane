@@ -79,6 +79,9 @@ pub const Site = struct {
     /// What was asked for, in order: a line each, the path, the cache's headers
     /// and `x-from`, a test's own.
     asked: std.ArrayListUnmanaged(u8) = .empty,
+    /// Of these headers, where a test wants more of each request: behind its path its method, those that it has, and its body.
+    /// Set before anything is asked for.
+    tells: ?[]const []const u8 = null,
     /// The page whose answer waits (`hold`), one beside it (`holdToo`), and how many
     /// requests do.
     held: ?[]const u8 = null,
@@ -144,14 +147,19 @@ pub const Site = struct {
         const head_len = std.mem.indexOf(u8, reader.interface.buffered(), "\r\n\r\n").? + 4;
         const head = try self.allocator.dupe(u8, reader.interface.buffered()[0..head_len]);
         defer self.allocator.free(head);
-        // A request's body, before the answer, however long: nobody reads it.
+        // A request's body, before the answer, however long: nobody reads it but `tells`.
         const body_len = try std.fmt.parseInt(usize, header(head, "Content-Length") orelse "0", 10);
-        try reader.interface.discardAll(head_len + body_len);
+        reader.interface.toss(head_len);
+        const sent = if (self.tells != null) try reader.interface.readAllocAll(self.allocator, body_len) else none: {
+            try reader.interface.discardAll(body_len);
+            break :none "";
+        };
+        defer if (self.tells != null) self.allocator.free(sent);
         var parts = std.mem.tokenizeScalar(u8, head[0..std.mem.indexOf(u8, head, "\r\n").?], ' ');
-        _ = parts.next() orelse return;
+        const method = parts.next() orelse return;
         const target = parts.next() orelse return;
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        try self.note(target, head);
+        try self.note(target, head, method, sent);
         self.waitFor(path);
         const takes = self.takes_ms.load(.acquire);
         if (takes != 0) std.Io.sleep(std.testing.io, .fromMilliseconds(takes), .awake) catch {};
@@ -213,13 +221,19 @@ pub const Site = struct {
     /// answers.
     pub const own_request = "%request%";
 
-    fn note(self: *Site, target: []const u8, head: []const u8) !void {
+    fn note(self: *Site, target: []const u8, head: []const u8, method: []const u8, sent: []const u8) !void {
         if (std.mem.eql(u8, target, "/favicon.ico")) return;
         const line = try self.lineOf(target, head);
         defer self.allocator.free(line);
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
-        try self.asked.print(self.allocator, "{s}\n", .{line});
+        try self.asked.appendSlice(self.allocator, line);
+        if (self.tells) |names| {
+            try self.asked.print(self.allocator, " {s}", .{method});
+            for (names) |name| if (header(head, name)) |value| try self.asked.print(self.allocator, " {s}: {s}", .{ name, value });
+            if (sent.len != 0) try self.asked.print(self.allocator, " {s}", .{sent});
+        }
+        try self.asked.append(self.allocator, '\n');
     }
 
     /// The path and the cache's headers of a request. Caller frees.
@@ -295,19 +309,31 @@ pub const Site = struct {
     /// Until `path` was asked for, since the last `takeAsked`. False when it was
     /// not.
     pub fn awaitAsked(self: *Site, path: []const u8) bool {
+        return self.awaitNoted(path, true);
+    }
+
+    /// `awaitAsked`, for one of whose requests `asked` has just this line.
+    pub fn awaitLine(self: *Site, line: []const u8) bool {
+        return self.awaitNoted(line, false);
+    }
+
+    fn awaitNoted(self: *Site, wanted: []const u8, is_path: bool) bool {
         const waiting = give_up.Deadline.default();
-        while (waiting.on(path)) {
-            if (self.wasAsked(path)) return true;
+        while (waiting.on(wanted)) {
+            if (self.wasNoted(wanted, is_path)) return true;
             std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
         }
         return false;
     }
 
-    fn wasAsked(self: *Site, path: []const u8) bool {
+    fn wasNoted(self: *Site, wanted: []const u8, is_path: bool) bool {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
         defer std.Io.Threaded.mutexUnlock(&self.lock);
         var lines = std.mem.tokenizeScalar(u8, self.asked.items, '\n');
-        while (lines.next()) |line| if (std.mem.eql(u8, line[0 .. std.mem.indexOfScalar(u8, line, ' ') orelse line.len], path)) return true;
+        while (lines.next()) |line| {
+            const have = if (is_path) line[0 .. std.mem.indexOfScalar(u8, line, ' ') orelse line.len] else line;
+            if (std.mem.eql(u8, have, wanted)) return true;
+        }
         return false;
     }
 
@@ -532,7 +558,7 @@ pub const Fixture = struct {
     }
 
     /// The system's number of the process that the page of `target` is in.
-    fn processOf(self: *Fixture, target: []const u8) !i64 {
+    pub fn processOf(self: *Fixture, target: []const u8) !i64 {
         const Ask = struct {
             target: []const u8,
             found: ?i64 = null,
