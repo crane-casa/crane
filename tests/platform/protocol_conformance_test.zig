@@ -161,8 +161,9 @@ test "conformance: the bound platform matches every operation" {
     // there may be (6.13: pageProcessRoom; GitHub #691); 316 since a browser
     // holds its own program's file for them (6.13: holdOwnProgram,
     // letOwnProgramGo; GitHub #691); 317 since stickyBoxes (6.9: the boxes that
-    // stick, for where they are at any scroll position; GitHub #2228).
-    try testing.expectEqual(@as(usize, 317), count);
+    // stick, for where they are at any scroll position; GitHub #2228); 318 since
+    // localFontFile (6.10: the font that a rule names with local(); GitHub #1725).
+    try testing.expectEqual(@as(usize, 318), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

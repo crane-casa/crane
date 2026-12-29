@@ -44,6 +44,7 @@ const font_files = @import("kit_font_files");
 
 pub const decodeFont = sfnt.decodeFont;
 pub const openTypeFont = sfnt.openTypeFont;
+pub const localFontFile = font_files.ownFile;
 
 // ---------------------------------------------------------------------------
 // fontconfig, loaded at run time (fontconfig.h; every call is a function

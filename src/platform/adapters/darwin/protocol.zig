@@ -458,6 +458,7 @@ pub const protocol = struct {
     pub const genericFontFace = fonts.genericFontFace;
     pub const installedFontFace = fonts.installedFontFace;
     pub const localFontFace = fonts.localFontFace;
+    pub const localFontFile = fonts.localFontFile;
     pub const systemFont = fonts.systemFont;
     pub const fallbackFont = fonts.fallbackFont;
     pub const mediaDecodingInfo = headless.mediaDecodingInfo;
