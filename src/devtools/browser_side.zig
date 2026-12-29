@@ -1081,12 +1081,14 @@ pub const MessageTask = struct {
     }
 
     fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
-        _ = browser;
         const task: *MessageTask = @ptrCast(@alignCast(context.?));
         defer drop(context);
         task.departs.end();
         // Its tab closing: dropped, as the session's detach will be (GH #130).
         if (task.session.closing.load(.acquire)) return;
+        // What another page had written to localStorage before the client sent this is there, where no task of the page has come to it as
+        // well: at a breakpoint, and in the pauses of a page whose processor is slowed down for a client (GitHub #2204).
+        @import("dom").storage_events.hearNow(browser.scope);
         if (task.session.attached) task.session.handleMessage(task.raw);
     }
 

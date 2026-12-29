@@ -14,7 +14,7 @@ const Tab = @import("cmds1_tabs.zig").Tab;
 
 /// `lib` is what a frame's and a worker's scripts have as well: a database with two stores, one of them with an index, and three writes.
 /// `count(name)` is what a database has. `frame(code)` is that once a frame that ran `code` was removed, as soon as it said that it could be;
-/// `worker(code)`, once a worker said that it goes.
+/// `worker(code)`, once a worker said that it goes. `standStill()` waits for the site's server, and no task of the page runs meanwhile.
 const helpers =
     \\const lib = `
     \\  const openDb = (name, more) => new Promise((done, fail) => { const q = indexedDB.open(name, 1);
@@ -36,7 +36,7 @@ const helpers =
     \\  await said; f.remove(); return count(name); };
     \\const worker = async code => { const name = 'w' + ++made, w = new Worker(URL.createObjectURL(new Blob([lib, `const name = '${name}';`, code])));
     \\  await new Promise(done => { w.onmessage = done; }); if (code.includes('for (;;)')) w.terminate(); return count(name); };
-    \\const spin = ms => { const until = performance.now() + ms; while (performance.now() < until); };
+    \\const standStill = () => { const x = new XMLHttpRequest(); x.open('GET', '/page', false); x.send(); };
 ;
 
 const pages = [_]events.Page{.{ "/page", "<!doctype html><title>page</title><body><script>" ++ helpers ++ "</script>", "" }};
@@ -54,13 +54,13 @@ test "two transactions that may run together are answered in the order in which 
     defer fx.stop();
     const page: Tab = .first(&fx);
     try page.go("/page");
-    // (A millisecond is long for the browser's word to come. On a host where it comes later the order is not tried, and no worse.)
+    // (The browser's word comes while the script stands still. Were it to come later on some host, the order would not be tried, and be no worse.)
     try page.expect("0 of 40 the other way round",
         \\(async () => { const db = await openDb('order'); let wrong = 0;
-        \\  for (const [mode, store] of [['readonly', 's'], ['readwrite', 'other']]) for (const ms of [0, 1]) for (let i = 0; i < 10; i++) {
+        \\  for (const [mode, store] of [['readonly', 's'], ['readwrite', 'other']]) for (const goesOn of [() => {}, standStill]) for (let i = 0; i < 10; i++) {
         \\    const heard = await new Promise(done => { const heard = []; let left = 2;
-        \\      const first = db.transaction('s', mode); first.objectStore('s').openCursor().onsuccess = () => heard.push('first'); spin(ms);
-        \\      const second = db.transaction(store, mode); spin(ms); second.objectStore(store).count().onsuccess = () => heard.push('second');
+        \\      const first = db.transaction('s', mode); first.objectStore('s').openCursor().onsuccess = () => heard.push('first'); goesOn();
+        \\      const second = db.transaction(store, mode); goesOn(); second.objectStore(store).count().onsuccess = () => heard.push('second');
         \\      first.oncomplete = second.oncomplete = () => { if (!--left) done(heard); }; });
         \\    if (heard[0] !== 'first') wrong++; }
         \\  return wrong + ' of 40 the other way round'; })()
