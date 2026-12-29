@@ -9404,6 +9404,24 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_lists_module }), "tools-lint_lists", null).step);
 
     // ========================================================================
+    // LINT: AGENTS.md is short
+    // ========================================================================
+    // Every agent has the whole of it in front of it at every call. tools/lint_agents_size.zig
+    // has the limit (GitHub #2178).
+    const lint_agents_size_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_agents_size.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_agents_size = b.addRunArtifact(b.addExecutable(.{ .name = "lint_agents_size", .root_module = lint_agents_size_module }));
+    // It reads a document, which the build graph does not track.
+    lint_agents_size.has_side_effects = true;
+    lint_agents_size.setCwd(b.path("."));
+    b.step("lint-agents-size", "Fail where AGENTS.md is longer than every agent should read at every call").dependOn(&lint_agents_size.step);
+    lints_step.dependOn(&lint_agents_size.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_agents_size_module }), "tools-lint_agents_size", null).step);
+
+    // ========================================================================
     // LINT: a string of script's is read with infra.wtf8, not with std.unicode
     // ========================================================================
     // Any 16-bit unit of a script's string may be half of a surrogate pair,
