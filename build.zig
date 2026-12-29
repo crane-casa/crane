@@ -6603,12 +6603,13 @@ pub fn build(b: *std.Build) void {
     // in the cache, so zig-out/bin/crane stays the build's own crane.
     //
     // -Dplatform-without=page_processes, the same way: the build that keeps
-    // every page in its one process, as iOS and a program that Crane is
-    // built into have it (GitHub #2149). No part of it may name what
-    // speaks with another process (`ipc.Only`, src/ipc/root.zig).
+    // every page in its one process, as a program has it that Crane is built
+    // into, and a system that lets no app start another process (GitHub
+    // #2149). No part of it may name what speaks with one (`ipc.Only`,
+    // src/ipc/root.zig).
     for ([_]struct { name: []const u8, option: []const u8, says: []const u8 }{
         .{ .name = "check-cdp-off", .option = "-Dcdp=false", .says = "Compile crane (src/webdriver) with -Dcdp=false, and link crane into the cache (nothing runs)" },
-        .{ .name = "check-one-process", .option = "-Dplatform-without=page_processes", .says = "Compile crane and crane-webdriver with every page in the one process, as on iOS and inside another program, and link crane into the cache (nothing runs)" },
+        .{ .name = "check-one-process", .option = "-Dplatform-without=page_processes", .says = "Compile crane and crane-webdriver with every page in the one process, as inside another program, and link crane into the cache (nothing runs)" },
     }) |check| {
         const sub_build = b.addSystemCommand(&.{ b.graph.zig_exe, "build", "crane-check", "crane", check.option, "-j2" });
         sub_build.addArg("--cache-dir");
