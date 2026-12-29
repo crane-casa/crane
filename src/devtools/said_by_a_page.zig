@@ -10,12 +10,13 @@
 //! puts a page's message as a string into one of its own (UIProcess/Inspector/InspectorTargetProxy.cpp). Firefox's parent
 //! gets objects and writes the text (devtools/shared/transport/js-window-actor-transport.js).
 //!
-//! Text is read a vector at a time up to the next byte that means something in it: a snapshot of ten megabytes is
-//! nearly all text.
+//! Text is read a vector at a time up to the next byte that means something in it, and most of it ends in the first: a snapshot of
+//! ten megabytes is a million short names and values. Checking one takes a fifteenth of the instructions that the page needs to write it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ipc = @import("ipc");
+const hot = @import("invariant").hot;
 const SessionLink = @import("outbound.zig").SessionLink;
 
 /// The longest message of a session that a page's process says: with its line it has room in one of the channel's.
@@ -59,103 +60,96 @@ const Error = error{ NoMessage, OutOfMemory };
 const Reader = struct {
     text: []const u8,
     session_id: []const u8,
-    at: usize = 0,
     /// What the value stands in, a bit for each: an object's is set.
     open: std.ArrayListUnmanaged(u64) = .empty,
-    depth: usize = 0,
     is_named: bool = false,
     said: ?Said = null,
     is_failure: bool = false,
 
     fn message(self: *Reader, allocator: Allocator) Error!Said {
-        if (self.text.len == 0 or self.text[0] != '{') return error.NoMessage;
-        // A value, then what may follow it, until the outermost object has ended.
-        while (true) {
-            if (try self.value(allocator)) continue;
-            while (self.follows()) |goes_on| {
-                if (goes_on) break;
-            } else |err| return err;
-            if (self.depth != 0) continue;
-            if (self.at != self.text.len or self.is_named != (self.session_id.len != 0)) return error.NoMessage;
-            return self.said orelse if (self.is_failure) .failure else error.NoMessage;
-        }
-    }
-
-    fn next(self: *Reader) Error!u8 {
-        if (self.at == self.text.len) return error.NoMessage;
-        defer self.at += 1;
-        return self.text[self.at];
-    }
-
-    fn peek(self: *const Reader) u8 {
-        return if (self.at < self.text.len) self.text[self.at] else 0;
-    }
-
-    /// Read a value, or the beginning of one that has others in it: true then, and the next value is in that.
-    fn value(self: *Reader, allocator: Allocator) Error!bool {
-        switch (try self.next()) {
-            '{' => {
-                if (self.peek() == '}') {
-                    self.at += 1;
-                    return false;
-                }
-                try self.enter(allocator, true);
-                try self.name();
-                return true;
+        const text = self.text;
+        if (text.len == 0 or text[0] != '{') return error.NoMessage;
+        var at: usize = 0;
+        // How many the next value stands in, and whether the innermost is an object.
+        var depth: usize = 0;
+        var in_object = false;
+        const Next = enum { value, name, follows };
+        next: switch (Next.value) {
+            .value => switch (try byteAt(text, at)) {
+                '"' => {
+                    at = try stringEnd(text, at + 1) + 1;
+                    continue :next .follows;
+                },
+                '{', '[' => |first| {
+                    at += 1;
+                    if (try byteAt(text, at) == first + 2) {
+                        at += 1;
+                        continue :next .follows;
+                    }
+                    in_object = first == '{';
+                    try self.enter(allocator, depth, in_object);
+                    depth += 1;
+                    continue :next if (in_object) .name else .value;
+                },
+                '-', '0'...'9' => {
+                    at = try numberEnd(text, at);
+                    continue :next .follows;
+                },
+                't' => {
+                    at = try wordEnd(text, at, "true");
+                    continue :next .follows;
+                },
+                'f' => {
+                    at = try wordEnd(text, at, "false");
+                    continue :next .follows;
+                },
+                'n' => {
+                    at = try wordEnd(text, at, "null");
+                    continue :next .follows;
+                },
+                else => return error.NoMessage,
             },
-            '[' => {
-                if (self.peek() == ']') {
-                    self.at += 1;
-                    return false;
-                }
-                try self.enter(allocator, false);
-                return true;
+            // The name of an object's member, and its colon.
+            .name => {
+                if (try byteAt(text, at) != '"') return error.NoMessage;
+                const end = try stringEnd(text, at + 1);
+                if (try byteAt(text, end + 1) != ':') return error.NoMessage;
+                if (depth == 1) try self.outermost(text[at + 1 .. end], text[end + 2 ..]);
+                at = end + 2;
+                continue :next .value;
             },
-            '"' => _ = try self.string(),
-            't' => try self.word("rue"),
-            'f' => try self.word("alse"),
-            'n' => try self.word("ull"),
-            '-', '0'...'9' => try self.number(),
-            else => return error.NoMessage,
+            // Behind a value: another one, or the end of what it stands in, which is itself a value then.
+            .follows => {
+                if (depth == 0) break :next;
+                const c = try byteAt(text, at);
+                at += 1;
+                if (c == ',') continue :next if (in_object) .name else .value;
+                if (c != @as(u8, if (in_object) '}' else ']')) return error.NoMessage;
+                depth -= 1;
+                in_object = depth != 0 and self.open.items[(depth - 1) / 64] >> @intCast((depth - 1) % 64) & 1 == 1;
+                continue :next .follows;
+            },
         }
-        return false;
+        if (at != text.len or self.is_named != (self.session_id.len != 0)) return error.NoMessage;
+        return self.said orelse if (self.is_failure) .failure else error.NoMessage;
     }
 
-    /// Behind a value: true, another one comes in what this one stands in; false, that has ended, and is itself a value now.
-    /// (Where the outermost has ended nobody asks.)
-    fn follows(self: *Reader) Error!bool {
-        if (self.depth == 0) return true;
-        const in_object = self.open.items[(self.depth - 1) / 64] >> @intCast((self.depth - 1) % 64) & 1 == 1;
-        switch (try self.next()) {
-            ',' => {
-                if (in_object) try self.name();
-                return true;
-            },
-            '}' => if (!in_object) return error.NoMessage,
-            ']' => if (in_object) return error.NoMessage,
-            else => return error.NoMessage,
-        }
-        self.depth -= 1;
-        return false;
+    fn byteAt(text: []const u8, at: usize) callconv(hot) Error!u8 {
+        return if (at < text.len) text[at] else error.NoMessage;
     }
 
-    fn enter(self: *Reader, allocator: Allocator, is_object: bool) Error!void {
-        const place = self.depth / 64;
+    /// One more to stand in: `depth` is how many there are.
+    fn enter(self: *Reader, allocator: Allocator, depth: usize, is_object: bool) Error!void {
+        const place = depth / 64;
         if (place == self.open.items.len) try self.open.append(allocator, 0);
-        const bit = @as(u64, 1) << @intCast(self.depth % 64);
+        const bit = @as(u64, 1) << @intCast(depth % 64);
         if (is_object) self.open.items[place] |= bit else self.open.items[place] &= ~bit;
-        self.depth += 1;
     }
 
-    /// The name of an object's member, and its colon. What the outermost says of the message is read with its value.
-    fn name(self: *Reader) Error!void {
-        if (try self.next() != '"') return error.NoMessage;
-        const its = try self.string();
-        if (try self.next() != ':') return error.NoMessage;
-        if (self.depth != 1) return;
+    /// What the outermost object says of the message: `its` is a member's name, and `rest` begins with its value.
+    fn outermost(self: *Reader, its: []const u8, rest: []const u8) Error!void {
         // Whoever reads a name with an escape in it reads another one than stands there.
         if (std.mem.indexOfScalar(u8, its, '\\') != null) return error.NoMessage;
-        const rest = self.text[self.at..];
         if (std.mem.eql(u8, its, "sessionId")) {
             if (self.is_named or self.session_id.len == 0) return error.NoMessage;
             if (!std.mem.eql(u8, self.session_id, try quoted(rest))) return error.NoMessage;
@@ -179,77 +173,88 @@ const Reader = struct {
         return if (rest[1 + end] == '"') rest[1..][0..end] else error.NoMessage;
     }
 
-    fn word(self: *Reader, comptime rest: []const u8) Error!void {
-        if (!std.mem.startsWith(u8, self.text[self.at..], rest)) return error.NoMessage;
-        self.at += rest.len;
+    fn wordEnd(text: []const u8, at: usize, comptime word: []const u8) Error!usize {
+        return if (std.mem.startsWith(u8, text[at..], word)) at + word.len else error.NoMessage;
     }
 
-    fn digits(self: *Reader) Error!void {
-        if (!std.ascii.isDigit(self.peek())) return error.NoMessage;
-        while (std.ascii.isDigit(self.peek())) self.at += 1;
+    /// Behind the digits from `from` on, one at least.
+    fn digitsEnd(text: []const u8, from: usize) callconv(hot) Error!usize {
+        var at = from;
+        while (at < text.len and std.ascii.isDigit(text[at])) at += 1;
+        return if (at == from) error.NoMessage else at;
     }
 
-    fn number(self: *Reader) Error!void {
-        self.at -= 1;
-        if (self.peek() == '-') self.at += 1;
-        if (self.peek() == '0') self.at += 1 else try self.digits();
-        if (self.peek() == '.') {
-            self.at += 1;
-            try self.digits();
+    fn numberEnd(text: []const u8, from: usize) Error!usize {
+        var at = from;
+        if (text[at] == '-') at += 1;
+        if (try byteAt(text, at) == '0') at += 1 else at = try digitsEnd(text, at);
+        if (at < text.len and text[at] == '.') at = try digitsEnd(text, at + 1);
+        if (at < text.len and text[at] | 0x20 == 'e') {
+            at += 1;
+            const sign = try byteAt(text, at);
+            if (sign == '+' or sign == '-') at += 1;
+            at = try digitsEnd(text, at);
         }
-        if (self.peek() | 0x20 == 'e') {
-            self.at += 1;
-            if (self.peek() == '+' or self.peek() == '-') self.at += 1;
-            try self.digits();
-        }
+        return at;
     }
 
-    /// Behind its first quote: what stands in it, as it stands there.
-    fn string(self: *Reader) Error![]const u8 {
-        const from = self.at;
+    const lanes = std.simd.suggestVectorLength(u8) orelse 16;
+    const Bits = @Int(.unsigned, lanes);
+
+    /// Which of `part` mean something in a string: its end, an escape, a control character, or a part of a character that is not
+    /// ASCII. (As signed numbers the last two are those below the space.)
+    fn meaning(part: *const [lanes]u8) callconv(hot) Bits {
+        const V = @Vector(lanes, i8);
+        const its: V = @bitCast(part.*);
+        return @bitCast((its < @as(V, @splat(0x20))) | (its == @as(V, @splat('"'))) | (its == @as(V, @splat('\\'))));
+    }
+
+    /// Where the string ends, whose text begins at `from`: at its closing quote.
+    fn stringEnd(text: []const u8, from: usize) callconv(hot) Error!usize {
+        // Most are shorter than a vector, and plain.
+        if (text.len - from >= lanes) {
+            const bits = meaning(text[from..][0..lanes]);
+            if (bits != 0) {
+                const end = from + @ctz(bits);
+                if (text[end] == '"') return end;
+            }
+        }
+        return longStringEnd(text, from);
+    }
+
+    fn longStringEnd(text: []const u8, from: usize) Error!usize {
+        var at = from;
         while (true) {
-            self.at = plainEnd(self.text, self.at);
-            switch (try self.next()) {
-                '"' => return self.text[from .. self.at - 1],
-                '\\' => switch (try self.next()) {
-                    '"', '\\', '/', 'b', 'f', 'n', 'r', 't' => {},
-                    'u' => for (0..4) |_| {
-                        if (!std.ascii.isHex(try self.next())) return error.NoMessage;
+            while (text.len - at >= lanes) : (at += lanes) {
+                const bits = meaning(text[at..][0..lanes]);
+                if (bits == 0) continue;
+                at += @ctz(bits);
+                break;
+            }
+            // (The text's last bytes one by one: whatever means nothing goes on.)
+            switch (try byteAt(text, at)) {
+                '"' => return at,
+                '\\' => switch (try byteAt(text, at + 1)) {
+                    '"', '\\', '/', 'b', 'f', 'n', 'r', 't' => at += 2,
+                    'u' => {
+                        if (text.len - at < 6) return error.NoMessage;
+                        for (text[at + 2 ..][0..4]) |c| if (!std.ascii.isHex(c)) return error.NoMessage;
+                        at += 6;
                     },
                     else => return error.NoMessage,
                 },
                 0x80...0xff => |first| {
                     const length = std.unicode.utf8ByteSequenceLength(first) catch return error.NoMessage;
-                    const start = self.at - 1;
-                    if (self.text.len - start < length) return error.NoMessage;
+                    if (text.len - at < length) return error.NoMessage;
                     // utf-8: what is none is asked: half of a surrogate pair, which a page's texts may have, crosses as its escape.
-                    _ = std.unicode.utf8Decode(self.text[start..][0..length]) catch return error.NoMessage;
-                    self.at = start + length;
+                    _ = std.unicode.utf8Decode(text[at..][0..length]) catch return error.NoMessage;
+                    at += length;
                 },
                 // A control character, which a string has as an escape alone.
-                else => return error.NoMessage,
+                0...0x1f => return error.NoMessage,
+                else => at += 1,
             }
         }
-    }
-
-    /// Where, from `from` on, the first byte is that means something in a string: its end, an escape, a control character, or
-    /// the beginning of a character that is not ASCII. The text's end, where there is none.
-    fn plainEnd(text: []const u8, from: usize) usize {
-        const lanes = std.simd.suggestVectorLength(u8) orelse 16;
-        const V = @Vector(lanes, u8);
-        const Bits = @Int(.unsigned, lanes);
-        var at = from;
-        while (text.len - at >= lanes) : (at += lanes) {
-            const its: V = text[at..][0..lanes].*;
-            const means = (its == @as(V, @splat('"'))) | (its == @as(V, @splat('\\'))) | (its < @as(V, @splat(0x20))) | (its >= @as(V, @splat(0x80)));
-            const bits: Bits = @bitCast(means);
-            if (bits != 0) return at + @ctz(bits);
-        }
-        while (at < text.len) : (at += 1) switch (text[at]) {
-            '"', '\\', 0...0x1f, 0x80...0xff => break,
-            else => {},
-        };
-        return at;
     }
 };
 
@@ -369,6 +374,46 @@ test "what is no JSON, or more than one, or another session's, goes to nobody" {
         "{\"id\":1,\"a\":\"\xf4\x90\x80\x80\",\"sessionId\":\"S\"}",
         "{\"id\":1,\"a\":\"in the middle of a text that is longer than one vector \xff of it\",\"sessionId\":\"S\"}",
     }) |text| try expect(false, text, "S");
+}
+
+test "a string ends where it does, whatever stands at whatever place in it, near a vector's end and the text's" {
+    const Part = struct { []const u8, bool };
+    const longest_string = 3 * (std.simd.suggestVectorLength(u8) orelse 16) + 2;
+    for ([_]Part{
+        .{ "", true },
+        .{ "\\\"", true },
+        .{ "\\\\", true },
+        .{ "\\u00e4", true },
+        .{ "\u{e4}", true },
+        .{ "\u{20ac}", true },
+        .{ "\u{1f600}", true },
+        .{ "\\", false },
+        .{ "\\x", false },
+        .{ "\\u00e", false },
+        .{ "\x1f", false },
+        .{ "\x80", false },
+        .{ "\xc3", false },
+        .{ "\xe2\x82", false },
+        .{ "\xf0\x9f\x98", false },
+        .{ "\xff", false },
+    }) |case| {
+        const part, const is_right = case;
+        for (0..longest_string) |before| for ([_]usize{ 0, 1, 7, 15, 16, 31, 40 }) |behind| {
+            var buffer: [256]u8 = undefined;
+            var text: std.ArrayListUnmanaged(u8) = .initBuffer(&buffer);
+            // (A backslash alone takes the character behind it with it: here that is the quote.)
+            const after = if (std.mem.eql(u8, part, "\\")) 0 else behind;
+            text.appendSliceAssumeCapacity("{\"error\":\"");
+            for (0..before) |i| text.appendAssumeCapacity('a' + @as(u8, @intCast(i % 26)));
+            text.appendSliceAssumeCapacity(part);
+            for (0..after) |_| text.appendAssumeCapacity('z');
+            text.appendSliceAssumeCapacity("\"}");
+            try expect(is_right, text.items, "");
+            // Without its end it is none.
+            try expect(false, text.items[0 .. text.items.len - 1], "");
+            try expect(false, text.items[0 .. text.items.len - 2], "");
+        };
+    }
 }
 
 /// Whether the standard library's reader finds a message in `text`.
