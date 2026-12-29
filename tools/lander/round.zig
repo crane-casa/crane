@@ -52,9 +52,7 @@ pub const Note = struct {
     kind: enum {
         /// The test passed three times alone, or the whole check at the same tree.
         chance,
-        /// What the round stands on fails too.
-        there_before,
-        /// The integrator's list of failures that have an issue has it.
+        /// It ends its process or leaks now and then, and has an issue.
         known,
     },
     check: []const u8,
@@ -169,11 +167,7 @@ const Judging = struct {
         var left: std.ArrayList(Failure) = .empty;
         var suspects: std.ArrayList(usize) = .empty;
         var somebody = true;
-        next: for (group) |f| {
-            if (f.names.len == 1) for (self.d.known) |k| if (std.mem.eql(u8, k, f.names[0])) {
-                try self.note(.known, check, f, log);
-                continue :next;
-            };
+        for (group) |f| {
             const b = try blame_.blame(arena, members, f, self.maps);
             if (b.by == .file and b.suspects.len == 1) {
                 try self.sendOut(b.suspects[0], .its_file, check, f, log);
@@ -204,16 +198,20 @@ const Judging = struct {
                     return self.note(.chance, check, f, log);
                 }
             }
-        } else self.certain = true;
+        } else if (kind == .@"test" or is_program) self.certain = true;
 
+        const asked = left.items.len;
         if (kind == .@"test") {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
             var still: std.ArrayList(Failure) = .empty;
             for (left.items) |f| {
-                if (try failsIn(arena, alone, f)) {
+                // What fails here lands by no other answer than a change that goes back.
+                if (try answerOf(arena, alone, f, asked) != .passes) {
                     try still.append(arena, f);
                 } else if (!results.isNeverChance(f)) {
                     try self.note(.chance, check, f, log);
+                } else if (self.isKnown(f)) {
+                    try self.note(.known, check, f, log);
                 } else if (somebody and suspects.items.len == 1) {
                     // It does not come when it is asked for, so no tree can say whose it is, and it is not chance.
                     try self.sendOut(suspects.items[0], .its_area, check, f, log);
@@ -226,15 +224,14 @@ const Judging = struct {
         // A program compares with what was there before, and has asked more than once.
         if (!is_program and left.items.len > 0) {
             const before = (try self.result(name, main, check, command)) orelse return;
-            if (says_nothing and check.stands == .behind and try failsIn(arena, before, left.items[0])) {
-                // It has passed there: what changed since is not in the tree.
-                self.stuck = try std.fmt.allocPrint(arena, "{s} fails at {s} too, which it has passed: {s}", .{ check.name, main[0..9], log });
+            for (left.items) |f| if (try answerOf(arena, before, f, asked) == .fails) {
+                // That commit has passed every check, or main would not have it: it is red now, or what
+                // changed is not in the tree. Nothing lands on that.
+                self.certain = false;
+                self.stuck = try std.fmt.allocPrint(arena, "{s} fails at {s} too, which main has: {s}", .{ if (f.kind == .@"test") f.names[0] else check.name, main[0..9], log });
                 return;
-            }
+            };
             self.certain = true;
-            var still: std.ArrayList(Failure) = .empty;
-            for (left.items) |f| if (try failsIn(arena, before, f)) try self.note(.there_before, check, f, log) else try still.append(arena, f);
-            left = still;
         }
         if (left.items.len == 0) return;
         const whole = try together(arena, left.items);
@@ -254,9 +251,18 @@ const Judging = struct {
             const ask: jobs_.Ask = .{ .name = name, .commit = merge, .checkout = "", .place = "", .command = command };
             if (try self.d.jobs.state(arena, ask) == .absent) continue;
             const done = (try self.result(name, merge, check, command)) orelse continue;
-            for (left.items) |f| {
-                if (try failsIn(arena, done, f)) break try known.fails.put(arena, m, true);
-            } else try known.fails.put(arena, m, false);
+            var fails = false;
+            var unclear = false;
+            for (left.items) |f| switch (try answerOf(arena, done, f, asked)) {
+                .fails => fails = true,
+                .nothing => unclear = true,
+                .passes => {},
+            };
+            if (unclear and !fails) {
+                self.stuck = try std.fmt.allocPrint(arena, "{s} says nothing plain at {s}, and whose {s} is hangs on it: {s}/{s}/{s}.log", .{ name, merge[0..9], whole.names[0], self.d.settings.runs, merge, name });
+                return;
+            }
+            try known.fails.put(arena, m, fails);
         }
         switch (try blame_.Search.next(arena, among, &known, Known.ask)) {
             .found => |m| try self.sendOut(m, .its_merge, check, whole, log),
@@ -264,6 +270,12 @@ const Judging = struct {
                 _ = try self.result(name, self.round.members[m].merge, check, command);
             },
         }
+    }
+
+    fn isKnown(self: *const Judging, failure: Failure) bool {
+        return for (self.d.known) |k| {
+            if (std.mem.eql(u8, k, failure.names[0])) break true;
+        } else false;
     }
 
     /// The job that asks about some failures alone, and its name; an empty command where nothing can.
@@ -295,15 +307,28 @@ const Judging = struct {
 /// No question has more in it: what broke so many tests is found with twenty of them.
 const asked_together = 20;
 
-/// Whether `failure` came again in a question's job. A test that did not run has not passed.
-fn failsIn(arena: Allocator, done: Done, failure: Failure) !bool {
-    if (done.exit == 0) return failure.kind == .@"test" and results.passedCount(done.log) < 3;
-    for (try results.failures(arena, done.log, done.exit)) |f| {
-        // It did not come so far, or says nothing of single tests.
-        if (f.names.len == 0 or f.kind != failure.kind) return true;
-        for (f.names) |n| if (failure.names.len == 0 or std.mem.eql(u8, n, failure.names[0])) return true;
+/// How often a question has a test run.
+const runs_of_a_question = 3;
+
+const Answer = enum { passes, fails, nothing };
+
+/// What a question's job says about `failure`, which is one of `asked`. A test passes when the
+/// launcher ran it three times and it failed in none; it fails when its name is among those that
+/// did. Whatever else the job says or does not say is no answer, and nobody may take it for one.
+fn answerOf(arena: Allocator, done: Done, failure: Failure, asked: usize) !Answer {
+    switch (failure.kind) {
+        // The check has no name for it: it passes or it does not.
+        .compile, .step, .unexplained => return if (done.exit == 0) .passes else .fails,
+        .@"test", .web, .row => {},
     }
-    return false;
+    var of_its_kind = false;
+    for (try results.failures(arena, done.log, done.exit)) |f| if (f.kind == failure.kind) {
+        of_its_kind = true;
+        for (f.names) |n| if (std.mem.eql(u8, n, failure.names[0])) return .fails;
+    };
+    if (failure.kind == .@"test") return if (results.runsOf(done.log, asked) >= runs_of_a_question) .passes else .nothing;
+    // A program that names others has looked at this one too; one that names none has not come so far.
+    return if (done.exit == 0 or of_its_kind) .passes else .nothing;
 }
 
 /// Several failures as one, for whoever gets them back.
@@ -318,7 +343,8 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
 }
 
 /// Three runs of some tests of one suite, each in a process of its own, with the seed that
-/// they failed with: a random test that fails for its seed fails again.
+/// they failed with: a random test that fails for its seed fails again. Each run has another
+/// limit, for the build answers from its cache what it has run in the same words before.
 fn aloneCommand(arena: Allocator, suite: []const u8, names: []const []const u8, seed: []const u8) ![]const u8 {
     const dash = std.mem.findScalar(u8, suite, '-');
     const directory = if (dash) |i| suite[i + 1 ..] else "";
@@ -337,7 +363,7 @@ fn aloneCommand(arena: Allocator, suite: []const u8, names: []const []const u8, 
         };
         try out.print(arena, " -Dtest-filter='{s}'", .{pattern});
     }
-    try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -j4 --summary line || end=1; done; exit $end", .{seed});
+    try out.print(arena, " -Dlaunch-batch=1 -Dlaunch-seed={s} -Dlaunch-timeout=$((300 + ($(date +%s) * 3 + i) % 300)) -j4 --summary line || end=1; done; exit $end", .{seed});
     return out.items;
 }
 

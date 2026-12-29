@@ -293,7 +293,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const root = (try git.run(arena, &.{ "rev-parse", "--show-toplevel" })) orelse return refuse(r, "this is no checkout", .{});
     const branch = (try git.run(arena, &.{ "branch", "--show-current" })) orelse "";
     if (branch.len == 0 or std.mem.eql(u8, branch, r.settings.main)) return refuse(r, "not on a change's branch", .{});
-    const dirty = (try git.run(arena, &.{ "status", "--porcelain", "--ignore-submodules=all" })) orelse "";
+    const dirty = (try git.run(arena, &.{ "status", "--porcelain", "--ignore-submodules=all" })) orelse return refuse(r, "git does not say whether the checkout is clean", .{});
     if (dirty.len > 0) return refuse(r, "the checkout is not clean:\n{s}", .{dirty});
     const tip = (try git.commit(arena, "HEAD")).?;
     if (options.base) |rev| if (try git.commit(arena, rev) == null) return refuse(r, "--base={s} is no commit here", .{rev});
@@ -316,7 +316,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     change.tests = tests.items;
 
     // The failing test, or why there is none.
-    const red_table = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_red_paths.txt", .{base}) })) orelse "";
+    const red_table = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_red_paths.txt", .{base}) })) orelse return refuse(r, "{s} has no tools/merge_gate_red_paths.txt, which says what needs a failing test", .{below.name});
     const code = for (change.paths) |p| {
         if (needsRed(red_table, p)) break p;
     } else null;

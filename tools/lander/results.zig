@@ -170,16 +170,37 @@ pub fn isNeverChance(failure: Failure) bool {
     return false;
 }
 
-/// How many tests ran and passed, in all programs of the log.
-pub fn passedCount(log: []const u8) usize {
-    var n: usize = 0;
+/// How often a program of tests ran, by the launcher's own line for each run, with at least
+/// `tests` of them neither left out nor skipped. What the build answers from its cache has no
+/// such line. Of several programs the one that ran most often.
+pub fn runsOf(log: []const u8, tests: usize) usize {
+    var most: usize = 0;
     var lines = std.mem.splitScalar(u8, log, '\n');
-    while (lines.next()) |line| if (std.mem.startsWith(u8, line, "test_launcher: ")) {
-        const at = std.mem.find(u8, line, ": PASS ") orelse continue;
-        var words = std.mem.tokenizeScalar(u8, line[at + ": PASS ".len ..], ' ');
-        n += std.fmt.parseInt(usize, words.next() orelse continue, 10) catch continue;
+    while (lines.next()) |line| if (programOf(line, tests)) |program| {
+        var n: usize = 0;
+        var all = std.mem.splitScalar(u8, log, '\n');
+        while (all.next()) |other| if (programOf(other, tests)) |p| {
+            if (std.mem.eql(u8, p, program)) n += 1;
+        };
+        most = @max(most, n);
     };
-    return n;
+    return most;
+}
+
+/// "test_launcher: tests-dom: ...: PASS 3 SKIP 0 FAIL 0 ...; wall 1 s" -> "tests-dom", where so many tests ran.
+fn programOf(line: []const u8, tests: usize) ?[]const u8 {
+    const rest = std.mem.cutPrefix(u8, line, "test_launcher: ") orelse return null;
+    const from = std.mem.find(u8, rest, ": PASS ") orelse return null;
+    const said = rest[from + 2 .. std.mem.findScalarPos(u8, rest, from, ';') orelse rest.len];
+    var ran: usize = 0;
+    var words = std.mem.tokenizeScalar(u8, said, ' ');
+    while (words.next()) |word| {
+        const n = std.fmt.parseInt(usize, words.next() orelse break, 10) catch return null;
+        for ([_][]const u8{ "PASS", "FAIL", "ORDER-DEPENDENT", "FLAKY", "CHANCE" }) |w| if (std.mem.eql(u8, w, word)) {
+            ran += n;
+        };
+    }
+    return if (ran >= @max(tests, 1)) rest[0 .. std.mem.findScalar(u8, rest, ':') orelse return null] else null;
 }
 
 /// A failing test says no more than this, and a step.
@@ -501,7 +522,9 @@ test "several failing tests of one step, each with its own words, and which of t
     try testing.expect(!isNeverChance(each[0]));
     try testing.expect(isNeverChance(each[1]));
     try testing.expect(isNeverChance(.{ .kind = .@"test", .step = "", .lines = &.{"  first failure: alone run 5: leak"} }));
-    try testing.expectEqual(3, passedCount(log));
+    try testing.expectEqual(1, runsOf(log, 5));
+    try testing.expectEqual(0, runsOf(log, 6));
+    try testing.expectEqual(0, runsOf("Build Summary: 48/48 steps succeeded\ntest_launcher: src-x: filter y: no test of 41 matches, nothing run\ntest_launcher: x: seed 0x1, batch 1: PASS 0 SKIP 1 FAIL 0; wall 1 s\n", 1));
 }
 
 test "a file that does not compile is one failure, however many programs have it" {

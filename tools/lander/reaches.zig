@@ -62,7 +62,11 @@ pub fn mayHoldTests(path: []const u8) bool {
 
 /// The titles of the tests in the file at `path`, as `commit` has it.
 pub fn titlesOf(arena: Allocator, git: Git, commit: []const u8, path: []const u8) ![]const []const u8 {
-    const text = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:{s}", .{ commit, path }) })) orelse return &.{};
+    const text = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:{s}", .{ commit, path }) })) orelse {
+        // It was deleted, or git did not answer.
+        const there = (try git.run(arena, &.{ "ls-tree", "--name-only", commit, "--", path })) orelse return error.GitFailed;
+        return if (there.len == 0) &.{} else error.GitFailed;
+    };
     return (try written.titlesOf(arena, text)).keys();
 }
 
