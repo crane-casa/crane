@@ -3860,6 +3860,17 @@ fn mergeGateModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     });
 }
 
+/// tools/lander/, which runs on the machine where the integrator's checkout is, as the merge gate does.
+fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const module = b.createModule(.{ .root_source_file = b.path("tools/lander/main.zig"), .target = target, .optimize = optimize });
+    for ([_][2][]const u8{
+        .{ "change_times", "tools/change_times.zig" },
+        .{ "cost_rows", "tools/cost_rows.zig" },
+        .{ "written", "tools/test_launcher/written.zig" },
+    }) |import| module.addImport(import[0], b.createModule(.{ .root_source_file = b.path(import[1]), .target = target, .optimize = optimize }));
+    return module;
+}
+
 /// tools/browser_cli.zig - the crane CLI's command line, first window,
 /// Browser configuration and stdio MCP server - as a module of one graph.
 /// One per graph: a test executable that joins several directories' tests
@@ -8918,6 +8929,16 @@ pub fn build(b: *std.Build) void {
     }) }), "tools-change_times", null);
     test_step.dependOn(&change_times_tests_run.step);
     b.step("test-change-times", "Run tools/change_times.zig's own tests").dependOn(&change_times_tests_run.step);
+    // From a finished change to main (tools/lander/, GitHub #2175): `lander prove`, what a
+    // change needs before it is handed in (#2177).
+    const lander_exe = b.addExecutable(.{ .name = "lander", .root_module = landerModule(b, b.resolveTargetQuery(.{ .cpu_model = .baseline }), .ReleaseSafe) });
+    b.step("lander-exe", "Build only zig-out/bin/lander: a change's checks and its hand-in in one command (tools/lander/)").dependOn(&b.addInstallArtifact(lander_exe, .{}).step);
+    const lander_tests_run = addSuiteRun(b, launch, b.addTest(.{ .root_module = landerModule(b, b.graph.host, .Debug) }), "tools-lander", null);
+    // One of them holds the test directories that reaches.txt names against this file's.
+    lander_tests_run.setCwd(b.path("."));
+    lander_tests_run.addFileInput(b.path("build.zig"));
+    test_step.dependOn(&lander_tests_run.step);
+    b.step("test-lander", "Run tools/lander/'s own tests").dependOn(&lander_tests_run.step);
     // The rows and passes a lane's cost pair needs (tools/cost_rows.zig, lane
     // costfast1): merge_gate derives them, perf_bench checks the suite against
     // the map. A suite of its own, rooted at the file, so test-verify takes it.
