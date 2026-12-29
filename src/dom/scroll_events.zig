@@ -258,6 +258,13 @@ pub fn gestureEnds(node: *Instance) void {
     for (state.completed.items) |box| if (box.isOf(held.document.instance)) return update_the_rendering.requestFrame(held.document.instance);
 }
 
+/// Whether a finger scrolls `box` of `document`, or the document itself for its page, that has not lifted yet.
+pub fn isHeld(document: *Instance, box: *Instance) bool {
+    const state = runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return false;
+    if (state.held == null) return false;
+    return state.isHeld(.{ .document = same_object.Link.to(document), .target = if (box == document) .document else .{ .other = same_object.Link.to(box) } });
+}
+
 /// How many times something has scrolled in the pages of `document`'s Browser:
 /// a number that is another one after a scroll.
 pub fn count(document: *Instance) u64 {

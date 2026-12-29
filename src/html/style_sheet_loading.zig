@@ -1015,7 +1015,7 @@ const DetachedFetch = struct {
 
     fn alive(context: *anyopaque) bool {
         const self: *DetachedFetch = @ptrCast(@alignCast(context));
-        return self.realm.engine_ctx != null;
+        return self.realm.hasEngine();
     }
 
     fn ended(context: *anyopaque) void {
@@ -1075,7 +1075,7 @@ fn complete(load: *Load) void {
     // obtained, and the link's "process the linked resource": "unblock
     // rendering on el".
     unblockRenderingFor(load);
-    if (!load.elementIsLive() or load.realm.engine_ctx == null) return release(load, .teardown);
+    if (!load.elementIsLive() or !load.realm.hasEngine()) return release(load, .teardown);
     if (load.element.ctx.getOptionalEventLoop() == null) {
         log.warn("style sheet load event not queued: the element's realm has no event loop", .{});
         return release(load, .settled);
@@ -1103,7 +1103,7 @@ fn runEventTask(data: ?*anyopaque) void {
     defer finishEventTask(load, .settled);
     if (load.superseded or !load.elementIsLive()) return;
     // A realm retired by a navigation runs none of its tasks.
-    if (load.element.ctx.engine_ctx == null) return;
+    if (!load.element.ctx.hasEngine()) return;
     // A task runs from the event loop, in no realm: it runs in the
     // element's.
     engine.runTaskInRealm(load.element.ctx, fireEventSteps, load) catch |err| {
@@ -1279,7 +1279,7 @@ fn globalOf(realm: runtime.Context) ?*runtime.Instance {
 
 fn fetchAlive(context: *anyopaque) bool {
     const sheet: *Sheet = @ptrCast(@alignCast(context));
-    return sheet.load.realm.engine_ctx != null;
+    return sheet.load.realm.hasEngine();
 }
 
 /// The element's realm has ended with the fetch in flight, and the fetch has

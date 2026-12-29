@@ -425,6 +425,9 @@ pub const Protocol = struct {
         return resultMessage(arena, id, body);
     }
 
+    /// The answer of a tool that had not the memory for what it was asked.
+    const no_memory_left: ToolResult = .{ .content = &.{.{ .text = "Error: There is not enough memory for this." }}, .is_error = true };
+
     fn toolsCall(self: *Protocol, arena: Allocator, id: json.Value, params: json.ObjectMap, modern: bool, idle: ?Request.Idle) Allocator.Error!?[]u8 {
         const name_value = params.get("name") orelse return try errorMessage(arena, id, .invalid_params, "Invalid params: name is required", null);
         if (name_value != .string) return try errorMessage(arena, id, .invalid_params, "Invalid params: name must be a string", null);
@@ -439,7 +442,8 @@ pub const Protocol = struct {
             link.* = served.next;
         }
         const result = self.handler.call(self.handler.context, arena, name_value.string, arguments, &served) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
+            // What it had goes with this call, and the next one has it again. The server goes on (GitHub #1870).
+            error.OutOfMemory => no_memory_left,
             error.Cancelled => return null,
             // A failure the tool did not turn into its own error text: an
             // execution error the model can read.

@@ -445,6 +445,28 @@ const Unasked = struct {
     navigation_id: u64,
 };
 
+/// A document's navigation timing entry with no object: what it is made of. OWNED.
+///
+/// Every navigation makes an entry ("create the navigation timing entry"), and most documents end before anybody has asked for theirs:
+/// a page's script does, now and then, and of the empty first document of a tab or a frame nobody. The object is made then
+/// (`navigationEntryIn`), and nothing tells it from one that was made with its document.
+const Navigation = struct {
+    timing: ResourceTiming,
+    redirect_count: u16,
+    navigation_type: NavigationType,
+    service_worker_timing: ?NavigationServiceWorkerTiming,
+    not_restored_reasons: ?NotRestoredReasons,
+    /// The response's body is still arriving (`NavigationRecord.body_arriving`).
+    body_arriving: bool,
+    /// Its id and its navigationId, once it is queued; 0 before.
+    id: u64 = 0,
+
+    fn deinit(self: *Navigation, allocator: std.mem.Allocator) void {
+        self.timing.deinit();
+        if (self.not_restored_reasons) |*reasons| reasons.deinit(allocator);
+    }
+};
+
 /// One global's performance timeline. Kept by the global's Performance
 /// object (`owner`), which names every buffered entry to the collector.
 pub const Timeline = struct {
@@ -476,8 +498,10 @@ pub const Timeline = struct {
     /// document (`createNavigationTimingEntry`).
     load_timing: LoadTimingInfo = .{},
     /// The associated Document's navigation timing entry, while it has one
-    /// (kept by the navigation buffer).
+    /// (kept by the navigation buffer). Read by `navigationEntryIn`.
     navigation_entry: ?*Instance = null,
+    /// The same with no object: nobody has asked for it.
+    unasked_navigation: ?Navigation = null,
     /// The navigation entry's resource timing while its response's body is
     /// still arriving (`NavigationRecord.body_arriving`), for
     /// `navigationBodyEnded` to set up again with the body's sizes.
@@ -515,6 +539,8 @@ pub const Timeline = struct {
         self.event_timing.deinit(self.allocator);
         if (self.navigation_timing) |*timing| timing.deinit();
         self.navigation_timing = null;
+        if (self.unasked_navigation) |*unasked| unasked.deinit(self.allocator);
+        self.unasked_navigation = null;
         var it = self.buffers.iterator();
         while (it.next()) |kv| {
             kv.value.entries.deinit(self.allocator);
@@ -625,6 +651,7 @@ pub fn queueRecord(timeline: *Timeline, record: Record) void {
 /// Somebody asks for the entries of `entry_type` that `timeline` has: those with no object get one, and their places among the others,
 /// which observers heard of as they came. One that there is no memory for is lost, as it would have been at its time.
 fn makeObjects(timeline: *Timeline, entry_type: EntryType) void {
+    if (entry_type == .navigation) _ = navigationEntryIn(timeline);
     const buffer = timeline.buffers.getPtr(entry_type);
     if (buffer.unasked.items.len == 0) return;
     var asked = buffer.unasked;
@@ -647,6 +674,34 @@ fn makeObjects(timeline: *Timeline, entry_type: EntryType) void {
         }
     };
     std.sort.insertion(Kept, buffer.entries.kept.items, {}, Order.before);
+}
+
+/// The navigation timing entry of `timeline`'s Document, if it has one: made now if nobody has asked for it before, and in its buffer.
+/// Without the memory for it there is none this time.
+fn navigationEntryIn(timeline: *Timeline) ?*Instance {
+    const unasked = if (timeline.unasked_navigation) |*it| it else return timeline.navigation_entry;
+    const impl = hooks.read().navigation_timings orelse return null;
+    // Navigation Timing 5, "create the navigation timing entry" steps 1-2, 4-11: a new PerformanceNavigationTiming in global's realm, with
+    // its not restored reasons (the hook copies them).
+    const entry = impl.create(timeline.owner.ctx, &unasked.timing, unasked.redirect_count, unasked.navigation_type, unasked.service_worker_timing, if (unasked.not_restored_reasons) |*reasons| reasons else null) catch return null;
+    const generation = runtime.SlabAllocator.generationOf(entry);
+    defer entry.releaseIfUnwrapped(generation);
+    const data = dataOf(entry) orelse return null;
+    // What the document went through before anybody asked: the end of its load, and the entry's queueing.
+    data.end_time = timeline.load_timing.load_event_end;
+    data.id = unasked.id;
+    data.navigation_id = unasked.id;
+    // 12. Add it to global's performance entry buffer.
+    timeline.buffers.getPtr(.navigation).entries.add(timeline.allocator, timeline.owner, entry) catch return null;
+    // 9. The document's navigation timing entry.
+    timeline.navigation_entry = entry;
+    // Its body goes on arriving (`navigationBodyEnded`).
+    if (unasked.body_arriving) {
+        timeline.navigation_timing = unasked.timing;
+        if (unasked.not_restored_reasons) |*reasons| reasons.deinit(timeline.allocator);
+    } else unasked.deinit(timeline.allocator);
+    timeline.unasked_navigation = null;
+    return entry;
 }
 
 /// "filter buffer by name and type" (5.5): the entries of `buffer` whose
@@ -1714,6 +1769,7 @@ pub fn recordLoadTiming(realm: runtime.Context, moment: LoadTimingMoment) void {
             info.load_event_end = now_ms;
             // Navigation Timing 3.1: the entry's duration is loadEventEnd -
             // startTime, which an end time of loadEventEnd gives.
+            // One that nobody has asked for has it when it is made.
             if (timeline.navigation_entry) |entry| {
                 if (dataOf(entry)) |data| data.end_time = now_ms;
             }
@@ -1737,7 +1793,14 @@ pub fn loadTimingOf(realm: runtime.Context) ?*const LoadTimingInfo {
 /// if it has one.
 pub fn navigationEntryOf(realm: runtime.Context) ?*Instance {
     const timeline = timelineOf(realm) orelse return null;
-    return timeline.navigation_entry;
+    return navigationEntryIn(timeline);
+}
+
+/// That entry's responseStatus, or 0 without one. For who has no use for the entry itself: none is made.
+pub fn navigationStatusOf(realm: runtime.Context) u16 {
+    const timeline = timelineOf(realm) orelse return 0;
+    if (timeline.unasked_navigation) |*unasked| return unasked.timing.response_status;
+    return interfaces.PerformanceResourceTiming.get_responseStatus(timeline.navigation_entry orelse return 0) catch 0;
 }
 
 /// What a navigation hands "create the navigation timing entry": its fetch's
@@ -1788,7 +1851,6 @@ pub const NavigationServiceWorkerTiming = struct {
 /// timing info afresh.
 pub fn createNavigationTimingEntry(realm: runtime.Context, record: NavigationRecord) !void {
     const timeline = timelineOf(realm) orelse return;
-    const impl = hooks.read().navigation_timings orelse return error.NotSupported;
     // The load timing info's navigation start time - the settings object's
     // time origin (HTML: the Window's time origin is it), so it is set first
     // and every time below is relative to it. (The Window, made earlier or
@@ -1837,6 +1899,8 @@ pub fn createNavigationTimingEntry(realm: runtime.Context, record: NavigationRec
         timeline.buffers.getPtr(.navigation).entries.remove(previous);
         timeline.navigation_entry = null;
     }
+    if (timeline.unasked_navigation) |*previous| previous.deinit(timeline.allocator);
+    timeline.unasked_navigation = null;
     // 5. The previous document unload timing, relative to the new time
     // origin: marks of the document's unload, not fetch timestamps (nothing
     // raised; see FetchTimestampConverter).
@@ -1846,7 +1910,7 @@ pub fn createNavigationTimingEntry(realm: runtime.Context, record: NavigationRec
     // 3. Setup the resource timing entry given "navigation", the document's
     // URL, fetchTiming, cacheMode and bodyInfo.
     var timing = try ResourceTiming.fromReport(timeline.allocator, record.report, convert);
-    defer timing.deinit();
+    errdefer timing.deinit();
     timing.initiator_type = "navigation";
     // Navigation Timing 3.2: no redirects (or a cross-origin one, which
     // counts none), no redirect times.
@@ -1882,19 +1946,17 @@ pub fn createNavigationTimingEntry(realm: runtime.Context, record: NavigationRec
     // arrives, its end during the load event). The fetch's own timing info
     // had its end at the response's headers.
     if (record.body_arriving) timing.response_end = 0;
-    // 1-2, 4-11. A new PerformanceNavigationTiming in global's realm.
-    // 11. Its not restored reasons (the hook copies them).
-    const entry = try impl.create(realm, &timing, record.redirect_count, record.navigation_type, service_worker_timing, record.not_restored_reasons);
-    const generation = runtime.SlabAllocator.generationOf(entry);
-    errdefer entry.releaseIfUnwrapped(generation);
-    // 12. Add it to global's performance entry buffer.
-    try timeline.buffers.getPtr(.navigation).entries.add(timeline.allocator, timeline.owner, entry);
-    // 9. The document's navigation timing entry.
-    timeline.navigation_entry = entry;
     if (timeline.navigation_timing) |*stale| stale.deinit();
     timeline.navigation_timing = null;
-    // Out of memory, the entry keeps the sizes it was made with.
-    if (record.body_arriving) timeline.navigation_timing = timing.clone(timeline.allocator) catch null;
+    // 1-2, 4-12. The object, once somebody asks for it (`navigationEntryIn`).
+    timeline.unasked_navigation = .{
+        .timing = timing,
+        .redirect_count = record.redirect_count,
+        .navigation_type = record.navigation_type,
+        .service_worker_timing = service_worker_timing,
+        .not_restored_reasons = if (record.not_restored_reasons) |given| try given.clone(timeline.allocator) else null,
+        .body_arriving = record.body_arriving,
+    };
 }
 
 /// The values a navigation timing entry of a document no network carried
@@ -1977,6 +2039,14 @@ pub fn createNoFetchNavigationTimingEntry(realm: runtime.Context, url: []const u
 /// BodyLoadingFinished hands the final sizes to its navigation timing).
 pub fn navigationBodyEnded(realm: runtime.Context, encoded: u64, decoded: u64) void {
     const timeline = timelineOf(realm) orelse return;
+    if (timeline.unasked_navigation) |*unasked| {
+        if (!unasked.body_arriving) return;
+        unasked.body_arriving = false;
+        unasked.timing.encoded_body_size = encoded;
+        unasked.timing.decoded_body_size = decoded;
+        unasked.timing.response_end = now(realm) orelse unasked.timing.response_end;
+        return;
+    }
     var timing = timeline.navigation_timing orelse return;
     timeline.navigation_timing = null;
     defer timing.deinit();
@@ -1995,7 +2065,14 @@ pub fn navigationBodyEnded(realm: runtime.Context, encoded: u64, decoded: u64) v
 /// Timeline 5.2 "queue a navigation PerformanceEntry".
 pub fn queueNavigationTimingEntry(realm: runtime.Context) void {
     const timeline = timelineOf(realm) orelse return;
-    const entry = timeline.navigation_entry orelse return;
+    if (timeline.unasked_navigation) |*unasked| if (!timeline.isObserved(.navigation)) {
+        if (unasked.id != 0) return;
+        // As below. No observer asks for it, and it is in its buffer.
+        unasked.id = timeline.generateId();
+        timeline.most_recent_navigation_id = unasked.id;
+        return;
+    };
+    const entry = navigationEntryIn(timeline) orelse return;
     const data = dataOf(entry) orelse return;
     // Queued once.
     if (data.id != 0) return;

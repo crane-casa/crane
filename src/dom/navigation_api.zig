@@ -30,8 +30,10 @@ const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const event_listener_types = @import("event_listener_types.zig");
 const fire_event = @import("fire_event.zig");
 const navigation_objects = @import("navigation_objects.zig");
+const work_counts = @import("work_counts.zig");
 const joint_history = @import("html_core").navigation.joint_history;
 
 /// A NavigationType.
@@ -242,7 +244,13 @@ pub fn informAboutChildNavigableDestruction(window: *runtime.Instance) void {
 /// realm: after the document's child navigables have unloaded and before it
 /// unloads itself ("unload a document and its descendants" step 6.1).
 /// Script runs: the caller checks its navigable afterwards.
+///
+/// An event that nobody hears is not made, and no page can tell: its activation
+/// would be the first to ask most pages for their `navigation`, whose entries are
+/// objects of a realm that is about to go.
 pub fn firePageSwap(window: *runtime.Instance, swap: PageSwap) void {
+    if (!event_listener_types.hears(window, event_listener_types.known("pageswap"))) return;
+    work_counts.add(.pageswaps_made);
     // Steps 2-4: the activation, from "displayedDocument's relevant global
     // object's navigation API" - made here if script never asked for it,
     // since the activation's old entry is the entry that navigation API

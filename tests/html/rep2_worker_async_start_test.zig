@@ -215,7 +215,7 @@ const Page = struct {
     /// The window agent's fetches still in flight.
     fn liveFetches(self: *Page) !usize {
         const fetches = dom.agent_fetches.of(try self.realm()) orelse return 0;
-        return fetches.live.items.len;
+        return fetches.live.len;
     }
 
     /// Live slab slots of the Browser whose interface is `name`.

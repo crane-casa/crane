@@ -265,6 +265,11 @@ pub const Subjects = struct {
 
     const walked_capacity = 8;
 
+    /// The same keys, with no walk made.
+    fn copy(self: *const Subjects, allocator: Allocator) Allocator.Error!Subjects {
+        return .{ .whole = self.whole, .keys = try self.keys.clone(allocator), .kinds = self.kinds };
+    }
+
     fn hasWalked(self: *const Subjects, memo: WalkMemo, root: usize) bool {
         if (!memo.usable() or !self.walked_memo.eql(memo)) return false;
         for (self.walked[0..self.walked_len]) |known| if (known == root) return true;
@@ -422,6 +427,95 @@ const OwnNames = struct {
         self.answers[key % self.answers.len] = .{ .key = key, .stamp = stamp, .may_have = may_have };
     }
 };
+
+/// Two features, or parts of them, say the same: what is in no map's order and at no address of its own. (`names_grew` and its kin say how they were made.)
+fn expectSame(a: anytype, b: @TypeOf(a)) !void {
+    @setEvalBranchQuota(100_000);
+    const T = @TypeOf(a.*);
+    // hasdecl: the parts of Features, of which std's hash maps declare it pub; the parts of ours that are no map have no such name
+    if (comptime @typeInfo(T) == .@"struct" and @hasDecl(T, "keyIterator")) {
+        try std.testing.expectEqual(a.count(), b.count());
+        var it = a.iterator();
+        while (it.next()) |entry| {
+            const other = b.getPtr(entry.key_ptr.*) orelse {
+                std.debug.print("only one has {s}\n", .{entry.key_ptr.*});
+                return error.TestUnexpectedResult;
+            };
+            if (@sizeOf(@TypeOf(other.*)) != 0) try expectSame(entry.value_ptr, other);
+        }
+        return;
+    }
+    switch (@typeInfo(T)) {
+        .@"struct" => |info| {
+            if (@hasField(T, "items") and @hasField(T, "capacity")) {
+                try std.testing.expectEqual(a.items.len, b.items.len);
+                for (a.items, b.items) |*one, *other| try expectSame(one, other);
+                return;
+            }
+            if (info.layout == .@"packed") return std.testing.expectEqual(a.*, b.*);
+            inline for (info.field_names) |name| {
+                // What says where the keys are, and what is written by a change alone.
+                if (comptime std.mem.indexOf(u8, " allocator borrowed names_grew grew answers extended walk_epoch walked walked_memo memo_roots memo_roots_memo numbers changed subject rule around forms ", " " ++ name ++ " ") != null) continue;
+                try expectSame(&@field(a, name), &@field(b, name));
+            }
+        },
+        .array => for (a, b) |*one, *other| try expectSame(one, other),
+        else => try std.testing.expectEqual(a.*, b.*),
+    }
+}
+
+const author_css =
+    \\.menu:has(> .open) a + b { color: red } a:hover .tip, #x ~ .y:nth-child(2 of .z) { width: 1px } :host(:has(.a)) .b { top: 0 }
+    \\p:first-child .q, input:invalid + em { display: block } @media print { .paper .ink { color: blue } } nav [data-open] ::before { content: "x" }
+;
+
+test "a document's features that begin as the user agent's are those that are made from all the sheets" {
+    const allocator = std.testing.allocator;
+    const ua_sheet = @import("ua_sheet.zig");
+    const sheets = try ua_sheet.buildWith(allocator);
+    defer ua_sheet.destroySheets(sheets);
+    var asked: UserAgent = try .make(allocator, &sheets.all());
+    defer asked.destroy();
+    const author = try sheet_mod.Contents.parse(allocator, author_css, .{});
+    defer author.destroy();
+    for ([_]bool{ false, true }) |has_sheet| {
+        var anew: Features = .{ .allocator = allocator };
+        defer anew.deinit();
+        for (sheets.all()) |contents| try anew.addRules(contents, .all);
+        var begun: Features = try .begin(allocator, &asked);
+        defer begun.deinit();
+        try std.testing.expect(begun.names.count() >= 2 and begun.subject_keys.count() > 100 and begun.descendant_sets.count() >= 2);
+        if (has_sheet) for ([_]*Features{ &anew, &begun }) |features| try features.addContents(author);
+        try expectSame(&anew, &begun);
+        // No key of the maps is the document's that the user agent's sheets have.
+        if (!has_sheet) {
+            var keys = begun.subject_keys.keyIterator();
+            while (keys.next()) |key| try std.testing.expect(asked.features.subject_keys.getKey(key.*).?.ptr == key.ptr);
+        }
+    }
+    // One document's sheet is in no other's, nor in what they begin as.
+    var next: Features = try .begin(allocator, &asked);
+    defer next.deinit();
+    try std.testing.expect(next.names.get("c:menu") == null and asked.features.names.get("c:menu") == null);
+}
+
+test "a document's features begin with no memory for one of their maps: nothing is lost, and the user agent's are as they were" {
+    const ua_sheet = @import("ua_sheet.zig");
+    const sheets = try ua_sheet.buildWith(std.testing.allocator);
+    defer ua_sheet.destroySheets(sheets);
+    var asked: UserAgent = try .make(std.testing.allocator, &sheets.all());
+    defer asked.destroy();
+    const Once = struct {
+        fn begin(allocator: Allocator, from: *const UserAgent) !void {
+            var features: Features = try .begin(allocator, from);
+            features.deinit();
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Once.begin, .{&asked});
+    var after: Features = try .begin(std.testing.allocator, &asked);
+    defer after.deinit();
+    try expectSame(&asked.features, &after);
+}
 
 test "a filter of names says yes of each name it was given, in any case, and no of nearly every other" {
     var names: OwnNames = .{};
@@ -629,6 +723,73 @@ const RuleOf = struct {
     }
 };
 
+/// What the user agent's sheets ask of every document (`Features`), made with them, once for the process, and never written after (ua_sheet.zig): each
+/// document's begins as a copy (`Features.begin`). It was read from the sheets' rules for each document, 0.17 ms of every page.
+pub const UserAgent = struct {
+    features: Features,
+    /// The keys of its maps, one after the other. Every document's point in here.
+    keys: []u8,
+
+    pub fn make(allocator: Allocator, sheets: []const *sheet_mod.Contents) Allocator.Error!UserAgent {
+        var features: Features = .{ .allocator = allocator };
+        errdefer features.deinit();
+        // A name too many costs a walk, and one too few would be a wrong style: also what an @media keeps from some documents.
+        for (sheets) |contents| try features.addRules(contents, .all);
+        features.names_grew = false;
+        features.own.grew = false;
+        var size: usize = 0;
+        var count: usize = 0;
+        inline for (Features.key_maps) |name| {
+            var it = @field(features, name).keyIterator();
+            while (it.next()) |key| size += key.len;
+            count += @field(features, name).count();
+        }
+        const own = try allocator.alloc([]const u8, count);
+        defer allocator.free(own);
+        const keys = try allocator.alloc(u8, size);
+        // Each key goes to its place, and those that point to it are found by its letters, which stand in both until then.
+        var at: usize = 0;
+        var i: usize = 0;
+        inline for (Features.key_maps) |name| {
+            var it = @field(features, name).keyIterator();
+            while (it.next()) |key| : (i += 1) {
+                own[i] = key.*;
+                const place = keys[at..][0..key.len];
+                @memcpy(place, key.*);
+                key.* = place;
+                at += place.len;
+            }
+        }
+        repoint(&features.argument_names, &features.names);
+        repoint(&features.descendant_sets, &features.names);
+        var sets = features.descendant_sets.valueIterator();
+        while (sets.next()) |set| repoint(&set.keys, &features.subject_keys);
+        inline for (Features.subject_sets) |name| repoint(&@field(features, name).keys, &features.subject_keys);
+        for (features.arguments.items) |*argument| {
+            repoint(&argument.anchors.keys, &features.subject_keys);
+            repoint(&argument.subjects.keys, &features.subject_keys);
+        }
+        for (&features.designated) |*place| {
+            repoint(&place.readers.keys, &features.subject_keys);
+            repoint(&place.subjects.keys, &features.subject_keys);
+        }
+        for (own) |key| allocator.free(key);
+        features.borrowed = keys;
+        return .{ .features = features, .keys = keys };
+    }
+
+    fn repoint(map: anytype, keys_of: anytype) void {
+        var it = map.keyIterator();
+        while (it.next()) |key| key.* = keys_of.getKey(key.*).?;
+    }
+
+    pub fn destroy(self: *UserAgent) void {
+        const allocator = self.features.allocator;
+        self.features.deinit();
+        allocator.free(self.keys);
+    }
+};
+
 /// The names some selector of a document's sheets reaches through a sibling
 /// combinator, :nth-child(of S), :has() or an @scope boundary, with the
 /// relation (Blink's RuleInvalidationData, WebKit's RuleFeatureSet, reduced
@@ -639,6 +800,8 @@ const RuleOf = struct {
 /// built; freed with them (StyleEngine.Rare.invalidation).
 pub const Features = struct {
     allocator: Allocator,
+    /// The keys of `names`, `argument_tags` and `subject_keys` that lie in here are the user agent's (`UserAgent.keys`), and not freed.
+    borrowed: []const u8 = &.{},
     // tombstones: built once from the active sheets and freed with them; its one removal undoes a failed insert.
     names: std.StringHashMapUnmanaged(Relation) = .empty,
     /// The names that a rule's own subject compound names, whose change
@@ -887,14 +1050,65 @@ pub const Features = struct {
         return &self.numbers.?;
     }
 
+    /// A document's, which begin with what the user agent's sheets ask of each. The maps are copied, and their keys stay where they are.
+    pub fn begin(allocator: Allocator, user_agent: *const UserAgent) Allocator.Error!Features {
+        const from = &user_agent.features;
+        var self = from.*;
+        self.allocator = allocator;
+        self.borrowed = user_agent.keys;
+        // Nothing of the user agent's is this one's from here on, so that a failure frees what was copied until then.
+        inline for (key_maps ++ borrowing_maps) |name| @field(self, name) = .empty;
+        inline for (subject_sets) |name| @field(self, name).keys = .empty;
+        self.descendant_sets = .empty;
+        self.arguments = .empty;
+        for (&self.designated) |*place| {
+            place.rules = .empty;
+            place.readers.keys = .empty;
+            place.subjects.keys = .empty;
+        }
+        errdefer self.deinit();
+        inline for (key_maps ++ borrowing_maps) |name| @field(self, name) = try @field(from, name).clone(allocator);
+        inline for (subject_sets) |name| @field(self, name).keys = try @field(from, name).keys.clone(allocator);
+        try self.descendant_sets.ensureTotalCapacity(allocator, from.descendant_sets.count());
+        var sets = from.descendant_sets.iterator();
+        while (sets.next()) |entry| self.descendant_sets.putAssumeCapacityNoClobber(entry.key_ptr.*, try entry.value_ptr.copy(allocator));
+        try self.arguments.ensureTotalCapacity(allocator, from.arguments.items.len);
+        for (from.arguments.items) |*argument| {
+            var anchors = try argument.anchors.copy(allocator);
+            errdefer anchors.keys.deinit(allocator);
+            const subjects = try argument.subjects.copy(allocator);
+            const copied = self.arguments.addOneAssumeCapacity();
+            copied.* = argument.*;
+            copied.anchors = anchors;
+            copied.subjects = subjects;
+        }
+        for (&self.designated, &from.designated) |*place, *of| {
+            // (None of them is held: they are the user agent's.)
+            place.rules = try of.rules.clone(allocator);
+            place.readers.keys = try of.readers.keys.clone(allocator);
+            place.subjects.keys = try of.subjects.keys.clone(allocator);
+        }
+        return self;
+    }
+
+    /// The maps whose keys are these features' own, but for the user agent's.
+    const key_maps = [_][]const u8{ "names", "argument_tags", "subject_keys" };
+    /// Those whose keys are `names`' or, in the sets, `subject_keys`'. (And `descendant_sets`, which is both.)
+    const borrowing_maps = [_][]const u8{"argument_names"};
+    const subject_sets = [_][]const u8{ "rule_subjects", "rule_roots", "positional_subjects", "first_child_subjects", "last_child_subjects", "validity_subjects" };
+
+    fn freeKey(self: *const Features, key: []const u8) void {
+        if (@intFromPtr(key.ptr) -% @intFromPtr(self.borrowed.ptr) >= self.borrowed.len) self.allocator.free(key);
+    }
+
     pub fn deinit(self: *Features) void {
         if (self.numbers) |numbers| numbers.deinit(self.allocator);
         var it = self.names.keyIterator();
-        while (it.next()) |key| self.allocator.free(key.*);
+        while (it.next()) |key| self.freeKey(key.*);
         self.names.deinit(self.allocator);
         self.argument_names.deinit(self.allocator);
         var tags = self.argument_tags.keyIterator();
-        while (tags.next()) |key| self.allocator.free(key.*);
+        while (tags.next()) |key| self.freeKey(key.*);
         self.argument_tags.deinit(self.allocator);
         for (self.arguments.items) |*argument| argument.deinit(self.allocator);
         self.arguments.deinit(self.allocator);
@@ -914,7 +1128,7 @@ pub const Features = struct {
             place.rules.deinit(self.allocator);
         }
         var subjects = self.subject_keys.keyIterator();
-        while (subjects.next()) |key| self.allocator.free(key.*);
+        while (subjects.next()) |key| self.freeKey(key.*);
         self.subject_keys.deinit(self.allocator);
     }
 
@@ -939,8 +1153,13 @@ pub const Features = struct {
     /// Every rule of `contents` that may apply, and its @scope boundaries. One under an @media that does not match now is no style's
     /// (`Contents.mayApply`): when it comes into use every style is resolved again, and the features are read again too.
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
+        return self.addRules(contents, .that_may_apply);
+    }
+
+    /// `all`: also those under an @media that does not match, for a document that it matches for.
+    fn addRules(self: *Features, contents: *const sheet_mod.Contents, comptime which: enum { that_may_apply, all }) Allocator.Error!void {
         for (contents.rules.items) |*rule| {
-            if (!contents.mayApply(rule)) continue;
+            if (which == .that_may_apply and !contents.mayApply(rule)) continue;
             // A part is in the shadow tree of the element that its rule's subject compound names: that one stands to it as an ancestor does
             // (`x-card.big::part(title)`), and what the rule is for are elements with the attribute.
             const of_part = hasPseudoElement(&rule.complex.compound, "part");

@@ -137,8 +137,9 @@ pub const Pan = struct {
     /// The finger has lifted, or is gone.
     pub fn ends(self: *const Pan) void {
         if (self.state != .scrolls) return;
-        const box = self.box orelse return;
-        dom.scroll_events.gestureEnds(box.get() orelse return);
+        const box = (self.box orelse return).get() orelse return;
+        dom.scroll_events.gestureEnds(box);
+        @import("scroll_snap.zig").letGo(box);
     }
 
     /// The finger is at `at`: what it has gone since the last scroll scrolls.

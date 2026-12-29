@@ -72,9 +72,7 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
 
     // Step 11: Perform ? SetUpTransformStreamDefaultControllerFromTransformer(this, transformer, transformerDict).
     const controller = try st.newController(ctx, instance, dict.transformer.algorithms());
-    // The same for the controller: whole when its setup did not wrap it.
-    const controller_generation = runtime.SlabAllocator.generationOf(controller);
-    errdefer controller.releaseIfUnwrapped(controller_generation);
+    // The stream's from here, which frees it with itself.
     try st.setUpController(realm, instance, controller);
 
     // Step 12: If transformerDict["start"] exists, then resolve startPromise
@@ -83,7 +81,7 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
     // constructor's own values; the algorithms are the controller's now.
     // Step 13: Otherwise, resolve startPromise with undefined.
     if (dict.start.get(realm)) |start| {
-        switch (try realm.invokeAny(callbacks.call.TransformerStartCallback, start, transformer_object, .{ .controller = controller })) {
+        switch (try realm.invokeAny(callbacks.call.TransformerStartCallback, start, transformer_object, .{ .controller = try st.giveController(controller) })) {
             .normal => |v| {
                 defer js.dispose(v);
                 try st.resolveStartPromise(realm, instance, v);
@@ -101,12 +99,12 @@ pub fn call_constructor(ctx: runtime.Context, transformer: webidl.Opt(runtime.JS
 
 /// `readable` - § 6.2.4: Return this.[[readable]].
 pub fn get_readable(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const stream = st.streamOf(instance) orelse return error.TypeError;
-    return stream.readable orelse error.InvalidStateError;
+    if (st.streamOf(instance) == null) return error.TypeError;
+    return try st.giveReadable(instance) orelse error.InvalidStateError;
 }
 
 /// `writable` - § 6.2.4: Return this.[[writable]].
 pub fn get_writable(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const stream = st.streamOf(instance) orelse return error.TypeError;
-    return stream.writable orelse error.InvalidStateError;
+    if (st.streamOf(instance) == null) return error.TypeError;
+    return try st.giveWritable(instance) orelse error.InvalidStateError;
 }

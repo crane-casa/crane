@@ -1904,7 +1904,7 @@ pub const Asks = struct {
     has_text: bool = false,
 
     /// What a document asks of a sheet when it comes. (The sides of a scroll snap are asked for when something is brought into view.)
-    pub const of_each_rule: css.declarations.Says = .{ .loads = true, .animates = true, .remembers = true };
+    pub const of_each_rule: css.declarations.Says = .{ .loads = true, .animates = true, .remembers = true, .snaps = true };
 };
 
 /// `parseSheet`, and what the rules ask of the page: each is asked when it is made and at hand. Asked when all of a sheet of a thousand were made, they
