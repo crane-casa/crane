@@ -254,6 +254,8 @@ const more_pages = [_]struct { []const u8, []const u8, []const Pixel }{
     .{ "<textarea wrap=off dir=rtl style=\"display: block; margin: 0; border: 0; padding: 0 10px; width: 100px; height: 40px; box-sizing: border-box; background: none; resize: none; overflow: hidden; color: #000000; font: 20px/40px monospace; text-overflow: ' '\">\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}</textarea>", "document.querySelector('textarea').scrollLeft = -5", &.{ .{ 15, 20, 0x000000 }, .{ 85, 20, 0x000000 } } },
     // The background ends within the borders that hide it, also where the box has none on one side.
     .{ "<div style='border: 20px solid #ff0000; border-bottom: 0; border-radius: 15px 15px 0 0; background: #0000ff; width: 60px; height: 60px'></div>", "", &.{ .{ 11, 0, 0xFF6E6E }, .{ 50, 10, 0xFF0000 }, .{ 50, 79, 0x0000FF } } },
+    // A picture in a shadow tree is selected with its host.
+    .{ "<div>a</div><div id=h></div><div>b</div>", "const h = document.querySelector('#h'); h.attachShadow({ mode: 'open' }).innerHTML = '<img style=\\'display: block; width: 40px; height: 40px; background: #000000\\'>'; h.style.cssText = 'position: absolute; top: 0; left: 0'; getSelection().selectAllChildren(document.body)", &.{.{ 20, 20, 0x0F3E7E }} },
     // The values that a slider cannot have get no mark.
     .{ "<input type=range list=l min=-5 max=5 step=3 value=1 style='display: block; margin: 0; width: 116px; height: 16px'><datalist id=l><option value=-2></option><option value=0></option><option value=4></option></datalist>", "", &.{ .{ 38, 13, 0x767676 }, .{ 58, 13, 0xFFFFFF }, .{ 98, 13, 0x767676 } } },
     // A picture that is repeated along one side is on whole pixels on the other.

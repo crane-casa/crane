@@ -98,38 +98,36 @@ pub const Highlights = struct {
         var at: ?*NodeBase = if (isText(first)) first else childAt(first, bounds.start_offset) orelse behind(first);
         while (at) |node| {
             if (end != null and node == end) return;
-            // A host that is in a selection with all of it is so with what it shows, its shadow tree (Chrome 162, Firefox 164 and Safari 27.3).
+            // A host that is in a selection with all of it is so with what it shows, its shadow tree (Chrome 160, Firefox 162 and Safari 27.3).
             if (node.is_shadow_host and self.layers.items[layer].is_selection and !node.contains(last)) try self.addShadow(layer, node);
             if (isText(node)) {
                 const data: character_data.Data = .ofLeaf(node);
                 const from = if (node == first) data.position(bounds.start_offset).byte else 0;
                 const to = if (node == last) data.position(bounds.end_offset).byte else data.byteLength();
-                if (from < to) {
-                    const found = try self.texts.getOrPut(self.allocator, node);
-                    if (!found.found_existing) found.value_ptr.* = .empty;
-                    try found.value_ptr.append(self.allocator, .{ .layer = layer, .from = @intCast(from), .to = @intCast(to) });
-                }
+                try self.addPart(node, .{ .layer = layer, .from = @intCast(from), .to = @intCast(to) });
                 if (node == last) return;
-            } else if (node.node_type == NodeBase.ELEMENT_NODE and node.firstChild() == null and isPicture(node)) {
-                const found = try self.texts.getOrPut(self.allocator, node);
-                if (!found.found_existing) found.value_ptr.* = .empty;
-                try found.value_ptr.append(self.allocator, .{ .layer = layer, .from = 0, .to = 1 });
-            }
+            } else if (isPicture(node)) try self.addPart(node, .{ .layer = layer, .from = 0, .to = 1 });
             at = node.firstChild() orelse behind(node);
         }
     }
 
-    /// All texts of the shadow tree of `host`, with those of the hosts in it.
+    fn addPart(self: *Highlights, node: *NodeBase, part: Part) Allocator.Error!void {
+        if (part.from >= part.to) return;
+        const found = try self.texts.getOrPut(self.allocator, node);
+        if (!found.found_existing) found.value_ptr.* = .empty;
+        try found.value_ptr.append(self.allocator, part);
+    }
+
+    /// All texts and pictures of the shadow tree of `host`, with those of the hosts in it.
     fn addShadow(self: *Highlights, layer: u32, host: *NodeBase) Allocator.Error!void {
         const root = tree_helpers.shadowRootForHost(host) orelse return;
         var walk: tree_helpers.ShadowIncludingWalk = .init(root);
         while (walk.next()) |node| {
-            if (!isText(node)) continue;
-            const data: character_data.Data = .ofLeaf(node);
-            if (data.byteLength() == 0) continue;
-            const found = try self.texts.getOrPut(self.allocator, node);
-            if (!found.found_existing) found.value_ptr.* = .empty;
-            try found.value_ptr.append(self.allocator, .{ .layer = layer, .from = 0, .to = @intCast(data.byteLength()) });
+            const data: character_data.Data = if (isText(node)) .ofLeaf(node) else {
+                if (isPicture(node)) try self.addPart(node, .{ .layer = layer, .from = 0, .to = 1 });
+                continue;
+            };
+            try self.addPart(node, .{ .layer = layer, .from = 0, .to = @intCast(data.byteLength()) });
         }
     }
 };
@@ -164,6 +162,7 @@ fn registryOf(document: *Instance) ?*Instance {
 
 /// An element that is seen as one picture, whatever comes.
 fn isPicture(node: *NodeBase) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE or node.firstChild() != null) return false;
     const data = element_data.ofNode(node) orelse return false;
     return for ([_][]const u8{ "img", "canvas", "video" }) |name| {
         if (data.name.is(.html, name)) break true;
