@@ -240,6 +240,11 @@ struct PlatformStart {
     /// The bytes of text that these parses hold copies of, until each stops
     /// (kScriptStreamBytes).
     std::atomic<size_t> script_stream_bytes = 0;
+#if CRANE_FOR_TESTS
+    /// Whether one of V8's worker threads has asked for the rate of the
+    /// processor's clock (AskForClockRate).
+    std::atomic<bool> clock_rate_asked = false;
+#endif
 };
 // process-wide: V8's platform - V8::InitializePlatform once per process, never again after V8::Dispose; its start, flags and end are ordered by its own mutex, and `started` is read with acquire.
 static PlatformStart g_platform;
@@ -4003,6 +4008,11 @@ void v8_Platform_LimitWorkers(uint32_t most) {
 }
 
 #if CRANE_FOR_TESTS
+/// tests/v8: PlatformStart::clock_rate_asked.
+bool v8_test_Platform_ClockRateAsked() {
+    return g_platform.clock_rate_asked.load(std::memory_order_acquire);
+}
+
 /// tests/v8: how much waits for the first of V8's worker threads.
 size_t v8_test_Platform_WaitingForWorkers() {
     std::lock_guard<std::mutex> guard(g_platform.mutex);

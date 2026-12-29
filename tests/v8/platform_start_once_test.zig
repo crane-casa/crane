@@ -28,6 +28,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const engine = @import("engine");
+const give_up = @import("give_up");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 
@@ -185,4 +186,17 @@ test "V8 gets thread isolation exactly when the process start made its platform 
         return;
     }
     try std.testing.expectEqual(memoryProtectionKeysAvailable(), ffi.v8_Platform_HasThreadIsolation());
+}
+
+test "a worker thread asks for the rate of the processor's clock, which V8 sleeps for (GitHub #2231)" {
+    // Everywhere else the rate is read.
+    if (builtin.cpu.arch != .x86_64 or builtin.os.tag != .linux) return error.SkipZigTest;
+    const isolate = ffi.v8_Isolate_New() orelse return error.NoIsolate;
+    defer ffi.v8_Isolate_Dispose(isolate);
+    // (On a busy machine the thread may come to it after the isolate.)
+    const waiting: give_up.Deadline = .default();
+    while (!ffi.v8_test_Platform_ClockRateAsked()) {
+        try waiting.check("a worker thread that asks for the clock's rate");
+        try std.Thread.yield();
+    }
 }
