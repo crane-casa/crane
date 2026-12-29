@@ -301,6 +301,11 @@ pub const Profile = struct {
         self.ownThread().simulatePressure(level);
     }
 
+    /// What a channel to a page's process tells this Profile's thread, for as long as the Profile is there (ProfileThread.pageWorked).
+    pub fn pageWatch(self: *Profile) @import("ipc").Channel.AfterRead {
+        return .{ .context = self.ownThread(), .call = profile_thread.ProfileThread.pageWorked };
+    }
+
     fn ownThread(self: *Profile) *profile_thread.ProfileThread {
         return self.scope.existing(profile_thread.ProfileThread) orelse invariant.fail(@src(), "a Profile is made with its thread");
     }

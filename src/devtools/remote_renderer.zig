@@ -419,6 +419,7 @@ pub const RemoteRenderer = struct {
         relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .icon_told = NetworkTold.iconTold, .tabs = NetworkTold.tabs, .release = NetworkTold.release };
         errdefer relays.network.watcher = null;
         channel.listen(.devtools, .{ .context = self, .heard = heard });
+        channel.after_read = profile.pageWatch();
         // (One that has gone already is heard of as at any other time: Server.beginsAgain.)
         _ = channel.tell(.process, messages.ToProcess, .{ .begin = .{ .first_id = started.first_id, .token = side.token, .own_token = side.own_token, .context_id = side.context_id, .tells_log = tells_log } });
         _ = self.retain();

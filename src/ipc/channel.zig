@@ -174,6 +174,8 @@ pub const Channel = struct {
     /// Written before `run` alone (`listen`).
     listeners: [Service.count]?Listener = @splat(null),
     ended: std.atomic.Value(End) = .init(.open),
+    /// Who is told, on the reading thread, each time that something was read and its messages were heard. Written before `run` alone.
+    after_read: ?AfterRead = null,
 
     // -- Sending: under `sending` ------------------------------------------
     sending: std.Io.Mutex = .init,
@@ -200,6 +202,12 @@ pub const Channel = struct {
     heard: std.atomic.Value(u64) = .init(0),
     /// How often the system was given some of them: each wakes the other end, if it sleeps.
     writes: std.atomic.Value(u64) = .init(0),
+
+    pub const AfterRead = struct {
+        context: *anyopaque,
+        /// It never blocks.
+        call: *const fn (context: *anyopaque) void,
+    };
 
     const Waiting = struct {
         /// OWNED.
@@ -601,8 +609,14 @@ pub const Channel = struct {
             if (wants > buffer.len and have == buffer.len) {
                 buffer = self.allocator.realloc(buffer, @min(wants, buffer.len * 2)) catch return .closed;
             } else if (have == 0 and buffer.len > usual_buffer) {
-                buffer = self.allocator.realloc(buffer, usual_buffer) catch buffer;
+                // Another one, and not this one made shorter: the C library's allocator says yes to that and gives nothing back
+                // (std.heap.c_allocator), and the longest message that ever came would stay for as long as the process lives.
+                if (self.allocator.alloc(u8, usual_buffer)) |usual| {
+                    self.allocator.free(buffer);
+                    buffer = usual;
+                } else |_| {}
             }
+            if (self.after_read) |told| told.call(told.context);
         }
     }
 
@@ -901,6 +915,113 @@ test "the browser says 20 MB to a page's process that does not read yet, and doe
         try testing.expect(std.mem.allEqual(u8, message, @intCast(i)));
     }
     try testing.expectEqualStrings("the last", echo.messages.items[20]);
+}
+
+/// The allocator that a crane has (std.heap.c_allocator), as far as a block that is made shorter goes: that is always done where it
+/// stands, and all of its memory stays with it until it is freed. Counts what is held so.
+const AsMalloc = struct {
+    mutex: std.Io.Mutex = .init,
+    /// Each block by its address, with its length as it was made.
+    // tombstones: the few blocks of one channel's life in a test
+    blocks: std.AutoHashMapUnmanaged(usize, usize) = .empty,
+    held: usize = 0,
+
+    fn allocator(self: *AsMalloc) Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn deinit(self: *AsMalloc) void {
+        self.blocks.deinit(testing.allocator);
+    }
+
+    fn holds(self: *AsMalloc) usize {
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        return self.held;
+    }
+
+    fn alloc(context: *anyopaque, length: usize, alignment: std.mem.Alignment, return_address: usize) ?[*]u8 {
+        const self: *AsMalloc = @ptrCast(@alignCast(context));
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        self.blocks.ensureUnusedCapacity(testing.allocator, 1) catch return null;
+        const block = testing.allocator.rawAlloc(length, alignment, return_address) orelse return null;
+        self.blocks.putAssumeCapacity(@intFromPtr(block), length);
+        self.held += length;
+        return block;
+    }
+
+    fn resize(_: *anyopaque, block: []u8, _: std.mem.Alignment, length: usize, _: usize) bool {
+        return length <= block.len;
+    }
+
+    fn remap(context: *anyopaque, block: []u8, alignment: std.mem.Alignment, length: usize, return_address: usize) ?[*]u8 {
+        return if (resize(context, block, alignment, length, return_address)) block.ptr else null;
+    }
+
+    fn free(context: *anyopaque, block: []u8, alignment: std.mem.Alignment, return_address: usize) void {
+        const self: *AsMalloc = @ptrCast(@alignCast(context));
+        lock(&self.mutex);
+        defer unlock(&self.mutex);
+        const length = self.blocks.fetchRemove(@intFromPtr(block.ptr)).?.value;
+        self.held -= length;
+        testing.allocator.rawFree(block.ptr[0..length], alignment, return_address);
+    }
+};
+
+test "the memory that a long message was read into goes with it, at either end" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const long = try testing.allocator.alloc(u8, 8 << 20);
+    defer testing.allocator.free(long);
+    @memset(long, 'l');
+    for ([_]Side{ .browser, .page }) |reads| {
+        var memory: AsMalloc = .{};
+        defer memory.deinit();
+        var echo: Echo = .{};
+        defer echo.deinit();
+        const ends = try platform.newPageChannelPair();
+        const reader: *Channel = try .create(memory.allocator(), ends[0], reads);
+        defer reader.release();
+        const speaker: *Channel = try .create(testing.allocator, ends[1], if (reads == .browser) .page else .browser);
+        defer speaker.release();
+        reader.listen(.network, echo.listener());
+        const reading: std.Thread = try .spawn(.{}, Channel.run, .{reader});
+        defer reading.join();
+        defer speaker.close();
+        try testing.expect(speaker.send(.network, long));
+        echo.waitBytes(long.len);
+        // (What is read behind it is read once its memory has gone.)
+        try testing.expect(speaker.send(.network, "one"));
+        echo.waitBytes(long.len + "one".len);
+        errdefer std.debug.print("{t}: {d} bytes\n", .{ reads, memory.holds() });
+        try testing.expect(memory.holds() <= 2 * usual_buffer);
+    }
+}
+
+test "who asked is told each time that something was read, once its messages were heard" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const Hearer = struct {
+        echo: *Echo,
+        /// The bytes that had been heard by the last time.
+        by_then: std.atomic.Value(usize) = .init(0),
+
+        fn hear(context: *anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.by_then.store(self.echo.bytes.load(.acquire), .release);
+        }
+    };
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var hearer: Hearer = .{ .echo = &echo };
+    var two: Two = try .init();
+    two.browser.listen(.network, echo.listener());
+    two.browser.after_read = .{ .context = &hearer, .call = Hearer.hear };
+    try two.run();
+    defer two.deinit();
+    for ([_][]const u8{ "one", "two", "three" }, [_]usize{ 3, 6, 11 }) |message, bytes| {
+        try testing.expect(two.page.send(.network, message));
+        while (hearer.by_then.load(.acquire) < bytes) try std.Thread.yield();
+    }
 }
 
 test "the end of one process fails the other's calls, tells its services once, and nothing is said any more" {

@@ -117,7 +117,8 @@ pub fn endProcess(code: u8) noreturn {
 /// only moves that moment earlier. And the process's soft descriptor limit is
 /// raised (`raiseDescriptorLimit`).
 pub fn initializePlatform(options: *const platform.PlatformOptions) Error!void {
-    _ = options;
+    // (Before it has a thread: there is no engine that would have started any.)
+    if (options.without_pages) limitMallocArenas(1);
     _ = host.io();
     raiseDescriptorLimit(descriptor_limit);
 }
@@ -177,8 +178,20 @@ pub fn initializePlatform(options: *const platform.PlatformOptions) Error!void {
 /// bionic have no per-thread arenas of this kind; macOS's malloc is its own).
 /// Under ThreadSanitizer the sanitizer's allocator serves malloc, and the call
 /// changes nothing that the program allocates.
+///
+/// A browser's process whose pages are processes of their own has ONE
+/// (PlatformOptions.without_pages; GitHub #2273). What the second one is there
+/// for, a page's workers, is not in it, and what the second one costs is worst
+/// there: a page's long answers pass through its threads, and after four of
+/// 10 MB each 20 that such a thread had freed stayed at the end of that
+/// arena's heap for good, in every other run (x86-64 Linux, December 29,
+/// 2026).
 fn shareMallocArenas() void {
-    if (comptime builtin.os.tag == .linux and builtin.abi.isGnu()) _ = mallopt(m_arena_max, malloc_arenas);
+    limitMallocArenas(malloc_arenas);
+}
+
+fn limitMallocArenas(most: c_int) void {
+    if (comptime builtin.os.tag == .linux and builtin.abi.isGnu()) _ = mallopt(m_arena_max, most);
 }
 
 /// The most arenas glibc makes: the main one and one shared by every other

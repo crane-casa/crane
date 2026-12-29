@@ -127,6 +127,19 @@ test "who asks all of the browser's processes to end is answered by the browser:
     try testing.expectEqual(platform.PageProcessEnd{ .how = .exited, .code = 7 }, platform.waitPageProcess(process.id));
 }
 
+test "a browser's process whose pages are others gives back what any of its threads has freed, at the end of the heap too" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    // (macOS gives nothing back when it is asked: kit/posix `releaseFreeMemory`. The thread checker has an allocator of its own.)
+    if (builtin.os.tag != .linux or !builtin.abi.isGnu() or builtin.sanitize_thread) return error.SkipZigTest;
+    const process = try start("freed");
+    defer platform.pageChannelClose(process.channel);
+    defer _ = platform.waitPageProcess(process.id);
+    var held: [1]u8 = undefined;
+    try testing.expectEqual(1, (try readAll(process.channel, &held)).len);
+    errdefer std.debug.print("{d} MB of 19 are held\n", .{held[0]});
+    try testing.expect(held[0] <= 2);
+}
+
 test "where memory is out, Linux ends a page's process before the browser's" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     if (builtin.os.tag != .linux) return error.SkipZigTest;
