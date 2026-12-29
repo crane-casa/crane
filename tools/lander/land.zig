@@ -312,18 +312,26 @@ pub const Lander = struct {
         return .again;
     }
 
+    /// "<commit> <branch>" for each change that is handed in and not in `main`. One question to
+    /// git for all of them: in a large repository each takes a second.
+    fn handedIn(self: *Lander, arena: Allocator, main: []const u8) ![]const []const u8 {
+        return join.lines(arena, self.git, &.{ "for-each-ref", "--format=%(objectname) %(refname:short)", try std.fmt.allocPrint(arena, "--no-merged={s}", .{main}), "refs/heads/ready/" });
+    }
+
     /// The changes that are handed in and were neither landed nor sent back.
     fn waiting(self: *Lander, arena: Allocator) ![]const join.Candidate {
         const main = try self.standsOn(arena);
         var out: std.ArrayList(join.Candidate) = .empty;
+        var found: std.ArrayList(u8) = .empty;
         // What each of them stands on that main does not have.
         var bases: std.ArrayList(?[]const u8) = .empty;
         const urgent = (try self.fileText(arena, "urgent.txt")) orelse "";
         const back = try self.wentBack(arena);
-        for (try join.lines(arena, self.git, &.{ "for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads/ready/" })) |line| {
+        // What it found right at an earlier look: a commit and its failing test do not change.
+        const fine = (try self.fileText(arena, "fine.txt")) orelse "";
+        for (try self.handedIn(arena, main)) |line| {
             const commit, const branch = std.mem.cutScalar(u8, line, ' ') orelse continue;
             const change = change_times.changeName(branch);
-            if (try self.git.isAncestor(arena, commit, main)) continue;
             const below = for (back) |b| {
                 if (std.mem.eql(u8, b.commit, commit)) break b;
                 if (try self.git.isAncestor(arena, b.commit, commit)) break b;
@@ -343,9 +351,13 @@ pub const Lander = struct {
                 try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr }));
                 continue;
             }
-            if (try self.redProblem(arena, paper)) |why| {
-                try self.sendBack(arena, 0, change, commit, why);
-                continue;
+            if (!hasLine(fine, commit)) {
+                if (try self.redProblem(arena, paper)) |why| {
+                    try self.sendBack(arena, 0, change, commit, why);
+                    continue;
+                }
+                try found.appendSlice(arena, commit);
+                try found.append(arena, '\n');
             }
             try bases.append(arena, if (paper.base) |b| if (try self.git.isAncestor(arena, b, main)) null else b else null);
             try out.append(arena, .{
@@ -356,6 +368,10 @@ pub const Lander = struct {
                 .handed_in = paper.at,
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
             });
+        }
+        if (found.items.len > 0) {
+            try Io.Dir.cwd().createDirPath(self.io, self.settings.state);
+            try Io.Dir.cwd().writeFile(self.io, .{ .sub_path = try std.fs.path.join(arena, &.{ self.settings.state, "fine.txt" }), .data = try std.mem.concat(arena, u8, &.{ fine[fine.len -| 40_000..], found.items }) });
         }
         // It waits for that, or lands behind the changes that bring it: a commit that only
         // joined them is nothing that main lacks.
@@ -862,6 +878,20 @@ test "a failing test that did not fail, or not before the repair, is none" {
     try testing.expect(std.mem.startsWith(u8, (try d.lander.redProblem(arena, paper)).?, "a_test.test.b did not fail there"));
     try write(arena, log, after, 1);
     try testing.expect(std.mem.startsWith(u8, (try d.lander.redProblem(arena, paper)).?, "its failing test ran at"));
+
+    // It is looked at once: a change may wait for hours, and is asked after every half minute.
+    try write(arena, log, before, 1);
+    const message = try std.fmt.allocPrint(arena, "{s}/one.message", .{d.settings.ready});
+    var handed_in = paper;
+    handed_in.message = message;
+    try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, handed_in);
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    d.settings.may_begin = &.{"false"};
+    try testing.expectEqual(.idle, try d.lander.step(arena));
+    try Io.Dir.cwd().deleteFile(testing.io, log);
+    d.settings.may_begin = &.{"true"};
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
 }
 
 test "main that moves meanwhile is checked again as it would become; a lander that was ended goes on where it was" {
