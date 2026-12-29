@@ -193,8 +193,20 @@ pub const Lander = struct {
         }
         if (left.items.len > 0) return self.joinAgain(arena, state, left.items, main);
         try self.endTrees(arena, &state);
+        try self.webTestsAt(arena, main);
         try self.remove(arena, "round.json");
         return .again;
+    }
+
+    /// Puts the checkout of the web tests at the commit that `rev` names of them. Whatever runs elsewhere takes Crane's
+    /// own ones from there: on December 29, 2026 a landing's first runs had not the twelve files that it brought.
+    fn webTestsAt(self: *Lander, arena: Allocator, rev: []const u8) !void {
+        const tests = self.tests orelse return;
+        const commit = (try self.git.run(arena, &.{ "rev-parse", "--verify", "--quiet", try std.fmt.allocPrint(arena, "{s}:tests/wpt", .{rev}) })) orelse return;
+        const now = try tests.commit(arena, "HEAD");
+        if (now != null and std.mem.eql(u8, now.?, commit)) return;
+        // git goes over nobody's work there. Whoever asks again, asks for this too.
+        if ((try tests.run(arena, &.{ "checkout", "-q", commit })) == null) return error.WebTestsNotCheckedOut;
     }
 
     /// The integrator has to look, and is told so once.
@@ -352,6 +364,7 @@ pub const Lander = struct {
         var s = state;
         s.round = .{ .main = main, .members = joined.members };
         s.candidates = taken.items;
+        try self.webTestsAt(arena, s.round.head());
         try self.write(arena, "round.json", s);
         try self.write(arena, "last.json", .{ .number = s.number });
         var names: std.ArrayList([]const u8) = .empty;
