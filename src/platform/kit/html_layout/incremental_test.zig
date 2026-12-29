@@ -6229,6 +6229,10 @@ test "a fuzz round that once differed (version 31): where the line of an item is
     try fuzzRoundWith(0x255bdb7dce510a2c, 31, .{ .changes = 1 });
 }
 
+test "a fuzz round that once differed (version 30): a float before a picture stood where the margin of that would have had it, until it was laid out again" {
+    try fuzzRoundWith(0x2c13bae4ba10fb12, 30, .{ .changes = 1 });
+}
+
 test "fuzz (version 32, with subgrids): their first row shares its line with the items beside it: every box is where the whole layout has it (GitHub #1486)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x34512);
     for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 32, .{ .subgrids = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
