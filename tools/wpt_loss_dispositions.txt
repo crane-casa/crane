@@ -2854,3 +2854,10 @@ why = 6 -> 2 in generation 276 (main 512759268), and 6 in six runs of the file a
 pair.1 = base 6/6; tip 6/6
 pair.2 = base 6/6; tip 6/6
 pair.3 = base 6/6; tip 6/6
+
+[crane/cf-required-history.html]
+generation = 278
+kind = user-ruling
+why = 1 -> 0 in generation 278 (main e1c588dee), one of Crane's own tests: it asks which Sec-Required-CSP a server is sent on the way back through the history, and since #2214 that page comes from the HTTP cache and no request is sent. A frame from the cache is held to the attribute of now (#2279, shown by a new test, as in Chrome 160); this test asks with no-store from the next landing on.
+date = 2026-12-29
+decision = main's ruling train-236 (tmp/plans/held-files.md), under the user's standing 2026-12-02 instruction to go with main's recommendation
