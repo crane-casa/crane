@@ -320,10 +320,11 @@ fn find(text: []const u8, from: usize, comptime of: enum { value, prelude }) ?Fo
 /// - what only the tokens tell the end of: an escape outside of a string, a bracket that another's mark closes or that the `}` finds open, a string or
 ///   a comment with no end.
 ///
-/// So a property's name stands in such a block as it is written, and the look at its bytes tells whether one of contain-intrinsic-* or content-visibility may be there.
-pub fn laterEnd(text: []const u8, from: usize) ?struct { at: usize, remembers: bool } {
+/// So a property's name stands in such a block as it is written, and the look at its bytes tells whether one of contain-intrinsic-*, content-visibility or
+/// scroll-snap-type may be there.
+pub fn laterEnd(text: []const u8, from: usize) ?struct { at: usize, updates: bool } {
     var at = from;
-    var remembers = false;
+    var updates = false;
     // The brackets that are open, and which of them are `[`.
     var depth: usize = 0;
     var squares: u64 = 0;
@@ -335,19 +336,22 @@ pub fn laterEnd(text: []const u8, from: usize) ?struct { at: usize, remembers: b
         const braces = (bytes | @as(Bytes, @splat(0x20))) -% @as(Bytes, @splat('{')) <= @as(Bytes, @splat(2));
         const brackets = bytes -% @as(Bytes, @splat('\'')) <= @as(Bytes, @splat(2));
         const others = (bytes == @as(Bytes, @splat('"'))) | (bytes == @as(Bytes, @splat('/'))) | (bytes == @as(Bytes, @splat('@')));
-        // (The one name has a `c-` at its end, and the other a `t-v` in the middle: few other words have either.)
-        const names = (bytesAt(text, at + 1) == @as(Bytes, @splat('-'))) & (((bytes | @as(Bytes, @splat(0x20))) == @as(Bytes, @splat('c'))) |
-            ((bytesAt(text, at + 2) | @as(Bytes, @splat(0x20))) == @as(Bytes, @splat('v'))));
+        // (The first name has a `c-` at its end, the second a `t-v` and the third a `p-t` in the middle: few other words have one of these.)
+        const lower = bytes | @as(Bytes, @splat(0x20));
+        const after = bytesAt(text, at + 2) | @as(Bytes, @splat(0x20));
+        const names = (bytesAt(text, at + 1) == @as(Bytes, @splat('-'))) & ((lower == @as(Bytes, @splat('c'))) | (after == @as(Bytes, @splat('v'))) |
+            ((lower == @as(Bytes, @splat('p'))) & (after == @as(Bytes, @splat('t')))));
         var found: u16 = @bitCast(braces | brackets | others | names);
         var next = at + 16;
         while (found != 0) {
             const i = at + @ctz(found);
             found &= found - 1;
             switch (text[i]) {
-                '}' => return if (depth == 0 and !(string and function)) .{ .at = i, .remembers = remembers } else null,
+                '}' => return if (depth == 0 and !(string and function)) .{ .at = i, .updates = updates } else null,
                 '{', '\\', '@' => return null,
-                'c', 'C', 't', 'T' => remembers = remembers or std.ascii.endsWithIgnoreCase(text[from .. i + 2], remembered_names[0]) or
+                'c', 'C', 't', 'T' => updates = updates or std.ascii.endsWithIgnoreCase(text[from .. i + 2], remembered_names[0]) or
                     i - from >= 6 and std.ascii.startsWithIgnoreCase(text[i - 6 ..], remembered_names[1]),
+                'p', 'P' => updates = updates or i - from >= 10 and std.ascii.startsWithIgnoreCase(text[i - 10 ..], snapping_name),
                 '(', '[' => |bracket| {
                     if (depth == 64) return null;
                     if (bracket == '[') {
@@ -429,13 +433,15 @@ fn takesResource(before: []const u8) bool {
 /// - `remembers`: one of contain-intrinsic-*, or of content-visibility, that says `auto`. It has the word in it, in any case, and before the next `;` or `}` that
 ///   keyword, or what may stand for it: a function, an escape, a comment.
 /// - `scroll_sides`: `mayPutScrollSides`.
+/// - `snaps`: one of scroll-snap-type, or of what may be it, whatever it says.
 pub fn says(text: []const u8, open: Says) Says {
     const animation = "animation";
     const transition = "transition";
     var found: Says = .{ .scroll_sides = open.scroll_sides and mayPutScrollSides(text) };
-    var left = open.of(.{ .animates = true, .remembers = true });
+    var left = open.of(.{ .animates = true, .remembers = true, .snaps = true });
     if (left.isNone()) return found;
-    // "animation" has its `ni` at 1, "transition" its `ns` at 3, "contain-intrinsic-" one at 13 and "content-visibility" its `-v` at 7: few other words have these.
+    // "animation" has its `ni` at 1, "transition" its `ns` at 3, "contain-intrinsic-" one at 13, "content-visibility" its `-v` at 7 and "scroll-snap-type" its `ll`
+    // at 4: few other words have these.
     var at: usize = 0;
     while (at < text.len) : (at += 16) {
         const first = bytesAt(text, at) | @as(Bytes, @splat(0x20));
@@ -449,6 +455,7 @@ pub fn says(text: []const u8, open: Says) Says {
                 .animates = left.animates and ((i >= 1 and std.ascii.startsWithIgnoreCase(text[i - 1 ..], animation)) or
                     (i >= 3 and std.ascii.startsWithIgnoreCase(text[i - 3 ..], transition)) or (i >= 1 and declaresAll(text, i - 1))),
                 .remembers = left.remembers and (isAuto(text, i, 13, remembered_names[0]) or isAuto(text, i, 7, remembered_names[1])),
+                .snaps = left.snaps and i >= 4 and std.ascii.startsWithIgnoreCase(text[i - 4 ..], snapping_name),
             };
             if (here.isNone()) continue;
             found = found.with(here);
@@ -461,6 +468,9 @@ pub fn says(text: []const u8, open: Says) Says {
 
 /// What the names begin with of the properties whose `auto` has a document look at an element at each update: of how large it was, and of whether anybody sees it.
 const remembered_names = [_][]const u8{ "contain-intrinsic-", "content-visibility" };
+
+/// The property by which a layout may scroll (`Says.snaps`).
+const snapping_name = "scroll-snap-type";
 
 /// Whether a property whose name begins with `name`, of which the byte at `i` is the one at `place`, may have the keyword `auto` in its value.
 fn isAuto(text: []const u8, i: usize, place: usize, name: []const u8) bool {
