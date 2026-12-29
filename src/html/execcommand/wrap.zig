@@ -288,10 +288,11 @@ fn lastVisible(nodes: []const *Instance) !?*Instance {
 fn sweepBoundaryPointsPast(edit: *Edit, container: *Instance, offset: u32) void {
     const ranges = dom.document_internals.liveRanges(edit.document) orelse return;
     const live = dom.range_boundaries.liveRange() orelse return;
+    const places: dom.range_boundaries.Places = .of(ranges, &.{dom.instance_bridge.getNodeBase(container)}, null);
     var walk: dom.document_internals.LiveObjects.Walk = undefined;
     ranges.beginWalk(&walk);
     defer ranges.endWalk(&walk);
-    while (walk.nextEntry()) |range| {
+    while (places.next(live, &walk)) |range| {
         const points = live.points(range) orelse continue;
         const start_hit = points.start_container == container and points.start_offset == offset;
         const end_hit = points.end_container == container and points.end_offset == offset;

@@ -7,7 +7,8 @@
 //!      browsers in one fixed order (`shown`). Time, instructions and cycles
 //!      are one repeat of each test that all of them finished, added up;
 //!      memory is the page in the middle.
-//!      Under them Speedometer 3.1 (`writeSpeedometer`, GitHub #1173): its
+//!      Under them JetStream 3 and MotionMark (`writeSuite`, GitHub #1174, #2015), and
+//!      before those Speedometer 3.1 (`writeSpeedometer`, GitHub #1173): its
 //!      score, and the script's part of its time apart from the part that ends
 //!      once the page is drawn.
 //!   2. One switch between the four measures - radio inputs and `:has()`, no
@@ -51,6 +52,7 @@ const suite = @import("suite.zig");
 const words = @import("words.zig");
 const standing = @import("standing.zig");
 const speedometer = @import("speedometer.zig");
+const suites = @import("suites.zig");
 const counted_bar = @import("counted_bar");
 
 const W = *Io.Writer;
@@ -365,6 +367,12 @@ pub const Speedometer = struct {
     macos: []const speedometer.Line = &.{},
 };
 
+/// The files of JetStream 3 or of MotionMark, likewise.
+pub const Suite = struct {
+    linux: []const suites.Line = &.{},
+    macos: []const suites.Line = &.{},
+};
+
 pub const Inputs = struct {
     /// The Linux series: round 14L on.
     linux: *const Model,
@@ -376,6 +384,9 @@ pub const Inputs = struct {
     week_words: ?[]const u8 = null,
     /// Speedometer 3.1's figures, every round's (GitHub #1173).
     speedometer: Speedometer = .{},
+    /// JetStream 3's (GitHub #1174), and those of MotionMark's tests (GitHub #2015).
+    jetstream: Suite = .{},
+    motionmark: Suite = .{},
     /// Where the archive's page is, from this page.
     archive_href: []const u8 = "macos/",
 };
@@ -901,6 +912,79 @@ fn writeSpeed(w: W, arena: Allocator, s: *const speedometer.Shown, on_mac: bool)
         try w.writeAll("</tr>\n");
     }
     try w.writeAll("</tbody></table></div>\n");
+}
+
+/// 1c and 1d. JetStream 3 (GitHub #1174): one score for each browser, and its programs one by one. MotionMark (GitHub #2015): a score for each of its tests that ran.
+fn writeSuite(w: W, p: *const Page, comptime kind: suites.Suite, in: *const Suite) !void {
+    const arena = p.arena;
+    const linux = try suites.Shown.of(arena, in.linux, &majors);
+    const mac = try suites.Shown.of(arena, in.macos, &(majors ++ [_]EngineName{.safari}));
+    if (linux == null and mac == null) return;
+    try w.writeAll(switch (kind) {
+        .jetstream => "<section id=\"jetstream\"><h2>JetStream 3</h2>\n<p class=\"cap\">JavaScript and WebAssembly alone: 77 programs that compute and draw nothing. The benchmark is by the makers of Safari, Chrome and Firefox.</p>\n",
+        .motionmark => "<section id=\"motionmark\"><h2>MotionMark 1.3.2</h2>\n<p class=\"cap\">How much a page can draw on a canvas in time for each frame, test by test. Of its eight tests Crane has no figure where it does not draw yet what the test shows.</p>\n",
+    });
+    if (linux) |*s| try writeSuiteOf(w, arena, kind, s, false);
+    if (mac) |*s| try writeSuiteOf(w, arena, kind, s, true);
+    try w.writeAll("</section>\n");
+}
+
+fn writeSuiteOf(w: W, arena: Allocator, comptime kind: suites.Suite, s: *const suites.Shown, on_mac: bool) !void {
+    const who = try std.mem.concat(arena, *const suites.Line, &.{ &.{s.now}, s.others });
+    if (on_mac) try w.writeAll("<h3>On a Mac, with Safari</h3>\n");
+    try w.writeAll("<div class=\"areas\">\n");
+    // JetStream's one score, or a figure for each test.
+    for (if (kind == .jetstream) &[_]suites.Test{.{ .name = "Score", .score = s.now.score }} else s.now.tests) |t| {
+        if (t.score == null) continue;
+        const one: ?[]const u8 = if (kind == .jetstream) null else t.name;
+        var bars: std.ArrayList(Bar) = .empty;
+        try suiteBar(arena, &bars, s.now, one, s.now.engine.name.label(), true);
+        if (s.before) |b| try suiteBar(arena, &bars, b, one, if (on_mac) try std.fmt.allocPrint(arena, "Crane {s}", .{try dayText(arena, easternDay(b.time) orelse 0, false)}) else try std.fmt.allocPrint(arena, "Crane {s}", .{try label(arena, b.round)}), false);
+        for (s.others) |l| try suiteBar(arena, &bars, l, one, l.engine.name.label(), false);
+        try openFigure(w, "area", if (on_mac) 4 else 3, t.name, "a longer bar is better", .none);
+        try writeBars(w, bars.items);
+        try w.writeAll("</figure>\n");
+    }
+    try w.writeAll("</div>\n<p class=\"cap\">");
+    if (on_mac) {
+        try html.text(w, s.now.host.cpu);
+        try w.print(", {s}: ", .{try dayText(arena, easternDay(s.now.time) orelse 0, true)});
+    }
+    for (who, 0..) |l, i| {
+        if (i > 0) try w.writeAll(if (i + 1 == who.len) " and " else ", ");
+        try w.print("{s} {s}", .{ l.engine.name.label(), if (l == s.now) "<code>" else "" });
+        try html.text(w, l.engine.version);
+        if (l == s.now) try w.writeAll("</code>");
+    }
+    try w.writeAll(". A number is the average of its runs. The benchmark is <code>");
+    try html.text(w, s.now.benchmark.commit[0..@min(12, s.now.benchmark.commit.len)]);
+    try w.writeAll("</code>.</p>\n");
+    for (who) |l| if (l.web_view) try w.print("<p class=\"cap\">{s}&rsquo;s figures are those of its engine in a web view of the system.</p>\n", .{l.engine.name.label()});
+    if (kind == .motionmark) return;
+    try w.writeAll("<div class=\"table-wrap\"><table class=\"listing tests\"><thead><tr><th scope=\"col\">Program, score</th>");
+    for (who) |l| try w.print("<th scope=\"col\">{s}</th>", .{l.engine.name.label()});
+    try w.writeAll("</tr></thead><tbody>\n");
+    for (s.now.tests) |t| {
+        try w.writeAll("<tr><th scope=\"row\"><code>");
+        try html.text(w, t.name);
+        try w.writeAll("</code></th>");
+        var most: f64 = 0;
+        for (who) |l| if (l.find(t.name)) |one| {
+            most = @max(most, one.score orelse 0);
+        };
+        for (who) |l| if (if (l.find(t.name)) |one| one.score else null) |v| {
+            try w.print("<td class=\"v{s}\" style=\"--v:{d:.3}\">{s}</td>", .{ if (l == s.now) " us" else "", if (most > 0) v / most else 0, try milliseconds(arena, v) });
+        } else try w.writeAll("<td class=\"na\">not finished</td>");
+        try w.writeAll("</tr>\n");
+    }
+    try w.writeAll("</tbody></table></div>\n");
+}
+
+/// `l`'s bar: of its own score, or of the one of `name`'s test. None for a browser that did not run it.
+fn suiteBar(arena: Allocator, bars: *std.ArrayList(Bar), l: *const suites.Line, name: ?[]const u8, who: []const u8, ours: bool) !void {
+    const v = (if (name) |one| if (l.find(one)) |t| t.score else null else l.score) orelse return;
+    const text = if (v >= 1000) try milliseconds(arena, v) else try std.fmt.allocPrint(arena, "{d:.1}", .{v});
+    try bars.append(arena, .{ .who = who, .value = v, .text = text, .tip = try std.fmt.allocPrint(arena, "{s} {s}|{s}", .{ l.engine.name.label(), l.engine.version, text }), .ours = ours });
 }
 
 fn scoreBar(arena: Allocator, l: *const speedometer.Line, who: []const u8, ours: bool) !Bar {
@@ -1977,6 +2061,8 @@ pub fn render(arena: Allocator, in: Inputs, o: report.Options) !report.Output {
     try writeNoSafari(w, &p, if (week) |*x| x else null);
     try writeLeads(w, &p);
     try writeSpeedometer(w, &p, &in.speedometer);
+    try writeSuite(w, &p, .jetstream, &in.jetstream);
+    try writeSuite(w, &p, .motionmark, &in.motionmark);
     try w.writeAll("<div class=\"by-measure\">\n");
     try writeSwitch(w);
     try w.writeAll("<section id=\"kinds\"><h2>By kind of work</h2>\n");
@@ -3238,6 +3324,60 @@ test "Speedometer 3.1 on a Mac: the same browsers and Safari, on the day that th
     try testing.expect(!has(try textOf(a, try sectionOf((try render(a, .{ .linux = &m, .speedometer = .{ .macos = lines } }, .{})).index_html, "speedometer")), "web view"));
 }
 
+fn suiteLine(a: Allocator, kind: suites.Suite, round: u32, name: EngineName, version: []const u8, host: journal.Host, score: f64) !suites.Line {
+    return .{
+        .format = suites.format_name,
+        .suite = kind,
+        .round = round,
+        .time = "2026-12-28T10:10:00Z",
+        .host = host,
+        .engine = engineOf(name, version, sha_a),
+        .web_view = name == .safari,
+        .benchmark = .{ .version = "3.0", .commit = "06785cf861ac44855f168cbbe829278c2802e6de" },
+        .status = .ok,
+        .score = if (kind == .jetstream) score else null,
+        .tests = try a.dupe(suites.Test, if (kind == .jetstream) &.{ .{ .name = "richards", .score = score * 4 }, .{ .name = "sync-fs", .score = if (name == .firefox) null else score } } else &.{ .{ .name = "Images", .score = score * 3 }, .{ .name = "Paths", .score = if (name == .firefox) null else score } }),
+    };
+}
+
+/// Two rounds of it on Linux and a day on a Mac with Safari.
+fn suiteOf(a: Allocator, kind: suites.Suite) !Suite {
+    return .{
+        .linux = try a.dupe(suites.Line, &.{
+            try suiteLine(a, kind, 27, .crane, "7e2d9cb8c71", linux_host, 401.2),
+            try suiteLine(a, kind, 27, .chrome, "160.0.8195.19", linux_host, 420.55),
+            try suiteLine(a, kind, 28, .crane, "8f3e0dc9d82", linux_host, 431),
+        }),
+        .macos = try a.dupe(suites.Line, &.{
+            try suiteLine(a, kind, 20261228, .crane, "8f3e0dc9d82", mac_host, 500.687),
+            try suiteLine(a, kind, 20261228, .firefox, "162.0", mac_host, 317.069),
+            try suiteLine(a, kind, 20261228, .safari, "27.3", mac_host, 521.1),
+        }),
+    };
+}
+
+test "JetStream 3 and MotionMark: a score for each browser, longer is better, with a row for each program of the one and a figure for each test of the other" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try fiveBrowsers(a, 28, "2026-12-28T10:00:00Z")).items);
+    const page = (try render(a, .{ .linux = &m, .jetstream = try suiteOf(a, .jetstream), .motionmark = try suiteOf(a, .motionmark) }, .{})).index_html;
+    const jet = try textOf(a, try sectionOf(page, "jetstream"));
+    try expectSays(jet, "Score a longer bar is better Crane 431.0 Crane 27L 401.2 Chrome 420.6");
+    try expectSays(jet, "Score a longer bar is better Crane 500.7 Firefox 317.1 Safari 521.1");
+    try expectSays(jet, "Program, score Crane Firefox Safari richards 2,003 1,268 2,084 sync-fs 501 not finished 521");
+    try expectSays(jet, "Apple M4 Pro, December 28, 2026: Crane 8f3e0dc9d82 , Firefox 162.0 and Safari 27.3. A number is the average of its runs. The benchmark is 06785cf861ac");
+    try expectSays(jet, "Safari’s figures are those of its engine in a web view of the system.");
+    const images = try textOf(a, try sectionOf(page, "motionmark"));
+    try expectSays(images, "Of its eight tests Crane has no figure where it does not draw yet what the test shows.");
+    try expectSays(images, "Images a longer bar is better Crane 1,293 Crane 27L 1,204 Chrome 1,262 Paths a longer bar is better Crane 431.0 Crane 27L 401.2 Chrome 420.6");
+    try expectSays(images, "Paths a longer bar is better Crane 500.7 Safari 521.1");
+    try testing.expect(!has(images, "richards") and !has(images, "Program"));
+    // No section without figures.
+    const without = (try render(a, .{ .linux = &m }, .{})).index_html;
+    try testing.expect(!has(without, "JetStream") and !has(without, "MotionMark"));
+}
+
 test "Speedometer 3.1: a test that a browser did not finish, or that made another page, is in no sum and says so in its row (GitHub #1173)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -3572,9 +3712,9 @@ test "the sections in their order, and how it is measured: the runs in words, th
     var week: std.ArrayList(journal.Record) = .empty;
     for ([_]EngineName{ .crane, .safari }) |e| try week.append(a, try rec(a, .{ .round = 1, .name = e, .host = mac_host }));
     const safari = try report.build(a, week.items);
-    const page = (try render(a, .{ .linux = &linux, .safari = &safari, .speedometer = try speedometerOf(a) }, .{})).index_html;
+    const page = (try render(a, .{ .linux = &linux, .safari = &safari, .speedometer = try speedometerOf(a), .jetstream = try suiteOf(a, .jetstream), .motionmark = try suiteOf(a, .motionmark) }, .{})).index_html;
     var last: usize = 0;
-    inline for (.{ "headline", "speedometer", "kinds", "progress", "behind", "round", "this-round", "safari", "method" }) |id| {
+    inline for (.{ "headline", "speedometer", "jetstream", "motionmark", "kinds", "progress", "behind", "round", "this-round", "safari", "method" }) |id| {
         const at = std.mem.indexOf(u8, page, "<section id=\"" ++ id ++ "\"") orelse return error.NoSuchSection;
         try testing.expect(at > last);
         last = at;
@@ -3593,7 +3733,7 @@ test "the page's own sentences are few and short: one line over each chart, no t
     defer arena.deinit();
     const a = arena.allocator();
     const m = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
-    const page = (try render(a, .{ .linux = &m, .speedometer = try speedometerOf(a) }, .{})).index_html;
+    const page = (try render(a, .{ .linux = &m, .speedometer = try speedometerOf(a), .jetstream = try suiteOf(a, .jetstream), .motionmark = try suiteOf(a, .motionmark) }, .{})).index_html;
     var captions: usize = 0;
     var at: usize = 0;
     while (std.mem.indexOfPos(u8, page, at, "<p class=\"cap\">")) |i| {
@@ -3607,8 +3747,8 @@ test "the page's own sentences are few and short: one line over each chart, no t
     }
     // One in each panel of three sections, one under the rounds, one under the method and one on Safari over the charts.
     // Where Crane is behind, a chart says how often, and there is a line where there is a list: here it is nowhere behind.
-    // Speedometer has four: what it is, what ran, what ran on the Mac, and in what Safari's engine ran there.
-    try testing.expectEqual(@as(usize, 3 * 4 + 3 + 4), captions);
+    // Speedometer has four: what it is, what ran, what ran on the Mac, and in what Safari's engine ran there. So have JetStream and MotionMark.
+    try testing.expectEqual(@as(usize, 3 * 4 + 3 + 3 * 4), captions);
     try testing.expect(!has(page, "<details open"));
 }
 

@@ -25,6 +25,7 @@ const NetworkResponse = network.NetworkResponse;
 const NetworkError = network.NetworkError;
 const TestServer = @import("test_server.zig").TestServer;
 const HoldServer = @import("netthread1_hold_server.zig").HoldServer;
+const KeepAliveServer = @import("keep_alive_server.zig").KeepAliveServer;
 
 /// What a completion callback saw.
 const Outcome = struct {
@@ -611,6 +612,69 @@ test "a destination is known to speak HTTP/2 once noted, and its transfers then 
     try testing.expect(context.multiplexes(h2));
     try testing.expect(context.multiplexes("https://h2.test:443"));
     try testing.expect(!context.multiplexes(other));
+}
+
+test "a slot that a request was handed as it is cancelled goes to the next one, which starts though nothing else wakes the network thread" {
+    try network.globalInit();
+    defer network.globalCleanup();
+    const server = try TestServer.start(testing.allocator);
+    defer server.stop();
+    const elsewhere = try KeepAliveServer.start(testing.allocator, 1);
+    defer elsewhere.stop();
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
+    // (It looks over the connections that it keeps, and at its transfers with them, every five seconds.)
+    context.keeping = .{ .look_ns = std.time.ns_per_hour };
+    var scheduler = NetworkScheduler.init(testing.allocator);
+    defer scheduler.deinit();
+    var url_buf: [256]u8 = undefined;
+    var request = get(try urlFor(&url_buf, server, "/get"));
+    var destination_buf: [network.network_context.max_group_key]u8 = undefined;
+    const destination = network.network_context.connectionGroupOf(&destination_buf, request.url, request.connection_key).?;
+    // A connection to somebody else is kept from before: the thread knows when to look at it next, and is not woken to hear of another.
+    var elsewhere_buf: [64]u8 = undefined;
+    const other = get(try elsewhere.url(&elsewhere_buf, "/"));
+    var before: [1]Outcome = @splat(.{});
+    _ = try scheduler.start(testing.allocator, &other, &.{ .network = &context }, Outcome.record, &before[0]);
+    var earlier: []Outcome = &before;
+    try pumpUntil(&scheduler, allDone, @ptrCast(&earlier));
+    // Somebody has every slot, whose connections have nothing to say.
+    var held: [network.network_context.max_connections_per_host]u8 = undefined;
+    for (&held) |*one| try testing.expect(try context.tryTakeConnectionSlot(destination, one, .normal));
+    defer for (&held) |*one| context.releaseConnectionSlot(one);
+
+    // The one that asked first is less urgent, and is looked at before the other.
+    var outcomes: [2]Outcome = @splat(.{});
+    request.priority = .{ .urgency = 5 };
+    _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context }, Outcome.record, &outcomes[0]);
+    request.priority = .{ .urgency = 1 };
+    const urgent = try scheduler.start(testing.allocator, &request, &.{ .network = &context }, Outcome.record, &outcomes[1]);
+    try testing.expectEqual(@as(usize, 2), scheduler.waitingForSlot());
+    // (The thread has seen them, and sleeps.)
+    clock.sleep(20 * std.time.ns_per_ms);
+
+    context.releaseConnectionSlot(&held[0]);
+    try testing.expect(context.holdsConnectionSlot(urgent.exchange));
+    scheduler.cancel(urgent);
+    var first: []Outcome = outcomes[0..1];
+    try pumpUntil(&scheduler, allDone, @ptrCast(&first));
+    try expectAllOk(first);
+    try testing.expectEqual(@as(usize, 0), outcomes[1].calls);
+}
+
+test "who would not wait for a connection slot has a free one or none, and nothing is left of its asking" {
+    var context = network.NetworkContext.init(testing.allocator);
+    defer context.deinit();
+    var holders: [network.network_context.max_connections_per_host + 1]u8 = undefined;
+    const last = &holders[holders.len - 1];
+    for (holders[0 .. holders.len - 1]) |*one| try testing.expect(try context.tryTakeFreeConnectionSlot("a|http://a.test:80", one, .normal));
+    try testing.expect(!try context.tryTakeFreeConnectionSlot("a|http://a.test:80", last, .normal));
+    try testing.expectEqual(@as(usize, 0), context.waitingForConnectionSlot());
+    context.releaseConnectionSlot(&holders[0]);
+    try testing.expect(!context.holdsConnectionSlot(last));
+    try testing.expect(try context.tryTakeFreeConnectionSlot("a|http://a.test:80", last, .normal));
+    for (&holders) |*one| context.releaseConnectionSlot(one);
+    try testing.expectEqual(@as(usize, 0), context.connectionSlotsInUse());
 }
 
 /// What a streamed transfer's client heard, in order.

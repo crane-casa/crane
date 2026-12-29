@@ -31,6 +31,7 @@ const platform_state = @import("platform_state.zig");
 const caret_view = @import("caret_view.zig");
 const focus = @import("focus.zig");
 const field_caret = @import("field_caret.zig");
+const scroll_snap = @import("scroll_snap.zig");
 const navigator_reports = @import("navigator/reported.zig");
 const host_overrides = @import("html_core").window.host_overrides;
 
@@ -422,7 +423,10 @@ fn shownDocument(document: *runtime.Instance, comptime asks: Asks) ?*platform.Br
     const shown = interfaces.Window.get_document(window) catch return null;
     if (shown != document) return null;
     const counts = dom.refcount.watchLayout(document) orelse return browser;
-    if (asks == .place and counts.caret_unseen) caret_view.settle(document);
+    if (asks == .place) {
+        if (counts.caret_unseen) caret_view.settle(document);
+        if (counts.may_snap) scroll_snap.settle(document);
+    }
     return browser;
 }
 
@@ -493,10 +497,10 @@ pub fn isCurrent(document: *runtime.Instance) bool {
 }
 
 /// Lays `document` out where that is to do, and has what is scrolled in it moved
-/// back that there is less of (dom.scroll_events.settle).
+/// back that there is less of (dom.scroll_events.settle), or snapped.
 pub fn settleScrolls(document: *runtime.Instance) void {
     if (platform.capabilities.layout == .unsupported) return;
-    const browser = shownDocument(document, .size) orelse return;
+    const browser = shownDocument(document, .place) orelse return;
     platform.forceLayout(browser, dom.layout_source.nodeId(document));
 }
 
@@ -581,7 +585,11 @@ pub fn viewportScrollPosition(document: *runtime.Instance) ?platform.Point {
         return null;
     } else {
         const browser = platform_state.of(document.ctx) orelse return .{};
-        if (dom.refcount.documentCounts(document)) |counts| if (counts.caret_unseen) caret_view.settle(document);
+        if (dom.refcount.documentCounts(document)) |counts| {
+            if (counts.caret_unseen) caret_view.settle(document);
+            // (One that does not snap is where it is, and nothing is laid out for the question.)
+            if (counts.may_snap and scroll_snap.pageSnaps(document)) _ = shownDocument(document, .place);
+        }
         return platform.scrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(document));
     }
 }
@@ -605,14 +613,15 @@ pub fn scrollViewportTo(document: *runtime.Instance, x: f64, y: f64) ?platform.P
 /// The scroll position of `element`'s own scrolling box (protocol 6.9
 /// scrollPosition): the origin for one that has none, and with no renderer. A
 /// page that was never laid out has nothing scrolled: it is not laid out for
-/// this, but where the user has moved a caret (field_caret.zig, caret_view.zig).
+/// this, but where the user has moved a caret (field_caret.zig, caret_view.zig)
+/// and for a box that snaps, which may rest somewhere else (scroll_snap.zig).
 pub fn scrollPosition(element: *runtime.Instance) platform.Point {
     if (platform.capabilities.layout == .unsupported) {
         return .{};
     } else {
         field_caret.settle(element);
         const counts = countsAround(element) orelse return .{};
-        if (!counts.version.layout_watch and !counts.caret_unseen) return .{};
+        if (!counts.version.layout_watch and !counts.caret_unseen and !(counts.may_snap and scroll_snap.snapsItself(element))) return .{};
         const browser, const document = laidOut(element, .place) orelse return .{};
         return platform.scrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }

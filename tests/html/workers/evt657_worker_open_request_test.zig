@@ -133,7 +133,7 @@ test "evt657 open request: what a worker's own task does for an open request aft
     var heard: Heard = .{};
     _ = try AsyncFetch.startStreaming(testing.allocator, request, .{}, &fetches, heard.client());
     while (fetches.pump()) {}
-    try testing.expect(fetches.live.items[0].awaiting_request_body);
+    try testing.expect(fetches.oldest().?.awaiting_request_body);
 
     const owner_sink = try runtime.TaskSink.create(testing.allocator);
     defer owner_sink.release();
