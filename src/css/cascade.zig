@@ -3789,26 +3789,32 @@ const Exclusions = struct {
     positions: std.ArrayList(usize) = .empty,
     /// Candidates of this revert class or later are discarded (`revert`).
     revert_class_at_least: u4 = 15,
-    /// (origin, layer, important) levels `revert-layer` discarded.
-    layers: [8]Level = undefined,
+    /// Of each layer that `revert-layer` discarded, the weakest place in the cascade (`priority`) that its normal declarations have: what is as strong is
+    /// discarded, "as if no rules were specified in the current cascade layer - or between its normal and important levels" (GitHub #2166).
+    layers: [8]u128 = undefined,
     count: usize = 0,
+    /// The tree of the style attribute whose important declaration says `revert-layer`: "it only reverts the element-attached styles and the intervening
+    /// animation origin, and not any of the intervening author-origin important rules".
+    own_tree: ?u16 = null,
     /// The rules (matched blocks, by their Source) `revert-rule` discarded.
     rules: [8]*const Source = undefined,
     rule_count: usize = 0,
-
-    const Level = struct { origin: Origin, layer: u16, important: bool };
 
     fn add(self: *Exclusions, c: Candidate) void {
         self.addLevel(c.source.*, c.decl.important);
     }
 
     fn addLevel(self: *Exclusions, source: Source, important: bool) void {
+        if (important and source.element_attached) {
+            self.own_tree = source.tree_depth;
+            return;
+        }
         if (self.count == self.layers.len) {
             // Deeper than any real chain: discard the whole origin.
             self.revert_class_at_least = @min(self.revert_class_at_least, source.origin.revertClass());
             return;
         }
-        self.layers[self.count] = .{ .origin = source.origin, .layer = source.layer, .important = important };
+        self.layers[self.count] = priority(.{ .origin = source.origin, .layer = source.layer, .tree_depth = source.tree_depth, .element_attached = source.element_attached }, false);
         self.count += 1;
     }
 
@@ -3830,12 +3836,10 @@ const Exclusions = struct {
         for (self.rules[0..self.rule_count]) |rule| if (rule == source_ref) return true;
         const source = source_ref.*;
         if (source.origin.revertClass() >= self.revert_class_at_least) return true;
-        for (self.layers[0..self.count]) |lv| {
-            if (lv.origin != source.origin or lv.layer != source.layer) continue;
-            // An important level's revert-layer also passes the normal
-            // declarations of its layer.
-            if (lv.important or !important) return true;
-        }
+        if (self.own_tree) |tree| if (source.origin == .animation or (source.element_attached and source.tree_depth == tree)) return true;
+        if (self.count == 0) return false;
+        const strength = priority(source, important);
+        for (self.layers[0..self.count]) |weakest| if (strength >= weakest) return true;
         return false;
     }
 };
