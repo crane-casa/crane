@@ -1153,7 +1153,7 @@ pub const Animation = struct {
         const timeline = self.timelineModel();
         const progress = if (timeline) |model| model.progress else null;
         const its = progress orelse return self.hasPendingTask() or self.playState() == .running;
-        return self.hasPendingTask() and (!its.looked_at or its.sample != null);
+        return self.hasPendingTask() and !its.of_nobody and (!its.looked_at or its.sample != null);
     }
 
     /// The frames it needs, and whether it stays alive.

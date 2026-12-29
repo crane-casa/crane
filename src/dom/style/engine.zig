@@ -6777,6 +6777,11 @@ fn beginsNothing(style: *const ComputedStyle, had_event: bool) bool {
     return style.get(.animation_name) != .animation_list and (had_event or !animations.css_transitions.mayBegin(style));
 }
 
+/// Whether an element that comes from the one style to the other names a timeline, or did: which element does is written down as its style is made (`noteTimelineNames`).
+fn namesTimelines(before: *const ComputedStyle, now: *const ComputedStyle) bool {
+    return timeline_names.saysAny(before) or timeline_names.saysAny(now);
+}
+
 /// Whether an element is where its path and its parent's style do not say all that its own is made of: the root, one that is in a slot, in a
 /// shadow tree or has one, in the top layer, or in a document whose styles ask how large a container is.
 fn hasOwnPlace(prepared: *const Prepared, node: *NodeBase, element: *runtime.Instance) bool {
@@ -6846,7 +6851,7 @@ noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reade
     const said = res.answers orelse return;
     if (said.unfit or !res.from_cache or res.own_blocks or res.starting or res.smil_entry != null or res.smil_computed) return;
     if (!isStill(state, cached) or cached.rendered != .yes or resolved.rendered != .yes or resolved.base != null or resolved.transitions_changed) return;
-    if (!isPlainAbove(above) or hasOwnPlace(prepared, node, element) or !beginsNothing(resolved.style, had_event)) return;
+    if (!isPlainAbove(above) or hasOwnPlace(prepared, node, element) or !beginsNothing(resolved.style, had_event) or namesTimelines(cached.style, resolved.style)) return;
     const rare = res.engine.rare orelse return;
     const table = &rare.restyles;
     Known.enter(reader, prepared, rare);
@@ -6867,7 +6872,7 @@ noinline fn keepOutcome(res: *const Resolution, prepared: *const Prepared, reade
 noinline fn keepPseudoOutcome(res: *const Resolution, name: []const u8, state: *const ElementStyle, own: *const element_style.Cached, cached: *const element_style.Cached, resolved: *const Resolved, reads: *const selector_matching.StateReads, had_event: bool, layout_same: bool, is_moved: bool) void {
     const part = restyle_memo.Key.Part.of(name) orelse return;
     if (reads.beyond_path or reads.@"volatile" or res.beyond_path or !res.from_cache or res.own_blocks or res.starting) return;
-    if (!isStill(state, cached) or own.@"volatile" or own.base != null or own.rendered != .yes or resolved.base != null or resolved.transitions_changed or !beginsNothing(resolved.style, had_event)) return;
+    if (!isStill(state, cached) or own.@"volatile" or own.base != null or own.rendered != .yes or resolved.base != null or resolved.transitions_changed or !beginsNothing(resolved.style, had_event) or namesTimelines(cached.style, resolved.style)) return;
     const rare = res.engine.rare orelse return;
     // (Its element's style was looked for there, or written down: they are of these rules. Of other inputs the table may be yet: then its element's style, which is
     // made of the inputs that hold, is another one than any that an element has once the ones before are back.)

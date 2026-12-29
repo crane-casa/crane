@@ -121,3 +121,56 @@ fn given() !void {
 test "what a script gives for a range or a keyframe's place goes with its call" {
     try helpers.onFreshThread(given);
 }
+
+/// Boxes that lose the name of their timeline together: each but the first has a style then that is known from another (dom.style.restyle_memo). Debug builds make such a style anew to
+/// compare the two, but for this page, where it is taken as other builds take it.
+fn asAnotherDid() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing") or @import("builtin").mode != .debug) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.body.innerHTML = `<style>@keyframes wide { to { width: 200px } } #scope { timeline-scope: --t } .on .s { scroll-timeline-name: --t } .late .s::before { content: 'x'; view-timeline-name: --t }
+        \\  #t { width: 0; animation: wide linear; animation-timeline: --t } .s { height: 100px; overflow: auto } .s i { display: block; height: 200px }</style>
+        \\  <div id=scope><div id=t></div>${'<div class=s><i></i></div>'.repeat(40)}</div>`;
+        \\globalThis.boxes = [...document.querySelectorAll('.s')]; boxes.forEach((s, i) => { s.scrollTop = 2 * i; });
+        \\for (let i = 0; i < 6; i++) { scope.classList.toggle('on'); scope.clientHeight; scope.classList.toggle('late'); scope.clientHeight; }
+        \\globalThis.now = () => { const l = t.getAnimations()[0].timeline; return `${getComputedStyle(t).width} ${l ? l.constructor.name + ' ' + boxes.indexOf(l.subject ?? l.source) : 'none'}`; };
+    );
+    const engine = dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse return error.NoStyleEngine;
+    (engine.rare orelse return error.NoRareState).takes_known = true;
+    for ([_][3][]const u8{
+        .{ "a name for all", "scope.className = 'on'", "156px ScrollTimeline 39" },
+        .{ "for none", "scope.className = ''", "0px none" },
+        .{ "for their ::before", "scope.className = 'late'", "0px ViewTimeline 39" },
+        .{ "for none again", "scope.className = ''", "0px none" },
+        .{ "for one of them", "boxes[5].style.scrollTimelineName = '--t'", "20px ScrollTimeline 5" },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        try page.run(row[1]);
+        try page.settle();
+        const got = try page.evaluate("now()");
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings(row[2], got);
+    }
+}
+
+/// An animation that waits for a name that nobody has asks for no frame.
+fn forNobody() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run("document.body.innerHTML = '<style>@keyframes in { from { opacity: 0 } } #t { animation: in linear; animation-timeline: --nobody }</style><div id=t></div>'");
+    // (It fails where the page never comes to rest.)
+    try page.settle();
+    const answer = try page.evaluate("[getComputedStyle(t).opacity, t.getAnimations()[0].timeline, t.getAnimations()[0].playState].join(' ')");
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings("1  running", answer);
+}
+
+test "an animation that waits for a name that nobody has asks for no frame" {
+    try helpers.onFreshThread(forNobody);
+}
+
+test "a box that loses the name of its timeline has lost it, though its style is known from another" {
+    try helpers.onFreshThread(asAnotherDid);
+}

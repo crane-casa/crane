@@ -274,7 +274,7 @@ pub const TimelineNames = struct {
 };
 
 /// Whether `style` names a timeline or scopes names.
-fn saysAny(style: *const ComputedStyle) bool {
+pub fn saysAny(style: *const ComputedStyle) bool {
     if (!mayName(style)) return false;
     return !style.get(.scroll_timeline_name).isKeyword(.none) or !style.get(.view_timeline_name).isKeyword(.none) or !style.get(.timeline_scope).isKeyword(.none);
 }
