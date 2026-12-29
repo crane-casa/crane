@@ -202,6 +202,8 @@ pub const HTMLOutputElement = struct {
             "scrollTo",
             "scrollBy",
             "scrollBy",
+            "webkitRequestFullscreen",
+            "webkitRequestFullScreen",
             "requestFullscreen",
             "streamHTML",
             "streamAppendHTML",

@@ -100,7 +100,6 @@
 32 src/dom/style/engine.zig
 4 src/dom/style/inline_style.zig
 32 src/dom/style/invalidation.zig
-1 src/dom/style/match_sharing.zig
 1 src/dom/style/objects.zig
 8 src/dom/style/sheet.zig
 2 src/dom/style/sheet_text.zig
@@ -162,7 +161,7 @@
 4 src/platform/kit/html_layout/text_metrics.zig
 7 src/platform/kit/image_codecs/avif_colors.zig
 19 src/platform/kit/image_codecs/jpeg_kernels.zig
-2 src/platform/kit/inflate/root.zig
+1 src/platform/kit/inflate/root.zig
 3 src/platform/memory.zig
 1 src/runtime/arena_allocator.zig
 6 src/runtime/browser_heap.zig

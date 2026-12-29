@@ -108,10 +108,8 @@ fn transferReadable(realm: Realm, value: *runtime.Instance) !*End {
     // SetUpCrossRealmTransformWritable(writable, port1).
     const writable = try setUpCrossRealmTransformWritable(realm, channel.end(0));
     // 7-8. promise = ! ReadableStreamPipeTo(value, writable, false, false,
-    // false); promise.[[PromiseIsHandled]] = true.
-    const promise = try srd.pipeTo(realm, value, writable, false, false, false, null);
-    engine.markPromiseAsHandled(realm.ctx, promise.value);
-    js.dispose(promise);
+    // false); promise.[[PromiseIsHandled]] = true: nobody gets it.
+    try srd.pipeUnseen(realm, value, writable, false, false, false, null);
     // 9. dataHolder.[[port]] = ! StructuredSerializeWithTransfer(port2,
     // « port2 »): all it carries is port2's end - its queue and its
     // entanglement - as a MessagePort's transfer steps ship it. Port2 needs
@@ -133,10 +131,8 @@ fn transferWritable(realm: Realm, value: *runtime.Instance) !*End {
     // SetUpCrossRealmTransformReadable(readable, port1).
     const readable = try setUpCrossRealmTransformReadable(realm, channel.end(0));
     // 7-8. promise = ! ReadableStreamPipeTo(readable, value, false, false,
-    // false); promise.[[PromiseIsHandled]] = true.
-    const promise = try srd.pipeTo(realm, readable, value, false, false, false, null);
-    engine.markPromiseAsHandled(realm.ctx, promise.value);
-    js.dispose(promise);
+    // false); promise.[[PromiseIsHandled]] = true: nobody gets it.
+    try srd.pipeUnseen(realm, readable, value, false, false, false, null);
     // 9. dataHolder.[[port]]: port2's end.
     return port2;
 }

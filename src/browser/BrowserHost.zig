@@ -614,6 +614,35 @@ pub const BrowserHost = struct {
         return self.postSessionMessageLocked(ctx, run, drop, true);
     }
 
+    /// `postSessionMessage` for a client's input: it does not wait for what the page's own scheduler has raised (`EventLoop.scheduled`),
+    /// which input goes in front of. A page whose user-blocking tasks each schedule the next kept it out for good (GitHub #1538). On any
+    /// other page it has its place among the page's tasks, as before.
+    pub fn postSessionMessageOfInput(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void) bool {
+        const own = self.isBrowserThread();
+        if (!own) self.lockEnd();
+        defer if (!own) self.unlockEnd();
+        const pause = self.pause orelse return self.post(ctx, run, drop);
+        const sink = self.sink orelse {
+            drop(ctx);
+            return false;
+        };
+        const command = self.allocator.create(PostedCommand) catch {
+            drop(ctx);
+            return false;
+        };
+        command.* = .{ .host = self, .ctx = ctx, .run = run, .drop = drop };
+        // Before the message is: whoever takes it frees `command`.
+        const turn = self.allocator.create(UrgentTurn) catch null;
+        if (turn) |t| t.* = .{ .host = self, .command = command, .before_raised = true };
+        if (!pause.postMessage(.{ .run = PostedCommand.runTask, .drop = PostedCommand.dropTask, .data = command, .source = .internal })) {
+            if (turn) |t| self.allocator.destroy(t);
+            return false;
+        }
+        _ = sink.post(.{ .run = runNextSessionMessage, .drop = ignoreDrop, .data = self, .source = .internal });
+        if (turn) |t| _ = sink.postUrgent(.{ .run = UrgentTurn.run, .drop = UrgentTurn.drop, .data = t, .source = .internal });
+        return true;
+    }
+
     /// `postSessionMessage` with `pause` stable: on the Browser's thread, or
     /// under `end_lock`.
     fn postSessionMessageLocked(self: *BrowserHost, ctx: ?*anyopaque, run: *const fn (ctx: ?*anyopaque, b: *Browser) void, drop: *const fn (ctx: ?*anyopaque) void, beside_dialogs: bool) bool {
@@ -725,13 +754,20 @@ pub const BrowserHost = struct {
         host: *BrowserHost,
         /// Compared, never read: it may have run and been freed.
         command: *PostedCommand,
+        /// Only where the page's own scheduler has raised a task (`postSessionMessageOfInput`).
+        before_raised: bool = false,
 
         fn run(data: ?*anyopaque) void {
             const self: *UrgentTurn = @ptrCast(@alignCast(data.?));
             const host = self.host;
             const mine: ?*anyopaque = self.command;
+            const before_raised = self.before_raised;
             host.allocator.destroy(self);
             const pause = host.pause orelse return;
+            if (before_raised) {
+                const loop = (host.browser_ptr orelse return).event_loop orelse return;
+                if (!loop.hasRaised()) return;
+            }
             while (pause.takeMessage()) |message| {
                 const last = message.data == mine;
                 message.run(message.data);
@@ -758,6 +794,16 @@ pub const BrowserHost = struct {
         const scope = self.scope orelse return false;
         const pending = @import("html").simple_dialogs.pendingOf(scope) orelse return false;
         return pending.answerForTab(tab, accept, prompt_text);
+    }
+
+    /// Tab `tab` is left as `how` says, and a dialog that it stands in, and that is in the way of
+    /// that, is answered no. Any thread.
+    pub fn leaveUserPrompt(self: *BrowserHost, tab: Browser.TabId, how: @import("html").navigation.user_prompts.Leave) bool {
+        self.lockEnd();
+        defer self.unlockEnd();
+        const scope = self.scope orelse return false;
+        const pending = @import("html").simple_dialogs.pendingOf(scope) orelse return false;
+        return pending.leave(tab, how);
     }
 
     /// The simple dialog open now, copied into `allocator` (WebDriver's Get
@@ -1598,6 +1644,18 @@ pub const BrowserHost = struct {
         self.requestAbort(tab);
     }
 
+    /// `abortTabScript` for the handlers of a page that ends (`forgetTabAbort`), which that one passes by.
+    pub fn abortTabEnd(self: *BrowserHost, tab: Browser.TabId) void {
+        const sink = self.sink orelse return;
+        self.script_abort.requestEnd(tab, sink);
+    }
+
+    /// What `abortTabScript` was asked for `tab` until now is over: the scripts that run from here on are others. Any thread; the
+    /// Browser's, as the tab begins to close, whose `pagehide` is to run (GitHub #1549).
+    pub fn forgetTabAbort(self: *BrowserHost, tab: Browser.TabId) void {
+        self.script_abort.forget(tab);
+    }
+
     /// Stop whatever script runs now, whichever tab's: the Browser is about
     /// to go (CDP's disposeBrowserContext, the server's stop).
     pub fn abortAnyScript(self: *BrowserHost) void {
@@ -1917,6 +1975,9 @@ pub const ScriptAbort = struct {
     /// in that task. Null: it has met none. Under `lock`.
     served: [max_requests]?u64 = undefined,
     count: usize = 0,
+    /// The tabs that have begun to end, the last of them (`forget`). No id comes again. Under `lock`.
+    ending: [max_requests]u64 = @splat(any_tab),
+    ending_next: usize = 0,
     /// How many tasks of the Browser's loop are over (EventLoop.tasks_ended),
     /// published with the agent and read on the Browser's thread.
     tasks: ?*const u64 = null,
@@ -2046,6 +2107,23 @@ pub const ScriptAbort = struct {
         return true;
     }
 
+    /// Any thread: `tab` begins to end, and nothing is asked for it any more. Whoever has not heard of that yet, and asks for the script that kept
+    /// it from it, asks for none of its handlers (`requestTab`).
+    pub fn forget(self: *ScriptAbort, tab: u64) void {
+        self.acquire();
+        defer self.release();
+        if (!self.hasBegunToEnd(tab)) {
+            self.ending[self.ending_next] = tab;
+            self.ending_next = (self.ending_next + 1) % self.ending.len;
+        }
+        for (0..self.count) |i| if (self.tabs[i] == tab) return self.remove(i);
+    }
+
+    /// Under `lock`.
+    fn hasBegunToEnd(self: *const ScriptAbort, tab: u64) bool {
+        return tab != any_tab and std.mem.indexOfScalar(u64, &self.ending, tab) != null;
+    }
+
     /// Request `index` goes, the others in their order. Under `lock`.
     fn remove(self: *ScriptAbort, index: usize) void {
         inline for (.{ &self.tabs, &self.since, &self.served }) |list| {
@@ -2126,6 +2204,16 @@ pub const ScriptAbort = struct {
     /// Browser loop's: it decides the request once the thread is between
     /// tasks, with no script running. Nothing once the agent is retired.
     pub fn requestTab(self: *ScriptAbort, tab: u64, sink: *runtime.TaskSink) void {
+        const ends = ends: {
+            self.acquire();
+            defer self.release();
+            break :ends self.hasBegunToEnd(tab);
+        };
+        if (!ends) self.requestEnd(tab, sink);
+    }
+
+    /// `requestTab`, for the handlers of a page that ends too.
+    pub fn requestEnd(self: *ScriptAbort, tab: u64, sink: *runtime.TaskSink) void {
         if (!self.request(tab, interrupted, self)) return;
         self.blocking.wake();
         _ = sink.post(.{ .run = settleTask, .drop = ignoreSettle, .data = self, .source = .internal });

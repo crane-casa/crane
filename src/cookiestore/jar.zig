@@ -52,8 +52,9 @@ pub const Hearer = struct {
     leaves: bool = false,
 };
 
-/// Maximum cookies per domain (per RFC 6265bis recommendations)
-pub const MAX_COOKIES_PER_DOMAIN: usize = 50;
+/// How many cookies one domain has: what a site can count on in Chrome and Firefox (180, from which both go down to 150 at once; Safari
+/// 27.3 kept all of 250). RFC 6265bis asks for 50 at least and names no upper bound (GitHub #2199).
+pub const MAX_COOKIES_PER_DOMAIN: usize = 180;
 
 /// Maximum total cookies in the jar
 pub const MAX_TOTAL_COOKIES: usize = 3000;
@@ -527,6 +528,17 @@ pub const CookieJar = struct {
             } else i += 1;
         }
         return gone;
+    }
+
+    /// Remove the host-only cookies of `host`, as an origin has it, that are in no partition or in `partition`: the change hook hears each
+    /// as `deleted`.
+    pub fn removeHost(self: *Self, host: []const u8, partition: PartitionKey) void {
+        var i: usize = 0;
+        while (i < self.cookies.items.len) {
+            const cookie = &self.cookies.items[i];
+            const among = if (cookie.partition_key) |its| its.eql(partition) else true;
+            if (among and cookie.host_only and std.ascii.eqlIgnoreCase(cookie.domain orelse "", host)) self.collectAt(i) else i += 1;
+        }
     }
 
     /// Remove all expired cookies (layered cookies "Remove Expired Cookies").

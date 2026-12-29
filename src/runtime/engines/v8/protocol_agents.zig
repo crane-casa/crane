@@ -442,6 +442,10 @@ pub const AgentRecord = struct {
     navigation_collection_threshold: ?usize = navigation_collection.threshold,
     /// How many of those collections the agent was sent (tests).
     navigation_collections: u64 = 0,
+    /// One of them runs: nobody asked for it (`wasAskedFor`).
+    pays_navigation: bool = false,
+    /// A tab has left a page that no cache keeps since the last look (`oweNavigationCollection`).
+    page_left: bool = false,
     /// What the read paths of the global and of a Document called back
     /// into the binding for (lane docfast1, GitHub #556 and #559; the
     /// diagnostics counters of the same names). Counted in Debug builds only,
@@ -2829,6 +2833,12 @@ pub fn agentCopied(agent: *Agent) bool {
 /// `.critical` - at least six full collections for every page that ended -
 /// and ContextDisposedNotification at `.moderate`, which starts no collection.
 pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
+    noticeMemoryPressure(agent, level, .freed);
+}
+
+/// `notifyMemoryPressure`, and at `.critical` what becomes of the trees that nothing holds any more: they are freed there, or `queued`,
+/// left to the event loop's slices.
+fn noticeMemoryPressure(agent: *Agent, level: engine.MemoryPressure, trees: context_manager.Garbage) void {
     const entered = EnteredIsolate.of(agent);
     defer entered.leave();
     switch (level) {
@@ -2843,6 +2853,8 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).
             _ = ffi.v8_Isolate_TakeNavigationCollectionOwed(entered.isolate);
+            // Whoever asked for it has what it leaves freed here (`trees`).
+            defer _ = ffi.v8_Isolate_TakeCollectsAll(entered.isolate);
             // Last, whichever way the notice ends: the wrapper caches' maps
             // follow what the collection left (wrapper_cache.memoryPressure).
             defer @import("wrapper_cache.zig").memoryPressure(entered.isolate);
@@ -2854,13 +2866,17 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             }
             ffi.v8_Isolate_MemoryPressureNotification(entered.isolate, .critical);
             checkpointEveryQueue(entered.isolate);
-            if (!teardownsHeld(entered.isolate)) {
+            if (trees == .freed and !teardownsHeld(entered.isolate)) {
                 if (deferredTeardownOf(entered.isolate)) |queue| queue.drainAll();
             }
             // Its lists are written, and their room is the page's no more (node_wrappers.zig `giveRoomBack`).
             if (@import("node_wrappers.zig").registryOf(entered.isolate)) |registry| registry.giveRoomBack();
         },
-        .moderate => ffi.v8_Isolate_MemoryPressureNotification(entered.isolate, .moderate),
+        .moderate => {
+            // It takes the pages that the back/forward cache let go, too.
+            if (@import("isolate_templates.zig").getTemplateStorage(entered.isolate)) |storage| storage.let_go.asked();
+            ffi.v8_Isolate_MemoryPressureNotification(entered.isolate, .moderate);
+        },
     }
 }
 
@@ -2869,6 +2885,15 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
 /// disposed (protocol_realms.zig `detach`). Nothing is collected here, in
 /// the realm's end: the agent's next engine-task step looks.
 pub fn oweNavigationCollection(isolate: *ffi.Isolate) void {
+    if (recordOf(isolate)) |record| record.page_left = true;
+    ffi.v8_Isolate_OweNavigationCollection(isolate);
+}
+
+/// navigation_collection.zig, THE PAGES THAT THE BACK/FORWARD CACHE LETS GO: one more, whose documents held `dom` of the DOM memory that the
+/// agent reports. The agent's next engine-task step looks here too.
+pub fn pageLetGo(isolate: *ffi.Isolate, dom: usize) void {
+    const storage = @import("isolate_templates.zig").getTemplateStorage(isolate) orelse return;
+    storage.let_go.add(dom);
     ffi.v8_Isolate_OweNavigationCollection(isolate);
 }
 
@@ -2888,6 +2913,8 @@ pub fn payNavigationCollection(agent: *Agent) void {
     // Almost always false: one read of the isolate's own record.
     if (!ffi.v8_Isolate_TakeNavigationCollectionOwed(isolate)) return;
     const record = recordOf(isolate) orelse return;
+    const page_left = record.page_left;
+    record.page_left = false;
     const threshold = record.navigation_collection_threshold orelse return;
     var used: usize = 0;
     var external: usize = 0;
@@ -2895,9 +2922,47 @@ pub fn payNavigationCollection(agent: *Agent) void {
     // The DOM the agent reports: V8 counts it toward its own limit, and
     // HeapStatistics does not show it (navigation_collection.zig, IF).
     const dom = @import("external_memory.zig").reportedOn(isolate);
-    if (used + external + dom < threshold) return;
+    const all = used + external + dom;
+    if (!page_left or all < threshold) return collectWhatWasLetGo(agent, record, threshold, used + external, all);
     record.navigation_collections += 1;
-    notifyMemoryPressure(agent, .critical);
+    // The page that was left goes behind the tasks of the one that comes (DeferredTeardown.left; GitHub #2121).
+    record.pays_navigation = true;
+    defer record.pays_navigation = false;
+    noticeMemoryPressure(agent, .critical, .queued);
+    @import("young_rounds.zig").navigationPaid(isolate);
+}
+
+/// navigation_collection.zig, THE PAGES THAT THE BACK/FORWARD CACHE LETS GO: a collection in steps for those that wait, if one is due. Of `all`
+/// that the agent holds, `heap` is not of its DOM.
+fn collectWhatWasLetGo(agent: *Agent, record: *AgentRecord, threshold: usize, heap: usize, all: usize) void {
+    const storage = @import("isolate_templates.zig").getTemplateStorage(record.isolate) orelse return;
+    const let_go = &storage.let_go;
+    if (let_go.since != null or let_go.waiting.count == 0) return;
+    var pages: usize = 0;
+    var realms = record.window_realms.valueIterator();
+    while (realms.next()) |state| pages += @intFromBool(state.*.top_level and state.*.detached == null);
+    if (!navigation_collection.isDue(threshold, let_go.holds(heap, pages), all)) return;
+    record.navigation_collections += 1;
+    @import("young_rounds.zig").beforeSteps(record.isolate);
+    noticeMemoryPressure(agent, .moderate, .queued);
+}
+
+/// Whether somebody asked for the full collection that runs in `isolate`, whose first pass this is: a client with
+/// HeapProfiler.collectGarbage, a script with gc(), whoever is short of memory. What is asked for is done at once and whole, for the
+/// next question may be what is there still; what nobody asked for - the collection that a navigation owes, and V8's own - leaves
+/// the page that it took to the event loop's slices (DeferredTeardown.left; GitHub #2121).
+pub fn wasAskedFor(isolate: *ffi.Isolate) bool {
+    if (!ffi.v8_Isolate_CollectsAll(isolate)) return false;
+    const record = fastRecordOf(isolate) orelse return true;
+    return !record.pays_navigation;
+}
+
+/// The engine's tasks have run, and `isolate`'s agent is current. Was a collection among them that a client asked for, then what is left of
+/// the pages that the agent's tabs have left goes with it (`wasAskedFor`).
+pub fn finishWhatWasAskedFor(isolate: *ffi.Isolate) void {
+    if (!ffi.v8_Isolate_TakeCollectsAll(isolate)) return;
+    const record = fastRecordOf(isolate) orelse return;
+    if (record.deferred_teardown) |queue| queue.drainLeft();
 }
 
 /// For tests/v8: give `isolate`'s agent another threshold than the build's
