@@ -325,6 +325,38 @@ test "the clients of a site's pages have its service worker before its script ru
     for ([_]*Page{ one, other }, closed) |page, after| _ = try page.rec.result(try page.rec.send("Runtime.runIfWaitingForDebugger", "{}", try heldWorker(page, after)));
 }
 
+/// It answers what is asked of it, and keeps what it is told where the pages can read it.
+const asked_and_told =
+    \\oninstall = () => skipWaiting();
+    \\onactivate = (e) => e.waitUntil(clients.claim());
+    \\onfetch = (e) => { if (new URL(e.request.url).search === '?asked') e.respondWith(new Response('the worker')); };
+    \\onmessage = (e) => e.waitUntil(caches.open('told').then((cache) => cache.put('/told', new Response(e.data))));
+;
+
+test "what comes for a service worker behind a client's word that ends it is the next one's, though its process has not heard that word" {
+    if (!ends.supported) return error.SkipZigTest;
+    var two: ends.Two = .{};
+    try two.startWith(&.{.{ "/service.js", asked_and_told, script }});
+    defer two.stop();
+    const one = &two.mine;
+    _ = try one.evaluate("navigator.serviceWorker.register('/service.js').then(" ++ activated ++ ").then(() => 'activated')");
+    const target = for ((try one.rec.result(try one.rec.send("Target.getTargets", "{}", ""))).object.get("targetInfos").?.array.items) |info| {
+        if (std.mem.eql(u8, cdp.stringAt(info, "type").?, "service_worker")) break try two.format("{{\"targetId\":\"{s}\"}}", .{cdp.stringAt(info, "targetId").?});
+    } else return error.NoTargetOfTheWorker;
+
+    // The workers' process stands still from here on, so what is said to it waits in its channel.
+    const process = (try home(&two)).?;
+    try std.posix.kill(@intCast(process), .STOP);
+    errdefer std.posix.kill(@intCast(process), .CONT) catch {};
+    _ = try one.rec.result(try one.rec.send("Target.closeTarget", target, ""));
+    _ = try one.evaluate("globalThis.answer = fetch('/plain?asked').then((r) => r.text(), (error) => error.name); navigator.serviceWorker.controller.postMessage('a word'); 'asked'");
+    // Whoever hands both to the worker has come to them once it has done this, which was asked for later.
+    try testing.expectEqualStrings("registered", try two.other.evaluate("navigator.serviceWorker.register('/service.js').then(() => 'registered')"));
+    try std.posix.kill(@intCast(process), .CONT);
+    try testing.expectEqualStrings("the worker", try one.evaluate("answer"));
+    try testing.expectEqualStrings("a word", try one.evaluate("new Promise((done) => { const look = () => caches.match('/told').then((r) => r ? r.text().then(done) : setTimeout(look, 1)); look(); })"));
+}
+
 /// A shared worker that says what it is to its service worker: which page has asked for it, its clients of that kind, and its controller, which it has
 /// had from the beginning.
 const shared =
