@@ -32,7 +32,8 @@
 //! A process that begins and ends between two looks is not seen. So the CPU time
 //! of the processes that were seen is held against what the system says all of
 //! them took: where more than a tenth of it is missing, and more than a second,
-//! the figures are no figures, and the tool fails.
+//! the figures are no figures, and the tool fails. A run that took less than a
+//! minute of it found nearly everything made. That is no fault, and no record.
 //!
 //! Exit status: the command's own when it is not 0; else 1 when a check above
 //! fails, and 2 for a usage error.
@@ -50,6 +51,9 @@ pub const default_limit: u64 = 12_000_000_000;
 /// How much of the build's CPU time the processes that were seen must have taken.
 const least_seen = 0.9;
 
+/// The CPU time below which a build has compiled nothing.
+const least_work_ns = std.time.ns_per_min;
+
 /// The share of the build's CPU time that the processes that were seen took. A
 /// second may be missing: some systems count CPU time in hundredths of one.
 fn shareSeen(seen_ns: u64, all_ns: u64) f64 {
@@ -61,10 +65,13 @@ fn shareSeen(seen_ns: u64, all_ns: u64) f64 {
 pub const Known = union(enum) {
     /// They are those of a build.
     figures,
+    /// It found nearly everything made, and held little: no figures of a build, and no fault.
+    found_made,
     /// Processes were missed. The share of the CPU time that was seen.
     missed: f64,
 
     pub fn of(seen_ns: u64, all_ns: u64) Known {
+        if (all_ns < least_work_ns) return .found_made;
         const share = shareSeen(seen_ns, all_ns);
         return if (share < least_seen) .{ .missed = share } else .figures;
     }
@@ -114,7 +121,7 @@ pub fn lastOf(arena: Allocator, history: []const u8, record: Record) ?Record {
 pub fn faults(arena: Allocator, record: Record, limit: u64, before: ?Record, known: Known) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     switch (known) {
-        .figures => {},
+        .figures, .found_made => {},
         .missed => |share| try out.append(arena, try std.fmt.allocPrint(arena, "the processes that were seen took {d:.1} % of the build's CPU time: its memory and its instructions are not known", .{100 * share})),
     }
     if (limit > 0 and record.memory >= limit) try out.append(arena, try std.fmt.allocPrint(arena, "the build held {d:.2} GB, and {d:.2} GB is the limit", .{ gigabytes(record.memory), gigabytes(limit) }));
