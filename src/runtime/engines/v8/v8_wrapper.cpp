@@ -35599,7 +35599,7 @@ struct CraneInspectorHooks {
 /// BSD-3 - reproduced, not copied).
 class CraneInspector final : public v8_inspector::V8InspectorClient {
 public:
-    explicit CraneInspector(Isolate* isolate) : isolate_(isolate) {
+    CraneInspector(Isolate* isolate, void (*random)(uint8_t* bytes, size_t length)) : isolate_(isolate), random_(random) {
         inspector_ = v8_inspector::V8Inspector::create(isolate, this);
     }
 
@@ -35720,11 +35720,16 @@ public:
         CpuProfiler::UseDetailedSourcePositionsForProfiling(isolate_);
     }
 
-    /// The inspector's ids (each context's unique id, the isolate's) from a
-    /// counter of the agent's own: by default it draws them from the
-    /// isolate's random number generator, which a seeded agent's Math.random
-    /// is seeded from (engine.capabilities.seeded_random).
-    int64_t generateUniqueId() override { return ++unique_id_; }
+    /// What names this isolate, one of its contexts, and with the first each remote
+    /// object: no other isolate's, of this process or another (GitHub #2184). Drawn at
+    /// random, as Chrome's are (ThreadDebuggerCommonImpl::generateUniqueId), but never
+    /// from the isolate's own generator, as V8 does by default: a seeded agent's
+    /// Math.random is seeded from that (engine.capabilities.seeded_random).
+    int64_t generateUniqueId() override {
+        int64_t id;
+        random_(reinterpret_cast<uint8_t*>(&id), sizeof(id));
+        return id;
+    }
 
     /// The wall clock the agent's Date reads (CranePlatform answers the
     /// isolate's clock: engine.capabilities.host_clock), for console message
@@ -35852,7 +35857,7 @@ private:
     Isolate* isolate_;
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
-    int64_t unique_id_ = 0x63726e65;
+    void (*random_)(uint8_t* bytes, size_t length);
     /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
     bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
@@ -36172,9 +36177,9 @@ extern "C" {
 
 /// The agent's inspector for `isolate` (entered): null when V8 could not make
 /// one.
-CraneInspector* v8_Inspector_New(Isolate* isolate) {
+CraneInspector* v8_Inspector_New(Isolate* isolate, void (*random)(uint8_t* bytes, size_t length)) {
     if (!isolate) return nullptr;
-    auto* inspector = new CraneInspector(isolate);
+    auto* inspector = new CraneInspector(isolate, random);
     if (!inspector->ok()) {
         delete inspector;
         return nullptr;
