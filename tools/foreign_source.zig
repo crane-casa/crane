@@ -57,8 +57,69 @@ const whole = [_]struct { []const u8, []const u8 }{
 
 /// The place that an address of a source browser, or of a raw file, names; null for any other.
 pub fn placeOf(address: []const u8) ?Place {
-    _ = address;
+    const after = std.mem.find(u8, address, "://") orelse return null;
+    const slash = std.mem.findScalarPos(u8, address, after + 3, '/') orelse return null;
+    const host = address[after + 3 .. slash];
+    // (What stands behind the path: a line, a search, a form.)
+    const rest = address[slash + 1 ..][0 .. std.mem.findAny(u8, address[slash + 1 ..], "?#;") orelse address.len - slash - 1];
+    if (std.mem.eql(u8, host, "raw.githubusercontent.com") or std.mem.eql(u8, host, "github.com")) {
+        const owner = std.mem.findScalar(u8, rest, '/') orelse return null;
+        const name = std.mem.findScalarPos(u8, rest, owner + 1, '/') orelse return null;
+        var tail = rest[name + 1 ..];
+        if (std.mem.eql(u8, host, "github.com")) {
+            tail = for ([_][]const u8{ "blob/", "raw/" }) |word| {
+                if (std.mem.startsWith(u8, tail, word)) break tail[word.len..];
+            } else return null;
+        }
+        return atAndPath(rest[0..name], tail);
+    }
+    if (std.mem.eql(u8, host, "chromium.googlesource.com")) {
+        const plus = std.mem.find(u8, rest, "/+/") orelse return null;
+        const repository = for (googlesource) |one| {
+            if (std.mem.eql(u8, one[0], rest[0..plus])) break one[1];
+        } else return null;
+        return atAndPath(repository, rest[plus + 3 ..]);
+    }
+    if (std.mem.eql(u8, host, "source.chromium.org")) {
+        const start = "chromium/chromium/src/+/";
+        if (!std.mem.startsWith(u8, rest, start)) return null;
+        const colon = std.mem.findScalarPos(u8, rest, start.len, ':') orelse return null;
+        return .{ .repository = "chromium/chromium", .at = shortRef(rest[start.len..colon]), .path = rest[colon + 1 ..] };
+    }
+    if (std.mem.eql(u8, host, "searchfox.org")) {
+        const source = std.mem.find(u8, rest, "/source/") orelse return null;
+        return .{ .repository = "mozilla-firefox/firefox", .path = rest[source + "/source/".len ..] };
+    }
     return null;
+}
+
+/// What chromium.googlesource.com calls them, and GitHub.
+const googlesource = [_]struct { []const u8, []const u8 }{
+    .{ "chromium/src", "chromium/chromium" },
+    .{ "v8/v8", "v8/v8" },
+    .{ "angle/angle", "google/angle" },
+    .{ "devtools/devtools-frontend", "ChromeDevTools/devtools-frontend" },
+};
+
+/// `rest`: a commit, a tag or a branch, and a path in it.
+fn atAndPath(repository: []const u8, rest: []const u8) ?Place {
+    const tail = shortRef(rest);
+    const slash = std.mem.findScalar(u8, tail, '/') orelse return null;
+    if (slash + 1 == tail.len) return null;
+    return .{ .repository = repository, .at = tail[0..slash], .path = tail[slash + 1 ..] };
+}
+
+fn shortRef(ref: []const u8) []const u8 {
+    for ([_][]const u8{ "refs/heads/", "refs/tags/" }) |start| if (std.mem.startsWith(u8, ref, start)) return ref[start.len..];
+    return ref;
+}
+
+/// The place that `foreign_source <project> <path> [<at>]` names.
+fn placeIn(project: []const u8, path: []const u8, at: ?[]const u8) ?Place {
+    const repository = for (projects) |one| {
+        if (std.ascii.eqlIgnoreCase(one[0], project)) break one[1];
+    } else if (std.mem.countScalar(u8, project, '/') == 1) project else return null;
+    return .{ .repository = repository, .at = if (at) |a| shortRef(a) else "main", .path = path };
 }
 
 pub const Verdict = union(enum) {
@@ -68,18 +129,204 @@ pub const Verdict = union(enum) {
     closed: []const u8,
 };
 
+/// Words of the licences that MIT cannot carry. They count wherever they stand in the file: a second
+/// head stands below the first.
+const closing = [_][]const u8{
+    "mozilla public license", "mozilla.org/mpl", "gnu lesser general public",     "gnu library general public",
+    "gnu general public",     "gnu affero",      "lesser general public license", "version: mpl",
+    "mpl 1.1",                "mpl/2.0",
+};
+
+/// Words of those that it can, in lower case and with one space between two; the first that is found names it.
+const opening = [_]struct { []const u8, []const u8 }{
+    .{ "governed by a bsd-style license", "BSD-3-Clause" },
+    .{ "licensed under the apache license, version 2.0", "Apache-2.0" },
+    .{ "under the apache license v2.0 with llvm exceptions", "Apache-2.0 WITH LLVM-exception" },
+    .{ "permission is hereby granted, without written agreement and without license or royalty fees", "MIT-Modern-Variant" },
+    .{ "permission is hereby granted, free of charge", "MIT" },
+    .{ "distributed under mit license", "MIT" },
+    .{ "under the mit license", "MIT" },
+    .{ "governed by an mit-style license", "MIT" },
+    .{ "permission to use, copy, modify, and/or distribute this software for any purpose", "ISC" },
+    .{ "permission to use, copy, modify, and distribute this software for any purpose", "ISC" },
+    .{ "this software is provided 'as-is', without any express or implied warranty", "Zlib" },
+    .{ "under the terms of the freetype project license", "FTL" },
+    .{ "unicode, inc. license agreement", "Unicode-3.0" },
+    .{ "unicode license v3", "Unicode-3.0" },
+    .{ "boost software license", "BSL-1.0" },
+    .{ "cc0 1.0 universal", "CC0-1.0" },
+    .{ "released into the public domain", "Unlicense" },
+};
+
+/// Those that MIT can carry, by their names in SPDX's list.
+const carried = [_][]const u8{
+    "BSD-2-Clause", "BSD-3-Clause", "MIT", "MIT-0", "Apache-2.0", "ISC", "Zlib", "FTL", "Unicode-3.0", "Unicode-DFS-2016", "CC0-1.0", "0BSD", "BSL-1.0", "Unlicense", "MIT-Modern-Variant",
+};
+
+/// How much of a file is its head.
+const head_len = 12 * 1024;
+
 /// What the file `text` of `repository` says of its licence.
 pub fn verdictOf(arena: Allocator, repository: []const u8, text: []const u8) !Verdict {
-    _ = .{ arena, repository, text };
-    return .{ .open = "" };
+    const words = try plain(arena, text);
+    const head = words[0..@min(head_len, words.len)];
+    for (closing) |phrase| if (std.mem.find(u8, words, phrase) != null) return .{ .closed = "LGPL, MPL, GPL or AGPL stands in it" };
+    // "SPDX-License-Identifier: A OR B" is a choice, and "A AND B" is both.
+    if (std.mem.find(u8, head, "spdx-license-identifier:")) |at| {
+        const spdx = std.mem.trim(u8, wordsOfLicence(head[at + "spdx-license-identifier:".len ..]), " ()");
+        if (std.mem.find(u8, spdx, " and ") != null) return .{ .closed = "more than one licence holds for it at once" };
+        var choices = std.mem.splitSequence(u8, spdx, " or ");
+        while (choices.next()) |choice| for (carried) |name| {
+            if (std.ascii.eqlIgnoreCase(name, std.mem.trim(u8, choice, " ()"))) return .{ .open = name };
+        };
+        return .{ .closed = "its licence is none that MIT can carry" };
+    }
+    for (opening) |one| if (std.mem.find(u8, head, one[0]) != null) return .{ .open = one[1] };
+    if (std.mem.find(u8, head, "redistribution and use in source and binary forms") != null) {
+        if (std.mem.find(u8, head, "advertising materials") != null) return .{ .closed = "a BSD licence that asks for a line in every advertisement" };
+        return .{ .open = if (std.mem.find(u8, head, "neither the name") != null) "BSD-3-Clause" else "BSD-2-Clause" };
+    }
+    for (whole) |one| if (std.mem.eql(u8, one[0], repository)) return .{ .open = one[1] };
+    return .{ .closed = "its head has no licence that this program knows" };
+}
+
+/// As far as an SPDX expression goes: the names, "and", "or", "with" and brackets.
+fn wordsOfLicence(text: []const u8) []const u8 {
+    var end: usize = 0;
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    var joined = true;
+    while (words.next()) |word| {
+        const joins = std.mem.eql(u8, word, "or") or std.mem.eql(u8, word, "and") or std.mem.eql(u8, word, "with");
+        if (!joins and !joined) break;
+        joined = joins;
+        end = words.index;
+    }
+    return text[0..end];
+}
+
+/// `text` in lower case, without the marks of a comment and with one space between two words.
+fn plain(arena: Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(arena, text.len + 1);
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        var words = std.mem.tokenizeAny(u8, std.mem.trimStart(u8, line, " \t/*#;!<->"), " \t\r");
+        while (words.next()) |word| {
+            if (std.mem.eql(u8, word, "*/") or std.mem.eql(u8, word, "-->")) continue;
+            if (out.items.len > 0) try out.append(arena, ' ');
+            for (word) |c| try out.append(arena, std.ascii.toLower(c));
+        }
+    }
+    return out.items;
 }
 
 /// Gives the file `text` to `out` if it is open, and to `about` what a comment has to say of it, or why
 /// it is refused, with the lines of its head that speak of its licence. Whether it was shown.
 pub fn answer(arena: Allocator, place: Place, text: []const u8, out: *Io.Writer, about: *Io.Writer) !bool {
-    _ = .{ arena, place, about };
-    try out.writeAll(text);
+    const verdict = try verdictOf(arena, place.repository, text);
+    const at = place.at[0..@min(12, place.at.len)];
+    switch (verdict) {
+        .open => |licence| {
+            try about.print("{s} {s} at {s}: {s}\n", .{ place.repository, place.path, at, licence });
+            try licenceLines(about, text, &.{"copyright"});
+            try about.writeAll("Whoever follows it says so in a comment (file, commit, licence, \"THIRD_PARTY_NOTICES.md\") and gives it its entry there in the same change.\n");
+            try out.writeAll(text);
+            return true;
+        },
+        .closed => |why| {
+            try about.print("{s} {s} at {s}: REFUSED, {s}\n", .{ place.repository, place.path, at, why });
+            try licenceLines(about, text, &.{ "copyright", "license", "licence", "mpl", "gpl" });
+            try about.writeAll("What it does is asked of the browser from outside: a probe, web-platform-tests, its documentation, its bug tracker. If it is wrong that this is refused, ask \"main\".\n");
+            return false;
+        },
+    }
+}
+
+/// The lines of `text`'s head that have one of `words`, a dozen at most.
+fn licenceLines(w: *Io.Writer, text: []const u8, words: []const []const u8) !void {
+    var lines = std.mem.splitScalar(u8, text[0..@min(4096, text.len)], '\n');
+    var left: usize = 12;
+    while (lines.next()) |line| for (words) |word| if (std.ascii.findIgnoreCase(line, word) != null) {
+        if (left == 0) return;
+        left -= 1;
+        try w.print("  {s}\n", .{std.mem.trim(u8, line[0..@min(200, line.len)], " \t\r/*#")});
+        break;
+    };
+}
+
+/// What a program that is asked with `argv` says; null where it is not there or ends with a fault.
+fn asked(arena: Allocator, io: Io, argv: []const []const u8) ?[]const u8 {
+    const r = std.process.run(arena, io, .{ .argv = argv }) catch return null;
+    return if (r.term.success()) r.stdout else null;
+}
+
+/// The whole number of the commit that `place` names, or null where GitHub does not say.
+fn commitOf(arena: Allocator, io: Io, place: Place) !?[]const u8 {
+    if (isCommit(place.at)) return place.at;
+    const path = try std.fmt.allocPrint(arena, "repos/{s}/commits/{s}", .{ place.repository, place.at });
+    const form = "Accept: application/vnd.github.sha";
+    const said = asked(arena, io, &.{ "gh", "api", "-H", form, path }) orelse asked(arena, io, &.{ "curl", "-sSf", "--max-time", "30", "-H", form, try std.fmt.allocPrint(arena, "https://api.github.com/{s}", .{path}) }) orelse return null;
+    const sha = std.mem.trim(u8, said, " \n");
+    return if (isCommit(sha)) sha else null;
+}
+
+fn isCommit(text: []const u8) bool {
+    if (text.len != 40) return false;
+    for (text) |c| if (!std.ascii.isHex(c)) return false;
     return true;
+}
+
+/// A line in the list of what was asked for, in the main checkout of this repository.
+fn note(arena: Allocator, io: Io, place: Place, licence: []const u8) !void {
+    const git = std.mem.trim(u8, asked(arena, io, &.{ "git", "rev-parse", "--path-format=absolute", "--git-common-dir" }) orelse return error.NotInTheRepository, "\n");
+    const root = std.fs.path.dirname(git) orelse return error.NotInTheRepository;
+    const directory = try std.fs.path.join(arena, &.{ root, "tmp", "foreign-sources" });
+    try Io.Dir.cwd().createDirPath(io, directory);
+    const time = std.mem.trim(u8, asked(arena, io, &.{ "env", "TZ=America/New_York", "date", "+%Y-%m-%d %-I:%M %p ET" }) orelse "?", "\n");
+    const here = std.mem.trim(u8, asked(arena, io, &.{ "git", "rev-parse", "--show-toplevel" }) orelse "?", "\n");
+    const line = try std.fmt.allocPrint(arena, "{s}\t{s}\t{s}\t{s}\t{s}\t{s}\n", .{ time, licence, place.repository, place.at, place.path, std.fs.path.basename(here) });
+    var file = try Io.Dir.cwd().createFile(io, try std.fs.path.join(arena, &.{ directory, "opened.tsv" }), .{ .truncate = false });
+    defer file.close(io);
+    try file.lock(io, .exclusive);
+    try file.writePositionalAll(io, line, try file.length(io));
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(init.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const io = init.io;
+    const args = (try init.minimal.args.toSlice(arena))[1..];
+    var place = (switch (args.len) {
+        1 => placeOf(args[0]),
+        2, 3 => placeIn(args[0], args[1], if (args.len == 3) args[2] else null),
+        else => null,
+    }) orelse {
+        say("usage: foreign_source <address of a file in a source browser>, or foreign_source <project, or owner/name on GitHub> <path> [<commit, tag or branch>]", .{});
+        return 2;
+    };
+    place.at = try commitOf(arena, io, place) orelse place.at;
+    const text = asked(arena, io, &.{ "curl", "-sSfL", "--max-time", "60", try std.fmt.allocPrint(arena, "https://raw.githubusercontent.com/{s}/{s}/{s}", .{ place.repository, place.at, place.path }) }) orelse {
+        say("{s} has no {s} at {s}", .{ place.repository, place.path, place.at });
+        return 1;
+    };
+    var out_buffer: [4096]u8 = undefined;
+    var out = Io.File.stdout().writerStreaming(io, &out_buffer);
+    var about_buffer: [4096]u8 = undefined;
+    var about = Io.File.stderr().writerStreaming(io, &about_buffer);
+    // The line in the list comes first: nothing is shown that is not on it.
+    try note(arena, io, place, switch (try verdictOf(arena, place.repository, text)) {
+        .open => |licence| licence,
+        .closed => "REFUSED",
+    });
+    const shown = answer(arena, place, text, &out.interface, &about.interface) catch |err| switch (err) {
+        // Whoever reads has seen enough (`| head`).
+        error.WriteFailed => true,
+        error.OutOfMemory => return err,
+    };
+    try about.interface.flush();
+    out.interface.flush() catch {};
+    return if (shown) 0 else 3;
 }
 
 fn say(comptime format: []const u8, args: anytype) void {
@@ -159,6 +406,7 @@ test "a file under LGPL, MPL, GPL or AGPL, one with such a second head and one t
     try expectVerdict("a/b", "// This program is free software: you can redistribute it and/or modify it\n// under the terms of the GNU Affero General Public License\n", null);
     try expectVerdict("a/b", "// SPDX-License-Identifier: LGPL-2.1-or-later\n", null);
     try expectVerdict("a/b", "// SPDX-License-Identifier: MIT AND MPL-2.0\n", null);
+    try expectVerdict("a/b", "// SPDX-License-Identifier: MIT\nconst a = 1;\n// From here on by the Mozilla Public License, v. 2.0.\n", null);
     // Chromium's cookies: its own head, and Mozilla's below it.
     try expectVerdict("chromium/chromium", chromium_head ++ "\n// Portions of this code based on Mozilla:\n//   (netwerk/cookie/src/nsCookieService.cpp)\n/* ***** BEGIN LICENSE BLOCK *****\n * Version: MPL 1.1/GPL 2.0/LGPL 2.1\n", null);
     try expectVerdict("a/b", "const a = 1;\n", null);
