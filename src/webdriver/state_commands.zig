@@ -88,56 +88,96 @@ fn setSystemVisibility(allocator: std.mem.Allocator, top: *BrowsingContext, stat
 
 pub const CookieCommand = enum { get_all, get_named, delete_all };
 
+/// The document that a cookie command is about: its URL, and its own partition of the store. A
+/// partitioned cookie of the page is one of the page's, as in Chrome and Firefox (WPT
+/// cookies/partitioned-cookies/partitioned-cookies-samesite-attribute).
+pub const CookieScope = struct {
+    url: []const u8,
+    partition: ?struct { top_level_site: []const u8, has_cross_site_ancestor: bool } = null,
+
+    fn key(self: *const CookieScope) ?cookiestore.PartitionKey {
+        const its = self.partition orelse return null;
+        return .{ .top_level_site = its.top_level_site, .has_cross_site_ancestor = its.has_cross_site_ancestor };
+    }
+};
+
+/// The scope of the current browsing context's active document, and that context. The strings stand
+/// in `arena`.
+fn scopeOf(remote: *RemoteEnd, arena: std.mem.Allocator) union(enum) { scope: struct { CookieScope, *BrowsingContext }, failure: Failure } {
+    // Step 1: the current browsing context no longer open: no such window.
+    const context = remote.currentBrowsingContext() orelse return .{ .failure = no_such_window };
+    // "The current browsing context's active document": the browsing
+    // context's, not Window.document's.
+    const document: *Instance = @ptrCast(@alignCast(context.getActiveDocument() orelse return .{ .failure = no_such_window }));
+    const url = interfaces.Document.get_URL(document) catch return .{ .failure = out_of_memory };
+    defer document.ctx.allocator.free(url);
+    var scope: CookieScope = .{ .url = arena.dupe(u8, url) catch return .{ .failure = out_of_memory } };
+    const global = interfaces.Document.get_defaultView(document) catch null;
+    if (if (global) |its| dom.global_settings.cookiePartitionOf(its) catch null else null) |partition| {
+        scope.partition = .{ .top_level_site = arena.dupe(u8, partition.top_level_site) catch return .{ .failure = out_of_memory }, .has_cross_site_ancestor = partition.has_cross_site_ancestor };
+    }
+    return .{ .scope = .{ scope, context } };
+}
+
 /// Get All Cookies, Get Named Cookie and Delete All Cookies (14.1, 14.2,
 /// 14.5).
 pub fn cookies(remote: *RemoteEnd, command: CookieCommand, name: []const u8, completion: Completion) void {
-    const allocator = remote.allocator;
-    // Step 1: the current browsing context no longer open: no such window.
-    const context = remote.currentBrowsingContext() orelse return remote_end.failWith(completion, no_such_window);
-    // "The current browsing context's active document": the browsing
-    // context's, not Window.document's.
-    const document: *Instance = @ptrCast(@alignCast(context.getActiveDocument() orelse return remote_end.failWith(completion, no_such_window)));
-    const url = interfaces.Document.get_URL(document) catch return remote_end.failWith(completion, out_of_memory);
-    defer document.ctx.allocator.free(url);
+    var arena_state: std.heap.ArenaAllocator = .init(remote.allocator);
+    defer arena_state.deinit();
+    const scope, const context = switch (scopeOf(remote, arena_state.allocator())) {
+        .scope => |its| its,
+        .failure => |failure| return remote_end.failWith(completion, failure),
+    };
     // The user agent's store as this context reaches it: a frame's is its
     // top-level context's (`cookie_jar` is set on top-level contexts only).
-    const its_jar = context.cookieJar() orelse {
-        // No store: a document no cookie can be associated with.
-        return switch (command) {
-            .get_all => remote_end.succeedWith(completion, "[]"),
-            .get_named => remote_end.failWith(completion, .{ .code = .no_such_cookie, .message = "no cookie has that name" }),
-            .delete_all => remote_end.succeedWith(completion, "null"),
-        };
-    };
-    const jar = remote.cookies orelse its_jar;
+    // None: a document no cookie can be associated with.
+    const its_jar = context.cookieJar();
+    const jar = if (its_jar) |its| remote.cookies orelse its else null;
     // (A page's process says what its script sets, and hears what others change: `remote.cookies`
     // is the browser's own jar.)
-    const away = if (remote.cookies != null) its_jar.away else null;
+    const away = if (its_jar != null and remote.cookies != null) its_jar.?.away else null;
     if (away) |its| its.catchUp();
-    // The document's own partition of it: a partitioned cookie of the page is
-    // one of the page's, as in Chrome and Firefox (WPT cookies/partitioned-
-    // cookies/partitioned-cookies-samesite-attribute).
-    const global = interfaces.Document.get_defaultView(document) catch null;
-    const partition = if (global) |its| dom.global_settings.cookiePartitionOf(its) catch null else null;
-    switch (command) {
-        // 14.5 step 3: delete cookies, no filter.
-        .delete_all => {
-            _ = cookiestore.webdriverDeleteCookies(jar, url, null, partition);
-            if (away) |its| its.catchUp();
-            remote_end.succeedWith(completion, "null");
-        },
-        .get_all, .get_named => {
-            var found = cookiestore.webdriverAssociatedCookies(jar, url, if (command == .get_named) name else null, partition) catch return remote_end.failWith(completion, out_of_memory);
-            defer {
-                for (found.items) |*c| c.deinit();
-                found.deinit(jar.allocator);
-            }
-            // 14.2 step 3: the serialized cookie, or no such cookie.
-            if (command == .get_named and found.items.len == 0) return remote_end.failWith(completion, .{ .code = .no_such_cookie, .message = "no cookie has that name" });
-            var out: std.Io.Writer.Allocating = .init(allocator);
-            defer out.deinit();
-            writeCookies(&out.writer, found.items, command == .get_named) catch return remote_end.failWith(completion, out_of_memory);
-            remote_end.succeedWith(completion, out.written());
+    const answer = cookiesIn(arena_state.allocator(), jar, command, name, &scope) catch return remote_end.failWith(completion, out_of_memory);
+    if (command == .delete_all) if (away) |its| its.catchUp();
+    completion.done(completion.context, answer);
+}
+
+/// `cookies` in the store `jar`, for a document of `scope`. The answer stands in `arena`.
+pub fn cookiesIn(arena: std.mem.Allocator, in: ?*cookiestore.CookieJar, command: CookieCommand, name: []const u8, scope: *const CookieScope) std.mem.Allocator.Error!remote_end.Answer {
+    const none: remote_end.Answer = .{ .failure = .{ .code = .no_such_cookie, .message = "no cookie has that name" } };
+    const jar = in orelse return switch (command) {
+        .get_all => .{ .success = "[]" },
+        .get_named => none,
+        .delete_all => .{ .success = "null" },
+    };
+    // 14.5 step 3: delete cookies, no filter.
+    if (command == .delete_all) {
+        _ = cookiestore.webdriverDeleteCookies(jar, scope.url, null, scope.key());
+        return .{ .success = "null" };
+    }
+    var found = cookiestore.webdriverAssociatedCookies(jar, scope.url, if (command == .get_named) name else null, scope.key()) catch return error.OutOfMemory;
+    defer {
+        for (found.items) |*c| c.deinit();
+        found.deinit(jar.allocator);
+    }
+    // 14.2 step 3: the serialized cookie, or no such cookie.
+    if (command == .get_named and found.items.len == 0) return none;
+    var out: std.Io.Writer.Allocating = .init(arena);
+    writeCookies(&out.writer, found.items, command == .get_named) catch return error.OutOfMemory;
+    return .{ .success = out.written() };
+}
+
+/// What `cookiesIn` needs of a page that has a process of its own: the browser's process has the
+/// cookies, and those that no script may see never leave it.
+pub fn cookieScope(remote: *RemoteEnd, completion: Completion) void {
+    var arena_state: std.heap.ArenaAllocator = .init(remote.allocator);
+    defer arena_state.deinit();
+    switch (scopeOf(remote, arena_state.allocator())) {
+        .failure => |failure| remote_end.failWith(completion, failure),
+        .scope => |its| {
+            // What its script has set is there once this is answered, and what others changed is here.
+            if (its[1].cookieJar()) |jar| if (jar.away) |away| away.catchUp();
+            remote_end.succeedWith(completion, std.json.Stringify.valueAlloc(arena_state.allocator(), its[0], .{}) catch return remote_end.failWith(completion, out_of_memory));
         },
     }
 }
@@ -215,25 +255,136 @@ pub fn computedAccessibility(remote: *RemoteEnd, role: bool, reference: []const 
 /// wait - every target's change notification task has run or been dropped -
 /// on a timer (`PermissionWait`).
 pub fn setPermission(remote: *RemoteEnd, parameters: std.json.Value, completion: Completion) void {
-    // Steps 1-4: the parameters, the descriptor of the matching type, the
-    // state.
-    const object = switch (parameters) {
-        .object => |o| o,
-        else => return remote_end.failWith(completion, invalid("the parameters are not an object")),
+    const wanted = switch (WantedPermission.of(parameters)) {
+        .wanted => |its| its,
+        .failure => |failure| return remote_end.failWith(completion, failure),
     };
-    const descriptor = parseDescriptorValue(object.get("descriptor")) orelse return remote_end.failWith(completion, invalid("invalid permission descriptor"));
-    const state = switch (object.get("state") orelse return remote_end.failWith(completion, invalid("state is missing"))) {
-        .string => |s| permissions.PermissionState.fromString(s) orelse return remote_end.failWith(completion, invalid("state is no permission state")),
-        else => return remote_end.failWith(completion, invalid("state is not a string")),
+    switch (keyOf(remote, wanted.descriptor)) {
+        .failure => |failure| remote_end.failWith(completion, failure),
+        .key => |key| {
+            defer key.allocator.free(key.text);
+            setPermissionOf(remote, key.text, wanted.descriptor, wanted.state, completion);
+        },
+    }
+}
+
+/// Set Permission's steps 1-4: the parameters, the descriptor of the matching type, the state.
+pub const WantedPermission = struct {
+    descriptor: permissions.PermissionDescriptor,
+    state: permissions.PermissionState,
+
+    pub fn of(parameters: std.json.Value) union(enum) { wanted: WantedPermission, failure: Failure } {
+        const object = switch (parameters) {
+            .object => |o| o,
+            else => return .{ .failure = invalid("the parameters are not an object") },
+        };
+        const descriptor = parseDescriptorValue(object.get("descriptor")) orelse return .{ .failure = invalid("invalid permission descriptor") };
+        const state = switch (object.get("state") orelse return .{ .failure = invalid("state is missing") }) {
+            .string => |s| permissions.PermissionState.fromString(s) orelse return .{ .failure = invalid("state is no permission state") },
+            else => return .{ .failure = invalid("state is not a string") },
+        };
+        return .{ .wanted = .{ .descriptor = descriptor, .state = state } };
+    }
+};
+
+/// Steps 5-6: the current browsing context's settings, whose top-level origin keys the Browser's
+/// store. The text is OWNED by `allocator`.
+fn keyOf(remote: *RemoteEnd, descriptor: permissions.PermissionDescriptor) union(enum) { key: struct { text: []u8, allocator: std.mem.Allocator }, failure: Failure } {
+    const context = remote.currentBrowsingContext() orelse return .{ .failure = no_such_window };
+    const window_instance: *Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse return .{ .failure = no_such_window }));
+    const key = permissionKeyForWindow(window_instance, descriptor) catch return .{ .failure = out_of_memory };
+    return if (key) |text| .{ .key = .{ .text = text, .allocator = window_instance.ctx.allocator } } else .{ .failure = invalid("the current browsing context has no permission key") };
+}
+
+/// Set Permission on a page that has a process of its own, whose permissions the browser's process
+/// has: the key, as a JSON string, for it to set (`permissionHeard`).
+pub fn permissionKey(remote: *RemoteEnd, parameters: std.json.Value, completion: Completion) void {
+    const wanted = switch (WantedPermission.of(parameters)) {
+        .wanted => |its| its,
+        .failure => |failure| return remote_end.failWith(completion, failure),
     };
-    // Steps 5-6: the current browsing context's settings: its top-level
-    // origin keys the Browser's store.
+    switch (keyOf(remote, wanted.descriptor)) {
+        .failure => |failure| remote_end.failWith(completion, failure),
+        .key => |key| {
+            defer key.allocator.free(key.text);
+            const json = std.json.Stringify.valueAlloc(remote.allocator, key.text, .{}) catch return remote_end.failWith(completion, out_of_memory);
+            defer remote.allocator.free(json);
+            remote_end.succeedWith(completion, json);
+        },
+    }
+}
+
+/// The browser's process has set what it was given `key` for: the page has heard so once this is
+/// answered, and its PermissionStatus objects have fired (step 7).
+pub fn permissionHeard(remote: *RemoteEnd, key: []const u8, completion: Completion) void {
+    const store = remote.browser.scope.of(permissions.BrowserStore) catch return remote_end.failWith(completion, out_of_memory);
+    if (store.away) |away| away.catchUp(key);
     const context = remote.currentBrowsingContext() orelse return remote_end.failWith(completion, no_such_window);
     const window_instance: *Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse return remote_end.failWith(completion, no_such_window)));
-    const key = permissionKeyForWindow(window_instance, descriptor) catch return remote_end.failWith(completion, out_of_memory);
-    defer if (key) |owned| window_instance.ctx.allocator.free(owned);
-    const permission_key = key orelse return remote_end.failWith(completion, invalid("the current browsing context has no permission key"));
-    setPermissionOf(remote, permission_key, descriptor, state, completion);
+    const sink = window_instance.ctx.task_sink orelse return remote_end.succeedWith(completion, "null");
+    // Behind the tasks that tell them.
+    const Behind = struct {
+        allocator: std.mem.Allocator,
+        completion: Completion,
+
+        fn run(data: ?*anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            defer self.allocator.destroy(self);
+            remote_end.succeedWith(self.completion, "null");
+        }
+    };
+    const behind = remote.allocator.create(Behind) catch return remote_end.failWith(completion, out_of_memory);
+    behind.* = .{ .allocator = remote.allocator, .completion = completion };
+    _ = sink.post(.{ .run = Behind.run, .drop = Behind.run, .data = behind, .source = .permissions });
+}
+
+/// What the command before had the page queue - a click on `javascript:window.close()` does - has run
+/// once this is answered: the windows' commands are the browser's side's, which hears of it by then.
+pub fn settle(remote: *RemoteEnd, completion: Completion) void {
+    const context = remote.currentBrowsingContext() orelse return remote_end.failWith(completion, no_such_window);
+    const top: *Instance = @ptrCast(@alignCast(context.getTop().getActiveWindow() orelse return remote_end.failWith(completion, no_such_window)));
+    const sink = top.ctx.task_sink orelse return remote_end.succeedWith(completion, "null");
+    const Settling = struct {
+        allocator: std.mem.Allocator,
+        completion: Completion,
+        sink: *runtime.TaskSink,
+        top: *Instance,
+        generation: u64,
+        /// The task that this one came behind may have queued another, and that one a third.
+        turns: u8 = 2,
+        /// A window that is closing goes a task or two later. (One whose page asks its user first stays.)
+        closing_turns: u8 = 100,
+
+        fn run(data: ?*anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            const is_closing = runtime.SlabAllocator.generationOf(self.top) == self.generation and (interfaces.Window.get_closed(self.top) catch false);
+            if (is_closing and self.closing_turns != 0) {
+                self.closing_turns -= 1;
+                return self.post();
+            }
+            if (!is_closing and self.turns != 0) {
+                self.turns -= 1;
+                return self.post();
+            }
+            answer(data);
+        }
+
+        fn post(self: *@This()) void {
+            _ = self.sink.post(.{ .run = run, .drop = answer, .data = self, .source = .internal });
+        }
+
+        fn answer(data: ?*anyopaque) void {
+            const self: *@This() = @ptrCast(@alignCast(data.?));
+            defer {
+                self.sink.release();
+                self.allocator.destroy(self);
+            }
+            remote_end.succeedWith(self.completion, "null");
+        }
+    };
+    const settling = remote.allocator.create(Settling) catch return remote_end.failWith(completion, out_of_memory);
+    settling.* = .{ .allocator = remote.allocator, .completion = completion, .sink = sink.retain(), .top = top, .generation = runtime.SlabAllocator.generationOf(top) };
+    settling.post();
 }
 
 /// The permission of `key` is `state` for `remote`'s browser, and `completion` hears of it once

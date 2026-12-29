@@ -43,6 +43,8 @@ pub const Command = enum {
     // 11.2-11.4
     get_window_handles,
     switch_to_window,
+    // 10.6
+    get_title,
     // 11.6-11.7
     switch_to_frame,
     switch_to_parent_frame,
@@ -86,6 +88,13 @@ pub const Command = enum {
     remove_all_credentials,
     set_user_verified,
     set_credential_properties,
+    // Of a page that has a process of its own (GitHub #691): what the cookie commands and Set
+    // Permission are about, which the browser's process then does (`state_commands.BrowserPart`).
+    cookie_scope,
+    permission_key,
+    permission_heard,
+    // Answered once the page has done what the command before had it queue (`state_commands.settle`).
+    settle,
 };
 
 /// The session timeouts a command reads (8.4): the script timeout, null
@@ -306,6 +315,7 @@ pub const RemoteEnd = struct {
         switch (request.command) {
             .get_window_handles => self.getWindowHandles(completion),
             .switch_to_window => self.switchToWindow(request, completion),
+            .get_title => self.getTitle(completion),
             .switch_to_frame => self.switchToFrame(request, completion),
             .switch_to_parent_frame => self.switchToParentFrame(completion),
             .find_element => self.find(request, completion, .document, true),
@@ -338,6 +348,10 @@ pub const RemoteEnd = struct {
             .perform_actions => interaction.ActionsRun.start(self, .perform, null, request.parameters, completion),
             .release_actions => interaction.ActionsRun.start(self, .release, null, request.parameters, completion),
             .set_permission => state_commands.setPermission(self, request.parameters, completion),
+            .cookie_scope => state_commands.cookieScope(self, completion),
+            .permission_key => state_commands.permissionKey(self, request.parameters, completion),
+            .permission_heard => state_commands.permissionHeard(self, request.id, completion),
+            .settle => state_commands.settle(self, completion),
             inline .add_virtual_authenticator,
             .remove_virtual_authenticator,
             .add_credential,
@@ -355,6 +369,18 @@ pub const RemoteEnd = struct {
 
     const no_such_window: Failure = .{ .code = .no_such_window, .message = "the current browsing context is no longer open" };
     const out_of_memory: Failure = .{ .code = .unknown_error, .message = "out of memory" };
+
+    /// Get Title (10.6): the title of the current top-level browsing context's active document
+    /// (HTML "document.title"), which no script of the page's changes the meaning of.
+    fn getTitle(self: *RemoteEnd, completion: Completion) void {
+        const context = self.openContextById(self.top orelse return failWith(completion, no_such_window)) orelse return failWith(completion, no_such_window);
+        const document: *Instance = @ptrCast(@alignCast(context.getActiveDocument() orelse return failWith(completion, no_such_window)));
+        var title = interfaces.Document.get_title(document) catch return failWith(completion, out_of_memory);
+        defer title.deinit(document.ctx.allocator);
+        const json = std.json.Stringify.valueAlloc(self.allocator, title.asSlice(), .{}) catch return failWith(completion, out_of_memory);
+        defer self.allocator.free(json);
+        succeed(completion, json);
+    }
 
     // ------------------------------------------------------------------
     // 12: node references
@@ -479,12 +505,13 @@ pub const RemoteEnd = struct {
                 .failure => |f| return failWith(completion, f),
             },
         };
-        self.findFrom(start, strategy, selector, single, request.timeouts.implicit, completion);
+        self.findFrom(start, from == .document, strategy, selector, single, request.timeouts.implicit, completion);
     }
 
     /// "Find" (12.3) from `start`: the elements, or - while there are none
-    /// and the implicit wait timeout has not passed - a wait for them.
-    fn findFrom(self: *RemoteEnd, start: *Instance, strategy: retrieval.Strategy, selector: []const u8, single: bool, implicit_ms: u64, completion: Completion) void {
+    /// and the implicit wait timeout has not passed - a wait for them, in the
+    /// page that is there then where the start is `the_document`.
+    fn findFrom(self: *RemoteEnd, start: *Instance, the_document: bool, strategy: retrieval.Strategy, selector: []const u8, single: bool, implicit_ms: u64, completion: Completion) void {
         var found: std.ArrayList(*Instance) = .empty;
         defer found.deinit(self.allocator);
         retrieval.locate(self.allocator, start, strategy, selector, &found) catch |err| return switch (err) {
@@ -495,7 +522,7 @@ pub const RemoteEnd = struct {
         // Step 7: "While elements returned is empty and timer's timeout fired
         // flag is not set": try again on a timer.
         if (found.items.len == 0 and implicit_ms > 0) {
-            if (PendingFind.start(self, start, strategy, selector, single, implicit_ms, completion)) return;
+            if (PendingFind.start(self, if (the_document) null else start, strategy, selector, single, implicit_ms, completion)) return;
         }
         self.answerFound(found.items, single, completion);
     }
@@ -731,8 +758,11 @@ pub const RemoteEnd = struct {
 pub const PendingFind = struct {
     remote: *RemoteEnd,
     completion: Completion,
-    /// The start node, weakly: gone, it finds nothing more.
-    start_node: @import("html").user_input.Weak,
+    /// The start node, weakly: gone, it finds nothing more. Null: the document of the current browsing
+    /// context. The standard's is that of the command's beginning, and nothing is found in it once the
+    /// next page has come, which is what a client waits for: WPT's switch.py has a frame that loads
+    /// meanwhile. chromedriver asks the page of the moment each time (element_util.cc FindElementCommon).
+    start_node: ?@import("html").user_input.Weak,
     strategy: retrieval.Strategy,
     /// OWNED.
     selector: []u8,
@@ -745,7 +775,7 @@ pub const PendingFind = struct {
     const interval_ms: u64 = 50;
 
     /// Start waiting; false (nothing started) when no timer can be armed.
-    fn start(remote: *RemoteEnd, start_node: *Instance, strategy: retrieval.Strategy, selector: []const u8, single: bool, implicit_ms: u64, completion: Completion) bool {
+    fn start(remote: *RemoteEnd, start_node: ?*Instance, strategy: retrieval.Strategy, selector: []const u8, single: bool, implicit_ms: u64, completion: Completion) bool {
         const timer = remote.timers() orelse return false;
         const self = remote.allocator.create(PendingFind) catch return false;
         const copy = remote.allocator.dupe(u8, selector) catch {
@@ -755,7 +785,7 @@ pub const PendingFind = struct {
         self.* = .{
             .remote = remote,
             .completion = completion,
-            .start_node = .of(start_node),
+            .start_node = if (start_node) |node| .of(node) else null,
             .strategy = strategy,
             .selector = copy,
             .single = single,
@@ -782,7 +812,8 @@ pub const PendingFind = struct {
         const remote = self.remote;
         var found: std.ArrayList(*Instance) = .empty;
         defer found.deinit(remote.allocator);
-        if (self.start_node.get()) |start_node| {
+        const from: ?*Instance = if (self.start_node) |node| node.get() else if (remote.currentBrowsingContext()) |context| @ptrCast(@alignCast(context.getActiveDocument())) else null;
+        if (from) |start_node| {
             retrieval.locate(remote.allocator, start_node, self.strategy, self.selector, &found) catch {};
         }
         if (found.items.len == 0 and @import("clock").monotonicMillis() < self.deadline_ms) return self.arm();

@@ -7,6 +7,7 @@
 const std = @import("std");
 const testing = std.testing;
 const webdriver = @import("webdriver");
+const platform = @import("platform");
 
 test "crane-webdriver's command line: --enable-test-utils turns the switch on, beside --port and --host; off without it" {
     switch (webdriver.Config.parse(&.{ "--port", "4444", "--enable-test-utils", "--host", "0.0.0.0" })) {
@@ -18,7 +19,13 @@ test "crane-webdriver's command line: --enable-test-utils turns the switch on, b
         else => return error.NotRun,
     }
     switch (webdriver.Config.parse(&.{})) {
-        .run => |config| try testing.expect(!config.enable_test_utils),
+        .run => |config| try testing.expect(!config.enable_test_utils and !config.process_per_tab),
+        else => return error.NotRun,
+    }
+    // Each window a process of its own (GitHub #691), where the system has them.
+    switch (webdriver.Config.parse(&.{"--process-per-tab"})) {
+        .run => |config| try testing.expect(config.process_per_tab),
+        .unknown => try testing.expect(platform.capabilities.page_processes == .unsupported),
         else => return error.NotRun,
     }
     // What it refused before stays refused.

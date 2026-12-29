@@ -173,15 +173,18 @@ pub const NewSessionRequest = struct {
         proxyType: ?[]const u8 = null,
     };
 
-    pub fn parse(allocator: Allocator, body: []const u8) !NewSessionRequest {
-        if (body.len == 0) return .{};
-        const parsed = std.json.parseFromSlice(NewSessionRequest, allocator, body, .{
-            .ignore_unknown_fields = true,
-        }) catch |e| {
-            std.log.warn("Failed to parse new session request: {}", .{e});
-            return .{};
-        };
-        return parsed.value;
+    /// What of `body` this end knows; nothing of one that is no such request. In `arena`.
+    pub fn parse(arena: Allocator, body: []const u8) Allocator.Error!NewSessionRequest {
+        return std.json.parseFromSliceLeaky(NewSessionRequest, arena, body, .{ .ignore_unknown_fields = true }) catch |err| if (err == error.OutOfMemory) error.OutOfMemory else .{};
+    }
+
+    /// The capability "acceptInsecureCerts" (7.1, 7.2: of the ones that are always to match, else
+    /// of the first of the others that names it).
+    pub fn acceptsInsecureCerts(self: *const NewSessionRequest) bool {
+        const its = self.capabilities orelse return false;
+        if (its.alwaysMatch) |always| if (always.acceptInsecureCerts) |accepts| return accepts;
+        for (its.firstMatch orelse &.{}) |one| if (one.acceptInsecureCerts) |accepts| return accepts;
+        return false;
     }
 };
 

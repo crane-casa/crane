@@ -586,11 +586,18 @@ fn quoted(comptime text: []const u8) []const u8 {
 
 /// `{"id":<id>,"result":<json text>,...}` for a result already serialized.
 pub fn encodeRawResult(allocator: Allocator, id: i64, result_json: []const u8, session_id: []const u8) Allocator.Error![]u8 {
-    var out: std.Io.Writer.Allocating = .init(allocator);
+    return encodeRawResultOf(allocator, id, &.{result_json}, session_id);
+}
+
+/// `encodeRawResult` of a result that is in parts, one behind the other.
+pub fn encodeRawResultOf(allocator: Allocator, id: i64, parts: []const []const u8, session_id: []const u8) Allocator.Error![]u8 {
+    var len: usize = "{\"id\":-9223372036854775808,\"result\":,\"sessionId\":\"\"}".len + session_id.len;
+    for (parts) |part| len += part.len;
+    var out: std.Io.Writer.Allocating = try .initCapacity(allocator, len);
     errdefer out.deinit();
     const w = &out.writer;
     w.print("{{\"id\":{d},\"result\":", .{id}) catch return error.OutOfMemory;
-    w.writeAll(result_json) catch return error.OutOfMemory;
+    for (parts) |part| w.writeAll(part) catch return error.OutOfMemory;
     writeSessionTail(w, session_id) catch return error.OutOfMemory;
     return out.toOwnedSlice();
 }

@@ -39,18 +39,28 @@ const page_domain = @import("page.zig");
 const document_dump = html.document_dump;
 /// The domain's other method, and its event (GitHub #1494).
 const document_watch = @import("document_watch.zig");
+/// And the one of WebDriver's sessions (GitHub #691).
+const crane_webdriver = @import("crane_webdriver.zig");
 
-pub const State = document_watch.State;
-pub const sessionEnded = document_watch.sessionEnded;
+pub const State = struct {
+    watch: document_watch.State = .{},
+    webdriver: crane_webdriver.State = .{},
+};
+
+pub fn sessionEnded(session: *PageSession) void {
+    crane_webdriver.sessionEnded(session);
+    document_watch.sessionEnded(session);
+}
 
 pub const method = "Crane._craneDumpDocument";
 pub const served_method = "Crane._craneServedMarkdown";
 
 pub fn dispatchRaw(session: *PageSession, arena: std.mem.Allocator, command: *const json_rpc.Command) bool {
     if (!session.link.is_local) return false;
-    const Which = enum { dump, served, watch, tell };
-    const which: Which = if (std.mem.eql(u8, command.method, document_watch.method)) .watch else if (std.mem.eql(u8, command.method, document_watch.tell_loaded)) .tell else if (std.mem.eql(u8, command.method, method)) .dump else if (std.mem.eql(u8, command.method, served_method)) .served else return false;
+    const Which = enum { dump, served, watch, tell, webdriver };
+    const which: Which = if (std.mem.eql(u8, command.method, crane_webdriver.method)) .webdriver else if (std.mem.eql(u8, command.method, document_watch.method)) .watch else if (std.mem.eql(u8, command.method, document_watch.tell_loaded)) .tell else if (std.mem.eql(u8, command.method, method)) .dump else if (std.mem.eql(u8, command.method, served_method)) .served else return false;
     const result = (switch (which) {
+        .webdriver => if (crane_webdriver.command(session, command.id, command.params)) return true else |err| @as(anyerror![]const u8, err),
         .watch => watchDocument(session, command.params),
         .tell => tellLoaded(session),
         .dump => dumpDocument(session, arena, command.params),
