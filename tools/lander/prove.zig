@@ -552,6 +552,13 @@ test "a change's jobs come from its files" {
     try testing.expectEqualStrings("zig build lints -j4 --summary line", text[0].command);
     // What the build reads is more than a document.
     try testing.expect(!reaches.isDocument("src/devtools/README.md"));
+    // Whoever touches the processes, what stands on them or their tests hears whether the tests of a Crane without them compile.
+    const both = "zig build test-browser -j4 --summary line && zig build check-tests -Dspec=browser -Dplatform-without=page_processes -j4 --summary line";
+    for ([_][]const u8{ "src/process/x.zig", "src/browser/x.zig", "src/devtools/x.zig", "src/platform/x.zig", "tests/browser/x_test.zig", "tests/devtools/x_test.zig" }) |path| {
+        const without = try plan(arena, .{ .paths = &.{path}, .also = &.{"browser"} });
+        try testing.expectEqualStrings(both, without[0].command);
+    }
+    try testing.expectEqualStrings("zig build test-browser -j4 --summary line", (try plan(arena, .{ .paths = &.{"src/browser/AGENTS.md"}, .also = &.{"browser"} }))[0].command);
     try testing.expectEqualStrings("tests-storage check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/storage/x/y.zig"} })));
     try testing.expectEqualStrings("tests-html check", try listOf(arena, try plan(arena, .{ .paths = &.{"src/platform/kit/html_layout/block.zig"} })));
 }
