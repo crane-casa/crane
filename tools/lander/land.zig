@@ -829,6 +829,24 @@ test "a change that fails goes back with what failed, whoever stands on it too, 
     try testing.expect(std.mem.endsWith(u8, try d.told(), "back on-bad\nbegan\nround_green\nlanded bad\n"));
 }
 
+test "the last change of a round goes back, and its jobs are ended" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.handIn("bad", "main", "src/b.zig", "2", 2);
+    d.fake.ends = try d.failsWith("src/b.zig");
+    try testing.expectEqual(.again, try d.lander.step(arena));
+    const head = (try d.lander.read(arena, State, "round.json")).?.round.head();
+    try d.work();
+    try testing.expectEqualStrings("began\nback bad\nround_red\n", try d.told());
+    try testing.expectEqual(1, d.fake.ended.items.len);
+    try testing.expectEqualStrings(head, d.fake.ended.items[0]);
+}
+
 test "a conflict with main goes back, one with another change waits for the next round, and a message that is not ready is no change" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
