@@ -1,5 +1,5 @@
 //! What the rules of a sheet, or a style attribute, say that their document has to know (css.declarations.Says): that something names a resource, moves, has a size
-//! remembered or sets the sides of a scroll snap. A document does nothing for these before the first that says so, and so every rule that comes, or is written to, is
+//! remembered, sets the sides of a scroll snap or has a scroll container snap. A document does nothing for these before the first that says so, and so every rule that comes, or is written to, is
 //! asked. All of it is asked in one look: a rule was gone over once for each question, and every new question was one more for every change of every sheet (GitHub #1834).
 //!
 //! `SheetRecord.says` keeps what no rule of a sheet says.
@@ -36,13 +36,14 @@ fn ofEntry(entry: *const Entry, may: Says) Says {
         .animates = may.animates and entry.animates(),
         .remembers = may.remembers and entry.remembers(),
         .scroll_sides = may.scroll_sides and entry.setsScrollSide(),
+        .snaps = may.snaps and entry.snaps(),
     };
 }
 
-/// `ofBlock` of `rule`'s, whose declarations are in the sheet's text still: it names no resource, and whether it may have a size remembered was seen when its end was
-/// looked for (css.block_text.laterEnd).
+/// `ofBlock` of `rule`'s, whose declarations are in the sheet's text still: it names no resource, and whether it may have a size remembered or a box snap was seen when its
+/// end was looked for (css.block_text.laterEnd).
 fn ofUnread(rule: *Rule, block: *const DeclarationBlock, open: Says) callconv(hot) Says {
-    const left = open.without(.{ .loads = true, .remembers = !block.kind.animated });
+    const left = open.without(.{ .loads = true, .remembers = !block.kind.animated, .snaps = !block.kind.animated });
     return if (left.isNone()) .{} else css.block_text.says(rule.unreadText(), left);
 }
 
