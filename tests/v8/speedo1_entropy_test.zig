@@ -53,8 +53,8 @@ test "a new agent reads no file for the seeds of V8's generators" {
     const before = try bytesRead();
     std.testing.allocator.free(try randoms());
     const read = try bytesRead() - before;
-    // (Reading the count is a read of some hundred bytes itself. With V8's own way it was more than 30,000.)
-    if (read > 1000) {
+    // With V8's own way it was more than 30,000. (Reading the count is a read of some hundred bytes itself, and a thread checker reads up to 3,000 more.)
+    if (read > 10_000) {
         std.debug.print("{d} bytes read from files for one agent\n", .{read});
         return error.ReadsFiles;
     }
