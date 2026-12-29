@@ -65,6 +65,12 @@ pub const CrashReason = enum {
     /// 8.1.4.5; Chrome's renderer process ends with "Fatal JavaScript out of
     /// memory" and CDP clients hear Target.targetCrashed {status "crashed"}).
     out_of_memory,
+    /// A client asked for it, to see what comes of it (GitHub #1308): CDP's Page.crash.
+    by_command,
+    /// Its user or a client sent a page to `chrome://crash`, or to `chrome://kill`
+    /// (html navigate_steps.crashAddress).
+    at_crash_address,
+    at_kill_address,
 };
 
 pub const Event = union(enum) {
