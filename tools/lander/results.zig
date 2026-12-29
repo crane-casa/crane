@@ -113,7 +113,8 @@ pub fn apart(arena: Allocator, failure: Failure) ![]const Failure {
 }
 
 /// The tests of a log that the launcher asked again and again after they had failed once
-/// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said.
+/// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said; and the web
+/// tests of which a program says the same.
 pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
     var out: std.ArrayList(Failure) = .empty;
     var step: []const u8 = "";
@@ -132,6 +133,14 @@ pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
         // What a test prints is not its verdict: no more than somebody reads.
         if (name != null and said.items.len < 30) try said.append(arena, line);
     }
+    // A program's own word for a web test, "chance: <file> <what>", as often as it says it.
+    var files: std.array_hash_map.String(std.ArrayList([]const u8)) = .empty;
+    lines.reset();
+    while (lines.next()) |line| if (std.mem.cutPrefix(u8, line, "chance: ")) |what| {
+        const lines_of = try files.getOrPutValue(arena, what[0 .. std.mem.findScalar(u8, what, ' ') orelse what.len], .empty);
+        try lines_of.value_ptr.append(arena, what);
+    };
+    for (files.keys(), files.values()) |file, what| try out.append(arena, .{ .kind = .web, .step = "web", .names = try arena.dupe([]const u8, &.{file}), .lines = what.items });
     return out.items;
 }
 
@@ -597,6 +606,12 @@ test "a job that ended without a word of its build shows its last lines, and a g
     try expectNames(&.{"a_test.test.one"}, by_chance[0].names);
     try testing.expectEqual(3, by_chance[0].lines.len);
     try testing.expectEqualStrings("0xab", seedOf(by_chance[0]).?);
+    // One of the integrator's programs says so of a web test.
+    const web = try chances(arena, "x\nchance: fetch/a.any.js OK 244 -> OK 242\nchance: fetch/a.any.js the two builds differed once: x\nlander: web css/b.html OK 2 -> OK 1\n");
+    try testing.expectEqual(1, web.len);
+    try testing.expectEqual(.web, web[0].kind);
+    try expectNames(&.{"fetch/a.any.js"}, web[0].names);
+    try expectNames(&.{ "fetch/a.any.js OK 244 -> OK 242", "fetch/a.any.js the two builds differed once: x" }, web[0].lines);
     try testing.expectEqual(null, seedOf(.{ .kind = .@"test", .step = "", .lines = &.{"VERIFY FAIL a_test.test.one: batched 9/10"} }));
     // Cut off: nobody knows how it ended.
     try testing.expectEqual(1, (try failures(arena, "half\n", null)).len);
