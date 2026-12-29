@@ -1915,8 +1915,9 @@ fn hostRuntime(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.LazyPa
 /// the link line file, and the system libraries and frameworks the line
 /// names, known here: a program the build links against the archive (the C
 /// API's own tests, tests/c_abi, GitHub #521) links what an embedder's
-/// `$(cat crane-link.txt)` does.
-fn libraryBundle(b: *std.Build, lib: *std.Build.Step.Compile) struct { archive: std.Build.LazyPath, link_line: std.Build.LazyPath, libs: []const []const u8, frameworks: []const []const u8 } {
+/// `$(cat crane-link.txt)` does. Without `lib`'s own archive (`has_own`) it is what the others are
+/// together, which no compile of Crane's own code stands before.
+fn libraryBundle(b: *std.Build, lib: *std.Build.Step.Compile, has_own: bool) struct { archive: std.Build.LazyPath, link_line: std.Build.LazyPath, libs: []const []const u8, frameworks: []const []const u8 } {
     const tool = b.addExecutable(.{
         .name = "bundle_archive",
         .root_module = b.createModule(.{
@@ -1933,7 +1934,7 @@ fn libraryBundle(b: *std.Build, lib: *std.Build.Step.Compile) struct { archive: 
     // library needs on the link line (GitHub #225); this file decides nothing.
     const lib_target = lib.rootModuleTarget();
     run.addArg(b.fmt("--target={s}", .{lib_target.zigTriple(b.allocator) catch @panic("OOM")}));
-    run.addArtifactArg(lib);
+    if (has_own) run.addArtifactArg(lib);
 
     var compiles: std.ArrayList(*std.Build.Step.Compile) = .empty;
     var seen_compiles: std.AutoHashMapUnmanaged(*std.Build.Step.Compile, void) = .empty;
@@ -6354,7 +6355,11 @@ pub fn build(b: *std.Build) void {
     // link inputs but does not absorb them: the nightly's libcrane.a left
     // the engine and the C libraries undefined.
     const crane_lib_release_step = b.step("crane-lib-release", "Build ReleaseSafe unstripped Crane C-ABI static library, self-contained (zig-out/lib/libcrane.a + zig-out/lib/crane-link.txt + zig-out/include/crane.h)");
-    const lib_bundle = libraryBundle(b, crane_lib_release);
+    const lib_bundle = libraryBundle(b, crane_lib_release, true);
+    // GitHub #2185: each night makes this library for four targets, and what its C libraries are
+    // compiled and joined as differs between them. This is that much of it, minutes the first time and
+    // nothing while no C file or flag of theirs is another.
+    libraryBundle(b, crane_lib_release, false).archive.addStepDependencies(b.step("check-lib-archives", "Compile the libraries that the release library has in it beside Crane's own code, for the target asked for (-Dtarget, -Dcpu: tools/release/targets.zig), and join them as it does"));
     crane_lib_release_step.dependOn(&b.addInstallFileWithDir(lib_bundle.archive, .lib, "libcrane.a").step);
     crane_lib_release_step.dependOn(&b.addInstallFileWithDir(lib_bundle.link_line, .lib, "crane-link.txt").step);
     crane_lib_release_step.dependOn(&b.addInstallFileWithDir(b.path("include/crane.h"), .header, "crane.h").step);
@@ -6478,7 +6483,7 @@ pub fn build(b: *std.Build) void {
         platform_build.linkArtifact(mod, target);
         break :made b.addLibrary(.{ .linkage = .static, .name = "crane", .root_module = mod });
     };
-    const crane_lib_bundle = libraryBundle(b, c_api_lib);
+    const crane_lib_bundle = libraryBundle(b, c_api_lib, true);
     // The suite's C files (its *_test.zig files each declare the cases of
     // one, so a file left out here fails the link). tests/c_abi/
     // crane_version.c is lib-exports'.
