@@ -167,16 +167,24 @@ const Judging = struct {
         var left: std.ArrayList(Failure) = .empty;
         var suspects: std.ArrayList(usize) = .empty;
         var somebody = true;
+        // They changed the file that the test stands in.
+        var owners: std.ArrayList(usize) = .empty;
         for (group) |f| {
             const b = try blame_.blame(arena, members, f, self.maps);
-            if (b.by == .file and b.suspects.len == 1) {
+            // What the compiler or a lint says of a file is his who changed it. A test may stand in one's
+            // file and fail with another's change: the trees around them say it.
+            if (b.by == .file and b.suspects.len == 1 and f.kind != .@"test") {
                 try self.sendOut(b.suspects[0], .its_file, check, f, log);
                 continue;
             }
             if (left.items.len == asked_together) continue;
             try left.append(arena, f);
             if (b.suspects.len == 0 or b.by == .nothing) somebody = false;
-            for (b.suspects) |m| if (std.mem.findScalar(usize, suspects.items, m) == null) try suspects.append(arena, m);
+            for (b.suspects) |m| {
+                try addOnce(arena, &suspects, m);
+                if (b.by == .file) try addOnce(arena, &owners, m);
+            }
+            if (b.by == .file and f.kind == .@"test") for (try blame_.reachedBy(arena, members, blame_.suiteOf(f.step))) |m| try addOnce(arena, &suspects, m);
         }
         if (left.items.len == 0) return;
         const kind = left.items[0].kind;
@@ -200,13 +208,12 @@ const Judging = struct {
             }
         } else if (kind == .@"test" or is_program) self.certain = true;
 
-        const asked = left.items.len;
         if (kind == .@"test") {
             const alone = (try self.result(name, self.round.head(), check, command)) orelse return;
             var still: std.ArrayList(Failure) = .empty;
             for (left.items) |f| {
                 // What fails here lands by no other answer than a change that goes back.
-                if (try answerOf(arena, alone, f, asked) != .passes) {
+                if (try answerOf(arena, alone, f, left.items.len) != .passes) {
                     try still.append(arena, f);
                 } else if (!results.isNeverChance(f)) {
                     try self.note(.chance, check, f, log);
@@ -221,55 +228,126 @@ const Judging = struct {
             }
             left = still;
         }
-        // A program compares with what was there before, and has asked more than once.
-        if (!is_program and left.items.len > 0) {
-            const before = (try self.result(name, main, check, command)) orelse return;
-            for (left.items) |f| if (try answerOf(arena, before, f, asked) == .fails) {
-                // That commit has passed every check, or main would not have it: it is red now, or what
-                // changed is not in the tree. Nothing lands on that.
-                self.certain = false;
-                self.stuck = try std.fmt.allocPrint(arena, "{s} fails at {s} too, which main has: {s}", .{ if (f.kind == .@"test") f.names[0] else check.name, main[0..9], log });
-                return;
-            };
-            self.certain = true;
-        }
         if (left.items.len == 0) return;
+        // Another failure named one of them already: without it the next round says more.
+        for (self.out.items) |o| if (std.mem.findScalar(usize, suspects.items, o.member) != null) return;
+        const all = try arena.dupe(usize, try blame_.everybody(arena, members));
+        std.mem.sort(usize, all, {}, std.sort.asc(usize));
+        var q: Question = .{ .judging = self, .members = members, .check = check, .name = name, .command = command, .left = left.items, .last = all[all.len - 1] };
+        // A program compares with what was there before, and has asked more than once.
+        var main_answered = true;
+        if (!is_program) {
+            const there = try q.howMany(main);
+            if (there > 0) {
+                if (try self.result(name, main, check, command)) |before| {
+                    for (left.items) |f| if (try q.isThere(f, main) and try answerOf(arena, before, f, there) == .fails) {
+                        // That commit has passed every check, or main would not have it: it is red now, or what
+                        // changed is not in the tree. Nothing lands on that.
+                        self.certain = false;
+                        self.stuck = try std.fmt.allocPrint(arena, "{s} fails at {s} too, which main has: {s}", .{ if (f.kind == .@"test") f.names[0] else check.name, main[0..9], log });
+                        return;
+                    };
+                } else main_answered = false;
+            }
+            if (main_answered) self.certain = true;
+        }
         const whole = try together(arena, left.items);
-        if (somebody and suspects.items.len == 1) return self.sendOut(suspects.items[0], .its_area, check, whole, log);
+        std.mem.sort(usize, suspects.items, {}, std.sort.asc(usize));
+        // To ask for a web test or a row at one more tree costs an hour: whoever alone reaches it has it.
+        if (is_program and somebody and suspects.items.len == 1) return self.sendOut(suspects.items[0], .its_area, check, whole, log);
         if (command.len == 0) {
             self.stuck = try std.fmt.allocPrint(arena, "{s}: {s} is one of {d} changes', and nothing can ask for it alone: {s}", .{ check.name, whole.names[0], suspects.items.len, log });
             return;
         }
 
-        const among = if (somebody) suspects.items else try blame_.everybody(arena, members);
-        std.mem.sort(usize, @constCast(among), {}, std.sort.asc(usize));
-        // Another failure named one of them already: without it the next round says more.
-        for (self.out.items) |o| if (std.mem.findScalar(usize, among, o.member) != null) return;
-        var known: Known = .{};
-        for (among[0 .. among.len - 1]) |m| {
-            const merge = self.round.members[m].merge;
-            const ask: jobs_.Ask = .{ .name = name, .commit = merge, .checkout = "", .place = "", .command = command };
-            if (try self.d.jobs.state(arena, ask) == .absent) continue;
-            const done = (try self.result(name, merge, check, command)) orelse continue;
-            var fails = false;
-            var unclear = false;
-            for (left.items) |f| switch (try answerOf(arena, done, f, asked)) {
-                .fails => fails = true,
-                .nothing => unclear = true,
-                .passes => {},
+        if (kind == .@"test" and somebody) {
+            // Whose files say it is asked first. It is his when it fails with his change and passes in the tree before.
+            const likely = while (true) switch (try blame_.Search.next(arena, suspects.items, &q.known, Known.ask)) {
+                .found => |m| break m,
+                .try_ => |trees| if (!try q.ask(trees)) return,
             };
-            if (unclear and !fails) {
-                self.stuck = try std.fmt.allocPrint(arena, "{s} says nothing plain at {s}, and whose {s} is hangs on it: {s}/{s}/{s}.log", .{ name, merge[0..9], whole.names[0], self.d.settings.runs, merge, name });
-                return;
+            if (std.mem.findScalar(usize, all, likely)) |at| {
+                if (!try q.ask(all[at -| 1 .. at + 1]) or !main_answered) return;
+                if (q.known.fails.get(likely).? and (at == 0 or !q.known.fails.get(all[at - 1]).?)) {
+                    return self.sendOut(likely, if (std.mem.findScalar(usize, owners.items, likely) != null) .its_file else if (suspects.items.len == 1) .its_area else .its_merge, check, whole, log);
+                }
             }
-            try known.fails.put(arena, m, fails);
         }
-        switch (try blame_.Search.next(arena, among, &known, Known.ask)) {
-            .found => |m| try self.sendOut(m, .its_merge, check, whole, log),
-            .try_ => |trees| for (trees) |m| {
-                _ = try self.result(name, self.round.members[m].merge, check, command);
-            },
+        while (true) switch (try blame_.Search.next(arena, if (is_program and somebody) suspects.items else all, &q.known, Known.ask)) {
+            .found => |m| return if (main_answered) self.sendOut(m, .its_merge, check, whole, log),
+            .try_ => |trees| if (!try q.ask(trees)) return,
+        };
+    }
+
+    /// Some failures that are asked for alone, at one tree after the other.
+    const Question = struct {
+        judging: *Judging,
+        members: []const blame_.Member,
+        check: *const Check,
+        name: []const u8,
+        command: []const u8,
+        left: []const Failure,
+        /// The last member that could have done it: what comes after it are words.
+        last: usize,
+        known: Known = .{},
+
+        /// Whether a commit has the test at all: one that somebody brought is not there before him.
+        fn isThere(self: *const Question, failure: Failure, commit: []const u8) !bool {
+            if (failure.kind != .@"test") return true;
+            const d = self.judging.d;
+            const path = (try blame_.fileOf(d.arena, self.members, failure)) orelse return true;
+            const title = failure.names[0][(std.mem.find(u8, failure.names[0], ".test.") orelse return true) + ".test.".len ..];
+            return for (try reaches.titlesOf(d.arena, d.git, commit, path)) |t| {
+                if (std.mem.eql(u8, t, title)) break true;
+            } else false;
         }
+
+        fn howMany(self: *const Question, commit: []const u8) !usize {
+            var n: usize = 0;
+            for (self.left) |f| if (try self.isThere(f, commit)) {
+                n += 1;
+            };
+            return n;
+        }
+
+        /// Asks at the trees that end with these members, side by side. False as long as one of them has not
+        /// answered, or when one says nothing plain.
+        fn ask(self: *Question, trees: []const usize) !bool {
+            const j = self.judging;
+            const arena = j.d.arena;
+            var all_answered = true;
+            for (trees) |m| {
+                if (self.known.fails.contains(m)) continue;
+                const merge = j.round.members[m].merge;
+                // It is known to fail in the last one that is more than words.
+                const fails = m >= self.last or fails: {
+                    const there = try self.howMany(merge);
+                    if (there == 0) break :fails false;
+                    const done = (try j.result(self.name, merge, self.check, self.command)) orelse {
+                        all_answered = false;
+                        continue;
+                    };
+                    var fails = false;
+                    var unclear = false;
+                    for (self.left) |f| if (try self.isThere(f, merge)) switch (try answerOf(arena, done, f, there)) {
+                        .fails => fails = true,
+                        .nothing => unclear = true,
+                        .passes => {},
+                    };
+                    if (unclear and !fails) {
+                        j.stuck = try std.fmt.allocPrint(arena, "{s} says nothing plain at {s}, and whose {s} is hangs on it: {s}/{s}/{s}.log", .{ self.name, merge[0..9], self.left[0].names[0], j.d.settings.runs, merge, self.name });
+                        return false;
+                    }
+                    break :fails fails;
+                };
+                try self.known.fails.put(arena, m, fails);
+            }
+            return all_answered;
+        }
+    };
+
+    fn addOnce(arena: Allocator, list: *std.ArrayList(usize), i: usize) !void {
+        if (std.mem.findScalar(usize, list.items, i) == null) try list.append(arena, i);
     }
 
     /// The directories of tests that the build of the round's commit knows by a name.
