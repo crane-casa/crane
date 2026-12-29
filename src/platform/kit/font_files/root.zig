@@ -28,6 +28,8 @@ pub const Face = struct {
     facts: Facts,
     /// How soon it is taken by its name (`tierOf`).
     tier: Tier = .usual,
+    /// Its letters are of one width, and it is made for texts that are to be so: the first for those, and the last for others.
+    is_for_fixed: bool = false,
 
     pub fn has(self: *const Face, character: u21) bool {
         return self.facts.characters.glyphOf(character) != 0;
@@ -99,13 +101,15 @@ pub const Library = struct {
         errdefer unmap(mapped.data);
         const count = glyphs.facts.countOf(mapped.data);
         var faces: std.ArrayList(Face) = try .initCapacity(arena, count);
-        const tier = tierOf(std.fs.path.basename(path));
+        const name = std.fs.path.basename(path);
+        const tier = tierOf(name);
         for (0..count) |which| if (Facts.of(mapped.data, @intCast(which))) |facts| faces.appendAssumeCapacity(.{
             .data = mapped.data,
             .which = @intCast(which),
             .key = mapped.key,
             .facts = facts,
             .tier = if (facts.is_fixed) .last else tier,
+            .is_for_fixed = facts.is_fixed and !isOdd(name),
         });
         if (faces.items.len == 0) unmap(mapped.data) else entry.value_ptr.* = faces.items;
         return faces.items;
@@ -202,6 +206,7 @@ pub const Asked = struct {
     is_bold: bool,
     has_serifs: bool,
     leans: bool,
+    is_fixed: bool = false,
     written: Country,
     in_colours: bool = false,
 
@@ -212,6 +217,7 @@ pub const Asked = struct {
             .is_bold = asked.weight >= 600,
             .has_serifs = asked.has_serifs,
             .leans = asked.leans,
+            .is_fixed = asked.is_fixed,
             .in_colours = asked.in_colours,
             .written = if (isIdeographic(character)) .of(asked.language.slice()) else .none,
         };
@@ -219,7 +225,7 @@ pub const Asked = struct {
 
     fn number(self: *const Asked) u32 {
         return @as(u32, self.character) | @as(u32, @intFromBool(self.is_bold)) << 21 | @as(u32, @intFromBool(self.has_serifs)) << 22 | @as(u32, @intFromBool(self.leans)) << 23 | @as(u32, @backingInt(self.written)) << 24 |
-            @as(u32, @intFromBool(self.in_colours)) << 27;
+            @as(u32, @intFromBool(self.in_colours)) << 27 | @as(u32, @intFromBool(self.is_fixed)) << 28;
     }
 };
 
@@ -290,7 +296,7 @@ const Rank = struct {
         return .{
             .colours = @intFromBool(facts.has_colours != asked.in_colours),
             .country = if (asked.written == .none) 0 else if (!asked.written.isIn(facts.written)) 2 else if (@popCount(@as(u4, @bitCast(facts.written))) == 1) 0 else 1,
-            .tier = @backingInt(face.tier),
+            .tier = if (asked.is_fixed and face.is_for_fixed) 0 else 1 + @as(u2, @backingInt(face.tier)),
             .feet = @intFromBool(facts.has_serifs != asked.has_serifs),
             .slope = @intFromBool(facts.leans != asked.leans),
             .weight = if (facts.weight > wanted) facts.weight - wanted else wanted - facts.weight,
@@ -305,10 +311,16 @@ const Rank = struct {
 };
 
 fn tierOf(name: []const u8) Tier {
-    // Not for a text as others have it: Kufi and Nastaliq are styles of Arabic's, Rashi one of Hebrew's; UKai is written with a brush, and Unifont is of dots.
-    for ([_][]const u8{ "mono", "kufi", "nastaliq", "rashi", "ukai", "unifont", "unjoined", "handwrit", "display", "purisa" }) |other| if (std.ascii.findIgnoreCase(name, other) != null) return .last;
+    if (std.ascii.findIgnoreCase(name, "mono") != null or isOdd(name)) return .last;
     for ([_][]const u8{ "noto", "sourcehan", "lohit" }) |first| if (std.ascii.startsWithIgnoreCase(name, first)) return .first;
     return .usual;
+}
+
+/// Not for a text as others have it: Kufi and Nastaliq are styles of Arabic's, Rashi one of Hebrew's; UKai is written with a brush, and Unifont is of dots.
+fn isOdd(name: []const u8) bool {
+    return for ([_][]const u8{ "kufi", "nastaliq", "rashi", "ukai", "unifont", "unjoined", "handwrit", "display", "purisa" }) |other| {
+        if (std.ascii.findIgnoreCase(name, other) != null) break true;
+    } else false;
 }
 
 const Mapped = struct { data: []align(std.heap.page_size_min) const u8, key: u64 };
@@ -347,7 +359,7 @@ fn unlock(mutex: *std.Io.Mutex) void {
 test "of the fonts that have a character the one for its country is taken, then one for texts, then by feet, slope and weight" {
     const testing = std.testing;
     const facts = Facts.of(glyphs.sample, 0).?;
-    var faces: [6]Face = undefined;
+    var faces: [7]Face = undefined;
     for (&faces, 0..) |*face, i| face.* = .{ .data = "", .which = 0, .key = i, .facts = facts, .tier = .usual };
     faces[0].tier = .last;
     faces[1].facts.weight = 700;
@@ -356,12 +368,15 @@ test "of the fonts that have a character the one for its country is taken, then 
     faces[4].facts.written = .{ .taiwan = true };
     faces[4].facts.has_serifs = true;
     faces[5].facts.leans = true;
+    faces[6].tier = .last;
+    faces[6].is_for_fixed = true;
     const Case = struct { request: Request, wanted: usize };
     for ([_]Case{
         .{ .request = .{ .character = 'A' }, .wanted = 2 },
         .{ .request = .{ .character = 'A', .weight = 700 }, .wanted = 1 },
         .{ .request = .{ .character = 'A', .has_serifs = true }, .wanted = 4 },
         .{ .request = .{ .character = 'A', .leans = true }, .wanted = 5 },
+        .{ .request = .{ .character = 'A', .leans = true, .is_fixed = true }, .wanted = 6 },
         .{ .request = .{ .character = 0x6F22, .language = .from("ja") }, .wanted = 3 },
         .{ .request = .{ .character = 0x6F22, .language = .from("zh-CN") }, .wanted = 2 },
         .{ .request = .{ .character = 0x6F22, .language = .from("zh-HK"), .weight = 700 }, .wanted = 4 },
@@ -380,6 +395,7 @@ test "of the fonts that have a character the one for its country is taken, then 
     try testing.expectEqual(.first, tierOf("NotoSansThai-Regular.ttf"));
     try testing.expectEqual(.last, tierOf("NotoSansMono-Regular.ttf"));
     try testing.expectEqual(.usual, tierOf("Garuda.ttf"));
+    try testing.expect(isOdd("unifont.otf") and !isOdd("DejaVuSansMono.ttf"));
 }
 
 test "the files below a directory are found once, mapped, and stay" {

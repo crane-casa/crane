@@ -454,18 +454,20 @@ pub fn fallbackFont(request: *const platform.FallbackRequest, out: *platform.Fal
 const Order = struct {
     is_bold: bool,
     has_serifs: bool,
+    is_fixed: bool,
     country: font_files.Country,
 
     const countries = std.enums.values(font_files.Country).len;
-    const count = 4 * countries;
+    const count = 8 * countries;
 
     fn number(self: Order) usize {
-        return @as(usize, @backingInt(self.country)) * 4 + @as(usize, @intFromBool(self.is_bold)) * 2 + @intFromBool(self.has_serifs);
+        return @as(usize, @backingInt(self.country)) * 8 + @as(usize, @intFromBool(self.is_fixed)) * 4 + @as(usize, @intFromBool(self.is_bold)) * 2 + @intFromBool(self.has_serifs);
     }
 
     /// The font that has the letters which the character stands among.
     fn font(self: Order) ?CFTypeRef {
-        const name = cfString(if (self.has_serifs) (if (self.is_bold) "Times-Bold" else "Times-Roman") else if (self.is_bold) "Helvetica-Bold" else "Helvetica") orelse return null;
+        // (Behind Courier the first of the list is Courier New, which has Arabic and Hebrew in one width.)
+        const name = cfString(if (self.is_fixed) (if (self.is_bold) "Courier-Bold" else "Courier") else if (self.has_serifs) (if (self.is_bold) "Times-Bold" else "Times-Roman") else if (self.is_bold) "Helvetica-Bold" else "Helvetica") orelse return null;
         defer CFRelease(name);
         const descriptor = CTFontDescriptorCreateWithNameAndSize(name, 16);
         defer CFRelease(descriptor);
@@ -527,7 +529,7 @@ fn faceAt(url: CFTypeRef, name: CFTypeRef) std.mem.Allocator.Error!?*const font_
 
 /// `Library.Source.first`: under its lock.
 fn byCoreText(_: *font_files.Library, asked: *const font_files.Asked) std.mem.Allocator.Error!?*const font_files.Face {
-    const order: Order = .{ .is_bold = asked.is_bold, .has_serifs = asked.has_serifs, .country = asked.written };
+    const order: Order = .{ .is_bold = asked.is_bold, .has_serifs = asked.has_serifs, .is_fixed = asked.is_fixed, .country = asked.written };
     for (try order.list()) |face| if (face.facts.has_colours == asked.in_colours and face.has(asked.character)) return face;
     const base = order.font() orelse return null;
     defer CFRelease(base);

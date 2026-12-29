@@ -60,14 +60,14 @@ const Machine = struct {
     lines: [Whose.nobody]std.atomic.Value(?*Lines) = @splat(.init(null)),
     line_count: usize = 0,
     /// How much wider the letters of Arabic, Syriac and N'Ko are where they are joined, by the kinds of `tables` and by `probes`: made once, by whoever meets one first.
-    joins: [4][probes.len]std.atomic.Value(?*glyphs.joining.Widths) = @splat(@splat(.init(null))),
+    joins: [kinds][probes.len]std.atomic.Value(?*glyphs.joining.Widths) = @splat(@splat(.init(null))),
     /// Of what comes, and of a new place among `lines`.
     mutex: std.Io.Mutex = .init,
     /// The fonts that something was asked of beside how wide a letter is, open: there are as many as kinds of texts, and they stay as long as the process.
     fonts: std.ArrayList(*Shaped) = .empty,
     emoji: Joined = .empty,
     /// By the kinds of `tables` and the scripts of glyphs/syllables.zig, the one of them whose rules a word has.
-    of_words: [4][glyphs.syllables.script_count]union(enum) { unasked, none, some: *Shaped } = @splat(@splat(.unasked)),
+    of_words: [kinds][glyphs.syllables.script_count]union(enum) { unasked, none, some: *Shaped } = @splat(@splat(.unasked)),
     /// A test's own fonts, while it runs.
     of_test: if (builtin.is_test) ?OfTest else void = if (builtin.is_test) null else {},
 
@@ -77,8 +77,9 @@ const Machine = struct {
 // process-wide: the fonts of the machine are the same for every page and thread, and so is what they say of a letter
 var machine: Machine = .{};
 
-/// After the four kinds of texts in `tables`: emoji, which look the same in every text.
-const pictures = 4;
+/// How many kinds of texts there are (`kindOf`), and after them in `tables`: emoji, which look the same in every text.
+const kinds = 8;
+const pictures = kinds;
 
 /// The emoji of several characters that somebody asked for, by a hash of those, and how wide the one letter for them is; -1 where there is none. Behind the lock.
 const Joined = std.AutoHashMapUnmanaged(u64, i32);
@@ -198,9 +199,9 @@ noinline fn askWhose(request: platform.FallbackRequest) u8 {
     return @intCast(machine.line_count - 1);
 }
 
-/// Which of the four kinds of texts one in `face` is.
+/// Which of the kinds of texts one in `face` is.
 fn kindOf(face: *const Face) usize {
-    return @as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs);
+    return @as(usize, @intFromBool(face.is_fixed)) * 4 + @as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs);
 }
 
 /// How wide the one letter is that this font has for `all`, the characters of an emoji (emoji.zig); null where it has none for them.
@@ -247,7 +248,7 @@ pub noinline fn syllables(face: *const Face, characters: []const u21, each: []i3
     std.Io.Threaded.mutexLockUncancelable(&machine.mutex);
     defer std.Io.Threaded.mutexUnlock(&machine.mutex);
     const script = glyphs.syllables.scriptOf(characters[0]) orelse return 0;
-    const place = &machine.of_words[@as(usize, @intFromBool(face.is_bold)) * 2 + @intFromBool(face.has_serifs)][script];
+    const place = &machine.of_words[kindOf(face)][script];
     if (place.* == .unasked) place.* = if (opened(&requestOf(face, glyphs.syllables.letterOf(script)))) |its| .{ .some = its } else .none;
     const its = switch (place.*) {
         .unasked, .none => return 0,
@@ -303,7 +304,7 @@ pub fn find(request: *const platform.FallbackRequest, out: *platform.FallbackFon
 
 /// What is asked for a character of a text in `face`.
 pub fn requestOf(face: *const Face, character: u21) platform.FallbackRequest {
-    return .{ .character = character, .weight = if (face.is_bold) 700 else 400, .has_serifs = face.has_serifs };
+    return .{ .character = character, .weight = if (face.is_bold) 700 else 400, .has_serifs = face.has_serifs, .is_fixed = face.is_fixed };
 }
 
 /// What `place` points to, made by the first who asks. (It stays as long as the process.)

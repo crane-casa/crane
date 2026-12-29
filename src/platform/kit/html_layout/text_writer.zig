@@ -1039,7 +1039,7 @@ pub const Writer = struct {
         // (The letters of a page are few beside those that it has of them.)
         var hash: std.hash.Wyhash = .init(character);
         hash.update(request.language.slice());
-        hash.update(&.{ @intFromBool(face.is_bold), @intFromBool(face.has_serifs), @intFromBool(request.leans) });
+        hash.update(&.{ @intFromBool(face.is_bold), @intFromBool(face.has_serifs), @intFromBool(request.leans), @intFromBool(face.is_fixed) });
         const known = try self.of_machine.getOrPut(self.scratch, hash.final());
         if (!known.found_existing) known.value_ptr.* = null;
         const its = known.value_ptr.* orelse its: {
