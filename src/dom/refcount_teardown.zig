@@ -445,12 +445,18 @@ fn stepOf(memory: *const runtime.gc.ExternalMemory, step: *const runtime.lifetim
     return @max(runtime.gc.ExternalMemory.step_bytes, made + made / 4);
 }
 
+const most_looks = 64;
+
 /// About what the trees hold that go with the wrappers of `rest`: a look at some of these. Of one that is its tree's only hold,
 /// that tree; of any other nothing. Too little is made up for by the next look, when that much was freed.
 ///
 /// A look reads what the page made long ago, which the step will read again when it is its turn: so there are few, by their
 /// nodes. Any first few of them are taken evenly from the whole list: their places are the multiples of the golden section
 /// (D. Knuth, "The Art of Computer Programming" 3, 6.4, on multiplicative hashing).
+///
+/// And few by themselves: of a tree that several wrappers wait to let go of a look says nothing, and is a read of main memory all the
+/// same. A page whose library asks for each element of the rows it drops has nothing but such, and 256 looks after each step (GitHub
+/// #1995).
 pub fn weighEvenly(rest: []const runtime.lifetime.DeadWrapper) usize {
     if (rest.len == 0) return 0;
     const refcount = @import("refcount.zig");
@@ -459,7 +465,7 @@ pub fn weighEvenly(rest: []const runtime.lifetime.DeadWrapper) usize {
     var looked: usize = 0;
     @import("work_counts.zig").add(.waiting_weighed);
     defer if (@import("builtin").is_test) for (0..looked) |_| @import("work_counts.zig").add(.waiting_looks);
-    while (looked < @min(rest.len, 256) and measured.nodes < 2048) : (looked += 1) {
+    while (looked < @min(rest.len, most_looks) and measured.nodes < 2048) : (looked += 1) {
         const wrapper = rest[@intCast(@as(u128, looked *% golden) * rest.len >> 64)];
         if (runtime.SlabAllocator.generationOf(wrapper.instance) != wrapper.generation or runtime.instance_lifecycle.isCleanupStarted(wrapper.instance)) continue;
         const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
