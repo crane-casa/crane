@@ -67,6 +67,10 @@ pub const State = struct {
     /// client has heard of the frames (`tellContextsOf`). Null: nothing is
     /// held.
     held: ?std.ArrayListUnmanaged(HeldContext) = null,
+    /// The inspector tells the client of the page's contexts now, one after the other.
+    /// Behind the last of them, and before what the page has said to its console, it
+    /// hears of those that wait (`tellRest`).
+    telling: bool = false,
 
     const HeldContext = struct {
         frame: u64,
@@ -110,11 +114,13 @@ fn sessionStartedLive(session: *PageSession) void {
         if (kept.state.len > 0) {
             const top = frames.navigable(session, session.tab);
             if (top) |bc| contexts.registerTree(session, bc);
+            if (kept.enabled) if (top) |bc| contexts.tellWaiting(session, bc);
+            session.states.Runtime.telling = kept.enabled;
             session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, kept.state) catch |err| blk: {
                 log.warn("devtools: no inspector session for a page session that goes on: {}", .{err});
                 break :blk null;
             };
-            if (kept.enabled) if (top) |bc| contexts.tellWaiting(session, bc);
+            tellRest(session);
             session.states.Runtime.enabled = kept.enabled;
             session.states.Runtime.is_debugging = kept.is_debugging;
             return;
@@ -201,10 +207,12 @@ fn goOnInLive(session: *PageSession, group: u64) void {
     for (s.waiting.items) |id| refuseWaiting(session, id);
     s.waiting.clearRetainingCapacity();
     const channel = channelOf(session);
+    s.telling = s.enabled;
     s.inspector = (if (state) |bytes| engine.inspectorConnectWithState(agent, group, channel, bytes) else engine.inspectorConnect(agent, group, channel)) catch |err| blk: {
         log.warn("devtools: a page session has no inspector session after a navigation: {}", .{err});
         break :blk null;
     };
+    tellRest(session);
 }
 
 /// What the inspector sends this session's client: a CDP response or event,
@@ -212,6 +220,7 @@ fn goOnInLive(session: *PageSession, group: u64) void {
 fn sendToClient(context: ?*anyopaque, message: []const u8) void {
     const session: *PageSession = @ptrCast(@alignCast(context orelse return));
     const s = &session.states.Runtime;
+    if (s.telling and !tellsOfContexts(message)) tellRest(session);
     if (SessionLink.responseId(message)) |id| {
         if (std.mem.indexOfScalar(i64, s.waiting.items, id)) |i| {
             _ = s.waiting.swapRemove(i);
@@ -222,6 +231,25 @@ fn sendToClient(context: ?*anyopaque, message: []const u8) void {
         }
     } else if (s.held != null and holdContext(session, message)) return;
     session.sendRaw(message);
+}
+
+/// Whether `message` is one of those by which the inspector tells of a page's contexts.
+fn tellsOfContexts(message: []const u8) bool {
+    return std.mem.startsWith(u8, message, "{\"method\":\"Runtime.executionContext");
+}
+
+/// The inspector has told of the page's contexts: the client hears of those that wait.
+fn tellRest(session: *PageSession) void {
+    const s = &session.states.Runtime;
+    if (!s.telling) return;
+    s.telling = false;
+    contexts.tellAll(session);
+}
+
+/// The session hears `message`, an event that Crane says in the inspector's place
+/// (told_contexts.zig), as one of the inspector's.
+pub fn hear(session: *PageSession, message: []const u8) void {
+    sendToClient(session, message);
 }
 
 /// Hold `message` if it is a frame's executionContextCreated.
@@ -283,6 +311,7 @@ pub fn dispatchRaw(session: *PageSession, _: Allocator, command: *const json_rpc
     } else if (frames.navigable(session, session.tab)) |top| if (std.mem.eql(u8, command.method, "Runtime.enable")) {
         contexts.registerTree(session, top);
         if (!s.enabled) contexts.tellWaiting(session, top);
+        s.telling = !s.enabled;
         s.enabled = true;
     } else contexts.makeFor(session, top, command);
     return passToInspector(session, command);

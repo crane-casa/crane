@@ -255,7 +255,7 @@ pub fn onMilestone(side: *BrowserSide, milestone: *const host_bridge.Milestone) 
             // Chrome.
             if (side.browser) |b| if (frames.of(b)) |f| {
                 const left = f.noteCommitted(milestone.navigable_id, frames.isTab(b.scope, milestone.navigable_id), milestone.navigation_id, c);
-                if (left) |context| contexts.forgetDocument(b, context);
+                if (left) |context| contexts.forgetDocument(side, milestone.navigable_id, context);
             };
             settleNavigation(state, milestone.navigation_id);
         },

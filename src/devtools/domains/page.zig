@@ -302,7 +302,7 @@ fn documentStarted(session: *PageSession, start: *const @import("browser").host_
     if (!frames.inTab(session, start.navigable_id)) return;
     const bc = frames.navigable(session, start.navigable_id) orelse return;
     const realm: runtime.Context = @ptrCast(@alignCast(start.realm));
-    if (bc.parent != null and contexts.isEdgeSession(session, .first)) contexts.makeWorldsAgain(bc, realm);
+    if (bc.parent != null and contexts.isEdgeSession(session, .first)) contexts.haveWorldsAgain(session, bc, realm);
     runNewDocumentScriptsIn(session, bc, realm);
 }
 
