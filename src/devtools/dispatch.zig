@@ -148,9 +148,14 @@ pub fn handles(comptime Handlers: type, method: []const u8) bool {
     inline for (@typeInfo(Handlers).@"struct".decl_names) |name| {
         if (std.mem.eql(u8, domain_name, name)) {
             const H = @field(Handlers, name);
-            // hasdecl: a handler module may take raw methods it has no
-            // function for (the engine's inspector domains).
-            if (comptime @hasDecl(H, "dispatchRaw")) return true;
+            // hasdecl: a handler module may list the raw methods that it has
+            // no function for (the engine's inspector domains).
+            if (comptime @hasDecl(H, "raw_methods")) {
+                for (H.raw_methods) |raw| if (std.mem.eql(u8, method, raw)) return true;
+            } else {
+                // hasdecl: one that has no such list may take any.
+                if (comptime @hasDecl(H, "dispatchRaw")) return true;
+            }
             // hasdecl: protocol/root.zig declares each domain pub, and each
             // generated domain its CommandName pub (as dispatchIn probes).
             if (comptime @hasDecl(protocol, name) and @hasDecl(@field(protocol, name), "CommandName")) {
@@ -243,6 +248,8 @@ fn invoke(comptime C: type, comptime handler: anytype, session: anytype, arena: 
         2 => {
             const result = handler(session, params) catch |err| return sendHandlerError(session.link, &session.failure, command.id, err);
             const reply: Reply(C) = .{ .link = session.link.retain(), .id = command.id };
+            // hasdecl: a page's session, of whose state its browser keeps something, declares it pub.
+            if (comptime @hasDecl(@TypeOf(session.*), "beforeAnswer")) session.beforeAnswer(C.method);
             reply.ok(result);
         },
         3 => {

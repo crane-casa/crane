@@ -296,6 +296,13 @@ pub const Animation = struct {
     queued_events: u32 = 0,
     /// One keepPlatformObjectAlive of this model's own.
     kept: bool = false,
+    /// A frame has found nothing to do for it, and will not while nothing is given to it: time alone does not move it, and all that it had
+    /// to tell is told (`isAtRest`). Whatever it is given wakes it (`registry.wake`).
+    rests: bool = false,
+    /// It is in the list of those that a frame looks at (`Registry.awake`), which it leaves in the next frame after it has come to rest.
+    in_awake: bool = false,
+    /// Its place in the global animation list, by which that list is in order. (`sequence` moves.)
+    listed: u64 = 0,
     /// A CSS animation's or transition's own state (css_events.zig).
     css: ?*@import("css_events.zig").State = null,
 
@@ -920,7 +927,7 @@ pub const Animation = struct {
     pub fn settle(self: *Animation) void {
         // Every change to an animation ends here: the effect values may
         // have moved (effect_stack.component).
-        if (self.effectModel()) |effect| registry.effectChanged(effect) else registry.noEffectChanged(self.instance.ctx);
+        if (self.effectModel()) |effect| registry.effectChanged(effect) else registry.noEffectChanged(self);
         self.attend();
     }
 
@@ -933,11 +940,22 @@ pub const Animation = struct {
             const place = effect.place();
             if (!place.eql(effect.seen_at)) {
                 effect.seen_at = place;
-                registry.valuesChanged(self.instance.ctx);
+                registry.effectMoved(effect);
                 registry.targetMoves(effect);
             } else if (registry.of(self.instance.ctx)) |own| @import("effect_stack.zig").assertIndexed(own, self, effect);
         }
         self.attend();
+    }
+
+    /// Whether time alone moves nothing of it, and it has nothing to do or to tell: it is over, stands or has not been started. It has been
+    /// looked at in this frame, `seen_at` is where its effect is. (Blink takes such a one out of AnimationTimeline::
+    /// animations_needing_update_, and Gecko's timeline out of its list, for it NeedsTicks() no more.)
+    pub fn isAtRest(self: *const Animation) bool {
+        if (self.hasPendingTask() or self.queued_events != 0 or self.finish_queued) return false;
+        // Its time is held, or it has none. (One that is over by its times and not held yet is held in its next frame.)
+        if (self.hold_time == null and self.start_time != null) return false;
+        if (self.playState() == .running) return false;
+        return if (self.css) |state| !state.waits else true;
     }
 
     /// The frames it needs, and whether it stays alive.

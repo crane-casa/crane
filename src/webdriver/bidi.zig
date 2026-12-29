@@ -65,9 +65,7 @@ fn setPermission(remote: *RemoteEnd, params: std.json.Value, completion: Complet
         break :blk origin;
     };
     if (key.len == 0) return remote_end.failWith(completion, invalid("origin is empty"));
-    const store = remote.browser.scope.of(permissions.BrowserStore) catch return remote_end.failWith(completion, .{ .code = .unknown_error, .message = "out of memory" });
-    const batch = store.set(key, descriptor, state) catch return remote_end.failWith(completion, .{ .code = .unknown_error, .message = "out of memory" });
-    state_commands.PermissionWait.start(remote, batch, completion);
+    state_commands.setPermissionOf(remote, key, descriptor, state, completion);
 }
 
 /// emulation.setGeolocationOverride (WebDriver BiDi 7.4): params

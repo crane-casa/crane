@@ -48,6 +48,7 @@ const fetch_domain = @import("domains/fetch.zig");
 const ids = @import("ids.zig");
 const fetch = @import("fetch");
 const AgentFetches = fetch.algorithms.AgentFetches;
+const RemoteRenderer = @import("remote_renderer.zig").RemoteRenderer;
 
 const log = std.log.scoped(.devtools);
 
@@ -439,6 +440,10 @@ pub const WorkerRelay = struct {
     refs: std.atomic.Value(u32) = .init(1),
     /// A reference.
     door: *WorkerDoor,
+    /// The page's process that the worker is in (GitHub #691), which knows it by `id`: this
+    /// is the browser's record of it, with no link and nothing in its channel, and what
+    /// is posted to a worker is said there. A reference. Set by who makes the record.
+    remote: ?*RemoteRenderer = null,
     /// Set by the door as it opens the relay.
     id: u64 = 0,
     kind: inspection.Kind,
@@ -552,6 +557,34 @@ pub const WorkerRelay = struct {
         return self;
     }
 
+    /// The record of a worker of `remote`'s process, which it calls `id` there.
+    pub fn createRemote(door: *WorkerDoor, remote: *RemoteRenderer, id: u64, kind: inspection.Kind, tab: u64, frame: u64, parent: u64, script_url: []const u8, target_id: ids.Token) Allocator.Error!*WorkerRelay {
+        const allocator = door.allocator;
+        const url = try allocator.dupe(u8, script_url);
+        errdefer allocator.free(url);
+        const channel = try runtime.TaskSink.create(allocator);
+        errdefer channel.release();
+        channel.close();
+        const self = try allocator.create(WorkerRelay);
+        self.* = .{
+            .allocator = allocator,
+            .door = door.retain(),
+            .remote = remote.retain(),
+            .id = id,
+            .kind = kind,
+            .tab = tab,
+            .frame = frame,
+            .parent = parent,
+            .script_url = url,
+            .link = null,
+            .channel = channel,
+            .attached_changed = null,
+            .overrides = null,
+            .target_id = target_id,
+        };
+        return self;
+    }
+
     pub fn retain(self: *WorkerRelay) *WorkerRelay {
         _ = self.refs.fetchAdd(1, .monotonic);
         return self;
@@ -575,8 +608,10 @@ pub const WorkerRelay = struct {
         if (self.report_sink) |sink| sink.release();
         self.allocator.free(self.script_url);
         const door = self.door;
+        const remote = self.remote;
         self.allocator.destroy(self);
         door.release();
+        if (remote) |r| r.release();
     }
 
     /// Any thread: post `task` to the worker's inspector channel, then a
@@ -607,6 +642,7 @@ pub const WorkerRelay = struct {
     /// (result-chrome-1.txt; Server.handleWorkerEvent).
     pub fn closeWorker(self: *WorkerRelay) void {
         self.closed_by_devtools.store(true, .release);
+        if (self.remote) |remote| return remote.tell(.{ .close_worker = self.id }) catch {};
         std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
         defer std.Io.Threaded.mutexUnlock(&self.link_lock);
         if (self.link) |link| _ = link.terminate();
@@ -618,6 +654,7 @@ pub const WorkerRelay = struct {
     /// session told waitingForDebugger ran it or went, or none took the
     /// hold (a release task on its channel, after everything posted before).
     pub fn releaseHold(self: *WorkerRelay) void {
+        if (self.remote) |remote| return remote.tell(.{ .release_worker = self.id }) catch {};
         _ = self.postToWorker(.{ .run = runRelease, .drop = noop, .data = self, .source = .internal });
     }
 

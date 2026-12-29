@@ -572,6 +572,9 @@ pub fn wrapInstanceAsV8Object(
                 @import("interface_bindings.zig").Document.installNamedShadows(instance, held) catch |err| {
                     log.warn("a document's wrapper has not every named property shadow: {s}", .{@errorName(err)});
                 };
+            } else if (instance.vtable.kept_answer != null) {
+                // Its attribute is read from the wrapper itself: that is done to each of them.
+                if (!in_world) @import("kept_answers.zig").keep(entry, isolate, context, instance, held);
             } else if (own_interface and !in_world and !added_members and !proxied) {
                 // Nothing was done to this wrapper but its link: the next
                 // one of the interface here is one entry into V8.

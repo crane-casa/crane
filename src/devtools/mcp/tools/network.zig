@@ -744,7 +744,7 @@ fn fulfillUpstream(
         .follow_redirects = true,
         .max_redirects = 20,
     };
-    var resp = try backend.getBackend().send(session.allocator, &request);
+    var resp = try backend.getBackend().send(session.allocator, &request, &.{});
     defer resp.deinit();
 
     var resp_headers: std.ArrayList(FulfillHeader) = .empty;

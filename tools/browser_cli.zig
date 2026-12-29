@@ -23,6 +23,10 @@ const BrowserConfig = browser_mod.BrowserConfig;
 const devtools = @import("devtools");
 pub const orderly_end = @import("orderly_end.zig");
 
+/// Whether this build can give a page a process of its own (GitHub #691): the platform
+/// starts processes, and the remote end, which speaks with them, is in it.
+pub const page_processes_built_in = devtools.enabled and @import("platform").capabilities.page_processes != .unsupported;
+
 pub const default_cdp_port: u16 = 9222;
 pub const default_mcp_port: u16 = 9223;
 /// How long a dump waits for its pages (`--timeout`).
@@ -110,6 +114,14 @@ pub const Options = struct {
     /// (content_navigation_policy.cc IsBackForwardCacheDisabledByCommandLine);
     /// Playwright launches Chrome with it.
     disable_back_forward_cache: bool = false,
+    /// Chrome's `--process-per-tab` (content_switches.cc kProcessPerTab, "each set of
+    /// script-connected tabs ... in its own renderer process"; GitHub #691): every tab,
+    /// with the popups that can reach it, runs in a process of its own, and what ends
+    /// that process ends no other tab. Not the default yet: what those tabs share is
+    /// their cookies alone (docs/research/a-process-for-each-page.md).
+    process_per_tab: bool = false,
+    /// No option: the first page's process, which `main` has started before its own start.
+    page_process: ?@import("platform").PageProcess = null,
     /// `--enable-test-utils` (GitHub #601): every Browser the command line
     /// makes exposes the testing APIs - the TestUtils Standard's TestUtils
     /// namespace, TestUtils.gc() - which a shipping configuration must not
@@ -1146,6 +1158,9 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             // A switch Chrome reads by its presence (base::CommandLine
             // HasSwitch), whatever value it is given.
             options.disable_back_forward_cache = true;
+        } else if (std.mem.eql(u8, arg, "--process-per-tab")) {
+            if (comptime !page_processes_built_in) return error.RefusedOption;
+            options.process_per_tab = true;
         } else if (std.mem.eql(u8, arg, "--enable-test-utils")) {
             options.enable_test_utils = true;
         } else if (std.mem.eql(u8, arg, "--enable-automation") or valueOf(arg, "--enable-automation") != null) {
@@ -1536,10 +1551,21 @@ pub fn crashLogPath(allocator: std.mem.Allocator, names: @import("platform").Dat
 /// pending (its reporter could not start, or could not reach the server),
 /// start the reporter now, detached: the start's only part in sending.
 pub fn setUpCrashLog(allocator: std.mem.Allocator, names: @import("platform").DataDirectoryName, reports: CrashReports) void {
+    return setUpCrashLogOf(.browser, allocator, names, reports);
+}
+
+/// `setUpCrashLog` for one of crane's processes. A page's (GitHub #691) finds what the
+/// browser's has set up: it writes its own entry into the same log, and starts the
+/// reporter for that alone.
+pub fn setUpCrashLogOf(whose: enum { browser, page }, allocator: std.mem.Allocator, names: @import("platform").DataDirectoryName, reports: CrashReports) void {
     const platform = @import("platform");
     const path = (crashLogPath(allocator, names) catch return) orelse return;
     defer allocator.free(path);
     const dir = std.fs.path.dirname(path) orelse return;
+    if (whose == .page) {
+        if (crash_handler.setCrashLog(path)) _ = crash_report.armForOwn(allocator, dir, reports);
+        return;
+    }
     platform.makeDirectoryPath(platform.Str.from(dir)) catch |err| {
         crash_log.warn("no crash log: {s}: {t}", .{ dir, err });
         return;
@@ -1777,7 +1803,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
 /// context. OWNED by the caller, who lets it go (`release`) after the
 /// Browser and the server that use it have stopped.
 pub fn defaultProfile(allocator: std.mem.Allocator, options: Options) !?*browser_mod.Profile {
-    if (browser_mod.RendererPool.limitOf(options.renderer_process_limit) <= 1) return null;
+    if (!options.process_per_tab and browser_mod.RendererPool.limitOf(options.renderer_process_limit) <= 1) return null;
     const profile_dir = if (options.isolated) null else options.user_data_dir;
     return try browser_mod.Profile.create(allocator, .{ .profile_dir = profile_dir, .enable_test_utils = options.enable_test_utils });
 }
@@ -1877,6 +1903,9 @@ const DumpPage = struct {
     error_text: ?[]u8 = null,
     no_document: bool = false,
     aborted: bool = false,
+    /// It has shown a document of its own: a later navigation that comes to none (a download that
+    /// its script starts) leaves it as it stands, as in a browser.
+    has_document: bool = false,
     /// The tab's document fired DOMContentLoaded since its navigation
     /// committed.
     dom_content_loaded: bool = false,
@@ -1971,6 +2000,7 @@ const DumpRun = struct {
             .ready_to_commit => |answer| {
                 // The navigation was under way, however few turns it took.
                 page.seen_navigating = true;
+                if (page.has_document and (answer.outcome == .no_document or answer.outcome == .download)) return;
                 page.ready_status = answer.status;
                 if (page.ready_url) |old| self.allocator.free(old);
                 page.ready_url = self.allocator.dupe(u8, answer.url) catch null;
@@ -1996,10 +2026,11 @@ const DumpRun = struct {
                 page.dom_content_loaded = false;
                 page.network_idle = false;
                 page.aborted = false;
+                page.has_document = !page.network_error;
             },
             .dom_content_loaded => page.dom_content_loaded = true,
             .network_idle => page.network_idle = true,
-            .aborted => page.aborted = true,
+            .aborted => page.aborted = !page.has_document,
             else => {},
         }
     }
@@ -2082,6 +2113,7 @@ const DumpRun = struct {
 /// `--fail-on-http-error`, any page's status is 400 or above (it is still
 /// dumped, #465).
 pub fn runDump(allocator: std.mem.Allocator, program: []const u8, options: Options, out: *std.Io.Writer, err_out: *std.Io.Writer) !u8 {
+    if (comptime page_processes_built_in) if (options.process_per_tab) return runDumpOfProcesses(allocator, program, options, out, err_out);
     var proxy_rules = try chromeProxyRules(allocator, options);
     defer if (proxy_rules) |*rules| rules.deinit();
     const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
@@ -2243,9 +2275,34 @@ fn pictureType(path: []const u8) []const u8 {
     return "image/png";
 }
 
+/// The first window that the devtools server opens where every page has a process of its own.
+pub fn firstWindow(options: *const Options) devtools.ServerOptions.Window {
+    return .{ .url = options.url, .size = if (options.viewport) |v| .{ .width = v.width, .height = v.height } else null };
+}
+
+/// `runDump` where every page has a process of its own (`--process-per-tab`): this process
+/// has no page, and is a DevTools client of its own pages (dump_client.zig).
+fn runDumpOfProcesses(allocator: std.mem.Allocator, program: []const u8, options: Options, out: *std.Io.Writer, err_out: *std.Io.Writer) !u8 {
+    const dump_client = @import("dump_client.zig");
+    var proxy_rules = try chromeProxyRules(allocator, options);
+    defer if (proxy_rules) |*rules| rules.deinit();
+    const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
+    defer if (default_profile) |p| options.ending.ofProfile(p);
+    const server = devtools.Server.start(allocator, .{
+        .page_processes = .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .started = options.page_process },
+        .context_config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile),
+        .default_profile = default_profile,
+        .renderer_limit = options.renderer_process_limit,
+        // Each page is asked for once it is heard.
+        .first_window = .{ .size = firstWindow(&options).size },
+    }) catch |err| return couldNotStart(allocator, program, options, err, err_out);
+    defer server.stop();
+    return dump_client.run(allocator, program, &options, server, out, err_out);
+}
+
 /// Whether `mime_type` (a Content-Type value) is text/markdown: its
 /// essence, ASCII case-insensitive.
-fn isMarkdownType(mime_type: []const u8) bool {
+pub fn isMarkdownType(mime_type: []const u8) bool {
     const essence = std.mem.trim(u8, mime_type[0 .. std.mem.indexOfScalar(u8, mime_type, ';') orelse mime_type.len], " \t");
     return std.ascii.eqlIgnoreCase(essence, "text/markdown");
 }
@@ -2309,10 +2366,12 @@ fn loadMarkdownAlternates(allocator: std.mem.Allocator, browser: *Browser, progr
         if (text) |markdown| {
             page.markdown = markdown;
             page.markdown_source = .alternate;
-        } else {
-            try err_out.print("{s}: {s}: --html-markdown-alternate: {s} did not load as text/markdown or text/plain; the page is converted\n", .{ program, page.requested, alternate.requested });
-        }
+        } else try writeAlternateFailure(err_out, program, page.requested, alternate.requested);
     }
+}
+
+pub fn writeAlternateFailure(err_out: *std.Io.Writer, program: []const u8, requested: []const u8, alternate: []const u8) !void {
+    try err_out.print("{s}: {s}: --html-markdown-alternate: {s} did not load as text/markdown or text/plain; the page is converted\n", .{ program, requested, alternate });
 }
 
 /// The HTML engine's request for `format`, from the command line.
@@ -2330,7 +2389,7 @@ fn dumpRequest(options: *const Options, format: DumpFormat) browser_mod.page_dum
 /// attachment) has no HTML document for `format` (html, links): stderr says
 /// so, and true. A text/markdown answer that committed a text document has
 /// one, and is dumped as any document.
-fn noDocumentFor(err_out: *std.Io.Writer, program: []const u8, page: *const DumpPage, format: DumpFormat) !bool {
+pub fn noDocumentFor(err_out: *std.Io.Writer, program: []const u8, page: anytype, format: DumpFormat) !bool {
     if (!page.handed_off or format == .markdown) return false;
     try err_out.print("{s}: {s}: the server answered text/markdown: no HTML document for --html-dump={t}\n", .{ program, page.requested, format });
     return true;
@@ -2355,7 +2414,7 @@ fn pageDump(allocator: std.mem.Allocator, browser: *Browser, options: *const Opt
 }
 
 /// The name `--json` gives a dump's own error (html.document_dump.Error).
-fn dumpErrorName(err: anyerror) []const u8 {
+pub fn dumpErrorName(err: anyerror) []const u8 {
     return switch (err) {
         error.NoMatch => "html-dump-selector: no element matches",
         error.InvalidSelector => "html-dump-selector: not a valid CSS selector",
@@ -2364,7 +2423,7 @@ fn dumpErrorName(err: anyerror) []const u8 {
     };
 }
 
-fn writeDumpError(err_out: *std.Io.Writer, program: []const u8, options: *const Options, url: []const u8, format: DumpFormat, err: anyerror) !void {
+pub fn writeDumpError(err_out: *std.Io.Writer, program: []const u8, options: *const Options, url: []const u8, format: DumpFormat, err: anyerror) !void {
     switch (err) {
         error.NoMatch => try err_out.print("{s}: --html-dump-selector={s}: no element matches\n", .{ program, options.html_dump_selector orelse "" }),
         error.InvalidSelector => try err_out.print("{s}: --html-dump-selector={s}: not a valid CSS selector\n", .{ program, options.html_dump_selector orelse "" }),
@@ -2375,18 +2434,22 @@ fn writeDumpError(err_out: *std.Io.Writer, program: []const u8, options: *const 
 
 /// A failed page's `--json` object: its names, no dump.
 fn writeJsonFailure(out: *std.Io.Writer, page: *const DumpPage, name: []const u8) !void {
+    return writeJsonFailureOf(out, page.requested, page.timed_out, name);
+}
+
+pub fn writeJsonFailureOf(out: *std.Io.Writer, requested: []const u8, timed_out: bool, name: []const u8) !void {
     var s: std.json.Stringify = .{ .writer = out };
     try s.beginObject();
     try s.objectField("url");
-    try s.write(page.requested);
+    try s.write(requested);
     try s.objectField("requested_url");
-    try s.write(page.requested);
+    try s.write(requested);
     try s.objectField("status");
     try s.write(@as(u16, 0));
     try s.objectField("error");
     try s.write(name);
     try s.objectField("timed_out");
-    try s.write(page.timed_out);
+    try s.write(timed_out);
     try s.endObject();
     try out.writeByte('\n');
 }
@@ -2425,20 +2488,51 @@ fn writeJsonPage(allocator: std.mem.Allocator, browser: *Browser, out: *std.Io.W
     // The page's crawl signals, whatever the formats.
     const record_text = if (handed_off) null else browser_mod.page_dump.pageRecord(browser, tab, arena) catch null;
     const record: ?std.json.Value = if (record_text) |text| (std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch null) else null;
+    try writeJsonObject(arena, out, formats, &.{
+        .url = final_url,
+        .requested = page.requested,
+        .status = status,
+        .dump_error = dump_error,
+        .timed_out = page.timed_out,
+        .record = record,
+        .texts = &texts,
+        .markdown_source = @tagName(page.markdown_source),
+        .truncated = truncated,
+        .fell_back = fell_back,
+    });
+    return dump_error == null;
+}
 
+/// What a loaded page's `--json` object holds (runDump's doc comment).
+pub const JsonPage = struct {
+    url: []const u8,
+    requested: []const u8,
+    status: u16,
+    dump_error: ?[]const u8,
+    timed_out: bool,
+    /// The links dump's page record.
+    record: ?std.json.Value,
+    /// Of each format, null for one that has no document.
+    texts: []const ?[]const u8,
+    markdown_source: []const u8 = "converted",
+    truncated: bool,
+    fell_back: bool,
+};
+
+pub fn writeJsonObject(arena: std.mem.Allocator, out: *std.Io.Writer, formats: []const DumpFormat, page: *const JsonPage) !void {
     var s: std.json.Stringify = .{ .writer = out };
     try s.beginObject();
     try s.objectField("url");
-    try s.write(final_url);
+    try s.write(page.url);
     try s.objectField("requested_url");
     try s.write(page.requested);
     try s.objectField("status");
-    try s.write(status);
+    try s.write(page.status);
     try s.objectField("error");
-    try s.write(dump_error);
+    try s.write(page.dump_error);
     try s.objectField("timed_out");
     try s.write(page.timed_out);
-    if (record) |value| if (value == .object) {
+    if (page.record) |value| if (value == .object) {
         var it = value.object.iterator();
         while (it.next()) |entry| {
             const name = entry.key_ptr.*;
@@ -2448,7 +2542,7 @@ fn writeJsonPage(allocator: std.mem.Allocator, browser: *Browser, out: *std.Io.W
         }
     };
     for (formats, 0..) |format, i| {
-        const text = texts[i] orelse continue;
+        const text = page.texts[i] orelse continue;
         switch (format) {
             .html, .markdown => {
                 try s.objectField(@tagName(format));
@@ -2475,19 +2569,18 @@ fn writeJsonPage(allocator: std.mem.Allocator, browser: *Browser, out: *std.Io.W
     }
     if (std.mem.indexOfScalar(DumpFormat, formats, .markdown) != null) {
         try s.objectField("markdown_source");
-        try s.write(@tagName(page.markdown_source));
+        try s.write(page.markdown_source);
     }
     if (formats.len > 0) {
         try s.objectField("truncated");
-        try s.write(truncated);
+        try s.write(page.truncated);
     }
-    if (fell_back) {
+    if (page.fell_back) {
         try s.objectField("fit_fell_back_to_raw");
         try s.write(true);
     }
     try s.endObject();
     try out.writeByte('\n');
-    return dump_error == null;
 }
 
 /// `--mcp`: Crane's own MCP server on stdin/stdout - what an agent's MCP
@@ -2512,15 +2605,19 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
     const default_profile = defaultProfile(allocator, options) catch |err| return couldNotStart(allocator, program, options, err, err_out);
     defer if (default_profile) |p| options.ending.ofProfile(p);
     const config = browserConfigWith(options, if (proxy_rules) |*rules| rules else null, default_profile);
-    const host = browser_mod.BrowserHost.start(allocator, config) catch |err| return couldNotStart(allocator, program, options, err, err_out);
-    defer host.stop();
+    // Every page in a process of its own: this one runs none, and the server opens the first.
+    const processes = options.process_per_tab;
+    const own_host: ?*browser_mod.BrowserHost = if (processes) null else browser_mod.BrowserHost.start(allocator, config) catch |err| return couldNotStart(allocator, program, options, err, err_out);
+    defer if (own_host) |host| host.stop();
     crash_handler.setEntry(.mcp);
-    countTabsOf(host);
-    openFirstWindow(host, options) catch {
-        try err_out.print("{s}: the first page could not open\n", .{program});
-        try err_out.flush();
-        return 1;
-    };
+    if (own_host) |host| {
+        countTabsOf(host);
+        openFirstWindow(host, options) catch {
+            try err_out.print("{s}: the first page could not open\n", .{program});
+            try err_out.flush();
+            return 1;
+        };
+    }
     // stdin and stdout as the remote end reads --remote-debugging-pipe: a
     // reader thread waiting on stdin and a wake, so a shutdown ends a read
     // blocked on a client that keeps stdin open (devtools.mcp.server.Stdio;
@@ -2543,7 +2640,9 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
         .allowed_origins = allowedOrigins(options, &origins_buffer),
         .user_data_dir = options.user_data_dir,
         .user_agent = options.user_agent orelse "",
-        .default_host = host,
+        .default_host = own_host,
+        .page_processes = if (processes) .{ .arguments = devtools.renderer_process.argumentsOf(options.system_fonts), .keeps_one_ready = true, .started = options.page_process } else null,
+        .first_window = firstWindow(&options),
         .context_config = config,
         .default_profile = default_profile,
         .renderer_limit = options.renderer_process_limit,
@@ -2557,16 +2656,16 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
     // The end, whichever way: as the daemon's (crane.stopServing).
     const Pages = struct {
         ending: Ending,
-        host: *browser_mod.BrowserHost,
+        host: ?*browser_mod.BrowserHost,
         server: *devtools.Server,
         stdio: *devtools.mcp.server.Stdio,
 
         fn endAll(self: *const @This()) void {
             if (self.ending == .with_the_process) {
-                self.host.endsWithProcess();
+                if (self.host) |host| host.endsWithProcess();
                 self.server.endsWithProcess();
             }
-            self.host.endPages();
+            if (self.host) |host| host.endPages();
             self.server.endPages();
         }
 
@@ -2577,10 +2676,10 @@ pub fn serveMcpStdio(allocator: std.mem.Allocator, program: []const u8, options:
             self.endAll();
         }
     };
-    var pages: Pages = .{ .ending = options.ending, .host = host, .server = server, .stdio = stdio };
+    var pages: Pages = .{ .ending = options.ending, .host = own_host, .server = server, .stdio = stdio };
     defer if (options.ending == .with_the_process) {
         pages.endAll();
-        _ = host.leaveBehindIfStuck();
+        if (own_host) |host| _ = host.leaveBehindIfStuck();
     };
     end.onSignal(.{ .context = &pages, .run = Pages.asked });
     defer {

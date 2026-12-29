@@ -492,6 +492,7 @@ pub fn reportViolation(global: *runtime.Instance, violation: *const Violation) v
 fn reportViolationAt(global: *runtime.Instance, violation: *const Violation, position: ?csp.inline_check.Position) void {
     const place: Place = .of(global, violation, position);
     defer place.deinit(global.ctx.allocator);
+    if (console_messages.listenerOf(global)) |listener| listener.violated(listener.context, global, violation, .{ .url = place.url, .line = place.line, .column = place.column });
     sayInConsole(global, violation, .{ .url = if (place.url.len > 0) place.url else global.ctx.documentUrl() orelse "", .line = if (place.url.len > 0) place.line else 0 });
     queueViolationTask(global, violation, place) catch |err| {
         log.debug("securitypolicyviolation not queued: {s}", .{@errorName(err)});

@@ -41,6 +41,9 @@ pub const AddressPlaces = @import("address_places.zig").AddressPlaces;
 /// Not Infra's: a list whose first entry is stored in the list itself, for
 /// the many that almost always have one (an observer's targets).
 pub const first_in_place_list = @import("first_in_place_list.zig");
+/// Not Infra's: those who are told what changes in a thing that several threads
+/// share (a browser context's cookies, its local storage), however many they are.
+pub const Hearers = @import("hearers.zig").Hearers;
 
 pub const String = string.String;
 pub const CodePoint = code_point.CodePoint;

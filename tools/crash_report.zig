@@ -303,7 +303,7 @@ pub const context_allowlist = struct {
     /// crash_handler.EntryMode's names, and "repl": the retired browser
     /// console's (lane norepl1, GitHub #549), which the crash logs older
     /// builds wrote still carry and their pending reports still send.
-    pub const entry = [_][]const u8{ "repl", "cli", "mcp", "cdp" };
+    pub const entry = [_][]const u8{ "repl", "cli", "mcp", "cdp", "page" };
     pub const thread = [_][]const u8{ "main", "browser", "network", "storage", "devtools", "worker", "other" };
     pub const uptime = [_][]const u8{ "lt10s", "lt1m", "lt10m", "lt1h", "lt1d", "ge1d" };
     pub const tabs = [_][]const u8{ "0", "1", "2-4", "5-9", "10+" };
@@ -1294,12 +1294,20 @@ const report_log = std.log.scoped(.crash_report);
 /// pending (its reporter could not start, or could not reach the server),
 /// start the reporter now, detached: a start's only part in sending.
 pub fn armAtStart(allocator: std.mem.Allocator, log_dir: []const u8, front: Front) void {
-    if (front.decision(allocator) != .on) return;
+    if (!armForOwn(allocator, log_dir, front)) return;
+    if (hasUnsent(allocator, log_dir)) _ = crash_handler.spawnReporter();
+}
+
+/// `armAtStart` for a process that a front end started (a page's, GitHub #691): its own
+/// crash is reported, and what an earlier one left is the front end's to look for.
+/// Whether the reporter is armed.
+pub fn armForOwn(allocator: std.mem.Allocator, log_dir: []const u8, front: Front) bool {
+    if (front.decision(allocator) != .on) return false;
     arm(allocator, log_dir, front) catch |err| {
         report_log.warn("crash reports are on, but the reporter could not be prepared: {t}", .{err});
-        return;
+        return false;
     };
-    if (hasUnsent(allocator, log_dir)) _ = crash_handler.spawnReporter();
+    return true;
 }
 
 fn arm(allocator: std.mem.Allocator, log_dir: []const u8, front: Front) !void {

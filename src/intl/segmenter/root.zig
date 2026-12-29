@@ -52,13 +52,11 @@ pub const WordIterator = word.WordIterator;
 pub const SentenceIterator = sentence.SentenceIterator;
 
 // Re-export property functions for advanced usage
-pub const getGraphemeBreakProperty = grapheme.getGraphemeBreakProperty;
 pub const getWordBreakProperty = word.getWordBreakProperty;
 pub const getSentenceBreakProperty = sentence.getSentenceBreakProperty;
 pub const isWordLike = word.isWordLike;
 
 // Property enums
-pub const GraphemeBreakProperty = grapheme.GraphemeBreakProperty;
 pub const WordBreakProperty = word.WordBreakProperty;
 pub const SentenceBreakProperty = sentence.SentenceBreakProperty;
 

@@ -35,14 +35,14 @@ const stringify_value = "value => JSON.stringify(value)";
 fn selectedPage(ctx: *Context, response: *Response, check_dialog: bool) !*Page {
     ctx.session.snapshot();
     const target = ctx.session.selected orelse return ctx.fail("No page selected", .{});
+    try ctx.use(target);
+    if (target.closed) return ctx.fail("The page was closed.", .{});
     if (check_dialog) if (try pages.awaitStart(ctx.session, ctx.arena, target, null)) |message| return ctx.fail("{s}", .{message});
     try pages.emulateFocus(ctx, target);
     try logpoints.initUniverse(ctx.session, target);
     try logpoint_tools.syncSourceMaps(ctx, target);
     response.page = target;
-    if (check_dialog) if (target.dialog) |d| {
-        return ctx.fail("A dialog is open ({s}: {s}).", .{ d.type, d.message });
-    };
+    if (check_dialog) if (try target.dialogText(ctx.arena)) |text| return ctx.fail("{s}", .{text});
     return target;
 }
 
@@ -82,10 +82,7 @@ fn navigate(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Re
         .dialog_action = .{ .beforeunload = "accept" },
         .wait_for_stable_dom = false,
     }, Nav{ .page = target, .url = url });
-    if (result.dialog_handled) {
-        try response.line("Accepted a beforeunload dialog.", .{});
-        target.clearDialog(ctx.session.allocator);
-    }
+    if (result.dialog_handled) try response.line("Accepted a beforeunload dialog.", .{});
     const final_url = if (target.url.len != 0) target.url else url;
     try response.line("Navigated to {s}.", .{final_url});
 }

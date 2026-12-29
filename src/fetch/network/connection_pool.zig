@@ -19,7 +19,7 @@
 //! defer pool.deinit();
 //!
 //! // Option 1: Synchronous request through pool
-//! var response = try pool.send(allocator, &request);
+//! var response = try pool.send(allocator, &request, &.{});
 //! defer response.deinit();
 //!
 //! // Option 2: Use pool with LibcurlBackend
@@ -34,6 +34,7 @@ const kit_curl = @import("kit_curl_share");
 const curl_error = @import("curl_error.zig");
 const backend_mod = @import("backend.zig");
 const NetworkRequest = backend_mod.NetworkRequest;
+const Route = backend_mod.Route;
 const NetworkResponse = backend_mod.NetworkResponse;
 const NetworkError = backend_mod.NetworkError;
 const HttpVersion = backend_mod.HttpVersion;
@@ -180,9 +181,9 @@ pub const ConnectionPool = struct {
         allocator.destroy(self);
     }
 
-    /// Send a request through the connection pool.
+    /// Send a request by `route` through the connection pool.
     /// This is a synchronous operation that blocks until the request completes.
-    pub fn send(self: *Self, allocator: Allocator, request: *const NetworkRequest) NetworkError!NetworkResponse {
+    pub fn send(self: *Self, allocator: Allocator, request: *const NetworkRequest, route: *const Route) NetworkError!NetworkResponse {
         // Create easy handle
         const easy_handle = curl.easy_init() orelse return NetworkError.OutOfMemory;
         errdefer curl.easy_cleanup(easy_handle);
@@ -196,7 +197,7 @@ pub const ConnectionPool = struct {
         }
 
         // Configure the request
-        configureRequest(easy_handle, request, ctx) catch return NetworkError.OutOfMemory;
+        configureRequest(easy_handle, request, route, ctx) catch return NetworkError.OutOfMemory;
 
         // Add to multi handle
         {
@@ -348,7 +349,7 @@ pub const ConnectionPool = struct {
 // Request Configuration (shared with LibcurlBackend)
 // =============================================================================
 
-fn configureRequest(handle: *curl.CURL, request: *const NetworkRequest, ctx: *ConnectionPool.RequestContext) !void {
+fn configureRequest(handle: *curl.CURL, request: *const NetworkRequest, route: *const Route, ctx: *ConnectionPool.RequestContext) !void {
     // URL (must be null-terminated, stored in ctx to persist until request completes)
     ctx.url_z = try ctx.allocator.dupeSentinel(u8, request.url, 0);
     _ = curl.easy_setopt(handle, curl.CURLOPT_URL, ctx.url_z.?.ptr);
@@ -409,16 +410,16 @@ fn configureRequest(handle: *curl.CURL, request: *const NetworkRequest, ctx: *Co
     // transfer's are: the process's trust store with the request's extra
     // anchors (kit/curl trust.zig) - curl itself loads no CA of its own.
     try kit_curl.options.apply(handle, ctx.allocator, .{
-        .verify_peer = request.cert_options.verify_peer,
-        .verify_host = request.cert_options.verify_host,
-        .ca_bundle_path = request.cert_options.ca_bundle_path,
-        .trust = request.cert_options.trust,
+        .verify_peer = route.cert_options.verify_peer,
+        .verify_host = route.cert_options.verify_host,
+        .ca_bundle_path = route.cert_options.ca_bundle_path,
+        .trust = route.cert_options.trust,
         // CURL_HTTP_VERSION_2_0 above: ALPN offers h2 (and so ALPS).
         .offers_http2 = request.http_version == .http_2,
     });
 
     // Proxy
-    if (request.proxy) |proxy| {
+    if (route.proxy) |proxy| {
         const proxy_z = try ctx.allocator.dupeSentinel(u8, proxy.url, 0);
         defer ctx.allocator.free(proxy_z);
         _ = curl.easy_setopt(handle, curl.CURLOPT_PROXY, proxy_z.ptr);

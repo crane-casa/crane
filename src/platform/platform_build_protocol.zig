@@ -500,6 +500,7 @@ pub const capability_names = [_][]const u8{
     "protocol_handlers",
     "address_space",
     "devtools_transport",
+    "page_processes",
 };
 
 /// The link-plan items -Dplatform-static may name (contract section 10): a
@@ -864,8 +865,8 @@ test "the capability and link-plan names are each named once; `all` is the last 
         try testing.expect(list.len > 0);
         for (list, 0..) |name, i| for (list[i + 1 ..]) |other| try testing.expect(!std.mem.eql(u8, name, other));
     }
-    try testing.expectEqual(@as(usize, 73), capability_names.len);
-    try testing.expectEqualStrings("devtools_transport", try last(&capability_names));
+    try testing.expectEqual(@as(usize, 74), capability_names.len);
+    try testing.expectEqualStrings("page_processes", try last(&capability_names));
     try testing.expectEqualStrings("all", try last(&static_items));
 }
 

@@ -29,6 +29,8 @@ const fire_event = @import("../fire_event.zig");
 const event_path = @import("../event_path.zig");
 const event_construction = @import("../event_construction.zig");
 const work_counts = @import("../work_counts.zig");
+const refcount = @import("../refcount.zig");
+const invariant = @import("invariant");
 const document_activity = @import("../document_activity.zig");
 const performance_timeline = @import("../performance_timeline.zig");
 
@@ -174,6 +176,12 @@ const DocumentEntry = struct {
     /// Some animation has something to tell, and nobody sees its element (css_events.
     /// `waitsToBeSeen`): the frame after its element is seen again tells it.
     some_wait: bool = false,
+    /// An animation was given something, came to its end or was made: what replaces what may be another than when it was last looked at.
+    replaces: bool = true,
+    /// The tree version of the document (refcount.DocumentCounts) when it was last looked at for elements that have left it, null for never; and
+    /// whether an element of it has lost its style since without that (css_transitions.styleEnded).
+    swept_at: ?u64 = null,
+    to_sweep: bool = false,
 };
 
 pub const Registry = struct {
@@ -183,6 +191,11 @@ pub const Registry = struct {
     /// The global animation list (4.5): every animation made in this tab's
     /// realms, in creation order.
     animations: std.ArrayListUnmanaged(Link) = .empty,
+    /// Those of them that a frame looks at: all but the ones at rest (`model.Animation.rests`). In the order of the list, but for those
+    /// that something has been given since the last frame, which are behind (`awakeTimedBy`). A page keeps an animation that is over and
+    /// fills for as long as its element has it, and each frame of any other of the tab went over all of them (GitHub #1655).
+    awake: std.ArrayListUnmanaged(Link) = .empty,
+    next_listed: u64 = 1,
     /// Retire dead links once the list doubles since the last pass.
     retire_at: usize = 64,
     documents: std.ArrayListUnmanaged(DocumentEntry) = .empty,
@@ -223,6 +236,7 @@ pub const Registry = struct {
         for (self.documents.items) |*entry| entry.events.deinit(self.allocator);
         self.documents.deinit(self.allocator);
         self.animations.deinit(self.allocator);
+        self.awake.deinit(self.allocator);
         self.targets.deinit(self.allocator);
         self.* = .{ .allocator = self.allocator };
     }
@@ -240,9 +254,11 @@ pub const Registry = struct {
             if (hooks.animationOf(instance)) |animation| {
                 animation.queued_events = 0;
                 animation.letGo();
+                animation.in_awake = false;
             }
         }
         self.animations.clearAndFree(self.allocator);
+        self.awake.clearAndFree(self.allocator);
         self.targets.deinit(self.allocator);
         self.values_revision +%= 1;
     }
@@ -273,6 +289,48 @@ pub const Registry = struct {
         if (self.values_revision == 0) self.values_revision = 1;
         // And the layout of a laid-out document has them to read again.
         if (@import("../browser_state.zig").navigablesOf(realm)) |navigables| navigables.animated +%= 1;
+    }
+
+    /// The animations that a frame of `document` looks at, in the order of the global list: a snapshot, OWNED by the caller. Those that have
+    /// come to rest, and those that are gone, leave the list.
+    fn awakeTimedBy(self: *Registry, document: *runtime.Instance) Allocator.Error!std.ArrayListUnmanaged(Link) {
+        var write: usize = 0;
+        var last: u64 = 0;
+        var in_order = true;
+        for (self.awake.items) |link| {
+            const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+            if (animation.rests) {
+                animation.in_awake = false;
+                continue;
+            }
+            in_order = in_order and animation.listed > last;
+            last = animation.listed;
+            self.awake.items[write] = link;
+            write += 1;
+        }
+        self.awake.shrinkRetainingCapacity(write);
+        if (!in_order) sorting.stable(Link, self.awake.items, {}, listedBefore);
+        var list: std.ArrayListUnmanaged(Link) = .empty;
+        errdefer list.deinit(self.allocator);
+        for (self.awake.items) |link| {
+            if (hooks.animationOf(link.instance).?.documentForTiming() != document) continue;
+            work_counts.add(.animations_seen);
+            try list.append(self.allocator, link);
+        }
+        return list;
+    }
+
+    fn listedBefore(_: void, a: Link, b: Link) bool {
+        return hooks.animationOf(a.instance).?.listed < hooks.animationOf(b.instance).?.listed;
+    }
+
+    /// The time of `document` has moved: the values of what a frame looks at there are to be asked for again.
+    fn timeMoves(self: *Registry, document: *runtime.Instance) void {
+        for (self.awake.items) |link| {
+            const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+            if (animation.rests or animation.documentForTiming() != document) continue;
+            if (animation.effectModel()) |effect| self.targets.giveTime(self.allocator, effect);
+        }
     }
 
     fn entryFor(self: *Registry, document: *runtime.Instance) ?*DocumentEntry {
@@ -329,11 +387,32 @@ pub fn valuesChanged(realm: runtime.Context) void {
     registry.valuesMoved(realm);
 }
 
+/// Time has moved `effect`, and it alone: its target has other values.
+pub fn effectMoved(effect: *model.Effect) void {
+    const registry = of(effect.instance.ctx) orelse return;
+    registry.targets.giveTime(registry.allocator, effect);
+    registry.valuesMoved(effect.instance.ctx);
+}
+
+/// `animation` was given something, or somebody has to look at it: frames do again.
+pub fn wake(animation: *model.Animation) void {
+    animation.rests = false;
+    const registry = of(animation.instance.ctx) orelse return;
+    // Of another document perhaps, where its target is.
+    for (registry.documents.items) |*entry| entry.replaces = true;
+    // One that has left the global list with its page is never looked at again.
+    if (animation.in_awake or animation.listed == 0) return;
+    // (Without it a frame of its own would pass it by: the next that is given anything tries again.)
+    registry.awake.append(registry.allocator, Link.to(animation.instance)) catch return;
+    animation.in_awake = true;
+}
+
 /// `valuesChanged` for the values of `effect` alone, which was given something:
 /// they move its target.
 pub fn effectChanged(effect: *model.Effect) void {
     effect.given +%= 1;
     effect.seen_at = effect.place();
+    if (effect.animationModel()) |animation| wake(animation);
     if (of(effect.instance.ctx)) |registry| {
         registry.targets.give(registry.allocator, effect);
         registry.valuesMoved(effect.instance.ctx);
@@ -342,7 +421,12 @@ pub fn effectChanged(effect: *model.Effect) void {
 }
 
 /// `valuesChanged` for an animation with no effect, which moves nobody. (One that lets its effect go says so: `Animation.setEffect`.)
-pub fn noEffectChanged(realm: runtime.Context) void {
+/// It may have something to tell all the same: one of CSS that loses its effect is over, and a frame tells that (css_events.zig), which nobody
+/// else asks for where it stood.
+pub fn noEffectChanged(animation: *model.Animation) void {
+    wake(animation);
+    if (animation.css != null and @import("css_events.zig").isToTell(animation)) if (animation.documentForTiming()) |document| requestFrameFor(document);
+    const realm = animation.instance.ctx;
     if (of(realm)) |registry| registry.valuesMoved(realm);
 }
 
@@ -376,7 +460,10 @@ pub fn register(animation: *model.Animation) void {
     animation.sequence = registry.next_sequence;
     registry.next_sequence += 1;
     if (registry.animations.items.len >= registry.retire_at) registry.retireAnimations();
-    registry.animations.append(registry.allocator, Link.to(animation.instance)) catch {};
+    registry.animations.append(registry.allocator, Link.to(animation.instance)) catch return;
+    animation.listed = registry.next_listed;
+    registry.next_listed += 1;
+    wake(animation);
 }
 
 /// The document's animation time (4.3.1, 6.13): what its document timelines'
@@ -659,9 +746,10 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
     {
         const entry = registry.ensureEntry(document) catch return;
         entry.time = @max(entry.time orelse 0, now);
-        // Every animation of the document may be at another place (effect_stack.madeFrom).
-        registry.targets.moved();
     }
+    // Every animation that a frame looks at may be at another place, and a script may ask for the values before the frame has come to
+    // each (effect_stack.madeFrom).
+    registry.timeMoves(document);
     // ... which updates every animation associated with them: the pending
     // tasks of an animation that is now ready, its finished state, and the
     // events it queues. Snapshot first: resolving a promise can reach
@@ -669,10 +757,9 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
     // CSS Transitions 1 section 3: the transitions of an element that left
     // the document are canceled - here, before the events, so that their
     // transitioncancel is dispatched in this frame (css_transitions.sweep).
-    @import("css_transitions.zig").sweep(document);
     // The same for CSS animations (css_animations.sweep).
-    @import("css_animations.zig").sweep(document);
-    var snapshot = animationsTimedBy(registry, document) catch return;
+    sweep(document);
+    var snapshot = registry.awakeTimedBy(document) catch return;
     defer snapshot.deinit(registry.allocator);
     var some_wait = false;
     for (snapshot.items) |link| {
@@ -696,7 +783,10 @@ pub fn updateAnimationsAndSendEvents(document: *runtime.Instance, frame: update_
             @import("css_events.zig").updateAt(animation, at);
         }
         animation.timeMoved();
+        if (is_finished) looksForReplaced(registry);
+        animation.rests = animation.isAtRest();
     }
+    if (comptime builtin.mode == .debug) auditResting(registry, document);
     if (registry.entryFor(document)) |entry| entry.some_wait = some_wait;
     // 2. Remove replaced animations for doc.
     removeReplacedAnimations(registry, document);
@@ -728,7 +818,7 @@ pub fn commitPendingAnimations(document: *runtime.Instance) void {
     if (registry.animations.items.len == 0) return;
     // Snapshot first: resolving the ready promise can reach script (a
     // `then` getter on the animation).
-    var snapshot = animationsTimedBy(registry, document) catch return;
+    var snapshot = registry.awakeTimedBy(document) catch return;
     defer snapshot.deinit(registry.allocator);
     // (The styles are those of now: one that waited may be seen, and tells in the next frame.)
     const waited = if (registry.entryFor(document)) |entry| entry.some_wait else false;
@@ -755,15 +845,49 @@ pub fn commitPendingAnimations(document: *runtime.Instance) void {
     }
 }
 
-fn animationsTimedBy(registry: *Registry, document: *runtime.Instance) !std.ArrayListUnmanaged(Link) {
-    var list: std.ArrayListUnmanaged(Link) = .empty;
-    errdefer list.deinit(registry.allocator);
+/// What left `document`, or has no style any more, takes its CSS transitions and animations with it (css_transitions.sweep,
+/// css_animations.sweep): looked for where the tree has changed since the last time, or an element said so. HTML update the rendering steps
+/// 11 and 16, and the getAnimations() flush.
+pub fn sweep(document: *runtime.Instance) void {
+    const registry = of(document.ctx) orelse return;
+    if (registry.animations.items.len == 0) return;
+    const entry = registry.ensureEntry(document) catch return;
+    const version: ?u64 = if (refcount.documentCounts(document)) |counts| counts.version.tree else null;
+    if (version != null and entry.swept_at == version and !entry.to_sweep) return;
+    entry.swept_at = version;
+    entry.to_sweep = false;
+    // An animation at rest is let go of where its target has left (`Animation.attend`), and may replace another no more.
     for (registry.animations.items) |link| {
-        const instance = link.get() orelse continue;
-        const animation = hooks.animationOf(instance) orelse continue;
-        if (animation.documentForTiming() == document) try list.append(registry.allocator, link);
+        const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+        if (animation.rests and animation.kept and animation.documentForTiming() == document) animation.attend();
     }
-    return list;
+    entry.replaces = true;
+    @import("css_transitions.zig").sweep(document);
+    @import("css_animations.zig").sweep(document);
+}
+
+/// `document` has an element whose style has ended (css_transitions.styleEnded).
+pub fn sweepsNext(document: *runtime.Instance) void {
+    const registry = of(document.ctx) orelse return;
+    if (registry.entryFor(document)) |entry| entry.to_sweep = true;
+}
+
+/// What replaces what may be another from here on.
+fn looksForReplaced(registry: *Registry) void {
+    for (registry.documents.items) |*entry| entry.replaces = true;
+}
+
+/// Debug builds: an animation that the frames of `document` pass by is where it was, and has nothing to do or to tell. (Not of so many that a
+/// test waits for it.)
+fn auditResting(registry: *Registry, document: *runtime.Instance) void {
+    if (registry.animations.items.len > 128) return;
+    for (registry.animations.items) |link| {
+        const animation = hooks.animationOf(link.get() orelse continue) orelse continue;
+        if (!animation.rests or animation.documentForTiming() != document) continue;
+        invariant.assert(animation.isAtRest(), @src());
+        if (animation.effectModel()) |effect| invariant.assert(effect.place().eql(effect.seen_at), @src());
+        if (animation.css != null) invariant.assert(!@import("css_events.zig").isToTell(animation), @src());
+    }
 }
 
 /// 4.4 steps 4-7: take doc's pending animation event queue, sort it, and
@@ -809,12 +933,16 @@ fn eventLessThan(_: void, a: QueuedEvent, b: QueuedEvent) bool {
 // ============================================================================
 
 fn removeReplacedAnimations(registry: *Registry, document: *runtime.Instance) void {
+    const asked = registry.entryFor(document) orelse return;
+    if (!asked.replaces) return;
+    asked.replaces = false;
     // The replaceable animations whose target is in doc, in composite order.
     var candidates: std.ArrayListUnmanaged(*model.Animation) = .empty;
     defer candidates.deinit(registry.allocator);
     for (registry.animations.items) |link| {
         const instance = link.get() orelse continue;
         const animation = hooks.animationOf(instance) orelse continue;
+        work_counts.add(.animations_seen);
         if (!isReplaceable(animation)) continue;
         const effect = animation.effectModel() orelse continue;
         const target = effect.targetElement() orelse continue;

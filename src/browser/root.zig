@@ -50,6 +50,8 @@ pub const ProfileThread = @import("profile_thread.zig").ProfileThread;
 /// A Profile's Clear-Site-Data handler and its Browsers' list (lane conc1 B5b;
 /// tests read the list).
 pub const clear_site_data = @import("clear_site_data.zig");
+/// What pages share that have a process each (GitHub #691): the two ends of each part.
+pub const shared_state = @import("shared_state.zig");
 /// How many renderers a context's tabs may run on, and which one a new tab
 /// goes to (lane conc1 B2).
 pub const RendererPool = @import("RendererPool.zig");
