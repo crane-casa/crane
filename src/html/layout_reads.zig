@@ -633,8 +633,10 @@ pub fn invalidate(element: *runtime.Instance) void {
 /// The scroll position of `document`'s viewport, the renderer's (protocol
 /// 6.9 scrollPosition for the document): null with no renderer - the
 /// Window keeps its own then - and the origin for a document no Window
-/// shows. Lays nothing out, unless the user has moved a caret since anybody
-/// asked: its line is in view first (caret_view.zig).
+/// shows. At the origin nothing is laid out for it, unless the user has moved a
+/// caret since anybody asked: its line is in view first (caret_view.zig). A page
+/// that is scrolled follows what it is held by, wherever a change of its contents
+/// put that (CSS Scroll Anchoring 1; GitHub #2249): the renderer lays that out.
 pub fn viewportScrollPosition(document: *runtime.Instance) ?platform.Point {
     if (platform.capabilities.layout == .unsupported) {
         return null;
@@ -657,8 +659,7 @@ pub fn viewportScrollPosition(document: *runtime.Instance) ?platform.Point {
 pub fn lastViewportScrollPosition(document: *runtime.Instance) ?platform.Point {
     if (platform.capabilities.layout == .unsupported) return null;
     const browser = platform_state.of(document.ctx) orelse return .{};
-    const id = dom.layout_source.nodeId(document);
-    return platform.scrollPosition(browser, id, id);
+    return platform.lastScrollPosition(browser, dom.layout_source.nodeId(document));
 }
 
 /// CSSOM View 1 "perform a scroll" of `document`'s viewport to (`x`, `y`)

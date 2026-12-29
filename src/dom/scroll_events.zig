@@ -25,11 +25,10 @@ const webidl = @import("webidl");
 const same_object = @import("same_object.zig");
 const fire_event = @import("fire_event.zig");
 const node_holds = @import("node_holds.zig");
-const event_listener_types = @import("event_listener_types.zig");
-const event_path = @import("event_path.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 
 const Instance = runtime.Instance;
+const Point = @import("platform").Point;
 
 pub const EventType = enum {
     scroll,
@@ -59,6 +58,8 @@ const PendingEvent = struct {
     document: same_object.Link,
     target: Target,
     event_type: EventType,
+    /// Where the box was before the first of the layouts that scrolled it, if nobody else did since the page heard of it last (`queueLayoutScroll`).
+    from: ?Point = null,
 };
 
 const Box = struct {
@@ -76,25 +77,13 @@ const Box = struct {
         return self.isLive() and self.document.instance == document;
     }
 
-    /// Whether somebody may hear of its scrolls: an element's do not bubble.
-    fn mayHear(self: Box) bool {
-        inline for (.{ "scroll", "scrollend" }) |event_type| {
-            const key = event_listener_types.known(event_type);
-            if (switch (self.target) {
-                .document => event_path.mayHear(self.document.instance, key),
-                .other => |link| @import("html").field_caret.isHeard(link.instance, key),
-            }) return true;
-        }
-        return false;
-    }
-
-    fn isAtItsOrigin(self: Box) bool {
+    fn isAt(self: Box, place: Point) bool {
         const reads = @import("html").layout_reads;
         const at = switch (self.target) {
             .document => reads.viewportScrollPosition(self.document.instance) orelse return true,
             .other => |link| reads.scrollPosition(link.instance),
         };
-        return at.x == 0 and at.y == 0;
+        return at.x == place.x and at.y == place.y;
     }
 };
 
@@ -125,23 +114,48 @@ pub const Pending = struct {
         self.scrolled.deinit(self.allocator);
     }
 
-    fn hasEvent(self: *const Pending, doc: same_object.Link, target: Target, event_type: EventType) bool {
-        for (self.events.items) |item| {
+    fn eventOf(self: *const Pending, doc: same_object.Link, target: Target, event_type: EventType) ?*PendingEvent {
+        for (self.events.items) |*item| {
             if (item.document.instance == doc.instance and
                 item.document.generation == doc.generation and
                 item.event_type == event_type and
-                item.target.eql(target)) return true;
+                item.target.eql(target)) return item;
         }
-        return false;
+        return null;
     }
 
-    fn appendEventUnique(self: *Pending, doc: same_object.Link, target: Target, event_type: EventType) void {
-        if (self.hasEvent(doc, target, event_type)) return;
+    /// `from`: a layout scrolled the box from there. Null where anybody else did, or there is nothing to say.
+    fn appendEventUnique(self: *Pending, doc: same_object.Link, target: Target, event_type: EventType, from: ?Point) void {
+        if (self.eventOf(doc, target, event_type)) |event| {
+            if (from == null) event.from = null;
+            return;
+        }
         self.events.append(self.allocator, .{
             .document = doc,
             .target = target,
             .event_type = event_type,
+            .from = from,
         }) catch {};
+    }
+
+    /// The boxes of `doc` that layouts have scrolled, and that are where they were before the first of these: the page hears nothing of them. (What it does about a scroll
+    /// may be such a thing itself, a line that is shown and hidden again: it would hear of its own without an end.)
+    fn forgetWhatIsBack(self: *Pending, doc: same_object.Link) void {
+        var i = self.events.items.len;
+        while (i > 0) {
+            i -= 1;
+            // (A read of a place may lay out, and add to these.)
+            const event = self.events.items[i];
+            if (event.document.instance != doc.instance or event.document.generation != doc.generation) continue;
+            const from = event.from orelse continue;
+            const box: Box = .{ .document = event.document, .target = event.target };
+            if (!box.isLive() or !box.isAt(from)) continue;
+            _ = self.events.orderedRemove(i);
+            for (self.completed.items, 0..) |one, k| if (one.document.instance == doc.instance and one.target.eql(event.target)) {
+                _ = self.completed.orderedRemove(k);
+                break;
+            };
+        }
     }
 
     fn appendCompletedUnique(self: *Pending, doc: same_object.Link, target: Target) void {
@@ -175,10 +189,12 @@ pub const Pending = struct {
 // What is scrolled when there is less of it
 // ============================================================================
 //
-// A layout moves a scrolling box back that is scrolled past the end of its contents, and the box hears of that as of any scroll (protocol
-// 6.9 LayoutSource.scrolled). The browsers lay out in every update of the rendering. Crane does when somebody asks for a box, and so what is
-// scrolled in a document waits there with the others who hear of a change at a rendering opportunity and nowhere else
-// (update_the_rendering.zig): the document is laid out in the next one if its layout is not current any more and somebody listens.
+// A layout moves a scrolling box back that is scrolled past the end of its contents, and one whose contents grow above what is seen along
+// with that (CSS Scroll Anchoring 1; GitHub #2249), and the box hears of it as of any scroll (protocol 6.9 LayoutSource.scrolled). The
+// browsers lay out in every update of the rendering. Crane does when somebody asks for a box, and so what is scrolled in a document waits
+// there with the others who hear of a change at a rendering opportunity and nowhere else (update_the_rendering.zig): the document is laid
+// out in the next one if its layout is not current any more. That somebody listens is not asked: what a box is held by is chosen anew in
+// each frame, among what is there then, and a frame that was left out would be seen in where it is scrolled to.
 
 /// Whether something of `document` is scrolled.
 pub fn isScrolled(document: *Instance) bool {
@@ -187,25 +203,22 @@ pub fn isScrolled(document: *Instance) bool {
     return false;
 }
 
-/// Whether a layout of `document` made now may move something back that somebody listens to. Lays nothing out.
-pub fn mayMoveBack(document: *Instance) bool {
-    const state = runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return false;
-    if (state.scrolled.items.len == 0 or @import("html").layout_reads.isCurrent(document)) return false;
-    for (state.scrolled.items) |box| if (box.isOf(document) and box.mayHear()) return true;
-    return false;
+/// Whether a layout of `document` made now may move something that is scrolled. Lays nothing out.
+pub fn mayMove(document: *Instance) bool {
+    return isScrolled(document) and !@import("html").layout_reads.isCurrent(document);
 }
 
-/// Of HTML 8.1.7.3 step 16.2.1, "recalculate styles and update layout for doc", what `mayMoveBack` says there is: its events are those of the
+/// Of HTML 8.1.7.3 step 16.2.1, "recalculate styles and update layout for doc", what `mayMove` says there is: its events are those of the
 /// next update, as the browsers' are.
 pub fn settle(document: *Instance) void {
-    if (!mayMoveBack(document)) return;
+    if (!mayMove(document)) return;
     @import("html").layout_reads.settleScrolls(document);
     const state = runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return;
     var i = state.scrolled.items.len;
     while (i > 0) {
         i -= 1;
         const box = state.scrolled.items[i];
-        if (!box.isLive() or (box.isOf(document) and box.isAtItsOrigin())) _ = state.scrolled.swapRemove(i);
+        if (!box.isLive() or (box.isOf(document) and box.isAt(.{}))) _ = state.scrolled.swapRemove(i);
     }
 }
 
@@ -218,7 +231,7 @@ pub fn queueViewportScroll(document: *Instance) void {
     const doc_link = same_object.Link.to(document);
     state.scrolls +%= 1;
     // Steps 3–4: deduplicated append of (doc, "scroll").
-    state.appendEventUnique(doc_link, .document, .scroll);
+    state.appendEventUnique(doc_link, .document, .scroll, null);
     // Instant viewport scroll completes immediately: record for step 1's
     // scrollend append.
     state.appendCompletedUnique(doc_link, .document);
@@ -235,8 +248,21 @@ pub fn queueTargetScroll(document: *Instance, target: *Instance, completed: bool
     const doc_link = same_object.Link.to(document);
     const target_ref: Target = if (target == document) .document else .{ .other = same_object.Link.to(target) };
     state.scrolls +%= 1;
-    state.appendEventUnique(doc_link, target_ref, .scroll);
+    state.appendEventUnique(doc_link, target_ref, .scroll, null);
     if (completed) state.appendCompletedUnique(doc_link, target_ref);
+    state.appendScrolled(.{ .document = doc_link, .target = target_ref });
+    update_the_rendering.requestFrame(document);
+}
+
+/// A layout scrolled `target`, an element of `document` or the document itself for its viewport, which was at `from`: the end of what it has came
+/// nearer, or what it is held by was moved. As any other scroll, but that the page hears nothing of a box that is back there when it would.
+pub fn queueLayoutScroll(document: *Instance, target: *Instance, from: Point) void {
+    const state = runtime.BrowserScope.ofInstance(document).of(Pending) catch return;
+    const doc_link = same_object.Link.to(document);
+    const target_ref: Target = if (target == document) .document else .{ .other = same_object.Link.to(target) };
+    state.scrolls +%= 1;
+    state.appendEventUnique(doc_link, target_ref, .scroll, from);
+    state.appendCompletedUnique(doc_link, target_ref);
     state.appendScrolled(.{ .document = doc_link, .target = target_ref });
     update_the_rendering.requestFrame(document);
 }
@@ -292,6 +318,7 @@ pub fn runScrollSteps(document: *Instance, frame: update_the_rendering.Frame) vo
     if (state.events.items.len == 0 and state.completed.items.len == 0) return;
 
     const doc_link = same_object.Link.to(document);
+    state.forgetWhatIsBack(doc_link);
 
     // Step 1: For each scrolling box that was scrolled (and completed) in this
     // document:
@@ -308,7 +335,7 @@ pub fn runScrollSteps(document: *Instance, frame: update_the_rendering.Frame) vo
         }
         if (box.document.instance == doc_link.instance and box.document.generation == doc_link.generation and !state.isHeld(box)) {
             _ = state.completed.orderedRemove(ci);
-            state.appendEventUnique(doc_link, box.target, .scrollend);
+            state.appendEventUnique(doc_link, box.target, .scrollend, null);
             continue;
         }
         ci += 1;
@@ -379,16 +406,16 @@ test "Pending deduplicates scroll and scrollend per (document, target)" {
     var fake_doc: Instance = undefined;
     const doc_link: same_object.Link = .{ .instance = &fake_doc, .generation = 1 };
 
-    pending.appendEventUnique(doc_link, .document, .scroll);
-    pending.appendEventUnique(doc_link, .document, .scroll);
+    pending.appendEventUnique(doc_link, .document, .scroll, null);
+    pending.appendEventUnique(doc_link, .document, .scroll, null);
     pending.appendCompletedUnique(doc_link, .document);
     pending.appendCompletedUnique(doc_link, .document);
 
     try std.testing.expectEqual(@as(usize, 1), pending.events.items.len);
     try std.testing.expectEqual(@as(usize, 1), pending.completed.items.len);
 
-    pending.appendEventUnique(doc_link, .document, .scrollend);
-    pending.appendEventUnique(doc_link, .document, .scrollend);
+    pending.appendEventUnique(doc_link, .document, .scrollend, null);
+    pending.appendEventUnique(doc_link, .document, .scrollend, null);
     try std.testing.expectEqual(@as(usize, 2), pending.events.items.len);
     try std.testing.expectEqual(EventType.scroll, pending.events.items[0].event_type);
     try std.testing.expectEqual(EventType.scrollend, pending.events.items[1].event_type);

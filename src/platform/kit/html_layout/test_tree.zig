@@ -108,6 +108,9 @@ pub const TestTree = struct {
     keeps_marks: bool = false,
     /// How often a layout moved a scroll position (LayoutSource.scrolled).
     scrolled_by_layout: u64 = 0,
+    /// What it says of a scroll container (LayoutSource.anchorHints), and how often it was asked.
+    hints: platform.AnchorHints = .{},
+    hints_asked: u64 = 0,
     /// The elements in the top layer, the lowest first (LayoutSource.topLayer).
     top_layer: std.ArrayList(u64) = .empty,
     /// Those that something is animated on that makes a stacking context (LayoutSource.animatedLayers).
@@ -299,6 +302,8 @@ pub const TestTree = struct {
             .styleChanged = styleChangedOf,
             .styleNumber = if (self.numbers) styleNumberOf else null,
             .scrolled = scrolledOf,
+            .anchorHints = hintsOf,
+            .anchorGone = goneOf,
             .heldBack = heldBackOf,
             .topLayer = topLayerOf,
             .animatedLayers = animatedOf,
@@ -611,7 +616,25 @@ pub const TestTree = struct {
         return false;
     }
 
-    fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode) callconv(.c) void {
+    fn hintsOf(context: ?*anyopaque, _: LayoutNode, _: platform.Size, out: *platform.AnchorHints) callconv(.c) void {
+        out.* = of(context).hints;
+        of(context).hints_asked += 1;
+    }
+
+    fn goneOf(context: ?*anyopaque, container: LayoutNode, anchor: LayoutNode) callconv(.c) LayoutNode {
+        const self = of(context);
+        var gone: LayoutNode = .none;
+        var node = anchor;
+        while (node.id != container.id) {
+            const n = self.nodeOf(node) orelse return node;
+            if (n.kind == .element and self.valueOf(n).display.box == .none) gone = node;
+            if (n.parent == 0) return node;
+            node = .{ .id = n.parent };
+        }
+        return gone;
+    }
+
+    fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode, _: platform.Point) callconv(.c) void {
         of(context).scrolled_by_layout += 1;
     }
 
