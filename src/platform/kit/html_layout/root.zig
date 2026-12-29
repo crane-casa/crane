@@ -1801,6 +1801,7 @@ test {
     _ = @import("flex_test.zig");
     _ = @import("table_test.zig");
     _ = @import("grid_test.zig");
+    _ = @import("column_rows_test.zig");
     _ = @import("columns_test.zig");
     _ = @import("sheets_test.zig");
     _ = @import("list_box_test.zig");

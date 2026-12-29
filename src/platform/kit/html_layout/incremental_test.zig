@@ -4201,6 +4201,7 @@ const Fuzz = struct {
         }
         self.asColumns(&s);
         if (self.version == 51) self.asTrimmed(&s);
+        if (self.version == 55 and (s.column_count != 0 or !std.math.isNan(s.column_width))) self.asRows(&s);
         return s;
     }
 
@@ -4261,9 +4262,18 @@ const Fuzz = struct {
         if (self.isCalm() and self.rand.uintLessThan(u8, 4) != 0) self.takeOne(&own.style, &other) else own.style = other;
     }
 
+    /// The columns of three in four containers are in rows, one below the other, or have a height for the only one.
+    fn asRows(self: *Fuzz, s: *LayoutStyle) void {
+        const r = self.rand;
+        s.column_height = if (r.boolean()) std.math.nan(f64) else @floatFromInt(r.uintLessThan(u32, 60));
+        s.columns_wrap = if (r.uintLessThan(u8, 2) == 0) r.boolean() else !std.math.isNan(s.column_height);
+        if (r.boolean()) s.row_gap = self.amount(20);
+    }
+
     /// One thing in `s` is another one that says where columns are, or what is in them.
     fn changeColumns(self: *Fuzz, s: *LayoutStyle) void {
         const r = self.rand;
+        if (self.version == 55 and r.uintLessThan(u8, 4) == 0) return self.asRows(s);
         switch (r.uintLessThan(u8, 12)) {
             0 => s.column_count = r.uintLessThan(u32, 5),
             1 => s.column_width = if (r.boolean()) std.math.nan(f64) else @floatFromInt(20 + r.uintLessThan(u32, 90)),
@@ -6714,6 +6724,11 @@ test "a fuzz round that once differed (version 33): what a moved box with no wid
 test "fuzz (version 4, with lines beside floats): what stands on them reaches down to floats further down, or no more: every box is where the whole layout has it (GitHub #1866)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1866);
     for (0..90) |n| try fuzzRoundWith(prng.random().int(u64), 4, .{ .lines = true, .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
+}
+
+test "fuzz (version 55): rows of columns, one below the other, in one another and with boxes across them: every box has its pieces where the whole layout has them (GitHub #1602)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1602);
+    for (0..60) |n| try fuzzRoundWith(prng.random().int(u64), 55, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
 test "fuzz (version 51): boxes whose first or last line ends with its letters, in one another, in columns, beside floats and across: every box is where the whole layout has it (GitHub #1495)" {

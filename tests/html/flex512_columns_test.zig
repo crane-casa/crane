@@ -95,3 +95,26 @@ test "a transformed box in several columns is moved as one, whatever was asked o
 test "a book that is read a page at a time: columns as wide as the box, which is scrolled from one to the next" {
     try helpers.onFreshThread(turned);
 }
+
+// (Chrome 160, but for the last row: it has `3 / 1em` there, which says nothing of the `nowrap` that is said too. A shorthand that cannot say all that is said is
+// serialized as nothing, CSSOM 6.7.2. Firefox 162 and Safari 27.3 know neither property, and have the three in one column, 150 high.)
+fn below() !void {
+    try check("columnsBelow()",
+        \\as it comes: 110 | 0,60,100,25 + 100,60,100,25 | d | auto
+        \\nowrap: 50 | 200,0,100,50 | none | nowrap
+        \\columns again: 110 | 0,60,100,25 + 100,60,100,25 | d | auto
+        \\a gap of 20: 120 | 0,70,100,25 + 100,70,100,25 | null | auto
+        \\columns of 30: 130 | 100,60,100,20 + 0,100,100,15 + 100,100,100,15 | d | auto
+        \\of no height: 75 | 100,25,100,50 | d | auto
+        \\the box has one: 50 | 200,0,100,50 | none | auto
+        \\wrap: 50 | 0,70,100,25 + 100,70,100,25 | none | wrap
+        \\a height alone: 220 | 0,120,200,20 + 0,160,200,30 | null | auto
+        \\true true false true
+        \\3 / 1em ; auto
+        \\ ; nowrap
+    );
+}
+
+test "columns that have no room beside the others stand in a row below them, and what is said of that is another thing by script (GitHub #1602)" {
+    try helpers.onFreshThread(below);
+}
