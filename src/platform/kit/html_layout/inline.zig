@@ -637,17 +637,6 @@ pub const Collector = struct {
                     continue;
                 }
                 if (is_newline or first == ' ' or first == '\t' or first == 0x0c) {
-                    // (No letter of ASCII is as wide as one of Chinese.)
-                    if (i != 0 and (data[i - 1] >= 0x80 or read.starts != null) and style.white_space_collapse == .collapse) if (unbroken(&read, i)) |end| {
-                        // What comes behind it stands right behind what is before it.
-                        if (it.start != null) try self.wordEnds(&it, data, i, false, 0);
-                        if (it.stands) {
-                            self.last = it.ended;
-                            self.around = box.parent;
-                        }
-                        i = end;
-                        continue;
-                    };
                     // (Under `line-break: anywhere` a line may end before a space that takes up room too, CSS Text 3 5.2.)
                     if (it.start != null) try self.wordEnds(&it, data, i, wrap and rules.strictness == .anywhere and spaces_as_letters, 0);
                     if (!collapse) {
@@ -741,14 +730,6 @@ pub const Collector = struct {
             self.last = it.ended;
             self.around = box.parent;
         }
-    }
-
-    /// `line_breaks.unbroken` at `at` of what is shown, by the letters that are written: "text-transform" comes after that (CSS Text 3 2.1.2).
-    noinline fn unbroken(read: *const text_metrics.Text, at: usize) ?usize {
-        const starts = read.starts orelse return line_breaks.unbroken(read.own, at);
-        const from = read.ownOffset(at);
-        if (from == 0 or read.own[from - 1] < 0x80) return null;
-        return starts[line_breaks.unbroken(read.own, from) orelse return null] - read.base;
     }
 
     /// "overflow-wrap ... may be broken ... between the last character of a word and the first space of a sequence of preserved spaces" that takes up room.
@@ -2065,7 +2046,8 @@ const Breaker = struct {
     /// `text-wrap-style: balance` and `pretty` (CSS Text 4 5.3): the lines are made as ever, and where they are not as asked, made again with less room, until that is the least (or
     /// the most) that leaves as many of them.
     ///
-    /// `balance` is Blink's and Gecko's (ParagraphLineBreaker::AttemptParagraphBalancing, nsBlockFrame's BalanceInlineLayout: a search for the narrowest box with as many lines);
+    /// `balance` is that of Blink's ParagraphLineBreaker (core/layout/inline/paragraph_line_breaker.cc at bb236b6ee, BSD-3-Clause, THIRD_PARTY_NOTICES.md), a search for the narrowest box with as many
+    /// lines, and so is Gecko's (nsBlockFrame's BalanceInlineLayout);
     /// WebKit's InlineContentConstrainer weighs every way to break them. For `pretty` Blink weighs the last four lines and WebKit all of a paragraph; Firefox 162 has it as `auto`.
     /// Here one line at the end gives a word away, or two, whichever leaves the least room empty: what is above stays where it was. (Read for the design; no code taken.)
     noinline fn choose(self: *Breaker, pieces: []Piece, how: LayoutStyle.TextWrapStyle) Allocator.Error!void {

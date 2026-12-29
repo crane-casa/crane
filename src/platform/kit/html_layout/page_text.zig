@@ -1371,7 +1371,7 @@ pub const Drawn = struct {
 };
 
 /// Where the lines of blocks are cut off for a "…": those that are longer than their block (CSS Overflow 4 5.1, `text-overflow`: "may change which characters are visible ... has no effect on
-/// layout"), and the last one of those that a block shows (`-webkit-line-clamp`). Which letters stay, and where the "…" is, is Blink's way (line_truncator.cc, read for the rule): those that end
+/// layout"), and the last one of those that a block shows (`-webkit-line-clamp`). Which letters stay, and where the "…" is, is Blink's way (core/layout/inline/line_truncator.cc at 44c84fe2e, BSD-3-Clause, THIRD_PARTY_NOTICES.md): those that end
 /// before the block does less the "…", but always the first one of the line; and of an inline-block or a picture all or nothing.
 pub const Cuts = struct {
     asked: Asked,
@@ -1695,11 +1695,12 @@ pub const Cuts = struct {
 };
 
 /// Cuts off `line` of `text` where it is longer than from `from` to `to`, so that `words` have room behind what is left of it (`text-overflow` of a field, CSS UI 4 5.2): where they begin then. Null where it is
-/// not longer, or no letter has room beside them.
+/// not longer, or no letter has room beside them, or it begins before that: who scrolls a field wants to read its end (Chrome 160, Firefox 162 and Safari 27.3).
 pub fn cutLine(line: *Line, text: Text, style: *const LayoutStyle, words: []const u8, from: f64, to: f64) ?f64 {
     const is_rtl = style.direction == .rtl;
     const hair = 1.0 / 64.0;
     if ((if (is_rtl) to - line.left else line.right - from) <= to - from + hair) return null;
+    if (if (is_rtl) line.right > to + hair else line.left < from - hair) return null;
     const wide = Font.of(style).width(words);
     var letters = lettersOf(line, style, text);
     var kept: ?Line = null;

@@ -1,5 +1,5 @@
-//! The marks of Arabic that stand on its letters: in which order they are put there (UTR #53, "Unicode Arabic Mark Rendering"; the classes are those of UnicodeData.txt 18.0.0). HarfBuzz has the same
-//! (`reorder_marks_arabic`, hb-ot-shaper-arabic.cc, read for the rule; no code taken), and with it Chrome and Firefox.
+//! The marks of Arabic that stand on its letters: in which order they are put there (UTR #53, "Unicode Arabic Mark Rendering"; the classes are those of UnicodeData.txt 18.0.0). So Chrome and Firefox have it, by
+//! HarfBuzz, whose rule this follows: `reorder_marks_arabic`, src/hb-ot-shaper-arabic.cc at a51c49678, under HarfBuzz's own notice (THIRD_PARTY_NOTICES.md).
 
 const std = @import("std");
 

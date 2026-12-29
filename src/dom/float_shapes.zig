@@ -20,21 +20,14 @@ const Row = platform.ShapeRow;
 /// The number of `style`'s shape for the layout (LayoutStyle.float_shape), of what it says; 0 for one that lines go around as they do around any box.
 pub fn numberOf(allocator: Allocator, style: *const ComputedStyle) Allocator.Error!u32 {
     const value = style.get(.shape_outside);
-    if (value != .shape and !isImage(value)) return 0;
+    // (A picture is none yet: what makes its pixels comes with the picture of a page, GitHub #717.)
+    if (value != .shape) return 0;
     var said: std.ArrayList(u8) = .empty;
     defer said.deinit(allocator);
     try css.properties.serializeValue(.shape_outside, value, &said, allocator);
     try said.append(allocator, ' ');
     try css.properties.serializeValue(.shape_margin, style.get(.shape_margin), &said, allocator);
-    if (value != .shape) try css.properties.serializeValue(.shape_image_threshold, style.get(.shape_image_threshold), &said, allocator);
     return @truncate(std.hash.Wyhash.hash(0, said.items) | 1);
-}
-
-fn isImage(value: css.style_values.Value) bool {
-    return switch (css.image_values.view(value) orelse return false) {
-        .none, .other => false,
-        else => true,
-    };
 }
 
 /// The address of the picture that `style` has as a shape; null for one that is none, or a gradient.
