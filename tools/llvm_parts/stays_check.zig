@@ -56,6 +56,7 @@ const main_text =
     \\    const word = other.words[other.count() % other.words.len];
     \\    std.debug.print("{s} {d} {d}\n", .{ word, other.twice(u32, 21), other.least(&.{ 3, 1, 2 }) catch 0 });
     \\    std.debug.print("{s}\n", .{other.told(other.count())});
+    \\    for (0..3) |n| std.debug.print("{t}\n", .{other.next(n) orelse continue});
     \\}
     \\
 ;
@@ -91,6 +92,15 @@ const other_text =
     \\    return std.fmt.bufPrint(&text, "{t} {d} {d} {d:.1}", .{ kindOf(n), pair.a + pair.b, @src().line, scale }) catch "";
     \\}
     \\const scale: f64 = 1.5;
+    \\const Item = struct { a: u64 = 1, b: u64 = 2, c: u8 = 3 };
+    \\const Next = union(enum) { item: Item, ended, overrun };
+    \\pub noinline fn next(n: usize) ?Next {
+    \\    return switch (n) {
+    \\        0 => .ended,
+    \\        1 => .overrun,
+    \\        else => null,
+    \\    };
+    \\}
     \\
 ;
 
@@ -112,6 +122,7 @@ const edits = [_]Edit{
     .{ .said = "a function that says its line, one line further down", .other = "\n" ++ other_text, .changed = parts / 2 },
     .{ .said = "another first value of a variable", .other = changed(other_text, ".{ .a = 4 }", ".{ .a = 5 }"), .changed = parts / 2 },
     .{ .said = "a member more in a structure", .other = changed(other_text, "b: u32 = 3 }", "b: u32 = 3, c: u64 = 1 }"), .changed = parts / 2 },
+    .{ .said = "a union whose largest member is a smaller one", .other = changed(other_text, "union(enum) { item: Item,", "union(enum) { items: []const Item,"), .changed = parts / 2 },
     .{ .said = "another number behind the point", .other = changed(other_text, "f64 = 1.5", "f64 = 2.5"), .changed = parts / 2 },
     .{ .said = "a function that may be copied into its callers", .other = changed(other_text, "pub noinline fn count", "pub fn count"), .changed = parts / 2 },
     .{ .said = "one that is called as C calls", .other = changed(other_text, "fn kindOf(n: usize) Kind {", "fn kindOf(n: usize) callconv(.c) Kind {"), .changed = parts / 2 },
