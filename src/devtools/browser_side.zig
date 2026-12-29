@@ -1014,6 +1014,8 @@ pub const MessageTask = struct {
     allocator: Allocator,
     /// Until the message runs or is dropped.
     departs: Departure = .{},
+    /// It asks nothing of the page, and may run between two steps of a script of it, for which nothing changes meanwhile.
+    is_beside: bool = false,
 
     pub fn post(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
         if (side.remote) |remote| return remote.message(session, .in_order, raw);
@@ -1029,6 +1031,7 @@ pub const MessageTask = struct {
     pub fn postBesideDialogs(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
         if (side.remote) |remote| return remote.message(session, .beside_dialogs, raw);
         const task = try make(side, session, raw);
+        task.is_beside = true;
         if (!host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, isAttached)) return error.BrowserGone;
     }
 
@@ -1071,12 +1074,14 @@ pub const MessageTask = struct {
     }
 
     fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
-        _ = browser;
         const task: *MessageTask = @ptrCast(@alignCast(context.?));
         defer drop(context);
         task.departs.end();
         // Its tab closing: dropped, as the session's detach will be (GH #130).
         if (task.session.closing.load(.acquire)) return;
+        // What another page had written to localStorage before the client sent this is there, where no task of the page has come to it as
+        // well: at a breakpoint, and in the pauses of a page whose processor is slowed down for a client (GitHub #2204).
+        if (!task.is_beside) @import("dom").storage_events.hearNow(browser.scope);
         if (task.session.attached) task.session.handleMessage(task.raw);
     }
 
@@ -1350,7 +1355,7 @@ pub fn uninstallAndWait(side: *BrowserSide) void {
 /// discards it later.
 pub fn uninstallAndWaitAborting(side: *BrowserSide, abort_after_ms: u32, kept: ?*PageSession, leaves: ?*const std.atomic.Value(bool)) void {
     // Its process ends, and all that listened with it: nothing to wait for.
-    if (side.remote) |remote| return remote.end();
+    if (side.remote) |remote| return remote.leave();
     // Its thread runs on in its page, and has the record for as long as the process lives (`free` is after `uninstall`).
     defer if (side.host.leaveBehindIfStuck()) {
         _ = side.retain();

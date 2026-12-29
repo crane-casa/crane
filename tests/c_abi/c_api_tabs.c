@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 /* The tab `id` in a fresh crane_tab_list: its index, or -1. */
 static long listed(crane_browser_t *b, crane_tab_id id, size_t *count_out, crane_tab_info_t *copy) {
@@ -256,6 +257,60 @@ static crane_status eval_with(crane_browser_t *b, crane_tab_id tab, const char *
         snprintf(json, json_len, "%s%s", result.exception ? "EXCEPTION " : "", result.json ? result.json : "(null)");
     crane_evaluate_result_free(&result);
     return status;
+}
+
+/* The server has been asked `count` times; false where that has not come after 60 s. */
+static bool server_was_asked(crane_c_server *server, size_t count) {
+    const struct timespec millisecond = {.tv_nsec = 1000000};
+    for (int left = 60000; left > 0; left--) {
+        if (crane_c_server_requests(server) >= count) return true;
+        nanosleep(&millisecond, NULL);
+    }
+    return false;
+}
+
+/* A script that runs on has its Browser's thread, and every call that waits
+ * for that thread waits for the script: crane_tab_stop_script ends it, and
+ * the tab goes on (GitHub #2149). */
+CRANE_C_CASE(tabs_stop_script) {
+    crane_browser_options_t options = crane_c_options();
+    crane_browser_t *b = NULL;
+    CHECK_OK(crane_c_browser(t, &options, &b));
+    crane_c_server *server = crane_c_serve(t);
+    CHECK(server != NULL);
+    char url[128], json[512];
+    crane_tab_id tab = 0;
+    CHECK_OK(crane_c_open(b, crane_c_server_url(server, "/page", url, sizeof url), &tab));
+    /* What it asks the server for says that it runs. What it has done by then
+     * is done: the page has its variable, and its timer comes. */
+    const char *const runs_on[] = {
+        "globalThis.said = 'began'; setTimeout(() => { said += ', and its timer came'; });"
+        " { const asks = new XMLHttpRequest(); asks.open('GET', '/a', false); asks.send(); while (true); }",
+        "globalThis.said = 'began'; setTimeout(() => { said += ', and its timer came'; });"
+        " { const asks = new XMLHttpRequest(); asks.open('GET', '/hang', false); asks.send(); }",
+    };
+    crane_evaluate_options_t short_wait = {.struct_size = sizeof short_wait, .timeout_ms = 100};
+    for (size_t i = 0; i < sizeof runs_on / sizeof runs_on[0]; i++) {
+        size_t asked = crane_c_server_requests(server);
+        CHECK_STATUS(eval_with(b, tab, runs_on[i], &short_wait, json, sizeof json), CRANE_ERR_TIMEOUT);
+        CHECK(server_was_asked(server, asked + 1));
+        CHECK_OK(crane_tab_stop_script(b, tab));
+        CHECK_OK(crane_c_eval(b, tab, "new Promise((done) => setTimeout(() => done(said)))", CRANE_EVAL_AWAIT_PROMISE, json, sizeof json));
+        CHECK_STR(json, "{\"type\":\"string\",\"value\":\"began, and its timer came\"}");
+    }
+    /* Where nothing runs nothing is stopped, not what comes next either; and
+     * so it is where the tab is gone, or was never there. */
+    CHECK_OK(crane_tab_stop_script(b, tab));
+    CHECK_EVAL(b, tab, "document.title", "{\"type\":\"string\",\"value\":\"page\"}");
+    crane_tab_id gone = 0;
+    CHECK_OK(crane_c_open(b, NULL, &gone));
+    CHECK_OK(crane_tab_close(b, gone, false));
+    CHECK_OK(crane_tab_stop_script(b, gone));
+    CHECK_OK(crane_tab_stop_script(b, UINT64_MAX));
+    CHECK_EVAL(b, tab, "6 * 7", "{\"type\":\"number\",\"value\":42}");
+    CHECK_STATUS(crane_tab_stop_script(NULL, tab), CRANE_ERR_INVALID_ARGUMENT);
+    CHECK_STATUS(crane_tab_stop_script(b, 0), CRANE_ERR_INVALID_ARGUMENT);
+    return 0;
 }
 
 CRANE_C_CASE(tabs_evaluate_with_options) {

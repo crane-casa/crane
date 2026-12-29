@@ -67,6 +67,11 @@ pub const ResponseSteps = struct {
     body_used: ?*const fn (response_object: *runtime.Instance) anyerror!bool = null,
     body_consume: ?*const fn (response_object: *runtime.Instance, method: BodyMethod) anyerror!runtime.JSValue = null,
     body_text_stream: ?*const fn (response_object: *runtime.Instance) anyerror!*runtime.Instance = null,
+    /// "If this is unusable, then throw a TypeError", with no stream made to find out.
+    body_check: ?*const fn (response_object: *runtime.Instance) error{TypeError}!void = null,
+    /// `body_consume` in the call itself, where all of the body is here and script has not asked for its stream: its bytes, OWNED
+    /// (`allocator`). Null where there is something to wait for, or to fail with.
+    body_take_now: ?*const fn (response_object: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?[]u8 = null,
 };
 
 var request_steps: Hook(?RequestSteps) = .init(null);
@@ -173,6 +178,20 @@ pub fn responseBodyConsume(response_object: *runtime.Instance, method: BodyMetho
     const steps = response_steps.get() orelse return error.InvalidState;
     const step = steps.body_consume orelse return error.InvalidState;
     return step(response_object, method);
+}
+
+/// Whether `response_object`'s body can be read (`ResponseSteps.body_check`).
+pub fn checkResponseBody(response_object: *runtime.Instance) error{TypeError}!void {
+    const steps = response_steps.get() orelse return;
+    const step = steps.body_check orelse return;
+    return step(response_object);
+}
+
+/// All of `response_object`'s body, read now (`ResponseSteps.body_take_now`).
+pub fn takeResponseBodyNow(response_object: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?[]u8 {
+    const steps = response_steps.get() orelse return null;
+    const step = steps.body_take_now orelse return null;
+    return step(response_object, allocator);
 }
 
 /// Body mixin: `Request.textStream()`.

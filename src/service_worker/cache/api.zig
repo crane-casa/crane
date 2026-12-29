@@ -742,8 +742,20 @@ pub fn put(cache_object: *runtime.Instance, handle: CacheHandle, request: Reques
     if (isOpaque(inner) and keptOf(inner).body != null) {
         try InternalBodyRead.start(op, 0, keptOf(inner).body.?);
     } else if (inner.body != null) {
-        const read = try interfaces.Response.call_arrayBuffer(response);
-        try op.readBody(read, 0);
+        // Bytes that are all here are read now, and the batch is on its way as
+        // this returns: what a page puts as it goes is kept, whose realm has no
+        // task left to read them in. All three browsers hand such a body over in
+        // the call: Blink drains it as a blob (core/fetch/fetch_data_loader.cc
+        // FetchDataLoaderAsBlobHandle::Start), WebKit gives consumeBody() to
+        // batchPutOperation (Modules/cache/DOMCache.cpp put), Gecko's actor sends
+        // its stream (dom/cache/Cache.cpp Put).
+        if (try dom.fetch_objects.takeResponseBodyNow(response, op.allocator)) |bytes| {
+            op.slots[0].read = true;
+            op.slots[0].response.?.body = bytes;
+        } else {
+            const read = try interfaces.Response.call_arrayBuffer(response);
+            try op.readBody(read, 0);
+        }
     } else {
         op.slots[0].read = true;
         op.slots[0].response.?.body = null;
@@ -768,10 +780,7 @@ fn putOpOf(realm: runtime.Context, handle: CacheHandle, request: RequestInfo, re
     // 7. Vary: *.
     if (try varyHasStar(allocator, inner)) return error.TypeError;
     // 8. A body that is disturbed or locked.
-    if (try interfaces.Response.get_bodyUsed(response)) return error.TypeError;
-    if (try interfaces.Response.get_body(response)) |stream| {
-        if (try interfaces.ReadableStream.get_locked(stream)) return error.TypeError;
-    }
+    try dom.fetch_objects.checkResponseBody(response);
     // 9. clonedResponse.
     var stored_response = try storedResponseOf(allocator, inner);
     errdefer stored_response.deinit(allocator);
@@ -1107,6 +1116,8 @@ const InternalBodyRead = struct {
 
     fn start(op: *PutOp, index: usize, body: *fetch.internal.Body) !void {
         const pipe = body.pipe orelse return op.bodyBytes(index, body.getBytes());
+        // All of it is here: no task is waited for (`put`).
+        if (pipe.state == .closed) return op.bodyBytes(index, pipe.buffered.items);
         const branch = try pipe.tee();
         const self = op.allocator.create(InternalBodyRead) catch |err| {
             branch.release();
