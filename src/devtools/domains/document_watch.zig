@@ -76,7 +76,7 @@ pub fn watch(session: *PageSession, on: std.EnumSet(What)) std.mem.Allocator.Err
 
 /// page.zig: the session's tab loads nothing any more.
 pub fn stoppedLoading(session: *PageSession) void {
-    const state = &session.states.Crane;
+    const state = &session.states.Crane.watch;
     if (!state.tells_loaded) return;
     state.tells_loaded = false;
     session.emit(Loaded, .{});

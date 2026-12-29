@@ -114,7 +114,7 @@ fn enumParam(session: *PageSession, comptime E: type, params: std.json.Value, ke
 /// `Crane._craneTellLoaded`.
 fn tellLoaded(session: *PageSession) []const u8 {
     const loads = page_domain.isLoading(session, session.tab);
-    session.states.Crane.tells_loaded = loads;
+    session.states.Crane.watch.tells_loaded = loads;
     return if (loads) "{\"loading\":true}" else "{\"loading\":false}";
 }
 
