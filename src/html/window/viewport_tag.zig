@@ -116,8 +116,8 @@ pub const Tag = struct {
         return if (number < 0) null else std.math.clamp(number, 0.1, 10);
     }
 
-    /// 7 "Constraining procedure", on a device of the size `device`.
-    pub fn layout(self: Tag, device: Size) Layout {
+    /// 7 "Constraining procedure", on a device of the size `device`. `contents`: how wide the page is that is laid out so, 0 while it is not.
+    pub fn layout(self: Tag, device: Size, contents: f64) Layout {
         // The largest scale is never less than the least; but a least one that is said is no more than the usual largest where none is.
         const said_least = self.minimum_scale orelse least_scale;
         const most = if (self.maximum_scale) |said| @max(said, said_least) else most_scale;
@@ -144,8 +144,10 @@ pub const Tag = struct {
         else
             device;
 
-        // The scale that shows the page's whole width, where the tag gives none; and where the user may not change it, its height too.
-        const fits = if (laid.width > 0) device.width / laid.width else 1;
+        // The scale that shows the page's whole width, where the tag gives none, with what is on it beside what it is laid out at; and where the user may not change it, the height of that
+        // alone. So Chrome 160 answers (tests/devtools/sel667_phone_contents_test.zig).
+        const whole = if (self.user_scalable) @max(laid.width, contents) else laid.width;
+        const fits = if (whole > 0) device.width / whole else 1;
         const fits_all = @max(fits, if (laid.height > 0) device.height / laid.height else 1);
         const scale = given orelse std.math.clamp(if (self.user_scalable) fits else fits_all, least, most);
         return .{ .width = laid.width, .height = laid.height, .scale = scale };
@@ -159,6 +161,8 @@ pub const Phone = struct {
     tag: Tag = .{},
     /// The scale that the page is shown at: VisualViewport's `scale`.
     scale: f64 = 1,
+    /// How wide the page is as far as a frame has laid it out (`contentsMoved`).
+    contents: f64 = 0,
 
     /// The visual viewport's size, in the page's pixels.
     pub fn visual(self: Phone) Size {
@@ -166,7 +170,7 @@ pub const Phone = struct {
     }
 
     fn layOut(self: *Phone) ViewportSize {
-        const layout = self.tag.layout(.{ .width = @floatFromInt(self.device.width), .height = @floatFromInt(self.device.height) });
+        const layout = self.tag.layout(.{ .width = @floatFromInt(self.device.width), .height = @floatFromInt(self.device.height) }, self.contents);
         self.scale = layout.scale;
         return .{ .width = @intFromFloat(@min(layout.width, max_side)), .height = @intFromFloat(@min(layout.height, max_side)) };
     }
@@ -184,6 +188,7 @@ pub fn emulate(traversable: *BrowsingContext, device: ViewportSize) void {
 pub fn shows(traversable: *BrowsingContext, document: ?InstancePtr) void {
     const phone = if (traversable.phone) |*phone| phone else return;
     phone.tag = if (document) |shown| lastOf(shown) else .{};
+    phone.contents = 0;
     traversable.viewport_override = phone.layOut();
 }
 
@@ -194,12 +199,35 @@ pub fn processed(traversable: *BrowsingContext, document: InstancePtr, content: 
     if (traversable.getActiveDocument() != document) return;
     phone.tag = .parse(content);
     const before = traversable.viewport_override;
-    const after = phone.layOut();
+    // (How wide the contents are is known of the page as it was laid out: of another width they are looked at with the next frame.)
+    const contents = phone.contents;
+    phone.contents = 0;
+    var after = phone.layOut();
+    if (before) |b| if (b.width == after.width) {
+        phone.contents = contents;
+        after = phone.layOut();
+    };
     traversable.viewport_override = after;
     // The layout's, the media queries' and the style's answers are of another size, and the page hears of it with its next frame.
     traversable.layoutInputsMoved();
     if (before) |b| if (b.width == after.width and b.height == after.height) return;
     dom.update_the_rendering.requestFrame(@ptrCast(@alignCast(document)));
+}
+
+/// The phone that `traversable` emulates, where the scale that it shows its page at goes by how wide the contents of that are: it is as small as makes all of them fit, which may be wider than
+/// what the page is laid out at - one for a desk without a tag, or a menu that waits beside the page. A tag that says a scale, or that nobody may change it, says all.
+pub fn goesByContents(traversable: *BrowsingContext) ?*Phone {
+    const phone = if (traversable.phone) |*phone| phone else return null;
+    return if (traversable.parent == null and phone.tag.initial_scale == null and phone.tag.user_scalable) phone else null;
+}
+
+/// Its page, laid out for a frame, is `contents` pixels wide. Whether it is shown at another scale from now on, which the visual viewport hears of with the next frame.
+pub fn contentsMoved(phone: *Phone, contents: f64) bool {
+    if (contents == phone.contents) return false;
+    phone.contents = contents;
+    const before = phone.scale;
+    _ = phone.layOut();
+    return phone.scale != before;
 }
 
 /// What the last viewport tag of `document`, in the order of the tree, says.
