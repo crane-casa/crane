@@ -11,6 +11,7 @@
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -21,8 +22,12 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
 
 #define MAX_OWNED 8
 
@@ -154,6 +159,70 @@ crane_status crane_c_open(crane_browser_t *b, const char *url, crane_tab_id *out
     crane_status status = crane_tab_create(b, NULL, false, out);
     if (status != CRANE_OK || url == NULL) return status;
     return crane_tab_navigate(b, *out, url, CRANE_READY_COMPLETE, NULL);
+}
+
+/* ---- Processes --------------------------------------------------------- */
+
+#ifdef __APPLE__
+
+static size_t living_children(pid_t *pids, size_t most) {
+    const int count = proc_listchildpids(getpid(), pids, (int)(most * sizeof *pids));
+    return count < 0 ? 0 : (size_t)count;
+}
+
+static void program_of(pid_t pid, char *path, size_t path_len) {
+    if (proc_pidpath(pid, path, (uint32_t)path_len) <= 0) path[0] = '\0';
+}
+
+#else
+
+static size_t living_children(pid_t *pids, size_t most) {
+    size_t count = 0;
+    DIR *all = opendir("/proc");
+    if (all == NULL) return 0;
+    for (struct dirent *entry; count < most && (entry = readdir(all)) != NULL;) {
+        const long pid = strtol(entry->d_name, NULL, 10);
+        if (pid <= 0) continue;
+        char path[64], text[512];
+        snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+        FILE *file = fopen(path, "r");
+        if (file == NULL) continue;
+        text[fread(text, 1, sizeof text - 1, file)] = '\0';
+        fclose(file);
+        /* proc_pid_stat(5): "<pid> (<name>) <state> <parent> ...", and a name may hold anything. */
+        const char *behind = strrchr(text, ')');
+        int parent = 0;
+        if (behind != NULL && sscanf(behind + 1, " %*c %d", &parent) == 1 && parent == getpid())
+            pids[count++] = (pid_t)pid;
+    }
+    closedir(all);
+    return count;
+}
+
+static void program_of(pid_t pid, char *path, size_t path_len) {
+    char link[64];
+    snprintf(link, sizeof link, "/proc/%ld/exe", (long)pid);
+    const ssize_t len = readlink(link, path, path_len - 1);
+    path[len < 0 ? 0 : len] = '\0';
+}
+
+#endif
+
+bool crane_c_has_child(char *which, size_t which_len) {
+    int status = 0;
+    const pid_t ended = waitpid(-1, &status, WNOHANG);
+    if (ended == -1 && errno == ECHILD) return false;
+    pid_t pids[16];
+    const size_t count = ended == 0 ? living_children(pids, sizeof pids / sizeof pids[0]) : 0;
+    for (size_t i = 0; i < count; i++) {
+        char program[PATH_MAX];
+        program_of(pids[i], program, sizeof program);
+        snprintf(which, which_len, "%ld, %s", (long)pids[i], program[0] != '\0' ? program : "whose program the system does not say");
+        return true;
+    }
+    if (ended > 0) snprintf(which, which_len, "%ld, which has ended", (long)ended);
+    else snprintf(which, which_len, "one that the system does not list");
+    return true;
 }
 
 /* ---- Events ------------------------------------------------------------ */

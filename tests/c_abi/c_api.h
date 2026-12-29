@@ -144,6 +144,12 @@ crane_status crane_c_eval(crane_browser_t *b, crane_tab_id tab, const char *sour
 /* A new tab at `url` (NULL: about:blank) that has loaded (CRANE_READY_COMPLETE). */
 crane_status crane_c_open(crane_browser_t *b, const char *url, crane_tab_id *out);
 
+/* ---- Processes --------------------------------------------------------- */
+
+/* Whether this process has started one that lives, or that has ended and that
+ * nobody has waited for: `which` says which. */
+bool crane_c_has_child(char *which, size_t which_len);
+
 /* ---- Events ------------------------------------------------------------ */
 
 typedef struct {
