@@ -39,6 +39,7 @@ const Stand = struct {
     host: *BrowserHost,
     log: *const Log,
     pauses: Pauses,
+    has_begun: std.Io.Event = .unset,
     goes_on: std.Io.Event = .unset,
     has_paused: std.Io.Event = .unset,
     ends: std.Io.Event = .unset,
@@ -47,6 +48,7 @@ const Stand = struct {
 
     fn run(context: ?*anyopaque, _: *Browser) void {
         const self: *Stand = @ptrCast(@alignCast(context.?));
+        self.has_begun.set(testing.io);
         self.goes_on.waitUncancelable(testing.io);
         switch (self.pauses) {
             .never => {},
@@ -84,6 +86,8 @@ test "a message that has run ahead of its turn leaves it to none that comes late
         var later: Named = .{ .log = &log, .name = "later" };
         var stand: Stand = .{ .host = host, .log = &log, .pauses = pauses };
         try testing.expect(host.post(&stand, Stand.run, Named.drop));
+        // (What comes from here on is the loop's to take when that is over, and none of it what the loop takes with it.)
+        stand.has_begun.waitUncancelable(testing.io);
         // (One that a dialog does not hold up, for the pause in one.)
         try testing.expect(host.postSessionMessageBesideDialogs(&first, Named.run, Named.drop));
         if (pauses == .never) try testing.expect(host.postSessionMessageUrgent(&navigation, Named.run, Named.drop));
