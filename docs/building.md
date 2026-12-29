@@ -90,6 +90,8 @@ zig build build-cost -j2 -- --build=crane --against=docs/research/compile-figure
 
 It fails at 12 GB (`--limit=<bytes>` for another limit), and when the build holds a tenth more than in the last record of the same build, system and `-j` in the file. `--history=<file> --commit=<sha>` adds its own record. [`docs/research/compile-figures.jsonl`](research/compile-figures.jsonl) has the builds of commit `2b527ac0d`, from before the work on [#1453](https://github.com/crane-casa/crane/issues/1453), and those since.
 
+Tests that run while a build goes on are no part of that figure, and the limit is not for them (GitHub #2160). How much they hold depends on how many run beside each other, one for each core, and on which of the large ones meet. The tool says it in lines of its own: what the tests held at the build's worst moment, and at their own.
+
 ### The C libraries, sixteen files at a time
 
 What the compiler does for a small C file is mostly to read the headers. So the files of BoringSSL, mbedTLS, curl, libwebp and dav1d are compiled in units: a file that includes sixteen of them is compiled as one (`inUnits` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig)). In a release the functions of a unit are copied into each other as well, which file by file they are not. Some files stand alone, in a list beside each library: a file that gives a name of its own to another thing than a file before it, and one that says to the system's headers what it wants of them, by a macro before the first one.
