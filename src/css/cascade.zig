@@ -1977,11 +1977,12 @@ const Builder = struct {
     fn computeCustom(self: *Builder, i: usize) Allocator.Error!?*custom_mod.Text {
         const state = self.custom_states.items[i];
         const name = state.name.bytes;
-        var excluded = Exclusions{};
+        var rolled: RolledBack = .{};
+        defer rolled.deinit(self.ctx.allocator);
         var position = state.first;
         while (position < state.end) : (position += 1) {
             const c = self.custom_candidates[position];
-            if (excluded.excludesSource(c.source, c.decl.important)) continue;
+            if (rolled.takesOut(c.source, c.decl.important)) continue;
             self.noteCustomCandidate(c, name);
             var note: @import("math_values.zig").UnavailableNote = .{};
             const outer = self.ctx.container;
@@ -2041,10 +2042,10 @@ const Builder = struct {
                 .unset => return retained(self.defaultCustom(name)),
                 .revert => {
                     if (c.source.origin == .user_agent) return retained(self.defaultCustom(name));
-                    excluded.revert_class_at_least = @min(excluded.revert_class_at_least, c.source.origin.revertClass());
+                    rolled.revert(c.source);
                 },
-                .revert_layer => excluded.addLevel(c.source.*, c.decl.important),
-                .revert_rule => excluded.addRule(c.source),
+                .revert_layer => rolled.revertLayer(c.source, c.decl.important),
+                .revert_rule => try rolled.revertRule(self.ctx.allocator, c.source, c.decl.important),
             }
         }
         // No declaration left: the default.
@@ -2587,17 +2588,20 @@ const Builder = struct {
     /// `l` - its cascaded value through `revert` and `revert-layer`, or its
     /// default. Borrowed (not retained).
     fn specified(self: *Builder, l: Longhand) Allocator.Error!Specified {
-        var excluded = Exclusions{};
-        defer excluded.positions.deinit(self.ctx.allocator);
-        return self.specifiedExcluding(l, &excluded);
+        var below = self.index.heads[@backingInt(l)];
+        var rolled: RolledBack = .{};
+        defer rolled.deinit(self.ctx.allocator);
+        return self.specifiedBelow(l, &below, &rolled);
     }
 
-    fn specifiedExcluding(self: *Builder, l: Longhand, excluded: *Exclusions) Allocator.Error!Specified {
+    /// `specified` of the declarations from `below` on, which is behind the winner after it: what loses to it, for a caller that cannot take it. Nothing above is
+    /// looked at again, for what a keyword takes out stays out (GitHub #2164).
+    fn specifiedBelow(self: *Builder, l: Longhand, below: *CandidateIndex.At, rolled: *RolledBack) Allocator.Error!Specified {
         while (true) {
-            const picked = (try self.pick(l, excluded)) orelse return self.defaulted(l);
+            const picked = (try self.pick(l, below, rolled)) orelse return self.defaulted(l);
             const winner = picked.candidate;
             switch (picked.assigned) {
-                .value => |v| return .{ .value = .{ .value = v, .position = picked.position, .source = .{
+                .value => |v| return .{ .value = .{ .value = v, .source = .{
                     .tree_scope = winner.source.tree_scope,
                     .tree_count_allowed = winner.source.tree_count_allowed,
                 } } },
@@ -2610,17 +2614,17 @@ const Builder = struct {
                     // user level."
                     .revert => {
                         if (winner.source.origin == .user_agent) return self.unset(l);
-                        excluded.revert_class_at_least = winner.source.origin.revertClass();
+                        rolled.revert(winner.source);
                     },
                     // "revert-layer: ... rolled back to the earlier layer, so
                     // that the specified value is calculated as if no rules
                     // were specified in the current cascade layer - or
                     // between its normal and important levels."
-                    .revert_layer => excluded.add(winner),
+                    .revert_layer => rolled.revertLayer(winner.source, winner.decl.important),
                     // Cascade 5 7.3.6: "as if the current style rule had not
                     // been present at all" - every declaration of the rule
                     // (one matched block) is passed over.
-                    .revert_rule => excluded.addRule(winner.source),
+                    .revert_rule => try rolled.revertRule(self.ctx.allocator, winner.source, winner.decl.important),
                 },
             }
         }
@@ -2637,17 +2641,18 @@ const Builder = struct {
         return self.unset(l);
     }
 
-    fn pick(self: *Builder, l: Longhand, excluded: *const Exclusions) Allocator.Error!?struct { candidate: Candidate, assigned: properties.Assigned, position: usize } {
-        var position = self.index.heads[@backingInt(l)];
-        while (position != CandidateIndex.none) : (position = self.index.links[position]) {
-            const c = self.candidates[position];
-            if (excluded.excludes(c) or std.mem.indexOfScalar(usize, excluded.positions.items, position) != null) continue;
+    /// The first of the declarations from `below` on that says something of `l`. `below` is the one behind it from here.
+    fn pick(self: *Builder, l: Longhand, below: *CandidateIndex.At, rolled: *const RolledBack) Allocator.Error!?struct { candidate: Candidate, assigned: properties.Assigned } {
+        while (below.* != CandidateIndex.none) {
+            const c = self.candidates[below.*];
+            below.* = self.index.links[below.*];
+            if (rolled.takesOut(c.source, c.decl.important)) continue;
             // Q17/Q23–25: unavailable cap-height/ascent cannot enter scalar
             // consumers. Only geometry lengths may remain unresolved; the
             // next retained candidate/default wins, with no hidden CSSOM history.
             const preflight = try self.resolvePending(c, l);
             if (preflight.unavailable or self.lacksInput(l, preflight.assigned)) continue;
-            return .{ .candidate = c, .assigned = preflight.assigned, .position = position };
+            return .{ .candidate = c, .assigned = preflight.assigned };
         }
         return null;
     }
@@ -2675,7 +2680,7 @@ const Builder = struct {
         defer self.ctx.container = outer;
         if (self.ctx.container) |*input| input.note = &note;
         const computed = try self.compute(l, switch (assigned) {
-            .value => |v| .{ .value = .{ .value = v, .position = 0, .source = .{ .tree_scope = source.tree_scope, .tree_count_allowed = source.tree_count_allowed } } },
+            .value => |v| .{ .value = .{ .value = v, .source = .{ .tree_scope = source.tree_scope, .tree_count_allowed = source.tree_count_allowed } } },
             .css_wide => |k| switch (k) {
                 .initial => .{ .initial = {} },
                 .inherit => .{ .inherit = {} },
@@ -2889,14 +2894,15 @@ const Builder = struct {
     }
 
     fn computeAny(self: *Builder, l: Longhand) Allocator.Error!Value {
-        var excluded = Exclusions{};
-        defer excluded.positions.deinit(self.ctx.allocator);
+        var below = self.index.heads[@backingInt(l)];
+        var rolled: RolledBack = .{};
+        defer rolled.deinit(self.ctx.allocator);
         while (true) {
             var note: @import("math_values.zig").UnavailableNote = .{};
             const outer = self.ctx.container;
             defer self.ctx.container = outer;
             if (self.ctx.container) |*input| input.note = &note;
-            const spec = try self.specifiedExcluding(l, &excluded);
+            const spec = try self.specifiedBelow(l, &below, &rolled);
             // Preflight may have skipped candidates. Only this winner's
             // computation contributes to its post-compute decision.
             note = .{};
@@ -2905,9 +2911,7 @@ const Builder = struct {
             if (unavailableContainerInput(note, geometry_length)) {
                 computed.release();
                 invariant.assert(spec == .value, @src());
-                // Q97: one indexed candidate, never its whole layer. The
-                // set allocates only on this uncommon retry path.
-                try excluded.positions.append(self.ctx.allocator, spec.value.position);
+                // Q97: one candidate, never its whole layer: the next one is behind it.
                 continue;
             }
             try self.style.set(l, computed);
@@ -3778,69 +3782,63 @@ fn unavailableContainerInput(note: @import("math_values.zig").UnavailableNote, g
 }
 
 const Specified = union(enum) {
-    value: struct { value: Value, source: ValueSource, position: usize },
+    value: struct { value: Value, source: ValueSource },
     initial,
     inherit,
 };
 
-const Exclusions = struct {
-    /// Q97: exact indexed winners rejected after computation, stack-owned
-    /// by the caller. Unlike revert-layer, this has no fixed depth limit.
-    positions: std.ArrayList(usize) = .empty,
-    /// Candidates of this revert class or later are discarded (`revert`).
+/// What the keywords that roll back have taken out of the cascade of one property. The declarations are sorted, strongest first, and are gone through once, so
+/// each keyword says only what it takes out of those that are still to come, and there may be any number of them (GitHub #2164).
+const RolledBack = struct {
+    /// Whether one was met: hardly any property has one.
+    any: bool = false,
+    /// `revert`: this class of origins and the later ones are out.
     revert_class_at_least: u4 = 15,
-    /// Of each layer that `revert-layer` discarded, the weakest place in the cascade (`priority`) that its normal declarations have: what is as strong is
-    /// discarded, "as if no rules were specified in the current cascade layer - or between its normal and important levels" (GitHub #2166).
-    layers: [8]u128 = undefined,
-    count: usize = 0,
-    /// The tree of the style attribute whose important declaration says `revert-layer`: "it only reverts the element-attached styles and the intervening
-    /// animation origin, and not any of the intervening author-origin important rules".
+    /// `revert-layer`: what is as strong as this is out (`priority`). It is the weakest place in the cascade that a normal declaration of the layer has: "as if no
+    /// rules were specified in the current cascade layer - or between its normal and important levels" (GitHub #2166). Each further one is below the one before it.
+    weakest: u128 = std.math.maxInt(u128),
+    /// `revert-layer` in an important declaration of a style attribute: the tree that this is in. "It only reverts the element-attached styles and the
+    /// intervening animation origin, and not any of the intervening author-origin important rules".
     own_tree: ?u16 = null,
-    /// The rules (matched blocks, by their Source) `revert-rule` discarded.
-    rules: [8]*const Source = undefined,
-    rule_count: usize = 0,
+    /// `revert-rule`: the last rule (a matched block, by its Source) that is out. The rest of what it declares with the same importance comes next.
+    rule: ?*const Source = null,
+    /// The rules that said it in an important declaration: what else they declare is normal, and comes much later.
+    important_rules: std.AutoHashMapUnmanaged(*const Source, void) = .empty,
 
-    fn add(self: *Exclusions, c: Candidate) void {
-        self.addLevel(c.source.*, c.decl.important);
+    fn deinit(self: *RolledBack, allocator: Allocator) void {
+        if (self.any) self.important_rules.deinit(allocator);
     }
 
-    fn addLevel(self: *Exclusions, source: Source, important: bool) void {
+    fn revert(self: *RolledBack, source: *const Source) void {
+        self.any = true;
+        self.revert_class_at_least = @min(self.revert_class_at_least, source.origin.revertClass());
+    }
+
+    fn revertLayer(self: *RolledBack, source: *const Source, important: bool) void {
+        self.any = true;
         if (important and source.element_attached) {
             self.own_tree = source.tree_depth;
             return;
         }
-        if (self.count == self.layers.len) {
-            // Deeper than any real chain: discard the whole origin.
-            self.revert_class_at_least = @min(self.revert_class_at_least, source.origin.revertClass());
-            return;
-        }
-        self.layers[self.count] = priority(.{ .origin = source.origin, .layer = source.layer, .tree_depth = source.tree_depth, .element_attached = source.element_attached }, false);
-        self.count += 1;
+        const layer: Source = .{ .origin = source.origin, .layer = source.layer, .tree_depth = source.tree_depth, .element_attached = source.element_attached };
+        self.weakest = @min(self.weakest, priority(layer, false));
     }
 
-    fn addRule(self: *Exclusions, source: *const Source) void {
-        if (self.rule_count == self.rules.len) {
-            // Deeper than any real chain: discard the rule's whole layer.
-            self.addLevel(source.*, false);
-            return;
-        }
-        self.rules[self.rule_count] = source;
-        self.rule_count += 1;
+    fn revertRule(self: *RolledBack, allocator: Allocator, source: *const Source, important: bool) Allocator.Error!void {
+        self.any = true;
+        self.rule = source;
+        if (important) try self.important_rules.put(allocator, source, {});
     }
 
-    fn excludes(self: *const Exclusions, c: Candidate) bool {
-        return self.excludesSource(c.source, c.decl.important);
+    fn takesOut(self: *const RolledBack, source: *const Source, important: bool) bool {
+        return self.any and self.holds(source, important);
     }
 
-    fn excludesSource(self: *const Exclusions, source_ref: *const Source, important: bool) bool {
-        for (self.rules[0..self.rule_count]) |rule| if (rule == source_ref) return true;
-        const source = source_ref.*;
+    noinline fn holds(self: *const RolledBack, source: *const Source, important: bool) bool {
+        if (self.rule == source or (!important and self.important_rules.contains(source))) return true;
         if (source.origin.revertClass() >= self.revert_class_at_least) return true;
         if (self.own_tree) |tree| if (source.origin == .animation or (source.element_attached and source.tree_depth == tree)) return true;
-        if (self.count == 0) return false;
-        const strength = priority(source, important);
-        for (self.layers[0..self.count]) |weakest| if (strength >= weakest) return true;
-        return false;
+        return priority(source.*, important) >= self.weakest;
     }
 };
 
