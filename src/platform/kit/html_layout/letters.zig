@@ -7,6 +7,7 @@ const std = @import("std");
 const platform = @import("platform");
 const joining = @import("glyphs").joining;
 const justified = @import("justified.zig");
+const segment_breaks = @import("segment_breaks.zig");
 const text_metrics = @import("text_metrics.zig");
 
 const LayoutStyle = platform.LayoutStyle;
@@ -43,14 +44,20 @@ pub const Letters = struct {
     /// What stands before the next one is a space, or the start of a line: of several
     /// spaces that collapse, the first one stands there.
     after_space: bool = true,
+    /// The end of a source line may be none (segment_breaks.zig); `ideographic`: the text is in Chinese or Japanese. `in_none`: what stands before the next one is such a line's end, or white space
+    /// beside it, and takes no room.
+    joins_lines: bool = false,
+    ideographic: bool = false,
+    in_none: bool = false,
     /// The letters of other elements right before the text and right behind it that those at its ends are joined to (paint.zig `lettersBeside`); 0 for none.
     beside: [2]u21 = .{ 0, 0 },
 
     pub fn of(style: *const LayoutStyle, text: Text, from: usize, to: usize, x: f64) Letters {
-        return .{ .font = .of(style), .collapses = collapsesSpaces(style), .text = text, .at = from, .end = to, .x = x, .justifies = style.text_justify };
+        return .{ .font = .of(style), .collapses = collapsesSpaces(style), .joins_lines = style.white_space_collapse == .collapse, .text = text, .at = from, .end = to, .x = x, .justifies = style.text_justify };
     }
 
-    pub const Letter = struct { from: usize, left: f64, right: f64 };
+    /// `is_none`: white space that is none and has none before it, the end of a source line.
+    pub const Letter = struct { from: usize, left: f64, right: f64, is_none: bool = false };
 
     pub fn next(self: *Letters) ?Letter {
         if (self.at >= self.end) return null;
@@ -59,11 +66,27 @@ pub const Letters = struct {
         const len = text_metrics.letterLength(self.text.own[from..self.end]);
         self.at += len;
         const before = self.x;
+        if (!isSpace(self.text.own[from])) self.in_none = false else if (self.collapses and !self.after_space) self.in_none = self.isNone(from);
         self.x = @min(@max(self.most, before), before + (self.partOfOne(from) orelse self.widthOf(from, len)));
         // (What shows nothing stands nowhere: the space before it is before the next one. But one with something behind it that has no width and is of the same letter - a zero
         // width space, a word joiner - is behind a space no more: `text_metrics.letterLength`.)
         if (isSpace(self.text.own[from])) self.after_space = len == 1 or self.text.shownFor(from + 1, len - 1).len == 0 else if (self.text.shownFor(from, len).len != 0) self.after_space = false;
-        return .{ .from = from, .left = before, .right = self.x };
+        return .{ .from = from, .left = before, .right = self.x, .is_none = self.in_none };
+    }
+
+    /// Whether the white space that begins at `at`, behind a letter of this text, has the end of a source line in it that is none, as the layout has it (inline.zig `isNoSpace`). (What begins or ends
+    /// the text is on no line then.)
+    fn isNone(self: *const Letters, at: usize) bool {
+        const own = self.text.own;
+        if (!self.joins_lines or at == 0 or own[at] != '\n' and own[at] != '\r' and (at + 1 == own.len or own[at + 1] > ' ')) return false;
+        var ends_line = false;
+        const next_one: segment_breaks.Next = .of(self.text.shownFor(at, own.len - at), &ends_line);
+        if (!ends_line or next_one != .letter) return false;
+        return switch (segment_breaks.between(segment_breaks.lastOf(self.text.shownFor(0, at)), next_one.letter)) {
+            .space => false,
+            .none => true,
+            .by_language => self.ideographic,
+        };
     }
 
     /// The width of the letter at `from` where its font shows the whole word as one glyph: the first one of it has that, and the others none. Null for any other.
@@ -86,7 +109,7 @@ pub const Letters = struct {
         const own = self.text.own;
         var after = from + len;
         if (isSpace(own[from])) {
-            if (self.collapses and self.after_space) return 0;
+            if (self.collapses and (self.after_space or self.in_none)) return 0;
             if (own[from] == '\t' and !self.collapses) return switch (self.tab) {
                 .spaces => 8 * self.font.width(" "),
                 .wide => |wide| wide,
@@ -155,7 +178,12 @@ pub const Letters = struct {
         const own = self.text.own;
         var from = at;
         while (from < own.len) {
-            if (isSpace(own[from])) return if (self.collapses or own[from] == ' ') ' ' else 0;
+            if (isSpace(own[from])) {
+                if (!self.collapses) return if (own[from] == ' ') ' ' else 0;
+                if (!self.isNone(from)) return ' ';
+                while (from < own.len and isSpace(own[from])) from += 1;
+                continue;
+            }
             const len = text_metrics.letterLength(own[from..]);
             const shown = self.text.shownFor(from, len);
             if (shown.len != 0) return text_metrics.ends(shown)[0];

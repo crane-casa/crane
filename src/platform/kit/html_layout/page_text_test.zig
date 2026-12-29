@@ -626,6 +626,7 @@ fn round(random: std.Random) !void {
     if (random.uintLessThan(u32, 4) == 0) style.text_indent = LayoutLength.fixed(25);
     if (random.boolean()) style.font_family_len = 0;
     const box = try f.tree.element(3, "div", style);
+    if (random.boolean()) try f.tree.setAttribute(box, "lang", "ja");
     if (random.uintLessThan(u32, 3) == 0) {
         var float = blockOf(30);
         float.height = LayoutLength.fixed(30);
@@ -656,6 +657,8 @@ fn round(random: std.Random) !void {
                 for (0..1 + random.uintLessThan(usize, 30)) |_| try data.appendSlice(testing.allocator, switch (random.uintLessThan(u32, 12)) {
                     0, 1, 2 => " ",
                     3 => if (random.boolean()) "\n" else "  ",
+                    // (Between two ideographs the end of a source line is none, and beside a wide mark where the language has it so.)
+                    7 => if (random.uintLessThan(u32, 3) != 0) "x" else if (random.boolean()) "\u{4E00}\n" else "\u{3002}\n",
                     4 => "-",
                     5 => "\u{E9}",
                     6 => if (random.boolean()) "\u{4E00}" else "i",

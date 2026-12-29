@@ -4889,6 +4889,11 @@ pub fn shownForLines(tree: *const Tree, reader: source_mod.Reader, index: Index)
     return text;
 }
 
+/// Whether the text of box `index` is in Chinese or Japanese (LayoutSource.isIdeographic).
+pub fn isIdeographic(tree: *const Tree, reader: source_mod.Reader, index: Index) bool {
+    return reader.isIdeographic(tree.get(boxWithText(tree, index) orelse return false).node);
+}
+
 /// The box whose node has the text that box `index` has: itself, or the nearest one around it that has a node.
 fn boxWithText(tree: *const Tree, index: Index) ?Index {
     var at = index;

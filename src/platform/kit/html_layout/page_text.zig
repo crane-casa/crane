@@ -29,6 +29,7 @@ const first_line = @import("first_line.zig");
 const fragments = @import("fragments.zig");
 const inline_layout = @import("inline.zig");
 const letters_mod = @import("letters.zig");
+const segment_breaks = @import("segment_breaks.zig");
 const line_breaks = @import("line_breaks.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
@@ -172,7 +173,7 @@ pub const Asked = struct {
             while (true) {
                 const behind_space = letters.after_space;
                 const letter = letters.next() orelse break;
-                const collapsed = letters.collapses and behind_space and isSpace(text[letter.from]);
+                const collapsed = letter.is_none or letters.collapses and behind_space and isSpace(text[letter.from]);
                 if (!collapsed) {
                     piece.last = letters.at;
                     piece.rect.width = letters.x - piece.rect.x;
@@ -790,9 +791,11 @@ pub const Asked = struct {
             if (at == text.own.len) break :begins false;
             const first = text.own[at];
             if (!isSpace(first) or !letters_mod.collapsesSpaces(box.style) or (isLineBreak(first) and keepsLineBreaks(box.style))) break :begins false;
-            break :begins self.standsBehind(index, rects[0]);
+            break :begins self.standsBehind(index, rects[0]) and !self.beginsWithNone(index);
         };
+        const asks_language = box.style.white_space_collapse == .collapse and segment_breaks.asksLanguage(box_tree.shownOf(self.tree, self.reader, index).shown);
         var made: Made = .{
+            .ideographic = asks_language and self.tree.given_text == null and box_tree.isIdeographic(self.tree, self.reader, index),
             .allocator = self.reader.scratch,
             // (Another text was read in between.)
             .text = box_tree.shownOf(self.tree, self.reader, index),
@@ -870,6 +873,23 @@ pub const Asked = struct {
             },
             else => return null,
         }
+    }
+
+    /// Whether the white space that the text of box `index` begins with is of the end of a source line that is none (inline.zig `isNoSpace`). It may have begun in a text before this one.
+    fn beginsWithNone(self: Asked, index: Index) bool {
+        var leaf = self.leafBefore(index) orelse return false;
+        const last = leaf;
+        const before = while (true) {
+            if (self.tree.get(leaf).kind != .text) return false;
+            if (segment_breaks.lastOf(box_tree.shownOf(self.tree, self.reader, leaf).shown)) |cp| break cp;
+            leaf = self.leafBefore(leaf) orelse return false;
+        };
+        var begins = inline_layout.textBehind(self.tree, last) orelse return false;
+        while (begins != index) : (begins = inline_layout.textBehind(self.tree, begins) orelse return false) {
+            const text = box_tree.shownOf(self.tree, self.reader, begins).shown;
+            if (text.len != 0 and isSpace(text[0])) break;
+        }
+        return inline_layout.isNoSpace(self.tree, self.reader, begins, 0, before);
     }
 
     /// Whether the text of box `index`, which begins at `rect`, goes on in a line after a
@@ -1036,6 +1056,8 @@ fn hasBreakBeyond(text: *const Text, style: *const LayoutStyle, side: enum { sta
 const Made = struct {
     allocator: Allocator,
     text: Text,
+    /// `Letters.ideographic`.
+    ideographic: bool,
     style: *const LayoutStyle,
     /// How far a line is below the one before it.
     height: f64,
@@ -1097,6 +1119,7 @@ const Made = struct {
             .spread = run.spread,
             .spreads_last = run.spreads_last,
             .under = self.under,
+            .ideographic = self.ideographic,
         });
     }
 
@@ -1106,6 +1129,7 @@ const Made = struct {
         try self.fillBefore(shown, rect, is_first);
         var letters: Letters = .of(self.style, self.text, shown, self.text.own.len, rect.x);
         letters.after_space = !begins_with_space;
+        letters.ideographic = self.ideographic;
         self.at = endOf(letters, rect.x + rect.width, self.style);
         try self.lines.append(self.allocator, .{
             .first = @intCast(shown),
@@ -1117,6 +1141,7 @@ const Made = struct {
             .baseline = Font.of(self.style).ascent(),
             .hyphen = hyphen,
             .under = self.under,
+            .ideographic = self.ideographic,
         });
     }
 
@@ -1342,6 +1367,7 @@ pub const Drawn = struct {
                 self.last_spaces, self.spaces = .{ self.spaces, 0 };
                 continue;
             };
+            if (letter.is_none) continue;
             const text: *const Text = if (line.under) |under| &under.text else &self.text;
             self.shown = text.shownFor(before, self.letters.?.at - before);
             self.x = letter.left;
@@ -1571,6 +1597,7 @@ pub const Cuts = struct {
             const is_turned = isTurned(line);
             var letters = lettersOf(line, style, text);
             while (letters.next()) |letter| {
+                if (letter.is_none) continue;
                 const shown = text.shownFor(letter.from, letters.at - letter.from);
                 var at: usize = 0;
                 while (at < shown.len) {
@@ -1817,6 +1844,7 @@ fn lettersOf(line: *const Line, style: *const LayoutStyle, text: Text) Letters {
     letters.hyphen = line.hyphen;
     letters.spread = line.spread;
     letters.spreads_last = line.spreads_last;
+    letters.ideographic = line.ideographic;
     // (A tab is a part of its line by itself: inline.zig `spansOf`.)
     if (line.last - line.first == 1) letters.tab = .{ .wide = line.right - line.left - line.hyphen };
     // One that collapses is on no line.

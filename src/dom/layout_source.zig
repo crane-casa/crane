@@ -516,6 +516,7 @@ pub const Source = struct {
             .scrolled = scrolled,
             .boxesMade = boxesMade,
             .shownText = shownText,
+            .isIdeographic = isTextIdeographic,
             .letterStyle = letterStyle,
             .onFirstLine = onFirstLine,
             .styleChanged = styleChanged,
@@ -1255,6 +1256,18 @@ fn shownText(context: ?*anyopaque, id: LayoutNode, by: LayoutNode) callconv(.c) 
     };
     const starts = source.shown.starts.items;
     return .{ .text = own, .shown = platform.Str.from(source.shown.text.items), .starts = if (starts.len == 0) null else starts.ptr };
+}
+
+/// Whether the text of `id` is in Chinese or Japanese (LayoutSource.isIdeographic). A Text node has the language of what it is in.
+fn isTextIdeographic(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
+    const source = sourceOf(context);
+    var resolved = source.resolveRead(id) orelse return false;
+    if (resolved.pseudo == .none and character_data.dataOf(resolved.node) != null) resolved = source.resolveRead(parentOf(context, id)) orelse return false;
+    const node = resolved.nodeBase() orelse return false;
+    if (documentOf(node)) |document| if (style_hooks.engineOf(document)) |engine| if (engine.ensureRare()) |rare| {
+        rare.line_ends_by_language = true;
+    } else |_| {};
+    return isIdeographic(node);
 }
 
 /// The style of the ::first-letter of element `block`, whose text is in `around` (LayoutSource.letterStyle).
@@ -2665,16 +2678,17 @@ fn documentOf(node: *NodeBase) ?*Instance {
 }
 
 /// The language of `root`, an element or the Document, and of what is in it and says none of its own is another one: each text whose
-/// `line-break` or `text-transform` goes by its language is told to the layout. Asked only where one was laid out
-/// (`StyleEngine.Rare.language_laid_out`).
+/// `line-break` or `text-transform` goes by its language is told to the layout, and every one once the end of a source line did
+/// (`isTextIdeographic`). Asked only where one was laid out (`StyleEngine.Rare.language_laid_out`).
 pub fn languageMoved(document_base: *NodeBase, root: *NodeBase) void {
+    const all = if (document_base.registeredInstance()) |document| if (style_hooks.engineOf(document)) |engine| if (engine.rare) |rare| rare.line_ends_by_language else false else false else false;
     var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
         const state = element_style.existingOfNode(node) orelse continue;
         const cached = state.cached orelse continue;
         var breaks = breaksByLanguage(cached.style) or cached.generated.first_letter;
-        var shows = showsByLanguage(cached.style);
+        var shows = all or showsByLanguage(cached.style);
         for (state.pseudo.items) |*p| {
             breaks = breaks or breaksByLanguage(p.cached.style);
             shows = shows or showsByLanguage(p.cached.style);

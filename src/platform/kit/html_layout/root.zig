@@ -1806,6 +1806,7 @@ test {
     _ = @import("text_box_pages_test.zig");
     _ = @import("heights_test.zig");
     _ = @import("breaks_test.zig");
+    _ = @import("segment_breaks.zig");
     _ = @import("first_letter.zig");
     _ = @import("first_letter_test.zig");
     _ = @import("first_line_test.zig");
