@@ -1369,6 +1369,8 @@ pub const Midway = struct {
     margin_below: f64,
     specified_height: ?f64,
     ratio_height: ?f64,
+    /// How long the lines of its turned box are, held by what its height says of its contents: turned.zig.
+    turned_line: ?f64,
     /// Its style, with a length for each size that is `stretch`: `end` frees it then.
     style: *const LayoutStyle,
     floats_before: usize,
@@ -1481,12 +1483,15 @@ pub const Midway = struct {
         } else if (given_width) |w| {
             content_width = @max(0, w - frame_h, if (sizes) |of| of.min else 0);
         } else if (style_mod.contentSize(style, style.width, cb_width, extra_h)) |w| {
-            content_width = within(style, w, cb_width, extra_h, sizes, fill);
+            // (Across its lines its contents make a box with a ratio as wide as that makes it of them, and that is what it says: CSS Sizing 4 5.1.)
+            const is_by_ratio = sizes != null and style.aspect_ratio > 0 and known_height == null and !holds_table and crossesLines(style);
+            content_width = within(style, w, cb_width, extra_h, if (is_by_ratio) evenly(w) else sizes, fill);
         } else if (style.aspect_ratio > 0 and known_height != null and stretched == null and style.width.kind != .stretch) {
             // CSS Sizing 4 aspect-ratio: an auto width from a definite height
             // through the preferred aspect ratio (the box-sizing box's).
             // (A table in it whose lines go down has them as long as they need to be, however low it is to be.)
-            const line = if (holds_table and crossesLines(style)) try turned.tableLine(ctx, index, known_height.?) else known_height.?;
+            // (And any other's are as long as its least and its largest height say of what is in it.)
+            const line = if ((holds_table or isHeldHigh(style)) and crossesLines(style)) try turned.lineOf(ctx, index, known_height.?, around) else known_height.?;
             content_width = ratioWidth(style, line, extra_h, extra_v);
             // (Not of one that a grid makes as high as its area, Chrome, but where that is how long its lines are.)
             if (hasRatioMinimum(style) and (given_height == null or !tree.get(box.parent).isGridContainer() or crossesLines(style))) {
@@ -1622,6 +1627,7 @@ pub const Midway = struct {
         level.extra_v = extra_v;
         level.specified_height = specified_height;
         level.ratio_height = ratio_height;
+        level.turned_line = null;
         level.floats_before = floats_before;
         level.bfc = bfc;
         level.shares = shares;
@@ -1920,6 +1926,7 @@ pub const Midway = struct {
         const box = tree.get(index);
         // (A replaced one's height is held by its own: replaced.zig.)
         if (!isHeldHigh(style) or box.replaced != .no) return null;
+        if (level.turned_line) |line| if (style.aspect_ratio > 0) return line;
         const extra_h = style_mod.sizingExtra(style, box.padding, box.border(), true);
         // (Its contents may be laid out in a column of it, and no wider than that.)
         const width = if (box_tree.StyleStore.Shared.around(box.style).rare.columns) box.width - box.padding[left] - box.padding[right] - box.border()[left] - box.border()[right] else level.child_available.width;
