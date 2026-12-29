@@ -9,6 +9,10 @@
 //! The first two are kept for a client that comes later, a thousand for a tab, until its next page. The others are the document's to say: a
 //! client that comes later has them of the documents that are there. So a page that nobody audits is not walked through.
 //!
+//! The names of the kinds and of the reasons, and the form of each issue, follow Chromium's third_party/blink/renderer/core/inspector/
+//! inspector_issue_conversion.cc and inspector_issue_storage.cc, and content/browser/devtools/protocol/network_handler.cc
+//! (GetBlockedReasonFor), at Chrome 160.0.8195.19 (BSD-3-Clause; THIRD_PARTY_NOTICES.md).
+//!
 //! Chrome 160's other kinds need what Crane has no hold of yet: which cookies were refused and why, the place of a style sheet's `<link>`,
 //! what is deprecated, the frame whose page an embedder policy refused. (Firefox and Safari do not speak this protocol.)
 

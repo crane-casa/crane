@@ -1,6 +1,7 @@
 //! WOFF 2.0, decoded to the sfnt (or collection) it carries - as Google's
-//! woff2 library decodes it (woff2_dec.cc ConvertWOFF2ToTTF), which Blink,
-//! Gecko (through OTS) and WebKit all use, so its acceptance is the
+//! woff2 library decodes it (src/woff2_dec.cc at 62ae7a4c1ec7,
+//! ConvertWOFF2ToTTF; MIT), which this follows (THIRD_PARTY_NOTICES.md). Blink,
+//! Gecko (through OTS) and WebKit all use it, so its acceptance is the
 //! browsers': the header and its blocks (ReadWOFF2Header), the table
 //! directory with its UIntBase128 lengths (ReadTableDirectory), the
 //! collection directory, the Brotli stream inflating to exactly the sum of

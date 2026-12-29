@@ -33,11 +33,12 @@ When in doubt, implement what the spec says and let WPT report the gap - and
 where the spec text and the browsers disagree, golden rule 2 decides: the
 browsers win, unless they are only behind a newer spec.
 
-**Stuck on HOW to implement something? Read an engine that already has.**
-The specs say what; V8, WebKit, Blink and Gecko show how, and every problem
-this engine meets - wrapper lifetime, handle ownership, teardown order, event
-dispatch, parser state - was met and solved there first. Read them BEFORE
-designing a mechanism, not after a theory has failed:
+**Stuck on HOW to implement something? See how an engine that already has did it.**
+The specs say what; every problem this engine meets - wrapper lifetime, handle
+ownership, teardown order, event dispatch, parser state - was met and solved in
+V8, WebKit, Blink and Gecko first. Find out how BEFORE designing a mechanism, not
+after a theory has failed: from a file where its own licence allows it (below),
+else from their documents, talks, bug trackers and probes:
 
 **Compare all three, then choose for Crane** (the user, 2026-12-16 12:30 AM ET: "why not cite all of the browsers on what would be best for Crane?"). For an engine-internal design - anything a page cannot observe: threading, ownership, teardown, caching, process or renderer lifetime, data structures - find out how Blink, Gecko and WebKit each solve it (their design documents, talks, bug trackers and probes; a source file only where its own header's licence is one that MIT can carry: the-rules.md, "Other engines' code"), compare them, and choose (or combine) what fits Crane's own architecture: one process with a thread per Browser, not a process per renderer; a reference-counted DOM; a renderer behind the platform layout protocol; Zig with an engine adapter. The commit or design note cites all three and says why the choice fits Crane. "Chrome does it this way" alone is never the reason. Web-observable behaviour is decided by golden rule 2: the best solution on its merits, with what each of the three does beside it. Only what Chrome defines (CDP, chrome-devtools-mcp parity) follows Chrome.
 
@@ -49,23 +50,26 @@ designing a mechanism, not after a theory has failed:
 | Question | Where |
 |----------|-------|
 | V8's contract for an API (handles, weak callbacks, embedder roots, CHECKs) | `jsengines/v8/include/*.h` - V8 13.1 (the linked prebuilt), local; the doc comments ARE the contract. Source: `jsengines/v8/v8/` is a full checkout at a NEWER V8 (14.6 on 2026-10-19): read the linked version with `git -C jsengines/v8/v8 show 13.1.99:<path>` |
-| How a browser binds the DOM to V8 | Blink: `third_party/blink/renderer/bindings/` and `platform/bindings/` (script_wrappable, dom_data_store, the GC controller) in https://github.com/chromium/chromium |
-| The most readable DOM and bindings implementation | WebKit: `Source/WebCore/bindings/js/` (JSNodeCustom.cpp, JSDOMWrapper) and `Source/WebCore/dom/` in https://github.com/WebKit/WebKit |
-| Implementations annotated with the spec's own step numbers | Gecko: `dom/base/`, `dom/bindings/`, `js/src/` via https://searchfox.org |
+| How a browser binds the DOM to V8 | Blink: `third_party/blink/renderer/bindings/` and `platform/bindings/` (script_wrappable, dom_data_store, the GC controller) in https://github.com/chromium/chromium, each file by its own header |
+| A readable implementation of the DOM's bindings | WebKit: `Source/WebCore/bindings/js/` in https://github.com/WebKit/WebKit, those files whose own header is a BSD licence (many of `Source/WebCore/dom/` are under the LGPL) |
 
-Fetch the file, read the function, cite it in the commit. Take the DESIGN,
-never the code: the licences differ, and a copied function carries assumptions
-about refcounting, tracing and threading that this engine does not share.
+**Which of them may be opened** (the user, 2026-11-15 and 2026-12-29; the rule with its reasons:
+[the-rules.md](the-rules.md), "Other engines' code"). The licence in the exact FILE's own header decides, not its project's name:
 
-**Other engines' code: what the license allows** (the user, 2026-11-15; moved
-here from AGENTS.md on 2026-12-15 so that file stays under its 24 KB cap;
-AGENTS.md keeps the one-line rule). Reading their source is fine, and so is reproducing an algorithm a browser uses in Crane's own code ("you can reproduce this in Crane, just not directly copy/paste the original code"); cite the file and function you read. Copying (or translating statement by statement) is allowed ONLY where that file's license allows it in Crane, which is MIT-licensed ("unless the project's license allows for it ... if it is the preferred path"): check the license header of the exact upstream FILE, not the project's name.
+- **LGPL, MPL, GPL, AGPL, or no licence: never opened** by anybody who writes Crane. That is all of Gecko and of Servo's
+  Stylo, much of WebKit, and what of Blink came from it. A file with a second head under one of them ("portions of this code
+  based on ...") is such a file. What the browser does is asked of it from outside: a probe of the three browsers,
+  web-platform-tests, their documentation, their bug trackers.
+- **BSD, MIT, Apache-2.0 or a licence of that kind:** the file may be read, followed and, where that is the best way, copied.
+  A comment at the place names the project, the file, the commit and the licence, with "THIRD_PARTY_NOTICES.md" in it, and
+  the entry there comes in the same change (`zig build lint-notices` holds the two to each other). Nobody writes "reproduced,
+  not copied": what was followed is named.
+- **When it is not clear which it is,** it is not opened: ask "main".
 
-- **Permissive - BSD-2/BSD-3 (Chromium, V8, most of WebKit's Apple-copyright files), MIT, Apache-2.0:** copying is allowed when it is the preferred path, and the source is always cited (the user: "in those cases we should cite the source"): a comment at the copied block names the upstream repo, file path, revision and license, beside the upstream copyright line and license notice; the same source goes in `THIRD_PARTY_NOTICES.md` and in the commit message.
-- **Copyleft - LGPL (many older WebKit WebCore files, KHTML-derived), MPL 2.0 (Gecko), GPL:** never copy or translate; reproduce the algorithm only. These licenses would bind the copied code (and, for LGPL in a static build, the binary) to their terms.
-- When a file's license is unclear, treat it as copyleft and ask "main".
+A function that is taken over carries assumptions about reference counting, tracing and threads that this engine does not
+share: most often the design is worth more than the code.
 
-For BEHAVIOUR, check all three browsers (Chrome, Firefox, Safari: wpt.fyi, their source, a probe), not Chrome alone - golden rule 2 decides between them.
+For BEHAVIOUR, check all three browsers (Chrome, Firefox, Safari: wpt.fyi, a probe), not Chrome alone - golden rule 2 decides between them.
 
 ## Engine work
 

@@ -4,8 +4,10 @@
 //! emulateNetworkConditions compiled as Chrome's network service compiles
 //! them, and setExtraHTTPHeaders' headers validated as Chrome's
 //! NetworkHandler validates them. Chrome has one NetworkHandler for every
-//! target type (content/browser/devtools/protocol/network_handler.cc): a
-//! worker session's commands take the same checks and answers as a page's.
+//! target type (content/browser/devtools/protocol/network_handler.cc at Chrome
+//! 157.0.8103.78, BSD-3-Clause; THIRD_PARTY_NOTICES.md), which the rules and
+//! the checks here follow: a worker session's commands take the same checks and
+//! answers as a page's.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -21,7 +23,7 @@ pub const NetworkConditions = host_overrides.NetworkConditions;
 pub const ExtraHeader = host_overrides.ExtraHeader;
 
 /// Chrome's NetworkHandler::EmulateNetworkConditionsByRule, its rules
-/// (Chromium 157.0.8103.78, BSD: the algorithm reproduced; lane mcp4's
+/// (Chromium 157.0.8103.78, BSD-3-Clause; lane mcp4's
 /// probe, tmp/probes/mcp4-netrules): each non-empty urlPattern a URLPattern
 /// constructor string (`PatternMatcher`); a top-level `offline` replacing
 /// each rule's own flag; latency not checked; a rule with default

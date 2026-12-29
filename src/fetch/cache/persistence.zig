@@ -7,9 +7,10 @@
 //! The memory cache (http_cache.zig) stays what it is - its map, its LRU,
 //! its caps - and the profile's store "http_cache" (docs/platform-protocol.md
 //! 6.6, kit/sqlite) keeps a second level under it, as Chromium's profile
-//! keeps its disk cache (BSD; reproduced, not copied - net/disk_cache/simple/
-//! simple_index.cc, net/disk_cache/cache_util.cc, Copyright The Chromium
-//! Authors):
+//! keeps its disk cache. The sizes and what goes first follow its files
+//! net/disk_cache/simple/simple_index.cc at 4373dfc5ccec and
+//! net/disk_cache/cache_util.cc at 0bf95aaa316f (BSD-3-Clause, The Chromium
+//! Authors; THIRD_PARTY_NOTICES.md):
 //!
 //! - An INDEX in memory of every response on disk: its size and when it
 //!   was last used, in whole seconds (SimpleIndex's EntryMetadata,

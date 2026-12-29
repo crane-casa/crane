@@ -1,8 +1,8 @@
 //! DOM.performSearch's matching (lane cdpd1, batch 2): Blink's
 //! InspectorDOMAgent::performSearch at Chrome 157.0.8103.78
-//! (third_party/blink/renderer/core/inspector/inspector_dom_agent.cc;
-//! Apple/Google BSD - reproduced, not copied). Three passes over each
-//! inspected document, into one ordered set of nodes:
+//! (third_party/blink/renderer/core/inspector/inspector_dom_agent.cc,
+//! BSD-3-Clause; THIRD_PARTY_NOTICES.md), whose steps this follows. Three passes
+//! over each inspected document, into one ordered set of nodes:
 //!
 //! 1. the query as a selector, on the document and on each shadow root
 //!    (NextNodeWithShadowDOMInMind's walk; user-agent shadow roots only on

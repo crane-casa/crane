@@ -3,10 +3,10 @@
 //! once none have - the navigation observer's network_almost_idle and
 //! network_idle milestones (observer.zig), which CDP reports as
 //! Page.lifecycleEvent networkAlmostIdle / networkIdle and Puppeteer's
-//! waitUntil "networkidle2" / "networkidle0" wait for. Blink's
+//! waitUntil "networkidle2" / "networkidle0" wait for. This follows Blink's
 //! IdlenessDetector (third_party/blink/renderer/core/loader/
-//! idleness_detector.cc, Chromium 157.0.8103.78, BSD-3; reproduced, not
-//! copied), which Blink keeps in the engine, one per frame
+//! idleness_detector.cc, Chromium 157.0.8103.78, BSD-3-Clause;
+//! THIRD_PARTY_NOTICES.md), which Blink keeps in the engine, one per frame
 //! (LocalFrame::GetIdlenessDetector), DevTools only reading it
 //! (InspectorPageAgent::setLifecycleEventsEnabled) - GitHub #529:
 //!
