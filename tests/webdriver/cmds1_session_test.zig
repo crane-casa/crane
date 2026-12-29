@@ -114,6 +114,29 @@ test "the windows of a session: those that it opens and those that its pages do"
     }
 }
 
+test "a new window is as large as the current one" {
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        try client.go("/one");
+        const first = (try client.handles())[0];
+        const size = "return [innerWidth, innerHeight, outerWidth, outerHeight].join()";
+        _ = try client.say(.POST, "/window/rect", "{\"width\":1280,\"height\":800}");
+        for ([_][]const u8{ "tab", "window" }) |kind| {
+            _ = try client.say(.POST, "/window/new", try client.format("{{\"type\":\"{s}\"}}", .{kind}));
+            const all = try client.handles();
+            try client.switchTo(all[all.len - 1]);
+            try client.expectRun("\"1280,800,1280,800\"", size);
+        }
+        // (The first one has its own still.)
+        _ = try client.say(.POST, "/window/rect", "{\"width\":600}");
+        try client.switchTo(first);
+        try client.expectRun("\"1280,800,1280,800\"", size);
+    }
+}
+
 fn untilPrompted(client: *Client) !void {
     const waiting: give_up.Deadline = .default();
     while (waiting.on("a prompt")) if (!std.mem.eql(u8, "no such alert", try client.say(.GET, "/alert/text", ""))) return;
