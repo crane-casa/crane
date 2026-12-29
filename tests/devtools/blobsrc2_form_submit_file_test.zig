@@ -177,10 +177,11 @@ test "a form submitted with a readable file uploads it, a changed one its new by
     try testing.expect(std.mem.endsWith(u8, sent, " file=yes changed=no"));
     try testing.expectEqual(@as(u32, 1), server.submits.load(.acquire));
 
-    // Deleted after selection: the error document, nothing sent.
+    // Deleted after selection: the error document, which is at an address of
+    // its own (GitHub #1551), and nothing sent.
     try loadForm(&h, server, try pathOf(&h, &tmp, "gone.txt"));
     try tmp.dir.deleteFile(testing.io, "gone.txt");
-    try testing.expectEqualStrings("/submit|opaque|", try submitAndLook(&h, ""));
+    try testing.expectEqualStrings("/|opaque|", try submitAndLook(&h, ""));
     try testing.expectEqual(@as(u32, 1), server.submits.load(.acquire));
 
     // Changed after selection, longer: uploaded as it now is (ruling
