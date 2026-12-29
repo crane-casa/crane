@@ -439,6 +439,8 @@ const TestLaunch = struct {
     /// run, so it is made exactly when that suite is - by whichever step,
     /// -Dspec and -Dtest-file selecting it with the suite.
     test_runs: *std.ArrayList(*std.Build.Step.Run),
+    /// The second runs of a suite, in another form of the browser (`addPageProcessesRun`).
+    second_runs: *std.ArrayList(*std.Build.Step.Run),
     /// `zig build test-verify`: the changed test files and their step
     /// (`TestVerify`).
     verify: *TestVerify,
@@ -3491,6 +3493,7 @@ fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.
     addSuiteRuntimeInputs(b, run, launch, name, &.{});
     run.setCwd(b.path("."));
     if (std.mem.eql(u8, launch.seed, "random")) run.has_side_effects = true;
+    launch.second_runs.append(b.allocator, run) catch @panic("OOM");
     return run;
 }
 
@@ -4844,6 +4847,11 @@ pub fn build(b: *std.Build) void {
                 const list = b.allocator.create(std.ArrayList(*std.Build.Step.Run)) catch @panic("OOM");
                 list.* = .empty;
                 break :test_runs list;
+            },
+            .second_runs = second_runs: {
+                const list = b.allocator.create(std.ArrayList(*std.Build.Step.Run)) catch @panic("OOM");
+                list.* = .empty;
+                break :second_runs list;
             },
             .filter_notes = filter_notes: {
                 const list = b.allocator.create(std.ArrayList(FilterNote)) catch @panic("OOM");
@@ -10733,6 +10741,8 @@ pub fn build(b: *std.Build) void {
         // a test would say nothing of it: the launcher looks at the files.
         if (program.root_module.root_source_file) |root| if (root == .src_path) run.addArg(b.fmt("--written={s}", .{root.src_path.sub_path}));
     };
+    // Who asks for a few tests asks for them in both forms, not for all of the second.
+    if (programs_stay) for (launch.second_runs.items) |run| run.addPassthruArgs();
     if (programs_are_patched) patchPrograms(b, &module_graph, &engine, launch, tests_startup, engine_startup_inputs.items, platform_build.besidePatched(b, target), llvm_parts_exe);
     makeWithLlvm(b);
     compileReleasesApart(b, &module_graph, &engine, &copied_by_llvm, &releases);
