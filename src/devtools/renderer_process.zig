@@ -371,8 +371,16 @@ const RendererProcess = struct {
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
             .resize => |r| try Resize.post(self, host, r.tab, r.change),
             .memory_pressure => |level| MemoryPressure.post(self, host, level),
+            // Not waited for here: all that a Browser does as it leaves asks over this channel. Behind it the
+            // channel is over, and the process ends as where its browser has gone.
+            .leave => if (self.own_process) host.leavesAnd(.{ .context = self.channel, .run = hangUp }) else self.channel.close(),
             .cancel_download => |guid| try downloads_domain.CancelTask.post(self.side.?, guid),
         }
+    }
+
+    fn hangUp(context: *anyopaque) void {
+        const channel: *ipc.Channel = @ptrCast(@alignCast(context));
+        channel.close();
     }
 
     /// The link of a session here: what is sent on it goes to the browser's process, by

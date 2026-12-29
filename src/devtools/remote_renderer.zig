@@ -316,6 +316,10 @@ pub const RemoteRenderer = struct {
     reader: ?platform.Thread = null,
     /// The browser ends it: whatever its process does from here on is no crash.
     ends: std.atomic.Value(bool) = .init(false),
+    /// When it was asked to end itself (`leave`; the monotonic clock, ns). 0: it was not.
+    asked_to_leave_ns: std.atomic.Value(u64) = .init(0),
+    /// It has a site's shared or service workers (`beWorkersHome`). Under `lines_lock`.
+    is_home: bool = false,
     /// Set once the process has gone and was waited for.
     gone: runtime.task_sink.Signal = .{},
     /// How it went, for whoever saw `gone`.
@@ -543,6 +547,29 @@ pub const RemoteRenderer = struct {
         self.kill();
     }
 
+    /// `end` for a process that has pages or workers still, at the end of the browser or of its browser context: it ends itself, once
+    /// what they put off until then is done (Browser.leave). A fetchLater() is sent, and what a page committed to IndexedDB, and waits for
+    /// another transaction, is written: the browser has not heard of either. None of their scripts runs any more. `join` ends one
+    /// that takes longer than `leave_ms`. Any thread; returns at once.
+    ///
+    /// (Chrome 160 sends a fetchLater() too as it closes, and as a client disposes of a browser context.)
+    pub fn leave(self: *RemoteRenderer) void {
+        if (!self.hasSomebody()) return self.end();
+        if (self.ends.swap(true, .acq_rel)) return;
+        self.asked_to_leave_ns.store(@max(platform.monotonicNow().ns, 1), .release);
+        if (!self.channel.tell(.devtools, messages.ToPage, .leave)) self.kill();
+    }
+
+    /// As long as a page has in one process for coming out of its script (browser.BrowserHost.stuck_after_ms). All are asked at once.
+    const leave_ms = 2000;
+
+    /// Whether it has a page or a worker, or is to have one: a process whose last tab was closed has done all that a tab's end does.
+    fn hasSomebody(self: *RemoteRenderer) bool {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        return self.is_home or self.held.count() != 0;
+    }
+
     /// The system ends the process, wherever it stands, and the channel's thread hears of it: a crash,
     /// but for who asked for it (Server.endPage). Any thread; returns at once.
     pub fn kill(self: *RemoteRenderer) void {
@@ -585,6 +612,7 @@ pub const RemoteRenderer = struct {
         lock(&self.lines_lock);
         defer unlock(&self.lines_lock);
         const relay = self.relays.shared_workers;
+        self.is_home = true;
         if (self.answers) return relay.processes.began(home, relay);
         relay.processes.failed(home);
         return false;
@@ -596,9 +624,22 @@ pub const RemoteRenderer = struct {
         return !self.ends.load(.acquire);
     }
 
-    /// Wait for the channel's thread to end, once `end` was asked for or the process has
+    /// Wait for the channel's thread to end, once `end` or `leave` was asked for or the process has
     /// gone by itself, and let go of the reference that is for this.
     pub fn join(self: *RemoteRenderer) void {
+        const asked_ns = self.asked_to_leave_ns.load(.acquire);
+        if (asked_ns != 0) {
+            const until_ns = asked_ns + leave_ms * std.time.ns_per_ms;
+            while (!self.gone.isSet()) {
+                const left_ns = until_ns -| platform.monotonicNow().ns;
+                if (left_ns == 0) {
+                    log.warn("a page's process took too long to leave, and is ended", .{});
+                    self.kill();
+                    break;
+                }
+                _ = self.gone.waitTimeout(left_ns);
+            }
+        }
         self.profile.unhearPressure(self.pressureHearer());
         if (self.reader) |reader| platform.joinThread(reader);
         self.reader = null;

@@ -618,7 +618,7 @@ pub const Server = struct {
 
     /// The end of the pages of `context`, a Browser that the server made.
     fn endPagesOf(self: *Server, context: *targets.Context) void {
-        if (context.side.remote) |remote| return remote.end();
+        if (context.side.remote) |remote| return remote.leave();
         if (self.leaves.load(.acquire)) context.host.endsWithProcess();
         context.host.endPages();
     }
