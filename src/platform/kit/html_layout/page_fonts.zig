@@ -14,7 +14,6 @@ const emoji = @import("emoji.zig");
 const machine_fonts = @import("machine_fonts.zig");
 const font_kerning = @import("font_kerning.zig");
 const joining = @import("glyphs").joining;
-const machine_fonts = @import("machine_fonts.zig");
 
 const Allocator = std.mem.Allocator;
 const Face = text_metrics.Face;
