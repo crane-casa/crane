@@ -109,8 +109,9 @@ fn repaired(l: *Lander, arena: Allocator, before: Seen, commit: []const u8) !boo
     return false;
 }
 
-/// "a.wait_test.test.a slot waits" -> "wait_test".
+/// "a.wait_test.test.a slot waits" -> "wait_test", and "css/a.b.html" -> "a.b.html".
 fn stem(name: []const u8) []const u8 {
+    if (std.mem.findScalar(u8, name, '/') != null and std.mem.find(u8, name, ".test.") == null) return std.fs.path.basename(name);
     const path = name[0 .. std.mem.find(u8, name, ".test.") orelse name.len];
     return path[if (std.mem.findScalarLast(u8, path, '.')) |i| i + 1 else 0..];
 }
@@ -122,6 +123,13 @@ fn issueText(l: *Lander, arena: Allocator, commit: []const u8, n: round_.Note) !
     const title = if (std.mem.find(u8, name, ".test.")) |i| name[i + ".test.".len ..] else name;
     var out: Io.Writer.Allocating = .init(arena);
     const w = &out.writer;
+    if (n.failure.kind == .web) {
+        const base = std.fs.path.basename(name);
+        try w.print("A web test loses subtests now and then: {s}\n\n`{s}` lost something in a run of all web tests, and had it again when it ran alone, three times.\n\n```\n", .{ base[0..@min(32, base.len)], name });
+        for (n.failure.lines) |line| try w.print("{s}\n", .{line});
+        try w.print("```\n\nSeen {s}.\n\n**Why:** not known yet.\n\n**Done when**\n- the cause is known, and is repaired where it is: in Crane, or in the test where that is Crane's own\n- the file passes `wpt_runner --repeat=100` on a busy machine\n", .{try seenAt(l, arena, commit, n)});
+        return out.written();
+    }
     try w.print("A test of {s} fails now and then\n\n", .{stem(name)[0..@min(40, stem(name).len)]});
     try w.print("The test `{s}` of `{s}` failed once in a run of everything, and passed every time that it was asked again alone.\n\n```\n", .{ title, stem(name) });
     for (n.failure.lines) |line| if (std.mem.find(u8, line, "/home/") == null and std.mem.find(u8, line, "/Users/") == null) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});

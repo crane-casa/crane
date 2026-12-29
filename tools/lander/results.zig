@@ -113,7 +113,8 @@ pub fn apart(arena: Allocator, failure: Failure) ![]const Failure {
 }
 
 /// The tests of a log that the launcher asked again and again after they had failed once
-/// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said.
+/// (`-Dlaunch-chance-runs`), and that passed every time, each with what it said; and the web
+/// tests of which a program says the same.
 pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
     var out: std.ArrayList(Failure) = .empty;
     var step: []const u8 = "";
@@ -132,6 +133,14 @@ pub fn chances(arena: Allocator, log: []const u8) ![]const Failure {
         // What a test prints is not its verdict: no more than somebody reads.
         if (name != null and said.items.len < 30) try said.append(arena, line);
     }
+    // A program's own word for a web test, "chance: <file> <what>", as often as it says it.
+    var files: std.array_hash_map.String(std.ArrayList([]const u8)) = .empty;
+    lines.reset();
+    while (lines.next()) |line| if (std.mem.cutPrefix(u8, line, "chance: ")) |what| {
+        const lines_of = try files.getOrPutValue(arena, what[0 .. std.mem.findScalar(u8, what, ' ') orelse what.len], .empty);
+        try lines_of.value_ptr.append(arena, what);
+    };
+    for (files.keys(), files.values()) |file, what| try out.append(arena, .{ .kind = .web, .step = "web", .names = try arena.dupe([]const u8, &.{file}), .lines = what.items });
     return out.items;
 }
 
