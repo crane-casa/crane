@@ -45,6 +45,8 @@ const State = struct {
     /// How often its members were joined again.
     again: u32 = 0,
     stuck: ?[]const u8 = null,
+    /// Its members that went back while the rest of it is asked about still.
+    gone: []const []const u8 = &.{},
 };
 
 /// A line of the journal.
@@ -76,6 +78,8 @@ pub const Entry = struct {
         held,
         /// A test failed by chance (chance.zig).
         chance,
+        /// A test fails for its seed, at the commit that main has too (chance.zig).
+        of_main,
         /// The tag of a nightly is made.
         tagged,
         /// What a landing costs by itself (single.zig).
@@ -106,19 +110,26 @@ pub const Lander = struct {
     pub fn step(self: *Lander, arena: Allocator) !Step {
         // Main is about to go back (behind.zig): what lands now would only have it begin again.
         if (self.moves_main and (try self.fileText(arena, "wayback.json")) != null) return .idle;
-        const state = (try self.read(arena, State, "round.json")) orelse return self.begin(arena);
+        var state = (try self.read(arena, State, "round.json")) orelse return self.begin(arena);
         const base = try self.standsOn(arena);
         if (!std.mem.eql(u8, base, state.round.main)) {
             // It has landed, and the end of that was not written.
             if (self.moves_main and std.mem.eql(u8, base, state.round.head())) return self.finish(arena, state);
             // Main has moved by another way: what was checked is not what it would become.
-            return self.joinAgain(arena, state, state.candidates, base);
+            return self.joinWithout(arena, state, base);
         }
-        const d = try self.desk(arena);
-        switch (try round_.judge(&d, &state.round)) {
+        var d = try self.desk(arena);
+        d.of_main = try chance.ofMainBefore(self, arena, state.number, state.round.head());
+        var asked: round_.Asked = .{};
+        const verdict = try round_.judge(&d, &state.round, &asked);
+        try chance.ofMain(self, arena, state.number, state.round.head(), asked.of_main);
+        state.gone = try self.tellBack(arena, &state, asked.out);
+        switch (verdict) {
             .wait => return .wait,
             .stuck => |why| return self.waitFor(arena, state, why),
             .green => |notes| {
+                // Whoever was told that it is out does not land after all.
+                if (state.gone.len > 0) return self.joinWithout(arena, state, base);
                 try chance.record(self, arena, state.round.head(), notes);
                 if (try chance.held(self, arena, state.round.head(), notes)) |why| return self.waitFor(arena, state, why);
                 // What does not move now is tried again, and told only once it has.
@@ -130,34 +141,51 @@ pub const Lander = struct {
             .red => |red| {
                 try chance.record(self, arena, state.round.head(), red.notes);
                 try self.noteDown(arena, state.round.head(), state.number, red.notes);
-                var left: std.ArrayList(join.Candidate) = .empty;
-                for (state.candidates) |c| {
-                    const out = for (red.out) |o| {
-                        if (std.mem.eql(u8, state.round.members[o.member].change, c.change)) break o;
-                    } else {
-                        // Whoever stands on one that goes back is told so when the next round begins.
-                        const stands = for (red.out) |o| {
-                            if (try self.git.isAncestor(arena, state.round.members[o.member].commit, c.commit)) break true;
-                        } else false;
-                        if (!stands) try left.append(arena, c);
-                        continue;
-                    };
-                    var text: Io.Writer.Allocating = .init(arena);
-                    try text.writer.print("{s} failed, and {s}: {s}\n", .{ out.check, switch (out.why) {
-                        .its_file => "it changed that file",
-                        .its_area => "it alone reaches that",
-                        .its_merge => "it begins to fail with this change",
-                    }, out.log });
-                    try results.write(&text.writer, &.{out.failure});
-                    try self.sendBack(arena, state.number, c.change, c.commit, text.written());
-                }
-                try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes{s}", .{ red.out.len, state.round.members.len, @divFloor(self.now - state.began, 60), try self.course(arena, &state) }) });
-                if (left.items.len > 0) return self.joinAgain(arena, state, left.items, base);
-                try self.endTrees(arena, &state);
-                try self.remove(arena, "round.json");
-                return .again;
+                try self.tell(arena, .{ .at = self.now, .what = .round_red, .round = state.number, .commit = state.round.head(), .text = try std.fmt.allocPrint(arena, "{d} of {d} changes went back, {d} minutes{s}", .{ state.gone.len, state.round.members.len, @divFloor(self.now - state.began, 60), try self.course(arena, &state) }) });
+                return self.joinWithout(arena, state, base);
             },
         }
+    }
+
+    /// Sends back who was found, each once, while the others may be asked about still. Every member that is gone.
+    fn tellBack(self: *Lander, arena: Allocator, state: *const State, out: []const round_.Out) ![]const []const u8 {
+        var gone: std.ArrayList([]const u8) = .empty;
+        try gone.appendSlice(arena, state.gone);
+        for (out) |o| {
+            const m = state.round.members[o.member];
+            if (isAmong(gone.items, m.change)) continue;
+            var text: Io.Writer.Allocating = .init(arena);
+            try text.writer.print("{s} failed, and {s}: {s}\n", .{ o.check, switch (o.why) {
+                .its_file => "it changed that file",
+                .its_area => "it alone reaches that",
+                .its_merge => "it begins to fail with this change",
+            }, o.log });
+            try results.write(&text.writer, &.{o.failure});
+            try self.sendBack(arena, state.number, m.change, m.commit, text.written());
+            try gone.append(arena, m.change);
+        }
+        if (gone.items.len > state.gone.len) {
+            var s = state.*;
+            s.gone = gone.items;
+            try self.write(arena, "round.json", s);
+        }
+        return gone.items;
+    }
+
+    /// Joins the round again without who went back.
+    fn joinWithout(self: *Lander, arena: Allocator, state: State, main: []const u8) !Step {
+        var left: std.ArrayList(join.Candidate) = .empty;
+        for (state.candidates) |c| {
+            // Whoever stands on one that goes back is told so when the next round begins.
+            const stays = for (state.round.members) |m| {
+                if (isAmong(state.gone, m.change) and (std.mem.eql(u8, m.change, c.change) or try self.git.isAncestor(arena, m.commit, c.commit))) break false;
+            } else true;
+            if (stays) try left.append(arena, c);
+        }
+        if (left.items.len > 0) return self.joinAgain(arena, state, left.items, main);
+        try self.endTrees(arena, &state);
+        try self.remove(arena, "round.json");
+        return .again;
     }
 
     /// The integrator has to look, and is told so once.
@@ -266,6 +294,7 @@ pub const Lander = struct {
         var s = state;
         s.again += 1;
         s.stuck = null;
+        s.gone = &.{};
         return self.joinOn(arena, s, candidates, main, candidates.len);
     }
 
@@ -505,11 +534,9 @@ pub const Lander = struct {
     }
 
     pub fn noteDown(self: *Lander, arena: Allocator, commit: []const u8, number: u32, notes: []const round_.Note) !void {
-        // A chance is told with its issue (chance.zig).
-        for (notes) |n| if (n.kind != .chance) try self.tell(arena, .{ .at = self.now, .what = .note, .round = number, .commit = commit, .text = try std.fmt.allocPrint(arena, "{s}: {s}: {s}: {s}", .{ n.check, if (n.failure.names.len > 0) n.failure.names[0] else n.failure.step, switch (n.kind) {
-            .chance => unreachable,
-            .known => "it ends its process or leaks now and then, and has an issue",
-        }, n.log }) });
+        try chance.ofMain(self, arena, number, commit, notes);
+        // The others are told with their issues (chance.zig).
+        for (notes) |n| if (n.kind == .known) try self.tell(arena, .{ .at = self.now, .what = .note, .round = number, .commit = commit, .text = try std.fmt.allocPrint(arena, "{s}: {s}: {s}: {s}", .{ n.check, if (n.failure.names.len > 0) n.failure.names[0] else n.failure.step, "it ends its process or leaks now and then, and has an issue", n.log }) });
     }
 
     // Who went back.
@@ -647,6 +674,7 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
         .went_back => "main went back",
         .held => "nothing begins",
         .chance => "by chance",
+        .of_main => "main's own fault",
         .tagged => "the nightly's tag is made",
         .alone => "measured by itself",
         .hidden_loss => "lost something that nobody saw: an issue",
