@@ -49,7 +49,9 @@
 //!    (platform.releaseFreeMemory) and writes the hold-off when it has
 //!    ended. No thread is kept between releases, and none is joined. What a
 //!    release can still delay is an allocation from the arena being trimmed
-//!    at that moment.
+//!    at that moment. In a process that waits to be copied for a page, which
+//!    may have no thread that who copies it does not know of, the loop makes
+//!    the call itself (`holdThreads`): it has no page that would wait for it.
 //! 3. HOW MUCH. For the whole process - the allocator is the process's,
 //!    whichever Browser's loop asks - no release is asked for while one runs,
 //!    nor until `holdOff` has passed since the last one ended: 20 times the
@@ -183,12 +185,16 @@ pub const Source = struct {
     /// A thread for this one release, detached: it ends by itself, and
     /// nobody joins it (WebKit hands the same call to a background queue).
     fn platformStart(_: ?*anyopaque, hold: *HoldOff) bool {
+        if (hold.is_held.load(.monotonic)) {
+            runRelease(hold);
+            return true;
+        }
         const thread = platform.spawnThread(.{ .name = .from("crane-memory") }, runRelease, hold) catch return false;
         platform.detachThread(thread);
         return true;
     }
 
-    /// The release's thread: the allocator's call, then the hold-off - and
+    /// The release itself: the allocator's call, then the hold-off - and
     /// once more when a critical notice came meanwhile (`ended`). It touches
     /// the hold-off's atomics and the platform's clock, nothing else - no
     /// loop, no realm, no Browser.
@@ -317,6 +323,14 @@ pub const Gate = struct {
 /// unless a test gives a loop its own (EventLoop.memory_gate).
 pub fn processGate() Gate {
     return .{ .hold = process_start.memoryHoldOff() };
+}
+
+/// While `held`, no release of the process has a thread of its own: a process
+/// that waits to be copied for a page has none that who copies it does not know
+/// of, or it gives no copy (platform.copyThisProcess; GitHub #2216). As
+/// engine.holdThreads for the engine's; a copy holds its own no more.
+pub fn holdThreads(held: bool) void {
+    process_start.memoryHoldOff().is_held.store(held, .monotonic);
 }
 
 // ============================================================================
@@ -541,6 +555,22 @@ test "Gate: starting does not wait for the release - while it runs none is start
     fake.hold_open = false;
     try testing.expect(gate.release(.idle));
     try testing.expectEqual(@as(u32, 2), fake.asked);
+}
+
+test "Gate: while a process holds its threads, a release is over as who asked for it goes on, and has a thread again afterwards" {
+    var hold: HoldOff = .{ .is_held = .init(true) };
+    const gate: Gate = .{ .hold = &hold };
+    try testing.expect(gate.release(.idle));
+    try testing.expect(!gate.isReleasing());
+    try testing.expectEqual(@as(u64, 1), gate.count());
+    // (The next one is held off as ever.)
+    try testing.expect(!gate.release(.idle));
+
+    hold.is_held.store(false, .monotonic);
+    hold.not_before_ns.store(HoldOff.open, .release);
+    try testing.expect(gate.release(.idle));
+    gate.settle();
+    try testing.expectEqual(@as(u64, 2), gate.count());
 }
 
 test "Gate: a critical notice right after an idle release starts a release" {

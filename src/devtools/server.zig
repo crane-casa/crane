@@ -1264,8 +1264,9 @@ pub const Server = struct {
         (try profile.scope.of(WorkerProcesses)).setMaker(.{ .context = self, .start = WorkersTask.start, .end = WorkersTask.end });
         const settings = self.settingsOf(&config);
         // (One that went while it waited is heard of, and another one takes its place: `beginsAgain`.)
-        const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) self.takeReady(waiting) else null else null;
-        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, ready orelse try self.newProcess(program, settings), tells_log);
+        const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) self.takeReady(waiting, program, settings) else null else null;
+        const started = ready orelse try remote_renderer.Started.new(self.allocator, program, null, settings, self.nextIds());
+        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, started, tells_log);
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
@@ -1274,7 +1275,8 @@ pub const Server = struct {
     /// its own for as long as the system takes for it.
     fn keepOneReady(self: *Server) void {
         const program = self.options.page_processes orelse return;
-        if (!program.keeps_one_ready or self.ready != null or self.starter != null) return;
+        if (!program.keeps_one_ready or self.starter != null) return;
+        if (self.ready) |waiting| if (!self.endReadyIfOver(waiting)) return;
         self.starter = platform.spawnThread(.{ .name = .from("crane-page-start"), .stack_size = 512 * 1024 }, startOneReady, self) catch |err| return log.warn("devtools: no page's process waits ready: {t}", .{err});
     }
 
@@ -1325,26 +1327,26 @@ pub const Server = struct {
     }
 
     /// The process that waits, or a copy of it. Null: it gives none.
-    fn takeReady(self: *Server, waiting: remote_renderer.Started) ?remote_renderer.Started {
+    fn takeReady(self: *Server, waiting: remote_renderer.Started, program: remote_renderer.Program, settings: remote_renderer.Settings) ?remote_renderer.Started {
         const copier = waiting.copier orelse {
             self.ready = null;
             return waiting;
         };
-        if (copier.is_over.load(.acquire)) {
-            self.barren_copiers = if (copier.given.load(.monotonic) == 0) self.barren_copiers + 1 else 0;
-            self.endReadyProcess();
-            return null;
-        }
-        return waiting.copy(self.allocator, self.nextIds()) catch |err| {
+        if (self.endReadyIfOver(waiting)) return null;
+        return remote_renderer.Started.new(self.allocator, program, copier, settings, self.nextIds()) catch |err| {
             log.warn("devtools: no copy of the page's process that waits: {t}", .{err});
             self.endReadyProcess();
             return null;
         };
     }
 
-    /// One that is still to be started (`RemoteRenderer.beMade`).
-    fn newProcess(self: *Server, program: remote_renderer.Program, settings: remote_renderer.Settings) !remote_renderer.Started {
-        return .new(self.allocator, program, settings, self.nextIds());
+    /// The process that waits goes if it gives no copy any more. False: it stays.
+    fn endReadyIfOver(self: *Server, waiting: remote_renderer.Started) bool {
+        const copier = waiting.copier orelse return false;
+        if (!copier.is_over.load(.acquire)) return false;
+        self.barren_copiers = if (copier.given.load(.monotonic) == 0) self.barren_copiers + 1 else 0;
+        self.endReadyProcess();
+        return true;
     }
 
     fn madeOf(self: *Server, process: platform.PageProcess, settings: remote_renderer.Settings) !remote_renderer.Started {

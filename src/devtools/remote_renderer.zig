@@ -176,7 +176,7 @@ pub const Started = struct {
     },
     /// A reference. It does not run yet.
     channel: *ipc.Channel,
-    /// What its Browser is made with, as it crossed. OWNED.
+    /// What its Browser is made with, as it crossed, of one that waits. OWNED.
     settings: []u8,
     /// The first of its ids (`messages.firstIdOf`).
     first_id: u64,
@@ -186,25 +186,28 @@ pub const Started = struct {
     /// One that is still to be made, by the thread that hears its channel: neither the system nor the process
     /// that is copied holds up the devtools thread. What is said to it meanwhile waits in the channel.
     const ToBe = struct {
-        how: union(enum) {
-            /// BORROWED for the server's life.
-            start: Program,
-            /// A reference.
-            copy: *Copier,
-        },
+        /// BORROWED for the server's life.
+        program: Program,
+        /// The process that it is to be a copy of, a reference. Null: `program` is started.
+        copier: ?*Copier,
         /// Its end of its channel. OWNED.
         end: platform.PageChannel,
 
+        /// Where there is no copy the program is started in its place, on the same channel: what was said there it needs as well.
         fn make(self: ToBe) platform.Error!i64 {
-            return switch (self.how) {
-                .start => |program| (try program.startWith(self.end, false)).id,
-                .copy => |copier| copier.copy(self.end),
-            };
+            if (self.copier) |copier| {
+                if (copier.copy(self.end)) |id| return id else |err| switch (err) {
+                    // There may be one, which has that end of the channel (`RemoteRenderer.beMade`).
+                    error.Io => return err,
+                    else => log.warn("devtools: the process that waits ready gives no copy, and one is started in its place: {t}", .{err}),
+                }
+            }
+            return (try self.program.startWith(self.end, false)).id;
         }
 
         fn drop(self: ToBe) void {
             platform.pageChannelClose(self.end);
-            if (self.how == .copy) self.how.copy.release();
+            if (self.copier) |copier| copier.release();
         }
     };
 
@@ -226,39 +229,28 @@ pub const Started = struct {
             self.copier = copier;
         }
         self.settings = try ipc.wire.encode(allocator, messages.Settings, settings);
-        self.prepare(settings);
+        // (One that has gone already is no error: who gives it to a renderer hears of it.)
+        _ = channel.tell(.process, messages.ToProcess, self.toPrepare(settings));
         return self;
     }
 
-    /// One that `program` is still to be started for.
-    pub fn new(allocator: Allocator, program: Program, settings: messages.Settings, first_id: u64) !Started {
-        const self = try toBe(allocator, .{ .start = program }, try ipc.wire.encode(allocator, messages.Settings, settings), first_id);
-        self.prepare(settings);
-        return self;
-    }
-
-    /// One that is still to be copied from this one, for a page: its Browser is made.
-    pub fn copy(self: *const Started, allocator: Allocator, first_id: u64) !Started {
-        const settings = try allocator.dupe(u8, self.settings);
-        return toBe(allocator, .{ .copy = self.copier.?.retain() }, settings, first_id);
-    }
-
-    /// `settings` is OWNED, and `how`'s reference.
-    fn toBe(allocator: Allocator, how: @FieldType(ToBe, "how"), settings: []u8, first_id: u64) !Started {
-        errdefer allocator.free(settings);
-        errdefer if (how == .copy) how.copy.release();
+    /// One that is still to be made: a copy of the process that `copier` asks, whose Browser was made with `settings`, or `program` is started.
+    /// It is a renderer's at once: none waits like this.
+    pub fn new(allocator: Allocator, program: Program, copier: ?*Copier, settings: messages.Settings, first_id: u64) !Started {
         const pair = try platform.newPageChannelPair();
         errdefer platform.pageChannelClose(pair[1]);
         const channel: *ipc.Channel = ipc.Channel.create(allocator, pair[0], .browser) catch |err| {
             platform.pageChannelClose(pair[0]);
             return err;
         };
-        return .{ .process = .{ .to_be = .{ .how = how, .end = pair[1] } }, .channel = channel, .settings = settings, .first_id = first_id };
+        const self: Started = .{ .process = .{ .to_be = .{ .program = program, .copier = if (copier) |its| its.retain() else null, .end = pair[1] } }, .channel = channel, .settings = &.{}, .first_id = first_id };
+        // A copy hears it as well, for there may be none (`ToBe.make`). It goes out with the next word, that it begins (`RemoteRenderer.start`).
+        _ = channel.tellSoon(.process, messages.ToProcess, self.toPrepare(settings));
+        return self;
     }
 
-    /// (One that has gone already is no error: who gives it to a renderer hears of it.)
-    fn prepare(self: *const Started, settings: messages.Settings) void {
-        _ = self.channel.tell(.process, messages.ToProcess, .{ .prepare = .{ .build = messages.build_id, .first_id = self.first_id, .settings = settings, .is_copied = self.copier != null } });
+    fn toPrepare(self: *const Started, settings: messages.Settings) messages.ToProcess {
+        return .{ .prepare = .{ .build = messages.build_id, .first_id = self.first_id, .settings = settings, .is_copied = self.copier != null } };
     }
 
     /// Whether a page with `settings` can be its.
