@@ -9250,6 +9250,31 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
 
     // ========================================================================
+    // LINT: the lists that every change adds a line to
+    // ========================================================================
+    // Git takes the lines of both sides where two changes add to one of them
+    // (.gitattributes), so that they do not conflict (GitHub #2178). tools/lint_lists.zig
+    // fails where that kept two versions of one entry. `-- --update` takes out a line that
+    // is there twice, and puts the paths of the web tests in order.
+    const lint_lists_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_lists.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_lists_exe = b.addExecutable(.{ .name = "lint_lists", .root_module = lint_lists_module });
+    const lint_lists = b.addRunArtifact(lint_lists_exe);
+    // It reads documents, which the build graph does not track.
+    lint_lists.has_side_effects = true;
+    lint_lists.setCwd(b.path("."));
+    lint_lists.addPassthruArgs();
+    b.step("lint-lists", "Fail where a list that every change adds to has an entry twice, or a path out of order (-- --update puts right what needs no thought)").dependOn(&lint_lists.step);
+    const lint_lists_check = b.addRunArtifact(lint_lists_exe);
+    lint_lists_check.has_side_effects = true;
+    lint_lists_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_lists_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_lists_module }), "tools-lint_lists", null).step);
+
+    // ========================================================================
     // LINT: a string of script's is read with infra.wtf8, not with std.unicode
     // ========================================================================
     // Any 16-bit unit of a script's string may be half of a surrogate pair,

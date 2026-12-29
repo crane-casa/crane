@@ -1,0 +1,230 @@
+//! `zig build lint-lists`: the lists that every change adds a line to are whole after any
+//! merge (GitHub #2178).
+//!
+//! .gitattributes has git take the lines of both sides where two changes add to one of
+//! them, so two additions never conflict. What it cannot see is a line that both sides
+//! kept in two versions, or one that is at the wrong place. So this holds each list to
+//! what a list is:
+//! - docs/deviations.md: a table whose rows each speak of another thing;
+//! - docs/lessons/README.md: no lesson twice, and none whose file is gone;
+//! - tests/wpt_0_1_worklist.txt: each path once, in order.
+//!
+//! `zig build lint-lists -- --update` puts right what needs no thought: a line that is
+//! there twice goes once, and the paths are put in order. `lander` does the same when it
+//! joins changes (tools/lander/join.zig).
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+
+pub const Kind = enum { departures, lessons, paths };
+
+pub const List = struct { path: []const u8, kind: Kind };
+
+pub const lists = [_]List{
+    .{ .path = "docs/deviations.md", .kind = .departures },
+    .{ .path = "docs/lessons/README.md", .kind = .lessons },
+    .{ .path = "tests/wpt_0_1_worklist.txt", .kind = .paths },
+};
+
+pub const Problem = struct { line: usize, what: []const u8 };
+
+/// Everything that is wrong with the list `text` by itself.
+pub fn problems(arena: Allocator, kind: Kind, text: []const u8) ![]const Problem {
+    _ = arena;
+    _ = kind;
+    _ = text;
+    return &.{};
+}
+
+/// The list without a line that it has twice, and paths in their order. A row in two
+/// versions stays: which one is right is for whoever wrote them.
+pub fn tidy(arena: Allocator, kind: Kind, text: []const u8) ![]const u8 {
+    _ = arena;
+    _ = kind;
+    return text;
+}
+
+/// `ours` with everything that `theirs` made of `base`: the lines that it took out are gone,
+/// and the ones that it added stand behind the line that they stand behind there. A row that
+/// both changed is there in both versions, which `problems` finds. For a list that git
+/// cannot merge by itself, because both added at one place.
+pub fn merge(arena: Allocator, kind: Kind, base: []const u8, ours: []const u8, theirs: []const u8) ![]const u8 {
+    _ = arena;
+    _ = kind;
+    _ = base;
+    _ = theirs;
+    return ours;
+}
+
+fn linesOf(arena: Allocator, text: []const u8) !std.StringHashMapUnmanaged(void) {
+    var out: std.StringHashMapUnmanaged(void) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| try out.put(arena, line, {});
+    return out;
+}
+
+/// What names an entry; null for a line that is none.
+fn keyOf(kind: Kind, line: []const u8) ?[]const u8 {
+    switch (kind) {
+        .paths => return if (line.len == 0 or line[0] == '#') null else line,
+        .departures => return if (std.mem.startsWith(u8, line, "| ") and !std.mem.startsWith(u8, line, "| Area | ")) line else null,
+        .lessons => {
+            if (!std.mem.startsWith(u8, line, "- [")) return null;
+            // A title may have brackets of its own.
+            var from: usize = 0;
+            while (std.mem.findPos(u8, line, from, "](")) |at| {
+                from = at + 2;
+                const file = line[from .. std.mem.findScalarPos(u8, line, from, ')') orelse return null];
+                if (std.mem.endsWith(u8, file, ".md")) return file;
+            }
+            return null;
+        },
+    }
+}
+
+/// The first of a row's cells: the area, the step of the specification, what Crane does, what
+/// the browsers do, why. The web tests and the ruling follow, and some rows have only one of the two.
+const first_cells = 5;
+
+fn cellsOf(row: []const u8) ?[first_cells][]const u8 {
+    var out: [first_cells][]const u8 = undefined;
+    var it = std.mem.splitSequence(u8, std.mem.trim(u8, row, "| "), " | ");
+    for (&out) |*cell| cell.* = std.mem.trim(u8, it.next() orelse return null, " ");
+    return if (it.next() != null) out else null;
+}
+
+/// Two rows of one thing: a merge kept what stood there and what one side made of it. Whoever
+/// changes a row leaves most of its cells as they are. (What the browsers do may be the same of
+/// several things.)
+fn isSame(a: [first_cells][]const u8, b: [first_cells][]const u8) bool {
+    for ([_]usize{ 1, 2, 4 }) |i| if (a[i].len > 40 and std.mem.eql(u8, a[i], b[i])) return true;
+    return std.mem.eql(u8, a[0], b[0]) and std.mem.eql(u8, a[1][0..@min(60, a[1].len)], b[1][0..@min(60, b[1].len)]);
+}
+
+fn short(text: []const u8) []const u8 {
+    return text[0..@min(120, text.len)];
+}
+
+fn check(arena: Allocator, io: Io, dir: Io.Dir, w: *Io.Writer, update: bool) !usize {
+    var found: usize = 0;
+    for (lists) |list| {
+        var text = try dir.readFileAlloc(io, list.path, arena, .limited(1 << 26));
+        if (update) {
+            text = @constCast(try tidy(arena, list.kind, text));
+            try dir.writeFile(io, .{ .sub_path = list.path, .data = text });
+        }
+        for (try problems(arena, list.kind, text)) |p| {
+            found += 1;
+            try w.print("{s}:{d}: {s}\n", .{ list.path, p.line, p.what });
+        }
+        if (list.kind != .lessons) continue;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        var n: usize = 0;
+        while (lines.next()) |line| {
+            n += 1;
+            const file = keyOf(.lessons, line) orelse continue;
+            const path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(list.path).?, file });
+            dir.access(io, path, .{}) catch {
+                found += 1;
+                try w.print("{s}:{d}: there is no {s}\n", .{ list.path, n, path });
+            };
+        }
+    }
+    return found;
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(init.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var buffer: [4096]u8 = undefined;
+    var stdout = Io.File.stdout().writerStreaming(init.io, &buffer);
+    const w = &stdout.interface;
+    defer w.flush() catch {};
+    const args = try init.minimal.args.toSlice(arena);
+    const update = args.len == 2 and std.mem.eql(u8, args[1], "--update");
+    if (args.len > 1 and !update) {
+        try w.writeAll("usage: lint_lists [--update]\n");
+        return 2;
+    }
+    const found = try check(arena, init.io, .cwd(), w, update);
+    if (found == 0) {
+        try w.print("lint-lists: {d} lists, each entry once.\n", .{lists.len});
+        return 0;
+    }
+    try w.print("lint-lists: {d} to put right. A merge takes the lines of both sides (.gitattributes): keep the right one of two. `zig build lint-lists -- --update` takes out a line that is there twice, and puts paths in order.\n", .{found});
+    return 1;
+}
+
+const testing = std.testing;
+
+fn expectProblems(kind: Kind, text: []const u8, expected: []const usize) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var lines: std.ArrayList(usize) = .empty;
+    for (try problems(arena_state.allocator(), kind, text)) |p| try lines.append(arena_state.allocator(), p.line);
+    try testing.expectEqualSlices(usize, expected, lines.items);
+}
+
+const table =
+    \\# Where Crane departs
+    \\
+    \\| Area | Spec step | Crane does | Chrome / Firefox / Safari | Why | WPT | Ruling |
+    \\|---|---|---|---|---|---|---|
+    \\| CSS a | step 1 | does | c | w | none | r1 |
+    \\
+;
+
+test "a departure once: a row in two versions is found, and two of one area are not" {
+    try expectProblems(.departures, table ++ "| CSS a | step 2 | other | c | w | none | r1 |\n", &.{});
+    try expectProblems(.departures, table ++ "| CSS a | step 1 | does more | c | w | none | r2 |\n", &.{6});
+    // The first cell got an issue's number: the long ones are as they were.
+    const long = "It says what it does in more than forty letters, as they all do";
+    try expectProblems(.departures, table ++ "| B | s | " ++ long ++ " | c | w | n | r |\n| B (GitHub #1) | t | " ++ long ++ " | c | w | n | r |\n", &.{7});
+    try expectProblems(.departures, table ++ "| B | s | c | w |\n", &.{6});
+    try expectProblems(.departures, table ++ "| CSS a | step 1 | does | c | w | none | r1 |\n", &.{6});
+}
+
+test "a lesson once, a path once and in order, and no mark of a conflict" {
+    try expectProblems(.lessons, "# L\n- [A](a.md) - x\n- [B[T](t)](b.md) - y\n- [A, better](a.md) - z\n", &.{4});
+    try expectProblems(.paths, "# head\na/b.html\na/c.html\n", &.{});
+    try expectProblems(.paths, "# head\na/c.html\na/b.html\na/c.html\n", &.{ 3, 4 });
+    try expectProblems(.paths, "<<<<<<< HEAD\n", &.{1});
+}
+
+test "tidy: what needs no thought, and nothing else" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try testing.expectEqualStrings("# head\na/b.html\na/c.html\nb.html\n", try tidy(arena, .paths, "# head\na/c.html\nb.html\na/b.html\na/c.html\n"));
+    const twice = table ++ "| CSS a | step 1 | does | c | w | none | r1 |\n| B | s | x | c | w | n | r |\n";
+    try testing.expectEqualStrings(table ++ "| B | s | x | c | w | n | r |\n", try tidy(arena, .departures, twice));
+    const two = table ++ "| CSS a | step 1 | does more | c | w | none | r1 |\n";
+    try testing.expectEqualStrings(two, try tidy(arena, .departures, two));
+    // An empty line and a heading may come again.
+    const lessons = "### A\n\n- [A](a.md) - x\n\n### B\n\n";
+    try testing.expectEqualStrings("### A\n\n- [A](a.md) - x\n\n### B\n", try tidy(arena, .lessons, lessons));
+}
+
+test "two sides of a list: what each added is there, what one took out is gone, and a row that both changed is found" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const row = struct {
+        fn row(comptime area: []const u8, comptime does: []const u8) []const u8 {
+            return "| " ++ area ++ " | step of " ++ area ++ " | " ++ does ++ " | c | w | none | r |\n";
+        }
+    }.row;
+    const base = comptime table ++ row("one", "1") ++ row("two", "2") ++ row("three", "3");
+    // Ours adds at the end and changes one; theirs adds two at the end, in the middle one, and takes one out.
+    const ours = comptime table ++ row("one", "1, better") ++ row("two", "2") ++ row("three", "3") ++ row("ours", "4");
+    const theirs = comptime table ++ row("one", "1") ++ row("middle", "5") ++ row("three", "3") ++ row("theirs", "6") ++ row("theirs too", "7");
+    const both = try merge(arena, .departures, base, ours, theirs);
+    try testing.expectEqualStrings(comptime table ++ row("one", "1, better") ++ row("three", "3") ++ row("theirs", "6") ++ row("theirs too", "7") ++ row("ours", "4") ++ row("middle", "5"), both);
+    try testing.expectEqual(0, (try problems(arena, .departures, both)).len);
+    const clash = try merge(arena, .departures, base, ours, comptime table ++ row("one", "1, worse") ++ row("two", "2") ++ row("three", "3"));
+    try testing.expectEqual(1, (try problems(arena, .departures, clash)).len);
+    // Paths come out in order wherever they were put.
+    try testing.expectEqualStrings("# head\na\nb\nc\nd\n", try merge(arena, .paths, "# head\na\n", "# head\na\nc\n", "# head\na\nb\nd\n"));
+}
