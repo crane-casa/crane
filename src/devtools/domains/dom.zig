@@ -2390,10 +2390,11 @@ pub fn resolveNode(session: *PageSession, params: D.resolveNode.Params, reply: R
 fn resolveNodeLive(session: *PageSession, params: D.resolveNode.Params, reply: Reply(D.resolveNode), node: *runtime.Instance) !void {
     const inspector = session.states.Runtime.inspector orelse return session.fail("Node with given id does not belong to the document");
     const realm: runtime.Context = if (params.executionContextId) |context_id| blk: {
-        const browser = session.browser orelse return session.fail("Cannot find context with specified id");
-        const agent = browser.agent orelse return session.fail("Cannot find context with specified id");
-        break :blk engine.inspectorRealmOfContextId(agent, context_id) orelse return session.fail("Cannot find context with specified id");
-    } else node.ctx;
+        break :blk contexts.realmNamed(session, context_id) orelse return session.fail("Cannot find context with specified id");
+    } else blk: {
+        if (frames.navigable(session, session.tab)) |top| if (frames.mainRealmOf(top) == node.ctx) contexts.makeWaiting(session, top);
+        break :blk node.ctx;
+    };
     const value: engine.JSValue = if (mayTouch(realm, node)) .{ .instance = node } else .null;
     const json = engine.inspectorWrap(inspector, realm, value, params.objectGroup orelse "", session.allocator) catch
         return session.fail("Node with given id does not belong to the document");

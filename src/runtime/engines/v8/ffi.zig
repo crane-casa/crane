@@ -6315,9 +6315,13 @@ pub const InspectorHooks = extern struct {
 pub extern fn v8_Inspector_New(isolate: *Isolate, random: *const fn (bytes: [*]u8, length: usize) callconv(.c) void) ?*Inspector;
 pub extern fn v8_Inspector_Delete(inspector: ?*Inspector) void;
 pub extern fn v8_Inspector_SetHooks(inspector: *Inspector, hooks: ?*const InspectorHooks) void;
+/// The two halves of a unique id for a context that is to come.
+pub extern fn v8_Inspector_DrawUnique(inspector: *Inspector, halves: *[2]i64) void;
 /// contextCreated for `context` (BORROWED) in `group`; its execution context
-/// id, 0 on failure. `name`, `origin` and `aux` UTF-8, BORROWED.
-pub extern fn v8_Inspector_ContextCreated(inspector: *Inspector, context: *Context, group: c_int, name: [*]const u8, name_length: usize, origin: [*]const u8, origin_length: usize, aux: [*]const u8, aux_length: usize) c_int;
+/// id, 0 on failure. `name`, `origin` and `aux` UTF-8, BORROWED. `passed_over`:
+/// how many ids are left out before it. `unique`: its unique id's halves
+/// (`v8_Inspector_DrawUnique`), BORROWED, or null.
+pub extern fn v8_Inspector_ContextCreated(inspector: *Inspector, context: *Context, group: c_int, name: [*]const u8, name_length: usize, origin: [*]const u8, origin_length: usize, aux: [*]const u8, aux_length: usize, passed_over: c_int, unique: ?*const [2]i64) c_int;
 pub extern fn v8_Inspector_ContextDestroyed(inspector: *Inspector, context_id: c_int) void;
 pub extern fn v8_Inspector_ResetGroup(inspector: *Inspector, group: c_int) void;
 pub extern fn v8_Inspector_DetachContexts(inspector: *Inspector) void;

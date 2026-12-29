@@ -552,6 +552,10 @@ pub fn inspectorContextCreated(context: *const engine.InspectorContext) Error!i6
     return protocol_inspector.inspectorContextCreated(context);
 }
 
+pub fn inspectorReserveContext(agent: *Agent) Error!engine.InspectorContextName {
+    return protocol_inspector.inspectorReserveContext(agent);
+}
+
 pub fn inspectorContextDestroyed(realm: Context) void {
     protocol_inspector.inspectorContextDestroyed(realm);
 }
@@ -2120,7 +2124,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "constructs_made", .value = @intCast(isolate_templates.constructsMadeOfCurrent()) },
         // The contexts that its Window realms have got: a realm that waits for
         // its own has none (waiting_realm.zig).
-        .{ .name = "window_contexts_made", .value = @intCast(isolate_templates.windowContextsMadeOfCurrent()) },
+        .{ .name = "window_contexts_made", .value = @intCast(isolate_templates.contextsMadeOfCurrent().windows) },
+        // Those of its isolated worlds.
+        .{ .name = "world_contexts_made", .value = @intCast(isolate_templates.contextsMadeOfCurrent().worlds) },
         // The members that were put on its objects by a call each, a new
         // realm's global among them (v8_Debug_MembersDefined).
         .{ .name = "members_defined", .value = @intCast(ffi.v8_Debug_MembersDefined(ffi.v8_Isolate_GetCurrent())) },
