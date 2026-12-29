@@ -523,7 +523,8 @@ pub const WorkerRelay = struct {
     terminated: std.atomic.Value(bool) = .init(false),
     /// Stops the worker's script for a client, and nothing after it (`endScript`; GitHub #2210).
     script_abort: ScriptAbort = .{ .of_pages = false },
-    /// `script_abort.publish`: a request is over with the worker's next task (`ScriptAbort.settleTask`), and none is counted.
+    /// `script_abort.publish`: how many messages have run as tasks of the worker's. A request to end a script is over with the channel's turn
+    /// behind it (`ScriptAbort.settleTask`); a message may have the turn of one that went beside a script, and be before that.
     tasks: u64 = 0,
     /// What goes beside the worker's script. Set as its realm is there, with its link.
     beside: ?BesideScripts = null,
@@ -700,6 +701,7 @@ pub const WorkerRelay = struct {
     fn runNextMessage(data: ?*anyopaque) void {
         const self: *WorkerRelay = @ptrCast(@alignCast(data.?));
         const message = self.messages.takeMessage() orelse return;
+        self.tasks += 1;
         message.run(message.data);
     }
 
@@ -710,7 +712,8 @@ pub const WorkerRelay = struct {
         std.Io.Threaded.mutexLockUncancelable(&self.link_lock);
         defer std.Io.Threaded.mutexUnlock(&self.link_lock);
         const link = self.link orelse return;
-        self.script_abort.requestTab(ScriptAbort.any_tab, null, link.worker_sink);
+        self.script_abort.requestTab(ScriptAbort.any_tab, null, self.channel);
+        link.wake();
     }
 
     /// The worker's thread: the debugger has paused its script
