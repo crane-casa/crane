@@ -39,11 +39,21 @@
 //!   tree's world wrappers with its main-world ones: node_wrappers'
 //!   traceNodeWrapper asks `traceWorldWrappers` for each node it names once
 //!   the agent has a world realm (Registry.worlds).
-//! - A world realm ENDS before its main realm (protocol_realms.endRealm) and
-//!   when its main realm is detached (a navigation replaced its document, or
-//!   its navigable went: protocol_realms.detach) - Blink's
-//!   WindowProxyManager::ClearForNavigation and ClearForClose dispose every
-//!   world's context with the frame's.
+//! - A world realm ENDS before its main realm (protocol_realms.endRealm). When
+//!   its main realm is detached (a navigation replaced its document, or its
+//!   navigable went: protocol_realms.detach), so is it (`detachWorldRealm`):
+//!   its script's timers and callbacks end, and it lives on for as long as
+//!   something of script reaches an object of it, for a page may keep an
+//!   element of a frame that has gone, and a client's world what it had of the
+//!   frame (GitHub #2215). Blink's WindowProxyManager::ClearForNavigation and
+//!   ClearForClose dispose every world's context with the frame's, which ends
+//!   what its script would still do and leaves the context to the collector.
+//! - An object of a detached realm that the world has not met is wrapped in a
+//!   world realm of that realm, made then (`wrapperRealm`). Blink wraps in the
+//!   realm that asks, and finds the wrapper again in the world's map, whoever
+//!   asks. Here an object's wrappers are found through its own realm - by the
+//!   walk, by a node's end, by an object that is kept - so that is where the
+//!   world's is, as every other object's.
 //! - A WindowProxy per (navigable, world): a navigation that keeps the main
 //!   world's WindowProxy (WindowRealmOptions.global_this = window_proxy_of)
 //!   hands each world's on too (`handOnWorldProxies`), and the next world
@@ -123,6 +133,15 @@ const WorldRealm = struct {
     /// The world's WindowProxy went on to the next world realm of the same
     /// navigable (`handOnWorldProxies`): this realm's end leaves it alone.
     window_proxy_handed_on: bool = false,
+    /// Its main realm is detached, and it is too (`detachWorldRealm`):
+    /// `context` is weak.
+    detached: bool = false,
+    /// It was made for a main realm that was detached already: the observer
+    /// hears neither of its making nor of its end.
+    untold: bool = false,
+    /// The collector has taken its context since. It ends behind the task
+    /// (`settleWorldRealms`), and is found no more until then.
+    collected: bool = false,
     /// The promises and FrozenArrays of other worlds this realm's own for
     /// them is kept on (`mirrorPromise`, `mirrorFrozenArray`), as WEAK handles OWNED: each mirror is taken off its
     /// source at the realm's end (`dropMirrors`), so a source that outlives
@@ -212,7 +231,7 @@ fn isolateOf(realm: Context) ?*ffi.Isolate {
 fn find(worlds: *const AgentWorlds, main: Context, world: WorldId) ?*WorldRealm {
     const list = worlds.by_main.get(main) orelse return null;
     for (list.items) |w| {
-        if (w.world == world) return w;
+        if (w.world == world and !w.collected) return w;
     }
     return null;
 }
@@ -266,11 +285,11 @@ pub fn worldOfContext(context: *ffi.Context) WorldId {
 /// for any other - made on first need (code of the world reached an object
 /// of a Window realm the world had no realm for yet, `frames[0]` or a
 /// frame's document: Blink's WindowProxy::InitializeIfNeeded), with the
-/// options the world was defined with. Null when the object cannot be
-/// wrapped in that world: its realm is no live Window realm (detached by a
-/// navigation or its navigable's removal), or the world realm could not be
-/// made. An object whose relevant realm is no Window realm at all (a realm
-/// the adapter did not make as one) is wrapped in `relevant`.
+/// options the world was defined with. So is an object of a detached realm:
+/// the realm is there for as long as script reaches one. Null when the world
+/// realm could not be made, or the realm is ending. An object whose relevant
+/// realm is no Window realm at all (a realm the adapter did not make as one) is
+/// wrapped in `relevant`.
 pub fn wrapperRealm(relevant_realm: Context, world: WorldId) ?Context {
     if (world == engine.main_world) return relevant_realm;
     // An object made in a world realm by a path that did not map it to its
@@ -279,7 +298,8 @@ pub fn wrapperRealm(relevant_realm: Context, world: WorldId) ?Context {
     const worlds = worldsAround(relevant) orelse worldsOfRealm(relevant) orelse return relevant;
     if (find(worlds, relevant, world)) |w| return w.realm;
     const facts = protocol_realms.windowRealmFacts(relevant) orelse return relevant;
-    if (facts.detached) return null;
+    // Its world realms have ended, and it is to follow.
+    if (facts.ending) return null;
     if (!worlds.definitions.contains(world)) return null;
     return makeWorldRealm(worlds, relevant, facts, world) catch |err| {
         log.debug("a world realm made on first need failed: {s}", .{@errorName(err)});
@@ -287,11 +307,11 @@ pub fn wrapperRealm(relevant_realm: Context, world: WorldId) ?Context {
     };
 }
 
-/// `wrapperRealm`'s context, BORROWED from the realm record, or null.
-pub fn wrapperContext(relevant: Context, world: WorldId) ?*ffi.Context {
-    const realm = wrapperRealm(relevant, world) orelse return null;
-    const engine_ctx = realm.engineContext() orelse return null;
-    return @ptrCast(@alignCast(engine_ctx));
+/// Whether `realm`'s handle of its context is weak: it is detached, and the
+/// collector's to take. Who makes an object in it holds the context meanwhile.
+pub fn isWeak(realm: Context) bool {
+    const cache = cacheOf(realm) orelse return false;
+    return cache.detached_holder != null;
 }
 
 // ============================================================================
@@ -543,6 +563,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     noteAround(worlds, main);
     noteAround(worlds, realm);
     if (cacheOf(realm)) |cache| cache.world_main = main;
+    keepMainRealm(main, realm);
     // Its cached `document` (lane docfast1): the Window's Document as this
     // world wraps it, which only a registered world realm can (`wrapperRealm`).
     // A wrapper that could not be made (memory) leaves it undefined until
@@ -552,8 +573,32 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
     _ = protocol_realms.refreshCachedDocument(realm, facts.window);
     ffi.v8_Context_Exit(context);
 
+    // One for an object of a frame that has gone: no client can ask for it,
+    // and it is left to the collector behind the task that needs it now.
+    if (facts.detached) {
+        state.untold = true;
+        protocol_realms.oweWorlds(main);
+        return realm;
+    }
     if (worlds.observer) |observer| observer.created(worlds.observer_host, realm);
     return realm;
+}
+
+/// The private key, on a world realm's retained store, of its main realm's.
+const main_store_key = "crane:world:main";
+
+/// `realm`, a world realm of `main`, keeps `main` from here for as long as the
+/// collector finds it: its global wraps `main`'s Window, and its wrappers are of
+/// `main`'s objects. (While `main` has a document it is held anyway; one that is
+/// detached is not.) The other way round it is the walk that keeps: a node of
+/// `main`'s that script reaches, its document above all, keeps each world's
+/// wrapper of it (`traceWorldWrappers`).
+fn keepMainRealm(main: Context, realm: Context) void {
+    const store = realm_global.retainedStore(realm) orelse return;
+    defer ffi.v8_Global_Dispose(store);
+    const mains = realm_global.retainedStore(main) orelse return;
+    defer ffi.v8_Global_Dispose(mains);
+    ffi.v8_Object_PrivateRefUpdate(store, main_store_key.ptr, main_store_key.len, mains);
 }
 
 /// The agent has a world realm: its Browser's conversions ask the world,
@@ -617,9 +662,84 @@ pub fn handOnWorldProxies(old_main: Context, new_main: Context) void {
 // Ending world realms
 // ============================================================================
 
+/// `main` is detached (protocol_realms.detach): each of its world realms is
+/// too, and one that was made for it since. One whose context the collector
+/// has taken ends. No script stands that may be of one of them, and the agent
+/// is current. The WindowProxies kept for `main` are let go: their navigable
+/// has gone on without them, or is gone.
+pub fn settleWorldRealms(main: Context) void {
+    const worlds = worldsOfRealm(main) orelse return;
+    if (!worlds.active) return;
+    letHandedGo(worlds, main);
+    // One at a time, from a fresh look: the steps of one run what may end or
+    // make another.
+    while (unsettled(worlds, main)) |w| {
+        if (!w.collected and detachWorldRealm(worlds, w)) continue;
+        const list = worlds.by_main.getPtr(main) orelse return;
+        const at = std.mem.indexOfScalar(*WorldRealm, list.items, w) orelse return;
+        _ = list.orderedRemove(at);
+        endWorldRealm(worlds, w);
+    }
+    const list = worlds.by_main.getPtr(main) orelse return;
+    if (list.items.len == 0) forgetMain(worlds, main);
+}
+
+fn unsettled(worlds: *const AgentWorlds, main: Context) ?*WorldRealm {
+    const list = worlds.by_main.get(main) orelse return null;
+    for (list.items) |w| if (w.collected or !w.detached) return w;
+    return null;
+}
+
+/// `w` is as its detached main realm is from here (protocol_realms.detach says
+/// each step of it): the observer is told, what its script would still do -
+/// timers, animation frames, callbacks, the promises that it waits for - does
+/// not come any more, and nothing here holds its context, which goes with the
+/// last object that script reaches of it. False when it cannot be: it is to end.
+fn detachWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) bool {
+    const realm = w.realm;
+    const isolate = isolateOf(realm) orelse return false;
+    if (!isLive(w.context)) return false;
+    const store = realm_global.retainedStore(realm) orelse return false;
+    defer ffi.v8_Global_Dispose(store);
+    w.detached = true;
+    if (worlds.observer) |observer| if (!w.untold) observer.destroyed(worlds.observer_host, realm);
+    page_realm.frameWindowDestroyed(realm);
+    page_realm.endWindowOperations(realm);
+    dropMirrors(w);
+    if (cacheOf(realm)) |cache| cache.detach(store);
+    if (realm.realm) |record| @import("realm_v8.zig").weakenIntrinsics(record);
+    @import("protocol_modules.zig").weakenRealmRecords(isolate, realm);
+    protocol_agents.weakenHandlesOf(isolate, store, w.key, retained_key, .stay);
+    ffi.v8_Isolate_ContextDisposedNotification(isolate, w.context, true);
+    ffi.v8_Global_SetWeakFinalizer(@ptrCast(w.context), w, worldCollected, collectedWorldEnds);
+    return true;
+}
+
+/// The collector took a detached world realm's context: V8's first pass, where
+/// no engine call may be made. Nothing enters the realm from here, and its
+/// wrapper cache keeps what went with it until its end
+/// (WrapperCache.realm_collected): its main realm may have gone in the same
+/// collection.
+fn worldCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
+    const w: *WorldRealm = @ptrCast(@alignCast(data orelse return));
+    w.collected = true;
+    w.realm.engine_ctx = null;
+    w.realm.engine_gone = true;
+    if (w.realm.realm) |record| record.engine_realm = null;
+    if (cacheOf(w.realm)) |cache| cache.realm_collected = true;
+}
+
+/// The agent's safe point after that collection, which a script may stand
+/// around: the end comes behind it. (Not asked for a realm that has ended
+/// since: its handle's end takes this back.)
+fn collectedWorldEnds(data: ?*anyopaque, _: usize) callconv(.c) void {
+    const w: *WorldRealm = @ptrCast(@alignCast(data orelse return));
+    protocol_realms.oweWorlds(w.main);
+}
+
 /// Every world realm of `main` ends - the most recent first - and the
-/// WindowProxies kept for them are let go: the first step of `main`'s detach
-/// and of its end (protocol_realms), its only callers. No host ends a world
+/// WindowProxies kept for them are let go: the first step of `main`'s end
+/// (protocol_realms), its only caller. No host ends a world
 /// while its main realm lives (lane rc9 removed that host-only operation):
 /// Blink ends every world of a frame with the frame (WindowProxyManager::
 /// ClearForNavigation, ClearForClose).
@@ -632,24 +752,32 @@ pub fn destroyWorldRealms(main: Context) void {
 /// `destroyWorldRealms` on the agent's record: `main` leaves `by_main` and
 /// `handed` whatever its world realms' ends do.
 fn destroyWorldRealmsIn(worlds: *AgentWorlds, main: Context) void {
-    const alloc = worlds.alloc();
     while (true) {
         const list = worlds.by_main.getPtr(main) orelse break;
         const w = list.pop() orelse {
-            list.deinit(alloc);
-            _ = worlds.by_main.remove(main);
-            worlds.by_main_guard.noteRemoval(&worlds.by_main);
-            noteAround(null, main);
+            forgetMain(worlds, main);
             break;
         };
         endWorldRealm(worlds, w);
     }
-    if (worlds.handed.fetchRemove(main)) |kv| {
-        worlds.handed_guard.noteRemoval(&worlds.handed);
-        var proxies = kv.value;
-        for (proxies.items) |handed| ffi.v8_Object_Dispose(handed.proxy);
-        proxies.deinit(alloc);
-    }
+    letHandedGo(worlds, main);
+}
+
+/// `main` has no world realm any more: its list goes.
+fn forgetMain(worlds: *AgentWorlds, main: Context) void {
+    var gone = worlds.by_main.fetchRemove(main) orelse return;
+    worlds.by_main_guard.noteRemoval(&worlds.by_main);
+    gone.value.deinit(worlds.alloc());
+    noteAround(null, main);
+}
+
+/// The WindowProxies that wait for a world realm of `main` are let go.
+fn letHandedGo(worlds: *AgentWorlds, main: Context) void {
+    const kv = worlds.handed.fetchRemove(main) orelse return;
+    worlds.handed_guard.noteRemoval(&worlds.handed);
+    var proxies = kv.value;
+    for (proxies.items) |handed| ffi.v8_Object_Dispose(handed.proxy);
+    proxies.deinit(worlds.alloc());
 }
 
 /// A context handle that still reaches its context.
@@ -663,7 +791,8 @@ fn isLive(context: *ffi.Context) bool {
 /// Window - which stays: it is the main realm's - its realm retired by the
 /// context manager (its wrapper cache's end lets go of every wrapper and of
 /// the counted references its node wrappers held), V8 told, its handle
-/// released. `w` is off the main realm's list already.
+/// released. Of a detached one, that is what `detachWorldRealm` left. `w` is
+/// off the main realm's list already.
 fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
     const alloc = w.allocator;
     defer alloc.destroy(w);
@@ -675,7 +804,7 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
     // What a function of the world answers for its origin from now on: its
     // page's, or every one (`hasUniversalAccess`, which reads the record).
     if (isLive(w.context)) protocol_realms.keepOrigin(w.main, w.context, hasUniversalAccess(w.realm));
-    if (worlds.observer) |observer| observer.destroyed(worlds.observer_host, w.realm);
+    if (worlds.observer) |observer| if (!w.detached and !w.untold) observer.destroyed(worlds.observer_host, w.realm);
     if (worlds.realms.remove(w.realm)) worlds.realms_guard.noteRemoval(&worlds.realms);
     const realm = w.realm;
     if (cacheOf(realm)) |cache| cache.world_main = null;
@@ -716,7 +845,7 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
     // left to its main realm (ContextEntry.world), and the entry retired.
     context_manager.removeContextByKey(w.key, .freed);
 
-    if (isLive(context)) {
+    if (!w.detached and isLive(context)) {
         if (isolate) |iso| ffi.v8_Isolate_ContextDisposedNotification(iso, context, true);
     }
     ffi.v8_Context_Dispose(context);
@@ -1065,12 +1194,19 @@ fn mirrorPromise(isolate: *ffi.Isolate, source: *ffi.Value, source_realm: Contex
     const state = stateOf(target_realm);
     // The one this realm made before, found by its creation context.
     if (state != null) if (ffi.v8_Object_RealmEntryGet(source, .world_mirrors, context)) |kept| return kept;
+    // Nobody settles a promise for a page that has gone, and one that waited
+    // for `source` would hold the realm, which only the collector ends now.
+    const never = if (state) |w| w.detached and ffi.v8_Promise_State(@ptrCast(source)) == 0 else false;
     const resolver = ffi.v8_PromiseResolver_New(context) orelse return jsNull(isolate);
     const promise: *ffi.Value = @ptrCast(ffi.v8_PromiseResolver_GetPromise(resolver) orelse {
         ffi.v8_PromiseResolver_Dispose(resolver);
         return jsNull(isolate);
     });
     ffi.v8_Promise_MarkAsHandled(promise);
+    if (never) {
+        ffi.v8_PromiseResolver_Dispose(resolver);
+        return promise;
+    }
     const mirror_alloc = protocol_agents.allocatorOf(isolate);
     const mirror = mirror_alloc.create(Mirror) catch {
         ffi.v8_PromiseResolver_Dispose(resolver);
