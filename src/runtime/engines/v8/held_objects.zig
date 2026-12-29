@@ -75,9 +75,9 @@
 //!   held_results.numberOf). Each kind has a template, whose interceptors read
 //!   that attribute; an accessor or an operation, which the interface has once,
 //!   asks the number (interface.zig `kept_views`).
-//! - Which readers have it: the page's. An isolated world's `element.style`,
-//!   and that of an element whose realm has ended before it was read, is the
-//!   object with an instance that the attribute's own getter makes.
+//! - Which readers have it: the page's, and an isolated world's, each its own
+//!   ("Isolated worlds"). That of an element whose realm has ended before it was
+//!   read is the object with an instance that the attribute's own getter makes.
 //! - A legacy platform object (WebIDL 3.9) has the interceptors of its
 //!   interface, of the element: `dataset` its names, `attributes` its indices
 //!   and names. An expando on a dataset is an attribute, and no own property.
@@ -116,6 +116,30 @@
 //! detail - is given there as a new one of the same node, and a kept one as
 //! that world's own object of the attribute (`inWorld`), as an object with an
 //! instance is given as that world's wrapper of it.
+//!
+//! A KEPT one of a world has in its first field that world's own wrapper of the
+//! node (GitHub #2148). An automation client reads `children`, `classList` and
+//! `style` of element after element from its own world, and each was an
+//! instance there, with a wrapper in the page's world beside the one in its own,
+//! four hidden properties to tie the two and the element's to one another:
+//! 34,000 instructions for each element whose `children` it asked for, where the
+//! page's script pays 1,200.
+//!
+//! - It costs the node no wrapper of the page's, which its scripts may never ask
+//!   for.
+//! - The record of the world's wrapper of the node has the holds
+//!   (`wrapper_cache.Cell.kept`), as the node's rare data has the page's: while
+//!   such an object lives its field keeps that wrapper, so the record outlives
+//!   them all, and they end with it. The walk that keeps a world's wrappers with
+//!   their nodes' tree keeps them too (WrapperCache.traceWorldEntry).
+//! - Nothing that takes the page's kept objects takes one of a world for it: they
+//!   ask the first field for a node's own wrapper (v8_layout_reads.heldOf). The
+//!   members ask for a world's behind everything else (`receiverInWorld`), and
+//!   what they answer with that is an object is that world's wrapper of it.
+//!
+//! Blink's and WebKit's bindings make such an object once, in C++, and a wrapper
+//! for each world that asks (dom_data_store.h, JSDOMWrapperCache.h); Gecko's
+//! chrome code reads the page's own through an Xray.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -129,7 +153,9 @@ const node_wrappers = @import("node_wrappers.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const protocol_worlds = @import("protocol_worlds.zig");
 const template_registry = @import("template_registry.zig");
+const world_members = @import("world_members.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
+const Cell = @import("wrapper_cache.zig").Cell;
 
 const NodeBase = dom.NodeBase;
 const rare_data = dom.node_rare_data;
@@ -204,6 +230,16 @@ pub inline fn receiver(info: *const ffi.FunctionCallbackInfo) ?Receiver {
 /// `receiver` for a member whose v8::Signature V8 checked `this` for.
 pub inline fn signedReceiver(info: *const ffi.FunctionCallbackInfo) ?Receiver {
     return receiverOf(layout.signedReceiverHeld(layout.isolateOf(info), info) orelse return null);
+}
+
+/// An object that a node keeps for an isolated world: the platform object it is of, the number of its kind, and that world's wrapper
+/// of the platform object, by its record.
+pub const InWorld = struct { of: *runtime.Instance, kind: u8, link: layout.PlatformLink };
+
+/// What `this` is, when it is one that a node keeps for an isolated world; null for every other receiver. Asked last: no page has one.
+pub fn receiverInWorld(info: *const ffi.FunctionCallbackInfo) ?InWorld {
+    const held = layout.receiverHeldInWorld(layout.isolateOf(info), info) orelse return null;
+    return .{ .of = @constCast((world_members.nodeOf(held.link) orelse return null).instance()), .kind = held.kind, .link = held.link };
 }
 
 inline fn receiverOf(held: layout.Held) ?Receiver {
@@ -284,6 +320,12 @@ inline fn isOwnWrapper(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackI
         .node => |slot| slot != null,
         .none, .object => false,
     };
+}
+
+/// `preparedOf` in the realm whose cache `cache` is.
+fn preparedIn(comptime Interface: type, comptime number: u8, isolate: *ffi.Isolate, cache: *WrapperCache) ?*ffi.Object {
+    if (cache.held.isolate == isolate) if (cache.held.objects[placeOf(number)]) |prepared| return prepared;
+    return prepare(Interface, number, isolate, context_manager.get(cache.context) orelse return null, cache);
 }
 
 /// The prepared object in `realm` of the kind numbered `number`, `Interface`'s.
@@ -369,6 +411,11 @@ pub const KeptAttribute = struct {
         return if (comptime @hasDecl(self.Owner, asked)) @field(self.Owner, asked)(node) else false;
     }
 
+    /// The attribute of `Owner`'s that codegen's `row` is.
+    pub fn ofRow(comptime Owner: type, comptime row: anytype) KeptAttribute {
+        return .{ .Owner = Owner, .getter = row[0], .Interface = @field(interfaces, row[1]), .field = @field(rare_data.Field, row[2]), .own = ownNamed(row[3]), .number = row[4] };
+    }
+
     /// The word: of an object that is told by its generation (rare_data.Kept), or
     /// of a list that holds its node and clears the word as it ends.
     pub const Own = union(enum) { kept: rare_data.Kept, list: rare_data.Field };
@@ -390,13 +437,14 @@ pub const KeptAttribute = struct {
 };
 
 /// Answer the call `info` of a kept attribute's getter (the head comment,
-/// "Kept objects"): `this` is the page's own wrapper of a node that has the
-/// attribute, and the node's object is returned - made now, when it has none.
+/// "Kept objects"): `this` is a wrapper of a node that has the attribute, the
+/// page's own or an isolated world's, and the object that the node has for that
+/// world is returned - made now, when there is none.
 /// False, with nothing done, for every other receiver, while the attribute is
 /// null, and when the realm makes no such object: the getter's own steps answer.
 pub inline fn returnedKept(comptime attribute: KeptAttribute, info: *const ffi.FunctionCallbackInfo) bool {
     const isolate = layout.isolateOf(info);
-    const node = nodeOf(layout.receiverNodeSlot(isolate, info) orelse return false) orelse return false;
+    const node = nodeOf(layout.receiverNodeSlot(isolate, info) orelse return returnedInWorld(attribute, isolate, info)) orelse return false;
     const instance = node.instance();
     if (!instance.implements(attribute.Owner.State) or attribute.isNone(node)) return false;
     if (rare_data.get(node.rare, attribute.field)) |hold| if (layout.returnNodeWrapper(info, hold)) {
@@ -425,6 +473,30 @@ noinline fn keep(comptime attribute: KeptAttribute, isolate: *ffi.Isolate, info:
     return true;
 }
 
+/// `returnedKept` where `this` is an isolated world's wrapper of the node: its record has the holds.
+noinline fn returnedInWorld(comptime attribute: KeptAttribute, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) bool {
+    const link = layout.receiverPlatformLink(isolate, info);
+    const node = world_members.nodeOf(link) orelse return false;
+    const record: *Cell = @constCast(world_members.recordOf(link) orelse return false);
+    const instance = @constCast(node.instance());
+    if (!instance.implements(attribute.Owner.State) or attribute.isNone(node)) return false;
+    const before = rare_data.get(record.kept().*, attribute.field);
+    if (before) |hold| if (layout.returnNodeWrapper(info, hold)) {
+        protocol_agents.countReadPath(isolate, "kept_reads");
+        return true;
+    };
+    const cache = record.cache();
+    const prepared = preparedIn(attribute.Interface, attribute.number, isolate, cache) orelse return false;
+    // One with an instance that the world has already stays the same object.
+    if (attribute.ownObject(node, instance)) |own| if (cache.recordOf(own) != null) return false;
+    // The word first, so nothing can fail once the hold is made.
+    if (before == null) rare_data.reserve(record.keptContext(), record.kept(), attribute.field) catch return false;
+    const hold = ffi.v8_FunctionCallbackInfo_ReturnKept(info, prepared, before, attribute.number) orelse return false;
+    if (before == null) rare_data.putReserved(record.kept(), attribute.field, hold);
+    protocol_agents.countReadPath(isolate, "kept_objects_made");
+    return true;
+}
+
 /// `value`, an object of another world, as `context`'s: when it is a held
 /// object, a new one of its kind there, of the same node - and a kept one, that
 /// world's own object of the attribute (the head comment, "Isolated worlds").
@@ -438,6 +510,39 @@ pub fn inWorld(isolate: *ffi.Isolate, value: *ffi.Object, context: *ffi.Context,
         return make(isolate, preparedOf(@field(interfaces, kind.interface), 0, isolate, realm) orelse return null, of);
     };
     return null;
+}
+
+/// The object of `attribute` that the node `of` has for `world`, made when it has none: `returnedKept` with no call to answer. OWNED;
+/// null where the getter's own steps are to answer.
+fn keptFor(comptime attribute: KeptAttribute, isolate: *ffi.Isolate, of: *runtime.Instance, world: engine.WorldId) error{OutOfMemory}!?*ffi.Object {
+    const node = dom.node_base.ofState(of.state);
+    if (attribute.isNone(node)) return null;
+    const realm = protocol_worlds.wrapperRealm(of.ctx, world) orelse return null;
+    const cache: *WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return null));
+    const prepared = preparedIn(attribute.Interface, attribute.number, isolate, cache) orelse return null;
+    // BORROWED, the node's slot or its record in that world, which keep nothing: nothing may allocate on V8's heap between here and the call
+    // that makes the object, which reads it first. (An undefined is the conversion's own: no wrapper there.)
+    const wrapper = try @import("conversions.zig").instanceToV8InWorld(isolate, of, world);
+    if (ffi.v8_Value_IsUndefined(wrapper)) {
+        ffi.v8_Global_Dispose(wrapper);
+        return null;
+    }
+    const record: ?*Cell = if (world == engine.main_world) null else cache.recordOf(of) orelse return null;
+    const holder = if (record) |own| own.kept() else &node.rare;
+    const before = rare_data.get(holder.*, attribute.field);
+    // (A hold's address is a handle's.)
+    if (before) |hold| if (layout.hasWrapper(hold)) return @ptrCast(ffi.v8_Global_Clone(@ptrCast(hold)) orelse return error.OutOfMemory);
+    // One with an instance that this world has already stays the same object.
+    if (attribute.ownObject(node, of)) |own| if (if (record != null) cache.recordOf(own) != null else @import("wrapper_cache.zig").mainRecordOf(own) != null) return null;
+    if (before == null) try rare_data.reserve(if (record) |own| own.keptContext() else rare_data.contextOf(of), holder, attribute.field);
+    var hold = before;
+    const object = ffi.v8_Object_NewKept(isolate, prepared, @ptrCast(wrapper), &hold, attribute.number) orelse return null;
+    if (before == null) {
+        rare_data.putReserved(holder, attribute.field, hold.?);
+        if (record == null) dom.wrapper_tracing.keepsObject(node);
+    }
+    protocol_agents.countReadPath(isolate, "kept_objects_made");
+    return object;
 }
 
 /// The name of the interface of `value`, a platform object that has no
@@ -454,8 +559,9 @@ fn isOf(isolate: *ffi.Isolate, comptime kind: Kind, value: *ffi.Object) bool {
 }
 
 /// `world`'s object of the attribute whose kept object, of the kind numbered
-/// `number`, the page has of the node `of`: what the attribute's own getter
-/// answers, in that world's wrapper. OWNED.
+/// `number`, another world has of the node `of`: the one that the node has for
+/// that world, made when there is none (`keptFor`); or, where it can have none,
+/// what the attribute's own getter answers, in that world's wrapper. OWNED.
 fn ownObjectIn(comptime number: u8, isolate: *ffi.Isolate, of: *runtime.Instance, world: engine.WorldId) error{OutOfMemory}!?*ffi.Object {
     @setEvalBranchQuota(400_000);
     inline for (comptime @typeInfo(interfaces).@"struct".decl_names) |decl| {
@@ -463,6 +569,7 @@ fn ownObjectIn(comptime number: u8, isolate: *ffi.Isolate, of: *runtime.Instance
         // hasdecl: a generated interface's table is pub (`kinds`).
         if (comptime @TypeOf(Owner) != type or @typeInfo(Owner) != .@"struct" or !@hasDecl(Owner, "kept_objects")) continue;
         inline for (Owner.kept_objects) |row| if (comptime row[4] == number) if (of.implements(Owner.State)) {
+            if (try keptFor(comptime KeptAttribute.ofRow(Owner, row), isolate, of, world)) |object| return object;
             const answer = @field(Owner, row[0])(of) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
             // An attribute that is null now has no object to give, though the page has one of when it was not.
             const object = if (comptime @typeInfo(@TypeOf(answer)) == .optional) answer orelse return null else answer;

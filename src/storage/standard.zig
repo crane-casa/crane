@@ -1159,6 +1159,22 @@ pub const UserAgentStorage = struct {
         return bucket.bottle_map.getPtr(.localStorage).?;
     }
 
+    /// How many bytes the local storage area of `key` holds (Storage 6 "storage usage"). Null: nobody has asked for the area yet, and what an
+    /// earlier Browser left in the profile directory is `storedLocalUsage`'s to say. A Browser that has its areas to itself
+    /// reads them on its window thread, as every other reader does there; a Profile's, any thread but the storage
+    /// sequence's, for which whoever loads an area waits under this lock.
+    pub fn localUsage(self: *UserAgentStorage, key: StorageKey) ?u64 {
+        self.lock();
+        defer self.unlock();
+        if (self.shed.getShelf(key)) |shelf| return shelf.estimateUsage();
+        return if (self.profile == null) 0 else null;
+    }
+
+    /// `localUsage` of an area that the profile directory has, and no page yet. On the storage sequence.
+    pub fn storedLocalUsage(self: *UserAgentStorage, key: StorageKey) !u64 {
+        return if (self.profile) |profile| profile.usage(key) else 0;
+    }
+
     /// Clear Site Data 4.2.5 step 1 for `key`: clear() on its local storage
     /// area, which nobody's Storage object asks for, the pending writes of
     /// the area's profile included. Whether anything was there: only then

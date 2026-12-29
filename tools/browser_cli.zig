@@ -114,6 +114,11 @@ pub const Options = struct {
     /// (content_navigation_policy.cc IsBackForwardCacheDisabledByCommandLine);
     /// Playwright launches Chrome with it.
     disable_back_forward_cache: bool = false,
+    /// `--global-privacy-control`, Crane's own (GitHub #2183): the browser's person
+    /// asks that their data be not sold or shared, of every page that it opens
+    /// (BrowserConfig.global_privacy_control). The three browsers have a setting
+    /// where Crane has no window for one.
+    global_privacy_control: bool = false,
     /// Chrome's `--process-per-tab` (content_switches.cc kProcessPerTab, "each set of
     /// script-connected tabs ... in its own renderer process"; GitHub #691): every tab,
     /// with the popups that can reach it, runs in a process of its own, and what ends
@@ -1141,6 +1146,8 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             // A switch Chrome reads by its presence (base::CommandLine
             // HasSwitch), whatever value it is given.
             options.disable_back_forward_cache = true;
+        } else if (std.mem.eql(u8, arg, "--global-privacy-control")) {
+            options.global_privacy_control = true;
         } else if (std.mem.eql(u8, arg, "--process-per-tab")) {
             if (comptime !page_processes_built_in) return error.RefusedOption;
             options.process_per_tab = true;
@@ -1750,6 +1757,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .profile = profile,
         .enable_test_utils = options.enable_test_utils,
         .enable_automation = options.enable_automation,
+        .global_privacy_control = options.global_privacy_control,
         .first_page = !options.no_startup_window,
         .local_network = if (options.local_network_allowed) .allow else .permission,
         .address_space_overrides = options.address_space_overrides,

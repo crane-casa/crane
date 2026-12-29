@@ -790,6 +790,52 @@ pub const IDBServer = struct {
         }
     }
 
+    /// How many bytes the backing store has of the databases of `storage_key` (Storage 6 "storage usage"): their keys and values as
+    /// they are kept, with the indexes and the names. What a transaction has not committed is not among them. Not a
+    /// page's process's, whose databases are the browser's. Any thread.
+    pub fn usage(self: *IDBServer, storage_key: StorageKey) backing_store.Error!u64 {
+        const backing = self.backingStore() orelse return 0;
+        const scratch = self.allocator;
+        const txn = try backing.begin();
+        defer txn.destroy();
+        const view = try txn.view();
+        const names: platform.KeyRange = names: {
+            const serialized = try storage_key.serialize(scratch);
+            defer scratch.free(serialized);
+            self.lock();
+            defer self.unlock();
+            const kept = (try self.keptNameLocked(txn, storage_key, serialized)) orelse return 0;
+            const lower = txn.buffer(.prefix);
+            try lower.append(scratch, backing_store.tag_directory);
+            try backing_store.appendEscaped(lower, scratch, kept);
+            const upper = txn.buffer(.upper);
+            try backing_store.prefixEnd(upper, scratch, lower.items);
+            break :names between(lower.items, upper.items);
+        };
+        var total = try platform.storeSize(view, names);
+        const cursor = try platform.openCursor(view, names, .forward);
+        defer platform.closeCursor(cursor);
+        while (try platform.cursorNext(cursor, scratch)) |entry| {
+            defer scratch.free(entry.key.slice());
+            defer scratch.free(entry.value.slice());
+            if (entry.value.slice().len != 8) return error.Corrupt;
+            const id = std.mem.readInt(u64, entry.value.slice()[0..8], .big);
+            for ([_]u8{ backing_store.tag_schema, backing_store.tag_record, backing_store.tag_index, backing_store.tag_reverse }) |tag| {
+                var bounds: [2][9]u8 = undefined;
+                for (&bounds, [_]u64{ id, id + 1 }) |*bound, number| {
+                    bound[0] = tag;
+                    std.mem.writeInt(u64, bound[1..9], number, .big);
+                }
+                total += try platform.storeSize(view, between(&bounds[0], &bounds[1]));
+            }
+        }
+        return total;
+    }
+
+    fn between(lower: []const u8, upper: []const u8) platform.KeyRange {
+        return .{ .lower = platform.Bytes.from(lower), .has_lower = true, .upper = platform.Bytes.from(upper), .has_upper = true, .upper_open = true };
+    }
+
     /// The durable database's version (0: none).
     pub fn currentVersion(self: *IDBServer, database: *UniqueIDBDatabase) u64 {
         if (self.away) |away| return away.version(database);

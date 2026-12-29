@@ -65,7 +65,7 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 ## How much memory a build takes
 
-Zig compiles a program as one unit, so the whole of Crane is in memory at once, and LLVM optimizes a release as a whole twice. Each of the three is a process of its own, and so is the machine code of each eighth of a release. LLVM's two optimizations hold the most, one after the other: 10 to 11 GB on Linux and 6 to 7 GB on macOS ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, measured on machines with 14 to 32 cores (December 2026):
+Zig compiles a program as one unit, so the whole of Crane is in memory at once, and LLVM optimizes a release as a whole twice. Each of the three is a process of its own, and so is the machine code of each eighth of a release. LLVM's two optimizations hold the most, one after the other: 10 to 11 GB on Linux and 6 to 7 GB on macOS ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, in GB of 1,000,000,000 bytes, measured on machines with 14 to 32 cores (December 2026):
 
 | Build | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
@@ -73,6 +73,8 @@ Zig compiles a program as one unit, so the whole of Crane is in memory at once, 
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
 | `zig build crane-release -Dstrip-programs` | 9.8 GB | 8.9 GB | 4.5 GB |
 | `zig build crane-release` | 11.5 GB | 11.1 GB | 6.9 GB |
+
+The nightly makes its program for arm64 Linux on an x86_64 host, and that build holds 11.5 GB too.
 
 `-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). None of them holds more than 12 GB, which is the aim ([docs/research/compile-redesign.md](research/compile-redesign.md)). A release on Linux is close to it, and holds more as Crane grows.
 
@@ -139,7 +141,8 @@ A change of the build itself begins the programs from nothing, and on x86_64 one
 - **On Linux x86_64** the compiler makes the machine code itself, and puts the changed functions into the program that it linked before (`tools/llvm_parts/patched.zig`). The program has the names of its functions, and a trace may say wrong lines: the launcher says so when a test fails.
 - **On arm64 and on macOS** LLVM makes the code. It gets the parts of the program that are others, one to four of 64, and the program is linked anew.
 - **It holds memory:** about 3 GB for the tests of `dom`, 6 for those of `html`. A compiler ends when nobody has asked it for 20 minutes, when the machine has less than 4 GB left, or when more than eight stay in one cache.
-- **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program sixteen times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
+- **It is right:** `zig build check-llvm-parts`, one of the lints, changes a small program twenty times and compares what the compiler that stays makes of it with what one from nothing does, part for part, and on x86_64 by what the two programs say. The test launcher reads the files too: it runs no test that was taken out of its file, and nothing of a program that lacks a test which its files have.
+- **An edit that may give a type another layout begins from nothing,** and the build says the place. A compiler that stays keeps constants of the old layout, and nothing that it says tells of them, so the tool reads the sources itself: the types of all members, and what they name ([`tools/llvm_parts/layouts.zig`](../tools/llvm_parts/layouts.zig)). It takes 20 thousandths of a second. After a file was saved in the middle of a build the next one begins from nothing too, because nobody knows which text the compiler read. Of 330 commits of the last days of 2026, one in four has such an edit in it.
 - **It is not for everything.** A program with the thread checker is made from nothing all the same: one that was patched keeps marks of functions that the checker would leave out. The check before a merge is made without it.
 
 ### A release in five steps
