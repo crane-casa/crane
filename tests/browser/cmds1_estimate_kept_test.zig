@@ -55,11 +55,11 @@ test "an estimate counts what an earlier Browser on the profile wrote, and its s
                     \\await (await caches.open('c')).put('/x', new Response('y'.repeat(100000)));
                     \\return `${await navigator.storage.persisted()} ${await navigator.storage.persist()}`;
                 , "false true");
-                try expectInPage(first, details, "caches,indexedDB,localStorage true true");
+                try expectInPage(first, details, "caches,indexedDB true true");
             }
             const second = try openPage(profile);
             defer second.deinit();
-            try expectInPage(second, details, "caches,indexedDB,localStorage true true");
+            try expectInPage(second, details, "caches,indexedDB true true");
         }
     };
     var run: Run = .{};

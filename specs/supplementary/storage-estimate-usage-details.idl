@@ -1,0 +1,16 @@
+// Crane supplementary IDL - not in webref.
+// StorageEstimate's `usageDetails`: how much of a site's usage is of each kind of storage. Chrome 160
+// answers it (asked on December 29, 2026: its four kinds here but for files, each there only where the site has something of
+// it), and web-platform-tests has tests for it in storage/estimate-usage-details*.tentative*. Firefox
+// 162 and Safari have the two members of the Storage Standard alone. A page's developer reads there
+// which of its stores grows.
+
+partial dictionary StorageEstimate {
+  StorageUsageDetails usageDetails;
+};
+
+dictionary StorageUsageDetails {
+  unsigned long long caches;
+  unsigned long long indexedDB;
+  unsigned long long serviceWorkerRegistrations;
+};

@@ -74,7 +74,10 @@ test "what a Browser commits under its profile directory is read by the next Bro
     defer testing.allocator.free(b);
     try testing.expectEqualStrings("", b);
     try testing.expect((try get(store, "c")) == null);
-    try testing.expect(try platform.storeSize(store) > 0);
+    const reader = try platform.beginTransaction(store, .read);
+    defer platform.abortTransaction(reader);
+    // "a" to "first", and "b" to nothing.
+    try testing.expectEqual(7, try platform.storeSize(reader, .{ .upper = bytes("c"), .has_upper = true }));
     // A store no Browser made is NotFound without create.
     try testing.expectError(error.NotFound, platform.openStore(browser, platform.Str.from("never_made"), .{ .create = false }));
 }

@@ -67,9 +67,9 @@ fn counts(in_own_process: bool, shares: bool) !void {
         try testing.expectEqual(now - before, try ofKind(answer, fill.kind));
         before = now;
     }
-    // A page's quota is one number for everybody, and holds what is there.
+    // A page's quota is one number for everybody, and holds what is there. (Local storage has no name among the details, as in Chrome.)
     try tab.expect("true quota,usage,usageDetails", "navigator.storage.estimate().then(e => `${e.quota >= 1e9 + e.usage} ${Object.keys(e).sort()}`)");
-    try tab.expect("caches,indexedDB,localStorage,serviceWorkerRegistrations", "navigator.storage.estimate().then(e => Object.keys(e.usageDetails).sort())");
+    try tab.expect("caches,indexedDB,serviceWorkerRegistrations", "navigator.storage.estimate().then(e => Object.keys(e.usageDetails).sort())");
     // Another site has nothing of it.
     try testing.expectEqual(0, cdp.at(try tab.ok("Storage.getUsageAndQuota", .{ .origin = "https://a.test" }), "usage").?.integer);
     for (empties) |script| try tab.expect("1", script);
