@@ -647,6 +647,7 @@ pub const Reading = struct {
     emoji_units: i32 = 0,
 
     /// Another word begins beside the last letter: that, and how it is joined, are as they were, and nothing else.
+    // inline: once for each word of a page, and it is six stores.
     pub inline fn beginAnother(self: *Reading) void {
         self.units = 0;
         self.letters = 0;

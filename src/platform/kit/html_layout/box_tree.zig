@@ -2699,6 +2699,7 @@ pub const Tree = struct {
     }
 
     /// The turned box in box `index`, that holds all that is in it; none where its lines run as those around it.
+    // inline: asked of each box of each layout, and one comparison is the answer in a page without a turned one.
     pub inline fn turnedIn(self: *const Tree, index: Index) Index {
         return if (self.has_turned) self.turnedInside(index) else none;
     }
