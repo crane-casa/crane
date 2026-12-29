@@ -869,7 +869,7 @@ pub const Server = struct {
             marker.release();
             watch.number = remote.newMarker(&marker.started) catch return marker.release();
             remote.tell(.{ .close_page = .{ .tab = target.tab, .marker = watch.number } }) catch {};
-        } else browser_target.PageCloseTask.post(side, target.tab, .{ .context = marker, .run = NavigateMarker.run, .drop = NavigateMarker.drop });
+        } else browser_target.CloseTabTask.ask(side, target.tab, .{ .context = marker, .run = NavigateMarker.run, .drop = NavigateMarker.drop });
         self.addWatch(watch);
     }
 
@@ -2973,8 +2973,10 @@ pub const Server = struct {
                 return reply.ok(.{});
             };
         }
+        // Page.close: answered here, whatever the page's thread stands in, and before the question that
+        // the page may have for its user (`closePage`; GitHub #1864).
         if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.close.method)) {
-            if (session.target) |t| if (t.pending == null and session.page != null) return self.closePage(session, t, command.id);
+            if (session.target) |t| if (t.pending == null and !t.crashed and session.page != null) return self.closePage(session, t, command.id);
         }
         // A page session's message: to its Browser's thread - or, its tab
         // not made yet, kept until it is (`Target.pending`).

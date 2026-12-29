@@ -907,6 +907,12 @@ pub const CloseTabTask = struct {
     tab: host_bridge.TabId,
     /// Whether its documents are asked first (beforeunload).
     prompt_unload: bool = false,
+    departs: browser_side.Departure = .{},
+    after: ?After = null,
+
+    /// Run on the same thread once the tab has closed, or stays for its user; `drop` instead where
+    /// the thread's Browser has ended.
+    pub const After = struct { context: ?*anyopaque, run: host_bridge.RunFn, drop: host_bridge.DropFn };
 
     pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
         if (side.remote) |remote| return remote.tell(.{ .close_tab = .{ .tab = tab, .prompt_unload = false, .at = .in_order } }) catch {};
@@ -924,6 +930,20 @@ pub const CloseTabTask = struct {
         session_message,
     };
 
+    /// Page.close, from any thread: the tab's documents are asked whether it may
+    /// close. Nothing else that it asks holds that up (browser_side.zig
+    /// `Departures`; GitHub #1864). Where they are being asked already, or are
+    /// about to be, the answer to that is this one's too, as in Chrome 160.
+    pub fn ask(side: *browser_side.BrowserSide, tab: host_bridge.TabId, after: ?After) void {
+        if (browser_side.Departure.isBegun(side, tab, .closes)) {
+            if (after) |its| _ = host_bridge.postSessionMessageUrgent(side.host, its.context, its.run, its.drop);
+            return;
+        }
+        const task = side.allocator.create(CloseTabTask) catch return if (after) |its| its.drop(its.context);
+        task.* = .{ .side = side.retain(), .tab = tab, .prompt_unload = true, .departs = .begin(side, tab, .closes), .after = after };
+        task.put(.session_message);
+    }
+
     /// `post` for a tab that is made: a tab not made yet is closed behind its
     /// making, in order (`post`).
     pub fn postAt(side: *browser_side.BrowserSide, tab: host_bridge.TabId, at: At, prompt_unload: bool) void {
@@ -933,21 +953,34 @@ pub const CloseTabTask = struct {
         } } }) catch {};
         const task = side.allocator.create(CloseTabTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab, .prompt_unload = prompt_unload };
+        task.put(at);
+    }
+
+    fn put(task: *CloseTabTask, at: At) void {
         _ = switch (at) {
-            .task_boundary => side.host.postUrgent(task, run, drop),
-            .session_message => host_bridge.postSessionMessageUrgent(side.host, task, run, drop),
+            .task_boundary => task.side.host.postUrgent(task, run, drop),
+            .session_message => host_bridge.postSessionMessageUrgent(task.side.host, task, run, drop),
         };
     }
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
         const task: *CloseTabTask = @ptrCast(@alignCast(context.?));
+        // A script below stands in window.open() for the tab, or is the tab's
+        // own: it ends first (GitHub #1245). The debugger's pause in the tab
+        // ends with it.
+        if (task.prompt_unload and host_bridge.endOpenWaits(b, task.tab)) return task.put(.task_boundary);
         // Freed before the call, its side let go after it: the side may have
         // no other holder by now (BrowserSide.retain; GH #199).
         const side = task.side;
         const tab = task.tab;
         const prompt_unload = task.prompt_unload;
+        var departs = task.departs;
+        var after = task.after;
         side.allocator.destroy(task);
         defer side.release();
+        defer if (after) |its| its.run(its.context, b);
+        // Until its user has answered: a second Page.close adds nothing to it.
+        defer departs.end();
         // It stands at a breakpoint, with its script below this: it is asked
         // now, as Chrome asks it, and closes as Target.closeTarget closes it.
         // Its sessions end, and the pause with them, and it closes once its
@@ -955,7 +988,10 @@ pub const CloseTabTask = struct {
         if (host_bridge.standsAtBreakpoint(b, tab)) {
             if (prompt_unload and !host_bridge.asksToUnload(b, tab)) return;
             browser_side.TabClosesTask.post(side, tab);
-            return postAt(side, tab, .task_boundary, false);
+            const task_below = side.allocator.create(CloseTabTask) catch return;
+            task_below.* = .{ .side = side.retain(), .tab = tab, .after = after };
+            after = null;
+            return task_below.put(.task_boundary);
         }
         host_bridge.closeTab(b, tab, prompt_unload) catch |err| switch (err) {
             // Gone already, or never made (a cancelled createTarget whose
@@ -967,55 +1003,11 @@ pub const CloseTabTask = struct {
 
     fn drop(context: ?*anyopaque) void {
         const task: *CloseTabTask = @ptrCast(@alignCast(context.?));
+        task.departs.end();
+        if (task.after) |its| its.drop(its.context);
         const side = task.side;
         side.allocator.destroy(task);
         side.release();
-    }
-};
-
-/// Page.close, on the tab's thread behind what its sessions have sent it: the tab closes, its
-/// documents asked first (beforeunload).
-pub const PageCloseTask = struct {
-    side: *browser_side.BrowserSide,
-    tab: host_bridge.TabId,
-    after: After,
-
-    /// Run on the same thread once the tab has closed, or stays for its user; `drop` instead where
-    /// the thread's Browser has ended.
-    pub const After = struct { context: ?*anyopaque, run: host_bridge.RunFn, drop: host_bridge.DropFn };
-
-    pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId, after: After) void {
-        const task = side.allocator.create(PageCloseTask) catch return after.drop(after.context);
-        task.* = .{ .side = side.retain(), .tab = tab, .after = after };
-        _ = host_bridge.postSessionMessage(side.host, task, run, drop);
-    }
-
-    /// The tab closes as soon as it can: which of the lanes that goes by.
-    pub fn close(side: *browser_side.BrowserSide, b: *host_bridge.Browser, tab: host_bridge.TabId) CloseTabTask.At {
-        // A script below stands in window.open() for the tab, or is the tab's own: it
-        // ends first (GitHub #1245). The debugger's pause in the tab ends with it.
-        const at: CloseTabTask.At = if (host_bridge.endOpenWaits(b, tab)) .task_boundary else .session_message;
-        CloseTabTask.postAt(side, tab, at, true);
-        return at;
-    }
-
-    fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
-        const task: *PageCloseTask = @ptrCast(@alignCast(context.?));
-        const it = task.*;
-        it.side.allocator.destroy(task);
-        defer it.side.release();
-        _ = switch (close(it.side, b, it.tab)) {
-            .task_boundary => it.side.host.postUrgent(it.after.context, it.after.run, it.after.drop),
-            .session_message => host_bridge.postSessionMessageUrgent(it.side.host, it.after.context, it.after.run, it.after.drop),
-        };
-    }
-
-    fn drop(context: ?*anyopaque) void {
-        const task: *PageCloseTask = @ptrCast(@alignCast(context.?));
-        const it = task.*;
-        it.side.allocator.destroy(task);
-        it.after.drop(it.after.context);
-        it.side.release();
     }
 };
 
@@ -1024,12 +1016,15 @@ pub const PageCloseTask = struct {
 pub const StopLoadingTask = struct {
     side: *browser_side.BrowserSide,
     tab: host_bridge.TabId,
+    departs: browser_side.Departure = .{},
 
     /// Behind what its sessions have sent it, and ahead of what its page has queued. An
-    /// open dialog stays, and holds it up.
+    /// open dialog stays, and holds it up; but the question whether the page may be left for
+    /// an address goes, for that navigation ends (GitHub #1864).
     pub fn post(side: *browser_side.BrowserSide, tab: host_bridge.TabId) void {
         if (side.remote) |remote| return remote.tell(.{ .stop_loading = tab }) catch {};
         const task = make(side, tab) orelse return;
+        task.departs = .begin(side, tab, .stops);
         _ = host_bridge.postSessionMessageUrgent(side.host, task, run, drop);
     }
 
@@ -1056,6 +1051,7 @@ pub const StopLoadingTask = struct {
 
     fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
         const task: *StopLoadingTask = @ptrCast(@alignCast(context.?));
+        task.departs.end();
         const side = task.side;
         const tab = task.tab;
         side.allocator.destroy(task);
@@ -1065,6 +1061,7 @@ pub const StopLoadingTask = struct {
 
     fn drop(context: ?*anyopaque) void {
         const task: *StopLoadingTask = @ptrCast(@alignCast(context.?));
+        task.departs.end();
         const side = task.side;
         side.allocator.destroy(task);
         side.release();

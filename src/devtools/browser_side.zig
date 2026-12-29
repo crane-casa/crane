@@ -333,10 +333,10 @@ pub const BrowserSide = struct {
     /// Browser thread only: which navigables load now (domains/page.zig
     /// keeps it).
     loading: page_domain.Loading = .{},
-    /// Any thread (locked): the tabs that a client is taking elsewhere.
+    /// Any thread (locked): the tabs that a client is leaving.
     departures: Departures = .{},
-    /// Browser thread only: the dialog open now is one of a tab that a client is taking
-    /// elsewhere, answered as it opened: no session hears of it (domains/page.zig).
+    /// Browser thread only: the dialog open now is one of a tab that a client is leaving,
+    /// answered as it opened: no session hears of it (domains/page.zig).
     dialog_unheard: bool = false,
     /// Browser thread only: the sessions whose DOM domain is enabled, which
     /// the DOM's probes reach through the Browser's sink (dom_events.zig).
@@ -557,7 +557,7 @@ pub const BrowserSide = struct {
                     self.sink.post(self.sink.context, self, .{ .download = change });
                 } else if (comptime std.mem.eql(u8, @tagName(tag), "dialog_opening")) {
                     // This listener hears first: the sessions' were added after it.
-                    self.dialog_unheard = self.departures.has(payload.tab);
+                    self.dialog_unheard = self.departures.answers(payload.tab, payload.kind, payload.closing);
                     if (self.dialog_unheard) {
                         payload.claim.* = true;
                         _ = payload.answer.answer(payload.answer.context, false, "");
@@ -895,40 +895,86 @@ pub const AttachTask = struct {
     }
 };
 
-/// The tabs that a client is taking elsewhere: a navigation, a reload or a history step of its is on its way to the Browser's thread
-/// (`MessageTask.postUrgent`), which may stand in a dialog of the tab, or come to one before it gets there - a script with a second
-/// question, a command sent before. The command would wait behind each of them, for good where nobody answers (GitHub #1897): so the open
-/// one is answered no, as at the tab's close (browser_target.zig closeTarget), and one that opens meanwhile is as it opens. That one no
-/// session hears of: a client that answered it would be told that there is none.
+/// The tabs that a client is leaving: a navigation, a reload or a history step of its (`MessageTask.postUrgent`), the close of the page
+/// or a stop (browser_target.zig `CloseTabTask.ask`, `StopLoadingTask`) is on its way to the Browser's thread, which may stand in a
+/// dialog of the tab, or come to one before it gets there - a script with a second question, a command sent before. The command would
+/// wait behind each of them, for good where nobody answers (GitHub #1897, #1864): so the open one is answered no, as at
+/// Target.closeTarget, and one that opens meanwhile is as it opens, where it is in the way of what the client asks for
+/// (user_prompts.zig `Leave`). That one no session hears of: a client that answered it would be told that there is none.
 ///
-/// Chrome 160 takes the page away at once in the first case, and in the second answers the command and leaves the page standing. Once the
-/// command runs the page's questions are the sessions' again, beforeunload's of this very navigation among them.
+/// Chrome 160 takes the page away at once in the first case, and in the second answers the command and leaves the page standing. The
+/// question whether the page may be left for an address stays there when that navigation has ended, and the next answer to it is that of
+/// a later command which has one to ask. Here it goes with its navigation, and the later command asks its own ([ruling cmds1-63]). Once
+/// the command runs the page's questions are the sessions' again, beforeunload's of this very navigation among them.
 const Departures = struct {
     mutex: std.Io.Mutex = .init,
-    /// A tab once for each command.
-    tabs: std.ArrayListUnmanaged(host_bridge.TabId) = .empty,
+    /// One for each command.
+    entries: std.ArrayListUnmanaged(Entry) = .empty,
 
-    fn add(self: *Departures, allocator: Allocator, tab: host_bridge.TabId) Allocator.Error!void {
+    const Entry = struct { tab: host_bridge.TabId, how: host_bridge.DialogLeave };
+
+    fn add(self: *Departures, allocator: Allocator, entry: Entry) Allocator.Error!void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        try self.tabs.append(allocator, tab);
+        try self.entries.append(allocator, entry);
     }
 
-    fn remove(self: *Departures, tab: host_bridge.TabId) void {
+    fn remove(self: *Departures, entry: Entry) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        const index = std.mem.indexOfScalar(host_bridge.TabId, self.tabs.items, tab) orelse return;
-        _ = self.tabs.swapRemove(index);
+        for (self.entries.items, 0..) |its, i| if (std.meta.eql(its, entry)) {
+            _ = self.entries.swapRemove(i);
+            return;
+        };
     }
 
-    fn has(self: *Departures, tab: host_bridge.TabId) bool {
+    /// Whether a dialog of `kind` that opens in `tab` is answered no by one of them.
+    fn answers(self: *Departures, tab: host_bridge.TabId, kind: @import("browser").host_events.DialogKind, closing: bool) bool {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
-        return std.mem.indexOfScalar(host_bridge.TabId, self.tabs.items, tab) != null;
+        for (self.entries.items) |its| if (its.tab == tab and its.how.answers(kind, closing)) return true;
+        return false;
+    }
+
+    fn has(self: *Departures, entry: Entry) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.entries.items) |its| if (std.meta.eql(its, entry)) return true;
+        return false;
     }
 
     fn deinit(self: *Departures, allocator: Allocator) void {
-        self.tabs.deinit(allocator);
+        self.entries.deinit(allocator);
+    }
+};
+
+/// One of the `Departures`, for as long as its command is on its way: `end` it once, whatever becomes of the command.
+pub const Departure = struct {
+    /// Held; null: over, or there was no memory for it.
+    side: ?*BrowserSide = null,
+    tab: host_bridge.TabId = 0,
+    how: host_bridge.DialogLeave = .goes,
+
+    /// A client leaves `tab` as `how` says. First the tab is listed, and then the dialog that is open is answered: one that opens between
+    /// the two is answered by either.
+    pub fn begin(side: *BrowserSide, tab: host_bridge.TabId, how: host_bridge.DialogLeave) Departure {
+        var self: Departure = .{ .tab = tab, .how = how };
+        if (side.departures.add(side.allocator, .{ .tab = tab, .how = how })) self.side = side.retain() else |_| {}
+        host_bridge.leaveUserPrompt(side.host, tab, how);
+        return self;
+    }
+
+    /// Whether one like it is on its way.
+    pub fn isBegun(side: *BrowserSide, tab: host_bridge.TabId, how: host_bridge.DialogLeave) bool {
+        return side.departures.has(.{ .tab = tab, .how = how });
+    }
+
+    /// The Browser's thread has come to it, or never will.
+    pub fn end(self: *Departure) void {
+        const side = self.side orelse return;
+        self.side = null;
+        side.departures.remove(.{ .tab = self.tab, .how = self.how });
+        side.release();
     }
 };
 
@@ -937,8 +983,8 @@ pub const MessageTask = struct {
     session: *PageSession,
     raw: []u8,
     allocator: Allocator,
-    /// The tab in its record's `departures`, until the message runs or is dropped. The record is held.
-    departs: ?struct { side: *BrowserSide, tab: host_bridge.TabId } = null,
+    /// Until the message runs or is dropped.
+    departs: Departure = .{},
 
     pub fn post(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
         if (side.remote) |remote| return remote.message(session, .in_order, raw);
@@ -966,11 +1012,7 @@ pub const MessageTask = struct {
     pub fn postUrgent(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
         if (side.remote) |remote| return remote.message(session, .navigation, raw);
         const task = try make(side, session, raw);
-        // First the tab, then the dialog that is open: one that opens between the two is answered by either.
-        if (side.departures.add(side.allocator, session.tab)) {
-            task.departs = .{ .side = side.retain(), .tab = session.tab };
-        } else |_| {}
-        _ = host_bridge.answerUserPrompt(side.host, session.tab, false, "");
+        task.departs = .begin(side, session.tab, .goes);
         if (!host_bridge.postSessionMessageUrgent(side.host, task, run, drop)) return error.BrowserGone;
     }
 
@@ -989,7 +1031,7 @@ pub const MessageTask = struct {
         _ = browser;
         const task: *MessageTask = @ptrCast(@alignCast(context.?));
         defer drop(context);
-        task.arrived();
+        task.departs.end();
         // Its tab closing: dropped, as the session's detach will be (GH #130).
         if (task.session.closing.load(.acquire)) return;
         if (task.session.attached) task.session.handleMessage(task.raw);
@@ -997,18 +1039,10 @@ pub const MessageTask = struct {
 
     fn drop(context: ?*anyopaque) void {
         const task: *MessageTask = @ptrCast(@alignCast(context.?));
-        task.arrived();
+        task.departs.end();
         const allocator = task.allocator;
         allocator.free(task.raw);
         allocator.destroy(task);
-    }
-
-    /// The Browser's thread has come to it, or never will.
-    fn arrived(task: *MessageTask) void {
-        const departs = task.departs orelse return;
-        task.departs = null;
-        departs.side.departures.remove(departs.tab);
-        departs.side.release();
     }
 };
 
