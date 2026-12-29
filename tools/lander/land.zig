@@ -1,7 +1,7 @@
 //! `lander run`: takes finished changes all day, joins them, has the tree checked and moves
 //! main to exactly that commit (GitHub #2179).
 //!
-//!   lander run [--land] [--once]
+//!   lander run [--land] [--once] [--only=<change>]
 //!   lander wait <branch>
 //!   lander status
 //!
@@ -73,6 +73,10 @@ pub const Entry = struct {
         went_back,
         /// Nothing begins for now.
         held,
+        /// What a landing costs by itself (single.zig).
+        alone,
+        /// It lost something that the measurement which it shared did not show.
+        hidden_loss,
     };
 };
 
@@ -87,6 +91,8 @@ pub const Lander = struct {
     /// Whether it moves main.
     moves_main: bool,
     behind: bool = false,
+    /// The one change that it takes, with its own reverts; null: whatever is handed in.
+    only: ?[]const u8 = null,
     now: i64 = 0,
 
     pub const Step = enum { again, wait, idle };
@@ -523,6 +529,8 @@ pub fn writeEntry(w: *Io.Writer, e: Entry) !void {
         .goes_back => "main goes back",
         .went_back => "main went back",
         .held => "nothing begins",
+        .alone => "measured by itself",
+        .hidden_loss => "lost something that nobody saw: an issue",
     }});
     if (e.change.len > 0) try w.print(": {s} {s}", .{ e.change, e.commit[0..@min(9, e.commit.len)] });
     if (e.text.len > 0) try w.print(": {s}", .{e.text});
@@ -813,6 +821,32 @@ test "a round begins when the integrator lets it, and why it does not is said on
     d.settings.may_begin = &.{"true"};
     try d.work();
     try testing.expectEqualStrings("held\nbegan\nround_green\nlanded one\n", try d.told());
+}
+
+test "it can be told to take one change alone, and what takes a change out is always taken" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    try d.handIn("small", "main", "src/b.zig", "2", 8);
+    d.lander.only = "small";
+    try d.work();
+    try testing.expectEqualStrings("began\nround_green\nlanded small\n", try d.told());
+    try d.world.change("take-out-small-1234567", "main", "src/b.zig", "3", 9);
+    const c = d.world.candidates.getLast();
+    const message = try std.fmt.allocPrint(arena, "{s}/out.message", .{d.settings.ready});
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge x (Refs #1): y\n" });
+    try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, .{ .change = c.change, .branch = c.branch, .commit = c.commit, .message = message, .at = 9, .no_red = "x", .takes_out = true });
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed take-out-small-1234567\n"));
+    d.lander.only = null;
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
 }
 
 test "without the word that lets it, it moves nothing, and goes on as if main had each round" {

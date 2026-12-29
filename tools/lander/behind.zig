@@ -193,13 +193,14 @@ fn pick(chain: []const []const u8, passes: []const Pass, p: *const Pass, checks:
 /// or memory, and that one by itself.
 fn measuredNext(l: *Lander, arena: Allocator, last: []const u8, newest: []const u8) ![]const u8 {
     const range = try rangeOf(arena, l.git, last, newest);
-    for (range.members, 0..) |m, i| if (try isOfSpeed(l, arena, m)) return if (i == 0) m.merge else range.members[i - 1].merge;
+    const always = false;
+    for (range.members, 0..) |m, i| if (always or try isOfSpeed(l, arena, m)) return if (i == 0) m.merge else range.members[i - 1].merge;
     return newest;
 }
 
 /// Whether a landing's work is speed or memory, by its message's category or the label of an
 /// issue that it names; never by the word of whoever wrote it.
-fn isOfSpeed(l: *Lander, arena: Allocator, m: join.Member) !bool {
+pub fn isOfSpeed(l: *Lander, arena: Allocator, m: join.Member) !bool {
     const message = (try l.git.run(arena, &.{ "log", "-1", "--format=%B", m.merge })) orelse "";
     if (std.mem.find(u8, message, "\nRelease-note-category: Performance") != null) return true;
     if (l.settings.labels.len == 0) return false;
@@ -244,7 +245,7 @@ pub fn good(l: *Lander, arena: Allocator) !?[]const u8 {
 }
 
 /// What landed after `from` until `to`, each landing a member.
-fn rangeOf(arena: Allocator, git: Git, from: []const u8, to: []const u8) !round_.Round {
+pub fn rangeOf(arena: Allocator, git: Git, from: []const u8, to: []const u8) !round_.Round {
     var members: std.ArrayList(join.Member) = .empty;
     for (try join.lines(arena, git, &.{ "log", "--first-parent", "--reverse", "--format=%H%x00%P%x00%s", try std.fmt.allocPrint(arena, "{s}..{s}", .{ from, to }), "--" })) |line| {
         var fields = std.mem.splitScalar(u8, line, 0);
@@ -702,6 +703,14 @@ test "what measures takes a landing of speed by itself, by its category or its i
         try got.append(arena, ']');
     };
     try testing.expectEqualStrings("[a b ][quick ][c ][said ][d ]", got.items);
+
+    // Shared measurements hid too much: each has its own.
+    try d.lander.write(arena, "single/always.json", .{ .day = "x" });
+    for ([_][]const u8{ "e", "f" }, 20..) |name, issue| try d.handIn(name, "main", try std.fmt.allocPrint(arena, "src/{s}.zig", .{name}), "x", @intCast(issue));
+    try d.work();
+    const before = d.fake.started.items.len;
+    for (0..6) |_| _ = try step(&d.lander, arena);
+    try testing.expectEqual(before + 2, d.fake.started.items.len);
 }
 
 test "a check that may take its time takes the newest commit that the quick ones have passed" {
