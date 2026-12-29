@@ -143,7 +143,40 @@ ReleaseSafe runner build about 12, and a sweep over an hour. Never pay those for
 - **Merge current main into your branch before you report.** If your gated tip's tree is the tree the
   integrator would merge, your gates stand and the merge needs no re-run.
 
-### The merge train (the user, 2026-12-14; widened 2026-12-21)
+### How a change lands: `lander run` (the user, 2026-12-28, GitHub #2175)
+
+A change waited ten hours for a landing after it was proven. A program lands now, all day, and a change that is handed in is on main about an hour later. Why each part is as it is: `tools/lander/land.zig`, `round.zig` and `behind.zig`, at their heads.
+
+**A lane** hands in with `lander prove` (AGENTS.md, "A change") and is through. It does not merge main because something landed, waits for no slot and asks nobody. `lander wait <branch>`, as one background command, ends when the change is on main (0) or has gone back (1), and says why.
+
+- A change goes back alone: with what failed, the file that does not compile, or the change that it conflicts with. Repair it on the branch, commit, `lander prove` again. The others in its round go on without it.
+- What it is built on lands first: the paper that `prove` writes names it, and the change waits for that by itself.
+- A change that is on main can still be taken out, by a revert that lands first in the next round. Its issue is open again then. To bring it back: merge main into the branch, `git revert` the commit that took it out (without that the merge brings nothing, for main has the change's commits), repair it, prove it.
+
+**In front of main** (`tools/lander/checks.zon`, "front"): the whole test suite, the browser's tests, new and changed tests ten times, the links of both Linux programs, and the tools' own tests when a tool changed. They run on exactly the commit that main moves to. A round takes what is ready, ten changes at most; one is enough. A check stands here only while a round with it ends within 25 minutes in the middle and 35 in the worst tenth.
+
+**Behind main** ("behind"): the web comparison with both runners, the releases and their smoke, ECMA-262's tests, everything on macOS and on arm64, ThreadSanitizer, and the pairs of instructions and memory. Each goes round without a pause, on main's newest commit against the last one that it passed. The program looks for the change that a finding belongs to, by asking the check again without it, and takes it out. When nobody is found within an hour, main goes back in one commit to the last tree that passed everything, and the changes that nothing speaks against come again by themselves. A nightly is made from the newest commit that has passed everything (docs/releasing.md).
+
+- A change whose work is speed or memory is measured by itself. All others share a pair; up to ten landings of the week are measured alone on Sunday (`lander single`), and two hidden losses on two Sundays in a row bring back a pair for each change.
+- A change of V8 handles, lifetimes or teardown still owes the regression protocol before it is handed in (tests/AGENTS.md).
+
+**A test that fails once and then passes twenty times** is a CHANCE: the round goes on, and the test gets an issue the first time. The same test again within seven days, without a repair, holds the landing until its owner has said why (`lander explain '<test>' '<why>'`).
+
+**The integrator** starts it (`lander run --land --take-out`), reads `lander status`, and answers what only a person can:
+
+| It says | What to do |
+|---|---|
+| `stuck` | nobody's change was found for a failure. `lander failures <log>` shows it. Take a change out of `ready/`, or repair the check |
+| `chance`, with a text in `issues/` of its state | file it, and write `<test><TAB>#<number>` into `known.txt` of its state |
+| a web test or a row that is lost and shall be | the finding's line as printed, a TAB and the ruling into `accepted.txt`; a web test only with the user's word |
+| `takes_out` | tell the lane. The settings' `reopen` opens the issue |
+| `held` | `may-begin.sh` of the settings says why: a nightly, a benchmark, a `HOLD` file |
+
+It may be ended and started at any time: what it knows is on disk, and it finds its running jobs again. **While it runs nobody else moves main.** To land by hand, end it, land, start it: it goes on from main as it stands.
+
+### The merge train, by hand (the user, 2026-12-14; widened 2026-12-21)
+
+**Only while `lander run` stands still.** Its checks and their reasons are still the ones that the program makes.
 
 The user decided this at 2:23 PM ET on 2026-12-14 ("1 yes"), on the scheduling research (tmp/research/sched/report-reconciled.md); [ruling gate2-1]. The user widened it at 9:58 AM ET on 2026-12-21 ("share the comparisons"; lane train2, [rulings train2-1, train2-3, train2-5]).
 
