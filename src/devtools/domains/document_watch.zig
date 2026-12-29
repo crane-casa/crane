@@ -77,7 +77,7 @@ pub fn watch(session: *PageSession, on: std.EnumSet(What)) std.mem.Allocator.Err
 
 /// Whether the client may hear of a change that has been made already.
 pub fn looks(session: *const PageSession) bool {
-    for (session.states.Crane.notices.values) |notice| if (notice != null) return true;
+    for (session.states.Crane.watch.notices.values) |notice| if (notice != null) return true;
     return false;
 }
 
