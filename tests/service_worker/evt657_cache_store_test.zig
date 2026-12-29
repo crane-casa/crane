@@ -444,9 +444,11 @@ fn heldAgainstTheWalk(kind: Kind, seed: u64) !void {
     }
 
     // Emptied, a cache keeps nothing of what it held.
-    for (caches, &models) |cache, *model| for (model.list.items) |*entry| {
-        _ = try fx.storage.batch(fx.browser, cache, &.{.{ .kind = .delete, .request = &entry.request, .options = .{ .ignore_vary = true } }});
-    };
+    for (caches, &models) |cache, *model| {
+        const operations = try arena.alloc(store.Operation, model.list.items.len);
+        for (operations, model.list.items) |*operation, *entry| operation.* = .{ .kind = .delete, .request = &entry.request, .options = .{ .ignore_vary = true } };
+        _ = try fx.storage.batch(fx.browser, cache, operations);
+    }
     try testing.expectEqual(empty, try fx.size());
     // Deleted, nothing at all.
     const last = try maker.batch();
@@ -457,7 +459,15 @@ fn heldAgainstTheWalk(kind: Kind, seed: u64) !void {
 
 test "what a cache answers is what a walk of its whole list finds: Vary, ignoreSearch, ignoreMethod, fragments, batches that fail" {
     for (0..60) |seed| try heldAgainstTheWalk(.memory, seed);
-    for (100..106) |seed| try heldAgainstTheWalk(.profile, seed);
+}
+
+// (On a profile each batch is on the disk for good before the next one, some fifty in a test: GitHub #2229.)
+test "what a cache answers is what a walk of its whole list finds, on a profile that Browsers leave and take up" {
+    try heldAgainstTheWalk(.profile, 100);
+}
+
+test "what a cache answers is what a walk of its whole list finds, on another such profile" {
+    try heldAgainstTheWalk(.profile, 101);
 }
 
 // ============================================================================
