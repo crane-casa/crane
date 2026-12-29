@@ -19,6 +19,7 @@
 //! `wait` ends when the change has landed (0) or went back (1), and says why.
 
 const std = @import("std");
+const blame = @import("blame.zig");
 const change_times = @import("change_times");
 const chance = @import("chance.zig");
 const checks_ = @import("checks.zig");
@@ -123,7 +124,7 @@ pub const Lander = struct {
         var asked: round_.Asked = .{};
         const verdict = try round_.judge(&d, &state.round, &asked);
         try chance.ofMain(self, arena, state.number, state.round.head(), asked.of_main);
-        state.gone = try self.tellBack(arena, &state, asked.out);
+        state.gone = try self.tellBack(arena, &state, asked);
         switch (verdict) {
             .wait => return .wait,
             .stuck => |why| return self.waitFor(arena, state, why),
@@ -148,10 +149,10 @@ pub const Lander = struct {
     }
 
     /// Sends back who was found, each once, while the others may be asked about still. Every member that is gone.
-    fn tellBack(self: *Lander, arena: Allocator, state: *const State, out: []const round_.Out) ![]const []const u8 {
+    fn tellBack(self: *Lander, arena: Allocator, state: *const State, asked: round_.Asked) ![]const []const u8 {
         var gone: std.ArrayList([]const u8) = .empty;
         try gone.appendSlice(arena, state.gone);
-        for (out) |o| {
+        for (asked.out) |o| {
             const m = state.round.members[o.member];
             if (isAmong(gone.items, m.change)) continue;
             var text: Io.Writer.Allocating = .init(arena);
@@ -161,6 +162,14 @@ pub const Lander = struct {
                 .its_merge => "it begins to fail with this change",
             }, o.log });
             try results.write(&text.writer, &.{o.failure});
+            var first = true;
+            for (asked.unasked) |u| if (u.member == o.member) {
+                if (first) try text.writer.writeAll("This failed in the same round, and may be its doing too; nobody was asked:\n");
+                first = false;
+                const suite = blame.suiteOf(u.failure.step);
+                for (u.failure.names) |name| try text.writer.print("  {s}: {s}\n", .{ if (suite.len > 0) suite else u.failure.step, name });
+                if (u.failure.names.len == 0) try text.writer.print("  {s}\n", .{u.failure.step});
+            };
             try self.sendBack(arena, state.number, m.change, m.commit, text.written());
             try gone.append(arena, m.change);
         }
