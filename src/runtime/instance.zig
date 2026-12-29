@@ -360,7 +360,7 @@ pub fn faultOf(levels: []const Level) ?[]const u8 {
 /// that has no values, so a table that is written out by hand does not compile. That every table is a proven one (`faultOf`) is what
 /// `stateAs`, `implements` and dom.node_steps' `Kind` go by: they read one entry.
 pub const Ancestry = struct {
-    proven: *const Proven,
+    proven: *align(@alignOf(Ancestor)) const Proven,
     len: usize,
 
     const Proven = opaque {};
@@ -369,8 +369,10 @@ pub const Ancestry = struct {
     /// A vtable's that has no State, and answers for none: one that a test writes by hand.
     pub const none: Ancestry = .{ .proven = @ptrCast(&nothing), .len = 0 };
 
-    pub fn entries(self: Ancestry) callconv(hot) []const Ancestor {
-        return @as([*]const Ancestor, @ptrCast(@alignCast(self.proven)))[0..self.len];
+    // inline: every function that asks an object for its state reads the table, and a call in it, which LLVM would copy (`hot`), makes another function
+    // of it to the counted profile: a quarter of the counts were lost by it. Copied here, it is the field that it stands for.
+    pub inline fn entries(self: Ancestry) []const Ancestor {
+        return @as([*]const Ancestor, @ptrCast(self.proven))[0..self.len];
     }
 };
 
