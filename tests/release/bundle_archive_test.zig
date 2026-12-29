@@ -63,6 +63,33 @@ test "the target comes as Zig's triple: its OS and ABI tags, versions dropped" {
     try testing.expect(bundle.triple("a-b-c-d") == null);
 }
 
+test "an archive that ends right behind a last member of an odd size is joined with the byte that it lacks" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const at = struct {
+        fn at(owner: std.mem.Allocator, in: []const u8, name: []const u8) ![]const u8 {
+            return std.fs.path.join(owner, &.{ in, name });
+        }
+    }.at;
+    // As Zig writes a Mach-O library whose last member an assembler made; and one that is whole.
+    const lacking = archive("refmvs.o/", "\xcf\xfa\xed\xfe\x07");
+    const whole = archive("crane.o/", "\xcf\xfa\xed\xfe\x07\x00");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "lacking.a", .data = lacking });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "whole.a", .data = whole });
+    const inputs = [_][]const u8{ try at(a, dir, "whole.a"), try at(a, dir, "lacking.a") };
+    const joined = try bundle.wholeInputs(a, testing.io, try at(a, dir, "out.a"), &inputs);
+    try testing.expectEqual(inputs.len, joined.len);
+    // The one that is whole is taken as it is, and neither of the two is changed.
+    try testing.expectEqualStrings(inputs[0], joined[0]);
+    for (inputs, [_][]const u8{ whole, lacking }) |path, was| try testing.expectEqualStrings(was, try std.Io.Dir.cwd().readFileAlloc(testing.io, path, a, .unlimited));
+    const mended = try std.mem.concat(a, u8, &.{ lacking, "\n" });
+    try testing.expectEqualStrings(mended, try std.Io.Dir.cwd().readFileAlloc(testing.io, joined[1], a, .unlimited));
+}
+
 test "zig ar appends every input's members in order, then writes the symbol table" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
