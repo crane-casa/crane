@@ -212,8 +212,9 @@ pub const Server = struct {
             try writer.flush();
             return;
         }
-        // Every fetch of it reaches the server; but a page that says no-store is not kept for going back (GitHub #1550).
-        const stored = if (status == 404 or std.mem.startsWith(u8, content_type, "text/html")) "no-cache" else "no-store";
+        // Every fetch of it reaches the server; but a page that says no-store is not kept for going back (GitHub #1550). One that was not kept is
+        // shown again from the HTTP cache, whatever its age (GitHub #2214), but for a response that no other request matches (RFC 9111 section 4.1).
+        const stored = if (status == 404 or std.mem.startsWith(u8, content_type, "text/html")) "no-cache\r\nVary: *" else "no-store";
         try writer.print("HTTP/1.1 {d} {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: {s}\r\nConnection: close\r\n\r\n", .{
             status,
             reason,

@@ -14,15 +14,15 @@ const Fixture = events.Fixture;
 const markup = events.markup;
 
 const pages = [_]events.Page{
-    .{ "/a", markup("a", ""), "" },
-    .{ "/b", markup("b", ""), "" },
-    .{ "/c", markup("c", ""), "" },
-    .{ "/two", markup("two", "<iframe src=/f1></iframe>"), "" },
-    .{ "/pair", markup("pair", "<iframe src=/f1></iframe><iframe src=/g1></iframe>"), "" },
-    .{ "/g1", "<!doctype html><title>g1</title>g1", "" },
-    .{ "/f1", "<!doctype html><title>f1</title>f1", "" },
-    .{ "/f2", "<!doctype html><title>f2</title>f2", "" },
-    .{ "/said", "<!doctype html><title>" ++ events.Site.own_request ++ "</title>", "" },
+    .{ "/a", markup("a", ""), events.asked_again },
+    .{ "/b", markup("b", ""), events.asked_again },
+    .{ "/c", markup("c", ""), events.asked_again },
+    .{ "/two", markup("two", "<iframe src=/f1></iframe>"), events.asked_again },
+    .{ "/pair", markup("pair", "<iframe src=/f1></iframe><iframe src=/g1></iframe>"), events.asked_again },
+    .{ "/g1", "<!doctype html><title>g1</title>g1", events.asked_again },
+    .{ "/f1", "<!doctype html><title>f1</title>f1", events.asked_again },
+    .{ "/f2", "<!doctype html><title>f2</title>f2", events.asked_again },
+    .{ "/said", "<!doctype html><title>" ++ events.Site.own_request ++ "</title>", events.asked_again },
 };
 
 fn start(f: *Fixture) !void {

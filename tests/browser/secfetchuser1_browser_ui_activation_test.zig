@@ -93,7 +93,7 @@ test "CDP Page.navigate sends Sec-Fetch-User: ?1; back and forward do not" {
 
     // The back button: "traverse the history by a delta" with no
     // sourceDocument; the entry's document is fetched again (the site
-    // answers Cache-Control: no-store), and its request takes the active
+    // answers Vary: *, which no cache gives again), and its request takes the active
     // document's snapshot - no activation.
     try testing.expect(try browser.traverseHistoryByDelta(id, -1));
     try expectTitle(browser, "loads 3", "loads 3 user -");
