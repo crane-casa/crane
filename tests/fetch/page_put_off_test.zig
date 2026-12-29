@@ -143,9 +143,17 @@ fn jsonTo(rig: *Rig, server: *Server, path: []const u8) !*InternalRequest {
     return request;
 }
 
-/// The page's process has said all that it had to: this is answered behind it.
-fn heard(rig: *Rig) void {
-    _ = rig.channel.remembersPreflight("http://page.test/", &.{ .partition = "", .origin = "", .method = "GET", .headers = &.{}, .includes_credentials = false, .is_always_needed = false });
+/// What the browser's process keeps for the page once it has heard all that the page's has said: how many, and how much they count. The browser's reading thread keeps
+/// them, and what orders it and this one is a socket, which the thread checker does not see through: so both look under one lock before that, and behind it.
+fn keptOf(rig: *Rig) [2]usize {
+    const icon = .{ "http://page.test", "http://page.test/icon" };
+    _ = rig.page.isIconMissing(icon[0], icon[1]);
+    _ = rig.browser.isIconMissing(icon[0], icon[1]);
+    defer {
+        _ = rig.browser.isIconMissing(icon[0], icon[1]);
+        _ = rig.page.isIconMissing(icon[0], icon[1]);
+    }
+    return .{ rig.relay.later.count(), rig.relay.later_counted };
 }
 
 test "what a page has put off goes out once its process has gone, behind its preflight and before the browser ends; and not what the page sent itself, or gave up" {
@@ -170,12 +178,10 @@ test "what a page has put off goes out once its process has gone, behind its pre
         result.timing_info.deinit();
         const given_up = try requestTo(&rig, &server, "/given-up");
         fetch.algorithms.put_off.keepWithBrowser(given_up);
-        heard(&rig);
-        try testing.expectEqual(3, rig.relay.later.count());
+        try testing.expectEqual(3, keptOf(&rig)[0]);
         given_up.deinit();
         sent.deinit();
-        heard(&rig);
-        try testing.expectEqual(2, rig.relay.later.count());
+        try testing.expectEqual(2, keptOf(&rig)[0]);
 
         // Its process goes, and the two with it.
         rig.endPage();
@@ -225,8 +231,7 @@ test "a request that outlives its page follows the preflight that has gone out, 
         const other = try jsonTo(&rig, &server, "/other");
         other.keepalive = false;
         const ends = try AsyncFetch.start(testing.allocator, other, .{}, &fetches, nobody.client());
-        heard(&rig);
-        try testing.expectEqual(1, rig.relay.later.count());
+        try testing.expectEqual(1, keptOf(&rig)[0]);
         try server.awaitLine("OPTIONS /last ");
         rig.endPage();
         for ([_]*AsyncFetch{ last, ends }) |fetch_| fetch_.terminate();
@@ -254,11 +259,8 @@ test "a page's process has the browser keep no more than Fetch lets a tab put of
         const numbers = try testing.allocator.alloc(messages.Id, most + 20);
         defer testing.allocator.free(numbers);
         for (numbers) |*number| number.* = rig.channel.putOff(&request, null, 0);
-        heard(&rig);
-        try testing.expectEqual(most, rig.relay.later.count());
+        try testing.expectEqual(most, keptOf(&rig)[0]);
         for (numbers) |number| rig.channel.takeBack(number);
-        heard(&rig);
-        try testing.expectEqual(0, rig.relay.later.count());
-        try testing.expectEqual(0, rig.relay.later_counted);
+        try testing.expectEqual([2]usize{ 0, 0 }, keptOf(&rig));
     }
 }
