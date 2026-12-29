@@ -18,7 +18,8 @@ fn remember() !void {
     try page.settle();
     const said = try page.evaluate("document.querySelector('div').offsetHeight + ' ' + document.querySelector('span').offsetHeight");
     defer testing.allocator.free(said);
-    try testing.expectEqualStrings("18 18", said);
+    // (It has no baseline, so what is under the letters of its line is below it: Chrome 160, Firefox 162 and Safari 27.3.)
+    try testing.expectEqualStrings("22 18", said);
 }
 
 test "an inline-block of a remembered size on a first line is where the whole layout has it" {
