@@ -129,7 +129,7 @@ pub noinline fn joined(face: *const Face, is_joined: bool, before: u21, after: u
     const widths = place.load(.acquire) orelse widths: {
         const allocator = std.heap.c_allocator;
         const own = allocator.create(glyphs.joining.Widths) catch return 0;
-        own.* = if (shapedFor(face, probes[which])) |its| .of(Reader{ .font = &its.font }, &its.forms) else .{};
+        own.* = if (shapedFor(face, probes[which])) |its| .of(Reader{ .font = &its.font }, &.of(Reader{ .font = &its.font }, &its.forms)) else .{};
         const other = place.cmpxchgStrong(null, own, .acq_rel, .acquire) orelse break :widths own;
         allocator.destroy(own);
         break :widths other.?;
