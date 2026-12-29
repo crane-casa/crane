@@ -225,9 +225,9 @@ pub const NetworkRequest = struct {
     /// every request of its page - and not the cookie jar's
     /// (FetchJob.overrideNetworkRequest).
     cookie_given: bool = false,
-    /// Somebody hears of its answer, and of the server's certificate with it
-    /// (`NetworkResponse.certificate`; Observer.hears_certificate).
-    tells_certificate: bool = false,
+    /// Somebody hears of its answer, and with it of the server's certificate and the head
+    /// as it came (`NetworkResponse.certificate`, `head_text`; Observer.hears_details).
+    tells_details: bool = false,
     /// It is emulated to have no network (CDP): the HTTP cache of the browser's process
     /// may still answer it. In one process no such request is made.
     offline: bool = false,
@@ -437,7 +437,10 @@ pub const NetworkResponse = struct {
     connection_id: i32 = -1,
     /// How many bytes its head was, status line and all.
     head_size: u32 = 0,
-    /// Who the server is, where the request `tells_certificate` and there is TLS. OWNED.
+    /// Its head byte for byte as it came, `head_size` of them, where the request
+    /// `tells_details` and it came over HTTP/1: HTTP/2 and 3 send a head packed. OWNED.
+    head_text: []const u8 = "",
+    /// Who the server is, where the request `tells_details` and there is TLS. OWNED.
     certificate: ?Certificate = null,
     /// How long the transfer waited for a connection slot before it started
     /// (network_context.max_connections_per_host), in milliseconds: the
@@ -464,6 +467,7 @@ pub const NetworkResponse = struct {
         }
 
         if (self.status_message.len > 0) self.allocator.free(self.status_message);
+        if (self.head_text.len > 0) self.allocator.free(self.head_text);
 
         // Free final URL
         if (self.final_url) |url| {
