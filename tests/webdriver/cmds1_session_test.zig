@@ -271,6 +271,37 @@ test "a window whose page ends says so, comes back with Navigate To, and is alon
     };
 }
 
+test "a page that never answers is left by Navigate To, and the commands about windows ask it once" {
+    for (Client.forms) |form| {
+        errdefer std.debug.print("{t}\n", .{form});
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        try client.go("/one");
+        const first = (try client.handles())[0];
+        _ = try client.say(.POST, "/window/new", "{}");
+        const second = (try client.handles())[1];
+        try client.expectRun("null", "setTimeout(() => { for (;;); })");
+        // (The threads of one process have one agent between them.)
+        if (form == .processes) {
+            const session = client.sessions.getSession(client.id).?;
+            try client.switchTo(second);
+            try client.switchTo(first);
+            const before = session.client.next_id;
+            try client.switchTo(second);
+            try testing.expectEqual(before + 2, session.client.next_id);
+            try testing.expectEqual(2, (try client.handles()).len);
+            try client.switchTo(first);
+        }
+        try client.go("/two");
+        try client.expect("\"two\"", .GET, "/title", "");
+        // It answers again, and is asked again: what a script has it do is done for the command behind that.
+        try client.go("/one");
+        try client.expectRun("null", "blank.click()");
+        try testing.expectEqual(3, (try client.handles()).len);
+    }
+}
+
 test "a command asks one thing of the page's browser" {
     for (Client.forms) |form| {
         errdefer std.debug.print("{t}\n", .{form});
