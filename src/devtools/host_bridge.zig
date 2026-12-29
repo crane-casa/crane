@@ -46,10 +46,7 @@ pub const RunFn = *const fn (?*anyopaque, *Browser) void;
 pub const DropFn = *const fn (?*anyopaque) void;
 /// Whether a message that goes beside dialogs may (runtime.BrowserPause.Ready).
 pub const ReadyFn = @import("runtime").BrowserPause.Ready;
-
-pub fn always(_: ?*anyopaque) bool {
-    return true;
-}
+pub const always = @import("runtime").BrowserPause.always;
 
 /// The stand-in until lane cdph's BrowserHost lands: it starts nothing.
 const StubHost = struct {

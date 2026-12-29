@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
+const runtime = @import("runtime");
 const Browser = browser_mod.Browser;
 const BrowserHost = browser_mod.BrowserHost;
 
@@ -89,7 +90,7 @@ test "a message that has run ahead of its turn leaves it to none that comes late
         // (What comes from here on is the loop's to take when that is over, and none of it what the loop takes with it.)
         stand.has_begun.waitUncancelable(testing.io);
         // (One that a dialog does not hold up, for the pause in one.)
-        try testing.expect(host.postSessionMessageBesideDialogs(&first, Named.run, Named.drop));
+        try testing.expect(host.postSessionMessageBesideDialogs(&first, Named.run, Named.drop, runtime.BrowserPause.always));
         if (pauses == .never) try testing.expect(host.postSessionMessageUrgent(&navigation, Named.run, Named.drop));
         try testing.expect(host.post(&task, Named.run, Named.drop));
         stand.goes_on.set(testing.io);

@@ -1735,13 +1735,9 @@ pub const BrowserHost = struct {
         run: *const fn (ctx: ?*anyopaque, b: *Browser) void,
         drop: *const fn (ctx: ?*anyopaque) void,
         /// Of one that goes beside dialogs: whether it may (runtime.BrowserPause.Ready).
-        ready: runtime.BrowserPause.Ready = always,
+        ready: runtime.BrowserPause.Ready = runtime.BrowserPause.always,
         /// Whoever runs it or drops it, and each turn that it has.
         holders: std.atomic.Value(u32) = .init(1),
-
-        fn always(_: ?*anyopaque) bool {
-            return true;
-        }
 
         fn isReady(data: ?*anyopaque) bool {
             const self: *const PostedCommand = @ptrCast(@alignCast(data.?));

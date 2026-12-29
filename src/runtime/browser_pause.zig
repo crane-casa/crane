@@ -122,6 +122,11 @@ pub const BrowserPause = struct {
 
     pub const Ready = *const fn (data: ?*anyopaque) bool;
 
+    /// `Ready` of a message that needs nothing.
+    pub fn always(_: ?*anyopaque) bool {
+        return true;
+    }
+
     const Message = struct {
         task: CrossThreadTask,
         /// Null: it waits for the dialog.
