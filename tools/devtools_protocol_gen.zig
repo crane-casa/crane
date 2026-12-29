@@ -50,6 +50,7 @@ pub const full_domains = [_][]const u8{
     "Performance",
     "Runtime",
     "Security",
+    "Storage",
     "Target",
     // The virtual authenticator environment (lane webauthn1;
     // src/devtools/domains/webauthn.zig).

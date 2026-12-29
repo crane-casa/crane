@@ -418,6 +418,7 @@ pub fn installHooks() void {
         .discard_parser = &lifecycleDiscardParser,
         .drop_unobserved_lifecycle_tasks = &lifecycleDropUnobservedTasks,
         .release_own_references = &lifecycleReleaseOwnReferences,
+        .end_before_its_tree = &deinitOwn,
         .parser_finished = &lifecycleParserFinished,
         .finish_without_parser = &lifecycleFinishWithoutParser,
         .parsing_stopped = &lifecycleParsingStopped,
@@ -988,7 +989,8 @@ pub fn getBoundV8Wrapper(instance: *runtime.Instance) ?*anyopaque {
     return internal.bound_v8_wrapper;
 }
 
-/// Document's own teardown: the generated chain runs Node's after it.
+/// Document's own teardown: the generated chain runs Node's after it. A garbage tree that goes in slices has it run ahead of them
+/// (dom.document_lifecycle.endBeforeItsTree): the chain's time finds nothing left of it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     if (autofocusState(instance, false)) |state| state.clear();
     if (getInternal(instance)) |internal| internal.clearTopLayer();
@@ -1213,6 +1215,26 @@ pub fn get_fullscreenEnabled(instance: *runtime.Instance) anyerror!bool {
 /// Spec: https://fullscreen.spec.whatwg.org/#dom-document-fullscreen
 pub fn get_fullscreen(instance: *runtime.Instance) anyerror!bool {
     return @import("html").fullscreen.fullscreenElementOf(instance) != null;
+}
+
+/// webkitFullscreenEnabled, webkitFullscreenElement, webkitIsFullScreen and
+/// webkitCurrentFullScreenElement: fullscreenEnabled, fullscreenElement and
+/// fullscreen by the names that Chrome and Safari had before the standard
+/// (specs/supplementary/fullscreen-prefixed.idl).
+pub fn get_webkitFullscreenEnabled(instance: *runtime.Instance) anyerror!bool {
+    return get_fullscreenEnabled(instance);
+}
+
+pub fn get_webkitFullscreenElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+    return @import("dom").designated_elements.of(instance, .fullscreen);
+}
+
+pub fn get_webkitIsFullScreen(instance: *runtime.Instance) anyerror!bool {
+    return get_fullscreen(instance);
+}
+
+pub fn get_webkitCurrentFullScreenElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
+    return @import("dom").designated_elements.of(instance, .fullscreen);
 }
 
 /// Getter for timeline (Web Animations 1 6.9): the default document
@@ -4244,6 +4266,18 @@ pub fn direct_hasFocus(document: *const NodeBase) bool {
 /// exit fullscreen on this" (html.fullscreen).
 pub fn call_exitFullscreen(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return @import("html").fullscreen.exitFullscreen(instance);
+}
+
+/// webkitExitFullscreen(), Chrome's and Safari's from before the standard:
+/// exitFullscreen() with no promise (specs/supplementary/
+/// fullscreen-prefixed.idl).
+pub fn call_webkitExitFullscreen(instance: *runtime.Instance) anyerror!void {
+    return @import("html").fullscreen.exitFullscreenUnanswered(instance);
+}
+
+/// The same by the name that was after Firefox's first one.
+pub fn call_webkitCancelFullScreen(instance: *runtime.Instance) anyerror!void {
+    return @import("html").fullscreen.exitFullscreenUnanswered(instance);
 }
 
 /// Operation: adoptNode

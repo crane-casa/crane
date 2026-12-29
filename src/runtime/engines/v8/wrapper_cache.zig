@@ -2813,9 +2813,11 @@ pub const WrapperCache = struct {
     pub fn deferredCount(self: *const Self) usize {
         const queue = self.deferred orelse return 0;
         var count: usize = 0;
-        var at = queue.head;
-        while (at) |item| : (at = item.next) {
-            if (item.owner == @as(?*const anyopaque, self)) count += 1;
+        for ([_]*const DeferredTeardown.Row{ &queue.items, &queue.left }) |row| {
+            var at = row.head;
+            while (at) |item| : (at = item.next) {
+                if (item.owner == @as(?*const anyopaque, self)) count += 1;
+            }
         }
         return count;
     }

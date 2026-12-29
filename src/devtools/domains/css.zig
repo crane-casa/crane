@@ -921,8 +921,7 @@ fn inlineSheetOf(session: *PageSession, element: *runtime.Instance) ![]const u8 
 fn inlineElementNamed(session: *PageSession, id: []const u8) ?*runtime.Instance {
     for (session.states.CSS.inline_sheets.items) |s| {
         if (!std.mem.eql(u8, s.id, id)) continue;
-        if (runtime.SlabAllocator.generationOf(s.element) != s.generation) return null;
-        return s.element;
+        return if (dom.refcount.weakLinkLive(s.element, s.generation)) s.element else null;
     }
     return null;
 }

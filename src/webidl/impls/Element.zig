@@ -3404,6 +3404,18 @@ pub fn call_requestFullscreen(instance: *runtime.Instance, options: webidl.Opt(d
     return @import("html").fullscreen.requestFullscreen(instance, options.getOrDefault(.{}));
 }
 
+/// webkitRequestFullscreen(options), Chrome's and Safari's from before the
+/// standard: requestFullscreen(options) with no promise (specs/supplementary/
+/// fullscreen-prefixed.idl).
+pub fn call_webkitRequestFullscreen(instance: *runtime.Instance, options: webidl.Opt(dictionaries.FullscreenOptions)) anyerror!void {
+    return @import("html").fullscreen.requestFullscreenUnanswered(instance, options.getOrDefault(.{}));
+}
+
+/// The same with the capital S that Firefox's first name had.
+pub fn call_webkitRequestFullScreen(instance: *runtime.Instance, options: webidl.Opt(dictionaries.FullscreenOptions)) anyerror!void {
+    return @import("html").fullscreen.requestFullscreenUnanswered(instance, options.getOrDefault(.{}));
+}
+
 /// Operation: getHTML
 /// Spec: https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-element-gethtml
 ///

@@ -167,6 +167,12 @@ pub const InputStreamManager = struct {
         return self.buffer.items[0..end];
     }
 
+    /// How much of that the tokenizer has still to read.
+    pub fn unread(self: *const InputStreamManager) usize {
+        const tokenizer = self.tokenizer orelse return 0;
+        return self.readable().len -| tokenizer.input.position;
+    }
+
     /// Whether running out of readable input means EOF, rather than waiting
     /// for more.
     pub fn endIsEof(self: *const InputStreamManager) bool {
