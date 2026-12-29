@@ -4,6 +4,8 @@
 //!                                           each, says so when all of them do, and
 //!                                           ends them when its input ends
 //!   build_cost_fixture hold <bytes>         one of them
+//!   build_cost_fixture beside <bytes> <path>  starts one of them, and the program at <path>, which
+//!                                           is this one, as the parent of two; for as long
 //!   build_cost_fixture exit <status>
 
 const std = @import("std");
@@ -27,9 +29,11 @@ pub fn main(init: std.process.Init) !void {
         untilInputEnds(io);
         std.process.exit(if (memory[number / 2] == @as(u8, @truncate(number / 2 *% 2654435761 >> 7))) 0 else 1);
     }
-    const bytes = args.next().?;
-    const children = try arena.alloc(std.process.Child, number);
-    for (children) |*child| child.* = try std.process.spawn(io, .{ .argv = &.{ own_path, "hold", bytes }, .stdin = .pipe, .stdout = .pipe });
+    const last = args.next().?;
+    const beside = std.mem.eql(u8, what, "beside");
+    const children = try arena.alloc(std.process.Child, if (beside) 2 else number);
+    const bytes = if (beside) try std.fmt.allocPrint(arena, "{d}", .{number}) else last;
+    for (children, 0..) |*child, i| child.* = try std.process.spawn(io, .{ .argv = if (beside and i == 1) &.{ last, "parent", "2", bytes } else &.{ own_path, "hold", bytes }, .stdin = .pipe, .stdout = .pipe });
     for (children) |*child| {
         var said: [1]u8 = undefined;
         if (try child.stdout.?.readStreaming(io, &.{&said}) != 1) return error.ChildHoldsNothing;

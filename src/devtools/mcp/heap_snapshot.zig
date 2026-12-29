@@ -464,66 +464,25 @@ pub const HeapSnapshot = struct {
         const self = try allocator.create(HeapSnapshot);
         errdefer allocator.destroy(self);
 
+        // What the file says is the reader's until the snapshot takes it, one list after the other: each has one owner at any time.
         var arena_state = std.heap.ArenaAllocator.init(allocator);
-        errdefer arena_state.deinit();
-        const arena = arena_state.allocator();
-
-        var parsed = try parseSnapshotJson(allocator, arena, bytes);
-        errdefer {
-            parsed.nodes.deinit(allocator);
-            parsed.edges.deinit(allocator);
-            parsed.locations.deinit(allocator);
-            parsed.scopes.deinit(allocator);
-            parsed.scope_context_vars.deinit(allocator);
-            parsed.scope_uses.deinit(allocator);
-            parsed.strings.deinit(allocator);
-        }
-
-        const node_field_count = parsed.node_field_count;
-        const edge_fields_count = parsed.edge_fields_count;
-        if (node_field_count == 0 or edge_fields_count == 0) return error.InvalidSnapshot;
-        if (parsed.nodes.items.len % node_field_count != 0) return error.InvalidSnapshot;
-        if (parsed.edges.items.len % edge_fields_count != 0) return error.InvalidSnapshot;
-
-        const node_count: u32 = @intCast(parsed.nodes.items.len / node_field_count);
-        const edge_count: u32 = @intCast(parsed.edges.items.len / edge_fields_count);
-        if (node_count == 0) return error.InvalidSnapshot;
-        if (parsed.root_index >= parsed.nodes.items.len or parsed.root_index % node_field_count != 0) {
-            return error.InvalidSnapshot;
-        }
-
-        const nodes = try parsed.nodes.toOwnedSlice(allocator);
-        errdefer allocator.free(nodes);
-        const edges = try parsed.edges.toOwnedSlice(allocator);
-        errdefer allocator.free(edges);
-        const scopes_raw = try parsed.scopes.toOwnedSlice(allocator);
-        errdefer allocator.free(scopes_raw);
-        const scope_context_vars_raw = try parsed.scope_context_vars.toOwnedSlice(allocator);
-        errdefer allocator.free(scope_context_vars_raw);
-        const scope_uses_raw = try parsed.scope_uses.toOwnedSlice(allocator);
-        errdefer allocator.free(scope_uses_raw);
-        const locations = parsed.locations;
-        defer {
-            var loc_mut = locations;
-            loc_mut.deinit(allocator);
-        }
-
-        // Validate edge target indices before indexing into node tables.
-        var ei: usize = 0;
-        while (ei < edges.len) : (ei += edge_fields_count) {
-            const to_node = edges[ei + parsed.edge_to_node_offset];
-            if (to_node >= nodes.len or to_node % node_field_count != 0) {
-                return error.InvalidSnapshot;
-            }
-        }
+        var parsed = parseSnapshotJson(allocator, arena_state.allocator(), bytes) catch |err| {
+            arena_state.deinit();
+            return err;
+        };
+        defer parsed.deinit(allocator);
+        parsed.check() catch |err| {
+            arena_state.deinit();
+            return err;
+        };
 
         self.* = .{
             .allocator = allocator,
             .arena_state = arena_state,
-            .nodes = nodes,
-            .edges = edges,
-            .strings = parsed.strings,
-            .node_field_count = node_field_count,
+            .nodes = &.{},
+            .edges = &.{},
+            .strings = .empty,
+            .node_field_count = parsed.node_field_count,
             .node_type_offset = parsed.node_type_offset,
             .node_name_offset = parsed.node_name_offset,
             .node_id_offset = parsed.node_id_offset,
@@ -544,7 +503,7 @@ pub const HeapSnapshot = struct {
             .node_closure_type = findTypeIndex(parsed.node_types, "closure"),
             .node_regexp_type = findTypeIndex(parsed.node_types, "regexp"),
             .node_number_type = findTypeIndex(parsed.node_types, "number"),
-            .edge_fields_count = edge_fields_count,
+            .edge_fields_count = parsed.edge_fields_count,
             .edge_type_offset = parsed.edge_type_offset,
             .edge_name_offset = parsed.edge_name_offset,
             .edge_to_node_offset = parsed.edge_to_node_offset,
@@ -557,13 +516,13 @@ pub const HeapSnapshot = struct {
             .edge_weak_type = findTypeIndex(parsed.edge_types, "weak"),
             .edge_invisible_type = findTypeIndex(parsed.edge_types, "invisible"),
             .edge_property_type = findTypeIndex(parsed.edge_types, "property"),
-            .node_count = node_count,
-            .edge_count = edge_count,
+            .node_count = @intCast(parsed.nodes.items.len / parsed.node_field_count),
+            .edge_count = @intCast(parsed.edges.items.len / parsed.edge_fields_count),
             .root_node_index = parsed.root_index,
             .extra_native_bytes = parsed.extra_native_bytes,
-            .scopes_raw = scopes_raw,
-            .scope_context_vars_raw = scope_context_vars_raw,
-            .scope_uses_raw = scope_uses_raw,
+            .scopes_raw = &.{},
+            .scope_context_vars_raw = &.{},
+            .scope_uses_raw = &.{},
             .scope_meta = parsed.scope_meta,
             .first_edge_indexes = &.{},
             .first_retainer_index = &.{},
@@ -588,6 +547,12 @@ pub const HeapSnapshot = struct {
             .id_to_class_key = .empty,
         };
         errdefer self.deinitPartial();
+        self.nodes = try parsed.nodes.toOwnedSlice(allocator);
+        self.edges = try parsed.edges.toOwnedSlice(allocator);
+        std.mem.swap(std.ArrayList([]const u8), &self.strings, &parsed.strings);
+        self.scopes_raw = try parsed.scopes.toOwnedSlice(allocator);
+        self.scope_context_vars_raw = try parsed.scope_context_vars.toOwnedSlice(allocator);
+        self.scope_uses_raw = try parsed.scope_uses.toOwnedSlice(allocator);
 
         // Exact JSHeapSnapshot.initialize order:
         try self.buildEdgeIndexes();
@@ -603,7 +568,7 @@ pub const HeapSnapshot = struct {
         try self.calculateDistances();
         try self.calculateObjectNames();
         try self.inferAndApplyInterfaceDefinitions();
-        try self.buildLocationMap(locations.items, parsed.location_field_count, parsed.location_index_offset, parsed.location_script_id_offset, parsed.location_line_offset, parsed.location_column_offset);
+        try self.buildLocationMap(parsed.locations.items, parsed.location_field_count, parsed.location_index_offset, parsed.location_script_id_offset, parsed.location_line_offset, parsed.location_column_offset);
         try self.calculateNativeContextAttribution();
         try self.calculateNativeContextSizes();
         self.calculateStatistics();
@@ -846,7 +811,10 @@ pub const HeapSnapshot = struct {
         var stack: std.ArrayList(u32) = .empty;
         try stack.append(arena, start_node_index);
         var out: std.ArrayList(u8) = .empty;
-        while (stack.items.len > 0 and out.items.len < 1024) {
+        // A string of 1,024 letters has as many parts at most, each with a string that joins it to the next, and an empty one beside it.
+        // A string that is a part of itself, in a file that no engine wrote, has no end.
+        var parts_left: u32 = 4 * 1024;
+        while (stack.items.len > 0 and out.items.len < 1024 and parts_left > 0) : (parts_left -= 1) {
             const idx = stack.pop().?;
             if (self.nodeRawType(idx) != self.node_cons_string_type) {
                 try out.appendSlice(arena, self.nodeRawName(idx));
@@ -951,16 +919,14 @@ pub const HeapSnapshot = struct {
     // Initialization pipeline (JSHeapSnapshot.initialize)
     // -----------------------------------------------------------------------
 
-    fn buildEdgeIndexes(self: *HeapSnapshot) Error!void {
+    fn buildEdgeIndexes(self: *HeapSnapshot) Allocator.Error!void {
         const indexes = try self.allocator.alloc(u32, self.node_count + 1);
         self.first_edge_indexes = indexes;
         var edge_index: u32 = 0;
         for (0..self.node_count) |ord| {
             indexes[ord] = edge_index;
-            const count = self.nodes[ord * self.node_field_count + self.node_edge_count_offset];
-            const delta = std.math.mul(u32, count, self.edge_fields_count) catch return error.InvalidSnapshot;
-            edge_index = std.math.add(u32, edge_index, delta) catch return error.InvalidSnapshot;
-            if (edge_index > self.edges.len) return error.InvalidSnapshot;
+            // (They are the file's edges together: `ParsedSnapshot.check`.)
+            edge_index += self.nodes[ord * self.node_field_count + self.node_edge_count_offset] * self.edge_fields_count;
         }
         indexes[self.node_count] = @intCast(self.edges.len);
     }
@@ -4150,19 +4116,96 @@ const ParsedSnapshot = struct {
 
     root_index: u32 = 0,
     extra_native_bytes: u64 = 0,
+
+    fn deinit(self: *ParsedSnapshot, allocator: Allocator) void {
+        self.nodes.deinit(allocator);
+        self.edges.deinit(allocator);
+        self.locations.deinit(allocator);
+        self.scopes.deinit(allocator);
+        self.scope_context_vars.deinit(allocator);
+        self.scope_uses.deinit(allocator);
+        self.strings.deinit(allocator);
+    }
+
+    /// Whether each number of the file that is an index, a count or a size fits what the file has (GitHub #1870). All that comes after this
+    /// takes them as they are. An engine writes no other file; a client may name one that is damaged, or made.
+    fn check(self: *const ParsedSnapshot) error{InvalidSnapshot}!void {
+        const nodes = self.nodes.items;
+        const edges = self.edges.items;
+        const strings = self.strings.items.len;
+        if (self.node_field_count == 0 or self.edge_fields_count == 0) return error.InvalidSnapshot;
+        // An index is of 32 bits, and one of a string shares them with the node's state (`shift_class_index`).
+        if (nodes.len > std.math.maxInt(u32) or edges.len > std.math.maxInt(u32) or strings > std.math.maxInt(u32) >> (shift_class_index + 1)) return error.InvalidSnapshot;
+        if (nodes.len == 0 or nodes.len % self.node_field_count != 0 or edges.len % self.edge_fields_count != 0) return error.InvalidSnapshot;
+        if (!self.isNode(self.root_index)) return error.InvalidSnapshot;
+        // What a script's number holds without a loss. A sum of sizes stays far below what 64 bits have.
+        if (self.extra_native_bytes > 1 << 53) return error.InvalidSnapshot;
+
+        var edges_left: u64 = edges.len / self.edge_fields_count;
+        var at: usize = 0;
+        while (at < nodes.len) : (at += self.node_field_count) {
+            if (nodes[at + self.node_type_offset] >= self.node_types.len) return error.InvalidSnapshot;
+            if (nodes[at + self.node_name_offset] >= strings) return error.InvalidSnapshot;
+            if (self.node_detachedness_offset) |offset| if (nodes[at + offset] > @backingInt(DomLinkState.detached)) return error.InvalidSnapshot;
+            edges_left = std.math.sub(u64, edges_left, nodes[at + self.node_edge_count_offset]) catch return error.InvalidSnapshot;
+        }
+        if (edges_left != 0) return error.InvalidSnapshot;
+
+        const element = findTypeIndex(self.edge_types, "element");
+        const hidden = findTypeIndex(self.edge_types, "hidden");
+        at = 0;
+        while (at < edges.len) : (at += self.edge_fields_count) {
+            const kind = edges[at + self.edge_type_offset];
+            // The last is no kind of the file's ("invisible").
+            if (kind >= self.edge_types.len -| 1) return error.InvalidSnapshot;
+            if (kind != element and kind != hidden and edges[at + self.edge_name_offset] >= strings) return error.InvalidSnapshot;
+            if (!self.isNode(edges[at + self.edge_to_node_offset])) return error.InvalidSnapshot;
+        }
+
+        if (self.location_index_offset) |offset| {
+            if (self.locations.items.len % self.location_field_count != 0) return error.InvalidSnapshot;
+            at = 0;
+            while (at < self.locations.items.len) : (at += self.location_field_count) {
+                if (!self.isNode(self.locations.items[at + offset])) return error.InvalidSnapshot;
+            }
+        }
+        try self.checkScopes();
+    }
+
+    /// `index` is where a node begins.
+    fn isNode(self: *const ParsedSnapshot, index: u32) bool {
+        return index < self.nodes.items.len and index % self.node_field_count == 0;
+    }
+
+    /// The scopes that the engine wrote beside the graph: how many variables and uses each has, and how deep it is in its script.
+    fn checkScopes(self: *const ParsedSnapshot) error{InvalidSnapshot}!void {
+        const meta = &self.scope_meta;
+        if (meta.scope_stride == 0) return;
+        const scopes = self.scopes.items;
+        if (scopes.len % meta.scope_stride != 0) return error.InvalidSnapshot;
+        var vars_left: u64 = if (meta.var_stride == 0) 0 else self.scope_context_vars.items.len / meta.var_stride;
+        var uses_left: u64 = if (meta.use_stride == 0) 0 else self.scope_uses.items.len / meta.use_stride;
+        var at: usize = 0;
+        while (at < scopes.len) : (at += meta.scope_stride) {
+            if (meta.script_node_index_offset) |offset| if (scopes[at + offset] >= 0 and !self.isNode(@intCast(scopes[at + offset]))) return error.InvalidSnapshot;
+            // As many scopes as came before it have it in them at most.
+            if (meta.depth_offset) |offset| if (scopes[at + offset] > at / meta.scope_stride) return error.InvalidSnapshot;
+            if (meta.vars_count_offset) |offset| vars_left = std.math.sub(u64, vars_left, std.math.cast(u32, scopes[at + offset]) orelse 0) catch return error.InvalidSnapshot;
+            if (meta.uses_count_offset) |offset| uses_left = std.math.sub(u64, uses_left, std.math.cast(u32, scopes[at + offset]) orelse 0) catch return error.InvalidSnapshot;
+        }
+        if (meta.var_name_offset) |offset| {
+            at = 0;
+            while (at + meta.var_stride <= self.scope_context_vars.items.len) : (at += meta.var_stride) {
+                const name = self.scope_context_vars.items[at + offset];
+                if (name >= 0 and name >= self.strings.items.len) return error.InvalidSnapshot;
+            }
+        }
+    }
 };
 
 fn parseSnapshotJson(allocator: Allocator, arena: Allocator, bytes: []const u8) Error!ParsedSnapshot {
     var result: ParsedSnapshot = .{};
-    errdefer {
-        result.nodes.deinit(allocator);
-        result.edges.deinit(allocator);
-        result.locations.deinit(allocator);
-        result.scopes.deinit(allocator);
-        result.scope_context_vars.deinit(allocator);
-        result.scope_uses.deinit(allocator);
-        result.strings.deinit(allocator);
-    }
+    errdefer result.deinit(allocator);
 
     var scanner = std.json.Scanner.initCompleteInput(allocator, bytes);
     defer scanner.deinit();

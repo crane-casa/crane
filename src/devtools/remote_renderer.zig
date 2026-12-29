@@ -978,7 +978,7 @@ pub const RemoteRenderer = struct {
                     defer unlock(&self.lines_lock);
                     if (!self.gave(e.tab) and self.placeToCome(e.tab) == null) return error.Malformed;
                 }
-                self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held } });
+                self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held, .behind = if (e.opened_by != null) self.holdForOpened() else &.{} } });
             },
             .tab_destroyed => |tab| {
                 {
@@ -1094,6 +1094,26 @@ pub const RemoteRenderer = struct {
         if (!link.has_workers.load(.acquire) or std.mem.indexOfScalar(*outbound.SessionLink, self.committing.items, link) != null) return link.release();
         link.hold();
         self.committing.appendAssumeCapacity(link);
+    }
+
+    /// BrowserSide.holdForOpened, on this side of the channel: what the pages of that process say behind this waits here.
+    fn holdForOpened(self: *RemoteRenderer) []*outbound.SessionLink {
+        lock(&self.lines_lock);
+        defer unlock(&self.lines_lock);
+        var links: std.ArrayListUnmanaged(*outbound.SessionLink) = .empty;
+        links.ensureTotalCapacityPrecise(self.allocator, self.lines.count()) catch return &.{};
+        for (self.lines.values()) |*its| if (its.whose == .tab) {
+            its.link.retain().hold();
+            links.appendAssumeCapacity(its.link);
+        };
+        return links.toOwnedSlice(self.allocator) catch {
+            for (links.items) |link| {
+                link.letGo();
+                link.release();
+            }
+            links.deinit(self.allocator);
+            return &.{};
+        };
     }
 
     /// Those links wait for nothing any more. None: what an event has of them then.
@@ -1365,11 +1385,17 @@ pub const RemoteRenderer = struct {
                 .event => |name| if (std.mem.startsWith(u8, name, "Target.") or std.mem.startsWith(u8, name, "Browser.")) return error.Malformed,
                 .failure => {},
             },
-            .holder => |holds| switch (said) {
+            .holder => switch (said) {
                 .answer => |id| if (!link.answered(id)) return,
                 .event => |name| {
                     if (!std.mem.startsWith(u8, name, "Fetch.")) return error.Malformed;
-                    if (holds == null) return;
+                    const own = try link.allocator.dupe(u8, text);
+                    // One step with `holdFor`'s: the client hears of a request that is held before the answer to its Fetch.disable, or
+                    // not at all (GitHub #398).
+                    lock(&self.lines_lock);
+                    defer unlock(&self.lines_lock);
+                    const holds = if (self.lines.getPtr(line)) |now| now.whose == .holder and now.whose.holder != null else false;
+                    return if (holds) link.send(own) else link.allocator.free(own);
                 },
                 .failure => return error.Malformed,
             },

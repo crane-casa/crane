@@ -386,6 +386,12 @@ pub const Edit = struct {
         return try interfaces.Document.call_createElement(self.document, DOMString.initInterned(name), .notPassed());
     }
 
+    /// Where a move of `moved` can change an end of a live range: in it or under it, and in the two parents (dom.range_boundaries).
+    fn placesOfMove(ranges: *const dom.document_internals.LiveObjects, moved: *Instance, old_parent: ?*Instance, new_parent: *Instance) dom.range_boundaries.Places {
+        const base = dom.instance_bridge.getNodeBase;
+        return .of(ranges, &.{ base(new_parent), if (old_parent) |old| base(old) else null }, base(moved));
+    }
+
     /// Move `node` to (new_parent, new_index), preserving ranges ("Assorted
     /// common algorithms"): the live ranges' boundary points follow the
     /// spec's four rules instead of the insert and remove algorithms'.
@@ -426,12 +432,13 @@ pub const Edit = struct {
         defer adjusted.deinit(self.allocator);
         const ranges = dom.document_internals.liveRanges(self.document);
         const live = dom.range_boundaries.liveRange();
-        if (ranges != null and live != null) {
+        const places: dom.range_boundaries.Places = if (ranges) |list| placesOfMove(list, node, old_parent, new_parent) else .{};
+        if (ranges != null and live != null and !places.isNone()) {
             const reach: Reach = .{ .moved = node, .old_parent = old_parent, .new_parent = new_parent };
             var walk: dom.document_internals.LiveObjects.Walk = undefined;
             ranges.?.beginWalk(&walk);
             defer ranges.?.endWalk(&walk);
-            while (walk.nextEntry()) |range| {
+            while (places.next(live.?, &walk)) |range| {
                 const points = live.?.points(range) orelse continue;
                 const start_node = points.start_container orelse continue;
                 const end_node = points.end_container orelse continue;
@@ -456,7 +463,10 @@ pub const Edit = struct {
             var walk: dom.document_internals.LiveObjects.Walk = undefined;
             ranges.?.beginWalk(&walk);
             defer ranges.?.endWalk(&walk);
-            while (walk.nextEntry()) |range| {
+            // Each has an end in one of the two parents now, or under the moved node still where that had none: the removal took those in it to its place. (A
+            // script that ran meanwhile may have put one elsewhere: there it stays.)
+            const after = placesOfMove(ranges.?, node, old_parent, new_parent);
+            while (after.next(live.?, &walk)) |range| {
                 const entry = adjusted.get(range) orelse continue;
                 if (runtime.SlabAllocator.generationOf(range) != entry.generation) continue;
                 dom.work_counts.add(.ranges_rewritten);

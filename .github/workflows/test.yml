@@ -84,8 +84,9 @@ jobs:
           mkdir -p jsengines/v8
           ln -sfn "$HOME/crane-release-assets/v8/16.0.141.32-1/linux-x86_64-static" jsengines/v8/16.0.141.32-1
 
-      # Watched (docs/building.md, "What a step may hold"): it fails when all processes of the build
-      # together hold more than 12 GB at one moment, and names what they were. The figures of each run
+      # Watched (docs/building.md, "What a step may hold"): it fails when the compilers and the
+      # linker together hold more than 12 GB at one moment, and names what they were; the tests that
+      # run beside them have a figure of their own (GitHub #2160). The figures of each run
       # that passed stay on the runner. The watcher has a cache of its own: the build that it starts
       # has the other one. -Dstrip-tests: without debug information, a third of the size and less
       # memory. The trace of a failure has no line numbers then: build its file alone with them,

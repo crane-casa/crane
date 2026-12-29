@@ -365,7 +365,7 @@ fn setUpCrossRealmTransformReadable(realm: Realm, end: *End) !*runtime.Instance 
     // SetUpReadableStreamDefaultController(stream, controller, the
     // algorithms below, 0, size 1). The algorithms' reference is the
     // endpoint's first; CreateReadableStream gives it back on failure.
-    return srd.createReadableStream(realm, realm.ctx, .{ .ctx = endpoint, .vtable = &source_vtable }, 0, .one) catch |err| {
+    return srd.createReadableStream(realm, realm.ctx, .{ .ctx = endpoint, .vtable = &source_vtable }, 0, .one, null) catch |err| {
         // The port, entangled and enabled, would be kept for its channel.
         message_ports.disentangle(port);
         return err;
@@ -396,7 +396,7 @@ fn setUpCrossRealmTransformWritable(realm: Realm, end: *End) !*runtime.Instance 
     // 1-2, 7-12. InitializeWritableStream(stream), a new controller, and
     // SetUpWritableStreamDefaultController(stream, controller, the
     // algorithms below, 1, size 1).
-    return sw.createWritableStream(realm, realm.ctx, .{ .ctx = endpoint, .vtable = &sink_vtable }, 1, .one) catch |err| {
+    return sw.createWritableStream(realm, realm.ctx, .{ .ctx = endpoint, .vtable = &sink_vtable }, 1, .one, null) catch |err| {
         message_ports.disentangle(port);
         return err;
     };
@@ -411,8 +411,8 @@ fn setUpCrossRealmTransformWritable(realm: Realm, end: *End) !*runtime.Instance 
 fn attach(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
     const self: *Endpoint = @ptrCast(@alignCast(ctx.?));
     if (self.port) |port| {
-        engine.traceChildChecked(controller, port, js.slot.port) catch return error.OutOfMemory;
-        engine.traceChildChecked(port, controller, js.slot.cross_realm_controller) catch return error.OutOfMemory;
+        try js.keepFrom(controller, port, js.slot.port);
+        try js.keepFrom(port, controller, js.slot.cross_realm_controller);
     }
     self.controller = controller;
     self.controller_generation = runtime.SlabAllocator.generationOf(controller);

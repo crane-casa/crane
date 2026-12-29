@@ -248,7 +248,7 @@ const FromSource = struct {
         self.controller = controller;
         self.pull_promise = .init(controller);
         self.attached = true;
-        engine.keepIteratorRecordTraced(controller, self.record) catch {};
+        engine.keepIteratorRecordTraced(runtime.lifetime.rootOf(controller), self.record) catch {};
     }
 
     /// The controller's trace of the record (Source.VTable.trace).
@@ -327,5 +327,5 @@ pub fn fromIterable(realm: Realm, ctx: runtime.Context, iterable: runtime.JSValu
     // 7. Return stream.
     // The source is the stream's from here: its controller releases it
     // (deinitSource), so nothing here frees it on a later failure.
-    return srd.createReadableStream(realm, ctx, .{ .ctx = state, .vtable = &FromSource.vtable }, 0, .one);
+    return srd.createReadableStream(realm, ctx, .{ .ctx = state, .vtable = &FromSource.vtable }, 0, .one, null);
 }
