@@ -198,6 +198,10 @@ test "a failing test is its owner's, or else his who is alone in its area" {
     // A test in a file of src/, and one of a tool.
     try expectBlame(.{ .suspects = &.{3}, .by = .file }, &two, .{ .kind = .@"test", .step = "test src-dom 1 pass, 1 fail (2 total)", .names = &.{"node.test.x"}, .lines = &.{} });
     try expectBlame(.{ .suspects = &.{0}, .by = .file }, &.{.{ .change = "t", .paths = &.{"tools/change_times.zig"} }}, .{ .kind = .@"test", .step = "test tools-change_times 1 pass, 1 fail (2 total)", .names = &.{"change_times.test.x"}, .lines = &.{} });
+    // A suite in src/ has the name of its directory, wherever that is.
+    const picture = [_]Member{ .{ .change = "dom", .paths = &.{ "src/dom/scan.zig", "src/dom/root.zig" } }, .{ .change = "raster", .paths = &.{"src/picture/raster/scan.zig"} } };
+    try expectBlame(.{ .suspects = &.{1}, .by = .file }, &picture, .{ .kind = .@"test", .step = "test src-raster 1 pass, 1 fail (2 total)", .names = &.{"scan.test.x"}, .lines = &.{} });
+    try expectBlame(.{ .suspects = &.{1}, .by = .area }, &picture, .{ .kind = .@"test", .step = "test src-raster 1 pass, 1 fail (2 total)", .names = &.{"old.test.x"}, .lines = &.{} });
     // Another suite has a file of that name.
     try testing.expect(!isAt("tests/dom/a_test.zig", "a_test.zig", "tests-html"));
     try testing.expect(!isAt("tests/dom/ba_test.zig", "a_test.zig", "tests-dom"));

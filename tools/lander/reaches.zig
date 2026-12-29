@@ -62,6 +62,11 @@ pub fn testFiles(arena: Allocator, git: Git, commit: []const u8, paths: []const 
 
 const testing = std.testing;
 
+test "what may hold tests: a test's file, a tool, and the code itself, but not what is generated" {
+    for ([_][]const u8{ "tests/dom/a_test.zig", "tests/wpt_runner/ab.zig", "tools/x.zig", "src/picture/raster/scan.zig", "src/webidl/impls/Element.zig" }) |p| try testing.expect(mayHoldTests(p));
+    for ([_][]const u8{ "tests/dom/help.zig", "tests/wpt/x_test.zig", "tools/test_launcher/main.zig", "src/webidl/interfaces/Element.zig", "src/dom/x.cpp", "build.zig" }) |p| try testing.expect(!mayHoldTests(p));
+}
+
 test "every directory of tests that reaches.txt names is one that the build knows" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
