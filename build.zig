@@ -4317,7 +4317,7 @@ pub fn build(b: *std.Build) void {
     // Each is read where it is made. The memory: the most that was seen of a release on any
     // system in December 2026, and a fifth more.
     var release_graph: ModuleGraph = .{ .gpa = b.allocator };
-    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 18_200_000_000, .llvm_memory_bare = 10_600_000_000, .machine_code_memory = 5_000_000_000 };
+    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 18_200_000_000, .llvm_memory_bare = 10_600_000_000, .machine_code_memory = 6_200_000_000 };
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",

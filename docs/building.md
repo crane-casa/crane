@@ -71,8 +71,8 @@ Zig compiles a program as one unit, so the whole of Crane is in memory at once, 
 | :--- | :--- | :--- | :--- |
 | `zig build crane` (Debug) | 4.9 GB | 5.0 GB | 2.7 GB |
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
-| `zig build crane-release -Dstrip-programs` | 8.7 GB | A5 | 11.2 GB |
-| `zig build crane-release` | 14.8 GB | A6 | 21.4 GB |
+| `zig build crane-release -Dstrip-programs` | 8.7 GB | 8.7 GB | 11.2 GB |
+| `zig build crane-release` | 14.8 GB | 14.3 GB | 21.4 GB |
 
 `-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). A release with its debug information in 12 GB is still to come ([docs/research/compile-redesign.md](research/compile-redesign.md), step 8).
 
@@ -159,11 +159,11 @@ In billion instructions and GB for each process, with a counted profile that fit
 | | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
 | the first two in one process, before | 9,895, 18.9 GB | 8,685, 18.2 GB | 6,667, 13.5 GB |
-| the analysis | 1,724, 3.6 GB | A1 | 1,006, 3.5 GB |
-| LLVM's first optimization | 3,023, 14.8 GB | A2 | 2,877, 9.1 GB |
+| the analysis | 1,724, 3.6 GB | 1,510, 3.6 GB | 1,006, 3.5 GB |
+| LLVM's first optimization | 3,023, 14.8 GB | 2,808, 14.0 GB | 2,877, 9.1 GB |
 | the next two in one process, before | 5,259, 28.4 GB | 4,817, 39.2 GB | 4,524, 21.6 GB |
-| LLVM's second optimization | 1,617, 14.1 GB | A3 | 4,809, 21.1 GB with the machine code |
-| the machine code, in eight processes | 3,888, up to 3.5 GB each | A4 | |
+| LLVM's second optimization | 1,617, 14.1 GB | 1,538, 14.1 GB | 4,809, 21.1 GB with the machine code |
+| the machine code, in eight processes | 3,888, up to 3.5 GB each | 3,482, up to 4.8 GB each | |
 
 ## Getting V8
 
