@@ -1895,6 +1895,16 @@ const Pass = struct {
         return style_mod.sameStyle(&same, old);
     }
 
+    /// Whether they differ in the insets alone (`top`, `right`, `bottom`, `left`), of which nothing in the box is laid out.
+    fn isMovedAlone(old: *const LayoutStyle, new: *const LayoutStyle) bool {
+        for (&old.inset, &new.inset) |*was, *now| {
+            if (!std.meta.eql(was.*, now.*)) break;
+        } else return false;
+        var same = new.*;
+        same.inset = old.inset;
+        return style_mod.sameStyle(&same, old);
+    }
+
     /// The element box `index` takes the kept style `new`, and the caller's
     /// reference on it: its text and anonymous children with it (theirs is its,
     /// or made from its), and it lays out again - its block children too, which
@@ -1913,8 +1923,10 @@ const Pass = struct {
         tree.get(index).style = new;
         try self.restyledPart(index, old, new);
         if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
-        const moves_only = isLaidOutAs(old, new);
-        try self.restyleLevel(index, old, new, !moves_only);
+        const is_moved = isMovedAlone(old, new);
+        // (An inset says nothing of a box that is not positioned: CSS Position 3 3.1.)
+        const moves_only = if (is_moved) new.position == .static else isLaidOutAs(old, new);
+        try self.restyleLevel(index, old, new, !moves_only and !is_moved);
         if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto or old.stacks != new.stacks or old.holds != new.holds or old.order != new.order or old.display.inner != new.display.inner) self.paint_order_stale = true;
         if (new.clip_path) tree.has_clip_paths = true;
         if (new.blends) tree.any_blends = true;
@@ -1954,6 +1966,8 @@ const Pass = struct {
         if (up != none and tree.get(up).isItemContainer()) try self.markLayout(up);
         // So a table does of its parts' how wide and how high they are to be.
         if (tree.get(index).part().isInTable()) if (tree.tableOf(index)) |around| try self.markLayout(around);
+        // (What is in it has the room that it had, unless its own layout gives it another: two insets may say how large an absolutely positioned one is.)
+        if (is_moved) return;
         if (tree.get(index).isFrame()) return self.layOutBlocksOf(index);
         // An inline box places no block, but it says where in the room beside them those in it stand (`block.alignedBeside`); and a table of nobody's in
         // it places some, whose style is made from this one (`restyleLevel`).
