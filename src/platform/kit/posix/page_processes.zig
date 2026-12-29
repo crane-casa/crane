@@ -30,6 +30,7 @@ const platform = @import("platform");
 const meminfo = @import("meminfo.zig");
 
 const c = std.c;
+const log = std.log.scoped(.platform);
 const Error = platform.Error;
 const PageChannel = platform.PageChannel;
 
@@ -427,13 +428,26 @@ pub fn copyPageProcess(copier: PageChannel, channel: PageChannel) Error!i64 {
     const part = [1]c.iovec_const{.{ .base = &word, .len = word.len }};
     const beside: OneDescriptor = .{ .descriptor = fdOf(channel) };
     const message: c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &part, .iovlen = part.len, .control = &beside, .controllen = @sizeOf(OneDescriptor), .flags = 0 };
-    if (c.sendmsg(fdOf(copier), &message, no_signal | no_wait) < 0) return error.Io;
+    if (c.sendmsg(fdOf(copier), &message, no_signal | no_wait) < 0) return switch (mapError(lastError())) {
+        // Nobody was asked: that one has gone.
+        error.Io => error.NotFound,
+        else => |err| err,
+    };
     var one = [_]c.pollfd{.{ .fd = fdOf(copier), .events = c.POLL.IN, .revents = 0 }};
     if (c.poll(&one, one.len, copy_give_up_ms) <= 0) return error.Io;
-    var id: i32 = 0;
-    if (c.recv(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_wait) != @sizeOf(i32)) return error.Io;
-    return if (id <= 0) error.OutOfMemory else id;
+    var answer: i32 = 0;
+    const got = c.recv(fdOf(copier), std.mem.asBytes(&answer), @sizeOf(i32), no_wait);
+    // It went, and had not read what it was asked: Linux says so then, in place of the end.
+    if (got < 0 and lastError() == .CONNRESET) return error.NotFound;
+    if (got != @sizeOf(i32)) return error.Io;
+    if (answer > 0) return answer;
+    return for (refusals, 1..) |refused, number| {
+        if (answer == -@as(i32, @intCast(number))) break refused;
+    } else error.Io;
 }
+
+/// Why there is no copy, as who asked for one is told: its place here, below 0, stands for the copy's number.
+const refusals = [_]Error{ error.NotSupported, error.Busy, error.OutOfMemory, error.AccessDenied };
 
 pub fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
     if (comptime page_process_copies == .unsupported) return error.NotSupported;
@@ -449,15 +463,18 @@ pub fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
     }
 }
 
-/// `copyPageProcess`'s answer: the copy's number, or 0.
-fn sayCopied(copier: PageChannel, id: i32) void {
-    _ = c.send(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_signal);
+/// `copyPageProcess`'s answer.
+fn sayCopied(copier: PageChannel, copied: Error!c.pid_t) void {
+    const answer: i32 = copied catch |err| for (refusals, 1..) |refused, number| {
+        if (refused == err) break -@as(i32, @intCast(number));
+    } else -1;
+    _ = c.send(fdOf(copier), std.mem.asBytes(&answer), @sizeOf(i32), no_signal);
 }
 
 pub fn copyThisProcess(copier: PageChannel, channel: PageChannel, threads: u32) Error!bool {
     if (comptime page_process_copies == .unsupported) return error.NotSupported;
     const copy = copyWith(threads) catch |err| {
-        sayCopied(copier, 0);
+        sayCopied(copier, err);
         return err;
     };
     if (copy != 0) {
@@ -475,7 +492,30 @@ pub fn copyThisProcess(copier: PageChannel, channel: PageChannel, threads: u32) 
 /// A copy, if no thread is there that nobody knows of. (A lock that such a one held would be held in the
 /// copy for good.)
 fn copyWith(threads: u32) Error!c.pid_t {
-    return if (try threadCount() != threads) error.Busy else copyForTheBrowser();
+    const has = try threadCount();
+    if (has == threads) return copyForTheBrowser();
+    var names: [256]u8 = undefined;
+    log.warn("this process has {d} threads and knows of {d}, so it is not copied:{s}", .{ has, threads, threadNames(&names) });
+    return error.Busy;
+}
+
+/// The names of this process's threads, for whoever looks for the one that is too many: proc_pid_task(5).
+fn threadNames(buffer: []u8) []const u8 {
+    var names: std.Io.Writer = .fixed(buffer);
+    const threads = c.opendir("/proc/self/task") orelse return "";
+    defer _ = c.closedir(threads);
+    while (c.readdir(threads)) |thread| {
+        const number = std.mem.sliceTo(&thread.name, 0);
+        var path: [64]u8 = undefined;
+        if (number[0] == '.') continue;
+        const fd = c.open(std.fmt.bufPrintSentinel(&path, "/proc/self/task/{s}/comm", .{number}, 0) catch continue, c.O{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+        if (fd < 0) continue;
+        defer _ = c.close(fd);
+        var name: [16]u8 = undefined;
+        const got = c.read(fd, &name, name.len);
+        if (got > 0) names.print(" {s}", .{std.mem.trimEnd(u8, name[0..@intCast(got)], "\n")}) catch break;
+    }
+    return names.buffered();
 }
 
 /// How many threads this process has: proc_pid_stat(5), field 20.

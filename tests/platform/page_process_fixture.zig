@@ -65,6 +65,11 @@ pub fn main(init: std.process.Init) !u8 {
             platform.pageChannelClose(its);
         } else |_| return 5;
     };
+    if (comptime platform.capabilities.page_process_copies != .unsupported) if (std.mem.eql(u8, what, "wordless")) {
+        // It is asked for a copy, and ends.
+        _ = platform.waitForPageCopy(inherited.copier) catch return 5;
+        return 4;
+    };
     if (std.mem.eql(u8, what, "abort")) c.abort();
     if (std.mem.eql(u8, what, "open")) {
         // Which descriptors are open, a byte for each.

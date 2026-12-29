@@ -103,7 +103,10 @@ pub const LogSink = struct {
 pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const inherited = try platform.inheritedPageChannel();
     const copier: ?platform.PageChannel = if (inherited.copier.handle >= 0) inherited.copier else null;
-    if (copier != null) @import("engine").holdThreads();
+    if (copier != null) {
+        @import("engine").holdThreads();
+        browser.memory_release.holdThreads(true);
+    }
     // The engine and the hooks, before anybody has said which page it will be.
     _ = try browser.Process.init(.{ .has_network = false, .system_fonts = hooks.system_fonts, .agents_end_together = true, .most_engine_threads = host_bridge.RendererPool.engine_threads });
     try live(allocator, inherited.channel, true, hooks, copier);
@@ -140,6 +143,8 @@ const RendererProcess = struct {
     hooks: Hooks,
     /// Where it is asked for copies, until it is one.
     copier: ?platform.PageChannel,
+    /// It is a copy, and has heard nothing yet.
+    is_new_copy: bool = false,
     /// What its Browser asks for what the pages of a browser context share.
     away: browser.shared_state.Away,
     /// What the first message said, for the process's life.
@@ -205,6 +210,11 @@ const RendererProcess = struct {
         const bytes = try arena.dupe(u8, message.bytes);
         const done = switch (try ipc.wire.decode(bytes, arena, messages.ToProcess)) {
             .prepare => |p| prepared: {
+                // It has done it: that is said for the process that would be started where there is no copy (remote_renderer.Started.new).
+                if (self.is_new_copy) {
+                    self.is_new_copy = false;
+                    break :prepared {};
+                }
                 if (self.host != null) return error.Malformed;
                 if (!std.mem.eql(u8, p.build, messages.build_id)) {
                     log.err("this program is {s} and its browser {s}: it was replaced while the browser ran", .{ messages.build_id, p.build });
@@ -237,7 +247,8 @@ const RendererProcess = struct {
     // its channel and stands still but for this: its reading thread waits to be asked, and its Browser's
     // thread makes the copy, for a copy has the one thread that makes it, and the engine and all that is
     // the Browser's belong to that one. Nothing of theirs is under way then, and no lock is held: the
-    // engine has no thread (`engine.holdThreads`), and the reading thread waits for this one (`copying_threads`).
+    // engine has no thread (`engine.holdThreads`), nor what gives the allocator's free memory back
+    // (`memory_release.holdThreads`), and the reading thread waits for this one (`copying_threads`).
 
     /// The Browser's and the reading one. With any other there is no copy.
     const copying_threads = 2;
@@ -260,11 +271,14 @@ const RendererProcess = struct {
         fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
             const self: *Copy = @ptrCast(@alignCast(context.?));
             const process = self.process;
-            const is_copy = platform.copyThisProcess(process.copier.?, self.stream, copying_threads) catch |err| return log.warn("a page's process could not be copied: {t}", .{err});
+            // (Who asked for the copy is told why there is none, and says so.)
+            const is_copy = platform.copyThisProcess(process.copier.?, self.stream, copying_threads) catch return;
             if (!is_copy) return;
             // From here on this is a page's process as any other, prepared, with one thread. Its channel is where the
             // other's was.
             process.copier = null;
+            process.is_new_copy = true;
+            browser.memory_release.holdThreads(false);
             if (!@import("engine").agentCopied(b.agent.?)) invariant.fail(@src(), "the process that is copied has drawn at random, and every copy would draw the same");
             _ = platform.spawnThread(.{ .name = .from("crane-page") }, readOn, process) catch platform.endProcess(1);
         }
