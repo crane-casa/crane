@@ -363,14 +363,15 @@ pub const PageFonts = struct {
         });
     }
 
-    /// How much wider the text is for `second`, which is joined to `first` in the font of both (glyphs/joining.zig `wider`).
+    /// How much wider the text is for `second`, which is joined to `first` in the font of both (glyphs/joining.zig `wider`). The joiner is of any font: it stands for a letter on another line or in
+    /// another element.
     pub noinline fn joined(self: *PageFonts, is_joined: bool, first: u21, second: u21) i16 {
         const page = self.pageOf(@intCast(first >> 8)) catch return 0;
         const other = self.pageOf(@intCast(second >> 8)) catch return 0;
-        const owner = page.owners[first & 0xFF];
-        if (owner == nobody or owner != other.owners[second & 0xFF]) return 0;
+        const owner = if (first == joining.joiner) other.owners[second & 0xFF] else page.owners[first & 0xFF];
+        if (owner == nobody or second != joining.joiner and owner != other.owners[second & 0xFF]) return 0;
         return scaledBetween(self.list[owner].scale(), switch (self.list[owner]) {
-            .installed => |installed| installed.face.joined(is_joined, first, second),
+            .installed => |installed| installed.face.widerBy(is_joined, first, second),
             .page => |face| joining.wider(face.advances.joins.letters, &face.advances.joins.lam_alef, is_joined, first, second),
         });
     }

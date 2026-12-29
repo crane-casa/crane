@@ -52,6 +52,8 @@ pub const Letters = struct {
     in_none: bool = false,
     /// The letters of other elements right before the text and right behind it that those at its ends are joined to (paint.zig `lettersBeside`); 0 for none.
     beside: [2]u21 = .{ 0, 0 },
+    /// Where the letters of a line begin, if they are those: what is before that and behind `end` is on others.
+    line: ?usize = null,
 
     pub fn of(style: *const LayoutStyle, text: Text, from: usize, to: usize, x: f64) Letters {
         return .{ .font = .of(style), .collapses = collapsesSpaces(style), .joins_lines = style.white_space_collapse == .collapse, .text = text, .at = from, .end = to, .x = x, .justifies = style.text_justify };
@@ -126,24 +128,26 @@ pub const Letters = struct {
         var width = (if (own[from] >= 0xE0) self.widthInWord(from, len, next_letter) else null) orelse self.font.width(shown) + self.font.between(last, next_letter);
         if (joining.isJoining(last)) {
             const face = self.font.face;
-            var before = self.letterBefore(from) orelse self.beside[0];
+            const own_before = self.letterBefore(from);
+            const before = own_before orelse self.beside[0];
             const is_joined = joining.joins(before, last);
-            // (Over the edge of an element each has its own shape by itself, but a lam and an alef are all of them the lam's: inline.zig `widerAt`.)
-            if (before != 0 and before != joining.joiner and before == self.beside[0] and self.letterBefore(from) == null) {
-                if (is_joined and (face.areOne(false, before, last) or face.areOne(true, before, last))) return 0;
-                before = if (is_joined) joining.joiner else 0;
-            }
+            // Each is as wide as the shape that it has. But a lam and an alef are one letter, which the lam has less what the alef is by itself; and over the edge of an element or the end of a line
+            // all of it (inline.zig `widerAt`).
             var units: i32 = 0;
+            if (is_joined and before != joining.joiner and (face.areOne(false, before, last) or face.areOne(true, before, last))) {
+                if (own_before == null or self.line == from) return 0;
+            } else if (is_joined) units += face.widerBy(false, joining.joiner, last);
+            const behind = if (after >= own.len) self.beside[1] else next_letter;
             switch (saidBehind(shown)) {
                 joining.non_joiner => {},
-                joining.joiner => units = face.widerBy(is_joined, last, joining.joiner),
-                else => if (joining.isJoining(next_letter)) {
-                    units = face.joined(is_joined, last, next_letter);
-                } else if (after >= own.len and joining.joins(last, self.beside[1])) {
-                    units = if (face.areOne(is_joined, last, self.beside[1])) @as(i32, face.widerBy(is_joined, last, self.beside[1])) + text_metrics.unitsOf(face, self.beside[1]) else face.widerBy(is_joined, last, joining.joiner);
+                joining.joiner => units += face.widerBy(is_joined, last, joining.joiner),
+                else => if (joining.joins(last, behind)) {
+                    if (face.areOne(is_joined, last, behind)) {
+                        units += face.widerBy(is_joined, last, behind);
+                        if (after >= own.len or self.line != null and after >= self.end) units += text_metrics.unitsOf(face, behind);
+                    } else units += face.widerBy(is_joined, last, joining.joiner);
                 },
             }
-            if (before == joining.joiner) units += face.widerBy(false, before, last);
             width += @as(f64, @floatFromInt(units)) * self.font.size / text_metrics.units_per_em;
         }
         if (self.spread == 0 or shown.len == 0) return width;

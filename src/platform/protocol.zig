@@ -5412,6 +5412,8 @@ pub const FallbackRequest = extern struct {
     has_serifs: bool = false,
     /// ... and lean.
     leans: bool = false,
+    /// ... and are all of one width: a font whose letters are so too goes before the others that have the character.
+    is_fixed: bool = false,
     /// An emoji is wanted as a picture (UTS #51 1.4.1): only a font whose letters have colours has it (`CBDT`, `sbix`, `COLR`). Else such a font is taken after all others.
     in_colours: bool = false,
 };
