@@ -42,3 +42,23 @@ fn unread() !void {
 test "a scroll container goes with what it is snapped to in the next frame, also where nobody asks where that is" {
     try helpers.onFreshThread(unread);
 }
+
+/// Two that are aligned at once, of which the second one of the document is the first that is seen, for slots show them the other way round; and which are moved apart. (Chrome 160 and Firefox 162
+/// answer as here. Safari 27.3 goes with the first one of the document: 0 0 30.)
+fn shown() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.body.innerHTML = `<div id=s style="position: relative; width: 200px; height: 200px; overflow: auto; scroll-snap-type: y mandatory"><div id=a slot=a style="position: absolute; top: 0; scroll-snap-align: start">a</div><div id=b slot=b style="position: absolute; top: 0; scroll-snap-align: start">b</div></div>`;
+        \\s.attachShadow({ mode: 'open' }).innerHTML = '<slot name=b></slot><slot name=a></slot><div style="height: 1000px"></div>';
+        \\globalThis.said = [s.scrollTop, (b.style.top = '10px', s.scrollTop), (a.style.top = '30px', s.scrollTop)].join(' ');
+    );
+    const answer = try page.evaluate("said");
+    defer testing.allocator.free(answer);
+    try testing.expectEqualStrings("0 10 10", answer);
+}
+
+test "of several targets that are aligned at once a scroll container goes with the first one that is shown, whatever the order of the document" {
+    try helpers.onFreshThread(shown);
+}
