@@ -405,6 +405,8 @@ pub const Index = struct {
     tag_names: std.ArrayList(u8) = .empty,
     /// One of `tags` has its list.
     tags_made: bool = false,
+    /// How many lists there are, of keys and of tags.
+    made: usize = 0,
     /// How many times a query asked for the index: what says which list was
     /// read last, and which the query running now borrows.
     asks: u32 = 0,
@@ -451,6 +453,7 @@ pub const Index = struct {
         self.tags.clearRetainingCapacity();
         self.tag_names.clearRetainingCapacity();
         self.tags_made = false;
+        self.made = 0;
         self.operand_frees = operand_frees;
         self.nodes = nodes;
         self.words = 0;
@@ -483,8 +486,17 @@ pub const Index = struct {
     /// that id enters or leaves the document's tree and none in it gains or
     /// loses the id; what other elements do moves none of its elements past
     /// another.
+    ///
+    /// What queries have paid so far is no list: a change takes nothing from it, and there is nothing to look at (a page whose
+    /// queries end at the first element they meet, and which makes its rows anew at each step, had each of them looked at for
+    /// nothing; GitHub #2251).
     fn follow(self: *Index, change: Change) bool {
-        if (!self.mayLook() or self.entries.count() > most_keys) return false;
+        if (self.entries.count() > most_keys) return false;
+        if (self.made == 0) {
+            if (debug_checks) invariant.assert(self.held() == 0, @src());
+            return true;
+        }
+        if (!self.mayLook()) return false;
         switch (change) {
             .none => return true,
             .all => return false,
@@ -635,6 +647,7 @@ pub const Index = struct {
         self.words -= entry.held();
         entry.deinit(self.allocator);
         entry.* = .{};
+        self.made -= 1;
     }
 
     fn letTagGo(self: *Index, tag: *TagList) void {
@@ -642,6 +655,7 @@ pub const Index = struct {
         tag.list.?.deinit(self.allocator);
         tag.list = null;
         tag.paid = 0;
+        self.made -= 1;
     }
 
     /// Brings `list`, of `wanted`, up to its notes. False when that costs
@@ -923,6 +937,7 @@ pub const Index = struct {
         const entry = self.entries.getPtr(key).?;
         if (debug_checks) invariant.assert(entry.held() == 0, @src());
         entry.* = .{ .list = .of(nodes, self.asks) };
+        self.made += 1;
         self.words += nodes.len;
         self.hear(key);
     }
@@ -931,6 +946,7 @@ pub const Index = struct {
         const tag = &self.tags.items[at];
         if (debug_checks) invariant.assert(tag.list == null, @src());
         tag.list = .of(nodes, self.asks);
+        self.made += 1;
         self.words += nodes.len;
         self.tags_made = true;
     }
