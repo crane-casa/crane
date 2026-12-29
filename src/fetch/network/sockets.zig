@@ -366,7 +366,12 @@ pub const RelayedSocket = struct {
         lock(&self.mutex);
         const is_released = self.is_released;
         unlock(&self.mutex);
-        if (is_released) return null;
+        if (is_released) {
+            // What the page sent before it let go goes out, as far as the connection takes it now: in one
+            // process the connection had it as it was sent. A page's last word is among it, and its Close.
+            if (self.is_open) _ = self.sendAll(self.socket.?) catch {};
+            return null;
+        }
         const moved = self.step() catch |err| {
             self.relay.saySocket(.{ .over = .{ .id = self.id, .lost = err == error.ConnectionLost } });
             self.relay.forgetSocket(self);
