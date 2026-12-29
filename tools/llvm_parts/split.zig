@@ -216,7 +216,7 @@ pub fn nothing(arena: Allocator, text: []const u8) Error![]const u8 {
         if (reader.bits(2) != 1) return error.Malformed;
         const in = try enter(&reader);
         if (in.block == block.names) {
-            try writeNames(&w, "");
+            try writeNames(&w, &.{});
         } else if (in.block != block.module) {
             try copyBlock(&w, &reader, 2, in);
         } else {
@@ -260,9 +260,16 @@ pub fn enter(reader: *Reader) Error!Entered {
     return .{ .block = id, .width = @intCast(width), .at = reader.at, .end = end };
 }
 
+/// Whether a block whose end (0) was read ends where its head says: who has lost his way in it does
+/// not come out there.
+pub fn expectEnd(reader: *Reader, in: Entered) Error!void {
+    reader.alignWord();
+    if (reader.at != in.end) return error.Malformed;
+}
+
 /// Begins a block in one whose numbers have `outer` bits. Where its length goes, once it is
 /// known.
-fn enterBlock(w: *Writer, outer: u7, id: u64, width: u7) Allocator.Error!usize {
+pub fn enterBlock(w: *Writer, outer: u7, id: u64, width: u7) Allocator.Error!usize {
     try w.bits(1, outer);
     try w.vbr(id, 8);
     try w.vbr(width, 4);
@@ -274,29 +281,30 @@ fn enterBlock(w: *Writer, outer: u7, id: u64, width: u7) Allocator.Error!usize {
 }
 
 /// Ends such a block, whose length stands at `head`.
-fn leaveBlock(w: *Writer, width: u7, head: usize) Allocator.Error!void {
+pub fn leaveBlock(w: *Writer, width: u7, head: usize) Allocator.Error!void {
     try w.bits(0, width);
     try w.alignWord();
     w.patchWord(head, @intCast((w.bytes.items.len - head - 4) / 4));
 }
 
 /// Writes a block as it is.
-fn copyBlock(w: *Writer, reader: *const Reader, outer: u7, in: Entered) Allocator.Error!void {
+pub fn copyBlock(w: *Writer, reader: *const Reader, outer: u7, in: Entered) Allocator.Error!void {
     const head = try enterBlock(w, outer, in.block, in.width);
     try w.raw(reader.slice(in.at, in.end));
     w.patchWord(head, @intCast((in.end - in.at) / 32));
 }
 
 /// Writes a record without an abbreviation, its code first.
-fn record(w: *Writer, width: u7, fields: []const u64) Allocator.Error!void {
+pub fn record(w: *Writer, width: u7, fields: []const u64) Allocator.Error!void {
     try w.bits(3, width);
     try w.vbr(fields[0], 6);
     try w.vbr(fields.len - 1, 6);
     for (fields[1..]) |value| try w.vbr(value, 6);
 }
 
-/// Writes the block of the names, one record with a blob.
-fn writeNames(w: *Writer, names: []const u8) Allocator.Error!void {
+/// Writes the block of the names, one record with a blob, which stands in `names` one piece after
+/// the other.
+pub fn writeNames(w: *Writer, names: []const []const u8) Allocator.Error!void {
     const width = 3;
     const head = try enterBlock(w, 2, block.names, width);
     // An abbreviation of two operands: the record's code, which is written nowhere else,
@@ -308,13 +316,37 @@ fn writeNames(w: *Writer, names: []const u8) Allocator.Error!void {
     try w.bits(0, 1);
     try w.bits(5, 3);
     try w.bits(4, width);
-    try w.vbr(names.len, 6);
+    var length: usize = 0;
+    for (names) |piece| length += piece.len;
+    try w.vbr(length, 6);
     try w.alignWord();
-    try w.raw(names);
-    try w.raw((&[_]u8{ 0, 0, 0 })[0 .. (4 - names.len % 4) % 4]);
+    for (names) |piece| try w.raw(piece);
+    try w.raw((&[_]u8{ 0, 0, 0 })[0 .. (4 - length % 4) % 4]);
     try leaveBlock(w, width, head);
 }
 const blob_code = 1;
+
+/// The names in the block of their table, whose head was read.
+pub fn blobOf(arena: Allocator, reader: *Reader, in: Entered) Error![]const u8 {
+    var abbreviations: bitstream.Abbreviations = .{ .arena = arena };
+    var fields: std.ArrayList(u64) = .empty;
+    var found = false;
+    while (true) {
+        if (reader.at >= in.end) return error.Malformed;
+        const id = reader.bits(in.width);
+        switch (id) {
+            0 => break,
+            1 => return error.Malformed,
+            2 => try abbreviations.define(reader),
+            else => {
+                try abbreviations.read(reader, id, arena, &fields);
+                if (found or fields.items[0] != blob_code) return error.Malformed;
+                found = true;
+            },
+        }
+    }
+    return if (found) reader.bytes[abbreviations.blob.from..abbreviations.blob.to] else error.Malformed;
+}
 
 /// Which entries of a table the part has, and their numbers there.
 const Numbers = struct {
@@ -492,9 +524,9 @@ pub const Splitter = struct {
                 try self.learn();
             } else if (inner.block == block.names) {
                 if (!met or self.names != null) return error.UnknownTable;
-                const blob = try self.tableOfNames(inner);
+                const names = try blobOf(arena, &self.reader, inner);
                 try self.pair();
-                self.names = try naming.make(&self, text[blob.from..blob.to]);
+                self.names = try naming.make(&self, names);
             }
             self.reader.at = inner.end;
         }
@@ -550,7 +582,7 @@ pub const Splitter = struct {
             const inner = try enter(&self.reader);
             switch (inner.block) {
                 block.module => try self.writeModule(),
-                block.names => try writeNames(w, self.text.items),
+                block.names => try writeNames(w, &.{self.text.items}),
                 else => try w.raw(self.reader.slice(start, inner.end)),
             }
             self.reader.at = inner.end;
@@ -1524,27 +1556,6 @@ pub const Splitter = struct {
             },
             else => return error.UnknownLinkage,
         }
-    }
-
-    /// Where the names stand in the block of their table, whose head was read.
-    fn tableOfNames(self: *Splitter, in: Entered) Error!@FieldType(bitstream.Abbreviations, "blob") {
-        var abbreviations: bitstream.Abbreviations = .{ .arena = self.arena };
-        var found = false;
-        while (true) {
-            if (self.reader.at >= in.end) return error.Malformed;
-            const id = self.reader.bits(in.width);
-            switch (id) {
-                0 => break,
-                1 => return error.Malformed,
-                2 => try abbreviations.define(&self.reader),
-                else => {
-                    try abbreviations.read(&self.reader, id, self.arena, &self.fields);
-                    if (found or self.fields.items[0] != blob_code) return error.Malformed;
-                    found = true;
-                },
-            }
-        }
-        return if (found) abbreviations.blob else error.Malformed;
     }
 };
 

@@ -1314,6 +1314,20 @@ pub const WindowRealmOptions = struct {
     /// The realm's origin, serialized; null for an opaque one.
     origin: ?[]const u8 = null,
     global_this: GlobalThis = .new_window_proxy,
+    /// The engine's half of the realm may wait until something asks for it: a
+    /// script, a handler, a client, another realm that reaches for the Window
+    /// (GitHub #1981). The realm is returned with its Window, and whoever has it
+    /// need not know: every operation makes what it needs, and `hasEngine` is
+    /// true. The operations that end something - an object, an edge, the realm -
+    /// make nothing. `create_global_object` is called at once then, with
+    /// undefined for the global this value, and the engine binds the Window to
+    /// its global as it makes that. An engine may make the realm at once.
+    waits: bool = false,
+    /// A realm that waited has the engine's half now, and nothing has run in it:
+    /// told once, before whoever asked goes on. Where the host makes it known to
+    /// an inspector, as Blink does from the making of each context
+    /// (LocalWindowProxy::Initialize, MainThreadDebugger::ContextCreated).
+    engine_made: ?*const fn (realm: Context, host: ?*anyopaque) void = null,
     /// The realm of the navigable's parent - an iframe's container document's
     /// window - or null for a top-level one. A realm with a parent does not
     /// share engine-level access with it: every access from another realm to
@@ -3009,6 +3023,17 @@ pub inline fn cleanUpAfterRunningScript(scope: ScriptScope) void {
 /// boundary, no checkpoint.
 pub inline fn runInRealm(realm: Context, steps: RealmSteps, data: ?*anyopaque) Error!void {
     return impl.runInRealm(realm, steps, data);
+}
+
+/// `runInRealm` for the host's own steps that a script may hear of: they fire
+/// events, and unload, end or replace what the realm shows. They name the realm in all
+/// that they ask the engine for. In a realm that waits (WindowRealmOptions.waits)
+/// nobody listens and no value is a script's, so the steps run with nothing entered,
+/// and the realm goes on waiting, unless one of them does need it: a handler that
+/// stands in the markup.
+pub fn runStepsOf(realm: Context, steps: RealmSteps, data: ?*anyopaque) Error!void {
+    if (realm.waitsForEngine()) return steps(data);
+    return runInRealm(realm, steps, data);
 }
 
 /// HTML "queue a global task", the task's run side: run `steps` as a task of

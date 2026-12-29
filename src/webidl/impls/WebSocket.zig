@@ -126,7 +126,7 @@ fn pumpInScope(token: *PollToken, instance: *runtime.Instance) bool {
     // `pump` may run script that frees the WebSocket, so nothing after it
     // reads `instance`: the realm is its own object.
     const realm = instance.ctx;
-    if (realm.engine_ctx == null) return false;
+    if (!realm.hasEngine()) return false;
     var turn = PumpTurn{ .token = token, .instance = instance };
     engine.runTaskInRealm(realm, PumpTurn.steps, &turn) catch return false;
     return turn.live;

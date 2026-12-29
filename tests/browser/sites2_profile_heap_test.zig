@@ -102,36 +102,38 @@ test "at a critical notice a Profile's thread gives back what waits in its heap,
 /// A poisoning leak-checker (tests/AGENTS.md: never a bare std.heap.DebugAllocator).
 const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = true, .stack_trace_frames = 0 });
 
-test "a Profile's heap gives back while other threads take from it and give to it, and until its last Browser has ended" {
-    const Taker = struct {
-        allocator: std.mem.Allocator,
-        seed: u64,
-        done: std.atomic.Value(bool) = .init(false),
-        rounds: std.atomic.Value(u32) = .init(0),
-        failed: std.atomic.Value(bool) = .init(false),
+/// A thread that takes blocks of every size and gives them back.
+const Taker = struct {
+    allocator: std.mem.Allocator,
+    seed: u64,
+    done: std.atomic.Value(bool) = .init(false),
+    rounds: std.atomic.Value(u32) = .init(0),
+    failed: std.atomic.Value(bool) = .init(false),
 
-        /// Blocks of every size, each with its own bytes for as long as it lives.
-        fn run(self: *@This()) void {
-            const allocator = self.allocator;
-            var prng: std.Random.DefaultPrng = .init(self.seed);
-            const random = prng.random();
-            var held: [12][]u8 = @splat(&.{});
-            while (!self.done.load(.acquire)) {
-                const i = random.uintLessThan(usize, held.len);
-                if (held[i].len != 0) {
-                    for ([_]usize{ 0, held[i].len / 2, held[i].len - 1 }) |at| if (held[i][at] != @as(u8, @truncate(i + 1))) self.failed.store(true, .release);
-                    allocator.rawFree(held[i], .@"1", @returnAddress());
-                    held[i] = &.{};
-                }
-                const size = @as(usize, 1) << random.intRangeAtMost(u6, 8, 20);
-                const block = allocator.rawAlloc(size, .@"1", @returnAddress()) orelse break;
-                held[i] = block[0..size];
-                for ([_]usize{ 0, size / 2, size - 1 }) |at| held[i][at] = @truncate(i + 1);
-                _ = self.rounds.fetchAdd(1, .acq_rel);
+    /// Each block has its own bytes for as long as it lives.
+    fn run(self: *@This()) void {
+        const allocator = self.allocator;
+        var prng: std.Random.DefaultPrng = .init(self.seed);
+        const random = prng.random();
+        var held: [12][]u8 = @splat(&.{});
+        while (!self.done.load(.acquire)) {
+            const i = random.uintLessThan(usize, held.len);
+            if (held[i].len != 0) {
+                for ([_]usize{ 0, held[i].len / 2, held[i].len - 1 }) |at| if (held[i][at] != @as(u8, @truncate(i + 1))) self.failed.store(true, .release);
+                allocator.rawFree(held[i], .@"1", @returnAddress());
+                held[i] = &.{};
             }
-            for (held) |block| if (block.len != 0) allocator.rawFree(block, .@"1", @returnAddress());
+            const size = @as(usize, 1) << random.intRangeAtMost(u6, 8, 20);
+            const block = allocator.rawAlloc(size, .@"1", @returnAddress()) orelse break;
+            held[i] = block[0..size];
+            for ([_]usize{ 0, size / 2, size - 1 }) |at| held[i][at] = @truncate(i + 1);
+            _ = self.rounds.fetchAdd(1, .acq_rel);
         }
-    };
+        for (held) |block| if (block.len != 0) allocator.rawFree(block, .@"1", @returnAddress());
+    }
+};
+
+test "a Profile's heap gives back while other threads take from it and give to it, and until its last Browser has ended" {
     var memory: [3]LeakChecked = .{ .init, .init, .init };
     defer for (&memory) |*own| testing.expect(own.deinit() == .ok) catch @panic("leak");
     const profile = try Profile.create(memory[0].allocator(), .{});
@@ -180,4 +182,50 @@ fn turn(runs: bool, host: *BrowserHost) !void {
         fn run(_: ?*anyopaque, _: *Browser) void {}
     };
     if (runs) try host.call(null, Nothing.run);
+}
+
+test "any number of threads may have a Profile's heap give back at once, and nothing goes that somebody has" {
+    // An idle turn of each of its Browsers, at the same moment: what they call (event_loop.zig `decommitWhenIdle`), whatever the age.
+    const Giver = struct {
+        engine: *Engine,
+        done: *std.atomic.Value(bool),
+        calls: std.atomic.Value(u32) = .init(0),
+
+        fn run(self: *@This()) void {
+            while (!self.done.load(.acquire)) {
+                _ = self.engine.decommitSharedAged(self.engine.now_ms.load(.monotonic), 0);
+                _ = self.calls.fetchAdd(1, .acq_rel);
+            }
+        }
+    };
+    var memory: LeakChecked = .init;
+    defer testing.expect(memory.deinit() == .ok) catch @panic("leak");
+    const profile = try Profile.create(memory.allocator(), .{});
+    defer profile.release();
+    const heap = heapOf(profile) orelse return error.SkipZigTest;
+    var takers: [2]Taker = undefined;
+    for (&takers, 0..) |*taker, i| taker.* = .{ .allocator = profile.scope.allocator, .seed = testing.random_seed +% i };
+    var over: std.atomic.Value(bool) = .init(false);
+    var givers: [2]Giver = @splat(.{ .engine = heap, .done = &over });
+    var threads: [4]std.Thread = undefined;
+    for (threads[0..2], &takers) |*thread, *taker| thread.* = try std.Thread.spawn(.{}, Taker.run, .{taker});
+    for (threads[2..4], &givers) |*thread, *giver| thread.* = try std.Thread.spawn(.{}, Giver.run, .{giver});
+    const going: give_up.Deadline = .default();
+    var gave_up = false;
+    for (&takers) |*taker| while (taker.rounds.load(.acquire) < 1000 and !gave_up) {
+        gave_up = !going.on("the threads that take");
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    };
+    for (&givers) |*giver| while (giver.calls.load(.acquire) < 200 and !gave_up) {
+        gave_up = !going.on("the threads that have it give back");
+        std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
+    };
+    relieve(profile);
+    over.store(true, .release);
+    for (&takers) |*taker| taker.done.store(true, .release);
+    for (threads) |thread| thread.join();
+    try testing.expect(!gave_up);
+    for (&takers) |*taker| try testing.expect(!taker.failed.load(.acquire));
+    relieve(profile);
+    try untilNothingWaits(heap);
 }

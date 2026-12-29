@@ -672,7 +672,7 @@ const FetchCall = struct {
 
     fn alive(context: *anyopaque) bool {
         const self: *Self = @ptrCast(@alignCast(context));
-        return self.ctx.engine_ctx != null;
+        return self.ctx.hasEngine();
     }
 
     /// The realm went away with the fetch in flight; the fetch has been

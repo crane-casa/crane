@@ -722,7 +722,7 @@ const BlobStream = struct {
     fn attach(ctx: ?*anyopaque, controller: *runtime.Instance) error{OutOfMemory}!void {
         const self: *BlobStream = @ptrCast(@alignCast(ctx.?));
         // The setup fails when the edge could not be drawn (lane traceerr1).
-        engine.traceChildChecked(controller, self.blob, js.slot.source) catch return error.OutOfMemory;
+        try js.keepFrom(controller, self.blob, js.slot.source);
     }
 
     fn create(realm: js.Realm, blob: *runtime.Instance) !*runtime.Instance {
@@ -757,7 +757,7 @@ const BlobStream = struct {
         if (self.done) return .resolved;
         const blob_data = getInternal(self.blob) orelse {
             self.done = true;
-            engine.forgetTracedChild(controller, js.slot.source);
+            js.letGoFrom(controller, js.slot.source);
             try srd.byteControllerClose(realm, controller);
             return .resolved;
         };
@@ -769,7 +769,7 @@ const BlobStream = struct {
             }
             if (!self.detached and self.position >= bytes.len) {
                 self.done = true;
-                engine.forgetTracedChild(controller, js.slot.source);
+                js.letGoFrom(controller, js.slot.source);
                 try srd.byteControllerClose(realm, controller);
             }
             return .resolved;
@@ -786,7 +786,7 @@ const BlobStream = struct {
         // Chrome + Safari majority.
         const chunk = blob_data.readRange(self.allocator, self.position, chunk_size) catch |err| {
             self.done = true;
-            engine.forgetTracedChild(controller, js.slot.source);
+            js.letGoFrom(controller, js.slot.source);
             if (err == error.OutOfMemory) return error.OutOfMemory;
             const reason = realm.typeError(readErrorMessage(err)) catch return error.V8Failure;
             defer js.dispose(reason);
@@ -801,7 +801,7 @@ const BlobStream = struct {
         }
         if (!self.detached and self.position >= blob_data.size()) {
             self.done = true;
-            engine.forgetTracedChild(controller, js.slot.source);
+            js.letGoFrom(controller, js.slot.source);
             try srd.byteControllerClose(realm, controller);
         }
         return .resolved;
@@ -810,7 +810,7 @@ const BlobStream = struct {
     fn cancel(ctx: ?*anyopaque, realm: js.Realm, controller: *runtime.Instance, _: js.Value) js.Error!js.Value {
         const self: *BlobStream = @ptrCast(@alignCast(ctx.?));
         self.done = true;
-        engine.forgetTracedChild(controller, js.slot.source);
+        js.letGoFrom(controller, js.slot.source);
         return realm.promiseResolvedWithUndefined();
     }
 
