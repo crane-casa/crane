@@ -286,7 +286,7 @@ const Judging = struct {
         const all = try std.mem.join(arena, ",", names.items);
         const id = @as(u32, @truncate(std.hash.Wyhash.hash(0, all)));
         return switch (group[0].kind) {
-            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random") },
+            .@"test" => .{ try std.fmt.allocPrint(arena, "alone-{x:0>8}", .{id}), try aloneCommand(arena, &.{}, blame_.suiteOf(group[0].step), names.items, results.seedOf(group[0]) orelse "random") },
             else => |kind| .{
                 if (kind == .web or kind == .row) try std.fmt.allocPrint(arena, "again-{s}-{x:0>8}", .{ check.name, id }) else try std.fmt.allocPrint(arena, "again-{s}", .{check.name}),
                 (try checks_.retryOf(arena, check, self.d.settings.programs, .{ .paths = &.{}, .tests = &.{}, .commit = "{commit}", .base = self.round.main, .item = all })) orelse "",
@@ -345,7 +345,8 @@ fn together(arena: Allocator, group: []const Failure) !Failure {
 /// Three runs of some tests of one suite, each in a process of its own, with the seed that
 /// they failed with: a random test that fails for its seed fails again. Each run has another
 /// limit, for the build answers from its cache what it has run in the same words before.
-fn aloneCommand(arena: Allocator, suite: []const u8, names: []const []const u8, seed: []const u8) ![]const u8 {
+fn aloneCommand(arena: Allocator, specs: []const []const u8, suite: []const u8, names: []const []const u8, seed: []const u8) ![]const u8 {
+    _ = specs;
     const dash = std.mem.findScalar(u8, suite, '-');
     const directory = if (dash) |i| suite[i + 1 ..] else "";
     var out: std.ArrayList(u8) = .empty;
@@ -710,6 +711,32 @@ test "a failure is main's own only where main's commit says so in plain words" {
             try t.end(arena, "again-tests", "main", 1, said),
         });
         try testing.expect(std.mem.startsWith(u8, at_main.stuck, "tests fails at "));
+    }
+}
+
+test "a question asks the step of the build that has the suite, and the build knows the directory that it names" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const build = try Io.Dir.cwd().readFileAlloc(testing.io, "build.zig", arena, .unlimited);
+    const specs = try reaches.specsOf(arena, build);
+    try testing.expect(specs.len > 30);
+    for ([_][2][]const u8{
+        .{ "tests-mimesniff", "do zig build test-launch -Dspec=mimesniff -Dtest-filter=" },
+        .{ "src-dom", "do zig build test-launch -Dspec=dom -Dtest-filter=" },
+        .{ "tests-browser", "do zig build test-browser -Dtest-filter=" },
+        // The build knows no such directory by itself, and would refuse to begin.
+        .{ "tests-eventsource", "do zig build test-launch -Dtest-filter=" },
+        .{ "src-raster", "do zig build test-launch -Dtest-filter=" },
+        .{ "", "do zig build test-launch -Dtest-filter=" },
+        // `test-launch` has none of these.
+        .{ "tools-lander", "do zig build test-tools -Dtest-filter=" },
+        .{ "wpt_runner-ab", "do zig build test-tools -Dtest-filter=" },
+    }) |c| {
+        const command = try aloneCommand(arena, specs, c[0], &.{"x_test.test.y"}, "0x1");
+        if (std.mem.find(u8, command, c[1]) != null) continue;
+        std.debug.print("{s}: {s}\n", .{ c[0], command });
+        return error.OtherStep;
     }
 }
 
