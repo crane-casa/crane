@@ -242,10 +242,21 @@ pub fn caretAtHit(hit: *Instance) void {
     dom.selection.collapse(selection, hit, 0) catch {};
 }
 
-/// TODO(lane anew): written anew.
+/// A script has selected `range`: the focus goes to the editable part of the page that has all of it, where the user's next key would change it.
+/// The Selection API and HTML say nothing of the focus here. Asked of Chrome 160 and Firefox 162 with 28 selections (wpt-results/lanes/cmds1/evidence/
+/// selfocus/), and seen of Safari 27.3 in a web test: a selection within one such part has the focus go there, by whatever method, and one with an end
+/// outside of it leaves the focus where it is. Where an inner part has one end and the part around it the other, the outer one has the whole selection,
+/// whichever way it was made (Firefox; Chrome goes by where it ends).
 pub fn focusRange(range: *Instance) void {
-    _ = range;
-    @panic("TODO: written anew");
+    // Nothing between its ends: a caret, which has a rule of its own beside white space.
+    if (interfaces.AbstractRange.get_collapsed(range) catch return) {
+        const node = interfaces.AbstractRange.get_startContainer(range) catch return;
+        return focusPosition(node, interfaces.AbstractRange.get_startOffset(range) catch return);
+    }
+    // Both ends are in the same parts of the page as the innermost node that has them both.
+    const around = interfaces.Range.get_commonAncestorContainer(range) catch return;
+    if (focus.isHostInert(around)) return;
+    focusRoot(rootEditable(around) orelse return);
 }
 
 pub fn focusPosition(node: *Instance, offset: u32) void {
