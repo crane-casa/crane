@@ -35,6 +35,8 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
+const hot = invariant.hot;
 const platform = @import("platform");
 
 pub const box_tree = @import("box_tree.zig");
@@ -44,6 +46,7 @@ pub const table = @import("table.zig");
 const table_borders = @import("table_borders.zig");
 pub const inline_layout = @import("inline.zig");
 pub const text_metrics = @import("text_metrics.zig");
+const text_writer = @import("text_writer.zig");
 pub const replaced = @import("replaced.zig");
 pub const fragments = @import("fragments.zig");
 const grid = @import("grid.zig");
@@ -54,10 +57,12 @@ pub const style = @import("style.zig");
 pub const incremental = @import("incremental.zig");
 pub const control_text = @import("control_text.zig");
 pub const moved = @import("moved.zig");
+const sheets = @import("sheets.zig");
 const sticky = @import("sticky.zig");
 const columns = @import("columns.zig");
 const letters = @import("letters.zig");
 const page_text = @import("page_text.zig");
+const paint = @import("paint.zig");
 const scratch_arena = @import("scratch_arena.zig");
 pub const verify = @import("verify.zig");
 
@@ -154,11 +159,18 @@ pub const DocumentLayout = struct {
     /// as the source was told last (protocol 6.9 containerSized). A layout of the
     /// whole document keeps them.
     containers: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
+    /// Those of them that were laid out in the open pass, which the source knows the sizes of. A document that is made as a whole once more in that pass, as one with a ::first-letter is for each
+    /// change, reads what is in them at once: else it would wait for the same sizes, be told of, and be made again.
+    said: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// The last pass was at the limit of its rounds, and a container is not as large as the source was told (`tooMany`).
+    unsettled: bool = false,
     /// What moves its transformed boxes (`tree.moves`).
     moves: moved.Moves = .{},
     /// A layout pass of this document is running (`ensure`): one never
     /// starts inside another of the same document.
     in_pass: bool = false,
+    /// It is being painted: nothing lays it out meanwhile.
+    is_painted: bool = false,
     /// What the tree, its boxes and the viewport were made at, or a box was
     /// moved by its transform since (`Layout.boxMoved`): a number of the
     /// Browser's (`Layout.numbers`). No two layouts have one number, a document's
@@ -227,6 +239,7 @@ pub const DocumentLayout = struct {
         self.reports.deinit(allocator);
         self.postponed.deinit(allocator);
         self.containers.deinit(allocator);
+        self.said.deinit(allocator);
         self.moves.deinit(allocator);
         self.scratch.deinit();
         self.contexts.deinit();
@@ -267,7 +280,7 @@ pub const DocumentLayout = struct {
     /// (LayoutSource.heldBack), though boxes made from them are kept here. Null
     /// for none, as it has to be: the next change of such a node would be lost
     /// (GitHub #1125).
-    pub fn heldBack(self: *const DocumentLayout, src: platform.LayoutSource, document: LayoutNode) ?LayoutNode {
+    pub fn heldBack(self: *const DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode) ?LayoutNode {
         const ask = src.heldBack orelse return null;
         for (self.tree.boxes.items, 0..) |*box, index| {
             if (box.flags.free or box.node.id == 0) continue;
@@ -399,19 +412,27 @@ pub const Layout = struct {
     /// document (`ensure`), and says here that it would have.
     asking: bool = false,
     would_pass: bool = false,
+    /// What pictures of its pages are drawn with (paint.zig).
+    font_files: text_writer.Files,
 
     pub const CleanCheck = enum { off, count, assert };
 
     pub fn init(allocator: Allocator) Layout {
-        return .{ .allocator = allocator };
+        return .{ .allocator = allocator, .font_files = .{ .allocator = allocator } };
     }
 
     pub fn deinit(self: *Layout) void {
+        self.font_files.deinit();
         for (self.documents.values()) |doc| {
             doc.deinit(self.allocator);
             self.allocator.destroy(doc);
         }
         self.documents.deinit(self.allocator);
+    }
+
+    /// (Not a copy of it: it has a function for each thing that is asked, and a script reads boxes in loops.)
+    fn sourceNow(self: *const Layout) callconv(hot) ?*const platform.LayoutSource {
+        return if (self.source) |*own| own else null;
     }
 
     pub fn setSource(self: *Layout, layout_source: platform.LayoutSource) void {
@@ -515,7 +536,7 @@ pub const Layout = struct {
     fn pseudoMoved(self: *Layout, doc: *DocumentLayout, index: box_tree.Index) bool {
         const box = doc.tree.get(index);
         switch (box.node_kind) {
-            .before, .after, .marker, .backdrop => {
+            .before, .after, .marker, .backdrop, .first_letter, .details_content => {
                 doc.moves.forget(index);
                 doc.tree.invalidateOverflow(index);
                 return true;
@@ -534,7 +555,7 @@ pub const Layout = struct {
     /// Whether the box of element `level` is the one that `node` has its own in
     /// now: that of the nearest element around it that has any.
     fn standsIn(self: *Layout, doc: *const DocumentLayout, node: LayoutNode, level: u64) bool {
-        const src = self.source orelse return false;
+        const src = self.sourceNow() orelse return false;
         var up = src.parent(src.context, node);
         while (up.id != 0) : (up = src.parent(src.context, up)) if (doc.tree.of(up) != null) return up.id == level;
         return false;
@@ -543,7 +564,7 @@ pub const Layout = struct {
     /// `removed` has left the document: the elements in it begin again where
     /// they are inserted.
     noinline fn forgetIn(self: *Layout, doc: *DocumentLayout, removed: LayoutNode) void {
-        const src = self.source orelse return;
+        const src = self.sourceNow() orelse return;
         var i = doc.positions.count();
         while (i > 0) {
             i -= 1;
@@ -602,7 +623,7 @@ pub const Layout = struct {
     /// with no source, or when it cannot be made (out of memory: the
     /// document then reads as having no boxes).
     pub fn ensure(self: *Layout, document: LayoutNode) ?*DocumentLayout {
-        const src = self.source orelse return null;
+        const src = self.sourceNow() orelse return null;
         if (document.id == 0) return null;
         const doc = self.layoutOf(document) orelse return null;
         // A pass of this document is running and a read it made asked for
@@ -629,7 +650,8 @@ pub const Layout = struct {
             return doc;
         }
         // One of its boxes is being read, and the source reads the layout to say something about it: that has it as it stands (moved.zig `Moves.ask`).
-        if (doc.moves.asking) {
+        // Or it is painted, and a frame in it asks how large it is while its own page is: the boxes and their order are being walked (`paintInto`).
+        if (doc.moves.asking or doc.is_painted) {
             @branchHint(.cold);
             return doc;
         }
@@ -656,7 +678,7 @@ pub const Layout = struct {
     /// document's viewport is read from. 0 for a document never laid out,
     /// whose pass is running, or of which something was reported since.
     pub fn currentNumber(self: *Layout, document: LayoutNode) u32 {
-        const src = self.source orelse return 0;
+        const src = self.sourceNow() orelse return 0;
         const doc = self.documents.get(document.id) orelse return 0;
         const was = doc.revision orelse return 0;
         if (doc.in_pass or self.asking or doc.reports.items.len != 0 or doc.reports_overflowed) return 0;
@@ -700,14 +722,14 @@ pub const Layout = struct {
     /// The source's `pulledInputs` for `document`, or null when it reads
     /// none (a layout is then never kept clean: each read compares the
     /// revision).
-    fn pulledInputs(src: platform.LayoutSource, document: LayoutNode) ?u64 {
+    fn pulledInputs(src: *const platform.LayoutSource, document: LayoutNode) ?u64 {
         const read = src.pulledInputs orelse return null;
         return read(src.context, document);
     }
 
     /// `doc` is current as of now: its revision is the source's, and no
     /// report is pending.
-    fn markClean(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode) void {
+    fn markClean(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode) void {
         _ = self;
         doc.pulled = pulledInputs(src, document) orelse return;
         doc.clean = true;
@@ -718,7 +740,7 @@ pub const Layout = struct {
     /// leave the layout clean but its revision moved. Names the part
     /// that moved, then panics (`check_clean` .assert) or counts it and
     /// lets the read lay out as the revision says (.count).
-    noinline fn cleanHolds(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode) bool {
+    noinline fn cleanHolds(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode) bool {
         const was = doc.revision orelse return false;
         const now = source.revision(src, document);
         if (now.tree == was.tree and now.document == was.document and doc.reports.items.len == 0 and !doc.reports_overflowed) return true;
@@ -736,13 +758,14 @@ pub const Layout = struct {
     /// check every geometry read makes - a revision read and a compare -
     /// stays small enough to inline where a read asks [ruling lazy635-36]:
     /// layout.read-1000, reads with nothing written, measured the call.
-    noinline fn pass(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode, now: platform.LayoutRevision) ?*DocumentLayout {
+    noinline fn pass(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, now: platform.LayoutRevision) ?*DocumentLayout {
         doc.in_pass = true;
         defer doc.in_pass = false;
         self.passes += 1;
         doc.epoch = self.nextNumber();
         doc.tree.pass = doc.epoch;
         doc.moved_in_pass = false;
+        doc.unsettled = false;
         doc.moves.clear();
         sticky.unstick(&doc.tree);
         if (doc.tree.has_columns) columns.gather(&doc.tree);
@@ -758,6 +781,8 @@ pub const Layout = struct {
             doc.contexts.trim(8 * 1024);
         }
         doc.tree.defers = src.containerSized != null;
+        doc.said.clearRetainingCapacity();
+        doc.tree.said = &doc.said;
         // The whole document: its first layout, a document-wide change, more
         // reports than are worth reading, or the tree's version moved with no
         // report (a change went unreported: the net).
@@ -769,7 +794,8 @@ pub const Layout = struct {
         // read, or read again, once the source knows how large it is.
         var rounds: usize = 0;
         while (true) : (rounds += 1) {
-            if (whole) {
+            // (Nothing is changed in a layout for paper: it is made once, and again where its size containers have another size.)
+            if (whole or doc.tree.sheets != null) {
                 self.full_passes += 1;
                 made_whole = true;
                 layOut(doc, self.allocator, src, document, self.verify_incremental) catch return self.failed(doc);
@@ -838,9 +864,10 @@ pub const Layout = struct {
     /// Whether the pass of `doc` has had more `rounds` than it can need, each
     /// of which settles one more container: the next lays the document out with
     /// what is in the containers, whose sizes stay as they are, and is the last.
-    /// Nothing that a container holds changes the size that is asked for
-    /// (`size_containment`), but where a box beside a float is narrower for being higher, and that is asked for once (box_tree.Tree.too_high): no page is known that
-    /// comes here.
+    /// Nothing that a container holds changes the size that is asked for (`size_containment`), but what is around it may be another one for that, and have it be larger:
+    /// where a box beside a float is narrower for being higher, which is asked for once (box_tree.Tree.too_high); and where one is as large as the cell that it is in,
+    /// whose line goes by that of a text in the container that is a part of its size. Each round comes nearer to an end then, which may be far. (The specification says
+    /// nothing of it. An item of a grid that is 100 px high in Chrome 160, 390 px in Firefox 162 and 275 px in Safari 27.3 is 226.8 px here: so high its line fits.)
     fn tooMany(doc: *const DocumentLayout, rounds: usize) bool {
         return rounds > 16 + 2 * doc.containers.count();
     }
@@ -851,7 +878,7 @@ pub const Layout = struct {
     /// report, or what is in a container that has its size now. `whole`: the
     /// pass began with every box made again, so one that is not there now went
     /// without a word.
-    noinline fn tellContainers(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode, whole: bool) Allocator.Error!bool {
+    noinline fn tellContainers(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, whole: bool) Allocator.Error!bool {
         const tell = src.containerSized orelse return false;
         const tree = &doc.tree;
         for (tree.sized.items) |node| {
@@ -865,9 +892,19 @@ pub const Layout = struct {
                 if (doc.containers.swapRemove(node.id)) tell(src.context, document, node, false, 0, 0);
                 continue;
             }
-            const size = contentSize(box);
+            const size = contentSize(tree, index, asLaidOut);
+            try doc.said.put(self.allocator, node.id, {});
             const known = try doc.containers.getOrPut(self.allocator, node.id);
-            if (known.found_existing and known.value_ptr.width == size.width and known.value_ptr.height == size.height) continue;
+            if (known.found_existing) {
+                const was = known.value_ptr;
+                // (No size is told finer than the browsers have one: Chrome 160 and Safari 27.3 count in 64ths of a px, Firefox 162 in 60ths.)
+                if (@abs(was.width - size.width) < 1.0 / 64.0 and @abs(was.height - size.height) < 1.0 / 64.0) continue;
+                // After the last round nothing is laid out by it any more: what is in there goes by the size that it has.
+                if (!tree.defers) {
+                    doc.unsettled = true;
+                    continue;
+                }
+            }
             known.value_ptr.* = size;
             tell(src.context, document, node, true, size.width, size.height);
         }
@@ -885,14 +922,29 @@ pub const Layout = struct {
         return doc.reports.items.len != 0 or doc.reports_overflowed;
     }
 
-    /// A width or a height that is of what is in the box is nobody's to ask, and
-    /// 0 here.
-    fn contentSize(box: *const box_tree.Box) platform.Size {
-        const border = box.border();
-        return .{
-            .width = if (!style.holdsWidth(box.style)) 0 else @max(0, box.width - border[style.left] - border[style.right] - box.padding[style.left] - box.padding[style.right]),
-            .height = if (!style.holdsHeight(box.style)) 0 else @max(0, box.height - border[style.top] - border[style.bottom] - box.padding[style.top] - box.padding[style.bottom]),
-        };
+    /// How large the content box of size container `index` is on the page. A width or a height that is of what is in the box is nobody's to ask, and
+    /// 0 here. The room that a fieldset's legend takes of it counts as the box's: a legend may be so many of its container's units high (Chrome 160).
+    /// `whole`: how large a box is, whose pieces in columns are known (`Tree.sizeOf`) or not yet.
+    pub fn contentSize(tree: *const box_tree.Tree, index: box_tree.Index, whole: *const fn (tree: *const box_tree.Tree, index: box_tree.Index) platform.Size) platform.Size {
+        const box = tree.get(index);
+        const framed = tree.framedIn(index);
+        const at = if (framed == box_tree.none) index else framed;
+        const own = tree.get(at);
+        const border = own.border();
+        // (A box around one whose lines go down says how large that is: one that knows nothing of what is in it is less wide than its legend, which stands out of it.)
+        const all = tree.spaceOf(at).size(tree.spaceOf(index).size(whole(tree, index)));
+        // (As large as it is on the page, whichever way the lines there run.)
+        const size = tree.spaceOf(at).size(.{
+            .width = all.width - border[style.left] - border[style.right] - own.padding[style.left] - own.padding[style.right],
+            .height = all.height - border[style.top] - border[style.bottom] - own.padding[style.top] - own.padding[style.bottom] + tree.legendRoom(at),
+        });
+        const holds = tree.spaceOf(index).size(.{ .width = @floatFromInt(@intFromBool(style.holdsWidth(box.style))), .height = @floatFromInt(@intFromBool(style.holdsHeight(box.style))) });
+        return .{ .width = if (holds.width == 0) 0 else @max(0, size.width), .height = if (holds.height == 0) 0 else @max(0, size.height) };
+    }
+
+    fn asLaidOut(tree: *const box_tree.Tree, index: box_tree.Index) platform.Size {
+        const box = tree.get(index);
+        return .{ .width = box.width, .height = box.height };
     }
 
     /// A pass of `doc` succeeded: it is current, and every other document's
@@ -908,7 +960,7 @@ pub const Layout = struct {
     /// few documents, and only those a read lays out.
     /// `current`: the revision `doc` keeps is the source's as of now - a
     /// generation the pass's own style reads moved is in it.
-    fn passed(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode, current: bool) void {
+    fn passed(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode, current: bool) void {
         for (self.documents.values()) |other| {
             if (other != doc) other.clean = false;
         }
@@ -926,7 +978,7 @@ pub const Layout = struct {
     /// every later read with those boxes missing, as the input it read had
     /// not moved; failed (`failed`), the next read lays the document out
     /// again. A source without the read never runs out.
-    fn ranOutOfMemory(src: platform.LayoutSource, document: LayoutNode) bool {
+    fn ranOutOfMemory(src: *const platform.LayoutSource, document: LayoutNode) bool {
         const read = src.passRanOutOfMemory orelse return false;
         return read(src.context, document);
     }
@@ -934,7 +986,7 @@ pub const Layout = struct {
     /// The revision a layout's reads left: a style read builds what it
     /// first needs (the style engine's sheets move its generation then), so
     /// what the layout read is the source as it is after it, not before.
-    fn laidOutAt(src: platform.LayoutSource, document: LayoutNode) platform.LayoutRevision {
+    fn laidOutAt(src: *const platform.LayoutSource, document: LayoutNode) platform.LayoutRevision {
         return source.revision(src, document);
     }
 
@@ -951,7 +1003,7 @@ pub const Layout = struct {
     /// layout of the same input. The reads of the second layout resolve no
     /// style the first did not (it read every changed one): what they would
     /// report is dropped.
-    fn check(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode) void {
+    fn check(self: *Layout, doc: *DocumentLayout, src: *const platform.LayoutSource, document: LayoutNode) void {
         const kept = doc.reports.items.len;
         defer doc.reports.shrinkRetainingCapacity(kept);
         var whole: DocumentLayout = .init(self.allocator);
@@ -969,7 +1021,7 @@ pub const Layout = struct {
         var at: verify.At = .{};
         if (verify.differsAt(&doc.tree, &whole.tree, &message, &at)) |difference| {
             const Names = struct {
-                src: platform.LayoutSource,
+                src: *const platform.LayoutSource,
                 pub fn of(names: @This(), node: LayoutNode) []const u8 {
                     if (node.id == 0) return "(anonymous)";
                     var namespace: platform.LayoutNamespace = .other;
@@ -1016,7 +1068,7 @@ pub const Layout = struct {
     /// once, and its changes are laid out as any others are.
     noinline fn skippedBoxOf(self: *Layout, document: LayoutNode, doc: *DocumentLayout, node: LayoutNode) ?struct { *DocumentLayout, box_tree.Index } {
         if (doc.tree.lays_out_skipped or doc.tree.root == box_tree.none) return null;
-        const src = self.source orelse return null;
+        const src = self.sourceNow() orelse return null;
         const skipped = skipped: {
             var at = node;
             while (true) {
@@ -1026,7 +1078,7 @@ pub const Layout = struct {
                     if (doc.tree.contents.get(at.id)) |entry| if (entry.skips) break :skipped true;
                     continue;
                 }).style;
-                break :skipped around.content_visibility_hidden or (around.details and !around.details_open);
+                break :skipped around.content_visibility_hidden or (around.details and !around.details_open) or (around.details_own and doc.tree.skipsHolder(doc.tree.of(at).?));
             }
         };
         if (!skipped) return null;
@@ -1074,7 +1126,7 @@ pub const Layout = struct {
 
     noinline fn measureControl(self: *Layout, doc: *DocumentLayout, index: box_tree.Index) void {
         doc.tree.control = null;
-        const src = self.source orelse return;
+        const src = self.sourceNow() orelse return;
         const asked: control_text.Asked = .{ .doc = doc, .allocator = self.allocator, .src = src, .index = index };
         asked.measure() catch {};
     }
@@ -1083,13 +1135,13 @@ pub const Layout = struct {
     /// node, of what is in an element's box, and from any place on to the next line.
     pub fn textPlace(self: *Layout, document: LayoutNode, node: LayoutNode, at: platform.TextAt) ?platform.TextPlace {
         const doc, const index = self.boxOf(document, node) orelse return null;
-        const src = self.source orelse return null;
+        const src = self.sourceNow() orelse return null;
         const frame = self.frameOf(document, doc);
         if (!control_text.isControl(doc.tree.get(index))) {
             defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             const page: page_text.Asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
             switch (at.kind) {
-                .point => return seenPlace(doc, frame, index, page.nearest(index, underPoint(doc, frame, index, at).point) catch null),
+                .point => return seenPlace(doc, frame, index, page.nearestTo(index, underPoint(doc, frame, index, at).point) catch null),
                 .offset => return seenPlace(doc, frame, index, if (doc.tree.get(index).node_kind == .text) page.placeIn(index, at) catch null else page.placeBesideAt(index, at.offset)),
                 else => {},
             }
@@ -1140,10 +1192,18 @@ pub const Layout = struct {
         return .{ .x = under.x - corner.x, .y = under.y - corner.y, .width = under.width, .height = under.height };
     }
 
+    /// Protocol 6.9 stickyBoxes.
+    pub fn stickyBoxes(self: *Layout, document: LayoutNode, node: LayoutNode, scroller: LayoutNode, allocator: Allocator) platform.Error![]platform.StickyBox {
+        const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.StickyBox, 0);
+        if (doc.tree.sticky.count() == 0) return allocator.alloc(platform.StickyBox, 0);
+        const around = if (scroller.id == document.id) box_tree.none else (self.boxOf(document, scroller) orelse return allocator.alloc(platform.StickyBox, 0))[1];
+        return sticky.boxesAround(&doc.tree, self.frameOf(document, doc), index, around, allocator);
+    }
+
     /// Protocol 6.9 textRects.
     pub fn textRects(self: *Layout, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: Allocator) platform.Error![]platform.Rect {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
-        const src = self.source orelse return allocator.alloc(platform.Rect, 0);
+        const src = self.sourceNow() orelse return allocator.alloc(platform.Rect, 0);
         if (doc.tree.get(index).node_kind != .text) return allocator.alloc(platform.Rect, 0);
         const frame = self.frameOf(document, doc);
         defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
@@ -1159,7 +1219,7 @@ pub const Layout = struct {
     /// Protocol 6.9 textBoxes.
     pub fn textBoxes(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.TextBox {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.TextBox, 0);
-        const src = self.source orelse return allocator.alloc(platform.TextBox, 0);
+        const src = self.sourceNow() orelse return allocator.alloc(platform.TextBox, 0);
         const frame = self.frameOf(document, doc);
         defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
         const page: page_text.Asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
@@ -1171,13 +1231,97 @@ pub const Layout = struct {
         return boxes;
     }
 
+    /// Protocol 6.9 displayList (paint.zig).
+    pub fn displayList(self: *Layout, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
+        const doc = self.ensure(document) orelse return false;
+        const src = self.sourceNow() orelse return false;
+        if (src.paint == null) return false;
+        // (A document whose element is gone, or not displayed, shows its white canvas.)
+        if (doc.tree.root == box_tree.none) return true;
+        try self.paintInto(document, doc, canvas, to);
+        return true;
+    }
+
+    fn paintInto(self: *Layout, document: LayoutNode, doc: *DocumentLayout, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!void {
+        const src = self.sourceNow().?;
+        // (Painted by who is in it, it would be painted without an end.)
+        if (doc.is_painted) return;
+        doc.is_painted = true;
+        defer doc.is_painted = false;
+        self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
+        // (What it takes is let go of with the picture: a page's fonts are open in it.)
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        const frame = self.frameOf(document, doc);
+        const reader: source.Reader = .{ .source = src, .scratch = arena.allocator() };
+        var painter: paint.Painter = .{
+            .tree = &doc.tree,
+            .frame = frame,
+            .reader = reader,
+            .cuts = .{ .asked = .{ .tree = &doc.tree, .frame = frame, .reader = reader } },
+            .to = to,
+            .text = .{ .to = to, .scratch = arena.allocator(), .files = &self.font_files, .font_file = src.fontFile, .font_context = src.context },
+            .doc = doc,
+            .doc_allocator = self.allocator,
+            .canvas = canvas,
+            .corners = .{ .tree = &doc.tree, .allocator = arena.allocator() },
+        };
+        painter.page(doc.tree.paint_order.?) catch return error.OutOfMemory;
+    }
+
+    /// Protocol 6.9 printList (sheets.zig).
+    ///
+    /// The layout is one of its own, with styles as the source has them now, and the one that scripts ask of stays as it is.
+    pub fn printList(self: *Layout, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) platform.Error!platform.PrintedSheets {
+        const src = self.sourceNow() orelse return .{};
+        if (document.id == 0 or src.paint == null) return .{};
+        const seen = self.layoutOf(document) orelse return error.OutOfMemory;
+        if (seen.in_pass) return .{};
+        const allocator = self.allocator;
+        var its: sheets.Sheets = .{ .width = sheet.width, .height = sheet.height, .gap = sheet.gap, .first = sheet.first, .allocator = allocator };
+        defer its.deinit();
+        const doc = try allocator.create(DocumentLayout);
+        defer allocator.destroy(doc);
+        doc.* = .init(allocator);
+        defer doc.deinit(allocator);
+        doc.tree.sheets = &its;
+        // (Nobody is to lay out the same document meanwhile: `ensure`.)
+        seen.in_pass = true;
+        defer seen.in_pass = false;
+        // The source was told how large the size containers are on paper: that is what it knows now, and it is told what they are in the window by the next layout of that.
+        try seen.containers.ensureTotalCapacity(allocator, 64);
+        defer if (doc.containers.count() != 0) {
+            for (doc.containers.keys(), doc.containers.values()) |node, size| seen.containers.put(allocator, node, size) catch break;
+            seen.clean = false;
+            seen.revision = null;
+        };
+        var out: platform.PrintedSheets = .{ .count = 1 };
+        while (true) {
+            _ = self.pass(doc, src, document, source.revision(src, document));
+            if (doc.revision == null) return error.OutOfMemory;
+            if (doc.tree.root == box_tree.none) return out;
+            // A page that is wider than the paper is laid out once more, on larger sheets.
+            const width = its.reach(&doc.tree) / sheet.width;
+            if (out.times != 1 or !(sheet.most > 1) or width <= 1 + 1e-6) break;
+            out.times = @min(width, sheet.most);
+            its.width, its.height, its.gap, its.first = .{ sheet.width * out.times, sheet.height * out.times, sheet.gap * out.times, sheet.first * out.times };
+            doc.revision = null;
+        }
+        seen.in_pass = false;
+        // (All that is painted is on one of the sheets: a clip ends where the last one does.)
+        const last = its.areaOf(its.count - 1);
+        try self.paintInto(document, doc, .{ .width = its.width, .height = last.y + last.height }, to);
+        out.count, out.is_first_apart = .{ its.count, its.is_first_apart };
+        return out;
+    }
+
     /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
     /// no position walk, no offsetParent, no scroll extent. It still takes
     /// the frame through `frameOf`, as every read does: its re-clamp of
     /// the viewport's scroll after a pass (one compare at the origin) is
     /// what scrollX and scrollY read next, whichever geometry read made the
     /// pass. Debug builds compare it with `layoutBox`'s answer on every read.
-    pub fn boxSize(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
+    pub fn boxSize(self: *Layout, document: LayoutNode, node: LayoutNode) callconv(hot) ?platform.BoxSize {
         const doc, const index = self.boxOf(document, node) orelse return null;
         self.size_reads += 1;
         const frame = self.frameOf(document, doc);
@@ -1300,15 +1444,9 @@ pub const Layout = struct {
             const box = tree.get(at);
             if (box.parent == box_tree.none and !box.style.paint_containment) break;
             const shown = scroll.shows(tree, at, .{ .width = box.width, .height = box.height }) orelse continue;
-            const x, const y = tree.absolute(at);
             const frame = self.frameOf(document, doc);
-            const by = frame.scrolledBy(tree, at);
-            const edges = (moved.Matrices{ .tree = tree, .frame = frame }).seenEdges(at, .{
-                .left = x - by.x + shown.edges.left,
-                .top = y - by.y + shown.edges.top,
-                .right = x - by.x + shown.edges.right,
-                .bottom = y - by.y + shown.edges.bottom,
-            });
+            const corner = tree.cornerOf(at).scrolled(frame.scrolledBy(tree, at));
+            const edges = (moved.Matrices{ .tree = tree, .frame = frame }).seenEdges(at, corner.edges(shown.edges));
             return .{
                 .node = box.node,
                 .left = edges.left,
@@ -1322,24 +1460,41 @@ pub const Layout = struct {
     }
 
     /// `tree`'s painting order as it is now. Nobody reports that the top layer
-    /// has another order, which moves no box: the source is asked where a box is
-    /// in it.
+    /// has another order, or that an animation makes a layer of its element, which
+    /// move no box: the source is asked where a box is in it, and which those are.
     fn bringOrder(self: *Layout, document: LayoutNode, tree: *box_tree.Tree) Allocator.Error!void {
-        var few: [16]LayoutNode = undefined;
-        var top_layer: []LayoutNode = few[0..0];
-        defer if (top_layer.len > few.len) self.allocator.free(top_layer);
-        if (tree.has_top_layer) if (self.source) |src| if (src.topLayer) |ask| {
-            const count = ask(src.context, document, &few, few.len);
-            top_layer = if (count <= few.len) few[0..count] else many: {
-                const all = try self.allocator.alloc(LayoutNode, count);
-                break :many all[0..@min(count, ask(src.context, document, all.ptr, count))];
-            };
-            if (tree.paint_order != null and !std.mem.eql(u64, std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(top_layer)), std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(tree.top_order.items)))) tree.invalidatePaintOrder(self.allocator);
-        };
+        const src = self.source;
+        var some: [2]Some = undefined;
+        const top_layer = try self.nodesOf(document, if (src != null and tree.has_top_layer) src.?.topLayer else null, &some[0]);
+        defer if (top_layer.len > some[0].len) self.allocator.free(top_layer);
+        const animated = try self.nodesOf(document, if (src != null) src.?.animatedLayers else null, &some[1]);
+        defer if (animated.len > some[1].len) self.allocator.free(animated);
+        if (tree.paint_order != null and !(areSame(top_layer, tree.top_order.items) and areSame(animated, tree.animated.items))) tree.invalidatePaintOrder(self.allocator);
         if (tree.paint_order != null) return;
         tree.top_order.clearRetainingCapacity();
         try tree.top_order.appendSlice(self.allocator, top_layer);
+        tree.animated.clearRetainingCapacity();
+        tree.animated_boxes.clearRetainingCapacity();
+        try tree.animated.appendSlice(self.allocator, animated);
+        for (animated) |node| if (tree.of(node)) |index| try tree.animated_boxes.put(self.allocator, index, {});
         tree.paint_order = try hit_test.paintOrder(tree, top_layer, self.allocator);
+    }
+
+    const Some = [16]LayoutNode;
+
+    /// What `ask` has of `document`: in `some`, or if they are more, in memory of their own.
+    fn nodesOf(self: *Layout, document: LayoutNode, ask: ?*const fn (?*anyopaque, LayoutNode, [*]LayoutNode, u32) callconv(.c) u32, some: *Some) Allocator.Error![]LayoutNode {
+        const asked = ask orelse return some[0..0];
+        const context = self.source.?.context;
+        const count = asked(context, document, some, some.len);
+        if (count <= some.len) return some[0..count];
+        const all = try self.allocator.alloc(LayoutNode, count);
+        invariant.assert(asked(context, document, all.ptr, count) == count, @src());
+        return all;
+    }
+
+    fn areSame(a: []const LayoutNode, b: []const LayoutNode) bool {
+        return std.mem.eql(u64, std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(a)), std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(b)));
     }
 
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
@@ -1350,7 +1505,7 @@ pub const Layout = struct {
         self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        const src = self.source orelse return allocator.alloc(LayoutNode, 0);
+        const src = self.sourceNow() orelse return allocator.alloc(LayoutNode, 0);
         hit_test.hit(&doc.tree, .{ .source = src, .scratch = doc.scratch.allocator() }, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
     }
@@ -1405,7 +1560,7 @@ pub const Layout = struct {
             // One with no box that scrolls keeps its position until it has one, or
             // is no more.
             const index = doc.tree.of(node) orelse {
-                const src = self.source orelse continue;
+                const src = self.sourceNow() orelse continue;
                 if (src.kind(src.context, node) == .none) doc.positions.swapRemoveAt(i);
                 continue;
             };
@@ -1429,7 +1584,7 @@ pub const Layout = struct {
     /// Crane fires the scroll events of a position that a layout moved
     /// (LayoutSource.scrolled).
     fn scrolledByLayout(self: *Layout, document: LayoutNode, node: LayoutNode) void {
-        const src = self.source orelse return;
+        const src = self.sourceNow() orelse return;
         const tell = src.scrolled orelse return;
         tell(src.context, document, node);
     }
@@ -1455,21 +1610,25 @@ fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
     const max_x = @max(0, scroll_width - doc.frame.viewport.width);
     const max_y = @max(0, scroll_height - doc.frame.viewport.height);
     // A right-to-left page's run from 0 to the left (CSSOM View 1).
-    const min_x = if (fragments.scrollsTo(.left, &doc.tree, doc.tree.root)) 0 - max_x else 0;
-    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, 0, max_y) };
+    const from_right, const from_below = if (doc.tree.has_turned) fragments.beginsAtEnd(&doc.tree, doc.tree.root, .{}) else [2]bool{ fragments.scrollsTo(.left, &doc.tree, doc.tree.root), false };
+    const min_x = if (from_right) 0 - max_x else 0;
+    const min_y = if (from_below) 0 - max_y else 0;
+    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, min_y, min_y + max_y) };
 }
 
 /// Build `doc`'s box tree from the source and lay it all out. `allocator`
 /// is the Browser's general allocator; `verify_numbers`: ReadStyles.verify.
-fn layOut(doc: *DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, verify_numbers: bool) Allocator.Error!void {
+fn layOut(doc: *DocumentLayout, allocator: Allocator, src: *const platform.LayoutSource, document: LayoutNode, verify_numbers: bool) Allocator.Error!void {
+    if (doc.tree.sheets) |its| its.begin();
     doc.tree.clear(allocator);
-    doc.moves.source = src;
+    doc.moves.source = src.*;
     doc.moves.allocator = allocator;
     doc.tree.moves = &doc.moves;
     const reader: source.Reader = .{ .source = src, .scratch = doc.scratch.allocator() };
-    const viewport = reader.viewportSize(document);
+    const viewport: platform.Size = if (doc.tree.sheets) |its| .{ .width = its.width, .height = its.height } else reader.viewportSize(document);
     const quirks = reader.quirksMode(document);
     doc.frame = .{ .viewport = viewport, .quirks = quirks };
+    doc.moves.viewport = viewport;
     var read: box_tree.ReadStyles = .{ .verify = verify_numbers };
     defer read.deinit(&doc.tree, allocator);
     var builder: box_tree.Builder = .{ .allocator = allocator, .reader = reader, .tree = &doc.tree, .quirks = quirks, .read = &read };
@@ -1489,7 +1648,7 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return layoutOf(browser).layoutBox(document, node);
         }
 
-        pub fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
+        pub fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) callconv(hot) ?platform.BoxSize {
             return layoutOf(browser).boxSize(document, node);
         }
 
@@ -1517,6 +1676,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return layoutOf(browser).mapRect(document, node, rect, way);
         }
 
+        pub fn stickyBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, scroller: LayoutNode, allocator: Allocator) platform.Error![]platform.StickyBox {
+            return layoutOf(browser).stickyBoxes(document, node, scroller, allocator);
+        }
+
         pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
             return layoutOf(browser).scrollPosition(document, node);
         }
@@ -1541,9 +1704,17 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return layoutOf(browser).textBoxes(document, node, allocator);
         }
 
+        pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) platform.Error!bool {
+            return layoutOf(browser).displayList(document, canvas, to);
+        }
+
+        pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) platform.Error!platform.PrintedSheets {
+            return layoutOf(browser).printList(document, sheet, to);
+        }
+
         pub fn textMetrics(browser: *BrowserPlatform, family: platform.Str, generic: platform.LayoutGenericFamily, request: platform.FontRequest) ?platform.FontMetrics {
             layoutOf(browser).metrics_asked += 1;
-            return text_metrics.metricsOf(family.slice(), generic, request.weight >= 600);
+            return text_metrics.metricsOf(family.slice(), generic, text_metrics.Cut.isBold(request.weight));
         }
 
         /// Of no document: nothing is laid out for it.
@@ -1558,10 +1729,14 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return letters.ink(text_style, text);
         }
 
-        /// The letters are not drawn yet: this knows how wide they are, and has no outlines (GitHub #717).
-        pub fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(platform.LayoutSource, "fontFile"), text_style: *const platform.LayoutStyle, text: []const u8, paint: platform.display_list.Paint, outline: f32, to: *platform.display_list.Builder) platform.Error!bool {
-            _ = .{ browser, font_file, text_style, text, paint, outline, to };
-            return false;
+        /// Nor of any document, or a layout's state but the built-in fonts (text_writer.zig `Files`).
+        pub fn textGlyphs(browser: *BrowserPlatform, font_file: @FieldType(platform.LayoutSource, "fontFile"), text_style: *const platform.LayoutStyle, text: []const u8, paint_of: platform.display_list.Paint, outline: f32, to: *platform.display_list.Builder) platform.Error!bool {
+            const files = &layoutOf(browser).font_files;
+            var arena = std.heap.ArenaAllocator.init(files.allocator);
+            defer arena.deinit();
+            var writer: text_writer.Writer = .{ .to = to, .scratch = arena.allocator(), .files = files, .font_file = font_file };
+            writer.oneLine(text_style, text, paint_of, outline) catch return error.OutOfMemory;
+            return true;
         }
 
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
@@ -1606,7 +1781,6 @@ test {
     _ = text_metrics;
     _ = style;
     _ = replaced;
-    _ = @import("bidi.zig");
     _ = @import("inline.zig");
     _ = @import("layout_test.zig");
     _ = @import("incremental_test.zig");
@@ -1621,22 +1795,35 @@ test {
     _ = @import("few.zig");
     _ = @import("page_text.zig");
     _ = @import("page_text_test.zig");
+    _ = @import("paint_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
     _ = @import("flex_test.zig");
     _ = @import("table_test.zig");
     _ = @import("grid_test.zig");
+    _ = @import("column_rows_test.zig");
     _ = @import("columns_test.zig");
+    _ = @import("sheets_test.zig");
     _ = @import("list_box_test.zig");
     _ = @import("scratch_arena_test.zig");
     _ = @import("frames.zig");
     _ = @import("foreign.zig");
     _ = @import("ratio_test.zig");
+    _ = @import("justify_test.zig");
+    _ = @import("turn.zig");
     _ = @import("alternative_test.zig");
+    _ = @import("turned_test.zig");
     _ = @import("pictures_test.zig");
     _ = @import("floats_test.zig");
     _ = @import("text_box_test.zig");
     _ = @import("text_box_pages_test.zig");
     _ = @import("heights_test.zig");
     _ = @import("breaks_test.zig");
+    _ = @import("segment_breaks.zig");
+    _ = @import("first_letter.zig");
+    _ = @import("first_letter_test.zig");
+    _ = @import("first_line_test.zig");
+    _ = @import("machine_fonts.zig");
+    _ = @import("syllabic.zig");
+    _ = @import("conjuncts.zig");
 }

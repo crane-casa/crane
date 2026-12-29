@@ -19,6 +19,7 @@
 //! Spec: https://drafts.csswg.org/web-animations-1/#animations
 const std = @import("std");
 const invariant = @import("invariant");
+const Longhand = @import("css").properties.Longhand;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -117,6 +118,38 @@ pub const Timeline = struct {
 // ============================================================================
 
 pub const Effect = struct {
+    /// (One byte, which an effect has room for: a page has one for each row of a list that fades, and sixteen more made each a size class larger.)
+    pub const Layer = packed struct(u8) {
+        /// It is found (effect_stack.zig `madeBy`), and the keyframes are the same since (`setKeyframes`).
+        known: bool = false,
+        /// A stacking context.
+        stacks: bool = false,
+        /// What holds the fixed boxes in it, as one with a `transform` does, and as one with a `filter`.
+        moves: bool = false,
+        filters: bool = false,
+        _: u4 = 0,
+
+        pub fn holds(self: Layer) bool {
+            return self.moves or self.filters;
+        }
+
+        /// It is on `longhand`, which has no logical name.
+        pub fn meets(self: *Layer, longhand: Longhand) void {
+            switch (longhand) {
+                .transform, .translate, .rotate, .scale, .offset_path, .perspective => {
+                    self.stacks = true;
+                    self.moves = true;
+                },
+                .filter, .backdrop_filter => {
+                    self.stacks = true;
+                    self.filters = true;
+                },
+                .opacity, .mix_blend_mode, .isolation, .clip_path, .mask_image => self.stacks = true,
+                else => {},
+            }
+        }
+    };
+
     allocator: Allocator,
     /// Back link to its own instance.
     instance: *runtime.Instance,
@@ -142,6 +175,8 @@ pub const Effect = struct {
     /// target, a composition, a timing, a state (`Animation.settle`,
     /// `registry.effectChanged`). What the time alone moves is its `place`.
     given: u64 = 0,
+    /// What the properties that it is on make of the box of its element.
+    layer: Layer = .{},
     /// Its `place` that was told last: when it was given something, or in a
     /// frame (`Animation.timeMoved`).
     seen_at: Place = .{},
@@ -167,6 +202,13 @@ pub const Effect = struct {
         self.timing.deinit(self.allocator);
         if (self.pseudo) |pseudo| self.allocator.free(pseudo);
         self.keyframes.deinit(self.allocator);
+    }
+
+    /// 5.3 its keyframes are `list`, which it owns from here on.
+    pub fn setKeyframes(self: *Effect, list: keyframes_mod.List) void {
+        self.keyframes.deinit(self.allocator);
+        self.keyframes = list;
+        self.layer = .{};
     }
 
     /// The associated animation's model, while it lives.
@@ -849,7 +891,8 @@ pub const Animation = struct {
     pub fn tellFinishedState(self: *Animation, current_finished_state: bool, synchronously_notify: bool) void {
         // 5.
         if (current_finished_state and !self.finished.isResolved()) {
-            if (synchronously_notify) {
+            // (And where no script is, which alone could tell the microtask from now: it would have a context made for a page that has none.)
+            if (synchronously_notify or self.instance.ctx.waitsForEngine()) {
                 // 5.2: cancel a queued microtask and notify now.
                 self.finish_serial +%= 1;
                 self.finish_queued = false;

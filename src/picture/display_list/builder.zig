@@ -14,15 +14,24 @@ pub const Owned = struct {
     allocator: Allocator,
     /// The file that its tables are in, where it was read from one (file.zig).
     bytes: ?[]align(8) const u8 = null,
+    /// What `Builder.keeping` gave.
+    kept: ?*std.heap.ArenaAllocator = null,
 
     pub fn deinit(self: *Owned) void {
         const allocator = self.allocator;
+        free(allocator, self.kept);
         if (self.bytes) |bytes| allocator.free(bytes) else inline for (@typeInfo(root.Tables).@"struct".field_names) |name| allocator.free(@field(self.list.tables, name));
         allocator.free(self.list.images);
         allocator.free(self.list.fonts);
         self.* = undefined;
     }
 };
+
+fn free(allocator: Allocator, kept: ?*std.heap.ArenaAllocator) void {
+    const arena = kept orelse return;
+    arena.deinit();
+    allocator.destroy(arena);
+}
 
 /// The type of the entries of an op's table.
 pub fn Entry(comptime op: root.Op) type {
@@ -48,6 +57,8 @@ pub const Builder = struct {
     /// Where the path that is being made begins.
     path_verbs: u32 = 0,
     path_points: u32 = 0,
+    /// `keeping`.
+    kept: ?*std.heap.ArenaAllocator = null,
 
     const Making = struct { commands: std.ArrayList(root.Command), depth: u32, level: u32 };
 
@@ -98,7 +109,17 @@ pub const Builder = struct {
         self.done.deinit(allocator);
         self.images.deinit(allocator);
         self.fonts.deinit(allocator);
+        free(allocator, self.kept);
         self.* = undefined;
+    }
+
+    /// Memory that stands as long as the list does, for pixels that nobody else has: a list borrows those of its pictures.
+    pub fn keeping(self: *Builder) Allocator.Error!Allocator {
+        if (self.kept) |arena| return arena.allocator();
+        const arena = try self.allocator.create(std.heap.ArenaAllocator);
+        arena.* = .init(self.allocator);
+        self.kept = arena;
+        return arena.allocator();
     }
 
     /// The list of all that was added, for a picture of `size`. Nothing is in the builder after it.
@@ -109,6 +130,8 @@ pub const Builder = struct {
         try self.done.appendSlice(allocator, self.commands.items);
         var out: Owned = .{ .allocator = allocator, .list = .{ .size = size, .main = main, .title = self.title, .language = self.language } };
         errdefer out.deinit();
+        out.kept = self.kept;
+        self.kept = null;
         out.list.tables.commands = try self.done.toOwnedSlice(allocator);
         inline for (@typeInfo(Growing).@"struct".field_names) |name| @field(out.list.tables, name) = try @field(self.tables, name).toOwnedSlice(allocator);
         out.list.images = try self.images.toOwnedSlice(allocator);
@@ -293,8 +316,14 @@ pub const Builder = struct {
         return .{ .start = start, .len = len };
     }
 
+    /// (Half of a surrogate pair, which a page's text may have and no UTF-8 has, is a U+FFFD: as many bytes.)
     pub fn textOf(self: *Builder, text: []const u8) Error!root.Range {
-        return self.putAll("text", text);
+        const range = try self.putAll("text", text);
+        var at: usize = 0;
+        while (std.mem.indexOfScalarPos(u8, text, at, 0xED)) |i| : (at = i + 1) {
+            if (i + 2 < text.len and text[i + 1] >= 0xA0) self.tables.text.items[range.start + i ..][0..3].* = "\u{FFFD}".*;
+        }
+        return range;
     }
 
     pub fn numbersOf(self: *Builder, numbers: []const f32) Error!root.Range {

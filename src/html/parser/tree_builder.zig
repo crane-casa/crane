@@ -1592,6 +1592,9 @@ pub const TreeBuilder = struct {
         }
         // "Create an element for the token" step 13 gives a control the form of the form element pointer, but in a template.
         var base: fast_fragment.Base = .{ .model = model, .controls = self.form_element == null };
+        // "In body", a start tag "li" (and "dd", "dt"), step 4: "If node is in the special category, but is not an address, div, or p element, then jump to the
+        // step labeled done below." The html element is one too.
+        base.rows = elements.len == 1 or current.is("body");
         // "In body", an "input" start tag, the fragment case: one in a select's own content is ignored.
         if (self.fragmentContextIs("select")) base.controls = false;
         if (base.controls) for (elements) |element| if (run_control_stops.has(element.tag_id)) {

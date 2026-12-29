@@ -266,6 +266,8 @@ pub const InternalState = struct {
     /// CSSOM View "run the resize steps": the viewport size the last run saw
     /// for this window's document, null before its first.
     resize_seen: ?[2]i32 = null,
+    /// The scale of the visual viewport that they saw.
+    scale_seen: ?f64 = null,
     /// A frame's: its Window has a listener of `resize` (`listenersChanged`).
     resize_heard: bool = false,
     outer_width: i32 = 1024,
@@ -444,6 +446,7 @@ pub fn installHooks() void {
         .location = &locationOf,
         .perform_scroll = &performViewportScroll,
         .scroll_position = &scrollPositionOf,
+        .last_scroll_position = &lastScrollPositionOf,
         .scrolls = &scrollsOf,
         .local_storage = &localStorageOf,
         .session_storage = &sessionStorageOf,
@@ -1499,6 +1502,7 @@ pub fn setDocument(instance: *runtime.Instance, document: *runtime.Instance) voi
         // The resize steps' "since the last time these steps were run" is
         // per document: the new one starts with no run.
         internal.resize_seen = null;
+        internal.scale_seen = null;
     };
     internal.document = document;
     // The Window holds its document counted from here (refcount step 5i),
@@ -2387,7 +2391,8 @@ fn readContainer(container: *runtime.Instance) Viewport {
         // The memory for it was there this time.
         .box => layout_reads.contentBox(container) orelse return .unknown,
     };
-    return if (box.inline_box) .none else .{ .size = .{ pixels(box.content.width), pixels(box.content.height) } };
+    const zoom = @import("dom").zoom.used(container);
+    return if (box.inline_box) .none else .{ .size = .{ pixels(box.content.width / zoom), pixels(box.content.height / zoom) } };
 }
 
 /// A CSS px length as innerWidth/innerHeight report one: whole pixels, never
@@ -2420,8 +2425,11 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     internal.resize_seen = size;
     const from = if (internal.browsing_context.parent == null) internal.browsing_context.resized_from else null;
     if (from != null) internal.browsing_context.resized_from = null;
+    const scale: f64 = if (internal.browsing_context.parent == null) if (internal.browsing_context.phone) |phone| phone.scale else 1 else 1;
+    const seen_scale = internal.scale_seen;
+    internal.scale_seen = scale;
     const last = seen orelse if (from) |before| [2]i32{ before.width, before.height } else return;
-    if (last[0] == size[0] and last[1] == size[1]) return;
+    if (last[0] == size[0] and last[1] == size[1]) return if (seen_scale != null and seen_scale.? != scale) visualViewportMoved(window);
     // Its rules may be others for it: this update's style step finds them,
     // and starts the transitions they bring.
     if (@import("dom").style.engine.engineOf(document)) |engine_of| engine_of.viewportMoved();
@@ -2431,11 +2439,14 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     // Step 2: "If the VisualViewport associated with doc has had its scale,
     // width, or height properties changed since the last time these steps were
     // run, fire an event named resize at the VisualViewport." It is as large as
-    // the viewport. (On a phone that a host has the tab emulate its scale can
-    // change by itself, where one device is exactly larger than the other: not
-    // told.) Nobody listens to one that no script has asked for. Its listener
-    // may have ended the Window.
+    // the viewport, but on a phone that a host has the tab emulate, whose scale
+    // moves by itself too. The window's listener may have ended the Window.
     if (runtime.SlabAllocator.generationOf(window) != generation) return;
+    visualViewportMoved(window);
+}
+
+/// (Nobody listens to one that no script has asked for.)
+fn visualViewportMoved(window: *runtime.Instance) void {
     const state = window.getState(State);
     const visual = state.own.cached_visualViewport orelse return;
     if (@import("dom").same_object_cache.liveChild(visual, state.own.cached_visualViewport_generation)) @import("dom").navigables.fireSimpleEvent(visual, "resize");
@@ -2521,6 +2532,15 @@ fn viewportScroll(internal: *InternalState) [2]f64 {
 /// dom.window_globals.scroll_position: the origin for a window torn down.
 fn scrollPositionOf(window: *runtime.Instance) [2]f64 {
     return viewportScroll(getInternal(window) orelse return .{ 0, 0 });
+}
+
+/// dom.window_globals.last_scroll_position.
+fn lastScrollPositionOf(window: *runtime.Instance) [2]f64 {
+    const internal = getInternal(window) orelse return .{ 0, 0 };
+    if (internal.document) |document| {
+        if (@import("html").layout_reads.lastViewportScrollPosition(document)) |point| return .{ point.x, point.y };
+    }
+    return .{ internal.scroll_x, internal.scroll_y };
 }
 
 /// dom.window_globals.scrolls.
@@ -5354,7 +5374,7 @@ fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u
     const named = view_transition or std.mem.eql(u8, found, "highlight");
     if (!named) return lower;
     // `*` (a null name_argument) gives no pseudo-element.
-    if (view_transition and pseudo.?.name_argument == null) return null;
+    if (pseudo.?.name_argument == null) return null;
     const argument = pseudo.?.name_argument orelse "";
     const total = found.len + argument.len + 2;
     if (total > buffer.len) return null;

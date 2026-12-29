@@ -7,6 +7,7 @@
 //!   lander run ...            the program that lands (land.zig)
 //!   lander status             what it does, what waits and what went back
 //!   lander good               the newest commit of main that has passed every check, before and behind it
+//!   lander again <check>      has a check done anew that failed for a reason which somebody has removed: a machine's, the network's
 //!   lander explain '<test>' '<why>'  why a test failed by chance twice in a week, for the landing that waits for it (chance.zig)
 //!   lander single ...         what ten landings of the week cost by themselves, on Sundays (single.zig)
 //!
@@ -29,12 +30,14 @@ const Allocator = std.mem.Allocator;
 
 const usage =
     \\usage: lander prove [--message=<file>] [--red=<commit> | --no-red=<why>] [--base=<commit>] [--tests=<directory below tests/>]...
+    \\       lander prove --rides --message=<file>
     \\       lander wait <branch>
     \\       lander failures <log of a job>...
     \\       lander lists [--update]
-    \\       lander run [--land [--take-out]] [--once] [--only=<change>]
+    \\       lander run [--land [--take-out]] [--once] [--only=<change>,...]
     \\       lander status
     \\       lander good
+    \\       lander again <check>
     \\       lander explain '<test>' '<why>'
     \\       lander single [--days=<n>] [--count=<n>] [--once]
     \\       each with [--settings=<file>]
@@ -71,6 +74,10 @@ const Options = struct {
             }
             if (std.mem.eql(u8, a, "--take-out")) {
                 o.take_out = true;
+                continue;
+            }
+            if (std.mem.eql(u8, a, "--rides")) {
+                o.prove.rides = true;
                 continue;
             }
             if (std.mem.eql(u8, a, "--once")) {
@@ -177,7 +184,7 @@ pub fn main(init: std.process.Init) !u8 {
         // As long as nothing takes a change out again, all checks stand in front of a
         // landing. What moves nothing need take nothing out.
         .behind = o.take_out or !o.land,
-        .only = if (o.only) |only| change_times.changeName(only) else null,
+        .only = if (o.only) |only| try changesOf(arena, only) else null,
     };
     if (std.mem.eql(u8, command, "run") and words.len == 1) return run(&lander, init.gpa, w, settings.checks == null, o.take_out, o.once);
     if (std.mem.eql(u8, command, "explain") and words.len == 3) {
@@ -191,6 +198,11 @@ pub fn main(init: std.process.Init) !u8 {
         try w.print("{s}\n", .{commit});
         return 0;
     }
+    if (std.mem.eql(u8, command, "again") and words.len == 2) {
+        const n = try behind.askAgain(&lander, arena, &local, words[1]);
+        try w.print("lander: {d} jobs of {s} are done anew\n", .{ n, words[1] });
+        return if (n > 0) 0 else 1;
+    }
     if (std.mem.eql(u8, command, "status") and words.len == 1) {
         try lander.writeStatus(arena, w);
         return 0;
@@ -198,6 +210,14 @@ pub fn main(init: std.process.Init) !u8 {
     if (std.mem.eql(u8, command, "wait") and words.len == 2) return wait(&lander, init.gpa, w, change_times.changeName(words[1]));
     try w.writeAll(usage);
     return 2;
+}
+
+/// "a,lane/b" -> the names of both changes.
+fn changesOf(arena: Allocator, only: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var each = std.mem.splitScalar(u8, only, ',');
+    while (each.next()) |one| try out.append(arena, change_times.changeName(one));
+    return out.items;
 }
 
 /// Works until it is ended. One at a time: the second one finds the first one's lock.

@@ -42,6 +42,9 @@ pub const Counts = struct {
     /// Dead trees that were read once, in the order of their nodes, before those were freed (refcount_teardown.zig releaseDead): a node with
     /// nothing in it is none.
     dead_trees_read: u64 = 0,
+    /// Looks at dead wrappers that wait, for what goes with them (refcount_teardown.zig `weighEvenly`), and the wrappers that those looked at.
+    waiting_weighed: u64 = 0,
+    waiting_looks: u64 = 0,
     /// Elements that the walks for live lists came to (HTMLCollection.zig `Taken.came`).
     list_elements: u64 = 0,
     /// `use` elements that a change of the tree or of an attribute was held against: whether it is in what they show, or moved an ID they name
@@ -65,6 +68,13 @@ pub const Counts = struct {
     style_events_made: u64 = 0,
     /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
     languages_read: u64 = 0,
+    /// Elements and pseudo-elements whose starting style was looked for, which matches all rules again (style/engine.zig `startingStyle`).
+    starting_styles: u64 = 0,
+    /// Sheets whose rules were gone through for the names that a change of an element is held against (style/engine.zig `invalidationFeatures`,
+    /// `extendFeaturesWith`).
+    sheets_named: u64 = 0,
+    /// Names in the sheets' selectors that were given their numbers, or found again by them (style/invalidation.zig `Numbers`).
+    names_numbered: u64 = 0,
     /// PageSwapEvents that were made (navigation_api.zig).
     pageswaps_made: u64 = 0,
 };

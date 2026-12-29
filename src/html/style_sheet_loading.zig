@@ -358,38 +358,39 @@ pub fn blockingMayHaveEnded(document: *runtime.Instance) void {
     // With no frame in it the document is the only one to wake, and nothing is read after.
     if (children.items.len == 0) return dom.document_lifecycle.loadDelayMayHaveEnded(document);
     const generation = runtime.SlabAllocator.generationOf(document);
-    const parent_pin: ?engine.Owned = if (realm.hasEngine()) engine.retainValue(realm, .{ .instance = document }) catch return else null;
-    defer if (parent_pin) |pin| pin.release();
+    const had_engine = realm.hasEngine();
+    const parent_hold: dom.node_holds.StepsHold = .take(document);
+    defer parent_hold.release();
     const Child = struct {
         document: *runtime.Instance,
         generation: u64,
         realm: runtime.Context,
         navigable_id: u64,
-        pin: engine.Owned,
+        hold: dom.node_holds.StepsHold,
     };
     var snapshot: std.ArrayListUnmanaged(Child) = .empty;
     defer {
-        for (snapshot.items) |child| child.pin.release();
+        for (snapshot.items) |child| child.hold.release();
         snapshot.deinit(allocator);
     }
     for (children.items) |child| {
         const child_document: *runtime.Instance = @ptrCast(@alignCast(child.browsing_context.getActiveDocument() orelse continue));
         if (!child_document.ctx.hasEngine()) continue;
-        const pin = engine.retainValue(child_document.ctx, .{ .instance = child_document }) catch continue;
+        const hold: dom.node_holds.StepsHold = .take(child_document);
         snapshot.append(allocator, .{
             .document = child_document,
             .generation = runtime.SlabAllocator.generationOf(child_document),
             .realm = child_document.ctx,
             .navigable_id = child.browsing_context.id,
-            .pin = pin,
+            .hold = hold,
         }) catch {
-            pin.release();
+            hold.release();
             break;
         };
     }
     dom.document_lifecycle.loadDelayMayHaveEnded(document);
     for (snapshot.items) |child| {
-        if (parent_pin != null and !realm.hasEngine()) return;
+        if (had_engine and !realm.hasEngine()) return;
         if (runtime.SlabAllocator.generationOf(document) != generation) return;
         if (!child.realm.hasEngine() or runtime.SlabAllocator.generationOf(child.document) != child.generation) continue;
         const navigables = dom.browser_state.navigablesOf(realm) orelse return;
@@ -411,16 +412,12 @@ pub fn queueBlockingMayHaveEnded(document: *runtime.Instance) void {
     if (!realm.hasEngine()) return;
     const allocator = realm.allocator;
     const task = allocator.create(BlockingWake) catch return;
-    const pin = engine.retainValue(realm, .{ .instance = document }) catch {
-        allocator.destroy(task);
-        return;
-    };
     task.* = .{
         .document = document,
         .generation = runtime.SlabAllocator.generationOf(document),
         .realm = realm,
         .allocator = allocator,
-        .pin = pin,
+        .hold = .take(document),
     };
     loop.queueTask(.{ .callback = &BlockingWake.run, .context = task, .drop = &BlockingWake.drop, .document = document, .document_generation = task.generation, .source = .internal });
 }
@@ -430,7 +427,7 @@ const BlockingWake = struct {
     generation: u64,
     realm: runtime.Context,
     allocator: std.mem.Allocator,
-    pin: engine.Owned,
+    hold: dom.node_holds.StepsHold,
 
     fn run(context: ?*anyopaque) void {
         const self: *@This() = @ptrCast(@alignCast(context orelse return));
@@ -445,7 +442,7 @@ const BlockingWake = struct {
     }
 
     fn destroy(self: *@This()) void {
-        self.pin.release();
+        self.hold.release();
         self.allocator.destroy(self);
     }
 };
@@ -758,7 +755,7 @@ pub fn startStyle(element: *runtime.Instance, text: []const u8, parser_created: 
 /// document is asked for where there are any: most style elements import nothing, and the media attribute, the base URL and the
 /// environment were read for each.
 fn startStyleImports(load: *Load, text: []const u8, parser_created: bool) void {
-    const requests = css.import_rules.importRequests(load.allocator, text) catch {
+    const requests = css.import_rules.importRequests(load.allocator, text, dom.style.rules.dropsSelector) catch {
         load.failed = true;
         return;
     };
@@ -1507,7 +1504,7 @@ fn fail(load: *Load) void {
 /// Fetch the @import rules of `text`, which `sheet` fetched, resolving them
 /// against `base`.
 fn fetchImports(load: *Load, sheet: *Sheet, text: []const u8, base: []const u8) void {
-    const requests = css.import_rules.importRequests(load.allocator, text) catch {
+    const requests = css.import_rules.importRequests(load.allocator, text, dom.style.rules.dropsSelector) catch {
         load.failed = true;
         return;
     };
@@ -1519,6 +1516,7 @@ fn fetchImports(load: *Load, sheet: *Sheet, text: []const u8, base: []const u8) 
 /// style element's own), resolving them against `base`.
 fn fetchRequests(load: *Load, sheet: ?*Sheet, requests: []const css.import_rules.ImportRequest, base: ?[]const u8) void {
     for (requests, 0..) |request, index| {
+        if (dom.style.rules.blocksImport(load.allocator, request.conditions)) continue;
         // CSS Values "fetch a style resource" step 1: "If that failed,
         // return" - an import whose URL does not parse is not fetched.
         const url = resolve(load.element, request.url, base) orelse continue;

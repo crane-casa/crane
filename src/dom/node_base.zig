@@ -514,10 +514,13 @@ pub const NodeBase = extern struct {
         /// it: a change of the document's boxes is then looked at for it. About
         /// the document's own frames, so not carried on adopt.
         frame_viewports_heard: bool = false,
-        /// Whether what is in a frame of the document declares a CSS animation or a transition, which runs while the frame is shown
-        /// (dom.style.engine `observeFrame`), as the last update found it: a change of the document's styles is then looked at for it. Not
-        /// carried on adopt either.
-        frame_animations_heard: bool = false,
+        /// Whether something in a frame of the document hears whether the frame has a box, as the last update found it: a page that
+        /// declares a CSS animation or a transition, which runs while the frame is shown (dom.style.engine `observeFrame`), or one whose
+        /// images and fonts are asked for when it is (dom.style.resource_loading `State.unshown`). A change of the document's styles is then
+        /// looked at for it. Not carried on adopt either.
+        frame_boxes_heard: bool = false,
+        /// Whether the document's layout read a style with a `zoom` in it or around it (dom.zoom `used`): until it has, a box's own px are those of the page.
+        zoom_laid_out: bool = false,
         /// Whether a static list counts on a tree of the document to keep its nodes (node_holds.TreeLists, which sets the two and
         /// clears them): while none does, an element that leaves its tree is no list's to hold first. Not a fact of the nodes, so not
         /// carried on adopt: the lists hold each of their nodes first (dom.mutation carryDocumentBits).
@@ -535,8 +538,10 @@ pub const NodeBase = extern struct {
         /// no drawing is searched for one when it is laid out (dom.layout_source `foreignObjects`; GitHub #1117), and no HTML element asks for
         /// one around it (dom.svg_geometry `isDrawable`; GitHub #1420). One that is adopted is inserted too, so not carried on adopt.
         foreign_objects_seen: bool = false,
+        /// ... and whether an outermost svg element did, which gets a `load` with the document's (dom.svg_load_event).
+        svg_seen: bool = false,
 
-        _unused: u11 = 0,
+        _unused: u9 = 0,
 
         /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u8;
@@ -1549,6 +1554,11 @@ pub const NodeBase = extern struct {
             current = parent.parent_node;
         }
         return false;
+    }
+
+    /// Whether it is a Text node, as a CDATASection is one too (DOM 4.12).
+    pub fn isText(self: *const NodeBase) bool {
+        return self.node_type == TEXT_NODE or self.node_type == CDATA_SECTION_NODE;
     }
 
     /// Check if node is connected (root is a document)

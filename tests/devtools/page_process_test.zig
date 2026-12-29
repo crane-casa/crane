@@ -78,6 +78,16 @@ const Fixture = struct {
         }
     }
 
+    /// One waits that nobody has asked for a copy yet, where processes are copied: one that gave none stays until the next tab is asked for.
+    fn waitsUnasked(self: *Fixture) !i64 {
+        while (true) {
+            const ready = try self.waitsReady();
+            const copier = self.server.ready.?.copier orelse return ready;
+            if (!copier.is_over.load(.acquire)) return ready;
+            (try Tab.open(self.client, self.allocator)).deinit();
+        }
+    }
+
     /// Every page answers: what the processes had to say of their start has been heard, that of the tab
     /// which the server starts with as well.
     fn pagesAnswer(self: *Fixture) !void {
@@ -1263,6 +1273,33 @@ test "a process waits ready for the next tab, and one that was killed as it wait
     }
 }
 
+test "the profiler sees what a page does whose process is a copy of the one that waited" {
+    if (comptime platform.capabilities.page_process_copies == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true });
+    defer fixture.stop();
+    const client = fixture.client;
+    _ = try fixture.waitsReady();
+    try testing.expect(fixture.server.ready.?.copier != null);
+    const tab = try Tab.open(client, allocator);
+    defer tab.deinit();
+    for ([_][2][]const u8{
+        .{ "Profiler.enable", "{}" },
+        .{ "Profiler.setSamplingInterval", "{\"interval\":200}" },
+        .{ "Profiler.start", "{}" },
+        .{ "Runtime.evaluate", "{\"expression\":\"(function busyWork() { let x = 0; for (let i = 0; i < 5e7; i++) x += Math.sqrt(i ^ x); return x })()\"}" },
+    }) |command| (try send(client, command[0], command[1], tab.session)).deinit();
+    const stopped = try send(client, "Profiler.stop", "{}", tab.session);
+    defer stopped.deinit();
+    var its: i64 = 0;
+    for (cdp.at(stopped.value, "result.profile.nodes").?.array.items) |node| {
+        if (std.mem.eql(u8, cdp.stringAt(node, "callFrame.functionName").?, "busyWork")) its += cdp.at(node, "hitCount").?.integer;
+    }
+    // (One look at its start and one at its end are the engine's own, whoever sends signals.)
+    errdefer std.debug.print("{d} looks at busyWork\n", .{its});
+    try testing.expect(its > 5);
+}
+
 /// The next page's process is given the number that `target`'s has, as it comes again: as if as many processes had been made between the two as there are
 /// numbers for them.
 const SameNumber = struct {
@@ -1400,6 +1437,54 @@ test "a copy whose number nobody heard ends by itself, and the tab that it was m
         std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
     }
     try testing.expect(try processOf(fixture.server, tab.target) != 0);
+}
+
+/// The first word of the site's shared worker, or "error" where it did not start.
+const worker_says = "new Promise((r) => { const worker = new SharedWorker('/shared.js'); worker.onerror = () => r('error'); worker.port.onmessage = (e) => r(e.data); })";
+
+test "a process that waits and gives no copy is no end of what was to have one: a site's workers and a page have a process that was started for them" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    const site = try events.Site.start(allocator, &.{
+        .{ "/page", "a page", "" },
+        .{ "/shared.js", "onconnect = (e) => e.ports[0].postMessage('here');", "Content-Type: text/javascript\r\n" },
+    });
+    defer site.stop();
+    // It has a thread that who copies it does not know of; or the system ended it as it waited.
+    for ([_]bool{ false, true }) |is_killed| {
+        if (is_killed and !devtools.remote_renderer.has_copies) continue;
+        errdefer std.debug.print("the process that waited {s}\n", .{if (is_killed) "was killed" else "has another thread"});
+        const fixture = try Fixture.startWith(allocator, .{ .keeps_one_ready = true, .arguments = if (is_killed) &.{"--type=page"} else &.{ "--type=page", "--has-another-thread" } });
+        defer fixture.stop();
+        const client = fixture.client;
+        (try send(client, "Target.setDiscoverTargets", "{\"discover\":true}", "")).deinit();
+        const page = try Tab.open(client, allocator);
+        defer page.deinit();
+        try page.navigateIn(client, site, "/page");
+        for ([_]bool{ true, false }) |for_workers| {
+            const waited = try fixture.waitsUnasked();
+            // (Null where processes are not copied: it is the page's or the workers' itself.)
+            const copier = fixture.server.ready.?.copier;
+            if (is_killed) {
+                platform.killPageProcess(waited);
+                // It goes a little later, and its end of this is closed then. (Until it has gone it may take the word that asks for a copy.)
+                var nothing: [1]u8 = undefined;
+                _ = platform.pageChannelRead(copier.?.end, &nothing) catch {};
+            }
+            if (for_workers) {
+                try page.expect(client, loaded ++ worker_says ++ ")", "here");
+                // It was asked, and gave none.
+                if (copier) |its| try testing.expect(its.is_over.load(.acquire));
+            } else {
+                const next = try Tab.open(client, allocator);
+                defer next.deinit();
+                try next.expect(client, "String(6 * 7)", "42");
+                // And another one waits for the next tab.
+                try testing.expect(try fixture.waitsReady() != waited);
+            }
+        }
+        try testing.expectEqual(0, client.dropQueued("Target.targetCrashed"));
+    }
 }
 
 test "pages whose processes are copies of one draw different random numbers, have threads of the engine's, and one that is killed takes none of the others with it" {

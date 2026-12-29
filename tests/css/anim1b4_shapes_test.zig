@@ -83,6 +83,8 @@ const cases = .{
     .{ Op.interpolate, "offset-path", "inset(10px)", "inset(20px round 50%)", 0.125, "inset(11.25px round 6.25%)" },
     .{ Op.interpolate, "offset-path", "xywh(5px 5px 150% 150%)", "xywh(10px 10px 100% 100%)", -1, "inset(0px -100% -100% 0px)" },
     .{ Op.interpolate, "offset-path", "rect(auto auto auto auto)", "rect(80% 20% 20% 80%)", -1, "inset(-80%)" },
+    // What is a length and a part of the box together (css-masking/clip-path/animations/clip-path-rect-interpolation-001.html).
+    .{ Op.interpolate, "clip-path", "rect(0px 100px 100% 0px round 10px)", "rect(20px 80px calc(20px + 60%) 20px round 20px)", 0.5, "inset(10px calc(100% - 90px) calc(20% - 10px) 10px round 15px)" },
     // polygon(): the same vertex count and fill-rule.
     .{ Op.interpolate, "clip-path", "polygon(0px 0px, 10px 10px)", "polygon(10px 10px, 20px 20px)", 0.5, "polygon(5px 5px, 15px 15px)" },
     .{ Op.interpolate, "clip-path", "polygon(0px 0px, 10px 10px)", "polygon(10px 10px, 20px 20px, 30px 30px)", 0.4, "polygon(0px 0px, 10px 10px)" },

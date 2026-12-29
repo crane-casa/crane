@@ -153,9 +153,27 @@ pub fn mapRect(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode
     return null;
 }
 
+pub fn stickyBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, scroller: LayoutNode, allocator: std.mem.Allocator) Error![]platform.StickyBox {
+    _ = .{ browser, document, node, scroller };
+    return allocator.alloc(platform.StickyBox, 0);
+}
+
 pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: std.mem.Allocator) Error![]platform.Rect {
     _ = .{ browser, document, node, first, last };
     return allocator.alloc(platform.Rect, 0);
+}
+
+pub fn displayList(browser: *BrowserPlatform, document: LayoutNode, canvas: platform.Rect, to: *platform.display_list.Builder) Error!bool {
+    _ = browser;
+    _ = document;
+    _ = canvas;
+    _ = to;
+    return false;
+}
+
+pub fn printList(browser: *BrowserPlatform, document: LayoutNode, sheet: platform.PrintSheet, to: *platform.display_list.Builder) Error!platform.PrintedSheets {
+    _ = .{ browser, document, sheet, to };
+    return .{};
 }
 
 pub fn textBoxes(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]platform.TextBox {
@@ -454,6 +472,11 @@ pub fn decodeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: S
     return error.NotSupported;
 }
 
+pub fn openTypeFont(allocator: std.mem.Allocator, bytes: Bytes, postscript_name: Str, limits: platform.FontLimits) platform.FontError!Bytes {
+    _ = .{ allocator, bytes, postscript_name, limits };
+    return error.NotSupported;
+}
+
 pub fn genericFontFace(allocator: std.mem.Allocator, generic: platform.GenericFontFamily, request: platform.FontRequest) platform.FontError!?platform.DecodedFont {
     _ = .{ allocator, generic, request };
     return error.NotSupported;
@@ -462,6 +485,11 @@ pub fn genericFontFace(allocator: std.mem.Allocator, generic: platform.GenericFo
 pub fn installedFontFace(allocator: std.mem.Allocator, family: Str, request: platform.FontRequest) platform.FontError!?platform.DecodedFont {
     _ = .{ allocator, family, request };
     return error.NotSupported;
+}
+
+pub fn fallbackFont(request: *const platform.FallbackRequest, out: *platform.FallbackFont) bool {
+    _ = .{ request, out };
+    return false;
 }
 
 pub fn localFontFace(allocator: std.mem.Allocator, face_name: Str) platform.FontError!?platform.DecodedFont {
@@ -984,6 +1012,14 @@ pub fn hideVirtualKeyboard(browser: *BrowserPlatform, tab: TabId) void {
 pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platform.PageProcess {
     _ = options;
     return error.NotSupported;
+}
+
+pub fn holdOwnProgram() platform.OwnProgram {
+    return .{};
+}
+
+pub fn letOwnProgramGo(own: platform.OwnProgram) void {
+    _ = own;
 }
 
 pub fn pageProcessRoom() platform.PageProcessRoom {

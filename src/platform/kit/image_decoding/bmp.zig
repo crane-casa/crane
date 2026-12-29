@@ -3,9 +3,10 @@
 //! formats are Microsoft's (BITMAPCOREHEADER, BITMAPINFOHEADER,
 //! BITMAPV4HEADER, BITMAPV5HEADER and the V2/V3 headers between them) and
 //! OS/2's, and what a browser accepts is the browsers' choice. This follows
-//! Blink's BMPImageReader
-//! (third_party/blink/renderer/platform/image-decoders/bmp/bmp_image_reader.cc,
-//! read 2026-10-12) - its design, not its code:
+//! Blink's BMPImageReader, its checks of a header in their order, its runs and
+//! its masks
+//! (third_party/blink/renderer/platform/image-decoders/bmp/bmp_image_reader.cc
+//! at 531e7e7f7635, BSD-3-Clause; THIRD_PARTY_NOTICES.md):
 //!
 //! - file types "BM", and "BA" (a bitmap array: its first bitmap);
 //! - info headers of 12 bytes (OS/2 1.x), 40, 52, 56, 108 and 124 (Windows

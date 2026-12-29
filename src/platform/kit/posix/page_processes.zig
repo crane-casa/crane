@@ -30,6 +30,7 @@ const platform = @import("platform");
 const meminfo = @import("meminfo.zig");
 
 const c = std.c;
+const log = std.log.scoped(.platform);
 const Error = platform.Error;
 const PageChannel = platform.PageChannel;
 
@@ -147,24 +148,133 @@ const spawn_cloexec_default: c_short = if (is_darwin) 0x4000 else 0;
 
 /// This program's own file: the very one that the process was started from, though another
 /// stands under its name by now. A browser that was updated while it runs starts its pages from
-/// the program that it is (the installer keeps that one until the next: docs/install.md).
-/// Linux has a link that names it, and macOS says where it is now, not which link it was started
-/// by. (The first message's build id tells a program that is another one all the same.)
-fn ownProgram(buffer: []u8) Error![:0]const u8 {
+/// the program that it is. Linux has a link that names it. macOS says where it is, not which link
+/// it was started by; once another file is there, or none, what is `held` is started under a name of
+/// its own. (The first message's build id tells a program that is another one all the same.)
+fn ownProgram(held: platform.OwnProgram, buffer: []u8) Error![:0]const u8 {
     if (is_linux) return "/proc/self/exe";
-    if (is_darwin) {
-        const length = proc_pidpath(c.getpid(), buffer.ptr, @intCast(@min(buffer.len, darwin_most_path)));
-        if (length <= 0 or length >= buffer.len) return error.NotFound;
-        buffer[@intCast(length)] = 0;
-        return buffer[0..@intCast(length) :0];
+    if (!is_darwin) return error.NotSupported;
+    const path = whereItIs(buffer);
+    if (held.handle < 0) return path orelse error.NotFound;
+    if (path) |there| if (isAt(held, there)) return there;
+    return nameHeld(held, buffer);
+}
+
+/// macOS, by what the system still knows of the file that runs: null, or another file's name, once it has none.
+fn whereItIs(buffer: []u8) ?[:0]const u8 {
+    const length = proc_pidpath(c.getpid(), buffer.ptr, @intCast(@min(buffer.len, darwin_most_path)));
+    if (length <= 0 or length >= buffer.len) return null;
+    buffer[@intCast(length)] = 0;
+    return buffer[0..@intCast(length) :0];
+}
+
+pub fn holdOwnProgram() platform.OwnProgram {
+    if (!is_darwin) return .{};
+    var buffer: [darwin_most_path]u8 = undefined;
+    const fd = c.open((whereItIs(&buffer) orelse return .{}).ptr, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    return .{ .handle = fd };
+}
+
+pub fn letOwnProgramGo(own: platform.OwnProgram) void {
+    if (!is_darwin or own.handle < 0) return;
+    var buffer: [text_bytes]u8 = undefined;
+    if (nameFor(own, &buffer)) |name| {
+        _ = c.unlink(name.ptr);
+        const folder = std.mem.lastIndexOfScalar(u8, name, '/').?;
+        buffer[folder] = 0;
+        _ = c.rmdir(buffer[0..folder :0].ptr);
+    } else |_| {}
+    _ = c.close(@intCast(own.handle));
+}
+
+fn isAt(held: platform.OwnProgram, path: [:0]const u8) bool {
+    var own: c.Stat = undefined;
+    var there: c.Stat = undefined;
+    if (c.fstat(@intCast(held.handle), &own) != 0 or c.stat(path.ptr, &there) != 0) return false;
+    return own.ino == there.ino and own.dev == there.dev;
+}
+
+/// macOS, <sys/clonefile.h>: a file more with what `from` has, on the same volume, in a tenth of a millisecond
+/// and with no room of its own.
+extern "c" fn fclonefileat(from: c.fd_t, folder: c.fd_t, path: [*:0]const u8, flags: u32) c_int;
+/// <copyfile.h>, with COPYFILE_DATA.
+extern "c" fn fcopyfile(from: c.fd_t, to: c.fd_t, state: ?*anyopaque, flags: u32) c_int;
+const copyfile_data: u32 = 1 << 3;
+/// <unistd.h> _CS_DARWIN_USER_TEMP_DIR: the user's own folder for what does not last. Nobody else may write there.
+extern "c" fn confstr(name: c_int, buffer: ?[*]u8, size: usize) usize;
+const darwin_user_temp_dir: c_int = 65537;
+extern "c" fn getprogname() [*:0]const u8;
+
+/// The name that `nameHeld` gives: this process's alone.
+fn nameFor(held: platform.OwnProgram, buffer: []u8) Error![:0]u8 {
+    var own: c.Stat = undefined;
+    if (c.fstat(@intCast(held.handle), &own) != 0) return mapError(lastError());
+    var folder: [1024]u8 = undefined;
+    const length = confstr(darwin_user_temp_dir, &folder, folder.len);
+    if (length == 0 or length > folder.len) return error.NotFound;
+    return std.fmt.bufPrintSentinel(buffer, "{s}crane-{d}-{x}/{s}", .{ folder[0 .. length - 1], c.getpid(), own.ino, getprogname() }, 0) catch error.OutOfMemory;
+}
+
+/// macOS starts a program by its path alone, and a file that is only held has none: it gets one. That stays until
+/// `letOwnProgramGo`: a program whose file goes as it starts is ended by the system as often as not, and the
+/// system looks a new file through before it runs for the first time, which takes it most of a second.
+fn nameHeld(held: platform.OwnProgram, buffer: []u8) Error![:0]const u8 {
+    const name = try nameFor(held, buffer);
+    if (c.access(name.ptr, c.X_OK) == 0) return name;
+    const folder = std.mem.lastIndexOfScalar(u8, name, '/').?;
+    buffer[folder] = 0;
+    if (c.mkdir(buffer[0..folder :0].ptr, 0o700) != 0 and lastError() != .EXIST) return mapError(lastError());
+    buffer[folder] = '/';
+    // (Another thread may have been here meanwhile.)
+    if (fclonefileat(@intCast(held.handle), c.AT.FDCWD, name.ptr, 0) == 0 or lastError() == .EXIST) return name;
+    // It is on another volume, or on one that has no such copies.
+    var unfinished: [text_bytes]u8 = undefined;
+    const part = std.fmt.bufPrintSentinel(&unfinished, "{s}.{x}", .{ name, @intFromPtr(&unfinished) }, 0) catch return error.OutOfMemory;
+    const to = c.open(part.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(c_uint, 0o700));
+    if (to < 0) return mapError(lastError());
+    const failed = fcopyfile(@intCast(held.handle), to, null, copyfile_data) != 0;
+    _ = c.close(to);
+    if (!failed and c.rename(part.ptr, name.ptr) == 0) return name;
+    const err = mapError(lastError());
+    _ = c.unlink(part.ptr);
+    return err;
+}
+
+/// Linux: the words that started this program, up to its own name, where the system's loader was told to start it
+/// (`ld.so [option]... program`, ld.so(8)): the loader is what /proc/self/exe names then, and it starts a page's process
+/// in the same way. How many there are; 0: the system started the program itself, and gave it the loader's place.
+fn loadersWords(text: []u8, used: *usize, words: []?[*:0]const u8) Error!usize {
+    if (!is_linux or builtin.link_mode != .dynamic or c.getauxval(std.elf.AT.BASE) != 0) return 0;
+    var buffer: [text_bytes / 2]u8 = undefined;
+    const fd = c.open("/proc/self/cmdline", .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    if (fd < 0) return 0;
+    defer _ = c.close(fd);
+    const length = c.read(fd, &buffer, buffer.len);
+    if (length <= 0) return 0;
+    var given = std.mem.splitScalar(u8, buffer[0..@intCast(length)], 0);
+    // Its options that have their value in the next word. (musl's take it behind a `=` as well.)
+    const with_value = [_][]const u8{ "--library-path", "--glibc-hwcaps-prepend", "--glibc-hwcaps-mask", "--inhibit-rpath", "--audit", "--preload", "--argv0" };
+    var count: usize = 0;
+    // (The first is the loader's own name.)
+    var is_value = true;
+    while (given.next()) |word| {
+        if (count == words.len) return error.OutOfMemory;
+        words[count] = (try copyText(text, used, word)).ptr;
+        count += 1;
+        if (!is_value and !std.mem.startsWith(u8, word, "--")) return count;
+        is_value = !is_value and for (with_value) |option| {
+            if (std.mem.eql(u8, word, option)) break true;
+        } else false;
     }
-    return error.NotSupported;
+    return 0;
 }
 
 /// How many arguments a page's process may be given, and how many bytes they and
 /// the program's path are: what it needs comes in the channel's first message.
 const max_arguments = 30;
 const text_bytes = 16 * 1024;
+/// And how many words the system's loader may stand in front of them (`loadersWords`).
+const max_loader_words = 20;
 
 pub fn pageProcessRoom() platform.PageProcessRoom {
     var memory: u64 = std.process.totalSystemMemory() catch 0;
@@ -181,17 +291,22 @@ pub fn pageProcessRoom() platform.PageProcessRoom {
 pub fn startPageProcess(options: *const platform.PageProcessOptions) Error!platform.PageProcess {
     var text: [text_bytes]u8 = undefined;
     var used: usize = 0;
-    const program: [:0]const u8 = if (options.program.len == 0) blk: {
-        const own = try ownProgram(&text);
+    const is_own = options.program.len == 0;
+    const program: [:0]const u8 = if (is_own) blk: {
+        const own = try ownProgram(options.own, &text);
         used = own.len + 1;
         break :blk own;
     } else try copyText(&text, &used, options.program.slice());
 
-    var argv: [max_arguments + 2]?[*:0]const u8 = @splat(null);
-    argv[0] = if (is_linux and options.program.len == 0) (try whereOwnProgramIs(&text, &used)).ptr else program.ptr;
+    var argv: [max_loader_words + max_arguments + 1]?[*:0]const u8 = @splat(null);
+    var given = if (is_own) try loadersWords(&text, &used, argv[0..max_loader_words]) else 0;
+    if (given == 0) {
+        argv[0] = if (is_linux and is_own) (try whereOwnProgramIs(&text, &used)).ptr else program.ptr;
+        given = 1;
+    }
     const arguments = options.arguments.slice();
     if (arguments.len > max_arguments) return error.OutOfMemory;
-    for (arguments, 1..) |argument, i| argv[i] = (try copyText(&text, &used, argument.slice())).ptr;
+    for (arguments, given..) |argument, i| argv[i] = (try copyText(&text, &used, argument.slice())).ptr;
 
     if (options.is_copied and page_process_copies == .unsupported) return error.NotSupported;
     const nothing: PageChannel = .{ .handle = -1 };
@@ -313,13 +428,26 @@ pub fn copyPageProcess(copier: PageChannel, channel: PageChannel) Error!i64 {
     const part = [1]c.iovec_const{.{ .base = &word, .len = word.len }};
     const beside: OneDescriptor = .{ .descriptor = fdOf(channel) };
     const message: c.msghdr_const = .{ .name = null, .namelen = 0, .iov = &part, .iovlen = part.len, .control = &beside, .controllen = @sizeOf(OneDescriptor), .flags = 0 };
-    if (c.sendmsg(fdOf(copier), &message, no_signal | no_wait) < 0) return error.Io;
+    if (c.sendmsg(fdOf(copier), &message, no_signal | no_wait) < 0) return switch (mapError(lastError())) {
+        // Nobody was asked: that one has gone.
+        error.Io => error.NotFound,
+        else => |err| err,
+    };
     var one = [_]c.pollfd{.{ .fd = fdOf(copier), .events = c.POLL.IN, .revents = 0 }};
     if (c.poll(&one, one.len, copy_give_up_ms) <= 0) return error.Io;
-    var id: i32 = 0;
-    if (c.recv(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_wait) != @sizeOf(i32)) return error.Io;
-    return if (id <= 0) error.OutOfMemory else id;
+    var answer: i32 = 0;
+    const got = c.recv(fdOf(copier), std.mem.asBytes(&answer), @sizeOf(i32), no_wait);
+    // It went, and had not read what it was asked: Linux says so then, in place of the end.
+    if (got < 0 and lastError() == .CONNRESET) return error.NotFound;
+    if (got != @sizeOf(i32)) return error.Io;
+    if (answer > 0) return answer;
+    return for (refusals, 1..) |refused, number| {
+        if (answer == -@as(i32, @intCast(number))) break refused;
+    } else error.Io;
 }
+
+/// Why there is no copy, as who asked for one is told: its place here, below 0, stands for the copy's number.
+const refusals = [_]Error{ error.NotSupported, error.Busy, error.OutOfMemory, error.AccessDenied };
 
 pub fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
     if (comptime page_process_copies == .unsupported) return error.NotSupported;
@@ -335,15 +463,18 @@ pub fn waitForPageCopy(copier: PageChannel) Error!PageChannel {
     }
 }
 
-/// `copyPageProcess`'s answer: the copy's number, or 0.
-fn sayCopied(copier: PageChannel, id: i32) void {
-    _ = c.send(fdOf(copier), std.mem.asBytes(&id), @sizeOf(i32), no_signal);
+/// `copyPageProcess`'s answer.
+fn sayCopied(copier: PageChannel, copied: Error!c.pid_t) void {
+    const answer: i32 = copied catch |err| for (refusals, 1..) |refused, number| {
+        if (refused == err) break -@as(i32, @intCast(number));
+    } else -1;
+    _ = c.send(fdOf(copier), std.mem.asBytes(&answer), @sizeOf(i32), no_signal);
 }
 
 pub fn copyThisProcess(copier: PageChannel, channel: PageChannel, threads: u32) Error!bool {
     if (comptime page_process_copies == .unsupported) return error.NotSupported;
     const copy = copyWith(threads) catch |err| {
-        sayCopied(copier, 0);
+        sayCopied(copier, err);
         return err;
     };
     if (copy != 0) {
@@ -361,7 +492,30 @@ pub fn copyThisProcess(copier: PageChannel, channel: PageChannel, threads: u32) 
 /// A copy, if no thread is there that nobody knows of. (A lock that such a one held would be held in the
 /// copy for good.)
 fn copyWith(threads: u32) Error!c.pid_t {
-    return if (try threadCount() != threads) error.Busy else copyForTheBrowser();
+    const has = try threadCount();
+    if (has == threads) return copyForTheBrowser();
+    var names: [256]u8 = undefined;
+    log.warn("this process has {d} threads and knows of {d}, so it is not copied:{s}", .{ has, threads, threadNames(&names) });
+    return error.Busy;
+}
+
+/// The names of this process's threads, for whoever looks for the one that is too many: proc_pid_task(5).
+fn threadNames(buffer: []u8) []const u8 {
+    var names: std.Io.Writer = .fixed(buffer);
+    const threads = c.opendir("/proc/self/task") orelse return "";
+    defer _ = c.closedir(threads);
+    while (c.readdir(threads)) |thread| {
+        const number = std.mem.sliceTo(&thread.name, 0);
+        var path: [64]u8 = undefined;
+        if (number[0] == '.') continue;
+        const fd = c.open(std.fmt.bufPrintSentinel(&path, "/proc/self/task/{s}/comm", .{number}, 0) catch continue, c.O{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+        if (fd < 0) continue;
+        defer _ = c.close(fd);
+        var name: [16]u8 = undefined;
+        const got = c.read(fd, &name, name.len);
+        if (got > 0) names.print(" {s}", .{std.mem.trimEnd(u8, name[0..@intCast(got)], "\n")}) catch break;
+    }
+    return names.buffered();
 }
 
 /// How many threads this process has: proc_pid_stat(5), field 20.
@@ -389,21 +543,44 @@ fn threadCount() Error!u32 {
 /// ForkWithFlags).
 fn copyForTheBrowser() Error!c.pid_t {
     const linux = std.os.linux;
-    var place: usize = 0;
-    // (Refused by a kernel without CONFIG_CHECKPOINT_RESTORE: the copy's thread then has its old number there,
-    // which is no other's as long as this process lives.)
-    if (linux.errno(linux.prctl(@backingInt(linux.PR.GET_TID_ADDRESS), @intFromPtr(&place), 0, 0, 0)) != .SUCCESS) place = 0;
+    // What the kernel clears as the thread ends, for one that joins it. (Nobody joins a process's first thread: a
+    // kernel without CONFIG_CHECKPOINT_RESTORE, which does not say where that is, is as good.)
+    var cleared: usize = 0;
+    if (linux.errno(linux.prctl(@backingInt(linux.PR.GET_TID_ADDRESS), @intFromPtr(&cleared), 0, 0, 0)) != .SUCCESS) cleared = 0;
+    const number = placeOfNumber(cleared);
     var flags: usize = linux.CLONE.PARENT;
-    if (place != 0) flags |= linux.CLONE.CHILD_SETTID | linux.CLONE.CHILD_CLEARTID;
+    if (cleared != 0) flags |= linux.CLONE.CHILD_CLEARTID;
     const made = switch (builtin.cpu.arch) {
         // clone(2): the last two stand the other way round on x86-64.
-        .x86_64 => linux.syscall5(.clone, flags, 0, 0, place, 0),
-        else => linux.syscall5(.clone, flags, 0, 0, 0, place),
+        .x86_64 => linux.syscall5(.clone, flags, 0, 0, cleared, 0),
+        else => linux.syscall5(.clone, flags, 0, 0, 0, cleared),
     };
-    return switch (linux.errno(made)) {
-        .SUCCESS => @intCast(made),
-        else => |err| mapError(err),
+    switch (linux.errno(made)) {
+        .SUCCESS => {},
+        else => |err| return mapError(err),
+    }
+    if (made == 0) if (number) |its| {
+        its.* = linux.gettid();
     };
+    return @intCast(made);
+}
+
+/// Where the C library has the calling thread's number, by which others send it signals: the engine's profiler looks at
+/// the thread that runs the page in that way. A copy's is another one, and `fork` alone would see to it. glibc
+/// tells debuggers the place, under a name of its own: how many bits, how many of them, and how far behind
+/// `pthread_self`. Before 2.34 that name is in another library, and the place is the one that the kernel clears;
+/// from 2.43 on it is not. Null: neither says where. The copy's thread has its old number there then, which is no
+/// other's as long as the process lives that was copied.
+fn placeOfNumber(cleared: usize) ?*c.pid_t {
+    const own = std.os.linux.gettid();
+    if (c.dlsym(null, "_thread_db_pthread_tid")) |name| {
+        const field: *const [3]u32 = @ptrCast(@alignCast(name));
+        const at: *c.pid_t = @ptrFromInt(@intFromPtr(c.pthread_self()) + field[2]);
+        if (field[0] == @bitSizeOf(c.pid_t) and at.* == own) return at;
+    }
+    if (cleared == 0) return null;
+    const at: *c.pid_t = @ptrFromInt(cleared);
+    return if (at.* == own) at else null;
 }
 
 /// Linux: where this program's file is, for whoever reads a list of processes. (What starts it is

@@ -507,3 +507,23 @@ test "what `stretch` says of a cell counts for nothing when the cell is asked ho
         },
     });
 }
+
+test "in a page with no doctype a percentage in the limits of a height goes past the blocks that have none of their own, as one in the height does (Chrome 160)" {
+    try test_page.expectBrowser(&.{
+        .{
+            .what = "a least height, a largest one, and all three",
+            .page =
+            \\<div style="height:100px"><div t=z><div t=a style="min-height:50%"></div><div t=b style="max-height:10%"><div style="height:30px"></div></div><div t=c style="height:80%;max-height:20%;min-height:30%"></div></div></div>
+            ,
+            .quirks = true,
+            .browser = "z=0,0,400,90 | a=0,0,400,50 | b=0,50,400,10 | c=0,60,400,30",
+        },
+        .{
+            .what = "with one they are of nothing",
+            .page =
+            \\<div style="height:100px"><div t=z><div t=a style="min-height:50%"></div><div t=b style="max-height:10%"><div style="height:30px"></div></div></div></div>
+            ,
+            .browser = "z=0,0,400,30 | a=0,0,400,0 | b=0,0,400,30",
+        },
+    });
+}

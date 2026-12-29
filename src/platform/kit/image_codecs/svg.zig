@@ -68,7 +68,7 @@ const Drawing = struct {
     codec: *c.struct_crane_svg,
     width: u32,
     height: u32,
-    /// Less than 0: the file gives a size (platform.ImageMetadata).
+    /// Less than 0: the file gives a size (platform.ImageMetadata), at -2 its width alone, and at -3 its height. From -4 on downwards one of the two that it gives is 0, and its `viewBox` has the ratio.
     ratio: f64,
 };
 
@@ -113,7 +113,7 @@ pub fn metadata(bytes: []const u8, limits: platform.ImageLimits) ImageError!plat
     memory.begin(std.heap.c_allocator, bytes);
     defer memory.end();
     const drawing = try open(&memory, bytes, limits);
-    return .{ .width = drawing.width, .height = drawing.height, .sizeless = drawing.ratio >= 0, .ratio = @max(0, drawing.ratio) };
+    return .{ .width = drawing.width, .height = drawing.height, .sizeless = drawing.ratio >= 0, .ratio = if (drawing.ratio < -4) -4 - drawing.ratio else @max(0, drawing.ratio), .lacks = if (drawing.ratio == -2) .height else if (drawing.ratio == -3) .width else .nothing };
 }
 
 /// The pixels are OWNED by `allocator`.

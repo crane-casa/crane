@@ -2477,6 +2477,7 @@ pub fn buildNetworkRequest(allocator: Allocator, request: *InternalRequest, adde
         .owned_values = owned_values,
         .cookies = if (httpNetworkFetchUsesCookies(request)) cookies.factsFor(request) else null,
         .cookie_given = has(clientHeaders(request), "Cookie"),
+        .instead_of = if (request.put_off) |its| its.id else 0,
     };
 }
 

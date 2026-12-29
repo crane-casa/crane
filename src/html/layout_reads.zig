@@ -34,6 +34,7 @@ const field_caret = @import("field_caret.zig");
 const scroll_snap = @import("scroll_snap.zig");
 const navigator_reports = @import("navigator/reported.zig");
 const host_overrides = @import("html_core").window.host_overrides;
+const hot = @import("invariant").hot;
 
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
@@ -181,7 +182,10 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     var seen: [3]platform.Rect = undefined;
     for (&seen, [_]platform.Rect{ .{}, .{ .x = 1 }, .{ .y = 1 } }) |*at, point| at.* = platform.mapRect(browser, dom.layout_source.nodeId(document), id, point, .out_of) orelse return null;
     const corner, const across, const down = seen;
-    const steps = [_]f64{ across.x - corner.x, across.y - corner.y, down.x - corner.x, down.y - corner.y };
+    // (A drawing is in px of its own, and what takes those to the page has its zoom.)
+    const zoom = dom.zoom.used(svg);
+    const steps = [_]f64{ (across.x - corner.x) * zoom, (across.y - corner.y) * zoom, (down.x - corner.x) * zoom, (down.y - corner.y) * zoom };
+    if (zoom != 1) place = .{ .x = place.x / zoom, .y = place.y / zoom, .width = place.width / zoom, .height = place.height / zoom };
     for (steps, [_]f64{ 1, 0, 0, 1 }) |step, plain| {
         if (@abs(step - plain) > 1e-9) return .{ place, .{ .a = steps[0], .b = steps[1], .c = steps[2], .d = steps[3], .e = corner.x, .f = corner.y } };
     }
@@ -190,7 +194,7 @@ fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocat
     return .{ place, null };
 }
 
-const drawing_host: dom.svg_geometry.Host = .{ .measureText = &measureText };
+pub const drawing_host: dom.svg_geometry.Host = .{ .measureText = &measureText };
 
 /// How far the letters of a style go (protocol 6.9 measureText), in the Browser of `svg`. Null with no renderer.
 fn measureText(svg: *runtime.Instance, style: *const platform.LayoutStyle, text: []const u8, advances: []f64) ?platform.TextMeasure {
@@ -276,14 +280,64 @@ pub fn boxSize(element: *runtime.Instance) ?platform.BoxSize {
     return boxSizeOf(element, dom.instance_bridge.getNodeBase(element) orelse return null);
 }
 
-/// `boxSize` for who has `element`'s node already (`layoutBoxOf`).
+/// A length in px as a `long`: the nearest, as Blink's HTMLElement::offset* round their LayoutUnit (Element::OffsetLeft and siblings call
+/// AdjustForAbsoluteZoom::AdjustLayoutUnit then Round). Of two that are as near the one that is farther from 0; the last one there is where it goes past that, and 0 for what is no length.
+///
+/// (Not `@round`, a call of some hundred instructions where the processor is any x86-64, which is a tenth of what a read of `offsetWidth` takes.)
+pub fn wholePx(value: f64) callconv(hot) i32 {
+    // (What is no number is less than none.)
+    if (!(@abs(value) < 1 << 31)) return farPx(value);
+    const whole: i64 = @intFromFloat(value);
+    const rest = value - @as(f64, @floatFromInt(whole));
+    return std.math.lossyCast(i32, whole + @intFromBool(rest >= 0.5) - @intFromBool(rest <= -0.5));
+}
+
+noinline fn farPx(value: f64) i32 {
+    if (!std.math.isFinite(value)) return 0;
+    return if (value < 0) std.math.minInt(i32) else std.math.maxInt(i32);
+}
+
+test "a length in whole px is the nearest one" {
+    const slow = struct {
+        fn of(value: f64) i32 {
+            if (!std.math.isFinite(value)) return 0;
+            return @intFromFloat(std.math.clamp(@round(value), @as(f64, std.math.minInt(i32)), @as(f64, std.math.maxInt(i32))));
+        }
+    };
+    const least: f64 = std.math.minInt(i32);
+    const most: f64 = std.math.maxInt(i32);
+    for ([_]f64{ 0, 0.5, 0.49999999999999994, 1.5, 2.5, 7.999, most, most + 0.5, most + 0.4, most + 1, least, least - 0.5, least - 1, 1e300, std.math.inf(f64), std.math.nan(f64), std.math.floatTrueMin(f64) }) |size| {
+        for ([_]f64{ size, -size }) |value| try std.testing.expectEqual(slow.of(value), wholePx(value));
+    }
+    var prng: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    const random = prng.random();
+    for (0..100_000) |i| {
+        const value: f64 = if (i & 1 == 0) @bitCast(random.int(u64)) else @as(f64, @floatFromInt(random.int(i33))) / @as(f64, if (i & 2 == 0) 2 else 64);
+        errdefer std.debug.print("{d}\n", .{value});
+        try std.testing.expectEqual(slow.of(value), wholePx(value));
+    }
+}
+
+/// `boxSize` for who has `element`'s node already (`layoutBoxOf`), in px of the element's own: a `zoom` has one of these as several of the page (dom.zoom).
 pub fn boxSizeOf(element: *runtime.Instance, node: *const dom.NodeBase) ?platform.BoxSize {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         const browser, const document = laidOutNode(node, .size) orelse return null;
-        return platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        const size = platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        // (Scripts ask for boxes in loops, and nearly no page has a zoom.)
+        if (dom.node_base.ofState(document.state).documentBitsConst().zoom_laid_out) return ownPx(element, node, size orelse return null);
+        return size;
     }
+}
+
+noinline fn ownPx(element: *runtime.Instance, node: *const dom.NodeBase, size: platform.BoxSize) platform.BoxSize {
+    const zoom = dom.zoom.usedOf(element, node);
+    const client = size.client;
+    return .{
+        .offset = .{ .width = size.offset.width / zoom, .height = size.offset.height / zoom },
+        .client = .{ .x = client.x / zoom, .y = client.y / zoom, .width = client.width / zoom, .height = client.height / zoom },
+    };
 }
 
 /// The element's content box, in its padding box, and its border box's size -
@@ -387,7 +441,7 @@ fn countsAround(element: *runtime.Instance) ?*dom.refcount.DocumentCounts {
 /// caret that its user moved is in view before the second is answered
 /// (caret_view.zig); the first is asked by the styles of a frame too, while they
 /// are made.
-const Asks = enum { size, place };
+pub const Asks = enum { size, place };
 
 /// The Browser and the document `node` is laid out in: a connected node of
 /// the document its Window shows.
@@ -415,7 +469,7 @@ fn laidOutNode(base: *const dom.NodeBase, comptime asks: Asks) ?LaidOut {
 /// removed, or shows another) has no browsing context any more, though its
 /// Window still has it: Blink's Document::Shutdown detaches its layout tree,
 /// and Gecko's presentation shell goes with the frame.
-fn shownDocument(document: *runtime.Instance, comptime asks: Asks) ?*platform.BrowserPlatform {
+pub fn shownDocument(document: *runtime.Instance, comptime asks: Asks) ?*platform.BrowserPlatform {
     if ((dom.document_state.ofBase(dom.node_base.ofState(document.state)) orelse return null).destroyed) return null;
     const browser = platform_state.of(document.ctx) orelse return null;
     const window = dom.global_settings.liveGlobalOf(document.ctx) orelse return null;
@@ -555,7 +609,8 @@ pub fn rememberSizes(document: *runtime.Instance) void {
             continue;
         }
         if (sizes.elements.values()[at].records and isShown(element.?)) if (contentBox(element.?)) |box| if (!box.inline_box) {
-            sizes.elements.values()[at].record(box.content.width, box.content.height);
+            const zoom = dom.zoom.used(element.?);
+            sizes.elements.values()[at].record(box.content.width / zoom, box.content.height / zoom);
         };
         at += 1;
     }
@@ -592,6 +647,18 @@ pub fn viewportScrollPosition(document: *runtime.Instance) ?platform.Point {
         }
         return platform.scrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(document));
     }
+}
+
+/// Where `document`'s viewport was scrolled to as it was laid out last, for one
+/// who only writes it down: a session history entry that is left (HTML 7.4.6.5,
+/// "save persisted state"). What a script has changed since, and where the page
+/// would snap to for it, is no reason to lay it out: the place is one to scroll
+/// to again, and it snaps then. Null with no renderer, as above.
+pub fn lastViewportScrollPosition(document: *runtime.Instance) ?platform.Point {
+    if (platform.capabilities.layout == .unsupported) return null;
+    const browser = platform_state.of(document.ctx) orelse return .{};
+    const id = dom.layout_source.nodeId(document);
+    return platform.scrollPosition(browser, id, id);
 }
 
 /// CSSOM View 1 "perform a scroll" of `document`'s viewport to (`x`, `y`)
@@ -738,6 +805,20 @@ pub fn mapRect(element: *runtime.Instance, rect: platform.Rect, way: platform.Bo
             return .{ .x = rect.x + sign * rects[0].x, .y = rect.y + sign * rects[0].y, .width = rect.width, .height = rect.height };
         }
         return platform.mapRect(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), rect, way);
+    }
+}
+
+/// The boxes with `position: sticky` that `element`'s box is, or is in, and that stick in `scroller`'s, or in the viewport of the page for null: the outermost first, as they are with
+/// nothing scrolled (protocol 6.9 stickyBoxes). OWNED. What an svg element draws sticks to nothing by itself: those that its drawing is in.
+pub fn stickyBoxes(element: *runtime.Instance, scroller: ?*runtime.Instance, allocator: std.mem.Allocator) ![]platform.StickyBox {
+    if (platform.capabilities.layout == .unsupported) {
+        return allocator.alloc(platform.StickyBox, 0);
+    } else {
+        var at = element;
+        while (isDrawn(at)) at = (interfaces.Node.get_parentElement(at) catch null) orelse break;
+        const browser, const document = laidOut(at, .place) orelse return allocator.alloc(platform.StickyBox, 0);
+        const page = dom.layout_source.nodeId(document);
+        return platform.stickyBoxes(browser, page, dom.layout_source.nodeId(at), if (scroller) |box| dom.layout_source.nodeId(box) else page, allocator);
     }
 }
 

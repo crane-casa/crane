@@ -683,8 +683,7 @@ const Run = struct {
                     var list = try keyframesOn(self.element, self.allocator, w.rule, easing_text, composite);
                     errdefer list.deinit(self.allocator);
                     const owned_easing = try self.allocator.dupe(u8, easing_text);
-                    e.keyframes.deinit(self.allocator);
-                    e.keyframes = list;
+                    e.setKeyframes(list);
                     e.composite = compositeOf(composite);
                     self.allocator.free(state.default_easing);
                     state.default_easing = owned_easing;
@@ -806,15 +805,14 @@ const Run = struct {
             .fill = self.lists.fill(index),
         };
         effect.composite = compositeOf(composite);
-        effect.keyframes.deinit(allocator);
-        effect.keyframes = list;
+        effect.setKeyframes(list);
         effect.tree_scope = w.tree_scope;
         list_owned = false;
 
         // The animation, wrapped at once: its lifetime is its wrapper's, as
         // for every platform object script has not seen yet.
         const instance = interfaces.CSSAnimation.init(allocator, realm) catch return null;
-        const owned = engine.retainValue(realm, .{ .instance = instance }) catch {
+        const owned = engine.ownByWrapper(instance) catch {
             instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
             return null;
         };

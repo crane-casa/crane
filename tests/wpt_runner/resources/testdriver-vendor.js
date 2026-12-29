@@ -7,8 +7,8 @@
 // MISSING-TESTDRIVER-VENDOR and EARLY-TESTDRIVER-VENDOR rules keep that order. The
 // first line is the marker the runner checks before it trusts a server it adopts.
 //
-// It is wptrunner's own client half, as wptrunner serves it: executors/message-queue.js
-// and testdriver-extra.js, unchanged (wptrunner appends them to testdriver.js:
+// It is wptrunner's own client half (THIRD_PARTY_NOTICES.md), as wptrunner serves it:
+// executors/message-queue.js and testdriver-extra.js, unchanged (wptrunner appends them to testdriver.js:
 // environment.py get_routes, the "/resources/testdriver.js" route). Each test_driver
 // call becomes an action message on the queue; the runner reads the queue through
 // WebDriver's Execute Async Script and runs each action through Crane's shipped

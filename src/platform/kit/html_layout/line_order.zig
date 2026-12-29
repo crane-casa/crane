@@ -15,9 +15,10 @@ const std = @import("std");
 const invariant = @import("invariant");
 const sorting = @import("sorting");
 const platform = @import("platform");
-const bidi = @import("bidi.zig");
+const bidi = @import("glyphs").bidi;
 const block = @import("block.zig");
 const box_tree = @import("box_tree.zig");
+const first_line = @import("first_line.zig");
 const inline_layout = @import("inline.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
@@ -196,7 +197,7 @@ const Resolver = struct {
         // The last one has what is left of the width, and what is at the word's end.
         part.break_after = false;
         part.hyphen = 0;
-        part.splits = false;
+        part.rare.splits = false;
         part.trails = false;
         var begin: usize = 0;
         var at: usize = 0;
@@ -233,6 +234,8 @@ pub const Placing = struct {
     lines: []const Line,
     /// Anything is on the lines but boxes out of the flow (inline.zig `Shown`).
     in_flow: bool,
+    /// The styles of what is on the first line, where those are others.
+    first: ?*first_line.Kept = null,
     spans: std.ArrayList(Span) = .empty,
     /// The inline boxes that go on from the line before.
     open: std.ArrayList(Index) = .empty,
@@ -278,7 +281,9 @@ pub const Placing = struct {
     /// All of them; `paragraphs`: `resolve`'s.
     pub fn all(self: *Placing, paragraphs: []const Paragraph) Allocator.Error!void {
         var paragraph: usize = 0;
+        defer if (self.first) |first| first.set(self.ctx.tree, false);
         for (self.lines, 0..) |*own, i| {
+            if (self.first) |first| first.setFor(self.ctx.tree, i);
             while (paragraph + 1 < paragraphs.len and paragraphs[paragraph].end <= own.start) paragraph += 1;
             try self.line(i, if (paragraphs.len == 0) 0 else paragraphs[paragraph].level);
         }
@@ -301,7 +306,7 @@ pub const Placing = struct {
         }
         const rtl = base & 1 == 1;
         const container = self.ctx.tree.get(self.index).style;
-        const shift = inline_layout.aligned(container, rtl, own.room - (own.width - own.left)) - own.behind;
+        const shift = inline_layout.aligned(container, rtl, own.room - (own.width - own.left), own.ends) - own.behind;
         const x = own.left + shift + if (rtl) 0 else own.indent;
         try self.place(at, order, x);
         sorting.stable(Found, self.found.items, {}, Found.lessThan);
@@ -341,11 +346,14 @@ pub const Placing = struct {
         self.leaves.clearRetainingCapacity();
         self.marks.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
-        for (self.open.items) |box| try self.boxes.put(self.scratch, box, .{ .first_leaf = 0 });
+        for (self.open.items) |box| {
+            const has_frame = self.ctx.tree.get(box).style.frames_each_piece;
+            try self.boxes.put(self.scratch, box, .{ .begins = has_frame, .ends = has_frame, .first_leaf = 0 });
+        }
         for (self.pieces[own.start..own.end], own.start..) |*piece, i| switch (piece.kind) {
             .open => {
                 try self.mark(piece);
-                try self.boxes.put(self.scratch, piece.box, .{ .begins = true, .first_leaf = self.leaves.items.len });
+                try self.boxes.put(self.scratch, piece.box, .{ .begins = true, .ends = self.ctx.tree.get(piece.box).style.frames_each_piece, .first_leaf = self.leaves.items.len });
                 try self.open.append(self.scratch, piece.box);
             },
             .close => {
@@ -356,7 +364,7 @@ pub const Placing = struct {
                 try self.mark(piece);
                 if (std.mem.lastIndexOfScalar(Index, self.open.items, piece.box)) |place_of| _ = self.open.orderedRemove(place_of);
             },
-            .word, .space => if (!piece.skipped) try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = piece.trails }),
+            .word, .space => if (!piece.skipped and !self.isControl(piece)) try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = piece.trails and self.ctx.tree.get(piece.box).style.white_space_collapse != .break_spaces }),
             // (Its box is the `<wbr>`'s, which has nothing else in it.)
             .word_break => try self.leaves.append(self.scratch, .{ .piece = i, .empty = piece.box, .trails = true }),
             .atomic => try self.leaves.append(self.scratch, .{ .piece = i, .level = piece.level, .trails = false }),
@@ -372,6 +380,7 @@ pub const Placing = struct {
             if (self.boxes.get(box).?.first_leaf == self.leaves.items.len) try self.leaves.append(self.scratch, .{ .piece = own.end, .empty = box, .trails = true });
         }
         // UAX #9 L1: the white space that ends the line has the paragraph's level.
+        // DEPARTURE (docs/deviations.md): not under `white-space: break-spaces`, where a space is as any letter.
         //
         // An inline box that has nothing on the line is no white space. It is where what comes after it begins, and that may be on the next line: between two
         // words that run the other way than the paragraph it stays with them. So it is in Firefox and Safari, and Chrome has it at the other end of the line.
@@ -398,6 +407,20 @@ pub const Placing = struct {
             .open, .close, .word_break, .out_of_flow => {},
         };
         return base;
+    }
+
+    /// Whether `piece` is of characters alone that say how those behind them are ordered. "Remove all RLE, LRE, RLO, LRO, PDF, and BN characters" (UAX #9 X9): they stand nowhere, and a box that begins
+    /// with one begins where its first letter is.
+    fn isControl(self: *const Placing, piece: *const Piece) bool {
+        if (piece.width != 0 or piece.len == 0) return false;
+        const shown = box_tree.shownOf(self.ctx.tree, self.ctx.reader, piece.box).shown;
+        const own = shown[@min(piece.from, shown.len)..@min(piece.from + piece.len, shown.len)];
+        var at: usize = 0;
+        while (at < own.len) switch (text_metrics.decoded(own, &at)) {
+            0x202A...0x202E => {},
+            else => return false,
+        };
+        return true;
     }
 
     /// Where the box of `piece` begins or ends, if that is an isolate.
@@ -460,20 +483,23 @@ pub const Placing = struct {
             switch (piece.kind) {
                 .word, .space => {
                     const turned = leaf.level & 1 == 1;
-                    const run: box_tree.TextRun = .{ .first = piece.from, .last = piece.from + piece.len, .level = leaf.level };
+                    const run: box_tree.TextRun = .{ .first = piece.from, .last = piece.from + piece.len, .level = leaf.level, .spread = @floatCast(self.lines[at].spread), .spreads_last = piece.rare.may_stretch };
                     // The hyphen that the line ends with is behind the letters, on the side that they run to; it is no letter of the text.
                     const hyphen: f64 = if (own.hyphenated == leaf.piece) piece.hyphen else 0;
                     const letters = x + if (turned) hyphen else 0;
                     const last = if (text) |i| &self.found.items[i].span else null;
-                    if (last != null and last.?.box == piece.box and last.?.run.level == leaf.level) {
+                    if (last != null and !piece.rare.tab and last.?.box == piece.box and last.?.run.level == leaf.level) {
                         last.?.x1 = x + piece.width - if (turned) 0 else hyphen;
                         last.?.run.first = @min(last.?.run.first, run.first);
+                        if (run.last > last.?.run.last) last.?.run.spreads_last = run.spreads_last;
                         last.?.run.last = @max(last.?.run.last, run.last);
                         self.found.items[text.?].logical = @min(self.found.items[text.?].logical, 2 * logical);
                     } else {
                         text = self.found.items.len;
                         try self.found.append(self.scratch, .{ .logical = 2 * logical, .span = .{ .box = piece.box, .line = at, .x0 = letters, .x1 = letters + piece.width - hyphen, .run = run } });
                     }
+                    // (A tab is one by itself: how wide it is nobody knows by its font.)
+                    if (piece.rare.tab) text = null;
                     if (hyphen != 0) try self.found.append(self.scratch, .{ .logical = 2 * logical + 1, .span = .{
                         .box = piece.box,
                         .line = at,

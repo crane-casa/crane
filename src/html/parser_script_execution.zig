@@ -134,8 +134,8 @@ pub fn parserScriptEndCheckpoint(context: ?*anyopaque) bool {
     if (!parserContextIsCurrent(ctx)) return false;
     const agent = ctx.ctx.agent orelse return true;
     if (!ctx.ctx.hasEngine() or engine.hasRunningScript(agent)) return true;
-    const pin = engine.retainValue(ctx.ctx, .{ .instance = ctx.document }) catch return false;
-    defer pin.release();
+    const hold: dom.node_holds.StepsHold = .take(ctx.document);
+    defer hold.release();
     engine.performMicrotaskCheckpoint(agent) catch {};
     // Mutation observers can open the document or remove its frame. An old
     // tree's mappings must not be used after either change.

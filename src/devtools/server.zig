@@ -385,6 +385,12 @@ pub const Server = struct {
         // The JavaScript engine's version, as the engine reports it.
         if (self.options.js_version.len == 0) self.options.js_version = @import("engine").engineVersion() catch "";
 
+        // (An update may put another file in its place at any time.)
+        if (options.page_processes) |given| {
+            var program = given;
+            if (program.path == null) program.own = platform.holdOwnProgram();
+            self.options.page_processes = program;
+        }
         // What a failure below leaves of pages' processes and of what stands for them.
         // (An embedder's own Browser keeps the listener that it is given here.)
         errdefer if (options.page_processes != null) {
@@ -890,7 +896,7 @@ pub const Server = struct {
         reply.ok(.{});
         const marker = NavigateMarker.create(self.allocator, target.tab) catch return;
         const side = target.context.side;
-        var watch: PageWatch = .{ .kind = .page_close, .context = target.context, .tab = target.tab, .deadline_ms = platform.monotonicMillis() + self.options.close_wait_ms, .marker = marker };
+        var watch: PageWatch = .{ .kind = .page_close, .context = target.context, .tab = target.tab, .deadline_ms = platform.monotonicMillis() + self.options.close_wait_ms, .since_ns = platform.monotonicNow().ns, .marker = marker, .left = tellings(target.context) };
         if (side.remote) |remote| {
             marker.release();
             watch.number = remote.newMarker(&marker.passed) catch return marker.release();
@@ -900,10 +906,11 @@ pub const Server = struct {
     }
 
     /// `tab` was told to close and has been asked to stop the script that it runs (browser_target.closePage), or closes, whoever has closed it,
-    /// and its page's `pagehide` comes now. The page has `Options.close_wait_ms` for its `visibilitychange`, `pagehide` and `unload`; then its process
-    /// is ended, or, where it has none, the listener that runs is stopped, and none begins behind it (GitHub #691, #1264, #1549, #2191).
+    /// and its page's `pagehide` comes now. The page has `Options.close_wait_ms` for its `visibilitychange`, `pagehide` and `unload`; then the listener
+    /// that runs is stopped, and none begins behind it. A process that has the tab still after what that may take (`tellings`) is ended (GitHub #691,
+    /// #1264, #1549, #2191).
     pub fn watchClosing(self: *Server, context: *targets.Context, tab: host_bridge.TabId) void {
-        const deadline = platform.monotonicMillis() + self.patience(context, tab, self.options.close_wait_ms);
+        const deadline = platform.monotonicMillis() + self.options.close_wait_ms;
         var watched = false;
         var i: usize = 0;
         while (i < self.page_watches.items.len) {
@@ -919,15 +926,21 @@ pub const Server = struct {
                 },
                 .closing => {
                     w.deadline_ms = deadline;
-                    w.left = 100;
+                    w.left = tellings(context);
                     watched = true;
                 },
             }
         }
-        if (!watched) self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = deadline, .asked = true });
+        if (!watched) self.addWatch(.{ .kind = .closing, .context = context, .tab = tab, .deadline_ms = deadline, .since_ns = platform.monotonicNow().ns, .left = tellings(context) });
     }
 
-    /// How long the process of `tab`'s page has once its script was asked to stop: `alone_ms`. Where other tabs would go with
+    /// How often a page of `context` that closes is told that its time is over, every `abort_renew_ms`. A process has gone from its tab after what an abort
+    /// may take, or never does (V8 can have taken the check for one out of a loop, GitHub #1613). A thread is told for longer, for nothing else ends it.
+    fn tellings(context: *targets.Context) u32 {
+        return if (context.side.remote == null) 100 else @divExact(host_bridge.abort_takes_ms, abort_renew_ms);
+    }
+
+    /// How long the process of `tab`'s page has once its script was asked to stop, for a navigation: `alone_ms`. Where other tabs would go with
     /// it - as many processes run as may, or a page opened them - its script has besides what an abort may take: one that hangs
     /// in a microtask is stopped later than another. A page without a process of its own takes none with it.
     fn patience(self: *Server, context: *targets.Context, tab: host_bridge.TabId, alone_ms: i64) i64 {
@@ -959,6 +972,14 @@ pub const Server = struct {
     fn abortScriptOf(_: *Server, context: *targets.Context, tab: host_bridge.TabId, document: ?u64) void {
         if (context.side.remote) |remote| return remote.tell(.{ .abort_script = .{ .tab = tab, .document = document } }) catch {};
         host_bridge.abortTabScript(context.side.host, tab, document);
+    }
+
+    /// The time that the page of `watch` has for its end is over, or for the question whether it may go.
+    fn abortEnd(self: *Server, watch: *const PageWatch) void {
+        const has_ms = self.options.close_wait_ms;
+        const side = watch.context.side;
+        if (side.remote) |remote| return remote.tell(.{ .abort_end = .{ .tab = watch.tab, .page_has_ms = has_ms, .since_ns = watch.since_ns } }) catch {};
+        host_bridge.abortTabEnd(side.host, watch.tab, has_ms, watch.since_ns);
     }
 
     /// Ask again while that is undecided: whether it may still be.
@@ -1086,11 +1107,19 @@ pub const Server = struct {
                 i += 1;
                 continue;
             }
-            // (No thread can be ended from outside: a page without a process is told, until it has gone, that its time is over.)
-            const is_told = w.context.side.remote == null and w.kind != .navigation;
-            if (!w.asked and !is_told) {
+            // What a page has done of its end by then is kept, in a process of its own as in one (GitHub #691): it goes by itself.
+            if (w.kind != .navigation and w.left != 0) {
+                self.abortEnd(w);
+                self.watchAbort(w.context, w.tab);
+                w.deadline_ms = now + abort_renew_ms;
+                // One that is asked whether it may go says when it has answered, whatever has its thread until then.
+                if (w.kind == .closing or w.context.side.remote != null) w.left -= 1;
+                i += 1;
+                continue;
+            }
+            if (w.kind == .navigation and !w.asked) {
                 w.asked = true;
-                w.deadline_ms = now + self.patience(w.context, w.tab, if (w.kind == .navigation) end_after_ms else self.options.close_wait_ms);
+                w.deadline_ms = now + self.patience(w.context, w.tab, end_after_ms);
                 self.abortScriptOf(w.context, w.tab, w.leaves);
                 self.watchAbort(w.context, w.tab);
                 i += 1;
@@ -1104,13 +1133,8 @@ pub const Server = struct {
                 i += 1;
                 continue;
             }
-            if (is_told) {
-                host_bridge.abortTabEnd(w.context.side.host, w.tab, self.options.close_wait_ms);
-                self.watchAbort(w.context, w.tab);
-                w.deadline_ms = now + abort_renew_ms;
-                // One that is asked whether it may go says when it has answered, whatever has its thread until then.
-                if (w.kind == .closing) w.left -= 1;
-                if (w.left == 0) self.dropWatch(i) else i += 1;
+            if (w.context.side.remote == null) {
+                self.dropWatch(i);
                 continue;
             }
             w.ended = true;
@@ -1241,8 +1265,9 @@ pub const Server = struct {
         (try profile.scope.of(WorkerProcesses)).setMaker(.{ .context = self, .start = WorkersTask.start, .end = WorkersTask.end });
         const settings = self.settingsOf(&config);
         // (One that went while it waited is heard of, and another one takes its place: `beginsAgain`.)
-        const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) self.takeReady(waiting) else null else null;
-        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, ready orelse try self.newProcess(program, settings), tells_log);
+        const ready = if (self.ready) |waiting| if (try waiting.fits(self.allocator, settings)) self.takeReady(waiting, program, settings) else null else null;
+        const started = ready orelse try remote_renderer.Started.new(self.allocator, program, null, settings, self.nextIds());
+        const remote: *RemoteRenderer = try .start(self.allocator, side, profile, started, tells_log);
         self.renderers.appendAssumeCapacity(remote);
         return remote;
     }
@@ -1251,7 +1276,8 @@ pub const Server = struct {
     /// its own for as long as the system takes for it.
     fn keepOneReady(self: *Server) void {
         const program = self.options.page_processes orelse return;
-        if (!program.keeps_one_ready or self.ready != null or self.starter != null) return;
+        if (!program.keeps_one_ready or self.starter != null) return;
+        if (self.ready) |waiting| if (!self.endReadyIfOver(waiting)) return;
         self.starter = platform.spawnThread(.{ .name = .from("crane-page-start"), .stack_size = 512 * 1024 }, startOneReady, self) catch |err| return log.warn("devtools: no page's process waits ready: {t}", .{err});
     }
 
@@ -1302,26 +1328,26 @@ pub const Server = struct {
     }
 
     /// The process that waits, or a copy of it. Null: it gives none.
-    fn takeReady(self: *Server, waiting: remote_renderer.Started) ?remote_renderer.Started {
+    fn takeReady(self: *Server, waiting: remote_renderer.Started, program: remote_renderer.Program, settings: remote_renderer.Settings) ?remote_renderer.Started {
         const copier = waiting.copier orelse {
             self.ready = null;
             return waiting;
         };
-        if (copier.is_over.load(.acquire)) {
-            self.barren_copiers = if (copier.given.load(.monotonic) == 0) self.barren_copiers + 1 else 0;
-            self.endReadyProcess();
-            return null;
-        }
-        return waiting.copy(self.allocator, self.nextIds()) catch |err| {
+        if (self.endReadyIfOver(waiting)) return null;
+        return remote_renderer.Started.new(self.allocator, program, copier, settings, self.nextIds()) catch |err| {
             log.warn("devtools: no copy of the page's process that waits: {t}", .{err});
             self.endReadyProcess();
             return null;
         };
     }
 
-    /// One that is still to be started (`RemoteRenderer.beMade`).
-    fn newProcess(self: *Server, program: remote_renderer.Program, settings: remote_renderer.Settings) !remote_renderer.Started {
-        return .new(self.allocator, program, settings, self.nextIds());
+    /// The process that waits goes if it gives no copy any more. False: it stays.
+    fn endReadyIfOver(self: *Server, waiting: remote_renderer.Started) bool {
+        const copier = waiting.copier orelse return false;
+        if (!copier.is_over.load(.acquire)) return false;
+        self.barren_copiers = if (copier.given.load(.monotonic) == 0) self.barren_copiers + 1 else 0;
+        self.endReadyProcess();
+        return true;
     }
 
     fn madeOf(self: *Server, process: platform.PageProcess, settings: remote_renderer.Settings) !remote_renderer.Started {
@@ -1355,6 +1381,7 @@ pub const Server = struct {
             remote.join();
         };
         self.renderers.clearAndFree(self.allocator);
+        if (self.options.page_processes) |program| platform.letOwnProgramGo(program.own);
     }
 
     /// `remote`'s process has gone and its channel's thread ends: join that, and let go of what
@@ -3166,12 +3193,13 @@ pub const Server = struct {
         }
         // Page.crash: the page's process ends, wherever its threads stand (GitHub #1308). It is never
         // answered, as in Chrome, which has the renderer's thread that reads do it: the command
-        // waits for the tab's reload with whatever else was asked of the page.
-        // TODO(#1308): a page that shares the browser's process says nothing to it.
+        // waits for the tab's reload with whatever else was asked of the page. A page in this process
+        // takes along the tabs whose Browser is its own, as it does at its memory limit.
         if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.crash.method)) {
-            if (session.target) |t| if (t.pending == null and session.page != null) if (t.context.side.remote) |remote| {
+            if (session.target) |t| if (t.pending == null and session.page != null) {
                 _ = session.page.?.link.expect(command.id);
-                return remote.crash();
+                if (t.context.side.remote) |remote| return remote.crash();
+                return t.context.host.crashPages(.by_command);
             };
         }
         // What nothing here takes is refused without the page, which may stand in a dialog.
@@ -5306,7 +5334,7 @@ const AbortWatch = struct {
 };
 
 /// What a tab was asked for whose thread may stand in a script for good: that is stopped at
-/// `deadline_ms`, and where the page has a process, that is ended at the next one.
+/// `deadline_ms`, and where the page has a process, that is ended if it does not come to it all the same.
 const PageWatch = struct {
     kind: Kind,
     context: *targets.Context,
@@ -5317,15 +5345,17 @@ const PageWatch = struct {
     /// The marker's number in a page's process (RemoteRenderer.mark); 0: it went to a
     /// Browser's thread.
     number: u64 = 0,
-    /// The script was asked to stop.
+    /// The script that a navigation waits for was asked to stop.
     asked: bool = false,
     /// The process was ended.
     ended: bool = false,
     /// A navigation's, once its first marker has come: the document that it leaves (host_bridge.shownBy). (`marker` is null
     /// between two.)
     leaves: ?u64 = null,
-    /// How often a page that closes, and has no process, is told yet that its time is over (BrowserHost.abortTabEnd).
-    left: u32 = 100,
+    /// How often a page that closes is told yet that its time is over (`Server.tellings`).
+    left: u32 = 0,
+    /// When it was told to close, before it heard of that (BrowserHost.abortTabEnd).
+    since_ns: u64 = 0,
 
     const Kind = enum {
         /// Page.navigate, Page.reload, Page.navigateToHistoryEntry.

@@ -98,8 +98,12 @@ const WindowRealmState = struct {
     /// null: the isolate's default queue.
     window_agent: ?*protocol_agents.WindowAgentQueue = null,
     /// What a script that stood left undone (`giveUp`, `detach`), until none
-    /// does (`endOwed`).
+    /// does (`endOwed`); and what a world realm that was made for this one
+    /// since it was detached is owed, or one that the collector has taken
+    /// (`oweWorlds`).
     owed: enum { nothing, its_worlds, its_end } = .nothing,
+    /// `endRealm` has begun: its world realms have ended, and none is made.
+    ending: bool = false,
 };
 
 /// What protocol_worlds.zig needs of a Window realm to make a world realm
@@ -111,8 +115,11 @@ pub const WindowRealmFacts = struct {
     allocator: std.mem.Allocator,
     cross_origin_isolated: bool,
     from_snapshot: bool,
-    /// Detached (`detach`): its world realms ended, and no new one is made.
+    /// Detached (`detach`): it lives on for as long as script reaches it, and
+    /// so do its world realms.
     detached: bool,
+    /// Its end is under way.
+    ending: bool,
     /// [window_agent_microtask_queues] The realm's window agent's queue -
     /// every world's context of the Window is made with it, as Blink's
     /// LocalWindowProxy::CreateContext passes the window's queue for every
@@ -133,6 +140,7 @@ pub fn windowRealmFacts(realm: Context) ?WindowRealmFacts {
         .cross_origin_isolated = state.cross_origin_isolated,
         .from_snapshot = state.from_snapshot,
         .detached = state.detached != null,
+        .ending = state.ending,
         .microtask_queue = if (state.window_agent) |queue| queue.v8Queue() else null,
         .agent_cluster = if (state.window_agent) |queue| queue.key else 0,
     };
@@ -175,8 +183,16 @@ const retained_key = "crane:retained";
 /// more (HTML "destroy a document" step 7: they are removed from the task
 /// queues without running).
 pub fn isDetached(realm: Context) bool {
-    const state = stateOf(realm) orelse return false;
+    const state = stateOf(ofItsPage(realm)) orelse return false;
     return state.detached != null;
+}
+
+/// The Window realm whose document `realm`'s script is about: an isolated
+/// world's is its main realm, whose Window its global wraps; any other's is
+/// `realm` itself.
+fn ofItsPage(realm: Context) Context {
+    if (realm.world == engine.main_world) return realm;
+    return @import("protocol_worlds.zig").mainRealmOf(realm);
 }
 
 /// A realm got a parent or a detached record, or lost its engine context to
@@ -199,7 +215,7 @@ pub fn frameRunState(realm: Context) FrameRunState {
     // V8, under the registry's lock.
     const agent = realm.agent orelse return .other;
     const realms = protocol_agents.windowRealmsOf(@ptrCast(@alignCast(agent))) orelse return .other;
-    const state = realms.get(realm) orelse return .other;
+    const state = realms.get(ofItsPage(realm)) orelse return .other;
     if (state.detached != null) return .detached;
     return if (state.parent != null) .attached_frame else .other;
 }
@@ -1240,6 +1256,20 @@ fn giveUp(realm: Context, state: *WindowRealmState) void {
     owe(left, .its_end);
 }
 
+/// Whether `realm` is to end as soon as no script stands (`giveUp`).
+pub fn isGivenUp(realm: Context) bool {
+    const state = stateOf(realm) orelse return true;
+    return state.owed == .its_end;
+}
+
+/// `realm`, a detached one, has a world realm that is to be detached or to end
+/// (protocol_worlds.settleWorldRealms), where no script stands: behind the task.
+pub fn oweWorlds(realm: Context) void {
+    const state = stateOf(realm) orelse return;
+    // (Its own end takes them all.)
+    if (state.owed == .nothing) owe(state, .its_worlds);
+}
+
 fn owe(state: *WindowRealmState, what: @FieldType(WindowRealmState, "owed")) void {
     state.owed = what;
     if (protocol_agents.callbackRecordOf(state.isolate)) |record| record.realms_owe = true;
@@ -1259,7 +1289,7 @@ pub fn endOwed(isolate: *ffi.Isolate) void {
         state.owed = .nothing;
         switch (what) {
             .nothing => {},
-            .its_worlds => @import("protocol_worlds.zig").destroyWorldRealms(realm),
+            .its_worlds => @import("protocol_worlds.zig").settleWorldRealms(realm),
             .its_end => endRealm(realm, .global_detached, .freed),
         }
     }
@@ -1359,12 +1389,11 @@ fn detach(realm: Context, state: *WindowRealmState) void {
         top.* = ending.next;
     };
 
-    // Its world realms end now (protocol_worlds.zig): Blink disposes every
-    // world's context of a frame at its navigation or removal
-    // (WindowProxyManager::ClearForNavigation, ClearForClose), and no world
-    // realm is made for a detached realm. Below a script, which may be a
-    // world's, they end where none stands (`endOwed`).
-    if (standsBelowAScript(state.isolate)) owe(state, .its_worlds) else @import("protocol_worlds.zig").destroyWorldRealms(realm);
+    // Its world realms are detached with it (protocol_worlds.zig): Blink
+    // disposes every world's context of a frame at its navigation or removal
+    // (WindowProxyManager::ClearForNavigation, ClearForClose). Below a script,
+    // which may be a world's, where none stands (`endOwed`).
+    if (standsBelowAScript(state.isolate)) owe(state, .its_worlds) else @import("protocol_worlds.zig").settleWorldRealms(realm);
 
     // A child already detached - its iframe was removed before this realm's
     // document went - is left as it is: it ends when the collector takes it,
@@ -1640,6 +1669,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd, garbage: context_manager
 
     // Its world realms end before it (protocol_worlds.zig): each one's
     // global wraps this realm's Window, which the context manager frees below.
+    if (stateOf(realm)) |s| s.ending = true;
     @import("protocol_worlds.zig").destroyWorldRealms(realm);
 
     // A context the collector took has no function left to ask for.

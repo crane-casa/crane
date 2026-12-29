@@ -6,6 +6,7 @@
 //! LLVM writes and reads.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const fixtures = @import("release_fixtures");
 const symbols = @import("object_symbols.zig");
@@ -134,6 +135,39 @@ test "what the tool has read of a program and its profile is given back before t
     try testing.expect(held < 16 << 10);
     // And its report is of the whole profile all the same.
     try testing.expect(std.mem.indexOf(u8, try tmp.dir.readFileAlloc(io, "report", arena, .limited(1 << 20)), "0 of 200000 functions") != null);
+}
+
+/// Stands for LLVM. It writes into the directory that it is given how many processors it may run on: as it
+/// begins, and when it holds a lot, as often as that is one still.
+const tells_processors =
+    \\nproc > "$0/processors"
+    \\exec awk -v told="$0/processors" 'BEGIN {
+    \\  while (length(held) < 100000000) held = held "................................" held
+    \\  for (n = 1; n == 1 && asked < 5000; asked++) { "nproc" | getline n; close("nproc") }
+    \\  print n >> told
+    \\}'
+;
+
+test "LLVM begins with one processor over a release as a whole, and has the others when it works (GitHub #2039)" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const all = (try std.process.run(arena, io, .{ .argv = &.{"nproc"} })).stdout;
+    if (std.mem.eql(u8, all, "1\n")) return error.SkipZigTest;
+    for ([_][]const []const u8{
+        &.{ fixtures.counted_profile_tool, "optimize" },
+        &.{ fixtures.llvm_parts_tool, "optimized", "--copied=names", "--sum=sum", "--in=.", "--part=part0.bc", "--out=whole.bc" },
+    }) |tool| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const here = try tmp.dir.realPathFileAlloc(io, ".", arena);
+        const ran = try std.process.run(arena, io, .{ .argv = try std.mem.concat(arena, []const u8, &.{ tool, &.{ "--", "/bin/sh", "-c", tells_processors, here } }) });
+        errdefer std.debug.print("{s}: {s}\n", .{ tool[1], ran.stderr });
+        try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, ran.term);
+        try testing.expectEqualStrings(try std.mem.concat(arena, u8, &.{ "1\n", all }), try tmp.dir.readFileAlloc(io, "processors", arena, .limited(64)));
+    }
 }
 
 test "a profile says how often each block of a program ran" {

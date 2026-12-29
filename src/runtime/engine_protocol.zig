@@ -2404,11 +2404,13 @@ pub inline fn globalBuiltinFunction(realm: Context, key: []const u8, function_na
 //   wrapper by the world of the realm converting it - the world realm of
 //   the object's relevant realm for that world, made on first need. In the
 //   main world nothing changes.
-// - A world realm ends before its main realm does, and whenever its main
-//   realm ends or is detached (navigation, frame removal, page close) -
-//   Blink's WindowProxyManager disposes every world's context with the
-//   frame's. A WindowProxy is kept per (navigable, world) across a
-//   navigation, as the main world's is.
+// - A world realm ends before its main realm does. When its main realm is
+//   detached (a navigation, a frame's removal) it is too: its script's timers
+//   and callbacks end, and what script holds of it - an element that a page
+//   kept of a removed frame - goes on. Blink's WindowProxyManager disposes
+//   every world's context with the frame's, and the collector takes it. A
+//   WindowProxy is kept per (navigable, world) across a navigation, as the
+//   main world's is.
 // - The world's options (a name, universal access - Playwright's utility
 //   world, Blink's isolated world security origin) are the world's, per
 //   agent: the first realm made for a world id records them, and they last
@@ -2471,10 +2473,13 @@ pub const WorldInfo = struct {
 /// thread, with no script running in the realm; neither may run script.
 pub const WorldObserver = struct {
     /// `world_realm` was made - by `createWorldRealm`, or on first need, when
-    /// code of the world reached another Window realm's objects. BORROWED.
+    /// code of the world reached another Window realm's objects. BORROWED. (Not
+    /// one that was made for an object of a realm that is detached: its document
+    /// is gone, and there is nothing to run in it.)
     created: *const fn (host: ?*anyopaque, world_realm: Context) void,
-    /// `world_realm` is about to end. BORROWED; it may only be compared
-    /// after the call.
+    /// `world_realm` is detached with its main realm, or is about to end: once
+    /// for each that `created` told. BORROWED; it may only be compared after the
+    /// call.
     destroyed: *const fn (host: ?*anyopaque, world_realm: Context) void,
 };
 
@@ -2485,9 +2490,10 @@ pub const WorldObserver = struct {
 /// navigation), or the one already made. Its settings object, event loop,
 /// Browser, origin and document are `main`'s. It is not entered for its
 /// life; it is entered for each call that runs in it. OWNED by `main`: it
-/// ends with `main` (`destroyWindowRealm` / `detachWindowRealm`). Fails when
-/// `main` is no live Window realm, or with error.NotSupported on an engine
-/// without worlds.
+/// ends with `main` (`destroyWindowRealm`), and once `main` is detached
+/// (`detachWindowRealm`) when script reaches nothing of it any more. Fails
+/// when `main` is no live Window realm or is detached, or with
+/// error.NotSupported on an engine without worlds.
 pub inline fn createWorldRealm(main: Context, options: *const WorldRealmOptions) Error!Context {
     return impl.createWorldRealm(main, options);
 }
@@ -2515,7 +2521,8 @@ pub inline fn worldInfoOf(realm: Context) ?WorldInfo {
 }
 
 /// The world realms of `main` that were made and have not ended, in the
-/// order they were made: the first `out.len` of them copied into `out`.
+/// order they were made: the first `out.len` of them copied into `out`. Those
+/// of a detached `main` are among them for as long as they are there.
 /// Answers how many there are.
 pub inline fn worldRealmsOf(main: Context, out: []Context) usize {
     return impl.worldRealmsOf(main, out);
@@ -4154,6 +4161,25 @@ pub inline fn toBoolean(realm: Context, value: JSValue) bool {
 pub inline fn retainValue(realm: Context, value: JSValue) Error!Owned {
     return impl.retainValue(realm, value);
 }
+
+/// From here `instance`, which the host has just made and no script has seen, is its
+/// wrapper's, as one that a script has: an edge or a keep keeps it, and what nobody keeps
+/// goes. It stays at least until `release`. (Never a node: a node's life is its counts'.)
+/// In a realm that waits for the engine (WindowRealmOptions.waits) it is the realm's: that
+/// gives it a wrapper with its context, or frees it at its end.
+pub fn ownByWrapper(instance: *Instance) Error!OwnedByWrapper {
+    if (instance.ctx.waitsForEngine() and try impl.ownByWaitingRealm(instance)) return .{ .wrapper = null };
+    return .{ .wrapper = try retainValue(instance.ctx, .{ .instance = instance }) };
+}
+
+/// OWNED: exactly one `release`.
+pub const OwnedByWrapper = struct {
+    wrapper: ?Owned,
+
+    pub fn release(self: OwnedByWrapper) void {
+        if (self.wrapper) |held| held.release();
+    }
+};
 
 /// Give an owned value back to the engine. A value that holds no engine
 /// resource is left alone, so any Owned may be released.

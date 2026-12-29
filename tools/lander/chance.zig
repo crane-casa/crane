@@ -130,6 +130,12 @@ fn issueText(l: *Lander, arena: Allocator, commit: []const u8, n: round_.Note) !
         try w.print("```\n\nSeen {s}.\n\n**Why:** not known yet.\n\n**Done when**\n- the cause is known, and is repaired where it is: in Crane, or in the test where that is Crane's own\n- the file passes `wpt_runner --repeat=100` on a busy machine\n", .{try seenAt(l, arena, commit, n)});
         return out.written();
     }
+    if (n.failure.kind != .@"test") {
+        try w.print("The check {s} fails now and then\n\nIt failed once behind or in front of a landing, named nothing that failed, and passed when it was asked again at the same commit.\n\n```\n", .{n.check});
+        for (n.failure.lines) |line| if (std.mem.find(u8, line, "/home/") == null and std.mem.find(u8, line, "/Users/") == null) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});
+        try w.print("```\n\nSeen {s}.\n\n**Why:** not known yet.\n\n**Done when**\n- the cause is known, and is repaired where it is: in the check, in what it needs of its machine, or in Crane\n", .{try seenAt(l, arena, commit, n)});
+        return out.written();
+    }
     try w.print("A test of {s} fails now and then\n\n", .{stem(name)[0..@min(40, stem(name).len)]});
     try w.print("The test `{s}` of `{s}` failed once in a run of everything, and passed every time that it was asked again alone.\n\n```\n", .{ title, stem(name) });
     for (n.failure.lines) |line| if (std.mem.find(u8, line, "/home/") == null and std.mem.find(u8, line, "/Users/") == null) try w.print("{s}\n", .{std.mem.trimEnd(u8, line, " \r")});

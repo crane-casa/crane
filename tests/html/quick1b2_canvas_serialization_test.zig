@@ -83,7 +83,9 @@ fn toDataUrlSteps() !void {
     // Types: lowercased, then PNG for one the platform does not encode, or
     // one with parameters.
     try expectTrue(browser, "blank.toDataURL('IMAGE/PNG').startsWith('data:image/png;base64,')");
-    try expectTrue(browser, "blank.toDataURL('image/jpeg', 0.5).startsWith('data:image/png;base64,')");
+    try expectTrue(browser, "blank.toDataURL('image/jpeg', 0.5).startsWith('data:image/jpeg;base64,/9j/')");
+    try expectTrue(browser, "blank.toDataURL('image/webp').startsWith('data:image/webp;base64,UklGR')");
+    try expectTrue(browser, "blank.toDataURL('image/gif').startsWith('data:image/png;base64,')");
     try expectTrue(browser, "blank.toDataURL('image/png;foo=bar').startsWith('data:image/png;base64,')");
     try expectTrue(browser, "blank.toDataURL('image/example', 'not a number') === blank.toDataURL()");
     // Step 2: no pixels.
@@ -153,7 +155,7 @@ fn toBlobSteps() !void {
     try waitFor(browser, "log.length === 5");
     try expectTrue(browser, "log[0] === 'sync'");
     try expectTrue(browser, "JSON.stringify(log[1]) === JSON.stringify(['png', true, 'image/png', true])");
-    try expectTrue(browser, "JSON.stringify(log[2]) === JSON.stringify(['jpeg', 'image/png'])");
+    try expectTrue(browser, "JSON.stringify(log[2]) === JSON.stringify(['jpeg', 'image/jpeg'])");
     try expectTrue(browser, "JSON.stringify(log[3]) === JSON.stringify(['empty', null])");
     try expectTrue(browser, "JSON.stringify(log[4]) === JSON.stringify(['after'])");
 }

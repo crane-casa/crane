@@ -245,7 +245,7 @@ const RebuildPayload = struct {
 
     pub fn steps(_: *RebuildPayload, held: []const node_holds.TaskHold) void {
         const use = held[0].get() orelse return;
-        rebuild(use) catch |err| log.debug("use shadow tree not built: {}", .{err});
+        rebuild(use, .shown) catch |err| log.debug("use shadow tree not built: {}", .{err});
     }
 };
 const RebuildTask = node_holds.ElementTask(RebuildPayload);
@@ -390,7 +390,22 @@ fn isInclusiveAncestor(ancestor: *Instance, node: *NodeBase) bool {
 // Building
 // ============================================================================
 
-fn rebuild(use: *Instance) !void {
+/// Builds all trees of `document` that wait for their task now, and those that come with them: of a picture that is a file, whose document is in no window and is drawn as it is read.
+pub fn buildNow(document: *Instance) void {
+    const state = stateOf(document, false) orelse return;
+    const allocator = document.ctx.allocator;
+    var waiting: std.ArrayList(*Instance) = .empty;
+    defer waiting.deinit(allocator);
+    // (Each round has the use elements that are in the trees of the one before; a tree in itself ends by `hasCycle`.)
+    for (0..32) |_| {
+        waiting.clearRetainingCapacity();
+        for (state.entries.keys(), state.entries.values()) |use, *entry| if (entry.waits != null and entry.use.isLive()) waiting.append(allocator, use) catch return;
+        if (waiting.items.len == 0) return;
+        for (waiting.items) |use| rebuild(use, .picture) catch |err| log.debug("use shadow tree of a picture not built: {}", .{err});
+    }
+}
+
+fn rebuild(use: *Instance, for_: enum { shown, picture }) !void {
     const node = instance_bridge.getNodeBase(use) orelse return;
     const document = (try interfaces.Node.get_ownerDocument(use)) orelse return;
     const state = stateOf(document, false) orelse return;
@@ -399,7 +414,7 @@ fn rebuild(use: *Instance) !void {
     const reason = waiting.waits orelse return;
     waiting.waits = null;
     if (!node.is_connected) return;
-    if ((try interfaces.Document.get_defaultView(document)) == null) return;
+    if (for_ == .shown and (try interfaces.Document.get_defaultView(document)) == null) return;
     const allocator = document.ctx.allocator;
 
     // "Check if this element is scheduled (by an ancestor) to be replaced."
@@ -623,7 +638,7 @@ pub fn instanceRootOf(use: *NodeBase) ?*NodeBase {
     if (RebuildTask.pending(element)) |task| {
         task.cancel();
         // (What it waits for is in its entry.)
-        rebuild(element) catch |err| log.debug("use shadow tree not built: {}", .{err});
+        rebuild(element, .shown) catch |err| log.debug("use shadow tree not built: {}", .{err});
     }
     return presentRootOf(use);
 }
@@ -709,20 +724,26 @@ pub fn isInUseTree(element: *Instance) bool {
     return useHostOfRoot(node.getRoot()) != null;
 }
 
-/// SVG 2 5.5's invalid circular reference, as Blink's HasCycleUseReferencing
-/// and the spec's ancestor rule find it.
+/// SVG 2, 5.5: "If the referenced element is a (shadow-including) ancestor of the use element, then this is an invalid circular reference"; and 5.5.1: the
+/// "element instance whose shadow tree would create the circular reference is in error". So a use, or an instance of one, may not show what it is in
+/// already: an ancestor of it, up through the use elements that show it, that is `target` or an instance of `target`. Two groups that name each other are
+/// then shown once each (Chrome 160 the same; Firefox 162 goes round once more).
+///
+/// An instance is told by its ID, which it has from its element: `target` was found by its own, and the same document has to be where both come from.
 fn hasCycle(use: *Instance, target: *Instance) !bool {
-    if (target == use) return true;
-    const target_node = instance_bridge.getNodeBase(target) orelse return true;
-    const target_document = target_node.getNodeDocument();
-    const target_id = idOf(target);
-    var current = parentOrHost(use);
-    while (current) |element| : (current = parentOrHost(element)) {
+    const id = idOf(target);
+    const document = try interfaces.Node.get_ownerDocument(target);
+    var at: ?*Instance = use;
+    while (at) |element| : (at = parentOrHost(element)) {
         if (element == target) return true;
-        if (target_id.len != 0 and std.mem.eql(u8, idOf(element), target_id)) {
-            const node = instance_bridge.getNodeBase(element) orelse continue;
-            if (node.getNodeDocument() == target_document) return true;
-        }
+        if (id.len == 0 or !std.mem.eql(u8, idOf(element), id)) continue;
+        const root = (instance_bridge.getNodeBase(element) orelse continue).getRoot();
+        const source = switch (ruleSourceOf(root) orelse continue) {
+            .document => |external| external,
+            .tree => try interfaces.Node.get_ownerDocument(element),
+            .none => continue,
+        };
+        if (source == document) return true;
     }
     return false;
 }

@@ -4,11 +4,12 @@
 //! rule at the start of the style sheet, which a style element the normal
 //! parser makes would fetch as a critical subresource.
 //!
-//! The browsers' design, reproduced (not copied): Blink's CSSPreloadScanner
-//! (third_party/blink/renderer/core/html/parser/css_preload_scanner.cc,
-//! Tokenize / HasFinishedRuleValue / ParseCSSStringOrURL /
-//! CanPreloadImportRule, BSD) and WebKit's (Source/WebCore/html/parser/
-//! CSSPreloadScanner.cpp, tokenize / hasValidImportConditions, BSD) read the
+//! This follows Blink's CSSPreloadScanner
+//! (third_party/blink/renderer/core/html/parser/css_preload_scanner.cc at
+//! dcf5dc21419d, Tokenize / HasFinishedRuleValue / ParseCSSStringOrURL /
+//! CanPreloadImportRule / EmitRule, BSD-2-Clause) and WebKit's
+//! (Source/WebCore/html/parser/CSSPreloadScanner.cpp, tokenize /
+//! hasValidImportConditions, BSD-2-Clause; THIRD_PARTY_NOTICES.md). They read the
 //! text one character at a time: comments and whitespace are skipped, an
 //! @import whose value is a string or url() is found, @charset and @layer
 //! statements may come before it, and the first other rule - or a block -

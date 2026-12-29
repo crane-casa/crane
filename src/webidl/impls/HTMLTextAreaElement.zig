@@ -65,6 +65,12 @@ fn setUserValidity(instance: *runtime.Instance, value: bool) !void {
     }
 }
 
+/// dom.form_controls: the dirty value flag, and who set it.
+fn ownHeld(instance: *runtime.Instance) dom.form_controls.Own {
+    const internal = madeState(instance) orelse return .{};
+    return .{ .is_set = internal.raw_value != null, .by_user = internal.last_user_edit or internal.user_validity };
+}
+
 /// dom.form_controls: "The reset algorithm for textarea elements is to set
 /// the user validity and dirty value flag back to false, and set the raw
 /// value of element to its child text content."
@@ -242,7 +248,7 @@ fn styleStateCreated(instance: *runtime.Instance) void {
 pub fn installHooks() void {
     dom.style.hooks.install(.{ .textarea_style_state_created = &styleStateCreated });
     // The steps other code runs on textareas (each idempotent).
-    dom.form_controls.install(.{ .is = &isTextArea, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection });
+    dom.form_controls.install(.{ .is = &isTextArea, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .own = &ownHeld, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection });
     States.installSweep();
 }
 

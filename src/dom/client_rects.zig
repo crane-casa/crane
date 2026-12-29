@@ -37,6 +37,8 @@ pub fn boundingRect(list: []const Rect) Rect {
     // Step 2: "If list is empty return a DOMRect object whose x, y, width
     // and height members are zero."
     if (list.len == 0) return .{ .x = 0, .y = 0, .width = 0, .height = 0 };
+    // (One is as large as it is, to the last digit, wherever it stands: a page asks whether two boxes are as high as one another.)
+    if (list.len == 1 and list[0].width >= 0 and list[0].height >= 0) return list[0];
 
     // Step 3: "If all rectangles in list have zero width or height, return
     // the first rectangle in list."

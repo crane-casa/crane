@@ -2688,7 +2688,9 @@ inline fn mark(reads: *StateReads, flag: anytype) void {
 /// it asked for last and of those above it, in an extent in which none
 /// changes (`HasCache.languages`; GitHub #1088). An element's language is its
 /// parent's where it gives none (HTML 3.2.6.2), so a walk that asks a page's
-/// elements in tree order looks through each for its own and at no other.
+/// elements in tree order looks through each for its own and at no other. So
+/// does a rule about what is around them, `:lang(ko) *`, which asks each
+/// element above each (GitHub #2262).
 ///
 /// WebKit keeps no walk: it marks each element whose language is that of the
 /// document's root, and keeps the language of any other in its rare data
@@ -2696,34 +2698,72 @@ inline fn mark(reads: *StateReads, flag: anytype) void {
 /// given a language. Blink and Gecko walk up from the element each time
 /// (Element::ComputeInheritedLanguage, nsIContent::GetLang).
 pub const Languages = struct {
-    /// Each the language parent of the next, but where some were not asked.
-    elements: [most]*const NodeBase = undefined,
+    /// Each the language parent of the next: the nearest ones, where there are more.
+    elements: [most]*NodeBase = undefined,
     of_each: [most][]const u8 = undefined,
     len: usize = 0,
 
-    const most = 32;
+    const most = 64;
 
     fn of(self: *Languages, element: *NodeBase) []const u8 {
-        if (self.len != 0 and self.elements[self.len - 1] == element) return self.of_each[self.len - 1];
+        if (self.placeOf(element)) |place| return self.of_each[place];
         const parent = languageParent(element);
-        while (self.len != 0 and self.elements[self.len - 1] != parent) self.len -= 1;
-        const own = if (dataOf(element)) |data| ownLanguage(data) else null;
-        const language = own orelse if (self.len != 0) self.of_each[self.len - 1] else inherited: {
-            const above = parent orelse break :inherited documentLanguage(element);
-            const language = languageOf(above);
-            self.keep(above, language);
-            break :inherited language;
+        if (parent) |above| if (self.placeOf(above)) |place| if (place + 1 < most) {
+            self.len = place + 1;
+            self.keep(element);
+            return self.of_each[place + 1];
         };
-        self.keep(element, language);
-        return language;
+        // (One above so many that they are not all here: what is below it is asked for next.)
+        if (self.len == most and isAround(element, self.elements[0])) return languageOf(element);
+        self.fill(element);
+        return self.of_each[self.len - 1];
     }
 
-    fn keep(self: *Languages, element: *const NodeBase, language: []const u8) void {
-        // (A deeper walk begins again: the next element's parent is the last kept.)
-        if (self.len == most) self.len = 0;
+    fn placeOf(self: *const Languages, element: *const NodeBase) ?usize {
+        var i = self.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.elements[i] == element) return i;
+        }
+        return null;
+    }
+
+    fn isAround(element: *const NodeBase, inner: *const NodeBase) bool {
+        var current = languageParent(inner);
+        while (current) |node| : (current = languageParent(node)) if (node == element) return true;
+        return false;
+    }
+
+    /// `element` and those above it, from the outermost on.
+    fn fill(self: *Languages, element: *NodeBase) void {
+        var depth: usize = 1;
+        var top = element;
+        while (languageParent(top)) |above| : (top = above) depth += 1;
+        const skipped = depth - @min(depth, most);
+        var current: ?*NodeBase = element;
+        var i = depth - skipped;
+        while (i > 0) : (current = languageParent(current.?)) {
+            i -= 1;
+            self.elements[i] = current.?;
+        }
+        self.len = 0;
+        const language = if (current) |above| languageOf(above) else documentLanguage(element);
+        for (self.elements[0 .. depth - skipped]) |one| {
+            const before = if (self.len == 0) language else self.of_each[self.len - 1];
+            self.of_each[self.len] = ownOf(one) orelse before;
+            self.len += 1;
+        }
+    }
+
+    /// `element`, in the last one.
+    fn keep(self: *Languages, element: *NodeBase) void {
         self.elements[self.len] = element;
-        self.of_each[self.len] = language;
+        self.of_each[self.len] = ownOf(element) orelse self.of_each[self.len - 1];
         self.len += 1;
+    }
+
+    fn ownOf(element: *NodeBase) ?[]const u8 {
+        return ownLanguage(dataOf(element) orelse return null);
     }
 };
 
@@ -3812,7 +3852,7 @@ const FirstWalk = struct {
 pub fn pseudoTargetMatches(wanted: []const u8, pseudo: *const selector.PseudoElementSelector, originating: *NodeBase) bool {
     const open = std.mem.indexOfScalar(u8, wanted, '(');
     const wanted_name = if (open) |i| wanted[0..i] else wanted;
-    if (!std.ascii.eqlIgnoreCase(wanted_name, pseudo.name)) return false;
+    if (!std.ascii.eqlIgnoreCase(wanted_name, pseudo.name)) return isOfNested(wanted_name, pseudo.name);
     const named = pseudo.isNamedViewTransition() or std.mem.eql(u8, pseudo.name, "highlight");
     if (!named) return true;
     // A named pseudo-element is always resolved for a name.
@@ -3820,7 +3860,7 @@ pub fn pseudoTargetMatches(wanted: []const u8, pseudo: *const selector.PseudoEle
     if (wanted.len < i + 2 or wanted[wanted.len - 1] != ')') return false;
     const argument = wanted[i + 1 .. wanted.len - 1];
     // View Transitions 1 §5.2.1: `*` matches every name, a <custom-ident>
-    // that name only; a highlight's name is always one.
+    // that name only, and `::highlight(*)` every highlight.
     if (pseudo.name_argument) |name| if (!std.mem.eql(u8, name, argument)) return false;
     // View Transitions 2 §10.4: the captured element's class list contains
     // every class - a list that exists only during a view transition.
@@ -3830,6 +3870,13 @@ pub fn pseudoTargetMatches(wanted: []const u8, pseudo: *const selector.PseudoEle
         return @import("style/hooks.zig").viewTransitionClasses(element, argument, pseudo.class_arguments);
     }
     return true;
+}
+
+/// Whether `name` is one of the two pseudo-elements that a rule for the marker of a ::before or an ::after names, `wanted`: `before::marker` (CSS Pseudo 4 4.1).
+/// Which rules are asked is the sheet's to say (sheet.zig `styledPseudoElementOf`): one for `::marker` alone is none of them.
+noinline fn isOfNested(wanted: []const u8, name: []const u8) bool {
+    const at = std.mem.indexOf(u8, wanted, "::") orelse return false;
+    return std.mem.eql(u8, wanted[0..at], name) or std.mem.eql(u8, wanted[at + 2 ..], name);
 }
 
 fn instanceOf(node: *NodeBase) ?*runtime.Instance {

@@ -14,6 +14,7 @@ const dom = @import("dom");
 const layout_reads = @import("layout_reads.zig");
 const scroll_snap = @import("scroll_snap.zig");
 const scrolling = @import("scrolling.zig");
+const sticky_scroll = @import("sticky_scroll.zig");
 
 const Instance = runtime.Instance;
 const Pseudo = dom.layout_source.Pseudo;
@@ -93,23 +94,38 @@ pub const Scroller = struct {
         // Where it would be with nothing scrolled, from the edge that what is in the container begins at.
         const around = if (self.is_page) 0 else self.sideOf(layout_reads.mapRect(self.source, .{}, .laid_out) orelse return null)[0] + corner;
         const unscrolled = from - around + self.position() + self.scrolledBetween(subject.element);
-        const start = if (self.from_end) port - unscrolled - size else unscrolled;
-        const inset = self.usedInsets(insets, port);
+        // And with nothing stuck.
+        var room: [sticky_scroll.most_stuck]sticky_scroll.Stuck = undefined;
+        const stuck = self.stuckAround(subject.element, &room);
+        const path: sticky_scroll.Path = .{ .from = unscrolled - sticky_scroll.movedAt(stuck, self.position()), .size = size, .stuck = stuck, .from_end = if (self.from_end) port else null };
 
         // "0% progress represents the latest position at which the start border edge of the element's principal box coincides with the end edge of its view progress
-        // visibility range", and so on.
-        const enters = start - (port - inset[1]);
-        const leaves = start + size - inset[0];
-        const inside = [2]f64{ @min(enters + size, leaves - size), @max(enters + size, leaves - size) };
+        // visibility range", and so on. By where it begins: its start edge at an edge of the range, or its end edge.
+        const inset = self.usedInsets(insets, port);
+        const at_start = inset[0];
+        const at_end = port - inset[1];
+        const enters = path.when(at_end, .latest);
+        const leaves = path.when(at_start - size, .earliest);
+        const inside = [2]f64{ @min(path.when(at_start, .earliest), path.when(at_end - size, .earliest)), @max(path.when(at_start, .latest), path.when(at_end - size, .latest)) };
         return .init(.{
             .cover = .{ enters, leaves },
             .contain = inside,
             .entry = .{ enters, inside[0] },
             .exit = .{ inside[1], leaves },
-            .entry_crossing = .{ enters, enters + size },
-            .exit_crossing = .{ leaves - size, leaves },
+            .entry_crossing = .{ enters, path.when(at_end - size, .earliest) },
+            .exit_crossing = .{ path.when(at_start, .latest), leaves },
             .scroll = .{ 0, most },
         });
+    }
+
+    /// The boxes that stick in this one and that `element` is, or is in, the outermost first, in `room`.
+    fn stuckAround(self: Scroller, element: *Instance, room: *[sticky_scroll.most_stuck]sticky_scroll.Stuck) []const sticky_scroll.Stuck {
+        const allocator = element.ctx.allocator;
+        const boxes = layout_reads.stickyBoxes(element, if (self.is_page) null else self.source, allocator) catch return &.{};
+        defer allocator.free(boxes);
+        const count = @min(boxes.len, room.len);
+        for (room[0..count], boxes[0..count]) |*out, *box| out.* = .of(box, self.axis);
+        return room[0..count];
     }
 
     /// How far the scroll containers between `element` and this one are scrolled along the axis, which moves `element` and no timeline.
@@ -170,4 +186,8 @@ fn placeOf(subject: Subject) ?platform.Rect {
 fn bounds(rects: []const platform.Rect) platform.Rect {
     const around = dom.client_rects.boundingRect(rects);
     return .{ .x = around.x, .y = around.y, .width = around.width, .height = around.height };
+}
+
+test {
+    _ = @import("sticky_scroll.zig");
 }

@@ -1,7 +1,7 @@
 //! `lander run`: takes finished changes all day, joins them, has the tree checked and moves
 //! main to exactly that commit (GitHub #2179).
 //!
-//!   lander run [--land] [--once] [--only=<change>]
+//!   lander run [--land] [--once] [--only=<change>,...]
 //!   lander wait <branch>
 //!   lander status
 //!
@@ -96,8 +96,8 @@ pub const Lander = struct {
     /// Whether it moves main.
     moves_main: bool,
     behind: bool = false,
-    /// The one change that it takes, with its own reverts; null: whatever is handed in.
-    only: ?[]const u8 = null,
+    /// The changes that it takes, with its own reverts; null: whatever is handed in.
+    only: ?[]const []const u8 = null,
     now: i64 = 0,
 
     pub const Step = enum { again, wait, idle };
@@ -244,7 +244,11 @@ pub const Lander = struct {
 
     fn begin(self: *Lander, arena: Allocator) !Step {
         const candidates = try self.waiting(arena);
-        if (candidates.len == 0 or !try self.mayBegin(arena)) return .idle;
+        // What rides with others is no reason to begin.
+        const wanted = for (candidates) |c| {
+            if (!c.rides) break true;
+        } else false;
+        if (!wanted or !try self.mayBegin(arena)) return .idle;
         const last = try self.read(arena, struct { number: u32 }, "last.json");
         const state: State = .{ .number = if (last) |l| l.number + 1 else 1, .round = .{ .main = "", .members = &.{} }, .candidates = &.{}, .began = self.now };
         return self.joinOn(arena, state, candidates, try self.standsOn(arena), most);
@@ -351,7 +355,7 @@ pub const Lander = struct {
             const paper = std.json.parseFromSliceLeaky(prove.Paper, arena, paper_text, .{ .ignore_unknown_fields = true }) catch continue;
             // The branch comes after its paper: it has moved since.
             if (!std.mem.eql(u8, paper.commit, commit)) continue;
-            if (self.only) |only| if (!paper.takes_out and !std.mem.eql(u8, only, change)) continue;
+            if (self.only) |only| if (!paper.takes_out and !isAmong(only, change)) continue;
             const checked = try std.process.run(arena, self.io, .{ .argv = try settings_.fill(arena, self.settings.message_check, &.{.{ "{file}", paper.message }}) });
             if (!checked.term.success()) {
                 try self.sendBack(arena, 0, change, commit, try std.fmt.allocPrint(arena, "its message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr }));
@@ -372,6 +376,7 @@ pub const Lander = struct {
                 .commit = commit,
                 .message = try Io.Dir.cwd().readFileAlloc(self.io, paper.message, arena, .limited(1 << 20)),
                 .handed_in = paper.at,
+                .rides = paper.rides,
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
             });
         }
@@ -413,6 +418,12 @@ pub const Lander = struct {
             if (!failed) return try std.fmt.allocPrint(arena, "{s} did not fail there: {s}\n", .{ name, red.log });
         }
         return if (red.tests.len == 0) try std.fmt.allocPrint(arena, "it names no failing test: {s}\n", .{red.log}) else null;
+    }
+
+    /// Whether this commit of main is a landing of its own, and not somebody's by hand.
+    pub fn hasLanded(self: *Lander, arena: Allocator, merge: []const u8) !bool {
+        for (try self.journal(arena)) |e| if (e.what == .landed and std.mem.eql(u8, e.text, merge)) return true;
+        return false;
     }
 
     // A round ends.
@@ -497,8 +508,7 @@ pub const Lander = struct {
         // A chance is told with its issue (chance.zig).
         for (notes) |n| if (n.kind != .chance) try self.tell(arena, .{ .at = self.now, .what = .note, .round = number, .commit = commit, .text = try std.fmt.allocPrint(arena, "{s}: {s}: {s}: {s}", .{ n.check, if (n.failure.names.len > 0) n.failure.names[0] else n.failure.step, switch (n.kind) {
             .chance => unreachable,
-            .there_before => "it failed before this round too",
-            .known => "it has an issue",
+            .known => "it ends its process or leaks now and then, and has an issue",
         }, n.log }) });
     }
 
@@ -652,6 +662,12 @@ fn isOfANight(tag: []const u8) bool {
     if (date.len != "2026-12-30".len) return false;
     for (date, "0000-00-00") |c, form| if (if (form == '-') c != '-' else !std.ascii.isDigit(c)) return false;
     return true;
+}
+
+fn isAmong(names: []const []const u8, name: []const u8) bool {
+    return for (names) |n| {
+        if (std.mem.eql(u8, n, name)) break true;
+    } else false;
 }
 
 fn hasLine(text: []const u8, line: []const u8) bool {
@@ -1093,9 +1109,10 @@ test "it can be told to take one change alone, and what takes a change out is al
     try d.init(arena, &tmp.sub_path, true);
     try d.handIn("one", "main", "src/a.zig", "1", 7);
     try d.handIn("small", "main", "src/b.zig", "2", 8);
-    d.lander.only = "small";
+    try d.handIn("other", "main", "src/c.zig", "2", 9);
+    d.lander.only = &.{ "small", "other" };
     try d.work();
-    try testing.expectEqualStrings("began\nround_green\nlanded small\n", try d.told());
+    try testing.expectEqualStrings("began\nround_green\nlanded small\nlanded other\n", try d.told());
     try d.world.change("take-out-small-1234567", "main", "src/b.zig", "3", 9);
     const c = d.world.candidates.getLast();
     const message = try std.fmt.allocPrint(arena, "{s}/out.message", .{d.settings.ready});
@@ -1107,6 +1124,27 @@ test "it can be told to take one change alone, and what takes a change out is al
     d.lander.only = null;
     try d.work();
     try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
+}
+
+test "what rides with others begins no round of its own, and lands with the next one" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    try d.world.change("list", "main", "tools/wpt_generation_hosts.txt", "a line", 7);
+    const c = d.world.candidates.getLast();
+    const message = try std.fmt.allocPrint(arena, "{s}/list.message", .{d.settings.ready});
+    try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = message, .data = "Merge list (Refs #1): x\n" });
+    try prove.writePaper(arena, testing.io, d.world.repository.git, &d.settings, .{ .change = c.change, .branch = c.branch, .commit = c.commit, .message = message, .at = 7, .no_red = "x", .rides = true });
+    try d.world.repository.do(&.{ "switch", "-q", "main" });
+    try d.work();
+    try testing.expectEqualStrings("", try d.told());
+    try d.handIn("one", "main", "src/a.zig", "1", 8);
+    try d.work();
+    try testing.expectEqualStrings("began\nround_green\nlanded list\nlanded one\n", try d.told());
 }
 
 test "main moves over a checkout that somebody works in, but not over what the landing changes too" {

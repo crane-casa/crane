@@ -11,7 +11,7 @@ const window = @import("html").window;
 fn expect(width: f64, height: f64, tag: ?[]const u8, want: []const u8) !void {
     if (comptime !@hasDecl(window, "viewport_tag")) return error.TestExpectedAViewportTag;
     const read: window.viewport_tag.Tag = if (tag) |content| .parse(content) else .{};
-    const got = read.layout(.{ .width = width, .height = height });
+    const got = read.layout(.{ .width = width, .height = height }, 0);
     var buffer: [96]u8 = undefined;
     const text = try std.fmt.bufPrint(&buffer, "{d} {d} at {d:.3}", .{ @floor(got.width), @floor(got.height), got.scale });
     errdefer std.debug.print("{d}x{d}, {s}\n", .{ width, height, tag orelse "no tag" });

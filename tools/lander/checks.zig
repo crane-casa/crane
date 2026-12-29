@@ -168,6 +168,26 @@ test "the tests of the tools stand in front of a change of theirs, and behind ma
     try testing.expectEqual(11, behind);
 }
 
+test "what somebody types who builds Crane from source on a Mac is compiled there" {
+    // The release is built in parts, and a build in one piece meets the types in another order (GitHub #2185).
+    for (table) |c| {
+        if (std.mem.startsWith(u8, c.command, "zig build crane -Doptimize=ReleaseSafe ")) return testing.expect(c.system == .macos and c.stands == .behind and std.meta.activeTag(c.when) == .always);
+    }
+    return error.NobodyBuildsIt;
+}
+
+test "a Crane that has every page in its one process is tested behind main" {
+    // iOS and a program that Crane is built into have that one (GitHub #2149), and no lane's own checks do.
+    var found: usize = 0;
+    for (table) |c| if (std.mem.find(u8, c.command, " -Dplatform-without=page_processes ") != null) {
+        try testing.expect(std.mem.startsWith(u8, c.command, "zig build test ") and c.stands == .behind and c.when == .always);
+        // A test that does not compile there has no name: who is asked again compiles them all.
+        try testing.expect(std.mem.startsWith(u8, c.retry.?, "zig build check-tests -Dplatform-without=page_processes "));
+        found += 1;
+    };
+    try testing.expectEqual(1, found);
+}
+
 test "a check is asked where it has something to do" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

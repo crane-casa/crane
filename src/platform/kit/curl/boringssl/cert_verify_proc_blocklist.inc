@@ -1,6 +1,6 @@
 // Crane (GitHub #1609): Chromium's net/cert/cert_verify_proc_blocklist.inc as its
 // main branch had it on December 26, 2026 (c80ad2f090de23cbc87c75d9ad13642e3e626717),
-// unchanged from the next line on; Chrome 157 and 160 ship the same. verify.cc has
+// unchanged from the next line on (THIRD_PARTY_NOTICES.md); Chrome 157 and 160 ship the same. verify.cc has
 // what asks it, and docs/releasing.md when it is read anew.
 // Copyright 2016 The Chromium Authors
 // Use of this source code is governed by a BSD-style license that can be

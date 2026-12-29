@@ -79,6 +79,9 @@ pub const Status = enum {
 pub const RunResult = struct {
     status: Status,
     ns: u64 = 0,
+    /// What the process retired from the test's start to its end; null where
+    /// nothing counts it (instructions.zig).
+    instructions: ?u64 = null,
     /// The test's stderr (or the crash report), allocated with the
     /// scheduler's `gpa`; the scheduler frees it.
     output: []u8 = &.{},
@@ -183,6 +186,7 @@ pub const TestRecord = struct {
     first: Status = .pass,
     ran: bool = false,
     ns: u64 = 0,
+    instructions: ?u64 = null,
     /// What the test printed (its first run).
     output: []u8 = &.{},
     /// Why the launcher could not run it, when a run ended
@@ -387,6 +391,7 @@ pub const Run = struct {
                 rec.ran = true;
                 rec.first = res.status;
                 rec.ns = res.ns;
+                rec.instructions = res.instructions;
                 if (res.status == .launcher_error) rec.cause = res.output else rec.output = res.output;
                 rec.process_start = process_start;
             }

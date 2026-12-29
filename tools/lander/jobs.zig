@@ -160,6 +160,14 @@ pub const Local = struct {
         }
     }
 
+    /// Forgets that a job failed, so that whoever asks for it next has it done anew. False when it did not fail.
+    pub fn forget(self: *Local, arena: Allocator, commit: []const u8, name: []const u8) !bool {
+        const path = try self.logPath(arena, .{ .name = name, .commit = commit, .checkout = "", .place = "", .command = "" });
+        if (((try self.ended(arena, path)) orelse return false) == 0) return false;
+        for ([_][]const u8{ ".end", ".pid" }) |suffix| try Io.Dir.cwd().deleteFile(self.io, try std.mem.concat(arena, u8, &.{ path, suffix }));
+        return true;
+    }
+
     fn ended(self: *Local, arena: Allocator, path: []const u8) !?u8 {
         const text = (try self.read(arena, try std.mem.concat(arena, u8, &.{ path, ".end" }))) orelse return null;
         return std.fmt.parseInt(u8, std.mem.trim(u8, text, " \n"), 10) catch null;
@@ -192,7 +200,7 @@ pub const Fake = struct {
     started: std.ArrayList(Ask) = .empty,
     /// The commits of which a job runs still.
     running: []const []const u8 = &.{},
-    /// The names of jobs that do not come to an end.
+    /// The names of jobs that do not come to an end, or `name@commit` as in `ends`.
     slow: []const []const u8 = &.{},
     /// The commits whose jobs were ended.
     ended: std.ArrayList([]const u8) = .empty,
@@ -201,8 +209,10 @@ pub const Fake = struct {
     /// `{commit}` in a log is the job's commit.
     pub const End = struct { name: []const u8, exit: u8 = 0, log: []const u8 = passed };
 
-    /// What a job says that nothing is told of: it ran, and three tests passed.
-    pub const passed = "crane-remote: tree {commit} clean\ntest_launcher: x: seed 0x1, batch 1: PASS 3 SKIP 0 FAIL 0; wall 1 s\ncrane-remote: exit 0 at 3:51 PM ET 2026-12-28\n";
+    const ran = "test_launcher: x: seed 0x1, batch 1: PASS 3 SKIP 0 FAIL 0; wall 1 s\n";
+
+    /// What a job says that nothing is told of: it ran three times, and three tests passed.
+    pub const passed = "crane-remote: tree {commit} clean\n" ++ ran ++ ran ++ ran ++ "crane-remote: exit 0 at 3:51 PM ET 2026-12-28\n";
 
     pub fn jobs(self: *Fake) Jobs {
         return .{ .context = self, .start_ = start, .state_ = state, .log_ = log, .busy_ = busy, .end_ = end };
@@ -237,7 +247,10 @@ pub const Fake = struct {
         const self: *Fake = @ptrCast(@alignCast(context));
         for (self.started.items) |s| {
             if (!std.mem.eql(u8, s.name, ask.name) or !std.mem.eql(u8, s.commit, ask.commit)) continue;
-            for (self.slow) |name| if (std.mem.eql(u8, name, ask.name)) return .running;
+            for (self.slow) |name| {
+                const at = std.mem.findScalarLast(u8, name, '@') orelse name.len;
+                if (std.mem.eql(u8, name[0..at], ask.name) and (at == name.len or std.mem.startsWith(u8, ask.commit, name[at + 1 ..]))) return .running;
+            }
             return .{ .ended = self.endOf(ask).exit };
         }
         return .absent;
@@ -315,6 +328,11 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "checkout/go", .data = "" });
     try testing.expectEqual(3, try waitFor(arena, jobs, ask));
 
+    // It can be asked for anew when it failed, and only then.
+    try testing.expect(try second.forget(arena, ask.commit, ask.name));
+    try testing.expectEqual(State.absent, try jobs.state(arena, ask));
+    try testing.expect(!try second.forget(arena, ask.commit, ask.name));
+
     // One that may go elsewhere says so.
     var elsewhere = ask;
     elsewhere.name = "elsewhere";
@@ -323,6 +341,7 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     try jobs.start(arena, elsewhere);
     try testing.expectEqual(0, try waitFor(arena, jobs, elsewhere));
     try testing.expectEqualStrings("macos 7 x-1 own=0\n", try jobs.log(arena, elsewhere));
+    try testing.expect(!try second.forget(arena, elsewhere.commit, elsewhere.name));
 
     // A program of this machine says the same of itself as a job elsewhere.
     var here_ask = ask;

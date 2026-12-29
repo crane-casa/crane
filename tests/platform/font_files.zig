@@ -60,6 +60,9 @@ pub const Bytes = struct {
     }
 };
 
+/// Where a variable font says how much wider a glyph is.
+pub const Said = enum { nowhere, in_hvar, in_gvar };
+
 /// Some tables, and the bytes that a test made for them: all of it is freed at once.
 pub const Font = struct {
     arena: std.heap.ArenaAllocator,
@@ -90,6 +93,40 @@ pub const Font = struct {
             return;
         };
         try self.tables.append(self.arena.allocator(), .{ .tag = tag.*, .data = own });
+    }
+
+    /// An axis of weights from 100 over 400 to 900, at the end of which glyph `i` is `more[i]` units wider.
+    pub fn setWeights(font: *Font, said: Said, more: []const u8) !void {
+        if (said == .nowhere) return;
+        var fvar = font.bytes();
+        for ([_]u16{ 1, 0, 16, 2, 1, 20, 0, 8 }) |value| try fvar.u16_(value);
+        try fvar.all("wght");
+        for ([_]u32{ 100, 400, 900 }) |weight| try fvar.u32_(weight << 16);
+        try fvar.u32_(0);
+        try font.set("fvar", fvar.list.items);
+        var out = font.bytes();
+        if (said == .in_hvar) {
+            for ([_]u32{ 0x00010000, 20, 0, 0, 0 }) |value| try out.u32_(value);
+            try out.u16_(1);
+            try out.u32_(12);
+            try out.u16_(1);
+            try out.u32_(12 + 4 + 6);
+            // One region: all of what is heavier than 400. A row of it for each glyph.
+            for ([_]u16{ 1, 1, 0, 0x4000, 0x4000, @intCast(more.len), 0, 1, 0 }) |value| try out.u16_(value);
+            try out.all(more);
+            return font.set("HVAR", out.list.items);
+        }
+        const data_at = 20 + 4 * (@as(u32, @intCast(more.len)) + 1);
+        for ([_]u16{ 1, 0, 1, 0 }) |value| try out.u16_(value);
+        try out.u32_(data_at);
+        try out.u16_(@intCast(more.len));
+        try out.u16_(1);
+        try out.u32_(data_at);
+        const size = 18;
+        for (0..more.len + 1) |glyph| try out.u32_(@intCast(size * glyph));
+        // Of each its second phantom point, which is the end of its line.
+        for (more) |own| try out.all(&[size]u8{ 0, 1, 0, 10, 0, 8, 0xA0, 0, 0x40, 0, 1, 0x80, 0, 1, 0x40, 0, own, 0x80 });
+        try font.set("gvar", out.list.items);
     }
 
     /// The smallest font that holds `glyphs`, whose data is what each of them is: 1000 units an em, one advance for all, no character and no name.

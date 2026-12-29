@@ -586,6 +586,10 @@ pub const BrowsingContext = struct {
     /// queued. `window.closed` is true from here.
     is_closing: bool = false,
 
+    /// Of a tab whose page was asked whether it may go, and whose user let it stay: when it was asked, the last time (the monotonic
+    /// clock, ns). Who had asked for its end before that has their answer (BrowserHost.abortTabEnd; GitHub #2240). 0: never.
+    stayed_ns: u64 = 0,
+
     /// HTML "is created by web content" of its traversable: made by "the
     /// rules for choosing a navigable" for a new top-level traversable -
     /// window.open(), or a link's or form's target - not by the host.
@@ -693,13 +697,17 @@ pub const BrowsingContext = struct {
     /// The style reads that took `kept_media`: counted in Debug only, for the
     /// tests that see the fast path engage; no product code reads it.
     kept_media_reads: if (@import("builtin").mode == .debug) u64 else void = if (@import("builtin").mode == .debug) 0 else {},
-    /// A navigable on its initial about:blank whose main world a host
-    /// (CDP's Runtime) has not announced yet: the first script to reach a
-    /// child's Window - its container's contentWindow/contentDocument, window[i],
-    /// a named frame, window.open by its name - announces it
-    /// (`touchedByScript`), and whatever first asks for the realm of a tab's
-    /// (engine.WindowRealmOptions.waits).
+    /// A navigable whose main world a host's inspector (CDP's Runtime) does not
+    /// know yet: a child's on its initial about:blank, which the first script to
+    /// reach its Window makes known - its container's contentWindow or
+    /// contentDocument, window[i], a named frame, window.open by its name
+    /// (`touchedByScript`) - and any whose realm waits for the engine, which
+    /// whatever first asks for that does (engine.WindowRealmOptions.waits).
     inspector_pending: bool = false,
+    /// Of these the first: nobody has been told of the initial about:blank that a
+    /// child navigable shows. Most go on to a page, and that document is one that
+    /// nobody sees.
+    inspector_unheard: bool = false,
     /// What a host's document-start scripts are to be told of a child
     /// navigable's initial about:blank, while they wait for a script to reach
     /// its Window or for its load to end there: most frames are on their way
@@ -1336,11 +1344,18 @@ pub const BrowsingContext = struct {
     /// (`waiting_start`), which come after it: Blink makes the main world's
     /// context then, tells the inspector of it, and runs them.
     pub fn touchedByScript(self: *BrowsingContext) void {
-        if (self.inspector_pending) {
-            self.inspector_pending = false;
-            if (self.navigables) |list| if (list.frame_touched) |hook| hook.touched(hook.context, self.id);
-        }
+        self.contextMade();
         self.startWaitingDocument();
+    }
+
+    /// The engine's half of the realm that this navigable shows is made, whoever asked: a
+    /// host that waits to announce its context does. The host's scripts for a new document
+    /// are not run here: it may be on its way in still.
+    pub fn contextMade(self: *BrowsingContext) void {
+        if (!self.inspector_pending) return;
+        self.inspector_pending = false;
+        self.inspector_unheard = false;
+        if (self.navigables) |list| if (list.frame_touched) |hook| hook.touched(hook.context, self.id);
     }
 
     /// Run the host's document-start scripts that wait for the initial

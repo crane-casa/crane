@@ -16,6 +16,7 @@ extern fn crane_c_case_browser_focus_mode_active_tab(why: [*]u8, len: usize) c_i
 extern fn crane_c_case_browser_color_scheme(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_older_options_struct(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_js_memory_limit_crashes(why: [*]u8, len: usize) c_int;
+extern fn crane_c_case_browser_crashes_where_it_is_asked_to(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_disable_back_forward_cache(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_back_forward_cache_size(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_browser_back_forward_cache_ttl(why: [*]u8, len: usize) c_int;
@@ -72,6 +73,10 @@ test "an older embedder's shorter options struct: the fields past struct_size ke
 
 test "js_memory_limit: a page past it crashes its Browser, heard once as CRANE_EVENT_CRASHED; another Browser runs on" {
     try run(&crane_c_case_browser_js_memory_limit_crashes);
+}
+
+test "a page that its host sends to chrome://crash crashes its Browser, and the event says that it was asked to; the page's own script does not get there (GitHub #1308)" {
+    try run(&crane_c_case_browser_crashes_where_it_is_asked_to);
 }
 
 test "disable_back_forward_cache: no page is kept, a traversal back loads it again, and says why: masked (GitHub #591)" {

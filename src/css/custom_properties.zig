@@ -262,7 +262,7 @@ const ReadValue = struct {
     source: []const u8,
     /// `cssWideKeyword` of it.
     css_wide: ?values.CssWide = null,
-    /// rules.isDeclarationValue of it.
+    /// rules.isDeclarationValue of the whole text, the white space around it too.
     is_value: bool = true,
     /// substitution.mentionsFunction of it.
     substitutes: bool = false,
@@ -345,7 +345,9 @@ const ReadValue = struct {
 
     fn check(self: ReadValue, text: []const u8) void {
         const source = substitution.originalText(text);
-        const is_value = @import("rules.zig").isDeclarationValue(source);
+        // Of all the text: a string that a line's end breaks off is one again
+        // where that end is cut away (GitHub #2255).
+        const is_value = @import("rules.zig").isDeclarationValue(text);
         const css_wide = cssWideKeyword(source);
         // What an invalid value holds nobody asks.
         const same = std.mem.eql(u8, self.source, source) and self.css_wide == css_wide and (css_wide != null or
@@ -593,7 +595,11 @@ pub const CustomProperties = struct {
 
     pub fn release(self: *CustomProperties) void {
         self.refs -= 1;
-        if (self.refs != 0) return;
+        if (self.refs == 0) self.end();
+    }
+
+    // noinline: most releases leave another holder, and ended in line the function saves every register for each of them.
+    noinline fn end(self: *CustomProperties) void {
         self.allocator.free(self.indexed());
         releaseEntries(self.allocator, self.entries);
         if (self.parent) |p| p.release();

@@ -64,3 +64,15 @@ test "fails on its third run in a process" {
     runs_in_process += 1;
     if (runs_in_process == 3) return error.ThirdRunInThisProcess;
 }
+
+fn takeTenMillion() void {
+    // Two instructions a round at the least: the word is written and the round counted.
+    for (0..5_000_000) |i| std.mem.doNotOptimizeAway(i);
+}
+
+// What the launcher counts for a test (instructions.zig): its thread's work and that of the threads that it starts.
+test "takes twenty million instructions, on two threads" {
+    const thread = try std.Thread.spawn(.{}, takeTenMillion, .{});
+    takeTenMillion();
+    thread.join();
+}

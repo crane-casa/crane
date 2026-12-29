@@ -211,7 +211,7 @@ pub const InputState = struct {
 
     /// How many presses there have been at that place, with this one: UI Events' `detail` and Pointer Events' "number of consecutive clicks of
     /// a pointing device button within a specific time", which is the device's to count - and WebDriver, which leaves the press itself to the
-    /// implementation, is the device. The rule is chromedriver's (chrome/test/chromedriver/window_commands.cc GetMouseClickCount): the same
+    /// implementation, is the device. The rule is chromedriver's (chrome/test/chromedriver/window_commands.cc GetMouseClickCount, BSD-3-Clause: THIRD_PARTY_NOTICES.md): the same
     /// button, 2 pixels away at most, 500 ms after the last press at most. Gecko's (remote/shared/webdriver/Actions.sys.mjs ClickTracker) begins
     /// anew with each move, which a hand that trembles makes too, and WebKit's (WebAutomationSession::updateClickCount) knows the left button
     /// alone. Each command begins anew (`beginActions`).

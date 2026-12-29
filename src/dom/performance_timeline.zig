@@ -407,14 +407,18 @@ pub const Buffer = struct {
 /// (GitHub #1460). So a window where no observer asks for the kind keeps the record, and the object is made when somebody asks for what
 /// was before (`makeObjects`). Blink has a WindowPerformance make every entry as it comes; it has few, for a page's other sites have other
 /// processes.
+///
+/// So is a resource's: a page has one for each picture, sheet and script that it fetched, and most pages never read them (GitHub #1981).
 pub const Record = union(enum) {
     long_task: long_tasks.Task,
     long_frame: *LongFrame,
+    resource: *ResourceTiming,
 
     fn entryType(self: Record) EntryType {
         return switch (self) {
             .long_task => .longtask,
             .long_frame => .@"long-animation-frame",
+            .resource => .resource,
         };
     }
 
@@ -422,6 +426,7 @@ pub const Record = union(enum) {
         return switch (self.*) {
             .long_task => |*task| createLongTask(realm, task),
             .long_frame => |record| createLongAnimationFrame(realm, &record.frame),
+            .resource => |timing| (hooks.read().resource_timings orelse return error.NotSupported).create(realm, timing),
         };
     }
 
@@ -431,6 +436,11 @@ pub const Record = union(enum) {
             .long_frame => |record| {
                 record.frame.deinit(record.allocator);
                 record.allocator.destroy(record);
+            },
+            .resource => |timing| {
+                const allocator = timing.allocator;
+                timing.deinit();
+                allocator.destroy(timing);
             },
         }
     }
@@ -500,6 +510,8 @@ pub const Timeline = struct {
     /// The associated Document's navigation timing entry, while it has one
     /// (kept by the navigation buffer). Read by `navigationEntryIn`.
     navigation_entry: ?*Instance = null,
+    /// What kind of navigation made the document.
+    navigation_type: NavigationType = .navigate,
     /// The same with no object: nobody has asked for it.
     unasked_navigation: ?Navigation = null,
     /// The navigation entry's resource timing while its response's body is
@@ -765,7 +777,13 @@ fn sortChronologically(items: []*Instance) void {
 /// `entry_name` (null: every entry) - clearMarks(), clearMeasures(),
 /// clearResourceTimings(). The timeline stops keeping them.
 pub fn clearEntries(timeline: *Timeline, entry_type: EntryType, entry_name: ?[]const u8) void {
-    const entries = &timeline.buffers.getPtr(entry_type).entries.kept;
+    const buffer = timeline.buffers.getPtr(entry_type);
+    // Those with no object: a mark and a measure, which a name is given for, have one from the start.
+    if (entry_name == null) {
+        for (buffer.unasked.items) |*unasked| unasked.record.deinit();
+        buffer.unasked.clearRetainingCapacity();
+    }
+    const entries = &buffer.entries.kept;
     var left: usize = 0;
     for (entries.items) |kept| {
         const matches = if (entry_name) |wanted| blk: {
@@ -1571,11 +1589,8 @@ pub const GuardedTimingReporter = struct {
         self.decision = if (report) .report else .drop;
         var held = self.held orelse return;
         self.held = null;
-        defer held.deinit();
-        if (!report or !self.global.isLive()) return;
-        const realm = self.global.instance.ctx;
-        if (!realm.hasEngine()) return;
-        markResourceTiming(realm, &held) catch {};
+        if (!report or !self.global.isLive() or !self.global.instance.ctx.hasEngine()) return held.deinit();
+        markResourceTiming(self.global.instance.ctx, held) catch {};
     }
 
     /// Drop a report no decision took.
@@ -1613,16 +1628,9 @@ pub const GuardedTimingReporter = struct {
 pub fn markIframeFallbackTiming(realm: runtime.Context, url: []const u8, start_time: f64) !void {
     const end_time = now(realm) orelse return;
     const allocator = realm.allocator;
-    const owned_url = try allocator.dupe(u8, url);
-    errdefer allocator.free(owned_url);
-    const protocol = try allocator.alloc(u8, 0);
-    errdefer allocator.free(protocol);
-    const content_type = try allocator.alloc(u8, 0);
-    errdefer allocator.free(content_type);
-    const content_encoding = try allocator.alloc(u8, 0);
-    var timing: ResourceTiming = .{
+    try markResourceTiming(realm, .{
         .allocator = allocator,
-        .url = owned_url,
+        .url = try allocator.dupe(u8, url),
         .initiator_type = "iframe",
         .delivery_type = "",
         .cache_mode = .none,
@@ -1650,14 +1658,12 @@ pub fn markIframeFallbackTiming(realm: runtime.Context, url: []const u8, start_t
         .final_response_headers_start = 0,
         .first_interim_response_start = 0,
         .response_end = end_time,
-        .next_hop_protocol = protocol,
+        .next_hop_protocol = &.{},
         .encoded_body_size = 0,
         .decoded_body_size = 0,
-        .content_type = content_type,
-        .content_encoding = content_encoding,
-    };
-    defer timing.deinit();
-    try markResourceTiming(realm, &timing);
+        .content_type = &.{},
+        .content_encoding = &.{},
+    });
 }
 
 /// Fetch "report timing" for the request's client's `global` (the
@@ -1680,18 +1686,32 @@ fn reportResourceTiming(context: *anyopaque, report: *const fetch.internal.Timin
 /// takes nothing.
 fn reportResourceTimingFor(global: *Instance, report: *const fetch.internal.TimingReport) void {
     if (!global.ctx.hasEngine()) return;
-    var timing = ResourceTiming.fromReport(global.ctx.allocator, report, FetchTimestampConverter{ .realm = global.ctx }) catch return;
-    defer timing.deinit();
-    markResourceTiming(global.ctx, &timing) catch {};
+    const timing = ResourceTiming.fromReport(global.ctx.allocator, report, FetchTimestampConverter{ .realm = global.ctx }) catch return;
+    markResourceTiming(global.ctx, timing) catch {};
 }
 
 /// Resource Timing 4 "mark resource timing" for `realm`'s global, given
-/// what "setup the resource timing entry" sets.
-pub fn markResourceTiming(realm: runtime.Context, timing: *const ResourceTiming) !void {
-    const timeline = timelineOf(realm) orelse return;
+/// what "setup the resource timing entry" sets, which this TAKES.
+pub fn markResourceTiming(realm: runtime.Context, taken: ResourceTiming) !void {
+    var timing = taken;
+    const timeline = timelineOf(realm) orelse return timing.deinit();
+    // No observer hears of it now, and there is room for it: what the entry is made of
+    // is kept, with what queueing it gives it, and the entry is made when somebody asks
+    // for those there are (`makeObjects`).
+    if (!timeline.isObserved(.resource) and canAddResourceTimingEntry(timeline) and !timeline.resource.full_event_pending) {
+        const buffer = timeline.buffers.getPtr(.resource);
+        errdefer timing.deinit();
+        try buffer.unasked.ensureUnusedCapacity(timeline.allocator, 1);
+        const kept = try timing.allocator.create(ResourceTiming);
+        kept.* = timing;
+        buffer.unasked.appendAssumeCapacity(.{ .record = .{ .resource = kept }, .id = timeline.generateId(), .navigation_id = timeline.most_recent_navigation_id });
+        timeline.resource.current_size += 1;
+        return;
+    }
+    defer timing.deinit();
     const impl = hooks.read().resource_timings orelse return error.NotSupported;
     // 1-2. A new PerformanceResourceTiming in global's realm, set up.
-    const entry = try impl.create(realm, timing);
+    const entry = try impl.create(realm, &timing);
     const generation = runtime.SlabAllocator.generationOf(entry);
     // An entry no buffer and no observer kept is the caller's to free.
     defer entry.releaseIfUnwrapped(generation);
@@ -1787,6 +1807,14 @@ fn markNow(realm: runtime.Context) ?f64 {
 pub fn loadTimingOf(realm: runtime.Context) ?*const LoadTimingInfo {
     const timeline = timelineOf(realm) orelse return null;
     return &timeline.load_timing;
+}
+
+/// What kind of navigation made `realm`'s global's associated Document: an
+/// initial about:blank's is "navigate", and so is a document's that no
+/// navigation made.
+pub fn navigationTypeOf(realm: runtime.Context) NavigationType {
+    const timeline = timelineOf(realm) orelse return .navigate;
+    return timeline.navigation_type;
 }
 
 /// The navigation timing entry of `realm`'s global's associated Document,
@@ -1895,6 +1923,7 @@ pub fn createNavigationTimingEntry(realm: runtime.Context, record: NavigationRec
     // A new document: a new load timing info, made with readiness
     // "loading"; only the current document's entry is in the timeline.
     timeline.load_timing = .{ .dom_loading = markNow(realm) orelse 0 };
+    timeline.navigation_type = record.navigation_type;
     if (timeline.navigation_entry) |previous| {
         timeline.buffers.getPtr(.navigation).entries.remove(previous);
         timeline.navigation_entry = null;

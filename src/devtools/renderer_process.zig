@@ -47,9 +47,23 @@ const Line = messages.Line;
 
 const log = std.log.scoped(.devtools);
 
-/// What the process exits with where its Browser crashed (its pages' memory limit,
-/// Browser.crashed). The browser reads no more than that it ended.
+/// What the process exits with where its Browser crashed at its pages' memory limit
+/// (Browser.crashed). Where somebody asked for the crash it is a few more (`exitOf`). The
+/// browser reads no more than that it ended.
 pub const crashed_exit: u8 = 70;
+
+const CrashReason = browser_side.CrashKeep.CrashReason;
+
+fn exitOf(reason: CrashReason) u8 {
+    return crashed_exit + @as(u8, @backingInt(reason));
+}
+
+/// Why its Browser crashed, by the status that a page's process exits with; null: it did not.
+pub fn crashOf(status: i32) ?CrashReason {
+    return for (std.enums.values(CrashReason)) |reason| {
+        if (status == exitOf(reason)) break reason;
+    } else null;
+}
 
 /// What the reading thread answers itself, as the devtools thread does in one process: the
 /// page's thread may stand in what it is about.
@@ -58,14 +72,22 @@ const AtOnce = struct {
     pub const IO = @import("domains/io.zig");
 };
 
-/// The argument that a page's process is started with (remote_renderer.Program), its only one.
+/// The argument that a page's process is started with (remote_renderer.Program), its first one.
 pub const argument = "--type=page";
+/// Behind it, where no font of this machine is to be asked for a letter (browser process.zig Options.system_fonts): it is said to a process as it starts.
+pub const without_system_fonts = "--no-system-fonts";
+
+/// All of its arguments.
+pub fn argumentsOf(system_fonts: bool) []const []const u8 {
+    return if (system_fonts) &.{argument} else &.{ argument, without_system_fonts };
+}
 
 /// The program's part in a page's process.
 pub const Hooks = struct {
     /// `host` runs, and no page is there yet. `tells`: the browser writes what its pages log
     /// (ServerOptions.log), and is told it, as the program would write it.
     started: ?*const fn (host: *host_bridge.BrowserHost, tells: ?LogSink) void = null,
+    system_fonts: bool = true,
 };
 
 /// Where a page's process says what its pages log.
@@ -81,9 +103,12 @@ pub const LogSink = struct {
 pub fn main(allocator: Allocator, hooks: Hooks) !noreturn {
     const inherited = try platform.inheritedPageChannel();
     const copier: ?platform.PageChannel = if (inherited.copier.handle >= 0) inherited.copier else null;
-    if (copier != null) @import("engine").holdThreads();
+    if (copier != null) {
+        @import("engine").holdThreads();
+        browser.memory_release.holdThreads(true);
+    }
     // The engine and the hooks, before anybody has said which page it will be.
-    _ = try browser.Process.init(.{ .has_network = false, .agents_end_together = true, .most_engine_threads = host_bridge.RendererPool.engine_threads });
+    _ = try browser.Process.init(.{ .has_network = false, .system_fonts = hooks.system_fonts, .agents_end_together = true, .most_engine_threads = host_bridge.RendererPool.engine_threads });
     try live(allocator, inherited.channel, true, hooks, copier);
     platform.endProcess(0);
 }
@@ -118,6 +143,8 @@ const RendererProcess = struct {
     hooks: Hooks,
     /// Where it is asked for copies, until it is one.
     copier: ?platform.PageChannel,
+    /// It is a copy, and has heard nothing yet.
+    is_new_copy: bool = false,
     /// What its Browser asks for what the pages of a browser context share.
     away: browser.shared_state.Away,
     /// What the first message said, for the process's life.
@@ -183,6 +210,11 @@ const RendererProcess = struct {
         const bytes = try arena.dupe(u8, message.bytes);
         const done = switch (try ipc.wire.decode(bytes, arena, messages.ToProcess)) {
             .prepare => |p| prepared: {
+                // It has done it: that is said for the process that would be started where there is no copy (remote_renderer.Started.new).
+                if (self.is_new_copy) {
+                    self.is_new_copy = false;
+                    break :prepared {};
+                }
                 if (self.host != null) return error.Malformed;
                 if (!std.mem.eql(u8, p.build, messages.build_id)) {
                     log.err("this program is {s} and its browser {s}: it was replaced while the browser ran", .{ messages.build_id, p.build });
@@ -215,7 +247,8 @@ const RendererProcess = struct {
     // its channel and stands still but for this: its reading thread waits to be asked, and its Browser's
     // thread makes the copy, for a copy has the one thread that makes it, and the engine and all that is
     // the Browser's belong to that one. Nothing of theirs is under way then, and no lock is held: the
-    // engine has no thread (`engine.holdThreads`), and the reading thread waits for this one (`copying_threads`).
+    // engine has no thread (`engine.holdThreads`), nor what gives the allocator's free memory back
+    // (`memory_release.holdThreads`), and the reading thread waits for this one (`copying_threads`).
 
     /// The Browser's and the reading one. With any other there is no copy.
     const copying_threads = 2;
@@ -238,11 +271,14 @@ const RendererProcess = struct {
         fn run(context: ?*anyopaque, b: *host_bridge.Browser) void {
             const self: *Copy = @ptrCast(@alignCast(context.?));
             const process = self.process;
-            const is_copy = platform.copyThisProcess(process.copier.?, self.stream, copying_threads) catch |err| return log.warn("a page's process could not be copied: {t}", .{err});
+            // (Who asked for the copy is told why there is none, and says so.)
+            const is_copy = platform.copyThisProcess(process.copier.?, self.stream, copying_threads) catch return;
             if (!is_copy) return;
             // From here on this is a page's process as any other, prepared, with one thread. Its channel is where the
             // other's was.
             process.copier = null;
+            process.is_new_copy = true;
+            browser.memory_release.holdThreads(false);
             if (!@import("engine").agentCopied(b.agent.?)) invariant.fail(@src(), "the process that is copied has drawn at random, and every copy would draw the same");
             _ = platform.spawnThread(.{ .name = .from("crane-page") }, readOn, process) catch platform.endProcess(1);
         }
@@ -378,6 +414,7 @@ const RendererProcess = struct {
             .marker => |m| try Marker.post(self, host, m.tab, m.number),
             .abort_script => |its| host_bridge.abortTabScript(host, its.tab, its.document),
             .renew_abort => |tab| _ = host_bridge.renewTabAbort(host, tab),
+            .abort_end => |its| host_bridge.abortTabEnd(host, its.tab, its.page_has_ms, its.since_ns),
             .answer_dialog => |d| _ = host_bridge.answerUserPrompt(host, d.tab, d.accept, d.text),
 
             .window => |w| try self.window(side, w.answer, w.tab, w.window_id, w.what),
@@ -691,7 +728,7 @@ const RendererProcess = struct {
                 self.tell(.{ .download = .{ .guid = told.guid[0..36].*, .navigable = told.navigable, .tab = told.tab, .url = told.url, .suggested_filename = told.suggested_filename, .state = told.state, .received = told.received, .total = told.total, .refused = told.refused } });
             },
             .crashed => |keep| {
-                if (self.own_process) platform.endProcess(crashed_exit);
+                if (self.own_process) platform.endProcess(exitOf(if (keep) |its| its.reason else .out_of_memory));
                 if (keep) |k| k.destroy();
                 self.channel.close();
             },

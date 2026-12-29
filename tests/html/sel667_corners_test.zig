@@ -42,7 +42,8 @@ fn styled() !void {
         .{ "a.className = 'round'; at(5, 5)", "body" },
         .{ "at(50, 50)", "button" },
         .{ "a.style.borderRadius = '0'; at(5, 5)", "button" },
-        .{ "a.style.borderRadius = '20%'; at(5, 5)", "body" },
+        // (At 5, 5 the curve goes through the pixel: Chrome 160 and Safari 27.3 have the button there, Firefox 162 the body.)
+        .{ "a.style.borderRadius = '20%'; at(4, 4)", "body" },
         .{ "at(10, 10)", "button" },
         .{ "a.style.width = '400px'; at(10, 3)", "body" },
         .{ "a.className = ''; a.style.borderRadius = ''; at(1, 1)", "button" },

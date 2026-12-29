@@ -90,6 +90,25 @@ test "numeric steps preserve tiny remainders and ordinary decimal alignment" {
     try testing.expect(!forms.numericStepMismatch(0.3000000001, 0, 0.1));
 }
 
+test "a sum of doubles is on its step, half a step and a hundredth of one are not, and what no digit tells is not said" {
+    // [ value, step base, step, mismatch ]: the texts that JavaScript writes for 0.1 + 0.2, 1.1 * 1e6 and 1e9 + 0.1 + 0.2.
+    const cases = [_]struct { f128, f128, f128, bool }{
+        .{ 0.30000000000000004, 0, 0.1, false },
+        .{ 1100000.0000000002, 0, 0.01, false },
+        .{ 1000000000.3000001, 0, 0.1, false },
+        .{ -0.30000000000000004, 0.1, 0.1, false },
+        .{ 0.05, 0, 0.1, true },
+        .{ 0.301, 0, 0.1, true },
+        .{ 1000000000.05, 0, 0.1, true },
+        .{ 1000000000.001, 0, 0.1, true },
+        .{ 0, 0, 1, false },
+        .{ 2.5, 0.5, 1, false },
+        .{ 1e40, 0, 1, false },
+        .{ 1, 0, 1e-300, false },
+    };
+    for (cases) |case| try testing.expectEqual(case[3], forms.numericStepMismatch(case[0], case[1], case[2]));
+}
+
 test "color sanitization requires the whole CSS color and serializes opaque lower hex" {
     const cases = .{
         .{ " #FfF8 ", "#ffffff" },     .{ "rgb(1e100,0,0)", "#ff0000" },

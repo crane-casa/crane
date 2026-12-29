@@ -4,6 +4,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const platform = @import("platform");
+const box_tree = @import("box_tree.zig");
 const style_mod = @import("style.zig");
 
 const LayoutNode = platform.LayoutNode;
@@ -22,6 +23,10 @@ pub const Node = struct {
     children: std.ArrayList(u64) = .empty,
     attributes: std.ArrayList(struct { []const u8, []const u8 }) = .empty,
     natural: platform.NaturalSize = .{},
+    /// Of its ::first-letter (LayoutSource.letterStyle), whose node is `letter_node` with the element's id.
+    letter: ?*const LayoutStyle = null,
+    /// Of its ::first-line (LayoutSource.onFirstLine).
+    line: ?*const LayoutStyle = null,
     /// Freed (`free`): its id names nothing, as a LayoutNode kept past its
     /// node's end does in Crane.
     freed: bool = false,
@@ -86,9 +91,10 @@ pub const TestTree = struct {
     /// inherit another style (`.inherited`), in the middle of a pass. None:
     /// the source reports nothing by itself.
     resolves: ?struct { context: *anyopaque, tell: *const fn (context: *anyopaque, node: LayoutNode) void } = null,
-    /// How often the source answered a style, a flat-tree parent, and a list of
-    /// children.
+    /// How often the source answered a style, a text, a flat-tree parent, and a list
+    /// of children.
     styles_read: u64 = 0,
+    texts_read: u64 = 0,
     parents_asked: u64 = 0,
     lists_read: u64 = 0,
     /// Whether the source has a number for each style of a pass, as Crane's
@@ -104,6 +110,8 @@ pub const TestTree = struct {
     scrolled_by_layout: u64 = 0,
     /// The elements in the top layer, the lowest first (LayoutSource.topLayer).
     top_layer: std.ArrayList(u64) = .empty,
+    /// Those that something is animated on that makes a stacking context (LayoutSource.animatedLayers).
+    animated: std.ArrayList(u64) = .empty,
     /// How large the size containers are, as the layout said last
     /// (LayoutSource.containerSized), and how often it said so.
     told: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
@@ -128,6 +136,8 @@ pub const TestTree = struct {
     labels: std.ArrayList(u8) = .empty,
     /// What was shown for a text last, and where in it each byte's letter is (`shownTextOf`).
     shown: std.ArrayList(u8) = .empty,
+    /// The block whose first line is asked of (`onFirstLine`).
+    line_of: ?[2]u64 = null,
     starts: std.ArrayList(u32) = .empty,
     /// How often a transform was asked for (LayoutSource.transform), and the corners
     /// of a box (LayoutSource.corners).
@@ -162,6 +172,7 @@ pub const TestTree = struct {
         self.nodes.deinit(self.allocator);
         self.numbered.deinit(self.allocator);
         self.top_layer.deinit(self.allocator);
+        self.animated.deinit(self.allocator);
         self.told.deinit(self.allocator);
         self.waiting.deinit(self.allocator);
         self.labels.deinit(self.allocator);
@@ -290,6 +301,7 @@ pub const TestTree = struct {
             .scrolled = scrolledOf,
             .heldBack = heldBackOf,
             .topLayer = topLayerOf,
+            .animatedLayers = animatedOf,
             .transform = transformOf,
             .corners = cornersOf,
             .clipPathAt = clipPathAt,
@@ -297,7 +309,54 @@ pub const TestTree = struct {
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
             .shownText = shownTextOf,
+            .isIdeographic = isIdeographicOf,
+            .letterStyle = letterStyleOf,
+            .onFirstLine = onFirstLine,
         };
+    }
+
+    /// By the `lang` of the nearest element around it that has one.
+    fn isIdeographicOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) bool {
+        const self = of(context);
+        var around = node;
+        while (self.nodeOf(around) != null) : (around = parentOf(context, around)) {
+            const tag = self.attributeValue(around.id, "lang") orelse continue;
+            return std.mem.startsWith(u8, tag, "ja") or std.mem.startsWith(u8, tag, "zh");
+        }
+        return false;
+    }
+
+    fn onFirstLine(context: ?*anyopaque, holder: LayoutNode, blocks: ?[*]const LayoutNode, count: u32) callconv(.c) void {
+        of(context).line_of = if (count == 0) null else .{ holder.id, blocks.?[count - 1].id };
+    }
+
+    /// The style of `n`, which is `style` anywhere else, on the line that is asked of: what it has from the block there is the ::first-line's.
+    fn onLine(self: *TestTree, n: *const Node, style: LayoutStyle) LayoutStyle {
+        const holder, const whose = self.line_of orelse return style;
+        const its = self.at(whose);
+        // (One that a test says nothing of has larger letters.)
+        var larger = its.style;
+        larger.font_size *= 1.5;
+        const line = its.line orelse if (its.style.has_first_line) &larger else return style;
+        const here = box_tree.anonymousStyle(&style);
+        const around = box_tree.anonymousStyle(&self.at(holder).style);
+        const before = box_tree.anonymousStyle(&its.style);
+        const there = box_tree.anonymousStyle(line);
+        var out = style;
+        inline for (@typeInfo(LayoutStyle).@"struct".field_names) |field| {
+            const is_said = !std.meta.eql(@field(before, field), @field(there, field));
+            if (is_said and (n == self.at(holder) or std.meta.eql(@field(here, field), @field(around, field)))) @field(out, field) = @field(there, field);
+        }
+        return out;
+    }
+
+    pub const letter_node: u64 = 1 << 40;
+
+    fn letterStyleOf(context: ?*anyopaque, of_block: LayoutNode, _: LayoutNode, out: *LayoutStyle) callconv(.c) LayoutNode {
+        const n = of(context).nodeOf(of_block) orelse return .none;
+        out.* = if (n.letter) |own| own.* else if (n.style.first_letter != .as_it_is) box_tree.anonymousStyle(&n.style) else return .none;
+        if (n.letter == null) out.font_size *= 2;
+        return .{ .id = of_block.id | letter_node };
     }
 
     fn heldBackOf(context: ?*anyopaque, node: LayoutNode, all: bool) callconv(.c) bool {
@@ -430,11 +489,14 @@ pub const TestTree = struct {
         const on_a_line = display.box == .internal or display.outer == .inline_;
         display.* = .{ .outer = if (on_a_line) .inline_ else .block, .inner = .flow_root, .was_inline = display.was_inline };
         if (out.overflow_x == .visible and out.overflow_y == .visible) {
-            out.overflow_x = .hidden;
-            out.overflow_y = .scroll;
+            // (Its rows are along its own blocks: html.css, `overflow-block`.)
+            const goes_down = @import("turn.zig").Turn.of(out.writing_mode).crosses;
+            out.overflow_x = if (goes_down) .scroll else .hidden;
+            out.overflow_y = if (goes_down) .hidden else .scroll;
         }
         out.column_count = 0;
         out.column_width = std.math.nan(f64);
+        out.column_height = std.math.nan(f64);
         out.line_clamp = 0;
     }
 
@@ -447,8 +509,16 @@ pub const TestTree = struct {
     }
 
     fn topLayerOf(context: ?*anyopaque, _: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
-        const list = of(context).top_layer.items;
-        for (list[0..@min(list.len, capacity)], 0..) |id, i| out[i] = .{ .id = id };
+        return give(of(context).top_layer.items, out[0..capacity]);
+    }
+
+    fn animatedOf(context: ?*anyopaque, _: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
+        return give(of(context).animated.items, out[0..capacity]);
+    }
+
+    fn give(list: []const u64, out: []LayoutNode) u32 {
+        const some = @min(list.len, out.len);
+        for (list[0..some], out[0..some]) |id, *node| node.* = .{ .id = id };
         return @intCast(list.len);
     }
 
@@ -579,6 +649,7 @@ pub const TestTree = struct {
 
     fn textOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.Str {
         const self = of(context);
+        self.texts_read += 1;
         self.lowest_frame = @min(self.lowest_frame, @frameAddress());
         const n = self.nodeOf(node) orelse return .empty;
         if (!self.keeps_marks and n.kind == .text) n.marked = false;
@@ -599,12 +670,13 @@ pub const TestTree = struct {
 
     /// What a text shows here: the letters of ASCII in their other case, and three that say how long such a letter may be. In capitals an "\u{E9}",
     /// of two bytes, is "EE'", and an "\u{4E00}", of three, is "1"; in small letters the first of them is not shown at all.
-    fn shownTextOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.LayoutShownText {
+    fn shownTextOf(context: ?*anyopaque, node: LayoutNode, by: LayoutNode) callconv(.c) platform.LayoutShownText {
         const self = of(context);
         const own = textOf(context, node);
         const n = self.nodeOf(node) orelse return .{};
         const styled = if (n.kind == .text) self.nodeOf(.{ .id = n.parent }) orelse return .{ .text = own, .shown = own } else n;
-        const how = styled.style.text_transform;
+        const of_letter = if (by.id & letter_node == 0) null else if (self.nodeOf(.{ .id = by.id & ~letter_node })) |its| its.letter else null;
+        const how = self.onLine(styled, (of_letter orelse &styled.style).*).text_transform;
         if (how == .none or how == .other) return .{ .text = own, .shown = own };
         const letters = own.slice();
         self.shown.clearRetainingCapacity();
@@ -698,6 +770,10 @@ pub const TestTree = struct {
         if (!self.keeps_marks) n.styled = true;
         self.resolve(node, n);
         out.* = self.valueOf(n);
+        if (self.line_of != null) {
+            out.* = self.onLine(n, out.*);
+            return true;
+        }
         self.gives(n);
         n.answered = self.fingerprint(n);
         return true;

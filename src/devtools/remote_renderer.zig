@@ -82,6 +82,8 @@ pub const Program = struct {
     /// The first page's process, which the program has started before all else, so that the two
     /// processes start beside each other. The server's from its start on, whatever becomes of that.
     started: ?platform.PageProcess = null,
+    /// The file of this very program, where that is started: the server holds it for as long as it runs.
+    own: platform.OwnProgram = .{},
     /// Who stands between the browser and each process that it starts, for a test of what such a one may say.
     between: ?Between = null,
 
@@ -108,6 +110,7 @@ pub const Program = struct {
         for (self.arguments, arguments[0..self.arguments.len]) |argument, *out| out.* = .from(argument);
         const process = try platform.startPageProcess(&.{
             .program = if (self.path) |path| .from(path) else .empty,
+            .own = self.own,
             .arguments = .from(arguments[0..self.arguments.len]),
             .channel = channel,
             .is_copied = is_copied,
@@ -173,7 +176,7 @@ pub const Started = struct {
     },
     /// A reference. It does not run yet.
     channel: *ipc.Channel,
-    /// What its Browser is made with, as it crossed. OWNED.
+    /// What its Browser is made with, as it crossed, of one that waits. OWNED.
     settings: []u8,
     /// The first of its ids (`messages.firstIdOf`).
     first_id: u64,
@@ -183,25 +186,28 @@ pub const Started = struct {
     /// One that is still to be made, by the thread that hears its channel: neither the system nor the process
     /// that is copied holds up the devtools thread. What is said to it meanwhile waits in the channel.
     const ToBe = struct {
-        how: union(enum) {
-            /// BORROWED for the server's life.
-            start: Program,
-            /// A reference.
-            copy: *Copier,
-        },
+        /// BORROWED for the server's life.
+        program: Program,
+        /// The process that it is to be a copy of, a reference. Null: `program` is started.
+        copier: ?*Copier,
         /// Its end of its channel. OWNED.
         end: platform.PageChannel,
 
+        /// Where there is no copy the program is started in its place, on the same channel: what was said there it needs as well.
         fn make(self: ToBe) platform.Error!i64 {
-            return switch (self.how) {
-                .start => |program| (try program.startWith(self.end, false)).id,
-                .copy => |copier| copier.copy(self.end),
-            };
+            if (self.copier) |copier| {
+                if (copier.copy(self.end)) |id| return id else |err| switch (err) {
+                    // There may be one, which has that end of the channel (`RemoteRenderer.beMade`).
+                    error.Io => return err,
+                    else => log.warn("devtools: the process that waits ready gives no copy, and one is started in its place: {t}", .{err}),
+                }
+            }
+            return (try self.program.startWith(self.end, false)).id;
         }
 
         fn drop(self: ToBe) void {
             platform.pageChannelClose(self.end);
-            if (self.how == .copy) self.how.copy.release();
+            if (self.copier) |copier| copier.release();
         }
     };
 
@@ -223,39 +229,28 @@ pub const Started = struct {
             self.copier = copier;
         }
         self.settings = try ipc.wire.encode(allocator, messages.Settings, settings);
-        self.prepare(settings);
+        // (One that has gone already is no error: who gives it to a renderer hears of it.)
+        _ = channel.tell(.process, messages.ToProcess, self.toPrepare(settings));
         return self;
     }
 
-    /// One that `program` is still to be started for.
-    pub fn new(allocator: Allocator, program: Program, settings: messages.Settings, first_id: u64) !Started {
-        const self = try toBe(allocator, .{ .start = program }, try ipc.wire.encode(allocator, messages.Settings, settings), first_id);
-        self.prepare(settings);
-        return self;
-    }
-
-    /// One that is still to be copied from this one, for a page: its Browser is made.
-    pub fn copy(self: *const Started, allocator: Allocator, first_id: u64) !Started {
-        const settings = try allocator.dupe(u8, self.settings);
-        return toBe(allocator, .{ .copy = self.copier.?.retain() }, settings, first_id);
-    }
-
-    /// `settings` is OWNED, and `how`'s reference.
-    fn toBe(allocator: Allocator, how: @FieldType(ToBe, "how"), settings: []u8, first_id: u64) !Started {
-        errdefer allocator.free(settings);
-        errdefer if (how == .copy) how.copy.release();
+    /// One that is still to be made: a copy of the process that `copier` asks, whose Browser was made with `settings`, or `program` is started.
+    /// It is a renderer's at once: none waits like this.
+    pub fn new(allocator: Allocator, program: Program, copier: ?*Copier, settings: messages.Settings, first_id: u64) !Started {
         const pair = try platform.newPageChannelPair();
         errdefer platform.pageChannelClose(pair[1]);
         const channel: *ipc.Channel = ipc.Channel.create(allocator, pair[0], .browser) catch |err| {
             platform.pageChannelClose(pair[0]);
             return err;
         };
-        return .{ .process = .{ .to_be = .{ .how = how, .end = pair[1] } }, .channel = channel, .settings = settings, .first_id = first_id };
+        const self: Started = .{ .process = .{ .to_be = .{ .program = program, .copier = if (copier) |its| its.retain() else null, .end = pair[1] } }, .channel = channel, .settings = &.{}, .first_id = first_id };
+        // A copy hears it as well, for there may be none (`ToBe.make`). It goes out with the next word, that it begins (`RemoteRenderer.start`).
+        _ = channel.tellSoon(.process, messages.ToProcess, self.toPrepare(settings));
+        return self;
     }
 
-    /// (One that has gone already is no error: who gives it to a renderer hears of it.)
-    fn prepare(self: *const Started, settings: messages.Settings) void {
-        _ = self.channel.tell(.process, messages.ToProcess, .{ .prepare = .{ .build = messages.build_id, .first_id = self.first_id, .settings = settings, .is_copied = self.copier != null } });
+    fn toPrepare(self: *const Started, settings: messages.Settings) messages.ToProcess {
+        return .{ .prepare = .{ .build = messages.build_id, .first_id = self.first_id, .settings = settings, .is_copied = self.copier != null } };
     }
 
     /// Whether a page with `settings` can be its.
@@ -347,8 +342,8 @@ pub const RemoteRenderer = struct {
     waiters: ?u64 = null,
     /// The tabs that the browser named there (`makeTab`) and has not heard the making of. Under `lines_lock`.
     to_come: std.ArrayListUnmanaged(TabId) = .empty,
-    /// What its process said of each of its tabs, for the next page of it, and for a client that asks
-    /// for the tab's history (`navigationHistory`). Under `lines_lock`.
+    /// Each of its tabs, from its `tab_created` on, and what its process said of it since: for the next page of it, and
+    /// for a client that asks for the tab's history (`navigationHistory`). Under `lines_lock`.
     held: std.AutoArrayHashMapUnmanaged(TabId, held_tab.Held) = .empty,
     /// The cookies of the requests that clients hold.
     told_cookies: @import("paused_cookies.zig").Told = .{},
@@ -421,7 +416,7 @@ pub const RemoteRenderer = struct {
         errdefer side.release();
         // (Its reference is made with the thread, below.)
         relays.shared_workers.frame_token = side.token;
-        relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .icon_told = NetworkTold.iconTold, .release = NetworkTold.release };
+        relays.network.watcher = .{ .context = self, .sent = NetworkTold.sent, .answered = NetworkTold.answered, .icon_told = NetworkTold.iconTold, .tabs = NetworkTold.tabs, .release = NetworkTold.release };
         errdefer relays.network.watcher = null;
         channel.listen(.devtools, .{ .context = self, .heard = heard });
         // (One that has gone already is heard of as at any other time: Server.beginsAgain.)
@@ -539,8 +534,8 @@ pub const RemoteRenderer = struct {
                 2, 9, 15 => "killed",
                 else => "crashed",
             }, .code = how.code },
-            // Its script had no memory left: that is all its process ends itself for.
-            .exited => if (how.code == @import("renderer_process.zig").crashed_exit) .{} else .{ .status = if (how.code == 0) "normal" else "abnormal", .code = how.code },
+            // Its script had no memory left, or somebody asked for the crash: that is all its process ends itself for.
+            .exited => if (@import("renderer_process.zig").crashOf(how.code)) |reason| .of(reason) else .{ .status = if (how.code == 0) "normal" else "abnormal", .code = how.code },
             .unknown => .{},
         };
     }
@@ -1023,6 +1018,7 @@ pub const RemoteRenderer = struct {
                     lock(&self.lines_lock);
                     defer unlock(&self.lines_lock);
                     if (!self.gave(e.tab) and self.placeToCome(e.tab) == null) return error.Malformed;
+                    _ = try self.held.getOrPutValue(self.allocator, e.tab, .{});
                 }
                 self.post(.{ .tab_created = .{ .tab = e.tab, .opened_by = e.opened_by, .has_opener = e.has_opener, .held = e.held, .behind = if (e.opened_by != null) self.holdForOpened() else &.{} } });
             },
@@ -1048,12 +1044,12 @@ pub const RemoteRenderer = struct {
             .history => |h| {
                 lock(&self.lines_lock);
                 defer unlock(&self.lines_lock);
-                try (try self.heldOf(h.tab)).take(self.allocator, &h.change);
+                try (self.held.getPtr(h.tab) orelse return error.Malformed).take(self.allocator, &h.change);
             },
             .window => |w| {
                 lock(&self.lines_lock);
                 defer unlock(&self.lines_lock);
-                (try self.heldOf(w.tab)).window = w.bounds;
+                (self.held.getPtr(w.tab) orelse return error.Malformed).window = w.bounds;
             },
             .navigated => |e| {
                 const url = try self.allocator.dupe(u8, e.url);
@@ -1207,13 +1203,6 @@ pub const RemoteRenderer = struct {
         return held_tab.listed(arena, &saved) catch null;
     }
 
-    /// (Under `lines_lock`.)
-    fn heldOf(self: *RemoteRenderer, tab: TabId) Allocator.Error!*held_tab.Held {
-        const at = try self.held.getOrPut(self.allocator, tab);
-        if (!at.found_existing) at.value_ptr.* = .{};
-        return at.value_ptr;
-    }
-
     // Workers. The devtools thread has a record of each (WorkerRelay.createRemote), and
     // hears of it by the door of the browser context, as it does of a worker of this process.
 
@@ -1285,6 +1274,14 @@ pub const RemoteRenderer = struct {
         /// (The channel's thread, which holds the record.)
         fn iconTold(context: *anyopaque, url: []const u8, again: bool) bool {
             return fetch_observer.iconTold(of(context).side, url, again);
+        }
+
+        /// (The same.)
+        fn tabs(context: *anyopaque) usize {
+            const self = of(context);
+            lock(&self.lines_lock);
+            defer unlock(&self.lines_lock);
+            return @max(self.held.count(), 1);
         }
 
         fn sent(context: *anyopaque, watched: Watched, url: []const u8, headers: []const fetch.network.NetworkRequest.Header) void {

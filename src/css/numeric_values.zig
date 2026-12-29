@@ -90,7 +90,8 @@ pub const Number = union(enum) {
             .dimension => math.Unit.parse(token.unit orelse return null) orelse return null,
             else => return null,
         };
-        if (unitless_zero and unit == .number and n == 0 and (grammar.kind == .length or grammar.kind == .length_percentage)) unit = .px;
+        // (SVG 2 4.2: "for each instance of <length> in the grammar, <number> is allowed" in a presentation attribute.)
+        if (unit == .number and (unitless_zero and n == 0 or options.svg_presentation) and (grammar.kind == .length or grammar.kind == .length_percentage)) unit = .px;
         const valid = switch (grammar.kind) {
             .number, .integer => unit == .number,
             .number_percentage => unit == .number or unit == .percent,

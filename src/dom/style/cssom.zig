@@ -213,6 +213,7 @@ fn importInserted(record: *SheetRecord, rule: *Rule) void {
     record.import_slots.append(record.allocator, rule) catch return;
     rule.ref();
     rule.data.import.index = @intCast(slot);
+    if (rule.data.import.is_blocked) return;
     @import("hooks.zig").importInserted(record, @intCast(slot), rule.data.import.href);
 }
 

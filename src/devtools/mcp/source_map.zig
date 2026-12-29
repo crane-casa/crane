@@ -4,7 +4,7 @@
 //! - Upstream project: Chrome DevTools Frontend (devtools-frontend, bundled in
 //!   chrome-devtools-mcp v1.13.0), BSD-3-Clause (Copyright The Chromium
 //!   Authors; THIRD_PARTY_NOTICES.md).
-//! - Upstream files reproduced (algorithm, not copied verbatim):
+//! - Upstream files that this follows:
 //!   - `front_end/core/sdk/SourceMap.ts`: `parseSourceMap`, `SourceMapEntry`,
 //!     `SourceMap` (`#parseSources`, `#parseMap`, `#computeReverseMappings`,
 //!     `findEntry`, `findEntryExact`, `findEntryRanges`, `sourceLineMapping`,

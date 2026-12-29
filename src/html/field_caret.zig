@@ -26,6 +26,7 @@ const dom = @import("dom");
 const caret_view = @import("caret_view.zig");
 const form_associated = @import("form_associated.zig");
 const layout_reads = @import("layout_reads.zig");
+const line_axes = @import("line_axes.zig");
 const scrolling = @import("scrolling.zig");
 const user_scroll = @import("user_scroll.zig");
 
@@ -161,7 +162,9 @@ fn existing(field: *Instance) ?*Carets {
 /// A script has said what is selected in `field` ("set the selection range"), the same as before or not.
 pub fn selectedByScript(field: *Instance) void {
     const carets = runtime.BrowserScope.ofInstance(field).of(Carets) catch return;
-    carets.by_script = .{ .field = .to(field), .count = if (carets.by_script) |last| last.count +% 1 else 1 };
+    // (Read before it is written: a literal is made in its place.)
+    const count = if (carets.by_script) |last| last.count +% 1 else 1;
+    carets.by_script = .{ .field = .to(field), .count = count };
 }
 
 /// How often scripts have done so, in the Browser of `node`.
@@ -245,9 +248,8 @@ fn selected(field: *Instance, what: enum { caret, all }) ?scrolling.Area {
     return .{ .left = @min(area.left, its.left), .top = @min(area.top, its.top), .right = @max(area.right, its.right), .bottom = @max(area.bottom, its.bottom) };
 }
 
-/// What is to be seen of a caret: its line, and across the caret alone.
 fn areaOf(place: *const Place) scrolling.Area {
-    return .{ .left = place.caret.x, .top = place.line.y, .right = place.caret.x, .bottom = place.line.y + place.line.height };
+    return line_axes.areaOf(&place.caret, &place.line);
 }
 
 /// Whether the caret of `field`, which is at `caret`, is at the end of a line that wraps there.
@@ -272,15 +274,17 @@ pub const To = struct {
     by_lines: bool = false,
     upstream: bool = false,
     column: ?f64 = null,
-    /// A page key's: how far down from the line that it came from. What the field shows goes along.
+    /// A page key's: how far down from the line that it came from, or to its side in a vertical text. What the field shows goes along.
     page: f64 = 0,
+    is_vertical: bool = false,
 
     /// A key has taken the caret of `field` there, and its user sees it.
     pub fn taken(self: To, field: *Instance) void {
         if (!has_layout) return;
         if (!self.by_lines) return moved(field);
         self.pressed(field);
-        if (self.page != 0) _ = scrolling.scrollElement(field, null, layout_reads.scrollPosition(field).y + self.page);
+        const scrolled = layout_reads.scrollPosition(field);
+        if (self.page != 0) _ = if (self.is_vertical) scrolling.scrollElement(field, scrolled.x + self.page, null) else scrolling.scrollElement(field, null, scrolled.y + self.page);
         bringInto(field, .nearest);
         caret_view.moved(field);
     }
@@ -302,33 +306,40 @@ pub fn along(field: *Instance, caret: u32, motion: Motion) ?To {
     defer shown.deinit();
     const last = lastAt(field, caret);
     const here = shown.at(caret, if (last) |was| was.upstream else false) orelse return null;
+    const axes: line_axes.LineAxes = .of(field);
+    const thick = if (axes == .across) here.line.height else here.line.width;
     const lines: f64 = switch (motion) {
         .line_start => return .{ .offset = here.first, .by_lines = true },
         .line_end => return .{ .offset = here.last, .by_lines = true, .upstream = here.wraps },
         .line_up => -1,
         .line_down => 1,
-        .page_up => 0 - linesOfPage(field, here.line.height),
-        .page_down => linesOfPage(field, here.line.height),
+        .page_up => 0 - linesOfPage(field, axes, thick),
+        .page_down => linesOfPage(field, axes, thick),
     };
     const start = scrolling.portOf(field) orelse return null;
-    const from = start.left - layout_reads.scrollPosition(field).x;
-    const column = (if (last) |was| was.column else null) orelse here.caret.x - from;
+    const scrolled = layout_reads.scrollPosition(field);
+    const from = if (axes == .across) start.left - scrolled.x else start.top - scrolled.y;
+    const column = (if (last) |was| was.column else null) orelse (if (axes == .across) here.caret.x else here.caret.y) - from;
+    const next = axes.next(&here.line);
     // Past the first line the text begins, and past the last one it ends (platform.TextAt.point).
-    const there = shown.near(from + column, here.line.y + (lines + 0.5) * here.line.height) orelse return null;
+    const there = (if (axes == .across)
+        shown.near(from + column, here.line.y + (lines + 0.5) * thick)
+    else
+        shown.near(here.line.x + thick / 2 + lines * next.x, from + column)) orelse return null;
     // A page that comes to the last line goes to its end, and to the first line to its start.
     const offset = switch (motion) {
         .page_down => if (there.last == shown.length()) there.last else there.offset,
         .page_up => if (there.first == 0) 0 else there.offset,
         else => there.offset,
     };
-    return .{ .offset = offset, .by_lines = true, .upstream = there.upstream and offset == there.offset, .column = column, .page = if (motion == .page_up or motion == .page_down) there.line.y - here.line.y else 0 };
+    return .{ .offset = offset, .by_lines = true, .is_vertical = axes != .across, .upstream = there.upstream and offset == there.offset, .column = column, .page = if (motion == .page_up or motion == .page_down) (if (axes == .across) there.line.y - here.line.y else there.line.x - here.line.x) else 0 };
 }
 
 /// How many lines a page of `field` goes on by: as many as there are in what a page scrolls by, so that
 /// one of before stays (Blink's VerticalScrollDistance).
-fn linesOfPage(field: *Instance, line: f64) f64 {
+fn linesOfPage(field: *Instance, axes: line_axes.LineAxes, line: f64) f64 {
     const box = layout_reads.boxSize(field) orelse return 1;
-    return std.math.clamp(@divFloor(user_scroll.pageStep(box.client.height), @max(line, 1)), 1, 10_000);
+    return std.math.clamp(@divFloor(user_scroll.pageStep(if (axes == .across) box.client.height else box.client.width), @max(line, 1)), 1, 10_000);
 }
 
 /// The line of the caret of `field`, in its page's viewport, once the field shows it.

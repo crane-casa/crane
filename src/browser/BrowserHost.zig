@@ -534,7 +534,20 @@ pub const BrowserHost = struct {
     pub fn endPages(self: *BrowserHost) void {
         invariant.assert(!self.isBrowserThread(), @src());
         _ = self.pages_asked_ns.cmpxchgStrong(0, @max(platform.monotonicNow().ns, 1), .release, .monotonic);
-        if (!self.script_abort.kill()) return;
+        self.killPages(null);
+    }
+
+    /// The Browser's pages crash, for a client asks for it (`reason`; CDP's Page.crash, GitHub #1308):
+    /// as `endPages`, wherever their script stands, but the listeners hear of a crash (`crashed`), as of
+    /// one at the memory limit. Any thread but the Browser's; returns at once.
+    pub fn crashPages(self: *BrowserHost, reason: Browser.CrashReason) void {
+        invariant.assert(!self.isBrowserThread(), @src());
+        self.killPages(reason);
+    }
+
+    /// Null: no crash.
+    fn killPages(self: *BrowserHost, crash_of: ?Browser.CrashReason) void {
+        if (!self.script_abort.kill(crash_of)) return;
         // A pause the Browser's thread waits in - a dialog, the debugger, a
         // CPU throttle's debt - ends now: it reads the agent killed.
         {
@@ -840,21 +853,22 @@ pub const BrowserHost = struct {
                 self.watchHang(done, tab);
             },
             .close => |tab| {
+                const since_ns = platform.monotonicNow().ns;
                 _ = sink.post(task);
-                self.watchClose(done, tab, limit_ms);
+                self.watchClose(done, tab, since_ns, limit_ms);
             },
         }
     }
 
     /// Wait for `done`, the end of the command that closes `tab`, for at most `limit_ms`: from `BrowserConfig.close_wait_ms` on, what keeps the tab from
     /// it is stopped, and its page when it has had as long for what it does about it (`abortTabEnd`) - asked every `abort_renew_ms`, for one waits
-    /// for the other.
-    fn watchClose(self: *BrowserHost, done: *Signal, tab: Browser.TabId, limit_ms: ?u64) void {
+    /// for the other. `since_ns`: when it was asked for.
+    fn watchClose(self: *BrowserHost, done: *Signal, tab: Browser.TabId, since_ns: u64, limit_ms: ?u64) void {
         const page_has_ms = self.config.close_wait_ms;
         var waited_ms: u64 = page_has_ms;
         if (waitSignal(done, waited_ms)) return;
         while (true) {
-            self.abortTabEnd(tab, page_has_ms);
+            self.abortTabEnd(tab, page_has_ms, since_ns);
             if (waitSignal(done, abort_renew_ms)) return;
             waited_ms += abort_renew_ms;
             if (limit_ms) |limit| if (waited_ms > limit) return;
@@ -1515,7 +1529,7 @@ pub const BrowserHost = struct {
         // and so may the host's kill (`endPages`).
         if (b.agent) |agent| {
             self.script_abort.publish(agent, loop.browser_clock, &loop.tasks_ended);
-            self.script_abort.publishKill(&b.agent_host.killed);
+            self.script_abort.publishKill(&b.agent_host.killed, &b.agent_host.crash_asked);
             // What the thread waits in with a script of its own on the stack
             // ends with the script.
             self.script_abort.blocking.aborted = .{ .context = &self.script_abort, .ask = ScriptAbort.abortsWaiting };
@@ -1686,9 +1700,11 @@ pub const BrowserHost = struct {
     /// `abortTabScript` for one who closes the tab, and whose patience with it is over: with the script that keeps its page from being asked whether
     /// it may go, or from its end, and with the page as soon as it has had `page_has_ms` for the one or the other (runtime.BrowserScope.Leaving). Then the
     /// listener that runs is stopped, and none begins behind it. Asked again (`abort_renew_ms`) until the tab has gone (GitHub #2191).
-    pub fn abortTabEnd(self: *BrowserHost, tab: Browser.TabId, page_has_ms: i64) void {
+    /// `since_ns`: when the tab's end was asked for (the monotonic clock, which the processes of a machine share). Who asks hears later than the page's
+    /// scripts go on that its user has let it stay, and what is asked in between is for none of them (GitHub #2240).
+    pub fn abortTabEnd(self: *BrowserHost, tab: Browser.TabId, page_has_ms: i64, since_ns: u64) void {
         const sink = self.sink orelse return;
-        self.script_abort.requestEnd(tab, page_has_ms, sink);
+        self.script_abort.requestEnd(tab, page_has_ms, since_ns, sink);
     }
 
     /// What `abortTabScript` was asked for `tab` until now is over: the scripts that run from here on are others. Any thread; the
@@ -2073,6 +2089,8 @@ pub const ScriptAbort = struct {
     /// every task boundary. Published with the agent by a host that may kill
     /// it (BrowserHost); retired with it. Under `lock`.
     killed: ?*std.atomic.Value(bool) = null,
+    /// Its AgentHost.crash_asked, which `kill` sets before that for a crash.
+    crash_asked: ?*std.atomic.Value(u8) = null,
     /// What a script of the agent waits in while nothing else of it runs: a
     /// synchronous XMLHttpRequest's answer. No interrupt reaches the thread
     /// there, so each request and the kill wake it (GitHub #1820).
@@ -2095,9 +2113,9 @@ pub const ScriptAbort = struct {
         any,
         /// One of this document, for as long as the tab is on its way from it (`Browser.TraversableState.document_generation`).
         of_document: u64,
-        /// What keeps the tab from being closed: any, and all that its page runs for the question whether it may go, or for its end, when it has had this
-        /// many ms for that (`BrowserHost.abortTabEnd`).
-        that_keeps_it: i64,
+        /// What keeps the tab from being closed: all that its page runs for the question whether it may go, or for its end, when it has had `page_has_ms` for
+        /// that, and before the one and the other any - unless it has been asked since `since_ns`, and has stayed (`BrowserHost.abortTabEnd`).
+        that_keeps_it: struct { page_has_ms: i64, since_ns: u64 },
 
         /// What two who ask for the same tab ask for.
         fn with(self: Script, other: Script) Script {
@@ -2171,11 +2189,12 @@ pub const ScriptAbort = struct {
     }
 
     /// The Browser's thread, after `publish`: the agent's host's killed
-    /// flag, for `kill`.
-    pub fn publishKill(self: *ScriptAbort, killed: *std.atomic.Value(bool)) void {
+    /// flag and its `crash_asked`, for `kill`.
+    pub fn publishKill(self: *ScriptAbort, killed: *std.atomic.Value(bool), crash_asked: *std.atomic.Value(u8)) void {
         self.acquire();
         defer self.release();
         self.killed = killed;
+        self.crash_asked = crash_asked;
     }
 
     /// The Browser's thread, before its agent goes: no request reaches it
@@ -2185,6 +2204,7 @@ pub const ScriptAbort = struct {
         defer self.release();
         self.agent = null;
         self.killed = null;
+        self.crash_asked = null;
         self.clock = .real;
         self.tasks = null;
         self.count = 0;
@@ -2195,12 +2215,13 @@ pub const ScriptAbort = struct {
     /// then the engine's kill (engine.killAgent), which ends the script
     /// running now and every later one. On an engine without agent_kill,
     /// the running script is aborted (abortRunningScript) and the loop stops
-    /// at its next task boundary. False when there is no agent (not yet, or
-    /// no more): nothing was done.
-    pub fn kill(self: *ScriptAbort) bool {
+    /// at its next task boundary. `crash_of`: it is a crash, for that reason.
+    /// False when there is no agent (not yet, or no more): nothing was done.
+    pub fn kill(self: *ScriptAbort, crash_of: ?Browser.CrashReason) bool {
         self.acquire();
         defer self.release();
         const agent = self.agent orelse return false;
+        if (crash_of) |reason| if (self.crash_asked) |asked| asked.store(@as(u8, @backingInt(reason)) + 1, .release);
         if (self.killed) |flag| flag.store(true, .release);
         self.count = 0;
         if (comptime engine.capabilities.agent_kill != .unsupported) {
@@ -2304,10 +2325,14 @@ pub const ScriptAbort = struct {
         if (running.leaving(asked)) |leaving| return switch (self.scripts[index]) {
             .any => leaving.step == .asked,
             .of_document => false,
-            .that_keeps_it => |page_has_ms| running.now_ms - leaving.since_ms >= page_has_ms,
+            .that_keeps_it => |end| running.now_ms - leaving.since_ms >= end.page_has_ms,
         };
         const its = running.page orelse return false;
-        return asked == its.tab and (self.scripts[index] != .of_document or self.scripts[index].of_document == its.leaves);
+        return asked == its.tab and switch (self.scripts[index]) {
+            .any => true,
+            .of_document => |document| document == its.leaves,
+            .that_keeps_it => |end| end.since_ns > its.stayed_ns,
+        };
     }
 
     /// Whether who closes the tab whose page is on its way out says that this has had its time.
@@ -2400,8 +2425,8 @@ pub const ScriptAbort = struct {
     }
 
     /// `requestTab`, by one who closes the tab (`BrowserHost.abortTabEnd`).
-    pub fn requestEnd(self: *ScriptAbort, tab: u64, page_has_ms: i64, sink: *runtime.TaskSink) void {
-        self.post(tab, .{ .that_keeps_it = page_has_ms }, sink);
+    pub fn requestEnd(self: *ScriptAbort, tab: u64, page_has_ms: i64, since_ns: u64, sink: *runtime.TaskSink) void {
+        self.post(tab, .{ .that_keeps_it = .{ .page_has_ms = page_has_ms, .since_ns = since_ns } }, sink);
     }
 
     fn post(self: *ScriptAbort, tab: u64, script: Script, sink: *runtime.TaskSink) void {

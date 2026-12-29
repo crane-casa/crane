@@ -11,18 +11,16 @@
 //! dependency (kit/curl options.zig) - and nothing on HTTP/1.1, as Chrome
 //! does.
 //!
-//! The model is Blink's, reproduced (BSD; algorithm only, never the code):
-//! - ResourceFetcher's TypeToPriority (resource type -> load priority) and
-//!   ComputeLoadPriority: a link-preloaded font is High, a classic script
-//!   that is not parser-inserted, or is async or defer, is Low (kLazyLoad:
-//!   script_loader.cc ScriptLoader::PrepareScript, "!parser_inserted_ ||
-//!   async || defer"), a beacon or ping VeryLow
-//!   (third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc);
-//! - AdjustPriorityWithPriorityHintAndRenderBlocking: fetchpriority high
-//!   raises to at least High, low lowers to at most Low (a VeryHigh
-//!   stylesheet only to High), render-blocking raises to at least High;
-//!   ShouldLoadIncremental: stylesheets, scripts, fonts, XSL and manifests
-//!   are not incremental, everything else is (resource_request_utils.cc);
+//! The model is Chrome's, as its requests show it:
+//! - each type of resource has the level that it begins with: a font that is
+//!   preloaded High, a classic script that the parser did not insert, or that
+//!   is async or defer, Low, a beacon or a ping VeryLow;
+//! - fetchpriority high raises to at least High, low lowers to at most Low (a
+//!   VeryHigh stylesheet only to High), and what blocks the rendering is at
+//!   least High. Stylesheets, scripts, fonts, XSL and manifests are not
+//!   incremental, everything else is. These two (`adjust`, `loadsIncrementally`)
+//!   follow Blink's platform/loader/fetch/resource_request_utils.cc at
+//!   157.0.8103.51 (BSD-3-Clause, changed: THIRD_PARTY_NOTICES.md);
 //! - Blink's load priority to net's request priority: VeryHigh HIGHEST, High
 //!   MEDIUM, Medium LOW, Low LOWEST, VeryLow IDLE, which is urgency 0 to 4
 //!   (net/spdy/spdy_http_utils.cc ConvertRequestPriorityToQuicPriority).
@@ -175,13 +173,20 @@ fn resourceKind(inputs: Inputs) Kind {
     };
 }
 
-/// TypeToPriority (resource_fetcher.cc).
+/// Which priority a request begins with, before `fetchpriority` (HTML 2.5.8, Fetch 2.2.5) and render-blocking move it. Fetch leaves it to the browser; RFC
+/// 9218, 4.1 says what for: "the order in which a client prefers to receive" them. So: by what waits for it. The levels are the ones that a server sees
+/// Chrome 157 ask for each kind (`urgency` on the wire, wpt-results/lanes/net2/probes/fingerprint-248), as Crane's requests are to look like Chrome's.
 fn typeToPriority(kind: Kind) Level {
     return switch (kind) {
-        .stylesheet, .font => .very_high,
-        .xsl, .raw, .script => .high,
+        // The page is not drawn without it, or its text is not.
+        .stylesheet, .xsl, .font => .very_high,
+        // A script of the page, or what one asked for: the page can be read and does not work yet.
+        .script, .raw => .high,
+        // The page is whole without it; something beside it waits.
         .manifest => .medium,
+        // It fills its place whenever it comes.
         .image, .media, .track => .low,
+        // Another page's.
         .link_prefetch => .very_low,
     };
 }

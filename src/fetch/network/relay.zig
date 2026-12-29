@@ -16,7 +16,9 @@
 //! - a request that may not go out is refused (`refusal`): Chrome's network service
 //!   looks for the same in what a renderer asks (services/network/public/cpp/
 //!   header_util.cc IsRequestHeaderSafe, services/network/cors/cors_url_loader_factory.cc
-//!   CorsURLLoaderFactory::IsValidRequest).
+//!   CorsURLLoaderFactory::IsValidRequest);
+//! - what it has this process keep, to be sent once it has gone (`later`), is looked at in
+//!   the same way, and is no more than Fetch lets a tab put off (`most_later`).
 //! Whether the page may speak for the origin that it names, and may ask of the local
 //! network what it asks, is its record's to say once there is one.
 
@@ -69,6 +71,11 @@ const kept_arena: usize = 64 * 1024;
 const max_under_way = scheduler.max_buffered;
 /// For how long a request goes on whose page's process has gone (AgentFetches.kept_limit_ms).
 const kept_ns: u64 = 30 * std.time.ns_per_s;
+/// How much a page may put off, for each tab that its process has: what Fetch lets the documents of one put off in all (4.12.1: 640 KiB),
+/// and beside that a KiB for each of a thousand requests. That is for the headers that Fetch adds to one, which its quota does not count.
+pub const most_later: usize = 640 * 1024 + 1024 * least_later;
+/// How much one of them counts at least.
+const least_later: usize = 1024;
 
 pub const NetworkRelay = struct {
     /// Thread-safe, and there as long as the context is.
@@ -112,9 +119,21 @@ pub const NetworkRelay = struct {
     // -- The reading thread's -------------------------------------------------
     /// Requests whose body is still coming.
     uploads: std.AutoArrayHashMapUnmanaged(messages.Id, *Upload) = .empty,
+    /// What the page is to send later, and has not sent or taken back since. This process sends it once that one has gone (`over`).
+    later: std.AutoArrayHashMapUnmanaged(messages.Id, Later) = .empty,
+    /// How much all of that counts (`most_later`).
+    later_counted: usize = 0,
     last: messages.Id = 0,
     /// For one message at a time.
     arena: std.heap.ArenaAllocator,
+
+    const Later = struct {
+        /// The message (`FromPage.later`), which was looked at as it came. OWNED.
+        bytes: []const u8,
+        counted: usize,
+        /// `FromPage.Later.behind`.
+        behind: messages.Id,
+    };
 
     const Untold = struct {
         watched: NetworkRequest.Watched,
@@ -134,6 +153,8 @@ pub const NetworkRelay = struct {
         /// The icon at `url` is not there, and a client is told so unless one was before: whether one
         /// was. `again`: whoever was is told once more. On the channel's thread.
         icon_told: *const fn (context: *anyopaque, url: []const u8, again: bool) bool = toldNobody,
+        /// How many tabs the page's process has. On the channel's thread.
+        tabs: *const fn (context: *anyopaque) usize = hasOne,
         /// The relay goes, which had a reference to `context`: a request that outlives its page has it
         /// until then.
         release: *const fn (context: *anyopaque) void = keepsNone,
@@ -142,6 +163,10 @@ pub const NetworkRelay = struct {
 
         fn toldNobody(_: *anyopaque, _: []const u8, _: bool) bool {
             return false;
+        }
+
+        fn hasOne(_: *anyopaque) usize {
+            return 1;
         }
     };
 
@@ -205,6 +230,8 @@ pub const NetworkRelay = struct {
         self.sockets_open.deinit(self.allocator);
         self.dropUploads();
         self.uploads.deinit(self.allocator);
+        while (self.later.count() != 0) self.dropLater(self.later.keys()[0]);
+        self.later.deinit(self.allocator);
         self.arena.deinit();
         self.channel.release();
         const watcher = self.watcher;
@@ -275,6 +302,7 @@ pub const NetworkRelay = struct {
             .cancel => |id| {
                 if (id > self.last) return error.Malformed;
                 self.dropUpload(id, null);
+                self.dropLater(id);
                 lock(&self.mutex);
                 const going = if (self.transfers.fetchSwapRemove(id)) |its| its.value else null;
                 const is_ours = if (going) |its| its != .waiting or !its.waiting.begins else false;
@@ -325,7 +353,41 @@ pub const NetworkRelay = struct {
                 channel.answerWith(.network, message.call.?, bool, is_so);
             },
             .socket => |*said| try self.askedOfSocket(said),
+            .later => |*said| try self.keepLater(said, message.bytes),
         }
+    }
+
+    /// The page is to send a request later: `bytes` say it, and are looked at as if it were to go out now.
+    fn keepLater(self: *NetworkRelay, said: *const FromPage.Later, bytes: []const u8) ipc.wire.Error!void {
+        if (said.id <= self.last or said.behind > self.last) return error.Malformed;
+        self.last = said.id;
+        const request = &said.request;
+        var why = refusal(request, if (request.body) |body| body.len else 0, &self.context.given_headers);
+        if (said.preflight) |*preflight| {
+            if (preflight.preflight == null) return error.Malformed;
+            if (why == null) why = refusal(preflight, if (preflight.body) |body| body.len else 0, &self.context.given_headers);
+        }
+        if (why) |its| return log.warn("a page's process is to send later what may not be sent: {s}", .{its});
+        const counted = @max(lengthOf(request), least_later);
+        const tabs = if (self.watcher) |watcher| watcher.tabs(watcher.context) else 1;
+        // (It sends this itself still, if it does not crash.)
+        if (self.later_counted + counted > tabs *| most_later) return log.debug("a page has put off more than is kept of it", .{});
+        const own = self.allocator.dupe(u8, bytes) catch return;
+        self.later.put(self.allocator, said.id, .{ .bytes = own, .counted = counted, .behind = said.behind }) catch return self.allocator.free(own);
+        self.later_counted += counted;
+    }
+
+    /// As Fetch counts it for its quota (4.12.1 "total request length"), but for the headers that it adds itself.
+    fn lengthOf(request: *const messages.Request) usize {
+        var length = request.url.len + if (request.body) |body| body.len else 0;
+        for (request.headers) |header| length += header.name.len + header.value.len;
+        return length;
+    }
+
+    fn dropLater(self: *NetworkRelay, id: messages.Id) void {
+        const later = self.later.fetchSwapRemove(id) orelse return;
+        self.later_counted -= later.value.counted;
+        self.allocator.free(later.value.bytes);
     }
 
     fn askedOfSocket(self: *NetworkRelay, said: *const messages.Socket.Ask) ipc.wire.Error!void {
@@ -413,7 +475,9 @@ pub const NetworkRelay = struct {
         const first = said.request.body orelse "";
         if (said.id <= self.last or said.body_len < first.len or (said.request.body == null and said.body_len != 0)) return error.Malformed;
         const body_len = std.math.cast(usize, said.body_len) orelse return error.Malformed;
+        if (said.request.instead_of > self.last) return error.Malformed;
         self.last = said.id;
+        self.dropLater(said.request.instead_of);
         if (refusal(&said.request, body_len, &self.context.given_headers)) |why| {
             log.warn("a page's process asked for what may not be sent: {s}", .{why});
             return self.sayEnd(said.id, NetworkError.InvalidUrl, .{});
@@ -450,7 +514,8 @@ pub const NetworkRelay = struct {
     }
 
     /// The page's process has gone. What it kept alive goes on without it (Fetch 2.4
-    /// "terminated" step 1), and everything else ends.
+    /// "terminated" step 1), what it had put off goes out ("when a fetch group is
+    /// terminated", step 2), and everything else ends. (`later`.)
     fn over(context: *anyopaque, _: *ipc.Channel) void {
         const self: *NetworkRelay = @ptrCast(@alignCast(context));
         self.is_over.store(true, .release);
@@ -459,10 +524,19 @@ pub const NetworkRelay = struct {
         var transfers = self.transfers;
         self.transfers = .empty;
         self.waiting = .{};
+        // A preflight goes on that a request waits for, and that goes out behind it.
+        for (self.later.values()) |*later| if (transfers.get(later.behind)) |going| if (going == .exchange) if (going.exchange.relayed) |its| {
+            if (its.preflight == null or its.is_judged or its.then != null) continue;
+            its.then = later.bytes;
+            later.bytes = "";
+        };
         for (transfers.values()) |going| switch (going) {
             .waiting => |waiting| if (!waiting.begins) waiting.destroy(),
             // (The network thread takes `relayed` from one under the same lock: `goesAgain`.)
-            .exchange => |ex| if (ex.relayed) |its| if (its.keepalive) its.give_up_at_ns.store(platform.monotonicNow().ns + kept_ns, .release) else endWithoutPage(ex) else endWithoutPage(ex),
+            .exchange => |ex| {
+                const its = ex.relayed;
+                if (its != null and (its.?.keepalive or its.?.then != null)) its.?.give_up_at_ns.store(platform.monotonicNow().ns + kept_ns, .release) else endWithoutPage(ex);
+            },
             .answer => {},
         };
         var stores = self.stores;
@@ -501,8 +575,52 @@ pub const NetworkRelay = struct {
             ex.release();
         }
         transfers.deinit(self.allocator);
+        const ByNumber = struct {
+            numbers: []const messages.Id,
+
+            pub fn lessThan(its: @This(), a: usize, b: usize) bool {
+                return its.numbers[a] < its.numbers[b];
+            }
+        };
+        self.later.sort(ByNumber{ .numbers = self.later.keys() });
+        for (self.later.keys(), self.later.values()) |id, later| if (later.bytes.len != 0) self.sendLeft(port, id, later.bytes, false);
+        self.later.clearAndFree(self.allocator);
+        self.later_counted = 0;
         // Its exchanges have it for as long as they go on.
         port.release();
+    }
+
+    /// The page's process has gone, which had put off what `bytes` say (`Later.bytes`, whose owner this is from here on): it goes out,
+    /// behind its preflight unless that has let it through (`is_allowed`), and nobody hears of it. A redirect in its answer is not
+    /// followed, nor is one in that of a request that was under way: who would follow it has gone. `port`: a reference of the caller's
+    /// to the relay's, which has none any more. The reading thread's, or the network thread's.
+    fn sendLeft(self: *NetworkRelay, port: *Port, id: messages.Id, bytes: []const u8, is_allowed: bool) void {
+        self.trySendLeft(port, id, bytes, is_allowed) catch |err| log.debug("what a page had put off was not sent: {t}", .{err});
+    }
+
+    fn trySendLeft(self: *NetworkRelay, port: *Port, id: messages.Id, bytes: []const u8, is_allowed: bool) (BeginError || ipc.wire.Error)!void {
+        var is_mine = true;
+        defer if (is_mine) self.allocator.free(bytes);
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        var said = try ipc.wire.decode(bytes, arena.allocator(), FromPage);
+        if (said.later.preflight) |*preflight| if (!is_allowed) {
+            const asked_ = &preflight.preflight.?;
+            const its = try Relayed.preflighted(self.allocator, self.context, preflight.url, asked_);
+            defer its.deinit();
+            if (try http_fetch.corsPreflightNeeded(self.allocator, its)) {
+                // (That was asked.)
+                asked_.goes_out = true;
+                const request = preflight.asked();
+                const relayed = try Relayed.create(self.allocator, &request);
+                relayed.then = bytes;
+                is_mine = false;
+                _ = try self.beginAs(id, &request, relayed, null, port);
+                return;
+            }
+        };
+        const request = said.later.request.asked();
+        _ = try self.beginAs(id, &request, try .create(self.allocator, &request), null, port);
     }
 
     // -- What becomes of a request (the reading thread, or the network thread) ---------
@@ -521,7 +639,11 @@ pub const NetworkRelay = struct {
     }
 
     fn tryToBegin(self: *NetworkRelay, id: messages.Id, request: *const NetworkRequest, from: ?*Waiting) BeginError!bool {
-        const its = try Relayed.create(self.allocator, request);
+        return self.beginAs(id, request, try .create(self.allocator, request), from, null);
+    }
+
+    /// `its` is OWNED. `left_at`: the port of one that the page's process left behind (`sendLeft`).
+    fn beginAs(self: *NetworkRelay, id: messages.Id, request: *const NetworkRequest, its: *Relayed, from: ?*Waiting, left_at: ?*Port) BeginError!bool {
         var is_sent = false;
         defer if (!is_sent) its.destroy();
         if (request.preflight) |*asked_| {
@@ -573,7 +695,7 @@ pub const NetworkRelay = struct {
             if (request.body) |body| its.again.?.body = try arena.dupe(u8, body);
         }
         is_sent = true;
-        try self.send(id, &whole, its, from);
+        try self.send(id, &whole, its, from, left_at);
         return false;
     }
 
@@ -854,8 +976,8 @@ pub const NetworkRelay = struct {
     }
 
     /// Start the transfer `id`, by the way that `its` says, which is the transfer's from here on,
-    /// or gone if this fails. `from`: what `id` was (`become`).
-    fn send(self: *NetworkRelay, id: messages.Id, request: *const NetworkRequest, its: *Relayed, from: ?*const anyopaque) BeginError!void {
+    /// or gone if this fails. `from`: what `id` was (`become`). `left_at`: as in `beginAs`.
+    fn send(self: *NetworkRelay, id: messages.Id, request: *const NetworkRequest, its: *Relayed, from: ?*const anyopaque, left_at: ?*Port) BeginError!void {
         var theirs: ?*Relayed = its;
         errdefer if (theirs) |one| one.destroy();
         // (First: it takes curl's global state, which the thread needs too.)
@@ -864,7 +986,7 @@ pub const NetworkRelay = struct {
             transfer.destroy();
             return NetworkError.Unknown;
         };
-        const port = self.portOfTransfer() orelse {
+        const port = (if (left_at) |one| one.retain() else self.portOfTransfer()) orelse {
             transfer.destroy();
             return error.Gone;
         };
@@ -876,6 +998,11 @@ pub const NetworkRelay = struct {
         theirs = null;
         if (its.cached) |cached| cached.goes();
         if (its.watched) |watched| if (!watched.is_again) if (self.watcher) |watcher| watcher.sent(watcher.context, watched, request.url, request.headers);
+        if (left_at != null) {
+            // (`over`, of those that were under way.)
+            its.give_up_at_ns.store(platform.monotonicNow().ns + kept_ns, .release);
+            return ex.handOver();
+        }
         const kept = ex.retain();
         self.become(id, .{ .exchange = kept }, from) catch |err| {
             kept.release();
@@ -984,7 +1111,16 @@ pub const NetworkRelay = struct {
             relayed.passwords.answered(self.context, response.status);
             // CORS-preflight fetch 7: what it allows is remembered. (The page's process looks
             // whether it allows what that asks for, and says when its request has failed.)
-            if (relayed.preflight) |request| _ = http_fetch.corsPreflightFetchFinish(self.allocator, request, response) catch {};
+            if (relayed.preflight) |request| {
+                const is_allowed = http_fetch.corsPreflightFetchFinish(self.allocator, request, response) catch false;
+                lock(&self.mutex);
+                const then = relayed.then;
+                relayed.then = null;
+                relayed.is_judged = true;
+                unlock(&self.mutex);
+                // This process looks, for one that a page's left behind.
+                if (then) |bytes| if (is_allowed) self.sendLeft(ex.port, ex.id, bytes, true) else self.allocator.free(bytes);
+            }
             const stored: ?*StoredResponse = if (relayed.cached) |cached| cached.answered(response, headers) catch blk: {
                 lock(&ex.mutex);
                 ex.cancelled = true;
@@ -1086,7 +1222,7 @@ pub const NetworkRelay = struct {
             defer unlock(&self.mutex);
             ex.relayed = null;
         }
-        self.send(ex.id, request, its, ex) catch |why| switch (why) {
+        self.send(ex.id, request, its, ex, null) catch |why| switch (why) {
             error.Gone => {},
             else => {
                 _ = self.takeOut(ex.id, ex);

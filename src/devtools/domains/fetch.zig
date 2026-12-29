@@ -3,8 +3,9 @@
 //! challenge (fetch_interception.zig holds the requests).
 //!
 //! Chrome's FetchHandler is the model (content/browser/devtools/protocol/
-//! fetch_handler.cc, BSD-3; its messages): it lives in the browser process,
-//! below the page. Here Fetch.enable and Fetch.disable run on the page
+//! fetch_handler.cc at 44f204d7f521, BSD-3-Clause; THIRD_PARTY_NOTICES.md): the
+//! reading of the patterns, the checks and the texts of the errors follow it.
+//! It lives in the browser process, below the page. Here Fetch.enable and Fetch.disable run on the page
 //! session (the Browser thread: they set the patterns its fetches - and its
 //! dedicated workers' (lane cdp2 F3c2b) - are matched against, kept on its
 //! context's WorkerDoor: fetch_interception.PageInterceptor), and the

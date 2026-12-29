@@ -147,6 +147,17 @@ pub const SizeKeyword = enum(u4) {
     }
 };
 
+/// What the animations of an element make of its box (`ComputedStyle.about`): the one that what is fixed in it stands in, as one with a `transform` does, and as one with a `filter`.
+pub const Animated = packed struct(u8) {
+    moves: bool = false,
+    filters: bool = false,
+    _: u6 = 0,
+
+    pub fn any(self: Animated) bool {
+        return self != Animated{};
+    }
+};
+
 /// ComputedStyle's bits that are no property.
 pub const Flags = packed struct(u16) {
     /// Grid 2 §9: copied box ancestry (with box_context): a grid that
@@ -186,7 +197,13 @@ pub const Flags = packed struct(u16) {
     holds_items: bool = false,
     /// The element's box is such an item: one in flow.
     is_item: bool = false,
-    _: u3 = 0,
+    /// Display 4 2.7, Ruby 1 2.2: it is a ruby or a part of one, or an inline box in one, and has inline-level boxes alone in it.
+    holds_inline: bool = false,
+    /// CSS UI 4 7.2: the page says something of its background or its borders ("author-level" declarations of "appearance disabling properties"), whatever: a
+    /// control whose `appearance` is `auto` is drawn by its style then. (Of an element whose `appearance` is `none` nothing is said here.)
+    has_own_look: bool = false,
+    /// CSS Viewport 1 4: the element, or one that it is in, says a `zoom` other than 1: its lengths are used so many times as large (dom.zoom).
+    zoomed: bool = false,
 };
 
 /// A counted group of values: this header, then `len` Values. One reference
@@ -300,11 +317,25 @@ inline fn releaseValue(v: Value) void {
 /// same bits. Storing `b` over an identical `a` changes nothing a reader
 /// can see, so set() keeps the group shared (Blink's and WebKit's setters
 /// compare before writing). Not Value.eql, which compares text.
-pub fn identical(a: Value, b: Value) bool {
+///
+/// Most that are asked about are the same byte for byte: an element's style beside the one it had. (What pads a value may differ between two that are identical, and
+/// the values are compared then.)
+// inline: a restyle asks it of each value in a group that two styles do not share, and for nearly all of them it is one comparison: as a call it was three times as much.
+pub inline fn identical(a: Value, b: Value) bool {
+    return @reduce(.And, bytesOf(&a) == bytesOf(&b)) or isSaidAlike(a, b);
+}
+
+/// `identical` by what the two say.
+noinline fn isSaidAlike(a: Value, b: Value) bool {
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
     return switch (a) {
         inline else => |payload, tag| same(@TypeOf(payload), payload, @field(b, @tagName(tag))),
     };
+}
+
+// inline: a load.
+inline fn bytesOf(value: *const Value) @Vector(@sizeOf(Value), u8) {
+    return std.mem.asBytes(value).*;
 }
 
 fn same(comptime T: type, a: T, b: T) bool {
@@ -503,10 +534,16 @@ pub const ComputedStyle = struct {
     /// So only who holds it alone writes into one (`writable`). Not atomic: a
     /// style never crosses threads (the module comment).
     refs: u32 = 1,
-    /// Those of the holders that are entries of the matched-properties cache.
-    /// The custom property records of a style that no other holder has are a
-    /// cache's (`noteRecords`).
-    kept: u32 = 0,
+    /// (In one word, so that nothing pads a style.)
+    about: packed struct(u32) {
+        /// Those of the holders that are entries of the matched-properties cache.
+        /// The custom property records of a style that no other holder has are a
+        /// cache's (`noteRecords`).
+        kept: u24 = 0,
+        /// What the animations of the element make of its box by the properties that they are on, whatever values they give these now
+        /// (dom/animations/effect_stack.zig `animated`). Not inherited, and no value of a property: getComputedStyle() answers nothing of it.
+        animated: Animated = .{},
+    } = .{},
     /// CSS Variables 1 §2: the element's custom properties, computed; shared
     /// by reference with the parent's when this cascade changed none (one
     /// reference held). Null: none has a value.
@@ -580,30 +617,30 @@ pub const ComputedStyle = struct {
 
     /// One more holder.
     pub fn retain(self: *ComputedStyle) void {
-        if (self.refs == self.kept) self.noteRecords(.release);
+        if (self.refs == self.about.kept) self.noteRecords(.release);
         self.refs += 1;
     }
 
     /// A holder is done; the last one frees the style.
     pub fn release(self: *ComputedStyle) void {
-        invariant.assert(self.refs > self.kept, @src());
+        invariant.assert(self.refs > self.about.kept, @src());
         self.refs -= 1;
         if (self.refs == 0) return self.free();
-        if (self.refs == self.kept) self.noteRecords(.hold);
+        if (self.refs == self.about.kept) self.noteRecords(.hold);
     }
 
     /// An entry of the matched-properties cache is one more holder.
     pub fn keep(self: *ComputedStyle) void {
-        invariant.assert(self.refs > self.kept, @src());
+        invariant.assert(self.refs > self.about.kept, @src());
         self.refs += 1;
-        self.kept += 1;
+        self.about.kept += 1;
     }
 
     /// `keep`'s end.
     pub fn letGo(self: *ComputedStyle) void {
-        invariant.assert(self.kept > 0, @src());
+        invariant.assert(self.about.kept > 0, @src());
         self.refs -= 1;
-        self.kept -= 1;
+        self.about.kept -= 1;
         if (self.refs != 0) return;
         self.noteRecords(.release);
         self.free();
@@ -626,7 +663,7 @@ pub const ComputedStyle = struct {
     /// addresses. Another element's, or a caller's, stays as it is: one style for all
     /// of them is worth more.
     pub fn takeSameCustom(self: *ComputedStyle, record: ?*custom_properties.CustomProperties) void {
-        if (self.refs != self.kept + 1) return;
+        if (self.refs != self.about.kept + 1) return;
         const was = self.custom;
         if (record) |r| r.retain();
         self.custom = record;
@@ -661,7 +698,7 @@ pub const ComputedStyle = struct {
         copy.* = self.*;
         copy.allocator = allocator;
         copy.refs = 1;
-        copy.kept = 0;
+        copy.about.kept = 0;
         var it = self.held.iterator(.{});
         while (it.next()) |g| Group.of(self.slots[g]).refs += 1;
         if (self.custom) |c| c.retain();
@@ -801,12 +838,21 @@ pub const ComputedStyle = struct {
     /// matched-properties cache hit's Debug self-check compares with the
     /// cascade it skipped.
     pub fn firstDifference(self: *const ComputedStyle, other: *const ComputedStyle) ?Longhand {
-        for (0..Longhand.count) |i| {
-            const l: Longhand = @fromBackingInt(@intCast(i));
-            if (l.logical() != null) continue;
-            if (!self.get(l).eql(other.get(l))) return l;
+        for (&stored_longhands) |l| {
+            const x, const y = self.pairAt(other, l) orelse continue;
+            if (!x.eql(y.*)) return l;
         }
         return null;
+    }
+
+    /// The two values of the stored longhand `l`; null when one group holds both, in which nothing can differ. (These two loops run at
+    /// every style that a Debug build resolves: a third to a half of all that some tests did was to go over the longhands, GitHub #2043.)
+    // inline: it is a Debug build's alone, for each longhand of each style, and `hot` would make it a call there.
+    inline fn pairAt(self: *const ComputedStyle, other: *const ComputedStyle, l: Longhand) ?struct { *const Value, *const Value } {
+        const loc = &groups.location[@backingInt(l)];
+        const a = self.slots[loc.group];
+        const b = other.slots[loc.group];
+        return if (a == b) null else .{ &a[loc.index], &b[loc.index] };
     }
 
     /// The first longhand whose value an observer tells apart in the two
@@ -824,11 +870,10 @@ pub const ComputedStyle = struct {
         defer a.deinit(allocator);
         var b: std.ArrayList(u8) = .empty;
         defer b.deinit(allocator);
-        for (0..Longhand.count) |i| {
-            const l: Longhand = @fromBackingInt(@intCast(i));
-            if (l.logical() != null) continue;
-            const x = self.get(l);
-            const y = other.get(l);
+        for (&stored_longhands) |l| {
+            const pair = self.pairAt(other, l) orelse continue;
+            const x = pair[0].*;
+            const y = pair[1].*;
             if (identical(x, y)) continue;
             a.clearRetainingCapacity();
             b.clearRetainingCapacity();
@@ -1381,6 +1426,21 @@ pub const ComputedStyle = struct {
     }
 };
 
+/// The longhands that a style stores a value of - every one but the logical ones - in their order. A list, and not a count that is cast to
+/// a longhand: the check that a Debug build makes of such a cast on x86-64 compares it with each longhand's number in turn.
+const stored_longhands: [groups.stored]Longhand = blk: {
+    @setEvalBranchQuota(100_000);
+    var out: [groups.stored]Longhand = undefined;
+    var n: usize = 0;
+    for (0..Longhand.count) |i| {
+        if (!groups.location[i].stored) continue;
+        out[n] = @fromBackingInt(@intCast(i));
+        n += 1;
+    }
+    if (n != out.len) @compileError("a stored longhand is not in the list");
+    break :blk out;
+};
+
 /// Every longhand's initial value, as computed.
 pub const initial_values: [Longhand.count]Value = blk: {
     @setEvalBranchQuota(100_000);
@@ -1510,4 +1570,21 @@ fn zeroPercentLength(v: Value) ?f64 {
         }
     }
     return if (zero_percent) px else null;
+}
+
+test "two values are identical by what they say, whatever pads them" {
+    var a: Value = undefined;
+    var b: Value = undefined;
+    @memset(std.mem.asBytes(&a), 0x55);
+    @memset(std.mem.asBytes(&b), 0xAA);
+    a = .{ .number = 0.5 };
+    b = .{ .number = 0.5 };
+    try std.testing.expect(identical(a, b) and identical(a, a));
+    b = .{ .number = -0.0 };
+    a = .{ .number = 0.0 };
+    try std.testing.expect(!identical(a, b));
+    a = .{ .number = std.math.nan(f64) };
+    try std.testing.expect(identical(a, a));
+    b = .{ .keyword = .auto };
+    try std.testing.expect(!identical(a, b));
 }

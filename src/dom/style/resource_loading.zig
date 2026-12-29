@@ -222,7 +222,7 @@ fn hasFileType(element: *runtime.Instance) bool {
 fn hasLetters(node: *NodeBase) bool {
     var walk: @import("../tree_helpers.zig").ShadowIncludingWalk = .init(node);
     while (walk.next()) |at| {
-        if (at.node_type != NodeBase.TEXT_NODE) continue;
+        if (!at.isText()) continue;
         const text = @import("../character_data.zig").dataOf(at.registeredInstance() orelse continue) orelse continue;
         if (std.mem.trim(u8, text, " \t\n\r\x0c").len == 0) continue;
         const around = (at.parent_node orelse return true).registeredInstance() orelse return true;
@@ -378,6 +378,8 @@ pub const Entry = struct {
     status: enum { wanted, pending, complete, failed } = .pending,
     /// How large the image is that it brought, whatever its status says (as for an img); null where there is none, or none that the platform can read.
     size: ?available_images.Size = null,
+    /// That image's file, for a picture of the page (`pictureOf`).
+    encoded: ?*available_images.Encoded = null,
     /// The pseudo-elements that a layout found without this picture, by their numbers (dom.layout_source.idOf): it hears of them when it comes.
     waiting: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     handle: ?*fetch.algorithms.AsyncFetch = null,
@@ -456,7 +458,10 @@ pub const Entry = struct {
         const document = self.document orelse return;
         if (self.key.destination != .image) return;
         self.size = available_images.sizeOfResponse(result.response, runtime.allocatorOf(document));
-        if (self.size != null) self.tellLayout(document);
+        if (self.size != null) {
+            self.encoded = available_images.encodedOf(result.response, runtime.allocatorOf(document));
+            self.tellLayout(document);
+        }
     }
 
     /// The picture is there: what `document`'s layout has without it is read again, and an update of the rendering looks at what moved.
@@ -465,7 +470,10 @@ pub const Entry = struct {
         for (self.waiting.keys()) |number| {
             const resolved = layout_source.resolve(document, .{ .id = number }) orelse continue;
             if (!isElementIn(instance_bridge.getNodeBase(resolved.node) orelse continue, document)) continue;
-            if (@import("element_style.zig").existingOf(resolved.node)) |state| state.layout.markPseudo(@tagName(resolved.pseudo));
+            if (@import("element_style.zig").existingOf(resolved.node)) |state| if (resolved.pseudo == .none) {
+                // (An element that shows the picture in the place of what is in it.)
+                state.layout.own = true;
+            } else state.layout.markPseudo(@tagName(resolved.pseudo));
             layout_source.changed(resolved.node, .style);
         }
         self.waiting.clearRetainingCapacity();
@@ -489,6 +497,7 @@ pub const Entry = struct {
 
     fn deinit(self: *Entry, allocator: Allocator) void {
         self.cancel();
+        if (self.encoded) |encoded| encoded.release();
         self.key.deinit(allocator);
         self.waiting.deinit(allocator);
         allocator.destroy(self);
@@ -556,6 +565,9 @@ pub const State = struct {
     face_rules_moved: bool = true,
     /// The document's font set waits to hear that the step is over (`Set.environmentReady`).
     set_waits: bool = false,
+    /// The document is in a frame that had no box at the last step that would have looked: nothing in it is shown, and no image and no
+    /// font is asked for before the frame is displayed (`renderingSteps`; GitHub #2235).
+    unshown: bool = false,
     /// A selection runs: what it resolves itself it looks at (`touch`).
     selecting: bool = false,
     /// The elements that an animation brings something to.
@@ -1257,6 +1269,11 @@ pub fn waits(document: *runtime.Instance) bool {
     const style_engine = hooks.engineOf(document) orelse return false;
     const state = style_engine.resourceState() orelse return false;
     if (!state.pending) return false;
+    // (A change of the documents around it shows it, and they are looked at for that: `watchForBox`.)
+    if (state.unshown and !state.set_waits) {
+        state.pending = false;
+        return false;
+    }
     if (state.every_image or state.every_text or state.touched.items.len != 0 or state.face_rules_moved or state.set_waits or state.animated.waits or @import("engine.zig").stylesWait(document)) return true;
     // A script brought the first rule that gives such a pseudo-element a picture, and read the page behind it: its element's own style is the one it was.
     if (state.picturesCome(style_engine)) return true;
@@ -1264,12 +1281,18 @@ pub fn waits(document: *runtime.Instance) bool {
     return false;
 }
 
+/// Whether what the styles of `document` use is asked for when its frame has a box, and it had none (dom.update_the_rendering `watch`).
+pub fn waitsForBox(document: *runtime.Instance) bool {
+    const state = (hooks.engineOf(document) orelse return false).resourceState() orelse return false;
+    return state.unshown;
+}
+
 /// HTML update the rendering, after rAF and its microtasks: resolve used
-/// values for connected boxes. runInRealm only supplies the current realm;
+/// values for connected boxes. runStepsOf only supplies the current realm;
 /// this is not a new task, checkpoint or rendering phase (liaison Q1).
 pub fn updateRendering(document: *runtime.Instance) void {
-    if (!hasPending(document) and !animated_resources.isDue(document)) return;
-    @import("engine").runInRealm(document.ctx, renderingSteps, document) catch {};
+    if (!hasPending(document) and !animated_resources.isDue(document) and !(waitsForBox(document) and @import("engine.zig").documentHasBoxes(document))) return;
+    @import("engine").runStepsOf(document.ctx, renderingSteps, document) catch {};
 }
 
 fn renderingSteps(context: ?*anyopaque) void {
@@ -1280,6 +1303,16 @@ fn renderingSteps(context: ?*anyopaque) void {
     if (!document_activity.fullyActive(document, state.document_generation)) return;
     state.pending = false;
     state.set_waits = false;
+    // What is in a frame that is not displayed has no box, whatever its own styles say: nobody sees an image or a font there, and there may never be anybody
+    // (the frames of a news page's ads). They are asked for when it is displayed, whatever has changed until then, as in Chrome 160 and Firefox 162; the WebKit of
+    // Safari 27 asks at once. Its fonts are ready meanwhile: none is used.
+    state.unshown = !@import("engine.zig").documentHasBoxes(document);
+    if (state.unshown) {
+        state.touchAll();
+        @import("../update_the_rendering.zig").watchForBox(document);
+        if (state.fontSet()) |set| set.environmentReady();
+        return;
+    }
     // The styles that a change made stale are made again first, and what is
     // another then is touched where the engine keeps it. (In a document that
     // declares a transition or an animation the update of its styles, just
@@ -1317,6 +1350,8 @@ fn select(state: *State, selection: *ResourceSelection) !void {
     };
     // First the faces that the sheets say now: one that came, or went, has every text looked at.
     const faces = try documentFaces(state);
+    // (A length may be made of the figures of a face that came just now: its style is made again, which has the face loaded; `Set.figures_wanted`.)
+    if (faces != null and @import("font_figures.zig").areKept(state.document)) @import("engine.zig").updateForSelection(state.document);
     // And the pseudo-elements that they give a picture: a new one is looked for at every element.
     const pictured = if (hooks.engineOf(state.document)) |style_engine| state.picturedCame(style_engine) else false;
     const images: ?[]const State.Touched = if (state.every_image or pictured) null else touched.items;
@@ -1636,6 +1671,15 @@ pub fn fetchReferencedImage(element: *runtime.Instance, href: []const u8, cors: 
     }
     const style_engine = hooks.engineOf(document) orelse return;
     const state = try style_engine.ensureResourceState(document);
+    const key = referencedKey(url, cors);
+    const entry = (try state.cache.toStart(key)) orelse return;
+    entry.start(document, .image) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {}, // A failed request stays failed in this document's cache.
+    };
+}
+
+fn referencedKey(url: []const u8, cors: ?[]const u8) RequestKey {
     var key: RequestKey = .{ .url = url };
     switch (@import("available_images.zig").CorsSetting.fromAttribute(cors)) {
         .none => {},
@@ -1645,12 +1689,23 @@ pub fn fetchReferencedImage(element: *runtime.Instance, href: []const u8, cors: 
         },
         .use_credentials => key.mode = .cors,
     }
-    const entry = (try state.cache.toStart(key)) orelse return;
-    entry.start(document, .image) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {}, // A failed request stays failed in this document's cache.
-    };
+    return key;
 }
+
+/// What `fetchReferencedImage` brought for `element`, an feImage, if it is there. BORROWED: its document's.
+pub fn referencedImage(element: *runtime.Instance) Allocator.Error!?Fetched {
+    const node = instance_bridge.getNodeBase(element) orelse return null;
+    const document = nodeDocument(node, element) orelse return null;
+    const state = (hooks.engineOf(document) orelse return null).resourceState() orelse return null;
+    const url = (try @import("../encoding_parse.zig").encodingParseAndSerialize(element, svg_resources.href(element) orelse return null)) orelse return null;
+    defer element.ctx.allocator.free(url);
+    const data = element_data.of(element) orelse return null;
+    const entry = state.cache.entries.get(referencedKey(url, if (data.findAttribute(null, "crossorigin")) |attribute| attribute.value else null)) orelse return null;
+    return .{ .size = entry.size orelse return null, .encoded = entry.encoded orelse return null };
+}
+
+/// A picture that is there: its size, and its file.
+pub const Fetched = struct { size: available_images.Size, encoded: *available_images.Encoded };
 
 /// An feImage element's href (href over xlink:href, SVG 2 §16.1.2) with its
 /// crossorigin attribute, fetched by `fetchReferencedImage`: from the
@@ -1669,6 +1724,14 @@ fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl, sho
     if (state.document.ctx.documentUrl()) |document_url| {
         if (svg_resources.sameDocument(occurrence.url, document_url)) return;
     }
+    const key = documentKey(occurrence);
+    if (state.auditing and state.svg.find(key) == null) invariant.fail(@src(), "a style names a document that was not asked for: its element was not touched");
+    // A request that could not start stays failed in the cache.
+    _ = try state.svg.getOrStart(state.document, key);
+}
+
+/// The request of the document that `occurrence` names an element of. It borrows its texts.
+fn documentKey(occurrence: css.style_values.ResourceUrl) RequestKey {
     const source = occurrence.source;
     var key: RequestKey = .{
         .url = occurrence.url,
@@ -1680,9 +1743,22 @@ fn fetchSvgDocument(state: *State, occurrence: css.style_values.ResourceUrl, sho
         .origin_clean = if (source) |s| s.origin_clean else true,
     };
     applyModifiers(&key, occurrence.modifiers);
-    if (state.auditing and state.svg.find(key) == null) invariant.fail(@src(), "a style names a document that was not asked for: its element was not touched");
-    // A request that could not start stays failed in the cache.
-    _ = try state.svg.getOrStart(state.document, key);
+    return key;
+}
+
+/// The element of another document that `occurrence` names in a style of `document`, if that is there. BORROWED: `document`'s.
+pub fn elementOf(document: *runtime.Instance, occurrence: *const css.style_values.ResourceUrl, kind: svg_resources.TargetKind) ?*runtime.Instance {
+    const url = occurrence.url;
+    const resource = documentOf(document, occurrence) orelse return null;
+    return resource.lookup(url[(std.mem.indexOfScalar(u8, url, '#') orelse return null) + 1 ..], kind);
+}
+
+/// The other document that `occurrence` names an element of, if it is there.
+pub fn documentOf(document: *runtime.Instance, occurrence: *const css.style_values.ResourceUrl) ?*const svg_resources.Resource {
+    if (!occurrence.valid or occurrence.local_fragment) return null;
+    const state = (hooks.engineOf(document) orelse return null).resourceState() orelse return null;
+    const resource = state.svg.find(documentKey(occurrence.*)) orelse return null;
+    return if (resource.status == .complete) resource else null;
 }
 
 fn fetchImage(state: *State, occurrence: css.style_values.ResourceUrl, shown: *Shown) Allocator.Error!void {
@@ -1778,12 +1854,31 @@ fn imageKey(occurrence: css.style_values.ResourceUrl, mode: fetch.internal.Reque
 /// step that asks for it (`fetchImageWith`), which a layout does not: script reads a page behind what it wrote.
 pub fn sizeOfPicture(state: *State, occurrence: css.style_values.ResourceUrl, reader: u64) Allocator.Error!?available_images.Size {
     if (!occurrence.valid or occurrence.local_fragment) return null;
-    const cached = try state.cache.getOrPut(imageKey(occurrence, .no_cors, .include));
+    return sizeOfRequested(state, imageKey(occurrence, .no_cors, .include), reader);
+}
+
+/// The same of the picture that is the shape of a float.
+pub fn sizeOfShape(state: *State, occurrence: css.style_values.ResourceUrl, reader: u64) Allocator.Error!?available_images.Size {
+    if (!occurrence.valid or occurrence.local_fragment) return null;
+    return sizeOfRequested(state, imageKey(occurrence, .cors, .same_origin), reader);
+}
+
+fn sizeOfRequested(state: *State, key: RequestKey, reader: u64) Allocator.Error!?available_images.Size {
+    const cached = try state.cache.getOrPut(key);
     const entry = cached.entry;
     if (!cached.found_existing) entry.status = .wanted;
     if (entry.size) |size| return size;
     if (entry.status == .wanted or entry.status == .pending) try entry.waiting.put(state.allocator, reader, {});
     return null;
+}
+
+/// The image that `occurrence` names in a style of `document`, if it is there. BORROWED: the document's.
+pub fn pictureOf(document: *runtime.Instance, occurrence: css.style_values.ResourceUrl) ?Fetched {
+    if (!occurrence.valid or occurrence.local_fragment) return null;
+    const state = (hooks.engineOf(document) orelse return null).resourceState() orelse return null;
+    // (As a background asks for it, or as a mask does.)
+    const entry = state.cache.entries.get(imageKey(occurrence, .no_cors, .include)) orelse state.cache.entries.get(imageKey(occurrence, .cors, .same_origin)) orelse return null;
+    return .{ .size = entry.size orelse return null, .encoded = entry.encoded orelse return null };
 }
 
 pub const Cache = struct {

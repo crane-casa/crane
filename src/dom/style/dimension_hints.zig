@@ -27,7 +27,7 @@
 //!   zero); the bgcolor of all of them but col, and a table's bordercolor, for
 //!   its cells too.
 //! - 15.3.11 The hr element: size (one: a zero bottom border; more: a height
-//!   two less), width and color.
+//!   two less; beside color or noshade: borders half as wide), width and color.
 //! - 15.5.13 The marquee element: bgcolor.
 //! - 15.4.3 Embedded content: hspace and vspace (img, embed, object, input
 //!   type=image, marquee) as margins; iframe frameborder (zero or an error:
@@ -78,6 +78,7 @@ pub const Name = enum(u8) {
     bordercolor,
     rules,
     frame,
+    noshade,
     /// Not the element's own: a td's or th's table's cellpadding, border,
     /// rules and bordercolor (`takeTableOf`), and a body's frame's marginheight
     /// and marginwidth (`takeFrameOf`).
@@ -484,9 +485,11 @@ fn build(b: *Builder, local: []const u8, a: Attributes) Allocator.Error!void {
         try b.legacyColor(a.get(.table_bordercolor), &border_colors);
         try b.legacyColor(a.get(.bgcolor), &.{"background-color"});
     } else if (eql(local, "hr")) {
-        // 15.3.11: size one is a zero bottom border; more, a height two less.
+        // 15.3.11: beside a color or a noshade attribute, whatever its value is, half of size is how wide each border is; else size one is a zero bottom border, and more a height two less.
         if (a.get(.size)) |input| if (reflection.parseNonNegativeInteger(input)) |size| {
-            if (size == 1) {
+            if (a.get(.color) != null or a.get(.noshade) != null) {
+                for (border_widths) |property| try b.px(property, @as(f64, @floatFromInt(size)) / 2);
+            } else if (size == 1) {
                 try b.px("border-bottom-width", 0);
             } else if (size > 1) {
                 try b.px("height", @floatFromInt(size - 2));

@@ -26,6 +26,7 @@ const scroll = @import("scroll.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
+const Turn = @import("turn.zig").Turn;
 const Letters = @import("letters.zig").Letters;
 const DocumentLayout = @import("root.zig").DocumentLayout;
 
@@ -77,15 +78,17 @@ pub const Laid = struct {
 pub const Asked = struct {
     doc: *DocumentLayout,
     allocator: Allocator,
-    src: platform.LayoutSource,
+    src: *const platform.LayoutSource,
     index: Index,
 
     fn boxOf(self: Asked) *const Box {
         return self.doc.tree.get(self.index);
     }
 
-    fn width(self: Asked) f64 {
-        return fragments.contentOf(&self.doc.tree, self.index).content.width;
+    /// The content box, as large as the control's own lines see it: they may go down where it stands.
+    fn content(self: Asked) platform.Size {
+        const own = fragments.contentBox(&self.doc.tree, self.index);
+        return Turn.of(self.boxOf().style.writing_mode).size(.{ .width = own.width, .height = own.height });
     }
 
     /// The control's text is laid out as it is now, and says how far it goes
@@ -100,15 +103,15 @@ pub const Asked = struct {
         const doc = self.doc;
         const box = self.boxOf();
         const reader: source_mod.Reader = .{ .source = self.src, .scratch = self.allocator };
-        const text: Text = if (box.style.text_transform == .none) .same(reader.text(box.node)) else reader.shownText(box.node);
-        const key = keyOf(box, self.width(), &text);
-        if (doc.control.node != box.node.id or doc.control.key != key or (what == .lines and doc.control.lines.items.len == 0)) try self.lay(&text, key);
+        const text: Text = if (box.style.text_transform == .none) .same(reader.text(box.node)) else reader.shownText(box.node, .none);
+        const key = keyOf(box, self.content().width, &text);
+        if (doc.control.node != box.node.id or doc.control.key != key or (what == .lines and doc.control.lines.items.len == 0)) try self.lay(&text, key, styleOf(box));
         if (what == .size) doc.control.trim(self.allocator);
         doc.tree.control = .{ .index = self.index, .left = doc.control.left, .right = doc.control.right, .height = doc.control.height };
         return text;
     }
 
-    noinline fn lay(self: Asked, text: *const Text, key: u64) Allocator.Error!void {
+    noinline fn lay(self: Asked, text: *const Text, key: u64, values: platform.LayoutStyle) Allocator.Error!void {
         const doc = self.doc;
         const out = &doc.control;
         out.node = 0;
@@ -117,16 +120,17 @@ pub const Asked = struct {
         defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
         const scratch = doc.scratch.allocator();
         const box = self.boxOf();
-        const content_width = self.width();
-        const style = styleOf(box);
+        const content_width = self.content().width;
+        const shared: box_tree.StyleStore.Shared = .of(&values);
+        const style = &shared.style;
         // The line that a caret is on after the last line break, and in no text at all.
         // Something without a width stands on it, so that it is one.
         const own = text.own;
         const ends_open = own.len == 0 or (style.white_space_collapse != .collapse and (own[own.len - 1] == '\n' or own[own.len - 1] == '\r'));
         var tree: box_tree.Tree = .{ .given_text = if (ends_open) try text.with(scratch, no_width) else text.* };
-        const around = try tree.add(scratch, .{ .node = .none, .node_kind = .element, .kind = .block, .style = &style });
+        const around = try tree.add(scratch, .{ .node = .none, .node_kind = .element, .kind = .block, .style = &shared.style });
         tree.root = around;
-        tree.link(around, try tree.add(scratch, .{ .node = .none, .node_kind = .text, .kind = .text, .style = &style }));
+        tree.link(around, try tree.add(scratch, .{ .node = .none, .node_kind = .text, .kind = .text, .style = &shared.style }));
         var ctx: block.Context = .{
             .tree = &tree,
             .reader = .{ .source = self.src, .scratch = scratch },
@@ -152,6 +156,58 @@ pub const Asked = struct {
         out.key = key;
     }
 
+    pub const Shown = struct { text: Text, lines: []const Line, style: *const platform.LayoutStyle };
+
+    /// Its text as it is drawn: the lines where they stand in the viewport, in `scratch`, with the style that they are in. Null: it has none, or too much to keep.
+    pub fn shown(self: Asked, frame: fragments.Frame, scratch: Allocator) Allocator.Error!?Shown {
+        const text = try self.laid(.lines);
+        defer self.doc.control.trim(self.allocator);
+        if (text.own.len == 0) return null;
+        const style = try scratch.create(platform.LayoutStyle);
+        style.* = styleOf(self.boxOf());
+        style.fonts = self.boxOf().style.fonts;
+        return try self.drawn(frame, scratch, &text, style);
+    }
+
+    /// The same of `own`, the hint that it shows while it has no text, whose style is `values`.
+    pub fn hint(self: Asked, frame: fragments.Frame, scratch: Allocator, own: []const u8, values: *const platform.LayoutStyle) Allocator.Error!Shown {
+        const box = self.boxOf();
+        const style = try scratch.create(platform.LayoutStyle);
+        style.* = box_tree.anonymousStyle(values);
+        style.fonts = values.fonts;
+        if (box.replaced == .text_input) {
+            style.white_space_collapse = .preserve;
+            style.text_wrap_mode = .nowrap;
+            // (In a font as large as the field's own it is where the field's text would be.)
+            if (values.font_size == box.style.font_size) style.line_height = .{ .kind = .length, .value = fieldLineOf(box) };
+        }
+        const text: Text = .same(own);
+        const doc = self.doc;
+        try self.lay(&text, 1, style.*);
+        // (Whoever asks for the control's text has that laid out.)
+        defer doc.control.node = 0;
+        defer doc.control.trim(self.allocator);
+        return self.drawn(frame, scratch, &text, style);
+    }
+
+    fn drawn(self: Asked, frame: fragments.Frame, scratch: Allocator, text: *const Text, style: *const platform.LayoutStyle) Allocator.Error!Shown {
+        const origin = self.originIn(frame);
+        const lines = try scratch.dupe(Line, self.doc.control.lines.items);
+        for (lines) |*line| {
+            line.left += origin.x;
+            line.right += origin.x;
+            line.top += origin.y;
+        }
+        // (The text is the source's until it is asked again.)
+        const own = try scratch.dupe(u8, text.own);
+        const is_same = text.own.ptr == text.shown.ptr;
+        var kept = text.*;
+        kept.own = own;
+        kept.shown = if (is_same) own else try scratch.dupe(u8, text.shown);
+        if (text.starts) |starts| kept.starts = (try scratch.dupe(u32, starts[0 .. text.own.len + 1])).ptr;
+        return .{ .text = kept, .lines = try @import("page_text.zig").bothWays(kept, style, lines, scratch), .style = style };
+    }
+
     /// Protocol 6.9 textPlace, in the control: `frame` is the read's.
     pub fn place(self: Asked, frame: fragments.Frame, at: platform.TextAt) Allocator.Error!?platform.TextPlace {
         const text = try self.laid(.lines);
@@ -173,12 +229,13 @@ pub const Asked = struct {
             // Above the first line the text begins, and below the last one it ends, as
             // in Chrome and Firefox.
             .point => found: {
-                const y = at.point.y - origin.y;
+                const point = origin.under(at.point);
+                const y = point.y - origin.y;
                 const last = lines.len - 1;
                 if (y < lines[0].top) break :found .{ .line = 0, .offset = lines[0].first };
                 if (y >= lines[last].top + lines[last].height) break :found .{ .line = last, .offset = lines[last].last };
                 const own = std.sort.partitionPoint(Line, lines, y, isAbove);
-                break :found .{ .line = own, .offset = @intCast(lettersOf(&lines[own], &style, text).nearestTo(at.point.x - origin.x)) };
+                break :found .{ .line = own, .offset = @intCast(lettersOf(&lines[own], &style, text).nearestTo(point.x - origin.x)) };
             },
             // Who asks of a control goes from line to line by the rectangle and the bytes of each.
             else => return null,
@@ -191,31 +248,24 @@ pub const Asked = struct {
             .offset = found.offset,
             .upstream = wraps and found.offset == on.last,
             .wraps = wraps,
-            .caret = .{
-                .x = origin.x + lettersOf(on, &style, text).edgeAt(found.offset),
-                .y = origin.y + on.top + on.baseline - font.ascent(),
-                .height = font.ascent() + font.descent(),
-            },
-            .line = .{ .x = origin.x + on.left, .y = origin.y + on.top, .width = @max(0, on.right - on.left), .height = on.height },
+            .caret = origin.rect(.{ .x = lettersOf(on, &style, text).edgeAt(found.offset), .y = on.top + on.baseline - font.ascent(), .height = font.ascent() + font.descent() }),
+            .line = origin.rect(.{ .x = on.left, .y = on.top, .width = @max(0, on.right - on.left), .height = on.height }),
             .first = on.first,
             .last = on.last,
         };
     }
 
-    /// Where the text's origin is in viewport coordinates, scrolled as the control is.
-    fn originIn(self: Asked, frame: fragments.Frame) platform.Point {
+    /// Where the text's places are from in viewport coordinates, scrolled as the control is.
+    fn originIn(self: Asked, frame: fragments.Frame) box_tree.Origin {
         const tree = &self.doc.tree;
         const box = self.boxOf();
-        const x, const y = tree.absolute(self.index);
-        const by = frame.scrolledBy(tree, self.index);
+        const corner = tree.cornerOf(self.index).scrolled(frame.scrolledBy(tree, self.index));
         const own: platform.Point = if (frame.positions) |positions| scroll.positionOf(tree, positions, self.index) else .{};
-        const content = fragments.contentOf(tree, self.index).content;
+        const inside = fragments.contentBox(tree, self.index);
         const border = box.border();
-        return .{
-            .x = x - by.x + border[left] + content.x - own.x,
-            // The line of a field is in its middle (replaced.baseline).
-            .y = y - by.y + border[top] + content.y - own.y + if (box.replaced == .text_input) (content.height - self.doc.control.height) / 2 else 0,
-        };
+        const lines = corner.scrolled(own).at(border[left] + inside.x, border[top] + inside.y).into(.of(box.style.writing_mode), .{ .width = inside.width, .height = inside.height });
+        // The line of a field is in its middle (replaced.baseline).
+        return if (box.replaced == .text_input) lines.at(0, (self.content().height - self.doc.control.height) / 2) else lines;
     }
 };
 
@@ -239,10 +289,15 @@ fn keyOf(box: *const Box, width: f64, text: *const Text) u64 {
 /// as high as its baseline is made of (replaced.zig).
 fn styleOf(box: *const Box) platform.LayoutStyle {
     var style = box_tree.anonymousStyle(box.style);
+    // (`dir=auto` has each paragraph of a text area run as its own first letter says, HTML 15.3.6.)
+    if (box.style.unicode_bidi == .plaintext) style.unicode_bidi = .plaintext;
     if (box.replaced == .text_input) {
         style.white_space_collapse = .preserve;
         style.text_wrap_mode = .nowrap;
         style.line_height = .{ .kind = .length, .value = fieldLineOf(box) };
+    } else if (style.white_space_collapse != .break_spaces) {
+        // (`white-space: nowrap` is said so that the lines of a text area are as long as they are, and not for one line of all: Chrome 160 and Firefox 162; in Safari it is one.)
+        style.white_space_collapse = .preserve;
     }
     return style;
 }
@@ -250,8 +305,9 @@ fn styleOf(box: *const Box) platform.LayoutStyle {
 /// How high the one line of field `box` is, as large as the box is now.
 fn fieldLineOf(box: *const Box) f64 {
     const border = box.border();
-    const around = border[top] + box.padding[top] + box.padding[style_mod.bottom] + border[style_mod.bottom];
-    return replaced.textLine(box.style, box.height - around, Font.of(box.style));
+    const font = Font.of(box.style);
+    if (Turn.of(box.style.writing_mode).crosses) return replaced.textLine(box.style, &box.style.width, box.width - border[left] - box.padding[left] - box.padding[style_mod.right] - border[style_mod.right], font);
+    return replaced.textLine(box.style, &box.style.height, box.height - border[top] - box.padding[top] - box.padding[style_mod.bottom] - border[style_mod.bottom], font);
 }
 
 fn beginsBy(offset: u32, line: Line) bool {
@@ -267,5 +323,6 @@ fn lettersOf(line: *const Line, style: *const platform.LayoutStyle, text: Text) 
     var letters: Letters = .of(style, text, line.first, line.last, line.left);
     letters.most = line.right;
     letters.hyphen = line.hyphen;
+    letters.tab = .{ .stops = .{ .from = 0, .tabs = Font.of(style).tabsOf(style) } };
     return letters;
 }

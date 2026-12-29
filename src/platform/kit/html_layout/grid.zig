@@ -26,9 +26,14 @@ const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const turned = @import("turned.zig");
 const flex = @import("flex.zig");
+const Turn = @import("turn.zig").Turn;
 const replaced = @import("replaced.zig");
 const style_mod = @import("style.zig");
+const Lanes = @import("lanes.zig").Lanes;
+const subgrid = @import("subgrid.zig");
+const gaps_mod = @import("gaps.zig");
 
 const Allocator = std.mem.Allocator;
 const Box = box_tree.Box;
@@ -56,7 +61,7 @@ const nothing = 1e-9;
 /// of its explicit grid (5.4: "UAs may clamp the possible size of the implicit grid to be
 /// within a UA-defined limit (which should accommodate lines in the range [-10000,
 /// 10000])").
-const most_lines = 10_000;
+pub const most_lines = 10_000;
 
 /// A container that says nothing of its tracks.
 const no_grid: platform.LayoutGrid = .{};
@@ -84,7 +89,7 @@ fn goesAgain(tree: *const Tree, index: Index) bool {
 /// Whether something is among the columns or among the rows of the container.
 pub const Axis = enum(u1) { columns, rows };
 
-const Track = struct {
+pub const Track = struct {
     /// The two sizing functions as they are here (12.2): a percentage of a size that is
     /// not known is as `auto`, a `fit-content()` track has a `fit` and is `max-content`.
     min: Min,
@@ -176,7 +181,7 @@ pub const Names = struct {
     }
 
     /// 8.3, 8.3.1: what the two lines of an item come to.
-    fn resolve(self: *const Names, start: *const LayoutLine, end: *const LayoutLine) Lines {
+    pub fn resolve(self: *const Names, start: *const LayoutLine, end: *const LayoutLine) Lines {
         const count = struct {
             fn of(line: *const LayoutLine) u31 {
                 return @intCast(std.math.clamp(line.count, 1, 2 * most_lines));
@@ -208,7 +213,7 @@ pub const Names = struct {
 };
 
 /// The tracks that lie across the page, or down it.
-const Side = struct {
+pub const Side = struct {
     axis: Axis,
     /// The first line is at the far side: the right one, or the bottom.
     far: bool,
@@ -228,10 +233,33 @@ const Side = struct {
     sum: f64 = 0,
     /// Some track, or the gap, is a part of the size.
     of_size: bool = false,
+    /// Its tracks are those of the grid around (subgrid.zig), and it has no others; `fixed`: they have their sizes and places.
+    given: bool = false,
+    fixed: bool = false,
 
     fn add(self: *Side) void {
         self.sum = self.gaps(self.tracks);
         for (self.tracks) |*track| self.sum += track.base;
+    }
+
+    /// What the container says of track `i`; null for one that is `auto`.
+    fn specOf(side: *const Side, i: usize) ?*const LayoutTrack {
+        const template = side.template;
+        const tracks = template.explicit();
+        const implicit = template.implicit();
+        if (i < side.before) {
+            // "The last implicit grid track before the explicit grid receives the last specified
+            // size, and so on backwards."
+            if (implicit.len == 0) return null;
+            return &implicit[implicit.len - 1 - (side.before - 1 - i) % implicit.len];
+        }
+        const own = i - side.before;
+        if (own >= side.sized) return if (implicit.len == 0) null else &implicit[(own - side.sized) % implicit.len];
+        const first = template.repeat_first;
+        if (template.repeat_count == 0 or own < first) return &tracks[own];
+        const repeated = side.times * template.repeat_count;
+        if (own < first + repeated) return &tracks[first + (own - first) % template.repeat_count];
+        return &tracks[own - repeated + template.repeat_count];
     }
 
     /// How many gaps are between `tracks`, one less than those that are not collapsed.
@@ -245,13 +273,7 @@ const Side = struct {
 /// Whether a container of `style` is scrolled from its right, and from its bottom edge:
 /// its columns or its rows begin there (CSS Overflow 3 2.3).
 pub fn scrollsFrom(style: *const LayoutStyle) struct { right: bool, bottom: bool } {
-    const columns = flex.inlineStartFar(style);
-    return if (style.writing_mode == .horizontal_tb) .{ .right = columns, .bottom = false } else .{ .right = rowsFar(style), .bottom = columns };
-}
-
-/// Whether the first row is the one farthest to the right.
-fn rowsFar(style: *const LayoutStyle) bool {
-    return style.writing_mode == .vertical_rl or style.writing_mode == .sideways_rl;
+    return .{ .right = style.direction == .rtl, .bottom = false };
 }
 
 /// Where the lines of a grid container are, kept by the tree with its box: for who asks how
@@ -260,6 +282,13 @@ fn rowsFar(style: *const LayoutStyle) bool {
 /// whatever is in them (5.3).
 pub const Kept = struct {
     sides: [2]Edges,
+    /// Where its items are, of one that has rules between them (gaps.zig); of lanes, which side has the tracks, and the gap along them.
+    cells: []const gaps_mod.Cell = &.{},
+    lanes: ?usize = null,
+    gap: f64 = 0,
+    /// How long the content box is along them, and whether the last track is the first (`track-reverse`).
+    length: f64 = 0,
+    reversed: bool = false,
 
     pub const Edges = struct {
         axis: Axis,
@@ -273,14 +302,18 @@ pub const Kept = struct {
         times: u32,
         /// Where each track begins and ends, from the left or the top of the content box.
         tracks: []const [2]f64,
+        /// Where the only line is of a grid without a track there.
+        only: f64 = 0,
+        /// Which of them are none (7.2.3.2), of one that has rules.
+        collapsed: []const bool = &.{},
 
         /// Where the area is, from the left or the top, that begins at line `from` and ends at
         /// line `to`, null for those that are the edges of `room`.
         fn between(self: *const Edges, from: ?i32, to: ?i32, room: [2]f64) [2]f64 {
             var edges = if (self.far) [2]f64{ room[1], room[0] } else room;
             // (Between the track that ends at a line and the one that begins there is the gap.)
-            if (self.place(from)) |at| edges[0] = if (at < self.tracks.len) self.tracks[at][0] else self.tracks[at - 1][1];
-            if (self.place(to)) |at| edges[1] = if (at > 0) self.tracks[at - 1][1] else self.tracks[at][0];
+            if (self.place(from)) |at| edges[0] = if (self.tracks.len == 0) self.only else if (at < self.tracks.len) self.tracks[at][0] else self.tracks[at - 1][1];
+            if (self.place(to)) |at| edges[1] = if (self.tracks.len == 0) self.only else if (at > 0) self.tracks[at - 1][1] else self.tracks[at][0];
             if (self.far) std.mem.swap(f64, &edges[0], &edges[1]);
             return .{ edges[0], @max(edges[0], edges[1]) };
         }
@@ -288,7 +321,7 @@ pub const Kept = struct {
         /// How many tracks are before that line, null for one that the grid does not have.
         fn place(self: *const Edges, line: ?i32) ?usize {
             const at = (line orelse return null) - self.first;
-            return if (self.tracks.len == 0 or at < 0 or at > self.tracks.len) null else @intCast(at);
+            return if (at < 0 or at > self.tracks.len) null else @intCast(at);
         }
 
         /// The left and the right end, or the top and the bottom one, of all of them; null
@@ -305,14 +338,17 @@ pub const Kept = struct {
         for (&self.sides) |*side| {
             allocator.free(side.names.named);
             allocator.free(side.tracks);
+            allocator.free(side.collapsed);
         }
+        allocator.free(self.cells);
     }
 };
 
 /// Protocol 6.9 gridTracks: the tracks of box `index` on that axis, if it is a grid
 /// container that was laid out.
 pub fn tracksOf(tree: *const Tree, index: Index, axis: platform.GridAxis, allocator: Allocator) Allocator.Error!?platform.GridTracks {
-    const kept = tree.grid_lines.getPtr(index) orelse return null;
+    // (Of one whose lines go down they are those of the box in it that has them.)
+    const kept = tree.grid_lines.getPtr(tree.insideOf(index)) orelse return null;
     const side = &kept.sides[@intFromBool((kept.sides[0].axis == .columns) != (axis == .columns))];
     const sizes = try allocator.alloc(f64, side.tracks.len);
     for (sizes, side.tracks) |*size, edges| size.* = @abs(edges[1] - edges[0]);
@@ -321,17 +357,17 @@ pub fn tracksOf(tree: *const Tree, index: Index, axis: platform.GridAxis, alloca
 
 /// `room`, the padding box of grid container `container`, as the containing block of
 /// positioned box `index`: the area that its placement names. "auto" is the padding edge
-/// there, and so is a line that the grid does not have (10.1).
-pub fn narrow(tree: *const Tree, container: Index, index: Index, room: *block.Room) void {
+/// there, and so is a line that the grid does not have (10.1). `padding`: how far inside of `room`
+/// the tracks begin, by its sides.
+pub fn narrow(tree: *const Tree, container: Index, index: Index, padding: *const [4]f64, room: *block.Room) void {
     const placement = tree.get(index).style.placement orelse return;
     const kept = tree.grid_lines.getPtr(container) orelse return;
-    const box = tree.get(container);
     for (&kept.sides, 0..) |*side, s| {
         const start, const end = if (side.axis == .columns) .{ &placement.column_start, &placement.column_end } else .{ &placement.row_start, &placement.row_end };
         const lines = side.names.resolve(start, end);
         if (!lines.definite) continue;
         const at, const length = if (s == 0) .{ &room.x, &room.width } else .{ &room.y, &room.height };
-        const pad = box.padding[if (s == 0) left else top];
+        const pad = padding[if (s == 0) left else top];
         // An `auto` line is none that a span of 1 would give the item.
         const area = side.between(
             if (start.kind == .automatic and end.kind != .span) null else lines.from,
@@ -344,20 +380,20 @@ pub fn narrow(tree: *const Tree, container: Index, index: Index, room: *block.Ro
 }
 
 /// Where an item is on one axis: from a line, over so many tracks.
-const Lines = struct {
+pub const Lines = struct {
     from: i32 = 0,
     span: u31 = 1,
     /// Its lines say where it is; if not, the placement does.
     definite: bool = false,
 
-    fn to(self: Lines) i32 {
+    pub fn to(self: Lines) i32 {
         return self.from + self.span;
     }
 };
 
 /// What an item takes of the tracks on a side, with its margins (12.5): its minimum
 /// contribution, its min-content and its max-content one.
-const Takes = struct {
+pub const Takes = struct {
     least: f64 = 0,
     min: f64 = 0,
     max: f64 = 0,
@@ -371,7 +407,7 @@ const Takes = struct {
 /// `normal` leaves that to what the item is (6.2, `Grid.fills`).
 const Fill = enum { never, normal, always };
 
-const Item = struct {
+pub const Item = struct {
     box: Index,
     order: i32,
     /// Its tracks on each side: the first, and the one after its last.
@@ -381,6 +417,8 @@ const Item = struct {
     /// `safe`.
     place: [2]Place = .{ .start, .start },
     safe: [2]bool = .{ false, false },
+    /// How high its area was, where that was known, when it was asked how wide it is.
+    asked_in: ?f64 = null,
     fill: [2]Fill = .{ .never, .never },
     /// Which of its margins are automatic.
     auto: [4]bool = @splat(false),
@@ -394,8 +432,22 @@ const Item = struct {
     /// How far the baseline that it is aligned by, with others of its row, is from the start of
     /// its area, or from the end where it is their last one.
     line: f64 = 0,
+    /// ... and how far its own is.
+    from: f64 = 0,
+    /// What it takes of the columns by itself, without what the baseline moves it by (`shimColumns`).
+    own: Takes = .{},
+    /// Of an item in lanes (lanes.zig): whether it goes where there is room, over how many tracks, and how wide it said that it is, with its margins.
+    is_free: bool = false,
+    wide: u32 = 1,
+    outer: block.Intrinsic = .{},
+    /// Where it begins along its lanes, how long it is there, and what is free behind it.
+    at: f64 = 0,
+    long: f64 = 0,
+    behind: f64 = 0,
+    /// It is to be as long as there is room.
+    grows: bool = false,
 
-    fn span(self: *const Item, side: usize) u32 {
+    pub fn span(self: *const Item, side: usize) u32 {
         return self.last[side] - self.first[side];
     }
 };
@@ -406,12 +458,16 @@ const Item = struct {
 pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, available: *const block.Available) Allocator.Error!void {
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
-    const grid = try Grid.begin(ctx, index, scratch, .{ level.child_available.width, level.child_available.height }, .{ available.width, available.height }, level.child_available.baseline);
+    const grid = try Grid.begin(ctx, index, scratch, .{ level.child_available.width, level.child_available.height }, .{ available.width, available.height }, level.child_available.baseline, .none);
     grid.level = level;
     grid.available = available;
     if (grid.sides[0].far or grid.sides[1].far) try ctx.tree.keepNear(ctx.allocator, grid.sides[0].far, grid.sides[1].far);
     while (true) switch (try grid.next()) {
-        .widths => grid.answer = try block.intrinsicOuter(ctx, grid.current.box),
+        .widths => {
+            // (One with a width of its own is not asked for that of its contents: a subgrid says there what is in it takes.)
+            if (subgrid.isOn(ctx.tree, grid.current.box, 0)) _ = try block.intrinsicContent(ctx, grid.current.box);
+            grid.answer = try block.intrinsicOuter(ctx, grid.current.box);
+        },
         .layout => _ = try block.layoutBlockLevel(ctx, grid.current.box, grid.offer, .shrink),
         .nothing => return,
     };
@@ -425,24 +481,71 @@ pub noinline fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!blo
     // Items that go down its columns make as many of those as its rows make necessary, which
     // may be as many as its height has room for.
     const height = if (repeats(box, 1)) block.definiteHeight(ctx, index) else null;
-    const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (isByRoom(box, 1)) block.definiteHeight(ctx, box.parent) else null };
+    const around: [2]?f64 = if (ctx.known.box == index) ctx.known.around else .{ null, if (isByRoom(box, 1) or isByRatio(box)) block.definiteHeight(ctx, box.parent) else null };
     const scratch = try ctx.scratch.enter();
     defer scratch.leave();
-    const grid = try Grid.begin(ctx, index, scratch, .{ null, height }, around, .first);
-    grid.constraint = .least;
+    const grid = try Grid.begin(ctx, index, scratch, .{ null, height }, around, .first, .least);
     while (true) switch (try grid.next()) {
-        .widths => grid.answer = try block.intrinsicOuter(ctx, grid.current.box),
+        .widths => {
+            if (subgrid.isOn(ctx.tree, grid.current.box, 0)) _ = try block.intrinsicContent(ctx, grid.current.box);
+            grid.answer = try block.intrinsicOuter(ctx, grid.current.box);
+        },
         .layout => _ = try block.layoutBlockLevel(ctx, grid.current.box, grid.offer, .shrink),
         .nothing => return grid.widths,
     };
+}
+
+/// How large grid container `index` is on side `s` with nothing in it, at the least and at the most: as the tracks of its explicit grid are, with the gaps between them. A box that size
+/// containment sizes "as if it was empty" has these all the same (CSS Contain 2 3.2; GitHub #1488). What is a part of a size is of none here, as in one that goes by its contents. Null for a box
+/// that is no grid container.
+pub noinline fn sizeOfNone(tree: *const Tree, index: Index, s: usize) ?block.Intrinsic {
+    // (Of one whose lines go down the box in it has the grid.)
+    const inside = tree.get(tree.insideOf(index));
+    if (!inside.isGridContainer()) return null;
+    const style = inside.style;
+    const definition = style.grid orelse return .{ .min = 0, .max = 0 };
+    const is_across = s == 0;
+    // (Lanes have tracks on one axis.)
+    if (definition.lanes != .none and (definition.lanes == .columns) != is_across) return .{ .min = 0, .max = 0 };
+    const template = if (is_across) &definition.columns else &definition.rows;
+    if (template.subgrid) return .{ .min = 0, .max = 0 };
+    var side: Side = .{ .axis = if (is_across) .columns else .rows, .far = false, .template = template, .gap = style_mod.gapOf(style, if (is_across) style.column_gap else style.row_gap, null) };
+    if (template.repeat_count != 0) if (Grid.knownTracks(style, &side)) |known| {
+        const box = tree.get(index);
+        side.times = Grid.timesOf(box, &side, if (block.crossesLines(box.style)) s ^ 1 else s, !is_across, .{ null, null }, known[0], known[1]);
+    };
+    side.sized = @min(template.track_count + (side.times - 1) * template.repeat_count, most_lines);
+    // `auto-fit`: nothing is in them.
+    const collapsed: [2]usize = if (template.fits) .{ template.repeat_first, template.repeat_first + side.times * template.repeat_count } else .{ 0, 0 };
+    var count: usize = 0;
+    var out: block.Intrinsic = .{ .min = 0, .max = 0 };
+    // 12.7.1: an `fr` is as large as the track needs that needs the most.
+    var fr: f64 = 0;
+    for (0..2) |round| for (0..@max(side.sized, if (is_across) definition.area_columns else definition.area_rows)) |i| {
+        if (i >= collapsed[0] and i < collapsed[1]) continue;
+        const track = Grid.trackIn(style, &side, side.specOf(i) orelse &Grid.automatic_track);
+        if (round == 0) {
+            if (track.max == .flexible) fr = @max(fr, track.base / @max(1, track.flex));
+            continue;
+        }
+        count += 1;
+        out.min += track.base;
+        out.max += switch (track.max) {
+            .flexible => @max(track.base, fr * track.flex),
+            .fixed => track.limit,
+            else => track.base,
+        };
+    };
+    const gaps = side.gap * @as(f64, @floatFromInt(count -| 1));
+    return .{ .min = out.min + gaps, .max = out.max + gaps };
 }
 
 /// Whether `box` is a grid container that has as many tracks on side `s` as there is room for
 /// (`repeat(auto-fill)` and `repeat(auto-fit)`, 7.2.3.2).
 fn repeats(box: *const Box, s: usize) bool {
     const definition = (if (box.isGridContainer()) box.style.grid else null) orelse return false;
-    const tracks = if ((s == 0) == (box.style.writing_mode == .horizontal_tb)) &definition.columns else &definition.rows;
-    return tracks.repeat_count != 0;
+    const tracks = if (s == 0) &definition.columns else &definition.rows;
+    return tracks.repeat_count != 0 and !tracks.subgrid;
 }
 
 /// ... and how many those are is of how large the box is on that side that it is in: a limit
@@ -450,6 +553,12 @@ fn repeats(box: *const Box, s: usize) bool {
 pub fn isByRoom(box: *const Box, s: usize) bool {
     const style = box.style;
     return !style_mod.holdsWidth(style) and (if (s == 0) style.min_width.has_percent or style.max_width.has_percent else style.min_height.has_percent or style.max_height.has_percent) and repeats(box, s);
+}
+
+/// Whether how many columns grid container `box` has is of a part of the height that it is in, by its ratio (`Grid.timesIn`).
+fn isByRatio(box: *const Box) bool {
+    const style = box.style;
+    return style.aspect_ratio > 0 and (style.min_height.has_percent or style.max_height.has_percent) and repeats(box, 0);
 }
 
 /// Whether `index` is an item that is as high as its area where nothing else says how high
@@ -463,7 +572,7 @@ pub fn isStretched(tree: *const Tree, index: Index) bool {
     if (!container.isGridContainer()) return false;
     if (style.height.kind == .stretch) return true;
     if (style.margin[top].kind == .auto or style.margin[bottom].kind == .auto) return false;
-    return switch (alignOf(container.style, style, if (container.style.writing_mode == .horizontal_tb) .rows else .columns).position) {
+    return switch (alignOf(container.style, style, .rows).position) {
         .normal, .auto => !hasNaturalSize(box),
         .stretch => true,
         else => false,
@@ -475,11 +584,9 @@ fn hasNaturalSize(box: *const Box) bool {
     return box.replaced != .no and !box.replaced.isControl();
 }
 
-/// 9: whether the rows of `box`, an item of a grid, are those of that grid: it is one itself, and says `subgrid`. (They are laid out as if it did not, GitHub
-/// #1486. What holds of them already: it fills its area, and what is in its first row is on one line with what is beside it there.)
+/// 9: whether the rows of `box`, an item of a grid, are those of that grid.
 fn isSubgrid(box: *const Box) bool {
-    const own = box.style.grid orelse return false;
-    return own.rows.subgrid and box.style.writing_mode == .horizontal_tb and box.isGridContainer();
+    return subgrid.says(box, 1);
 }
 
 /// 11.3, 11.4: `justify-self` or `align-self` of an item of `style`, and the container's
@@ -495,7 +602,10 @@ const Question = enum { nothing, widths, layout };
 /// What the tracks of a side are sized for (12.3, 12.2 "available grid space").
 const Constraint = enum { none, least, most };
 
-const Grid = struct {
+/// What a side has for who is not to be told of its own.
+const no_tracks: LayoutTracks = .{};
+
+pub const Grid = struct {
     ctx: *block.Context,
     index: Index,
     allocator: Allocator,
@@ -521,7 +631,7 @@ const Grid = struct {
     /// Below the lowest margin edge of an item, from the content box's top.
     end: f64 = 0,
     /// Which step comes next, and of which item (`next`): 12.1, and the items in their areas.
-    step: enum { across, down, across_again, down_again, place, done } = .across,
+    step: enum { across, down, across_again, down_again, along, place, done } = .across,
     at_item: usize = 0,
     /// Some item is `by_height`, and takes something else of the columns with that known.
     depends: bool = false,
@@ -534,16 +644,21 @@ const Grid = struct {
     asked_for: enum { nothing, widths, height, place } = .nothing,
     answer: block.Intrinsic = .{},
     offer: block.Available,
+    /// `grid-lanes`: null for a grid with rows and columns.
+    lanes: ?Lanes = null,
+    /// Some item is a subgrid.
+    has_subgrids: bool = false,
+    /// What those of each row share of their first baselines, and of their last ones (`shareBaselines`), as they were measured.
+    shared: [2][]f64 = .{ &.{}, &.{} },
     /// `Context.measuring` as it was before the item is measured, and how wide it is made.
     measuring: bool = false,
     measured_width: f64 = nan,
 
-    noinline fn begin(ctx: *block.Context, index: Index, scratch: block.Scratch.Level, sizes: [2]?f64, around: [2]?f64, asked: box_tree.AskedBaseline) Allocator.Error!*Grid {
+    noinline fn begin(ctx: *block.Context, index: Index, scratch: block.Scratch.Level, sizes: [2]?f64, around: [2]?f64, asked: box_tree.AskedBaseline, constraint: Constraint) Allocator.Error!*Grid {
         const tree = ctx.tree;
         const allocator = scratch.allocator();
         const style = tree.get(index).style;
         const definition = style.grid orelse &no_grid;
-        const horizontal = style.writing_mode == .horizontal_tb;
         const self = try allocator.create(Grid);
         self.* = .{
             .ctx = ctx,
@@ -556,18 +671,32 @@ const Grid = struct {
             .asked = asked,
             .known_before = ctx.known,
             .offer = .{ .width = 0, .height = null },
+            .constraint = constraint,
         };
         for (&self.sides, sizes, 0..) |*side, size, i| {
-            const axis: Axis = if ((i == 0) == horizontal) .columns else .rows;
+            const axis: Axis = if (i == 0) .columns else .rows;
             const gap = if (axis == .columns) style.column_gap else style.row_gap;
             side.* = .{
                 .axis = axis,
-                .far = if (axis == .columns) flex.inlineStartFar(style) else rowsFar(style),
+                .far = axis == .columns and style.direction == .rtl,
                 .template = if (axis == .columns) &definition.columns else &definition.rows,
                 .size = size,
-                .gap = @max(0, style_mod.resolveOr(style, gap, size, 0)),
+                .gap = style_mod.gapOf(style, gap, size),
                 .of_size = gap.has_percent,
             };
+            if (side.template.subgrid) {
+                side.given = subgrid.isItself(tree, index, i) and self.handed(i) != null;
+                side.template = &no_tracks;
+                side.gap = self.gapOf(side, i);
+            }
+        }
+        if (definition.lanes != .none) {
+            const own: usize = @intFromBool((self.sides[0].axis == .columns) != (definition.lanes == .columns));
+            self.lanes = .{ .side = own, .reversed = definition.track_reverse, .packs = definition.packs, .has_size = sizes[own ^ 1] != null };
+            // (What the other axis is given for tracks is for nobody: 3.1.)
+            const along = &self.sides[own ^ 1];
+            along.template = &no_tracks;
+            along.far = along.far != definition.fill_reverse;
         }
         var count: usize = 0;
         var it = tree.children(index);
@@ -582,6 +711,10 @@ const Grid = struct {
             if (tree.get(child).out_of_flow.isApart()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
             self.items[at] = self.describe(child);
+            for (0..2) |s| if (subgrid.isOn(tree, child, s)) {
+                self.has_subgrids = true;
+            };
+            if (!self.has_subgrids) tree.dropSubgrid(ctx.allocator, subgrid.Inside.of(tree, child).box);
             if (self.items[at].order != self.items[0].order) in_order = false;
             if (self.items[at].place[1] == .first_baseline) self.by_line = true;
             at += 1;
@@ -591,10 +724,326 @@ const Grid = struct {
                 return a.order < b.order;
             }
         }.lessThan);
+        if (self.lanes) |*lanes| {
+            try self.makeExplicit(&self.sides[lanes.side], lanes.side);
+            try lanes.begin(self);
+            try self.makeTracks(&self.sides[lanes.side], lanes.side);
+            if (self.has_subgrids) try self.handDown();
+            return self;
+        }
         for (&self.sides, 0..) |*side, i| try self.makeExplicit(side, i);
         try self.placeItems();
         for (&self.sides, 0..) |*side, i| try self.makeTracks(side, i);
+        if (self.has_subgrids) try self.handDown();
         return self;
+    }
+
+    // ------------------------------------------------------------------
+    // 9: subgrids
+    // ------------------------------------------------------------------
+
+    /// What the grid around has told of side `s`, if its tracks are this one's there.
+    fn handed(self: *const Grid, s: usize) ?*subgrid.Handed {
+        const kept = self.ctx.tree.subgrids.getPtr(self.index) orelse return null;
+        return if (kept.sides[s].is) &kept.sides[s] else null;
+    }
+
+    fn gapOf(self: *const Grid, side: *const Side, s: usize) f64 {
+        const own = if (side.axis == .columns) self.style.column_gap else self.style.row_gap;
+        if (self.definition.columns.subgrid or self.definition.rows.subgrid) if (own.kind == .auto) if (self.handed(s)) |it| return it.gap;
+        return style_mod.gapOf(self.style, own, side.size);
+    }
+
+    /// Whether the tracks of side `s` have their sizes already. (Asked how wide its contents are the subgrid says what they take of the columns; how high the rows are it may know then.)
+    fn hasSizes(self: *const Grid, s: usize) bool {
+        if (self.constraint != .none and s == 0) return false;
+        return if (self.handed(s)) |it| it.known and it.places.len == it.tracks.len else false;
+    }
+
+    /// The tracks of side `s`, which are the grid's around: as they are at the beginning, or where they are.
+    fn takeOver(self: *Grid, side: *Side, s: usize) void {
+        const it = self.handed(s).?;
+        side.fixed = self.hasSizes(s);
+        side.of_size = false;
+        side.gap = self.gapOf(side, s);
+        for (side.tracks, 0..) |*track, i| {
+            if (i >= it.tracks.len) {
+                track.* = .{ .min = .fixed, .max = .fixed, .limit = 0 };
+                continue;
+            }
+            track.* = it.tracks[i];
+            if (!side.fixed) continue;
+            const size = it.places[i][1];
+            track.* = .{ .min = .fixed, .max = .fixed, .base = size, .limit = size, .at = it.places[i][0] };
+        }
+    }
+
+    /// Each subgrid hears what the tracks are that it is in.
+    noinline fn handDown(self: *Grid) Allocator.Error!void {
+        const tree = self.ctx.tree;
+        for (self.items) |*item| {
+            const own: subgrid.Inside = .of(tree, item.box);
+            const on = [2]bool{ subgrid.isOn(tree, item.box, 0), subgrid.isOn(tree, item.box, 1) };
+            if (!on[0] and !on[1]) {
+                tree.dropSubgrid(self.ctx.allocator, own.box);
+                continue;
+            }
+            const kept = try tree.subgridOf(self.ctx.allocator, own.box);
+            for (on, 0..) |is, s| {
+                const it = &kept.sides[own.side(s)];
+                if (is) try self.handSide(item, it, s) else if (it.is) it.forget(self.ctx.allocator);
+            }
+        }
+    }
+
+    /// Whether the first line of the subgrid that item `index` is is this one's last on side `s`.
+    fn isTurned(self: *const Grid, index: Index, s: usize) bool {
+        const own: subgrid.Inside = .of(self.ctx.tree, index);
+        const is_far = own.side(s) == 0 and self.ctx.tree.get(own.box).style.direction == .rtl;
+        return (is_far != own.reverses(s)) != (s == 0 and self.sides[0].far);
+    }
+
+    /// Track `i` of side `s` as it is before anything is known of what is in it.
+    fn firstTrack(self: *const Grid, side: *const Side, s: usize, i: usize) Track {
+        const now = side.tracks[i];
+        if (now.collapsed) return now;
+        if (side.given) return if (side.fixed or i >= self.handed(s).?.tracks.len) now else self.handed(s).?.tracks[i];
+        return self.trackOf(side, self.specOf(side, i) orelse &automatic_track);
+    }
+
+    fn handSide(self: *Grid, item: *const Item, it: *subgrid.Handed, s: usize) Allocator.Error!void {
+        const general = self.ctx.allocator;
+        const side = &self.sides[s];
+        const box = self.ctx.tree.get(item.box);
+        const is_turned = self.isTurned(item.box, s);
+        // (One that may be anywhere in lanes has the tracks of the first place, and none of the names.)
+        const count = if (item.is_free) @min(item.wide, side.tracks.len) else item.span(s);
+        const tracks = try self.allocator.alloc(Track, count);
+        for (tracks, item.first[s]..) |*track, i| track.* = self.firstTrack(side, s, i);
+        // (Where they are of one size, whatever is in them, the subgrid knows what is left of that beside its edges, before it knows where they are.)
+        if (count != 0) for ([2]usize{ 0, count - 1 }, self.edgesOf(box, s, self.sides[0].size orelse 0, side.far)) |at, edge| if (tracks[at].min == .fixed and tracks[at].max == .fixed) {
+            tracks[at].base = @max(0, tracks[at].base - edge);
+            tracks[at].limit = @max(0, tracks[at].limit - edge);
+        };
+        if (is_turned) std.mem.reverse(Track, tracks);
+        var names: std.ArrayList(Names.Named) = .empty;
+        if (!item.is_free) {
+            const first = @as(i32, @intCast(item.first[s])) - @as(i32, @intCast(side.before));
+            const last = first + @as(i32, @intCast(count));
+            for (side.names.named) |*name| if (name.line >= first and name.line <= last) try names.append(self.allocator, .{ .line = if (is_turned) last - name.line else name.line - first, .name = name.name });
+            // "If a named grid area only partially overlaps the subgrid, its implicitly-assigned line names will be assigned to the first and/or last line of the subgrid".
+            for (self.definition.areasOf()) |*area| {
+                const from = @max(first, @as(i32, @intCast(if (side.axis == .columns) area.first_column else area.first_row)));
+                const to = @min(last, @as(i32, @intCast(if (side.axis == .columns) area.last_column else area.last_row)));
+                if (from >= to) continue;
+                try names.append(self.allocator, .{ .line = if (is_turned) last - from else from - first, .name = area.start_name });
+                try names.append(self.allocator, .{ .line = if (is_turned) last - to else to - first, .name = area.end_name });
+            }
+        }
+        var number: std.hash.Wyhash = .init(s);
+        std.hash.autoHash(&number, @as(u64, @bitCast(side.gap)));
+        for (tracks) |*track| {
+            std.hash.autoHash(&number, .{ track.min, track.max, track.collapsed });
+            for ([_]f64{ track.base, track.limit, track.fit, track.flex }) |n| std.hash.autoHash(&number, @as(u64, @bitCast(n)));
+        }
+        for (names.items) |*name| std.hash.autoHash(&number, .{ name.line, name.name });
+        const before = number.final();
+        if (it.is and it.before == before) return;
+        it.forget(general);
+        it.is = true;
+        it.before = before;
+        it.gap = side.gap;
+        it.tracks = try general.dupe(Track, tracks);
+        it.names = try general.dupe(Names.Named, names.items);
+        self.ctx.tree.mark(item.box);
+        const own = subgrid.Inside.of(self.ctx.tree, item.box).box;
+        if (own != item.box) self.ctx.tree.mark(own);
+    }
+
+    /// How wide the edges of `box` are on side `s`, at the start of this grid's tracks and at their end: "the subgrid's margin, border and padding".
+    fn edgesOf(self: *const Grid, box: *const Box, s: usize, width: f64, far: bool) [2]f64 {
+        _ = self;
+        const near: usize = if (s == 0) left else top;
+        const pad = style_mod.paddings(box.style, width);
+        const margins = style_mod.margins(box.style, width);
+        const border = box.border();
+        var out: [2]f64 = undefined;
+        for (&out, [2]usize{ near, near ^ 2 }) |*to, edge| to.* = pad[edge] + border[edge] + (margins[edge] orelse 0);
+        if (far) std.mem.swap(f64, &out[0], &out[1]);
+        return out;
+    }
+
+    /// Where the tracks of side `s` are that `item`, a subgrid, is in is known no longer.
+    fn forgetPlaces(self: *Grid, item: *const Item, s: usize) void {
+        const tree = self.ctx.tree;
+        if (subgrid.Inside.of(tree, item.box).handed(tree, s)) |it| it.known = false;
+    }
+
+    /// The tracks of side `s` have their sizes: `item`, a subgrid, hears where those are that it is in.
+    fn handPlaces(self: *Grid, item: *const Item, s: usize) Allocator.Error!void {
+        const tree = self.ctx.tree;
+        const inside: subgrid.Inside = .of(tree, item.box);
+        const it = inside.handed(tree, s) orelse return;
+        const count = item.span(s);
+        if (!it.is or it.tracks.len != count) return;
+        const box = tree.get(item.box);
+        const side = &self.sides[s];
+        const own = side.tracks[item.first[s]..item.last[s]];
+        const all = self.areaOf(item, s);
+        const edges = self.edgesOf(box, s, self.areaOf(item, 0), side.far);
+        const content = @max(0, all - edges[0] - edges[1]);
+        const gap = gap: {
+            const style = tree.get(inside.box).style;
+            const given = if (inside.side(s) == 0) style.column_gap else style.row_gap;
+            break :gap if (given.kind == .auto) it.gap else style_mod.gapOf(style, given, content);
+        };
+        // "The gutters of the subgrid are centered on those of its parent": the tracks beside them are so much smaller, or larger.
+        const half = (gap - it.gap) / 2;
+        // (Nothing of a row stands by a baseline across it.)
+        const has_lines = s == 1 and !inside.turn.crosses;
+        const lines: [][2]f64 = if (has_lines) try self.ctx.allocator.alloc([2]f64, count) else &.{};
+        errdefer self.ctx.allocator.free(lines);
+        const places = try self.ctx.allocator.alloc([2]f64, count);
+        errdefer comptime unreachable;
+        const is_turned = self.isTurned(item.box, s);
+        for (own, 0..) |*track, i| {
+            const from = if (i == 0) 0 else track.at - own[0].at + half - edges[0];
+            // (By its own size, to the last digit, as `areaOf`: each of three cards has it at another place. Where the gaps are larger than the tracks it is less than
+            // nothing, so that an item over all of them ends with the last of the grid around: Chrome 160 and Safari 27.3. Firefox 162 has each at nothing, and the
+            // item over the edge by what is missing.)
+            const size = if (count == 1) content else track.base - (if (i == 0) edges[0] else half) - (if (i + 1 == count) edges[1] else half);
+            places[if (is_turned) count - 1 - i else i] = .{ if (is_turned) content - from - size else from, size };
+        }
+        self.ctx.allocator.free(it.places);
+        it.places = places;
+        if (has_lines) {
+            for (lines, 0..) |*line, i| line.* = .{
+                if (self.shared[0].len == 0) -inf else self.shared[0][item.first[1] + i] - if (i == 0) edges[0] else half,
+                if (self.shared[1].len == 0) -inf else self.shared[1][item.first[1] + i] - if (i + 1 == count) edges[1] else half,
+            };
+            self.ctx.allocator.free(it.lines);
+            it.lines = lines;
+        }
+        it.placed = std.hash.Wyhash.hash(s + 1, std.mem.sliceAsBytes(places)) ^ std.hash.Wyhash.hash(3, std.mem.sliceAsBytes(it.lines));
+        it.known = true;
+    }
+
+    /// This one is a subgrid, and its items said what they take of the tracks of side `s`: what the grid around hears.
+    noinline fn tell(self: *Grid, s: usize) Allocator.Error!void {
+        const it = self.handed(s).?;
+        const side = &self.sides[s];
+        const count: u32 = @intCast(side.tracks.len);
+        // (The frame of a turned one is that of the box around it, in the space of the grid.)
+        const tree = self.ctx.tree;
+        const holder = subgrid.itemOf(tree, self.index);
+        const inside: subgrid.Inside = .of(tree, holder);
+        // Its sides in percent are of nothing while the columns are asked for (CSS Sizing 3 5.2.1): what the box was in before says nothing of it. (Of its rows it is asked as it is laid out.)
+        const around = if (holder == self.index) self.around[0] else if (inside.side(s) == 0) null else if (self.ctx.sides.box == self.index) self.ctx.sides.of else null;
+        const edges = self.edgesOf(tree.get(holder), inside.side(s), around orelse 0, side.far != inside.reverses(inside.side(s)));
+        const half = (side.gap - it.gap) / 2;
+        var told: std.ArrayList(subgrid.Told) = .empty;
+        for (self.items) |*item| {
+            if (!self.isAsked(item, s)) continue;
+            const more = (if (item.first[s] == 0) edges[0] else half) + (if (item.last[s] == count) edges[1] else half);
+            const takes = &item.takes[s];
+            const by_line = s == 1 and !inside.turn.crosses and isByBaseline(item);
+            const shim = if (by_line) item.line - item.from else 0;
+            try told.append(self.allocator, .{
+                .first = item.first[s],
+                .last = item.last[s],
+                .takes = .{ .least = takes.least - shim + more, .min = takes.min - shim + more, .max = takes.max - shim + more },
+                .by = if (!by_line) .nothing else if (item.place[1] == .first_baseline) .first else .last,
+                .line = if (!by_line) 0 else item.from + if (item.place[1] == .first_baseline) (if (item.first[1] == 0) edges[0] else half) else if (item.last[1] == count) edges[1] else half,
+            });
+        }
+        // "(If the subgrid has no items there) its margin, border and padding at each edge are taken into account all the same."
+        for ([2]u32{ 0, count - 1 }, edges, 0..) |at, edge, k| {
+            const more = if (count == 1) edges[0] + edges[1] else edge;
+            if (more <= 0 or (count == 1 and k == 1)) continue;
+            try told.append(self.allocator, .{ .first = at, .last = at + 1, .takes = .{ .least = more, .min = more, .max = more } });
+        }
+        const own = try self.ctx.allocator.dupe(subgrid.Told, told.items);
+        self.ctx.allocator.free(it.told);
+        it.told = own;
+    }
+
+    /// The items as the tracks of side `s` are sized by them: in the place of a subgrid what is in it.
+    pub fn flattened(self: *Grid, s: usize) Allocator.Error![]Item {
+        const tree = self.ctx.tree;
+        var out: std.ArrayList(Item) = .empty;
+        for (self.items) |*item| {
+            const it = found: {
+                if (subgrid.isOn(tree, item.box, s)) if (subgrid.Inside.of(tree, item.box).handed(tree, s)) |its| if (its.is) break :found its;
+                try out.append(self.allocator, item.*);
+                continue;
+            };
+            if (!self.isAsked(item, s)) continue;
+            const count = item.span(s);
+            const is_turned = self.isTurned(item.box, s);
+            for (it.told) |*told| {
+                if (told.last > count) continue;
+                var one = item.*;
+                one.first[s] = item.first[s] + if (is_turned) count - told.last else told.first;
+                one.last[s] = item.first[s] + if (is_turned) count - told.first else told.last;
+                one.takes[s] = told.takes;
+                if (told.by != .nothing and self.shared[@intFromBool(told.by == .last)].len != 0) {
+                    one.place[1] = if (told.by == .first) .first_baseline else .last_baseline;
+                    one.from = told.line;
+                    one.line = self.shared[@intFromBool(told.by == .last)][if (told.by == .first) one.first[1] else one.last[1] - 1];
+                    inline for (.{ "least", "min", "max" }) |name| @field(one.takes[1], name) += one.line - one.from;
+                }
+                try out.append(self.allocator, one);
+            }
+        }
+        return out.items;
+    }
+
+    /// 9: what lines the explicit grid of a subgrid has: those of the grid around with their names, and its own names for them.
+    fn makeGiven(self: *Grid, side: *Side, s: usize) Allocator.Error!void {
+        const it = self.handed(s).?;
+        const template = if (side.axis == .columns) &self.definition.columns else &self.definition.rows;
+        const count: u32 = @intCast(it.tracks.len);
+        side.names.explicit = count;
+        side.sized = count;
+        side.times = 1;
+        var named: std.ArrayList(Names.Named) = .empty;
+        try named.appendSlice(self.allocator, it.names);
+        const each = template.repeat_count;
+        const times = subgrid.timesOf(count + 1, template.subgrid_lines, each);
+        for (template.lineNames()) |name| {
+            const is_after = each != 0 and !name.repeated and name.line >= template.repeat_first + each;
+            for (0..if (name.repeated) times else 1) |time| {
+                const line = @as(i64, name.line) + @as(i64, @intCast(time)) * each + if (is_after) @as(i64, each) * (@as(i64, times) - 1) else 0;
+                if (line <= count) try named.append(self.allocator, .{ .line = @intCast(line), .name = name.name });
+            }
+        }
+        for (self.definition.areasOf()) |*area| {
+            const first = if (side.axis == .columns) area.first_column else area.first_row;
+            const last = if (side.axis == .columns) area.last_column else area.last_row;
+            if (first >= count) continue;
+            try named.append(self.allocator, .{ .line = @intCast(first), .name = area.start_name });
+            try named.append(self.allocator, .{ .line = @intCast(@min(last, count)), .name = area.end_name });
+        }
+        sorting.stable(Names.Named, named.items, {}, struct {
+            fn lessThan(_: void, a: Names.Named, b: Names.Named) bool {
+                return a.line < b.line;
+            }
+        }.lessThan);
+        side.names.named = named.items;
+    }
+
+    /// 9: "the subgrid ... does not have any implicit grid tracks": what is placed beyond its lines is at the last of them.
+    pub fn within(side: *const Side, lines: *Lines) void {
+        const count: i32 = @intCast(side.names.explicit);
+        if (!lines.definite) {
+            lines.span = @intCast(@min(@as(i32, lines.span), count));
+            if (lines.from + lines.span > count) lines.from = count - lines.span;
+            return;
+        }
+        const from = std.math.clamp(lines.from, 0, count - 1);
+        const to = std.math.clamp(lines.to(), from + 1, count);
+        lines.from = from;
+        lines.span = @intCast(to - from);
     }
 
     /// What was asked last is heard, and the steps go on to where an item is asked again:
@@ -613,16 +1062,32 @@ const Grid = struct {
                 while (self.at_item < self.items.len) {
                     const item = &self.items[self.at_item];
                     self.at_item += 1;
-                    if (self.asksDown(item) and self.toMeasure(item)) return .layout;
+                    // (How high an item is in columns is of which it is in, and that of how high those before it are.)
+                    if (self.lanes) |*lanes| if (lanes.side == 0) lanes.choose(self, item);
+                    if (self.asksDown(item) and try self.toMeasure(item)) return .layout;
+                    if (self.lanes) |*lanes| if (lanes.side == 0) try lanes.take(self, item, self.outerHeight(item));
                 }
                 self.at_item = 0;
                 try self.rowsAsked();
+            },
+            .along => {
+                const lanes = &self.lanes.?;
+                while (self.at_item < self.items.len) {
+                    const item = &self.items[self.at_item];
+                    self.at_item += 1;
+                    lanes.choose(self, item);
+                    if (try self.toMeasureInRow(item)) return .layout;
+                    try lanes.take(self, item, self.outerWidth(item));
+                }
+                self.at_item = 0;
+                try lanes.settle(self);
+                self.step = .place;
             },
             .place => {
                 if (self.at_item < self.items.len) {
                     self.current = &self.items[self.at_item];
                     self.at_item += 1;
-                    self.give(self.current);
+                    try self.give(self.current);
                     self.asked_for = .place;
                     return .layout;
                 }
@@ -643,9 +1108,26 @@ const Grid = struct {
         while (self.at_item < self.items.len) {
             const item = &self.items[self.at_item];
             self.at_item += 1;
-            if (if (again) !item.by_height else !self.asksAcross(item)) continue;
+            // (An item in rows has its place in them before it is asked, where how long the lanes are is what is wanted.)
+            const in_rows = if (self.lanes) |*lanes| lanes.side == 1 else false;
+            const is_placed = in_rows and self.constraint != .none;
+            if (is_placed) self.lanes.?.choose(self, item);
+            if (if (again) !item.by_height else !self.asksAcross(item)) {
+                if (is_placed) try self.takeAlong(item);
+                continue;
+            }
             if (self.ctx.tree.get(item.box).replaced != .no) _ = try self.ctx.tree.naturalOf(self.ctx.reader, item.box);
-            const height = if (again) self.areaOf(item, 1) else self.mostOf(item, 1);
+            if (is_placed) try self.handChosen(item);
+            if (self.has_subgrids) {
+                if (again) try self.handPlaces(item, 1) else self.forgetPlaces(item, 1);
+                // (The rows of one that is turned are laid out to say how wide they are, and know not where they are as long as that is asked.)
+                if (subgrid.Inside.of(self.ctx.tree, item.box).turn.crosses) self.forgetPlaces(item, 0);
+            }
+            const height = if (again) self.areaOf(item, 1) else if (self.lanes != null and !in_rows)
+                // (4.4.1: along the lanes it is in all of the container.)
+                self.sides[1].size orelse if (self.constraint != .none) block.definiteHeight(self.ctx, self.index) else null
+            else if (in_rows and item.is_free and self.constraint == .none) null else self.mostOf(item, 1);
+            item.asked_in = height;
             self.ctx.known = .{ .box = self.index, .width = self.sides[0].size, .height = height, .quirk_height = height };
             self.current = item;
             self.asked_for = .widths;
@@ -654,25 +1136,35 @@ const Grid = struct {
         return false;
     }
 
+    /// `item` is in its rows as wide as its contents need, at the least or at the most.
+    fn takeAlong(self: *Grid, item: *Item) Allocator.Error!void {
+        return self.lanes.?.take(self, item, if (self.constraint == .most) item.outer.max else item.outer.min);
+    }
+
     /// `current` answered what it was asked for.
     fn hear(self: *Grid) Allocator.Error!void {
         const item = self.current;
         switch (self.asked_for) {
             .nothing => {},
             .widths => {
-                const takes = self.takesAcross(item, self.answer);
+                const takes: Takes = .{ .least = self.leastAcross(item, self.answer.min, 0), .min = self.answer.min, .max = self.answer.max };
                 if (self.step == .across) {
                     item.before = takes;
                     item.by_height = self.isByHeight(item) and (self.depends or goesAgain(self.ctx.tree, self.index));
                     self.depends = self.depends or item.by_height;
-                } else if (!takes.eql(item.takes[0])) self.moved = true;
-                item.takes[0] = takes;
+                } else if (!takes.eql(item.own)) self.moved = true;
+                item.own = takes;
+                item.outer = self.answer;
                 const record = self.ctx.tree.itemOf(item.box).?;
                 item.contents = .{ .min = record.least, .max = record.most };
+                if (self.constraint != .none) if (self.lanes) |*lanes| if (lanes.side == 1) try self.takeAlong(item);
             },
             .height => {
                 try flex.keepMeasure(self.ctx, item.box, &self.offer, self.measured_width, !self.ctx.measuring);
                 self.ctx.measuring = self.measuring;
+                if (self.lanes) |*lanes| if (lanes.side == 0) {
+                    try lanes.take(self, item, self.outerHeight(item));
+                } else if (self.step == .along) try lanes.take(self, item, self.outerWidth(item));
             },
             .place => self.stand(item),
         }
@@ -682,6 +1174,11 @@ const Grid = struct {
     /// Whether the width that `item` was asked for is of how high it is.
     fn isByHeight(self: *const Grid, item: *const Item) bool {
         const box = self.ctx.tree.get(item.box);
+        // (In lanes it is laid out once their tracks are sized: `toMeasureInRow`. Where only their length is asked, and the rows that it is in say how high they are, it was asked with that.)
+        if (self.lanes) |*lanes| {
+            if (lanes.side == 0 or self.constraint == .none or self.mostOf(item, 1) != null) return false;
+            if (self.has_subgrids and subgrid.isOn(self.ctx.tree, item.box, 1)) return true;
+        }
         if (self.ctx.tree.itemOf(item.box).?.widths_by_height) return true;
         const style = box.style;
         return box.replaced != .no and (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent);
@@ -690,8 +1187,33 @@ const Grid = struct {
     /// Every item has said how wide it is: the columns are sized, or the widths of the
     /// container's contents are known.
     noinline fn columnsAsked(self: *Grid) Allocator.Error!void {
+        if (self.lanes) |*lanes| if (lanes.side == 1 and self.constraint != .none) {
+            // 5: how wide the lanes are with items as wide as their contents need, at the least and at the most.
+            const long = lanes.end;
+            lanes.restart();
+            if (self.step == .across and self.depends) {
+                // What is in them is of their height: the rows are sized first, with each item as wide as it wants to be.
+                self.sides[1].size = block.definiteHeight(self.ctx, self.index);
+                self.remake(1);
+                self.step = .down;
+                lanes.wholeWidth(self);
+                for (self.items) |*item| self.sides[0].tracks[0].base = @max(self.sides[0].tracks[0].base, item.outer.max);
+                return;
+            }
+            if (self.constraint == .least) {
+                self.widths.min = long;
+                self.constraint = .most;
+                return;
+            }
+            self.widths.max = @max(self.widths.min, long);
+            if (self.step == .across_again) flex.layOutAfter(self.ctx, self.index);
+            self.step = .done;
+            return;
+        };
         if (self.step == .across) {
             self.step = .down;
+            if (self.lanes) |*lanes| if (lanes.side == 1) return lanes.wholeWidth(self);
+            if (self.lanes) |*lanes| if (lanes.counts) try lanes.recount(self);
             if (self.constraint == .none) return self.sizeColumns();
             if (!self.depends) {
                 try self.sizeColumns();
@@ -729,7 +1251,7 @@ const Grid = struct {
         }
         self.widths.min = width;
         self.constraint = .most;
-        for (self.items) |*item| item.takes[0] = item.before;
+        for (self.items) |*item| item.own = item.before;
         self.sides[1].size = block.definiteHeight(self.ctx, self.index);
         self.remake(1);
         try self.sizeColumns();
@@ -738,6 +1260,7 @@ const Grid = struct {
 
     fn sizeColumns(self: *Grid) Allocator.Error!void {
         self.remake(0);
+        try self.shimColumns();
         try self.sizeTracks(0);
         self.alignTracks(&self.sides[0]);
     }
@@ -746,7 +1269,8 @@ const Grid = struct {
     /// gaps between them.
     fn remake(self: *Grid, s: usize) void {
         const side = &self.sides[s];
-        side.gap = @max(0, style_mod.resolveOr(self.style, if (side.axis == .columns) self.style.column_gap else self.style.row_gap, side.size, 0));
+        if (side.given) return self.takeOver(side, s);
+        side.gap = self.gapOf(side, s);
         for (side.tracks, 0..) |*track, i| if (!track.collapsed) {
             track.* = self.trackOf(side, self.specOf(side, i) orelse &automatic_track);
         };
@@ -762,7 +1286,36 @@ const Grid = struct {
         var item: Item = .{ .box = index, .order = style.order };
         for (&item.auto, &style.margin) |*automatic, *margin| automatic.* = margin.kind == .auto;
         for (0..2) |side| self.alignItem(box, &item, side);
+        if (self.lanes) |*lanes| {
+            // 6.4: along its lane an item is as long as it is, and stands where it begins, but where there is a gap behind it. (`normal` is as `start` there: Chrome 160.) "Baseline alignment is
+            // not supported in the stacking axis": the values are treated as their fallback alignment (6.5).
+            const along = lanes.side ^ 1;
+            item.grows = item.fill[along] == .always and isStretched_(self.style, style, self.sides[along].axis);
+            item.fill[along] = .never;
+            if (self.definition.track_reverse) switch (alignOf(self.style, style, self.sides[lanes.side].axis).position) {
+                .flex_start => item.place[lanes.side] = .end,
+                .flex_end => item.place[lanes.side] = .start,
+                else => {},
+            };
+            // (`start` is the writing mode's, and the lanes may begin at its end.)
+            if (self.definition.fill_reverse) switch (alignOf(self.style, style, self.sides[along].axis).position) {
+                .start => item.place[along] = .end,
+                .end => item.place[along] = .start,
+                else => {},
+            };
+            item.place[along] = switch (item.place[along]) {
+                .first_baseline => .start,
+                .last_baseline => .end,
+                else => |place| place,
+            };
+        }
         return item;
+    }
+
+    /// Whether an item says `stretch` itself, or the container does for all, or its length is that word.
+    fn isStretched_(container: *const LayoutStyle, style: *const LayoutStyle, axis: Axis) bool {
+        const length = if (axis == .columns) &style.width else &style.height;
+        return length.kind == .stretch or alignOf(container, style, axis).position == .stretch;
     }
 
     /// 11.2 to 11.4, 6.2: where `item` stands on side `s`, and whether it is as large as its
@@ -772,13 +1325,15 @@ const Grid = struct {
         const style = box.style;
         const near: usize = if (s == 0) left else top;
         const length = if (s == 0) &style.width else &style.height;
-        if (item.auto[near] or item.auto[near ^ 2]) return;
         // 9: "The subgrid is always stretched in its subgridded dimension(s): the align-self/justify-self properties on it are ignored, as are any specified
         // width/height constraints."
-        if (s == 1 and isSubgrid(box)) {
+        if (subgrid.isOn(self.ctx.tree, item.box, s)) {
+            item.auto[near] = false;
+            item.auto[near ^ 2] = false;
             item.fill[s] = .always;
             return;
         }
+        if (item.auto[near] or item.auto[near ^ 2]) return;
         const own = alignOf(self.style, style, side.axis);
         item.safe[s] = own.safe;
         const automatic = length.kind == .auto;
@@ -795,9 +1350,7 @@ const Grid = struct {
             .start, .flex_start, .space_between, .space_around, .space_evenly => {},
             .end, .flex_end => item.place[s] = .end,
             .self_start, .self_end => {
-                const vertical = style.writing_mode != .horizontal_tb;
-                const inline_across = (s == 0) == !vertical;
-                const far = if (inline_across) flex.inlineStartFar(style) else vertical and style.writing_mode != .vertical_lr and style.writing_mode != .sideways_lr;
+                const far = block.beginsLast(style.writing_mode, style.direction, if (s == 0) .across else .down);
                 if ((far == side.far) != (own.position == .self_start)) item.place[s] = .end;
             },
             // "If the property's axis is not parallel with either left↔right axis, this value
@@ -810,21 +1363,16 @@ const Grid = struct {
             item.fill[s] = .always;
             if (item.place[s] == .middle or item.place[s] == .end) item.place[s] = .start;
         }
-        // Of columns there is a baseline for vertical items alone: "safe self-start" (CSS Align
-        // 3 4.2).
-        if (s == 0) item.place[s] = switch (item.place[s]) {
-            .first_baseline => .start,
-            .last_baseline => .end,
-            else => |place| place,
-        };
     }
 
     /// Whether `item` is as large as its area on side `s`, where the height of that is `known`
-    /// or not yet. A box with an aspect ratio is as wide as its area, and its height is of that;
+    /// or not yet. A box with an aspect ratio is as wide as its area, and its height is of that (one whose lines go down is as high as it, and its width is of that);
     /// but its width is of its height where that is known: of its own, or its area's for one
     /// that says `stretch`. One that is not as wide as its area is as large as what is in it.
-    fn fills(self: *const Grid, item: *const Item, s: usize, known: bool) bool {
-        if (item.fill[s] != .normal or self.sides[s].axis != .columns) return item.fill[s] == .always;
+    pub fn fills(self: *const Grid, item: *const Item, s: usize, known: bool) bool {
+        if (item.fill[s] != .normal) return item.fill[s] == .always;
+        // (Until its row has a height one whose lines go down is as wide as its area, and asks for as much as its ratio makes of that: Chrome 160 and Firefox 162.)
+        if (!self.isAlongItsLines(item, s)) return s == 0 and !known and (item.fill[1] != .never or self.ctx.tree.get(item.box).style.height.has_percent);
         const style = self.ctx.tree.get(item.box).style;
         const other = item.fill[s ^ 1];
         const length = if (s == 0) &style.height else &style.width;
@@ -834,15 +1382,21 @@ const Grid = struct {
         return other != .always or !is_known;
     }
 
+    /// Whether the lines of `item` lie along side `s`: a block-level element is as long as it has room there, and across them of its ratio or as its contents are.
+    fn isAlongItsLines(self: *const Grid, item: *const Item, s: usize) bool {
+        return (self.sides[s].axis == .columns) != block.crossesLines(self.ctx.tree.get(item.box).style);
+    }
+
     // ------------------------------------------------------------------
     // 7: the explicit grid
     // ------------------------------------------------------------------
 
     /// How many tracks the explicit grid has on a side, and the names of its lines.
-    noinline fn makeExplicit(self: *Grid, side: *Side, s: usize) Allocator.Error!void {
+    pub noinline fn makeExplicit(self: *Grid, side: *Side, s: usize) Allocator.Error!void {
+        if (side.given) return self.makeGiven(side, s);
         const template = side.template;
         const areas = self.definition.areasOf();
-        if (template.repeat_count != 0) side.times = self.repetitions(side, s);
+        if (template.repeat_count != 0) side.times = (if (self.lanes) |*lanes| lanes.times else null) orelse self.repetitions(side, s);
         side.sized = template.track_count + (side.times - 1) * template.repeat_count;
         side.sized = @min(side.sized, most_lines);
         // 7.1: "the size of the explicit grid is determined by the larger of the number of
@@ -879,26 +1433,56 @@ const Grid = struct {
     }
 
     /// 7.2.3.2: how often the tracks of `repeat(auto-fill)` or `repeat(auto-fit)` repeat.
-    fn repetitions(self: *const Grid, side: *const Side, s: usize) u32 {
-        const box = self.ctx.tree.get(self.index);
-        const style = self.style;
+    fn repetitions(self: *Grid, side: *const Side, s: usize) u32 {
+        const others, const each = knownTracks(self.style, side) orelse {
+            // Of lanes it is counted once the items have said how large they are.
+            if (self.lanes) |*lanes| lanes.counts = true;
+            return 1;
+        };
+        return self.timesIn(side, s, others, each);
+    }
+
+    /// How large the explicit tracks of `side` are that do not repeat, and those that do, with a gap for each; null where one of them does not say.
+    fn knownTracks(style: *const LayoutStyle, side: *const Side) ?[2]f64 {
+        const template = side.template;
+        var out: [2]f64 = .{ 0, 0 };
+        for (template.explicit(), 0..) |*track, i| {
+            const size_of = definiteOf(style, track, side.size) orelse return null;
+            if (i >= template.repeat_first and i < template.repeat_first + template.repeat_count) out[1] += @max(1, size_of) + side.gap else out[0] += size_of + side.gap;
+        }
+        return out;
+    }
+
+    /// The same where `each` is how large the repeated tracks are, and `others` the others, with a gap for each of them.
+    pub fn timesIn(self: *const Grid, side: *const Side, s: usize, others: f64, each: f64) u32 {
+        return timesOf(self.ctx.tree.get(self.index), side, s, self.sides[0].size != null, self.around, others, each);
+    }
+
+    /// The same of the grid container `box`, whose width is known or not, in a room of `around`.
+    fn timesOf(box: *const Box, side: *const Side, s: usize, has_width: bool, around: [2]?f64, others: f64, each: f64) u32 {
+        const style = box.style;
         // (Asked how wide its contents are, its paddings in percent are none: CSS Sizing 3 5.2.1.)
-        const pad = if (self.sides[0].size == null) style_mod.paddings(style, 0) else box.padding;
+        const pad = if (has_width) box.padding else style_mod.paddings(style, 0);
         const extra = style_mod.sizingExtra(style, pad, box.border(), s == 0);
         // "If the grid container has a definite preferred size or maximum size ... the largest
         // possible positive integer that does not cause the grid to overflow the content box";
         // else for a definite minimum size "the smallest possible positive integer that
         // fulfills that minimum requirement".
-        const least = style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, self.around[s], extra);
-        const most = side.size orelse if (style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, self.around[s], extra)) |length| @max(length, least orelse 0) else null;
-        const room = most orelse least orelse return 1;
-        const template = side.template;
-        var others: f64 = 0;
-        var each: f64 = 0;
-        for (template.explicit(), 0..) |*track, i| {
-            const size_of = definiteOf(style, track, side.size) orelse return 1;
-            if (i >= template.repeat_first and i < template.repeat_first + template.repeat_count) each += @max(1, size_of) + side.gap else others += size_of + side.gap;
+        var least = style_mod.contentSize(style, if (s == 0) style.min_width else style.min_height, around[s], extra);
+        var largest = style_mod.contentSize(style, if (s == 0) style.max_width else style.max_height, around[s], extra);
+        // (A least or a largest height is one of the width too, by the ratio of the two: CSS Sizing 4 4.4.)
+        if (s == 0 and style.aspect_ratio > 0) {
+            const extra_v = style_mod.sizingExtra(style, pad, box.border(), false);
+            if (style_mod.contentSize(style, style.min_height, around[1], extra_v)) |height| least = @max(least orelse 0, block.ratioWidth(style, height, extra, extra_v));
+            if (style_mod.contentSize(style, style.max_height, around[1], extra_v)) |height| largest = @min(largest orelse inf, block.ratioWidth(style, height, extra, extra_v));
         }
+        // ("Definite size ... uses intrinsic-size for the available space": what `contain: size` holds the box to is its size here, CSS Sizing 4 5.1.)
+        if (side.size == null and style.size_containment == .size) {
+            const own = if (s == 0) style.contain_intrinsic_width else style.contain_intrinsic_height;
+            if (own >= 0) largest = @min(largest orelse inf, own);
+        }
+        const most = side.size orelse if (largest) |length| @max(length, least orelse 0) else null;
+        const room = most orelse least orelse return 1;
         // (One gap less than tracks.)
         const times = (room + side.gap - others) / each;
         const count = if (most != null) @floor(times + nothing) else @ceil(times - nothing);
@@ -909,7 +1493,7 @@ const Grid = struct {
     /// min track sizing function if that is definite. If both are definite, floor the max track
     /// sizing function by the min track sizing function. If neither are definite, the number
     /// of repetitions is one."
-    fn definiteOf(style: *const LayoutStyle, track: *const LayoutTrack, basis: ?f64) ?f64 {
+    pub fn definiteOf(style: *const LayoutStyle, track: *const LayoutTrack, basis: ?f64) ?f64 {
         const min = style_mod.resolve(style, track.min, basis);
         const max = if (track.kind == .plain) style_mod.resolve(style, track.max, basis) else null;
         if (max) |size_of| return @max(size_of, min orelse 0);
@@ -954,9 +1538,8 @@ const Grid = struct {
     /// The placement algorithm, `row` and `column` as with `grid-auto-flow: row`: the other
     /// way round where the items go along the columns.
     noinline fn placeItems(self: *Grid) Allocator.Error!void {
-        const horizontal = self.sides[0].axis == .columns;
-        const columns = &self.sides[if (horizontal) 0 else 1];
-        const rows = &self.sides[if (horizontal) 1 else 0];
+        const columns = &self.sides[0];
+        const rows = &self.sides[1];
         // Which axis the items go along, and the one that has a line more when that is full.
         const along: usize = if (self.definition.by_columns) 1 else 0;
         const over = along ^ 1;
@@ -971,6 +1554,7 @@ const Grid = struct {
         for (self.items, spots) |*item, *spot| {
             const placement = self.ctx.tree.get(item.box).style.placement;
             spot.* = if (placement) |p| .{ columns.names.resolve(&p.column_start, &p.column_end), rows.names.resolve(&p.row_start, &p.row_end) } else .{ .{}, .{} };
+            for (spot, [2]*Side{ columns, rows }) |*lines, side| if (side.given) within(side, lines);
             for (spot, &low, &high) |*lines, *least, *most| if (lines.definite) {
                 least.* = @min(least.*, lines.from);
                 most.* = @max(most.*, lines.to());
@@ -982,7 +1566,11 @@ const Grid = struct {
             if (!spot[0].definite or !spot[1].definite) placed = false;
         }
         if (!placed) try self.placeAutomatic(spots, along, &low, &high, @max(high[along] - low[along] + locked, widest));
-        for (self.items, spots) |*item, *spot| for ([_]usize{ if (horizontal) 0 else 1, if (horizontal) 1 else 0 }, spot, low) |s, *lines, least| {
+        for ([2]*Side{ columns, rows }, &high, 0..) |side, *most, axis| if (side.given) {
+            most.* = @intCast(side.names.explicit);
+            for (spots) |*spot| within(side, &spot[axis]);
+        };
+        for (self.items, spots) |*item, *spot| for ([_]usize{ 0, 1 }, spot, low) |s, *lines, least| {
             item.first[s] = @intCast(lines.from - least);
             item.last[s] = @intCast(lines.to() - least);
         };
@@ -1081,14 +1669,16 @@ const Grid = struct {
     // ------------------------------------------------------------------
 
     /// 7.2, 7.6: the sizing functions of the tracks on a side.
-    noinline fn makeTracks(self: *Grid, side: *Side, s: usize) Allocator.Error!void {
+    pub noinline fn makeTracks(self: *Grid, side: *Side, s: usize) Allocator.Error!void {
+        if (side.given) return self.takeOver(side, s);
         const template = side.template;
         // 7.2.3.2: "after grid item placement any empty repeated tracks are collapsed".
         var used: []bool = &.{};
         if (template.fits and template.repeat_count != 0) {
             used = try self.allocator.alloc(bool, side.tracks.len);
             @memset(used, false);
-            for (self.items) |*item| @memset(used[item.first[s]..item.last[s]], true);
+            for (self.items) |*item| if (!item.is_free) @memset(used[item.first[s]..item.last[s]], true);
+            if (self.lanes != null) Lanes.occupy(self.items, used);
         }
         const filled = template.repeat_first + side.times * template.repeat_count;
         for (side.tracks, 0..) |*track, i| {
@@ -1103,33 +1693,21 @@ const Grid = struct {
         }
     }
 
-    const automatic_track: LayoutTrack = .{};
+    pub const automatic_track: LayoutTrack = .{};
 
     /// What the container says of track `i`; null for one that is `auto`.
-    fn specOf(_: *const Grid, side: *const Side, i: usize) ?*const LayoutTrack {
-        const template = side.template;
-        const tracks = template.explicit();
-        const implicit = template.implicit();
-        if (i < side.before) {
-            // "The last implicit grid track before the explicit grid receives the last specified
-            // size, and so on backwards."
-            if (implicit.len == 0) return null;
-            return &implicit[implicit.len - 1 - (side.before - 1 - i) % implicit.len];
-        }
-        const own = i - side.before;
-        if (own >= side.sized) return if (implicit.len == 0) null else &implicit[(own - side.sized) % implicit.len];
-        const first = template.repeat_first;
-        if (template.repeat_count == 0 or own < first) return &tracks[own];
-        const repeated = side.times * template.repeat_count;
-        if (own < first + repeated) return &tracks[first + (own - first) % template.repeat_count];
-        return &tracks[own - repeated + template.repeat_count];
+    pub fn specOf(_: *const Grid, side: *const Side, i: usize) ?*const LayoutTrack {
+        return side.specOf(i);
     }
 
     /// 12.4: a track at the beginning, its percentages of the size of the side where that is
     /// known ("if the size of the grid container depends on the size of its tracks, then the
     /// percentage must be treated as auto").
-    fn trackOf(self: *const Grid, side: *const Side, spec: *const LayoutTrack) Track {
-        const style = self.style;
+    pub fn trackOf(self: *const Grid, side: *const Side, spec: *const LayoutTrack) Track {
+        return trackIn(self.style, side, spec);
+    }
+
+    fn trackIn(style: *const LayoutStyle, side: *const Side, spec: *const LayoutTrack) Track {
         var track: Track = .{ .min = .automatic, .max = .automatic };
         switch (spec.min.kind) {
             .length => if (style_mod.resolve(style, spec.min, side.size)) |length| {
@@ -1165,10 +1743,12 @@ const Grid = struct {
     /// Whether the tracks of `item` are of how large it is.
     fn isAsked(self: *const Grid, item: *const Item, s: usize) bool {
         const side = &self.sides[s];
+        if (self.lanes) |*lanes| if (lanes.side != s) return true;
         for (side.tracks[item.first[s]..item.last[s]]) |*track| {
             if (track.isContentSized()) return true;
             // 12.7: with no size to fill, an `fr` is as large as the items need.
-            if (track.max == .flexible and side.size == null) return true;
+            // (How large the grid around is a subgrid cannot tell by its own size.)
+            if (track.max == .flexible and (side.size == null or side.given)) return true;
         }
         return false;
     }
@@ -1179,6 +1759,8 @@ const Grid = struct {
 
     fn asksDown(self: *const Grid, item: *const Item) bool {
         const box = self.ctx.tree.get(item.box);
+        // (Lanes that go across are as long as the items are wide.)
+        if (self.lanes != null) return true;
         return isByBaseline(item) or self.mayLend(item) or self.isAsked(item, 1) or (item.fill[1] != .never and block.isHeldHigh(box.style));
     }
 
@@ -1206,8 +1788,23 @@ const Grid = struct {
     /// How high the area of `item` is where nothing in it, and nothing that is free, has a part
     /// in that.
     fn heightAlone(self: *const Grid, item: *const Item) ?f64 {
-        for (self.sides[1].tracks[item.first[1]..item.last[1]]) |*track| if (track.min != .fixed or track.max != .fixed or track.base != track.limit) return null;
-        return self.mostOf(item, 1);
+        return if (self.isAlone(item, 1)) self.mostOf(item, 1) else null;
+    }
+
+    /// Whether how high the area of `item` is goes by what is in its rows: in those of a subgrid also once the grid around has them sized, so that an item stands there as it did when it was measured.
+    fn isByContents(self: *const Grid, item: *const Item) bool {
+        if (!self.sides[1].fixed) return self.heightAlone(item) == null;
+        const it = self.handed(1) orelse return self.heightAlone(item) == null;
+        return for (it.tracks[@min(item.first[1], it.tracks.len)..@min(item.last[1], it.tracks.len)]) |*track| {
+            if (track.min != .fixed or track.max != .fixed or track.base != track.limit) break true;
+        } else false;
+    }
+
+    /// Whether nothing in it, and nothing that is free, has a part in how large its area is on side `s`.
+    fn isAlone(self: *const Grid, item: *const Item, s: usize) bool {
+        return for (self.sides[s].tracks[item.first[s]..item.last[s]]) |*track| {
+            if (track.min != .fixed or track.max != .fixed or track.base != track.limit) break false;
+        } else true;
     }
 
     /// 6.6: whether the automatic least size of `item` is that of its contents on side `s`.
@@ -1230,10 +1827,13 @@ const Grid = struct {
     fn leastOf(self: *const Grid, item: *const Item, s: usize, outer: f64, around: f64, extra: f64) f64 {
         const style = self.ctx.tree.get(item.box).style;
         const own = if (s == 0) &style.width else &style.height;
+        // (No size that a table says makes it narrower than its columns, or lower than its rows. With a ratio `outer` can be what that makes of its other side, and
+        // is no least size then.)
+        if (style.aspect_ratio <= 0 and (block.isTable(style) or block.holdsTable(self.ctx.tree, item.box))) return outer;
         switch (own.kind) {
             .length => if (!own.has_percent) return outer,
-            // (A height that is called so is an automatic one, CSS Sizing 3 3.2.)
-            .min_content, .max_content, .fit_content => if (s == 0) return outer,
+            // (Across its lines a size that is called so is an automatic one, CSS Sizing 3 3.2.)
+            .min_content, .max_content, .fit_content => if ((s == 0) != block.crossesLines(style)) return outer,
             else => {},
         }
         const min = if (s == 0) &style.min_width else &style.min_height;
@@ -1251,17 +1851,27 @@ const Grid = struct {
     }
 
     /// What `item` takes of the columns, whose contents are so wide.
-    fn takesAcross(self: *const Grid, item: *const Item, outer: block.Intrinsic) Takes {
+    pub fn takesAcross(self: *const Grid, item: *const Item, outer: block.Intrinsic) Takes {
+        return .{ .least = self.leastAcross(item, outer.min, 0), .min = outer.min, .max = outer.max };
+    }
+
+    /// The least that `item` takes of the columns, whose contents are `outer` wide at the least, with `shim` beside it for where it stands (`shimColumns`): that is as a margin of it.
+    fn leastAcross(self: *const Grid, item: *const Item, outer: f64, shim: f64) f64 {
         const style = self.ctx.tree.get(item.box).style;
         const pad = style_mod.paddings(style, 0);
         const margins = style_mod.margins(style, 0);
-        const around = pad[left] + pad[right] + style.border[left] + style.border[right] + (margins[left] orelse 0) + (margins[right] orelse 0);
-        const extra = style_mod.sizingExtra(style, pad, style.border, true);
-        return .{ .least = self.leastOf(item, 0, outer.min, around, extra), .min = outer.min, .max = outer.max };
+        const around = shim + pad[left] + pad[right] + style.border[left] + style.border[right] + (margins[left] orelse 0) + (margins[right] orelse 0);
+        return self.leastOf(item, 0, outer + shim, around, style_mod.sizingExtra(style, pad, style.border, true));
+    }
+
+    /// How high the item is that was measured last, with its margins.
+    fn outerHeight(self: *const Grid, item: *const Item) f64 {
+        const margins = style_mod.margins(self.ctx.tree.get(item.box).style, self.areaOf(item, 0));
+        return self.ctx.tree.itemOf(item.box).?.measured.height + (margins[top] orelse 0) + (margins[bottom] orelse 0);
     }
 
     /// What it takes of the rows: it was measured.
-    fn takesDown(self: *const Grid, item: *Item) void {
+    pub fn takesDown(self: *const Grid, item: *Item) Allocator.Error!void {
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
         const width = self.areaOf(item, 0);
@@ -1269,24 +1879,43 @@ const Grid = struct {
         const margins = style_mod.margins(style, width);
         const outside = (margins[top] orelse 0) + (margins[bottom] orelse 0);
         const measured = &self.ctx.tree.itemOf(item.box).?.measured;
-        const along = flex.alongLine(style, measured.baseline, measured.height);
+        const along = self.alongRow(item, measured.baseline, measured.height);
         // 12.5 step 1: "Shim baseline-aligned items so their intrinsic size contributions
         // reflect their baseline alignment."
-        const outer = switch (item.place[1]) {
-            .first_baseline => item.line - along + measured.height + (margins[bottom] orelse 0),
-            .last_baseline => item.line + along + (margins[top] orelse 0),
-            else => measured.height + outside,
-        };
+        const outer = if (!isByBaseline(item))
+            measured.height + outside
+        else if (self.standsByFirst(item))
+            item.line - along + measured.height + (margins[bottom] orelse 0)
+        else
+            item.line + along + (margins[top] orelse 0);
         // (The shim is as a margin of it, whatever its least size is.)
         const around = pad[top] + pad[bottom] + style.border[top] + style.border[bottom] + outer - measured.height;
         const extra = style_mod.sizingExtra(style, pad, style.border, false);
         item.takes[1] = .{ .least = self.leastOf(item, 1, outer, around, extra), .min = outer, .max = outer };
+        if (!block.crossesLines(style) or (style.height.kind != .auto and style.height.kind != .fit_content and !style.height.has_percent)) return;
+        // One whose lines go down takes as much as these want there, as any does across. (A part of a row that is by what is in it is no height yet: CSS Sizing 3 5.2.1.)
+        const lines = try turned.linesOf(self.ctx, item.box) orelse return;
+        const beside = outer - measured.height + pad[top] + pad[bottom] + style.border[top] + style.border[bottom];
+        // (No size that a table says makes its columns narrower than what is in them.)
+        const needs = if (block.holdsTable(self.ctx.tree, item.box)) lines.min else 0;
+        const least = beside + @max(needs, style_mod.clamp(style, lines.min, style.min_height, style.max_height, null, extra));
+        item.takes[1] = .{ .least = self.leastOf(item, 1, least, around, extra), .min = least, .max = beside + @max(needs, style_mod.clamp(style, lines.max, style.min_height, style.max_height, null, extra)) };
     }
 
     /// 12.3: the track sizing algorithm, for the tracks of side `s` as `trackOf` has them.
     noinline fn sizeTracks(self: *Grid, s: usize) Allocator.Error!void {
         const side = &self.sides[s];
         const constraint: Constraint = if (s == 0) self.constraint else .none;
+        const own = self.items;
+        defer self.items = own;
+        if (self.lanes) |*lanes| self.items = try lanes.copies(self);
+        if (self.has_subgrids) self.items = try self.flattened(s);
+        if (side.fixed) {
+            const tracks = side.tracks;
+            side.sum = if (tracks.len == 0) 0 else tracks[tracks.len - 1].at + tracks[tracks.len - 1].base;
+            return;
+        }
+        if (side.given) try self.tell(s);
         try self.fitContents(s);
         maximize(side, constraint);
         self.expand(s, constraint);
@@ -1302,7 +1931,7 @@ const Grid = struct {
     /// container that is as wide as the least of its contents is then no wider than an item in it
     /// that scrolls, or that says `min-width: 0`, may be, as a flex container is; by the text it
     /// is as wide as the longest word in there.
-    fn fitContents(self: *Grid, s: usize) Allocator.Error!void {
+    pub fn fitContents(self: *Grid, s: usize) Allocator.Error!void {
         const side = &self.sides[s];
         var spanning: std.ArrayList(*Item) = .empty;
         var flexing: std.ArrayList(*Item) = .empty;
@@ -1634,8 +2263,18 @@ const Grid = struct {
     // ------------------------------------------------------------------
 
     /// `justify-content` or `align-content` puts the tracks in the content box.
-    fn alignTracks(self: *const Grid, side: *Side) void {
+    pub fn alignTracks(self: *const Grid, side: *Side) void {
+        if (side.fixed) return;
         var own = if (side.axis == .columns) self.style.justify_content else self.style.align_content;
+        const is_automatic = own.position == .normal or own.position == .stretch;
+        // `flow-start` is where the first item is placed: at the last track of `track-reverse`.
+        if (self.definition.track_reverse) if (self.lanes) |*lanes| if (side == &self.sides[lanes.side]) {
+            own.position = switch (own.position) {
+                .flex_start => .end,
+                .flex_end => .start,
+                else => |position| position,
+            };
+        };
         switch (own.position) {
             .left, .right => own.position = if (side.axis == .columns and side == &self.sides[0] and (own.position == .left) == side.far) .end else .start,
             .normal, .stretch, .baseline, .auto => own.position = .start,
@@ -1644,9 +2283,15 @@ const Grid = struct {
         }
         var count: usize = 0;
         for (side.tracks) |*track| count += @intFromBool(!track.collapsed);
+        // The lanes of `fill-reverse` begin at the end of the writing mode's axis, and `start` is that one's.
+        const is_reversed = self.definition.fill_reverse and (if (self.lanes) |*lanes| side == &self.sides[lanes.side ^ 1] else false);
+        if (is_reversed and is_automatic) own.position = .flex_start;
         // (Where all of them are collapsed there is a line all the same, and it stands as one track
         // of no size would.)
-        const shared: flex.Shared = .of(own, (side.size orelse side.sum) - side.sum, @max(1, count), false);
+        const free = (side.size orelse side.sum) - side.sum;
+        var shared: flex.Shared = .of(own, free, @max(1, count), is_reversed);
+        // (What has no room and is `safe` begins where the lanes do, and not at the start of the page's direction, from which nobody could scroll to it.)
+        if (is_reversed and own.safe and free < 0) shared.first = 0;
         var at = shared.first;
         var after_one = false;
         for (side.tracks) |*track| {
@@ -1662,9 +2307,11 @@ const Grid = struct {
     }
 
     /// How large the area of `item` is on side `s`, and where it begins.
-    fn areaOf(self: *const Grid, item: *const Item, s: usize) f64 {
+    pub fn areaOf(self: *const Grid, item: *const Item, s: usize) f64 {
         const tracks = self.sides[s].tracks;
         const last = &tracks[item.last[s] - 1];
+        // (One track is as large as it is, to the last digit, wherever it stands: three cards beside one another are as high as one another.)
+        if (item.last[s] == item.first[s] + 1) return @max(0, last.base);
         return @max(0, last.at + last.base - tracks[item.first[s]].at);
     }
 
@@ -1674,7 +2321,7 @@ const Grid = struct {
 
     /// The border box of `item` on side `s` where it is as large as its area, which is `height`
     /// high where that is known. `measured`: how high its contents are was asked in this layout.
-    fn stretched(self: *const Grid, item: *const Item, s: usize, height: ?f64, measured: bool) f64 {
+    pub fn stretched(self: *const Grid, item: *const Item, s: usize, height: ?f64, measured: bool) f64 {
         const tree = self.ctx.tree;
         const box = tree.get(item.box);
         const style = box.style;
@@ -1687,13 +2334,14 @@ const Grid = struct {
         const frame = pad[near] + pad[near ^ 2] + border[near] + border[near ^ 2];
         const area = if (s == 0) width else height.?;
         var own = @max(0, area - (margins[near] orelse 0) - (margins[near ^ 2] orelse 0) - frame);
+        if (self.has_subgrids and subgrid.isOn(tree, item.box, s)) return frame + own;
         // (One whose least size is `stretch` is no less, whatever the largest one is: CSS Sizing 4 4.2, CSS 2 10.4.)
         if ((if (s == 0) style.min_width.kind else style.min_height.kind) == .stretch) return frame + own;
         // The limits of its other size are those of this one too, by its aspect ratio; but not
         // of one that says `stretch`, which "can distort the aspect ratio of an item with a
         // preferred aspect ratio" (6.2), nor of a height that is its area's. (Chrome 160 the
         // same; Firefox 162 and Safari 27.3 hold a stretched width by them, Safari a height too.)
-        if (item.fill[s] == .normal and self.sides[s].axis == .columns) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
+        if (item.fill[s] == .normal and self.isAlongItsLines(item, s)) own = block.heldByRatio(style, own, s == 0, if (s == 0) height else width, extra[0], extra[1]);
         if (s == 0) {
             // (A table is no narrower than its columns need where it is as high as it will be, and sees to that itself.)
             const sizes: ?block.Intrinsic = if (box.replaced != .no or !block.isHeldByContents(style) or (measured and !block.isNamed(style.min_width) and !block.isNamed(style.max_width))) null else item.contents;
@@ -1707,24 +2355,33 @@ const Grid = struct {
     /// Whether `item` has to be laid out for how high it is: it was not asked before
     /// (`flex.wasMeasured`). One that is aligned by its baseline is laid out for good: only
     /// that says where the baseline is.
-    fn toMeasure(self: *Grid, item: *Item) bool {
+    fn toMeasure(self: *Grid, item: *Item) Allocator.Error!bool {
         const by_baseline = isByBaseline(item) or self.mayLend(item);
         // (One that is as high as its area, as far as its contents let it be, says how high those
         // are first.)
         const is_held = item.fill[1] != .never and block.isHeldHigh(self.ctx.tree.get(item.box).style);
-        const height = if (by_baseline and !is_held) self.heightAlone(item) else null;
+        const height = if (if (self.lanes) |*lanes| lanes.side == 0 else false) (if (self.lanes.?.has_size) self.sides[1].size else null) else if (by_baseline and !is_held) self.heightAlone(item) else null;
         const width = if (self.fills(item, 0, height != null)) self.stretched(item, 0, height, false) else nan;
         self.offer = .{ .width = self.areaOf(item, 0), .height = height, .quirk_height = height, .baseline = self.baselineAsked(item) };
-        if (flex.wasMeasured(self.ctx.tree, item.box, &.{
+        var tracks: u64 = 0;
+        if (self.has_subgrids) {
+            try self.handPlaces(item, 0);
+            self.forgetPlaces(item, 1);
+            tracks = self.ctx.tree.subgridNumber(item.box);
+        }
+        const record = self.ctx.tree.itemOf(item.box).?;
+        const question: box_tree.Item.Measure = .{
             .available_width = self.offer.width,
             .available_height = height orelse nan,
             .given_width = width,
             .asked = self.offer.baseline,
             .placed = by_baseline,
-        })) return false;
-        const record = self.ctx.tree.itemOf(item.box).?;
+            .tracks = tracks,
+        };
+        // (What a subgrid has told is what it said last.)
+        if (flex.wasMeasured(self.ctx.tree, item.box, &question) and (tracks == 0 or record.measured.isOf(&question))) return false;
         if (self.step == .down_again or self.constraint != .none) record.measured_before = true;
-        record.offered = .{ .width = width, .definite = height != null };
+        record.offered = .{ .width = width, .definite = height != null, .tracks = tracks };
         if (height) |high| if (self.fills(item, 1, true)) {
             // (What its record says of its contents may be of an earlier layout. `give` holds it to them once they are known.)
             record.offered.height = self.stretched(item, 1, high, false);
@@ -1741,12 +2398,39 @@ const Grid = struct {
         return item.place[1] == .first_baseline or item.place[1] == .last_baseline;
     }
 
-    fn baselineAsked(self: *const Grid, item: *const Item) box_tree.AskedBaseline {
-        return switch (item.place[1]) {
+    /// (One whose lines go down has none in its row: they are beside those of its column.)
+    pub fn baselineAsked(self: *const Grid, item: *const Item) box_tree.AskedBaseline {
+        return switch (item.place[if (block.crossesLines(self.ctx.tree.get(item.box).style)) 0 else 1]) {
             .first_baseline => .first,
             .last_baseline => .last,
             else => self.asked,
         };
+    }
+
+    /// Whether `item`, which stands by a baseline in its row, shares that with those that stand by their first lines. One whose lines come the other way
+    /// (`vertical-lr` in `vertical-rl`) has its first line where they have their last ones ("compatible baseline alignment preferences", CSS Align 3 9.2).
+    fn standsByFirst(self: *const Grid, item: *const Item) bool {
+        return (item.place[1] == .first_baseline) != self.comesOtherWay(item);
+    }
+
+    /// The same of `item` in its column, whose first side is that of the container's direction. Its own is the one where its first line is. (And on a page's vertical side it is
+    /// the upper one, whatever the direction is, for one whose lines run along the column's: Chrome 160 and Firefox 162.)
+    fn beginsAtTheEnd(self: *const Grid, item: *const Item) bool {
+        const turn: Turn = .of(self.ctx.tree.get(item.box).style.writing_mode);
+        const far = self.sides[0].far;
+        return if (turn.crosses) turn.from_right != far else far and self.ctx.tree.spaceOf(self.index).crosses;
+    }
+
+    fn comesOtherWay(self: *const Grid, item: *const Item) bool {
+        const turn: Turn = .of(self.ctx.tree.get(item.box).style.writing_mode);
+        return !turn.crosses and turn.from_below;
+    }
+
+    /// How far below its upper edge the line of `item` is that it stands by in its row, where it is `height` high: `own`, its baseline (`Tree.baselineOf`), or what is made of its edges.
+    fn alongRow(self: *const Grid, item: *const Item, own: f64, height: f64) f64 {
+        const tree = self.ctx.tree;
+        if (self.comesOtherWay(item)) return block.standOf(tree, self.index, item.box, .down, own, height).at;
+        return flex.alongLine(tree.get(item.box).style, own, block.edgeBaseline(tree, self.index, height));
     }
 
     /// Those that share a row, by their first line or by their last one, share the baseline
@@ -1763,20 +2447,21 @@ const Grid = struct {
             const style = box.style;
             const measured = &tree.itemOf(item.box).?.measured;
             const height = if (placed) box.height else measured.height;
-            const baseline = if (placed) box.baseline else measured.baseline;
-            const group = @intFromBool(item.place[1] == .last_baseline);
+            const baseline = if (placed) tree.baselineOf(item.box) else measured.baseline;
+            const group = @intFromBool(!is_lender and !self.standsByFirst(item));
             // "If a box's size on the axis depends on the size of an intrinsically-sized track ...
             // such an item does not participate in baseline alignment, and instead uses its
             // fallback alignment": so it is where its edge is what it would stand by, in Chrome and
-            // Firefox. One with a line in it does.
+            // Firefox. One with a line in it does. (That is a `safe` one: CSS Align 3 9.3.)
             if (!is_lender and (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) and
-                (style.writing_mode != .horizontal_tb or std.math.isNan(baseline)) and self.heightAlone(item) == null)
+                (block.crossesLines(style) or std.math.isNan(baseline)) and self.isByContents(item))
             {
                 item.place[1] = if (group == 0) .start else .end;
+                item.safe[1] = true;
                 continue;
             }
             const margins = style_mod.margins(style, self.areaOf(item, 0));
-            const along = flex.alongLine(style, baseline, height);
+            const along = self.alongRow(item, baseline, height);
             const own = if (group == 0) (margins[top] orelse 0) + along else height - along + (margins[bottom] orelse 0);
             if (most[group].len == 0) {
                 most[group] = try self.allocator.alloc(f64, rows);
@@ -1784,12 +2469,29 @@ const Grid = struct {
             }
             const shared = &most[group][if (group == 0) item.first[1] else item.last[1] - 1];
             shared.* = @max(shared.*, own);
+            item.from = own;
         }
-        for (self.items) |*item| switch (item.place[1]) {
-            .first_baseline => item.line = most[0][item.first[1]],
-            .last_baseline => item.line = most[1][item.last[1] - 1],
-            else => {},
+        // (9: "the grid items of the subgrid participate" in it, with those of the grid around.)
+        if (self.has_subgrids) for (self.items) |*item| {
+            if (!subgrid.isOn(tree, item.box, 1)) continue;
+            const its = subgrid.Inside.of(tree, item.box).handed(tree, 1) orelse continue;
+            for (its.told) |*told| if (told.by != .nothing and told.last <= item.span(1)) try self.share(&most, @intFromBool(told.by == .last), item.first[1] + if (told.by == .first) told.first else told.last - 1, told.line);
         };
+        if (self.sides[1].given) if (self.handed(1)) |it| if (it.known and it.lines.len == rows) for (it.lines, 0..) |line, row| for (line, 0..) |from, group| {
+            if (from > -inf) try self.share(&most, group, row, from);
+        };
+        if (!placed) self.shared = most;
+        for (self.items) |*item| if (isByBaseline(item)) {
+            item.line = if (self.standsByFirst(item)) most[0][item.first[1]] else most[1][item.last[1] - 1];
+        };
+    }
+
+    fn share(self: *Grid, most: *[2][]f64, group: usize, row: usize, from: f64) Allocator.Error!void {
+        if (most[group].len == 0) {
+            most[group] = try self.allocator.alloc(f64, self.sides[1].tracks.len);
+            @memset(most[group], -inf);
+        }
+        if (row < most[group].len) most[group][row] = @max(most[group][row], from);
     }
 
     /// Every item that has to be is measured: the rows are sized, and the container is as
@@ -1805,6 +2507,7 @@ const Grid = struct {
             self.step = .place;
             return;
         }
+        if (self.lanes) |*lanes| if (lanes.side == 1 and lanes.counts) try lanes.recount(self);
         try self.shareBaselines(false);
         try self.sizeRows();
         // An empty editing host has a line of its own (LayoutStyle.line_if_empty).
@@ -1834,7 +2537,8 @@ const Grid = struct {
     }
 
     fn sizeRows(self: *Grid) Allocator.Error!void {
-        for (self.items) |*item| if (self.asksDown(item)) self.takesDown(item);
+        if (self.lanes) |*lanes| if (lanes.side == 0) return lanes.wholeHeight(self);
+        for (self.items) |*item| if (self.asksDown(item)) try self.takesDown(item);
         try self.sizeTracks(1);
     }
 
@@ -1849,15 +2553,72 @@ const Grid = struct {
         if (side.size == null) {
             side.size = self.used;
             const is_flexible = for (side.tracks) |*track| (if (track.max == .flexible) break true) else false;
-            if (side.of_size or is_flexible) {
+            if (if (self.lanes) |*lanes| lanes.side == 0 else false) {
+                // (The items are where they are: a gap in percent is none of what they come to.)
+            } else if (side.of_size or is_flexible) {
                 self.remake(1);
                 try self.sizeRows();
             } else if (self.used > side.sum) {
                 self.stretch(side);
                 side.add();
             }
+        } else if (self.constraint == .none and self.used > side.size.?) {
+            // (By its aspect ratio it is lower than what is in it, and as high as that: CSS Sizing 4 5.1.1.)
+            side.size = self.used;
         }
         self.alignTracks(side);
+        if (self.lanes) |*lanes| {
+            if (lanes.side == 0) return lanes.settle(self);
+            lanes.restart();
+            self.step = .along;
+        }
+    }
+
+    /// `item`, which may be anywhere in the lanes, has its place: where it is a subgrid its tracks are those that it is in now.
+    fn handChosen(self: *Grid, item: *const Item) Allocator.Error!void {
+        if (!self.has_subgrids or !item.is_free) return;
+        const s = self.lanes.?.side;
+        const tree = self.ctx.tree;
+        const own: subgrid.Inside = .of(tree, item.box);
+        if (subgrid.isOn(tree, item.box, s)) try self.handSide(item, &(try tree.subgridOf(self.ctx.allocator, own.box)).sides[own.side(s)], s);
+    }
+
+    /// 4.4: an item in rows is as wide as it is in those that it has its place in: whether it has to be laid out there to say so, for that is of how high they are.
+    fn toMeasureInRow(self: *Grid, item: *Item) Allocator.Error!bool {
+        const box = self.ctx.tree.get(item.box);
+        const style = box.style;
+        const record = self.ctx.tree.itemOf(item.box).?;
+        const by_height = by_height: {
+            if (record.widths_by_height or self.has_subgrids and subgrid.isOn(self.ctx.tree, item.box, 1)) break :by_height true;
+            if (box.replaced == .no and style.aspect_ratio <= 0) break :by_height false;
+            break :by_height item.fill[1] != .never or style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent;
+        };
+        if (!by_height) return false;
+        try self.handChosen(item);
+        item.behind = 0;
+        try self.give(item);
+        const question: box_tree.Item.Measure = .{
+            .available_width = self.offer.width,
+            .available_height = self.offer.height orelse nan,
+            .given_width = record.offered.width,
+            .asked = self.offer.baseline,
+            .placed = false,
+            .tracks = record.offered.tracks,
+        };
+        if (flex.wasMeasured(self.ctx.tree, item.box, &question) and (question.tracks == 0 or record.measured.isOf(&question))) return false;
+        record.measured_before = true;
+        self.current = item;
+        self.asked_for = .height;
+        self.measured_width = record.offered.width;
+        self.measuring = self.ctx.measuring;
+        self.ctx.measuring = true;
+        return true;
+    }
+
+    /// How wide the item is that was measured last, with its margins.
+    fn outerWidth(self: *const Grid, item: *const Item) f64 {
+        const margins = style_mod.margins(self.ctx.tree.get(item.box).style, self.sides[0].size orelse 0);
+        return self.ctx.tree.itemOf(item.box).?.measured.width + (margins[right] orelse 0) + (margins[left] orelse 0);
     }
 
     /// `height`, of the contents of a container that is asked how wide those are, held by its
@@ -1872,8 +2633,13 @@ const Grid = struct {
     // 11: each item in its area
     // ------------------------------------------------------------------
 
-    noinline fn give(self: *Grid, item: *const Item) void {
+    noinline fn give(self: *Grid, item: *const Item) Allocator.Error!void {
         const record = self.ctx.tree.itemOf(item.box).?;
+        if (self.has_subgrids) for (0..2) |s| try self.handPlaces(item, s);
+        defer if (self.has_subgrids) {
+            record.offered.tracks = self.ctx.tree.subgridNumber(item.box);
+        };
+        if (self.lanes) |*lanes| return lanes.give(self, item, record);
         const height = self.areaOf(item, 1);
         record.offered = .{
             .width = if (self.fills(item, 0, true)) self.stretched(item, 0, height, true) else nan,
@@ -1894,9 +2660,10 @@ const Grid = struct {
             const side = &self.sides[s];
             const near: usize = if (s == 0) left else top;
             const start = if (side.far) near ^ 2 else near;
-            const area = self.areaOf(item, s);
-            const at = side.tracks[item.first[s]].at;
-            if (s == 1 and isByBaseline(item)) continue;
+            const is_along = if (self.lanes) |*lanes| lanes.side != s else false;
+            const area = if (is_along) item.long + item.behind else self.areaOf(item, s);
+            const at = side.tracks[item.first[s]].at + if (is_along) item.at else 0;
+            if (item.place[s] == .first_baseline or item.place[s] == .last_baseline) continue;
             const free = area - own - margin[near] - margin[near ^ 2];
             var offset: f64 = 0;
             if (item.auto[near] or item.auto[near ^ 2]) {
@@ -1922,6 +2689,7 @@ const Grid = struct {
     /// the height of its row has its last line farther from its end now than when the row was
     /// sized.
     fn standByBaselines(self: *Grid) Allocator.Error!void {
+        try self.standAcrossByBaselines();
         const side = &self.sides[1];
         if (for (self.items) |*item| (if (isByBaseline(item)) break false) else true) return;
         try self.shareBaselines(true);
@@ -1929,10 +2697,101 @@ const Grid = struct {
             const box = self.ctx.tree.get(item.box);
             const area = self.areaOf(item, 1);
             const at = side.tracks[item.first[1]].at;
-            const along = flex.alongLine(box.style, box.baseline, box.height);
+            const along = self.alongRow(item, self.ctx.tree.baselineOf(item.box), box.height);
             const from_top = if (side.far) side.size.? - at - area else at;
-            box.y = from_top + if (item.place[1] == .first_baseline) item.line - along else area - item.line - along;
+            box.y = from_top + if (self.standsByFirst(item)) item.line - along else area - item.line - along;
             self.end = @max(self.end, box.y + box.height + box.margin[bottom]);
+        };
+    }
+
+    fn isByBaselineAcross(item: *const Item) bool {
+        return item.place[0] == .first_baseline or item.place[0] == .last_baseline;
+    }
+
+    /// The baseline of `item`, which is `width` wide, on the side of the columns: how far it is from the edge of its area that it stands by, with its margin
+    /// there, and whether that is the one at the start. `own`: `Tree.baselineOf`.
+    const AcrossLine = struct { from: f64, by_first: bool, from_left: bool };
+
+    fn acrossLineOf(self: *const Grid, item: *const Item, width: f64, own: f64, margins: *const [4]f64) AcrossLine {
+        const place = block.standOf(self.ctx.tree, self.index, item.box, .across, own, width);
+        const by_first = (item.place[0] == .first_baseline) != self.beginsAtTheEnd(item);
+        const from_left = by_first != self.sides[0].far;
+        return .{ .from = if (from_left) margins[left] + place.at else margins[right] + width - place.at, .by_first = by_first, .from_left = from_left };
+    }
+
+    /// Those of a column that stand by a baseline share the one that is the farthest from the edge that it is counted from (11.6), and take more of the column by as much as that moves
+    /// them (12.5 step 1), at the least and at the most.
+    fn shimColumns(self: *Grid) Allocator.Error!void {
+        for (self.items) |*item| item.takes[0] = item.own;
+        if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
+        const tree = self.ctx.tree;
+        // (Those with lines down the column were asked how wide they are by their contents, if at all: where the line is when they are as wide as they will be nobody knows yet.)
+        for (self.items) |*item| if (isByBaselineAcross(item) and block.crossesLines(tree.get(item.box).style) and tree.turnedIn(item.box) != box_tree.none) {
+            const box = tree.get(item.box);
+            const margin = style_mod.margins(box.style, 0);
+            const pad = style_mod.paddings(box.style, 0);
+            const border = box.border();
+            const around = (margin[left] orelse 0) + (margin[right] orelse 0) + border[left] + border[right] + pad[left] + pad[right];
+            // (In the height that it was asked in for that.)
+            const known = self.ctx.known;
+            defer self.ctx.known = known;
+            const height = item.asked_in orelse self.mostOf(item, 1);
+            self.ctx.known = .{ .box = self.index, .width = self.sides[0].size, .height = height, .quirk_height = height };
+            // (Where a line is, is of the height, and says nothing of the width: `isByHeight` is of that.)
+            const by_height = tree.itemOf(item.box).?.widths_by_height;
+            defer tree.itemOf(item.box).?.widths_by_height = by_height;
+            _ = try turned.widths(self.ctx, item.box, .{ .baseline = self.baselineAsked(item), .width = @max(0, item.own.max - around) });
+        };
+        const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
+        for ([_]bool{ false, true }) |is_most| {
+            @memset(most, @splat(-inf));
+            for ([_]bool{ true, false }) |is_asked| for (self.items) |*item| if (isByBaselineAcross(item)) {
+                const style = tree.get(item.box).style;
+                const own = tree.askedBaselineOf(item.box);
+                // (As for rows: `shareBaselines`.)
+                if (std.math.isNan(own) and (style.width.has_percent or style.min_width.has_percent or style.max_width.has_percent) and !self.isAlone(item, 0)) {
+                    item.place[0] = if ((item.place[0] == .first_baseline) != self.beginsAtTheEnd(item)) .start else .end;
+                    item.safe[0] = true;
+                    continue;
+                }
+                const found = style_mod.margins(style, 0);
+                const margins: [4]f64 = .{ found[top] orelse 0, found[right] orelse 0, found[bottom] orelse 0, found[left] orelse 0 };
+                const outer = if (is_most) item.own.max else item.own.min;
+                const line = self.acrossLineOf(item, outer - margins[left] - margins[right], own, &margins);
+                const shared = &most[if (line.by_first) item.first[0] else item.last[0] - 1][@intFromBool(line.by_first)];
+                if (is_asked) {
+                    shared.* = @max(shared.*, line.from);
+                    continue;
+                }
+                const more = shared.* - line.from;
+                if (is_most) item.takes[0].max += more else {
+                    item.takes[0].min += more;
+                    item.takes[0].least = self.leastAcross(item, item.own.min, more);
+                }
+            };
+        }
+    }
+
+    /// ... and stand there, once each is as wide as it is.
+    noinline fn standAcrossByBaselines(self: *Grid) Allocator.Error!void {
+        if (for (self.items) |*item| (if (isByBaselineAcross(item)) break false) else true) return;
+        const tree = self.ctx.tree;
+        const side = &self.sides[0];
+        const most = try self.allocator.alloc([2]f64, side.tracks.len);
+        @memset(most, @splat(-inf));
+        for ([_]bool{ true, false }) |is_asked| for (self.items) |*item| if (isByBaselineAcross(item)) {
+            const box = tree.get(item.box);
+            const line = self.acrossLineOf(item, box.width, tree.baselineOf(item.box), &box.margin);
+            const shared = &most[if (line.by_first) item.first[0] else item.last[0] - 1][@intFromBool(line.by_first)];
+            if (is_asked) {
+                shared.* = @max(shared.*, line.from);
+                continue;
+            }
+            const area = self.areaOf(item, 0);
+            const at = side.tracks[item.first[0]].at;
+            const from_left = if (side.far) side.size.? - at - area else at;
+            const moved = shared.* - line.from;
+            box.x = if (line.from_left) from_left + box.margin[left] + moved else from_left + area - box.margin[right] - moved - box.width;
         };
     }
 
@@ -1959,6 +2818,7 @@ const Grid = struct {
     fn ownBaseline(self: *const Grid) f64 {
         const tree = self.ctx.tree;
         const first = self.asked == .first;
+        if (self.lanes) |*lanes| if (lanes.side == 0) if (lanes.baseline(self, first)) |own| return own;
         const rows = self.sides[1];
         // (The one at the top is the first in a page's direction, whatever comes first in it.)
         const from_top = first != rows.far;
@@ -1971,7 +2831,7 @@ const Grid = struct {
         for ([_]Place{ if (first) .first_baseline else .last_baseline, if (first) .last_baseline else .first_baseline }) |shared| {
             for (self.items) |*item| {
                 const own = if (shared == .first_baseline) item.first[1] else item.last[1] - 1;
-                if ((item.place[1] == shared or shared == .first_baseline and self.lends(item)) and own == row.? and chosen == null) chosen = item;
+                if ((isByBaseline(item) and self.standsByFirst(item) == (shared == .first_baseline) or shared == .first_baseline and self.lends(item)) and own == row.? and chosen == null) chosen = item;
             }
         }
         if (chosen == null) for (self.items) |*item| {
@@ -1983,7 +2843,7 @@ const Grid = struct {
             if (if (first) item.first[0] < before.first[0] else item.last[0] > before.last[0]) chosen = item;
         };
         const box = tree.get(chosen.?.box);
-        return box.y + flex.alongLine(box.style, box.baseline, box.height);
+        return box.y + self.alongRow(chosen.?, tree.baselineOf(chosen.?.box), box.height);
     }
 
     /// 10.2: where a positioned child without insets stands is asked when it is placed
@@ -2002,12 +2862,35 @@ const Grid = struct {
         const tree = self.ctx.tree;
         const allocator = self.ctx.allocator;
         const has_names = tree.get(self.index).holdsPositioned();
-        var kept: Kept = undefined;
+        var kept: Kept = .{ .sides = undefined };
         var count: usize = 0;
-        errdefer for (kept.sides[0..count]) |*side| {
-            allocator.free(side.names.named);
-            allocator.free(side.tracks);
-        };
+        errdefer {
+            for (kept.sides[0..count]) |*side| {
+                allocator.free(side.names.named);
+                allocator.free(side.tracks);
+                allocator.free(side.collapsed);
+            }
+            allocator.free(kept.cells);
+        }
+        if (self.style.has_rules) {
+            const cells = try allocator.alloc(gaps_mod.Cell, self.items.len);
+            for (cells, self.items) |*to, *item| to.* = .{ .box = item.box, .first = item.first, .last = item.last, .at = item.at, .to = item.at + @max(0, item.long) };
+            kept.cells = cells;
+            if (self.lanes == null) for (cells, self.items) |*to, *item| {
+                const box = tree.get(item.box);
+                const rows = &self.sides[1];
+                const high = self.areaOf(item, 1);
+                const from = rows.tracks[item.first[1]].at;
+                to.at = box.y - if (rows.far) rows.size.? - from - high else from;
+                to.to = high - to.at - box.height;
+            };
+            if (self.lanes) |*lanes| {
+                kept.lanes = lanes.side;
+                kept.gap = self.sides[lanes.side ^ 1].gap;
+                kept.length = self.sides[lanes.side ^ 1].size orelse 0;
+                kept.reversed = lanes.reversed;
+            }
+        }
         for (&self.sides, &kept.sides) |*side, *to| {
             const tracks = try allocator.alloc([2]f64, side.tracks.len);
             errdefer allocator.free(tracks);
@@ -2023,6 +2906,13 @@ const Grid = struct {
                 .first = -@as(i32, @intCast(side.before)),
                 .times = side.times,
                 .tracks = tracks,
+                .only = if (side.far) side.size orelse 0 else 0,
+                .collapsed = collapsed: {
+                    if (!self.style.has_rules) break :collapsed &.{};
+                    const all = try allocator.alloc(bool, side.tracks.len);
+                    for (all, side.tracks) |*is, *track| is.* = track.collapsed;
+                    break :collapsed all;
+                },
                 .names = .{ .explicit = side.names.explicit, .named = try allocator.dupe(Names.Named, if (has_names) side.names.named else &.{}) },
             };
             count += 1;

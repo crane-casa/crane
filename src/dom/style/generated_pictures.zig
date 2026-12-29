@@ -43,6 +43,12 @@ pub fn ofContent(document: *Instance, item: *const Item, reader: u64) Allocator.
     };
 }
 
+/// Whether the picture is there that is the shape of a float of `document`; `reader` hears of it when it comes.
+pub fn isThere(document: *Instance, occurrence: css.style_values.ResourceUrl, reader: u64) Allocator.Error!bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    return try resource_loading.sizeOfShape(engine.resourceState() orelse return false, occurrence, reader) != null;
+}
+
 /// The size of the marker that is `image`, the computed `list-style-image` of a list item, in letters of `em` px: "sized using the default sizing algorithm with no specified
 /// size and a default object size of 1em square" (CSS Lists 3 3.3). Null where it is none, did not come or has not yet: the marker is as `list-style-type` says then.
 ///
@@ -78,7 +84,7 @@ fn find(document: *Instance, image: Value, resolution: f64, reader: u64) Allocat
 fn fetched(document: *Instance, occurrence: css.style_values.ResourceUrl, resolution: f64, reader: u64) Allocator.Error!?Found {
     const engine = hooks.engineOf(document) orelse return null;
     const size = (try resource_loading.sizeOfPicture(engine.resourceState() orelse return null, occurrence, reader)) orelse return null;
-    var picture: image_sources.Picture = .{ .width = @floatFromInt(size.metadata.width), .height = @floatFromInt(size.metadata.height), .sizeless = size.metadata.sizeless, .ratio = size.metadata.ratio };
+    var picture: image_sources.Picture = .ofSize(&size);
     if (!size.vector and resolution > 0) {
         picture.width /= resolution;
         picture.height /= resolution;

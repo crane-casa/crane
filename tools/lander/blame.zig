@@ -132,8 +132,16 @@ fn isBelow(path: []const u8, suite: []const u8) bool {
     return false;
 }
 
+/// The file that a failing test stands in, where one of the members changed that.
+pub fn fileOf(arena: Allocator, members: []const Member, failure: Failure) !?[]const u8 {
+    const file = try testFile(arena, failure.names[0]);
+    const suite = suiteOf(failure.step);
+    for (members) |m| for (m.paths) |p| if (isAt(p, file, suite)) return p;
+    return null;
+}
+
 /// The members of which a file reaches the tests of `suite`.
-fn reachedBy(arena: Allocator, members: []const Member, suite: []const u8) ![]const usize {
+pub fn reachedBy(arena: Allocator, members: []const Member, suite: []const u8) ![]const usize {
     var out: std.ArrayList(usize) = .empty;
     const dash = std.mem.findScalar(u8, suite, '-') orelse return out.items;
     const directory = suite[dash + 1 ..];

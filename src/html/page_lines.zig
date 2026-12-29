@@ -27,9 +27,11 @@ const platform = @import("platform");
 const editing = @import("execcommand/common.zig");
 const form_associated = @import("form_associated.zig");
 const layout_reads = @import("layout_reads.zig");
+const line_axes = @import("line_axes.zig");
 const page_text = @import("page_text.zig");
 
 const Instance = runtime.Instance;
+const Point = platform.Point;
 const Position = page_text.Position;
 const TextAt = platform.TextAt;
 const TextPlace = platform.TextPlace;
@@ -47,9 +49,10 @@ pub const Caret = struct {
     position: Position,
     /// At the end of its line, which wraps there, and not at the start of the next one.
     upstream: bool = false,
-    /// The column that it is in as it goes from line to line, in its page's viewport; its own where none is kept.
-    column: ?f64 = null,
-    /// By a page: how far down its line is from the one that it came from.
+    /// The column that it is in as it goes from line to line: a place in its page's viewport that is as far along its line as it, which is how far down
+    /// it is in a vertical text. Its own where none is kept.
+    column: ?Point = null,
+    /// By a page: how far down its line is from the one that it came from, and in a vertical text how far to its side.
     page: f64 = 0,
 };
 
@@ -61,7 +64,7 @@ pub fn moved(from: Caret, way: Way) ?Caret {
     const host = editing.editingHostOf(from.position.node) catch return null;
     const here = startingAt(from.position, from.upstream) orelse return null;
     if (way == .line_start or way == .line_end) return endOfLine(document, host, here, way);
-    const column = from.column orelse here.place.caret.x;
+    const column = from.column orelse Point{ .x = here.place.caret.x, .y = here.place.caret.y };
     var at = here;
     // (Every turn is a line farther, and few are over what the caret has no place in.)
     for (0..max_lines_over) |_| {
@@ -81,16 +84,21 @@ const max_lines_over = 1000;
 
 /// From line to line, as far as Blink's SelectionModifier::ModifyWithPageGranularity does.
 fn movedByPage(from: Caret, by: f64) ?Caret {
-    const start = (startingAt(from.position, from.upstream) orelse return null).place.line.y;
+    const start = startOfLine(&(startingAt(from.position, from.upstream) orelse return null).place);
     var at = from;
     for (0..max_lines_over) |_| {
         var next = moved(at, if (by < 0) .up else .down) orelse break;
         if (std.meta.eql(next.position, at.position)) break;
-        next.page = (startingAt(next.position, next.upstream) orelse break).place.line.y - start;
+        next.page = startOfLine(&(startingAt(next.position, next.upstream) orelse break).place) - start;
         if (@abs(next.page) > @abs(by) and at.page != 0) break;
         at = next;
     }
     return at;
+}
+
+/// Where the line of `place` begins, on the way from one to the next.
+fn startOfLine(place: *const TextPlace) f64 {
+    return if (line_axes.crosses(&place.caret)) place.line.x else place.line.y;
 }
 
 /// The line that a caret is on.
@@ -116,7 +124,7 @@ const Start = struct {
 };
 
 fn endOfLine(document: *Instance, host: ?*Instance, from: Start, way: Way) ?Caret {
-    const place = ask(from, way, host, 0) orelse return null;
+    const place = ask(from, way, host, .{}) orelse return null;
     const node = dom.layout_source.nodeOf(document, place.node) orelse return null;
     if ((editing.editingHostOf(node) catch null) == host) return .{ .position = positionOf(node, place) orelse return null, .upstream = place.upstream };
     // What stands there cannot be edited: before it, or behind it.
@@ -124,7 +132,7 @@ fn endOfLine(document: *Instance, host: ?*Instance, from: Start, way: Way) ?Care
     return .{ .position = beside(island, if (way == .line_start) 0 else 1) orelse return null };
 }
 
-fn ask(from: Start, way: Way, host: ?*Instance, column: f64) ?TextPlace {
+fn ask(from: Start, way: Way, host: ?*Instance, column: Point) ?TextPlace {
     return layout_reads.textPlace(from.node, .{
         .kind = switch (way) {
             .down => .below,
@@ -135,7 +143,7 @@ fn ask(from: Start, way: Way, host: ?*Instance, column: f64) ?TextPlace {
         },
         .offset = from.offset,
         .upstream = from.upstream,
-        .point = .{ .x = column },
+        .point = column,
         .within = if (host) |element| dom.layout_source.nodeId(element) else .none,
     });
 }
@@ -210,7 +218,7 @@ fn around(host: ?*Instance, node: *Instance) ?*Instance {
 
 /// `place` is in `node`, which is not of `host`. Where that stands in a line of the host's, the place beside it
 /// that is nearer to `column`; null where it is a block, which has none.
-fn besideIsland(document: *Instance, host: ?*Instance, node: *Instance, place: TextPlace, column: f64) ?Position {
+fn besideIsland(document: *Instance, host: ?*Instance, node: *Instance, place: TextPlace, column: Point) ?Position {
     const island = around(host, node) orelse return null;
     {
         const hold = (dom.style.computedStyle(island, null) catch null) orelse return null;
@@ -222,16 +230,21 @@ fn besideIsland(document: *Instance, host: ?*Instance, node: *Instance, place: T
     const rects = layout_reads.clientRects(island, allocator) catch return null;
     defer allocator.free(rects);
     if (rects.len == 0) return null;
-    // The part of it that is on the line.
-    const y = place.line.y + place.line.height / 2;
+    // The part of it that is on the line: all of it as it is where lines go across.
+    const is_vertical = line_axes.crosses(&place.caret);
+    const line = if (is_vertical) line_axes.swapped(place.line) else place.line;
+    const y = line.y + line.height / 2;
     var part = rects[0];
-    for (rects) |rect| if (y >= rect.y and y < rect.y + rect.height) {
-        part = rect;
-    };
-    const is_before = column <= part.x + part.width / 2;
+    for (rects) |found| {
+        const rect = if (is_vertical) line_axes.swapped(found) else found;
+        if (y >= rect.y and y < rect.y + rect.height) part = found;
+    }
+    if (is_vertical) part = line_axes.swapped(part);
+    const is_before = (if (is_vertical) column.y else column.x) <= part.x + part.width / 2;
     // At the letter that is there, as a press would have it.
     const parent = (dom.instance_bridge.getNodeBase(island).?.parent_node orelse return null).registeredInstance() orelse return null;
-    const beyond: platform.Point = .{ .x = if (is_before) part.x - 0.5 else part.x + part.width + 0.5, .y = y };
+    const x = if (is_before) part.x - 0.5 else part.x + part.width + 0.5;
+    const beyond: Point = if (is_vertical) .{ .x = y, .y = x } else .{ .x = x, .y = y };
     if (layout_reads.textPlace(parent, .{ .kind = .point, .point = beyond })) |found| {
         const other = dom.layout_source.nodeOf(document, found.node) orelse return null;
         if ((editing.editingHostOf(other) catch null) == host) return positionOf(other, found);

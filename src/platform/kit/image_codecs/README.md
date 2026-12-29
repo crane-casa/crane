@@ -49,6 +49,12 @@ and a half old, and libwebp has repaired since what its decoders do with damaged
 pictures. Its pixels are Chrome's, byte for byte
 (tests/platform/img171_webp_test.zig).
 
+Both libraries write files too (`encode.zig`, `jpeg_encode.c`, `webp_encode.c`), for a
+canvas and for a screenshot: a baseline JPEG with Huffman tables of its own, and a
+WebP that is lossy with a quality or lossless. All that libwebp and the JPEG's adapter
+ask for comes from the call's own memory, and an encoder that gets none is left at once.
+libjpeg-turbo's encoder is its C code; its interface for vector code is not used there.
+
 AVIF is read in Zig but for its AV1 data. `avif_file.zig` reads the boxes, by the
 rules that Chrome's parser has; `av1.c` gives the data of each coded picture to
 dav1d, one thread and one frame at a time; `avif.zig` puts a grid's tiles together,

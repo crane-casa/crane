@@ -274,6 +274,47 @@ test "a window whose page ends says so, comes back with Navigate To, and is alon
     };
 }
 
+/// The addresses that make a page crash, as Chrome has them, in two spellings each.
+const crash_addresses = [_][]const u8{ "chrome://crash", "CHROME://Crash/?now#here", "chrome://kill", "chrome://kill/" };
+
+test "Navigate To an address that makes the page crash says that it has, and the window comes back with the next one" {
+    for (Client.forms) |form| for (crash_addresses) |address| {
+        errdefer std.debug.print("{t} {s}\n", .{ form, address });
+        var client: Client = undefined;
+        try client.start(form, &pages);
+        defer client.stop();
+        // Another session has a browser of its own, wherever its pages are.
+        const other = try client.sessions.createSession();
+        const others = try client.arena.allocator().dupe(u8, other.id);
+        const first = (try client.handles())[0];
+        try client.go("/one");
+        _ = try client.say(.POST, "/window/new", "{}");
+        const second = (try client.handles())[1];
+        try client.switchTo(second);
+        try client.go("/two");
+        const crash = try client.format("{{\"url\":\"{s}\"}}", .{address});
+        try client.expect("unknown error", .POST, "/url", crash);
+        try client.expect("unknown error", .GET, "/title", "");
+        try client.expect("unknown error", .POST, "/execute/sync", "{\"script\":\"return 1\",\"args\":[]}");
+        // Both windows are there, and may be switched to.
+        try testing.expectEqual(2, (try client.handles()).len);
+        try client.switchTo(first);
+        // (As threads of one process the two may share one, and go together.)
+        if (form == .processes) try client.expect("\"one\"", .GET, "/title", "");
+        const own = client.id;
+        client.id = others;
+        try client.expectRun("2", "return 1 + 1");
+        client.id = own;
+        try client.switchTo(second);
+        try client.go("/one");
+        try client.expect("\"one\"", .GET, "/title", "");
+        // One that has crashed closes.
+        try client.expect("unknown error", .POST, "/url", crash);
+        const left = try client.say(.DELETE, "/window", "");
+        try testing.expectEqualStrings(try client.format("[\"{s}\"]", .{first}), left);
+    };
+}
+
 test "a page that never answers is left by Navigate To, and the commands about windows ask it once" {
     for (Client.forms) |form| {
         errdefer std.debug.print("{t}\n", .{form});

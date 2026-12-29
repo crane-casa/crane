@@ -25,11 +25,11 @@ pub fn install(prefers: PrefersLanguage) void {
     prefers_language.install(prefers);
 }
 
-/// Whether the conditional processing attributes of `element`, whose data is `view`, evaluate to true. Crane has none of the extensions that
-/// `requiredExtensions` could name, and an empty list of them is false (5.6.4); one of the tags of `systemLanguage` is to be a language of the
+/// Whether the conditional processing attributes of `element`, whose data is `view`, evaluate to true. Of the extensions that `requiredExtensions` could name Crane has HTML and MathML, what stands in
+/// a foreignObject, as Chrome, Firefox and Safari have, and an empty list of them is false (5.6.4); one of the tags of `systemLanguage` is to be a language of the
 /// user's (5.6.5): then `asks_languages` is set, for the answer may be another with nothing changed in the document.
 pub fn hold(view: anytype, element: *Instance, asks_languages: *bool) bool {
-    if (view.findValue(null, "requiredExtensions") != null) return false;
+    if (view.findValue(null, "requiredExtensions")) |names| if (!hasAll(names)) return false;
     const languages = view.findValue(null, "systemLanguage") orelse return true;
     asks_languages.* = true;
     const prefers = prefers_language.get() orelse return false;
@@ -39,6 +39,16 @@ pub fn hold(view: anytype, element: *Instance, asks_languages: *bool) bool {
         if (tag.len > 0 and prefers(element, tag)) return true;
     }
     return false;
+}
+
+fn hasAll(names: []const u8) bool {
+    var it = std.mem.tokenizeAny(u8, names, " \t\n\r\x0c");
+    var any = false;
+    while (it.next()) |name| {
+        if (!std.mem.eql(u8, name, "http://www.w3.org/1999/xhtml") and !std.mem.eql(u8, name, "http://www.w3.org/1998/Math/MathML")) return false;
+        any = true;
+    }
+    return any;
 }
 
 /// The child that a `switch` "processes and renders": "the first child for which these attributes evaluate to true", of those that may have

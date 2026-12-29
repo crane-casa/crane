@@ -26,7 +26,7 @@
 //!   text and phrasing elements, so no start tag ever has to "close a p element" or pop a
 //!   heading; ul and ol hold only li and text, dl only dt, dd and text, so li, dt and dd never
 //!   close an open one - nor do they as a whole fragment's own children, whose parent is the
-//!   parser's html element; no `a` inside an open `a` (the adoption agency's "a" start tag step).
+//!   parser's html element, or as a body's; no `a` inside an open `a` (the adoption agency's "a" start tag step).
 //! - Every end tag names the current node (no implied end tags, no adoption agency: a
 //!   formatting element is always on the stack while it is in the list of active formatting
 //!   elements, so nothing is ever reconstructed). What the input leaves open its end closes:
@@ -294,6 +294,9 @@ pub const Base = struct {
     /// The list has an `a` element: an `a` start tag runs the adoption agency - it ends the
     /// run.
     open_a: bool = false,
+    /// The current node is special, and no address, div, p or row itself: a body, or the root of a fragment. "In body", the start tag of
+    /// an li, a dt or a dd closes none that is open above such a node (its steps end their look there), so a row is only inserted.
+    rows: bool = false,
     /// A control or an image is only inserted here: no form would own it, no button is open that a button's start tag closes, and
     /// no select, whose own an input is not.
     controls: bool = true,
@@ -543,9 +546,9 @@ pub const Parser = struct {
                 parent_model = .section;
             }
             // A whole fragment's own children stand under the parser's html element, which is
-            // special: li, dt and dd there close nothing, as in their lists ("in body").
+            // special: li, dt and dd there close nothing, as in their lists ("in body"). So do a run's (`Base.rows`).
             if (!spec.parents.contains(parent_model) and
-                !(extent == .whole and depth == 0 and parent_model == .flow and (spec.parents.contains(.list_items) or spec.parents.contains(.dl_items)))) break :tokens false;
+                !((extent == .whole or base.rows) and depth == 0 and parent_model == .flow and (spec.parents.contains(.list_items) or spec.parents.contains(.dl_items)))) break :tokens false;
             const is_a = tag == a_tag;
             if (is_a and open_a != 0) break :tokens false;
             if (spec.form_associated and (!base.controls or (tag == button_tag and open_button != 0))) break :tokens false;

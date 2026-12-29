@@ -3,7 +3,7 @@
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
-const engine = @import("engine");
+const StepsHold = dom.node_holds.StepsHold;
 const TreeBuilder = @import("html_core").parser.TreeBuilder;
 const TreeNode = @import("html_core").parser.TreeNode;
 
@@ -151,10 +151,10 @@ pub fn insert(adapter: anytype, location: TreeBuilder.InsertionLocation, child: 
     // the parser does not hold is in no parser structure. (A held moved node
     // is also rescued by the removal itself.)
     const moving = location.move and (try interfaces.Node.get_parentNode(node)) != null;
-    var parent_hold: ?engine.Owned = if (moving and node.ctx.hasEngine()) try engine.retainValue(target.parent.ctx, .{ .instance = target.parent }) else null;
-    defer if (parent_hold) |*held| held.release();
-    var node_hold: ?engine.Owned = if (moving and node.ctx.hasEngine()) try engine.retainValue(node.ctx, .{ .instance = node }) else null;
-    defer if (node_hold) |*held| held.release();
+    const parent_hold: ?StepsHold = if (moving and node.ctx.hasEngine()) StepsHold.take(target.parent) else null;
+    defer if (parent_hold) |held| held.release();
+    const node_hold: ?StepsHold = if (moving and node.ctx.hasEngine()) StepsHold.take(node) else null;
+    defer if (node_hold) |held| held.release();
     // The move's counted references (refcount step 5a; WebKit's reparent
     // task holds `RefPtr<ContainerNode> parent`, `RefPtr<Node> nextChild`
     // and `RefPtr<Node> child`): the moved node, its new parent and the
@@ -211,8 +211,8 @@ pub fn moveChildren(adapter: anytype, source: *TreeNode, destination: *TreeNode)
         const saved_child = SavedNode.init(child);
         // A script-created child is absent from the adapter's parser roots.
         // Keep the borrowed child across removal and its possible reactions.
-        var held: ?engine.Owned = if (child.ctx.hasEngine()) try engine.retainValue(child.ctx, .{ .instance = child }) else null;
-        defer if (held) |*owned| owned.release();
+        const held: ?StepsHold = if (child.ctx.hasEngine()) StepsHold.take(child) else null;
+        defer if (held) |hold| hold.release();
         // And counted, across the same span (refcount step 5a).
         var child_ref: dom.node_holds.CountedRef = .{};
         child_ref.take(child, dom.instance_bridge.getNodeBase(child));

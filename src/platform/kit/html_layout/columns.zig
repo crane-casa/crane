@@ -62,22 +62,22 @@ const inf = std.math.inf(f64);
 /// "The minimum height of a column": one that is none would have none of what is in it.
 const least_height = 1;
 
-/// Whether a style makes a block container one of columns: `column-count` or `column-width` is
-/// not `auto` (3.1, 3.2).
+/// Whether a style makes a block container one of columns: `column-count`, `column-width` or `column-height` is
+/// not `auto` (3.1, 3.2; css-multicol-2 4.6).
 pub fn asksFor(style: *const LayoutStyle) callconv(hot) bool {
-    return style.column_count != 0 or style.column_width == style.column_width;
+    return style.column_count != 0 or style.column_width == style.column_width or style.column_height == style.column_height;
 }
 
 /// Whether `box` lays out what is in it in columns: "a multi-column container" (2), a block
 /// container whose style asks for them.
 pub fn isContainer(box: *const Box) bool {
+    if (!box_tree.StyleStore.Shared.around(box.style).rare.columns) return false;
     const style = box.style;
-    if (!asksFor(style)) return false;
     if (box.kind != .block and box.kind != .atomic_inline) return false;
     if (box.replaced != .no) return false;
     switch (box.html_role) {
-        .input_button, .drawing, .frameset, .alternative, .list_box => return false,
-        .other, .root, .body, .table, .cell, .column, .button, .word_break, .foreign_object, .fieldset, .legend, .option, .drawn_option, .option_group, .group_label => {},
+        .input_button, .ticked, .drawing, .frameset, .alternative, .list_box => return false,
+        .other, .root, .body, .table, .cell, .column, .button, .word_break, .foreign_object, .fieldset, .legend, .option, .drawn_option, .option_group, .group_label, .turned => {},
     }
     if (style.display.box == .internal) return style.display.internal == .table_cell or style.display.internal == .table_caption;
     return style.display.inner == .flow or style.display.inner == .flow_root;
@@ -140,6 +140,13 @@ pub const Row = struct {
     /// many of the other's are before the one that this row begins in, from whose top `y` is then.
     folds: []const f64 = &.{},
     fold: u32 = 0,
+    /// Where each line of columns begins if they wrap, and `folds` has how high it is: in how many columns of the container around behind the first, and how far
+    /// down there. Of a line that is higher than those are, each part is one.
+    tops: []const Top = &.{},
+    /// How much of the last line is left below what is in it.
+    rest: f64 = 0,
+
+    pub const Top = struct { at: u32, y: f64 };
 
     /// How high it is, all of it one below the other.
     fn whole(self: *const Row) f64 {
@@ -175,7 +182,10 @@ pub const Kept = struct {
     }
 
     fn dropRows(self: *Kept, allocator: Allocator) void {
-        for (self.rows) |*row| allocator.free(row.folds);
+        for (self.rows) |*row| {
+            allocator.free(row.folds);
+            allocator.free(row.tops);
+        }
         allocator.free(self.rows);
         self.rows = &.{};
     }
@@ -185,12 +195,25 @@ pub const Kept = struct {
         self.moves = null;
     }
 
+    /// The rows as they are on the page: `rows` has those of the container's own layout, which are parted anew in the columns of another one.
+    pub fn rowsNow(self: *const Kept) []const Row {
+        if (self.is_shared) if (self.moves.?.rows) |rows| return rows;
+        return self.rows;
+    }
+
+    /// The gap before column `n` of a row, from the left of the content box.
+    pub fn gapBefore(self: *const Kept, n: u32) [2]f64 {
+        const shape = &self.shape;
+        const x = shape.begins(n);
+        return if (shape.from_right) .{ x + shape.width, x + shape.width + shape.gap } else .{ x - shape.gap, x };
+    }
+
     /// The column that `x` is in, or nearest to: from the left of the container's content box, as
     /// `x` is.
     pub fn columnAt(self: *const Kept, x: f64) Reach {
         const shape = &self.shape;
         var used: u32 = 1;
-        for (self.rows) |*row| used = @max(used, row.used);
+        for (self.rows) |*row| used = @max(used, if (row.tops.len != 0) @min(row.used, shape.count) else row.used);
         const n = shape.at(x, used);
         const from = shape.begins(n) - shape.gap / 2;
         const is_first = n == 0;
@@ -230,6 +253,8 @@ pub const LineBox = struct { top: f64, bottom: f64, baseline: f64, block: Index 
 pub const Pieces = struct {
     /// Its border box in each column, from the corner of the smallest rectangle around them. None: it is in one, and something in it is in another one.
     rects: []Rect,
+    /// Of an inline box, which of the blocks in it each of them is around, from 1 on; 0 for one that is on a line (`Tree.block_rows`).
+    blocks: []const u32 = &.{},
     /// How high it is, its pieces one below the other, and how wide.
     height: f64,
     width: f64,
@@ -251,6 +276,8 @@ pub const Moves = struct {
     pieces: []const InPieces = &.{},
     /// Where each line begins of a block container whose lines are in several columns, from its content box (page_text.zig).
     lines: []const Lines = &.{},
+    /// `Tree.repeats`.
+    repeats: []const Repeated = &.{},
     /// `Tree.content_ends` of the boxes in pieces, and `Tree.line_areas`.
     ends: []const End = &.{},
     areas: []const Moved = &.{},
@@ -266,6 +293,8 @@ pub const Moves = struct {
     /// The containers in its columns, whose contents were moved with those of this one; and whether it is in none itself.
     inner: []const Index = &.{},
     is_alone: bool = true,
+    /// Of a container in the columns of another: its rows as they are there (`Kept.rowsNow`).
+    rows: ?[]const Row = null,
     /// Where the farthest column ends that something stands in, from the left of the container's content box: its left edge, if they go from right to left.
     farthest: f64 = 0,
 
@@ -276,6 +305,7 @@ pub const Moves = struct {
     const Run = struct { box: Index, count: u32, from: Rect, to: Rect };
     const InPieces = struct { box: Index, own: Pieces };
     const Lines = struct { box: Index, places: []const Point };
+    const Repeated = struct { box: Index, by: []const Point };
     const End = struct { box: Index, end: box_tree.ContentEnd };
     const Dropped = struct { box: Index, shift: f64 };
     const Stood = struct { box: Index, rect: Rect };
@@ -293,6 +323,8 @@ pub const Moves = struct {
     fn do(self: *const Moves, tree: *Tree, general: Allocator) Allocator.Error!void {
         try tree.pieces.ensureUnusedCapacity(general, self.pieces.len);
         try tree.line_places.ensureUnusedCapacity(general, self.lines.len);
+        try tree.repeats.ensureUnusedCapacity(general, self.repeats.len);
+        for (self.repeats) |*one| tree.repeats.putAssumeCapacity(one.box, one.by);
         for (self.pieces) |*one| tree.pieces.putAssumeCapacity(one.box, one.own);
         for (self.lines) |*one| tree.line_places.putAssumeCapacity(one.box, one.places);
         self.place(tree);
@@ -441,9 +473,12 @@ pub const Filling = struct {
     /// Of a container in a column of another: who fills those, and where this one begins (`fold`); in how many of them it goes on, and `Folded`.
     around: ?*const breaks.Runner = null,
     here: Place = .{},
+    frames: [2]f64 = .{ 0, 0 },
     at_fold: u32 = 0,
     lack: f64 = inf,
     is_empty: bool = false,
+    /// `Folded.low`.
+    low: Place = .{ .row = column_units.across },
     appeal: column_units.Appeal = .perfect,
     /// And where what of it is in each of them begins, from the corner of its content box.
     corners: []const Point = &.{},
@@ -460,10 +495,197 @@ pub const Filling = struct {
     known: u32 = 0,
     /// All of its columns, one after the other (`stitch`).
     columns: []const Place = &.{},
+    /// Of columns that wrap.
+    lines: ?Lines = null,
 
     /// A positioned box: what holds it, and the unit that this one begins with, or the nearest box around it that has one; its flow, the unit where it was
     /// met, or that of the container that it was met in, and how far down it is in the one column.
     const Placed = struct { box: Index, holder: Index, around: u32, flow: u32, met: u32, y: f64 };
+
+    /// The lines of columns below one another (css-multicol-2 3, "multi-col row"): how high each is, whatever is in it, and how far the next one is below it; how
+    /// much is left of the one that is being filled, which is less than nothing where a box across the columns has gone over its end; and whether something is
+    /// in that.
+    const Lines = struct {
+        height: f64,
+        gap: f64,
+        rest: f64,
+        begun: bool = false,
+
+        /// Nobody says how high they are: each is as high as what is in it (`linesByBreaks`).
+        fn areFree(self: *const Lines) bool {
+            return self.height == inf;
+        }
+
+        /// Something `size` high is in the line.
+        fn take(self: *Lines, size: f64) void {
+            if (size == 0) return;
+            self.rest -= size;
+            self.begun = true;
+            // "The row geometry will be maintained, and the spanner will overflow into the next row, crossing any row-gap."
+            const step = self.height + self.gap;
+            const beyond = -(self.rest + self.gap);
+            if (step <= 0 or beyond < -column_units.tiny) return;
+            self.rest += (@floor((beyond + column_units.tiny) / step) + 1) * step;
+            self.begun = self.rest < self.height - column_units.tiny;
+        }
+    };
+
+    /// The lines that the columns make, if they wrap: "the height of each column is defined by the column-height property" (3), or, where that says
+    /// nothing, by how high the container is by its style, "thus honoring the 'wrap' value" (the open question in 4.4, and what Chrome 160 does). With
+    /// neither each is as high as what is in it, and there is another one where breaks are asked for.
+    fn linesFor(self: *const Filling, contents: *const Contents) ?Lines {
+        const style = self.tree.get(self.index).style;
+        if (!style.columns_wrap) return null;
+        const height = if (!std.math.isNan(style.column_height)) style.column_height else contents.limit orelse inf;
+        return .{ .height = height, .gap = @max(0, style_mod.resolve(style, style.row_gap, if (contents.definite) contents.limit.? else 0) orelse 0), .rest = height };
+    }
+
+    /// The next line of columns begins, below the gap or, if it has no room there, in the next column of the container around.
+    fn nextLine(self: *Filling, y: *f64) void {
+        const lines = &self.lines.?;
+        var rest = lines.rest;
+        while (y.* + rest > self.roomIn(self.at_fold) + column_units.tiny and self.at_fold < most_folds) {
+            rest -= self.roomIn(self.at_fold) - y.*;
+            self.at_fold += 1;
+            y.* = 0;
+        }
+        y.* += rest + lines.gap;
+        const more = y.* + lines.height - self.roomIn(self.at_fold);
+        if (more > column_units.tiny and y.* > 0) {
+            if (self.at_fold == 0) self.lack = @min(self.lack, more);
+            self.at_fold += 1;
+            y.* = 0;
+        }
+        lines.rest = lines.height;
+        lines.begun = false;
+    }
+
+    /// Row `row` of a container whose columns wrap (`rowOf`): as many lines of columns as what is in it asks for. The last one is as high as the others and
+    /// has its contents balanced, or is no higher than those before a box across the columns: "the columns before the spanning element are balanced
+    /// and shortened to fit their content".
+    fn linesOf(self: *Filling, row: u32, first: u32, last: u32, from: f64, y: f64) Allocator.Error!Row {
+        const runner = &self.runner;
+        const scratch = self.list.scratch;
+        const per = self.shape.count;
+        const count = self.list.flows.items[0].breaks.items.len;
+        const begun_at = self.at_fold;
+        var heights: std.ArrayList(f64) = .empty;
+        var tops: std.ArrayList(Row.Top) = .empty;
+        // What is left of its line where each begins.
+        var rests: std.ArrayList(f64) = .empty;
+        var at = y;
+        while (true) {
+            const asked = if (heights.items.len == 0) 1 else (runner.used + per - 1) / per;
+            if (heights.items.len != 0 and (asked <= heights.items.len or heights.items.len >= most_folds)) break;
+            while (heights.items.len < @min(asked, most_folds)) {
+                const lines = &self.lines.?;
+                if (heights.items.len != 0) {
+                    if (lines.rest > column_units.tiny) {
+                        self.at_fold += 1;
+                        at = 0;
+                    } else self.nextLine(&at);
+                }
+                const room = self.roomIn(self.at_fold) - at;
+                const height = @min(lines.rest, @max(least_height, room));
+                if (lines.rest > room + column_units.tiny and self.at_fold == 0) self.lack = @min(self.lack, lines.rest - room);
+                try tops.append(scratch, .{ .at = self.at_fold, .y = at });
+                try heights.append(scratch, @max(least_height, height));
+                try rests.append(scratch, lines.rest);
+                at += height;
+                lines.rest -= height;
+                lines.begun = true;
+            }
+            runner.folds = heights.items;
+            _ = try self.fillRow(row, first, last, heights.items[0], from, count);
+            if (runner.isSpent()) break;
+        }
+        self.tallest = @max(self.tallest, runner.tallest);
+        // (What is left of one line was all that was known of those that came first.)
+        const n = @min(heights.items.len, (runner.used + per - 1) / per) - 1;
+        heights.shrinkRetainingCapacity(n + 1);
+        tops.shrinkRetainingCapacity(n + 1);
+        runner.folds = heights.items;
+        const balances = self.balancesLast(last);
+        if (balances) {
+            // What is in a line whose columns all end where a break is asked for is as high as the highest of them.
+            for (heights.items[0..n], 0..) |*own, k| {
+                if (self.endsByBreaks(row, count, k * per)) own.* = @min(own.*, @max(least_height, longest(runner.filled.items[k * per ..][0..per])));
+            }
+            try self.balanceLast(row, first, last, from, count, heights.items);
+        }
+        // (The first one has no room below what is above the container.)
+        if (self.around != null and begun_at == 0 and y <= column_units.tiny and tops.items[0].at == 0 and rests.items[0] > self.roomIn(0) + column_units.tiny) self.appeal = .last_resort;
+        self.at_fold = tops.items[n].at;
+        self.lines.?.rest = rests.items[n];
+        return .{ .height = heights.items[0], .used = runner.used, .most = if (balances) heights.items[n] else self.lines.?.height, .folds = heights.items, .tops = tops.items, .rest = rests.items[n] - heights.items[n] };
+    }
+
+    /// Whether the last line of columns of a row that ends before unit `last` has them about as high as one another.
+    fn balancesLast(self: *const Filling, last: u32) bool {
+        const is_asked = if (self.around) |outer| outer.measuring else false;
+        return !self.tree.get(self.index).style.column_fill_auto or last != self.list.flows.items[0].last or is_asked;
+    }
+
+    /// The columns of the last of the lines in row `row`, which are `heights` high, are about as high as each other, and no higher than that says.
+    fn balanceLast(self: *Filling, row: u32, first: u32, last: u32, from: f64, count: usize, heights: []f64) Allocator.Error!void {
+        const runner = &self.runner;
+        const per = self.shape.count;
+        const begins = (heights.len - 1) * per;
+        const own = &heights[heights.len - 1];
+        const most = own.*;
+        // (What is between two breaks that are asked for is in one column without an end.)
+        own.* = inf;
+        _ = try self.fillRow(row, first, last, heights[0], from, count);
+        own.* = @min(most, @max(least_height, evenly(runner.filled.items[@min(begins, runner.filled.items.len)..], per)));
+        for (0..most_tries) |_| {
+            _ = try self.fillRow(row, first, last, heights[0], from, count);
+            if (own.* >= most or runner.isSpent() or (!runner.violatesIn(begins, begins + per) and runner.used <= begins + per)) break;
+            const lacking = runner.lackingFrom(begins, per);
+            own.* = if (lacking == inf) most else @min(most, own.* + lacking);
+        }
+    }
+
+    /// Whether each column of the line that begins with column `begins` of row `row` ends where a break is asked for. `count`: of the breaks before the row.
+    fn endsByBreaks(self: *const Filling, row: u32, count: usize, begins: usize) bool {
+        const units = self.list.units.items;
+        var found: usize = 0;
+        for (self.list.flows.items[0].breaks.items[count..]) |*one| {
+            if (one.to.row != row or one.to.column <= begins or one.to.column > begins + self.shape.count) continue;
+            if (!units[one.unit].forced) return false;
+            found += 1;
+        }
+        return found == self.shape.count;
+    }
+
+    /// Row `row` of a container whose columns wrap where nobody says how high they are (`rowOf`): "overflow columns create a new multicol row in the block
+    /// direction" (4.4), and breaks that are asked for make such columns. Each line is as high as what is in it. One that has no room in the column of
+    /// the container around this one is in the next one of those, and is not parted.
+    fn linesByBreaks(self: *Filling, row: u32, first: u32, last: u32, from: f64, at: struct { y: f64, above: f64 }, ends: f64, contents: *const Contents) Allocator.Error!Row {
+        const runner = &self.runner;
+        const scratch = self.list.scratch;
+        const per = self.shape.count;
+        const count = self.list.flows.items[0].breaks.items.len;
+        const measured = try self.fillRow(row, first, last, inf, from, count);
+        if (runner.used <= per) return self.rowOf(row, first, last, from, .{ .y = at.y, .above = at.above }, ends, contents);
+        try runner.fill(measured.end.down(@max(0, ends - measured.y)));
+        self.tallest = @max(self.tallest, runner.tallest);
+        const heights = try scratch.alloc(f64, @min(most_folds, (runner.used + per - 1) / per));
+        for (heights, 0..) |*height, n| height.* = @max(least_height, longest(runner.filled.items[@min(n * per, runner.filled.items.len)..@min((n + 1) * per, runner.filled.items.len)]));
+        runner.folds = heights;
+        const balances = self.balancesLast(last);
+        if (balances) try self.balanceLast(row, first, last, from, count, heights) else _ = try self.fillRow(row, first, last, heights[0], from, count);
+        const tops = try scratch.alloc(Row.Top, heights.len);
+        var y = at.y;
+        for (tops, heights) |*corner, height| {
+            if (y > 0 and y + height > self.roomIn(self.at_fold) + column_units.tiny and self.at_fold < most_folds) {
+                self.at_fold += 1;
+                y = 0;
+            }
+            corner.* = .{ .at = self.at_fold, .y = y };
+            y += height + self.lines.?.gap;
+        }
+        return .{ .height = heights[0], .used = runner.used, .most = heights[heights.len - 1], .folds = heights, .tops = tops };
+    }
 
     /// `counts_placed`: its columns may be as high as the positioned boxes in them ask for. These have their places before, by `ctx` if this is its layout, or
     /// that of a container around it.
@@ -629,7 +851,7 @@ pub const Filling = struct {
             try inner.learn();
             const met = inner.met.get(index) orelse return null;
             const place = inner.runner.places[met];
-            const at, _ = inner.foldAt(place);
+            const at, _, _ = inner.foldAt(place);
             const begins = self.runner.places[self.list.inner_units.items[n]];
             const top_of = self.list.units.items[self.list.inner_units.items[n]].top;
             const down = inner.absolute(place) + y - top_of - inner.list.units.items[met].top;
@@ -651,11 +873,16 @@ pub const Filling = struct {
         // (The lines of a grid go where what is between them does.)
         if (self.isInArea(index, holder)) return self.placeIn(around, y);
         if (around != column_units.no_unit and units[around].box == holder) {
-            if (inset[top].kind != .auto) return self.runner.places[around].down(y - units[around].top);
+            if (inset[top].kind != .auto or self.isOfPage(holder)) return self.runner.places[around].down(y - units[around].top);
             return self.runner.ends[units[around].link].down(y - units[around].top - self.tree.get(holder).height);
         }
         const from = self.cornerOfPlaced(holder, holder).y;
         return self.placeIn(around, from).down(y - from);
+    }
+
+    /// Whether `holder` stands for the initial containing block, which is one sheet of paper high whatever is in it.
+    fn isOfPage(self: *const Filling, holder: Index) bool {
+        return self.list.is_paper and holder == self.tree.sheets.?.page;
     }
 
     /// Whether `holder` is a grid that says in which area of it positioned box `index` is placed.
@@ -778,14 +1005,20 @@ pub const Filling = struct {
         return out;
     }
 
-    /// In which column of the container around this one `place` is, counted from the one that this begins in; and in which of its own there.
-    fn foldAt(self: *const Filling, place: Place) struct { u32, u32 } {
-        if (place.row == column_units.across) return .{ place.column, 0 };
-        if (place.row >= self.rows.items.len) return .{ self.at_fold, place.column };
+    /// In which column of the container around this one `place` is, counted from the one that this begins in; in which of its own there, and how far down that
+    /// begins.
+    fn foldAt(self: *const Filling, place: Place) struct { u32, u32, f64 } {
+        if (place.row == column_units.across) return .{ place.column, 0, 0 };
+        if (self.list.is_paper) return .{ 0, 0, @as(f64, @floatFromInt(place.column)) * self.tree.sheets.?.step() };
+        if (place.row >= self.rows.items.len) return .{ self.at_fold, place.column, self.height };
         const row = &self.rows.items[place.row];
-        if (row.folds.len == 0) return .{ row.fold, place.column };
-        const n: u32 = @intCast(@min(place.column / self.shape.count, row.folds.len - 1));
-        return .{ row.fold + n, place.column - n * self.shape.count };
+        if (row.folds.len == 0) return .{ row.fold, place.column, row.y };
+        const wanted = place.column / self.shape.count;
+        const n: u32 = @intCast(@min(wanted, row.folds.len - 1));
+        if (row.tops.len == 0) return .{ row.fold + n, place.column - n * self.shape.count, if (n == 0) row.y else 0 };
+        const lines = &self.lines.?;
+        const more: f64 = @floatFromInt(wanted - n);
+        return .{ row.tops[n].at, place.column - wanted * self.shape.count, row.tops[n].y + more * ((if (lines.areFree()) row.most else lines.height) + lines.gap) };
     }
 
     fn cornerOf(self: *const Filling, at: u32) Point {
@@ -796,24 +1029,22 @@ pub const Filling = struct {
     /// behind the last such box there may be none.)
     fn absolute(self: *const Filling, any: Place) f64 {
         const place = self.inRow(any);
-        const at, _ = self.foldAt(place);
-        const corner = self.cornerOf(at).y;
-        if (place.row == column_units.across) return corner + place.y;
-        if (place.row >= self.rows.items.len) return corner + self.height + place.y;
-        const row = &self.rows.items[place.row];
-        return corner + place.y + if (at == row.fold) row.y else 0;
+        const at, _, const down = self.foldAt(place);
+        return self.cornerOf(at).y + down + place.y;
     }
 
     /// Where the column of `place` begins, from the left of the content box.
     fn leftOf(self: *const Filling, any: Place) f64 {
         const place = self.inRow(any);
-        const at, const column = self.foldAt(place);
+        const at, const column, _ = self.foldAt(place);
         return self.cornerOf(at).x + if (place.row == column_units.across) 0 else self.shape.begins(column);
     }
 
     /// The columns are filled in those that `around` fills, the ones of the container around this one, from `here` on.
-    pub fn fold(self: *Filling, around: *const breaks.Runner, here: Place) Allocator.Error!Folded {
+    /// `frames`: what of each of them is not this one's (`breaks.Runner.framesAround`).
+    pub fn fold(self: *Filling, around: *const breaks.Runner, here: Place, frames: [2]f64) Allocator.Error!Folded {
         self.around = around;
+        self.frames = frames;
         self.here = here;
         self.rows.clearRetainingCapacity();
         self.list.flows.items[0].breaks.clearRetainingCapacity();
@@ -821,7 +1052,7 @@ pub const Filling = struct {
         @memset(self.runner.taken, 0);
         const kept = self.tree.columns.getPtr(self.index).?;
         const y = try self.all(&kept.contents, null);
-        return .{ .folds = self.at_fold, .y = y, .lack = self.lack, .appeal = if (self.is_empty) .last_resort else self.appeal };
+        return .{ .folds = self.at_fold, .y = y, .lack = self.lack, .appeal = if (self.is_empty) .last_resort else self.appeal, .low = self.low };
     }
 
     /// How high all of them are: as high as `known` says, or for who does not know it yet by
@@ -837,9 +1068,11 @@ pub const Filling = struct {
         self.lack = inf;
         self.is_empty = false;
         self.appeal = .perfect;
+        self.low = .{ .row = column_units.across };
         self.tallest = 0;
         var is_below_across = false;
         var first = main.first;
+        self.lines = self.linesFor(contents);
         while (true) {
             var last = first;
             while (last < main.last and units[last].kind != .across) last += 1;
@@ -851,9 +1084,11 @@ pub const Filling = struct {
                 const row: u32 = @intCast(self.rows.items.len);
                 const count = main.breaks.items.len;
                 self.runner.folds = &.{};
-                var own: Row = if (known) |rows| rows[row] else try self.rowOf(row, first, last, from, .{ .y = y, .above = above }, ends, contents);
+                if (self.lines) |*lines| if (lines.begun and lines.rest <= column_units.tiny) self.nextLine(&y);
+                const begins_in = self.at_fold;
+                var own: Row = if (known) |rows| rows[row] else if (self.lines) |*lines| (if (lines.areFree()) try self.linesByBreaks(row, first, last, from, .{ .y = y, .above = above }, ends, contents) else try self.linesOf(row, first, last, from, y)) else try self.rowOf(row, first, last, from, .{ .y = y, .above = above }, ends, contents);
                 own.y = y;
-                own.fold = self.at_fold;
+                own.fold = begins_in;
                 if (known != null) {
                     self.runner.folds = own.folds;
                     _ = try self.runner.fillRow(row, first, last, own.height, from, count);
@@ -861,7 +1096,16 @@ pub const Filling = struct {
                 }
                 try self.rows.append(self.list.scratch, own);
                 above += own.whole();
-                if (own.folds.len == 0) y += own.height else {
+                if (own.tops.len != 0) {
+                    const lines = &self.lines.?;
+                    const end = &own.tops[own.tops.len - 1];
+                    self.at_fold = end.at;
+                    y = end.y + own.folds[own.folds.len - 1];
+                    if (!lines.areFree()) lines.rest = own.rest;
+                    lines.begun = true;
+                    // "Even if there's not enough content to fill a row", it is as high as the others.
+                    if (across == box_tree.none) y = self.withRest(y, own.rest);
+                } else if (own.folds.len == 0) y += own.height else {
                     self.at_fold += @intCast(own.folds.len - 1);
                     y = own.folds[own.folds.len - 1];
                 }
@@ -869,15 +1113,25 @@ pub const Filling = struct {
             }
             self.height = y;
             // (A box across with a negative margin may end above the top of the first row, or above its own.)
-            if (across == box_tree.none) return @max(0, y);
+            if (across == box_tree.none) return @max(0, self.wholeLine(y));
             if (first != last) self.runner.endRow(units[last].parent, self.runner.ends[last - 1]);
             const box = self.tree.get(across);
-            // Its margins are one with nothing but those of another such box right above it.
-            const margin = if (!is_below_across) box.margin[top] else units[last].top - units[last - 1].bottom;
+            // Its margins are one with nothing but those of another such box right above it. (The container may trim those at its own ends: `margin-trim`.)
+            const trims = self.tree.get(self.index).style;
+            const margin = if (last == main.first and trims.margin_trim_block_start) 0 else if (!is_below_across) box.margin[top] else units[last].top - units[last - 1].bottom;
+            // One that has no room in what is left of a line begins the next one.
+            if (self.lines) |*lines| {
+                const takes = margin + box.height;
+                if (lines.begun and takes != 0 and lines.rest < @max(column_units.tiny, takes - column_units.tiny)) self.nextLine(&y);
+                lines.take(margin + box.height);
+            }
             above += margin + box.height;
             const here: Place = .{ .row = column_units.across, .column = self.at_fold, .y = y + margin };
             self.runner.places[last] = here;
-            if (here.y + box.height > self.roomIn(self.at_fold) + column_units.tiny) try self.partAcross(last, y > 0) else y = here.y + box.height;
+            // (What is in it may go over its end, and has its breaks too: beside what is below the box, which begins where that ends.)
+            const link = units[last].link;
+            const height = if (link == column_units.no_unit) box.height else @max(box.height, self.list.reachOf(link));
+            if (here.y + height > self.roomIn(self.at_fold) + column_units.tiny) try self.partAcross(last, height, y > 0) else y = here.y + box.height;
             if (self.isParted(last)) {
                 y = self.runner.ends[last].y;
                 self.at_fold = self.runner.ends[last].column;
@@ -886,9 +1140,11 @@ pub const Filling = struct {
             first = last + 1;
             is_below_across = true;
             if (first == main.last or units[first].kind != .across) {
-                y += box.margin[bottom];
+                const below = if (first == main.last and trims.margin_trim_block_end) 0 else box.margin[bottom];
+                y += below;
+                if (self.lines) |*lines| lines.take(below);
                 from += box.margin[bottom];
-                above += box.margin[bottom];
+                above += below;
             }
             // (What goes on below it ends above it with its contents.)
             const ends = if (last == main.first) 0 else self.runner.ends[last - 1].y;
@@ -896,17 +1152,31 @@ pub const Filling = struct {
                 // (Nothing is between it and the one above.)
                 main.breaks.items[main.breaks.items.len - 1].unit = first;
                 main.breaks.items[main.breaks.items.len - 1].from = from;
-            } else try main.breaks.append(self.list.scratch, .{ .unit = first, .bottom = ends, .stops = ends, .to = .{ .row = @intCast(self.rows.items.len) }, .from = from });
+            } else try main.breaks.append(self.list.scratch, .{ .unit = first, .bottom = ends + self.list.frames(units[last].parent)[1], .stops = ends, .to = .{ .row = @intCast(self.rows.items.len) }, .from = from });
         }
     }
 
+    /// How far down the container goes that has nothing below `y`: columns that have a height are as high as that, and a line of them that a box
+    /// across them ends in.
+    fn wholeLine(self: *const Filling, y: f64) f64 {
+        if (self.lines) |*lines| return if (!lines.areFree() and lines.begun and self.list.units.items[self.list.flows.items[0].last - 1].kind == .across) self.withRest(y, @max(0, lines.rest)) else y;
+        const height = self.tree.get(self.index).style.column_height;
+        return if (std.math.isNan(height) or self.rows.items.len == 0 or self.around != null) y else @max(y, height);
+    }
+
+    /// What ends at `y` in a line that has `rest` left: the container goes down to the end of that, but not over the end of a column of the container around it.
+    /// (Less than nothing is left of one that is lower than what every column takes.)
+    fn withRest(self: *const Filling, y: f64, rest: f64) f64 {
+        return if (rest <= 0) y + rest else @max(y, @min(y + rest, self.roomIn(self.at_fold)));
+    }
+
     /// Unit `i`, a box that stands across the columns and has no room in the one of the container around this one that it begins in, goes on in the next
-    /// ones of that, or begins there. `has_above`: something is above it.
-    fn partAcross(self: *Filling, i: u32, has_above: bool) Allocator.Error!void {
+    /// ones of that, or begins there. `height`: with what is in it. `has_above`: something is above it.
+    fn partAcross(self: *Filling, i: u32, height: f64, has_above: bool) Allocator.Error!void {
         const runner = &self.runner;
         const unit = &self.list.units.items[i];
         const here = runner.places[i];
-        const rooms = try self.roomsFor(here.column, unit.size());
+        const rooms = try self.roomsFor(here.column, height);
         const flow = &self.list.flows.items[unit.link];
         self.list.units.items[flow.first].appeal = if (has_above) .perfect else .last_resort;
         const stuck = runner.stuck.items.len;
@@ -918,6 +1188,7 @@ pub const Filling = struct {
         };
         runner.places[i] = runner.places[flow.first];
         runner.ends[i] = out.end;
+        self.low = self.low.later(runner.far[flow.first]);
         if (here.column == 0 and out.broke) {
             self.lack = @min(self.lack, out.lack);
             self.appeal = self.appeal.worst(out.appeal);
@@ -952,7 +1223,13 @@ pub const Filling = struct {
     /// How much room there is in the column of the container around this one that is `at` behind the one that it begins in.
     fn roomIn(self: *const Filling, at: u32) f64 {
         const around = self.around orelse return inf;
-        return around.heightAt(.{ .row = self.here.row, .column = self.here.column + at }) - if (at == 0) self.here.y else 0;
+        return around.heightAt(.{ .row = self.here.row, .column = self.here.column + at }) - self.frames[1] - if (at == 0) self.here.y else self.frames[0];
+    }
+
+    /// Whether the second sheet of paper begins where a break is asked for: `count` breaks were there before the sheets were filled.
+    fn noteFirst(self: *const Filling, count: usize) void {
+        const own = self.list.flows.items[0].breaks.items;
+        self.tree.sheets.?.is_first_apart = own.len > count and own[count].to.column == 1 and self.list.units.items[own[count].unit].forced;
     }
 
     /// Row `row`, which has units `first` to `last` in it, from `from` to `ends` in the one column: how high its columns are. It begins at `at.y`, below
@@ -960,23 +1237,36 @@ pub const Filling = struct {
     fn rowOf(self: *Filling, row: u32, first: u32, last: u32, from: f64, at: struct { y: f64, above: f64 }, ends: f64, contents: *const Contents) Allocator.Error!Row {
         const runner = &self.runner;
         const count = self.list.flows.items[0].breaks.items.len;
+        // (The first sheet of paper may have more room than the others, or less.)
+        if (self.list.is_paper and self.tree.sheets.?.first > 0) {
+            const sheets = self.tree.sheets.?;
+            const folds = try self.list.scratch.dupe(f64, &.{ sheets.first, sheets.height });
+            runner.folds, runner.per_fold = .{ folds, 1 };
+            _ = try self.fillRow(row, first, last, sheets.first, from, count);
+            self.noteFirst(count);
+            return .{ .height = sheets.first, .used = self.used, .folds = folds, .most = sheets.height };
+        }
         // What it comes to in columns without an end: one, and one more for each break that is
         // asked for. (The margins at the end count, and do not go on in another column.)
         const measured = try self.fillRow(row, first, last, inf, from, count);
         try runner.fill(measured.end.down(@max(0, ends - measured.y)));
-        const own = if (contents.limit) |most| @max(least_height, most - at.above) else inf;
+        const style = self.tree.get(self.index).style;
+        const has_height = !std.math.isNan(style.column_height);
+        const own = if (if (has_height) style.column_height else contents.limit) |most| @max(least_height, most - at.above) else inf;
+        const definite = has_height or contents.definite;
         const around = self.roomIn(self.at_fold) - at.y;
         const room = @min(own, @max(least_height, around));
         // "Content that appears before the element is automatically balanced" (6.1). (And all of it while nobody knows how high the columns around these are,
         // which would be too high for what goes on in several of them.)
         const is_asked = if (self.around) |outer| outer.measuring else false;
-        const fills = self.tree.get(self.index).style.column_fill_auto and last == self.list.flows.items[0].last and !is_asked;
+        const fills = style.column_fill_auto and last == self.list.flows.items[0].last and !is_asked;
         const tallest = runner.tallest;
         self.tallest = @max(self.tallest, tallest);
-        const height = if (fills) (if (contents.definite) room else @min(room, longest(runner.filled.items))) else try self.balance(row, first, last, from, room, count);
+        const height = if (fills) (if (definite) room else @min(room, longest(runner.filled.items))) else try self.balance(row, first, last, from, room, count);
         if (fills) _ = try self.fillRow(row, first, last, height, from, count);
         const per = self.shape.count;
         const alone: Row = .{ .height = height, .used = self.used, .most = if (fills and around != inf) room else height };
+        if (self.list.is_paper) self.noteFirst(count);
         if (around == inf) return alone;
         // What has no room here, or is parted where it should not be, may be better off in the next column of the other container.
         const goes_on = self.used > per;
@@ -1028,7 +1318,7 @@ pub const Filling = struct {
                 }
                 continue;
             }
-            own_height.* = @min(most, if (fills) (if (contents.definite) most else longest(filled)) else @max(tallest, evenly(filled, per)));
+            own_height.* = @min(most, if (fills) (if (definite) most else longest(filled)) else @max(tallest, evenly(filled, per)));
             for (0..most_tries) |_| {
                 _ = try runner.fillRow(row, first, last, room, from, count);
                 if (fills or own_height.* >= most or runner.isSpent() or (!runner.violatesIn(begins, begins + per) and runner.used <= begins + per)) break;
@@ -1081,12 +1371,17 @@ pub const Filling = struct {
         const rows = try general.alloc(Row, self.rows.items.len);
         var done: usize = 0;
         errdefer {
-            for (rows[0..done]) |*row| general.free(row.folds);
+            for (rows[0..done]) |*row| {
+                general.free(row.folds);
+                general.free(row.tops);
+            }
             general.free(rows);
         }
         for (rows, self.rows.items) |*row, *own| {
             row.* = own.*;
             row.folds = try general.dupe(f64, own.folds);
+            errdefer general.free(row.folds);
+            row.tops = try general.dupe(Row.Top, own.tops);
             done += 1;
         }
         kept.dropRows(general);
@@ -1099,8 +1394,9 @@ pub const Filling = struct {
 };
 
 /// What of a container is in columns of another: in how many more than the first, how far down it goes in the last of them, what that first one lacks for
-/// all of it, and how good the place is where what is in it is parted there: the worst one where nothing has room.
-pub const Folded = struct { folds: u32, y: f64, lack: f64, appeal: column_units.Appeal };
+/// all of it, and how good the place is where what is in it is parted there: the worst one where nothing has room. `low`: how far what is in a box across it
+/// goes that goes over its end.
+pub const Folded = struct { folds: u32, y: f64, lack: f64, appeal: column_units.Appeal, low: Place };
 
 /// How often a height is tried, and in how many columns of another a container may go on.
 const most_tries = 200;
@@ -1211,8 +1507,9 @@ pub fn spannedBy(tree: *const Tree, box: *const Box) Index {
     var at = box.parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
         const around = tree.get(at);
-        if (isContainer(around)) return at;
-        if (around.kind != .block and around.kind != .anonymous_block) return box_tree.none;
+        if (isContainer(around)) return if (tree.sheets != null and tree.sheets.?.container == at) box_tree.none else at;
+        // (One in an inline box does too: it is a block of the container's, CSS 2 9.2.1.1.)
+        if (around.kind != .block and around.kind != .anonymous_block and around.kind != .inline_box) return box_tree.none;
         // (One that stands across has a formatting context of its own; and where such a one does
         // not, there is no container around it, nor around this one.)
         if (around.style.column_span or around.holdsFixed() or block.establishesBfc(tree, around)) return box_tree.none;
@@ -1271,6 +1568,7 @@ const Moving = struct {
     fn leftOf(self: *Moving, place: Place) f64 {
         const shape = &self.filling.shape;
         const out = self.filling.leftOf(place);
+        if (self.filling.list.is_paper) self.tree.sheets.?.uses(self.filling.inRow(place).column);
         if (place.row != column_units.across) self.farthest = if (shape.from_right) @min(self.farthest, out) else @max(self.farthest, out + shape.width);
         return out;
     }
@@ -1306,7 +1604,10 @@ const Moving = struct {
                     if (self.tree.get(unit.box).part() == .table) try self.tracks(own.breaks.items, i);
                     if (unit.count != 0) try self.lines(&list.blocks.items[unit.count - 1]);
                 },
-                .solid => try self.keep(unit.box, self.shiftOf(place, unit.top)),
+                .solid => {
+                    try self.keep(unit.box, self.shiftOf(place, unit.top));
+                    if (list.is_paper) try self.keepTall(unit.box, place, runner.ends[i]);
+                },
                 // (From the left of the container's content box, whatever it is in there.)
                 .across => {
                     const x = self.tree.get(unit.box).margin[left] - unit.x;
@@ -1331,17 +1632,22 @@ const Moving = struct {
         var rects: std.ArrayList(Rect) = .empty;
         var places: std.ArrayList(Place) = .empty;
         var here = runner.places[i];
+        // (Those around it that have their borders in each column have them around its piece there.)
+        const framesIn = breaks.Runner.framesIn;
         // One that says how high it is, and has a box in it that stands across, is no higher for the columns above and below that.
         const rest = &units[unit.link - 1];
         var remains = if (rest.kind == .rest and rest.fills) box.height else inf;
         for (all) |*one| {
             if (one.unit <= i) continue;
             if (one.unit > unit.link) break;
-            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom) - here.y);
+            const more = runner.repeated(i);
+            const piece = @min(remains, (if (self.endsAbove(i, one.unit)) one.stops else one.bottom - more[1] - framesIn(runner, unit.parent, here.column)[1] - self.filling.list.footroom(i)) - here.y);
             remains -= @max(0, piece);
+            if (box.style.frames_each_piece) remains += unit.size() + units[unit.link].size();
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, piece));
             try places.append(self.scratch, here);
-            here = one.to;
+            // (What the box is in may have a header above that on paper, and the box itself one in it.)
+            here = one.to.down(more[0] + framesIn(runner, unit.parent, one.to.column)[0] + self.filling.list.headroom(i));
         }
         try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, @min(remains, runner.ends[unit.link].y - here.y)));
         try places.append(self.scratch, here);
@@ -1351,7 +1657,64 @@ const Moving = struct {
             try rects.append(self.scratch, self.pieceAt(here, unit.x, box.width, 0));
             try places.append(self.scratch, here);
         }
+        for (self.filling.list.paper_repeats.items) |*one| if (one.table == i) try self.repeatRows(all, one);
         try self.keepPieces(unit.box, rects.items, places.items, .{ .x = unit.x, .y = unit.top });
+    }
+
+    /// Where the headers and the footers are that are said again in each column (`List.repeats`): from where each is itself.
+    fn repeats(self: *Moving, out: *std.ArrayList(Moves.Repeated), general: Allocator) Allocator.Error!void {
+        const runner = &self.filling.runner;
+        const list = &self.filling.list;
+        const units = list.units.items;
+        for (list.repeats.keys(), list.repeats.values()) |table, *own| {
+            var seen: std.AutoArrayHashMapUnmanaged([2]u32, void) = .empty;
+            // A break in one of its rows, or between two of them: the column behind it has the header, and that before it the footer.
+            for (list.flows.items) |*own_flow| for (own_flow.breaks.items) |*one| {
+                var child = one.unit;
+                var at = units[child].parent;
+                while (at != column_units.no_unit and at != table) : (at = units[at].parent) child = at;
+                if (at == column_units.no_unit or !list.isOfRows(own, child)) continue;
+                try seen.put(self.scratch, .{ one.to.row, one.to.column }, {});
+            };
+            for ([_]?u32{ own.head, own.foot }, 0..) |which, side| {
+                const unit = which orelse continue;
+                if (seen.count() == 0 or !runner.isRepeated(table, unit)) continue;
+                const from = runner.places[unit];
+                const by = try general.alloc(Point, seen.count());
+                for (by, seen.keys()) |*to, key| {
+                    var place: Place = .{ .row = key[0], .column = key[1] };
+                    if (side == 1) place.column -= 1;
+                    const more = runner.repeated(table);
+                    const around_ = breaks.Runner.framesIn(runner, table, place.column);
+                    place.y = if (side == 0) more[0] + around_[0] else runner.heightAt(place) - more[1] - around_[1] - own.below;
+                    to.* = .{ .x = self.leftOf(place) - self.filling.leftOf(from), .y = self.filling.absolute(place) - self.filling.absolute(from) };
+                }
+                try out.append(self.scratch, .{ .box = units[unit].box, .by = by });
+            }
+        }
+    }
+
+    /// The header of a table is on each sheet that begins with some of what is behind it in the table, and its footer on each that ends with some of what is before it, right below that.
+    noinline fn repeatRows(self: *Moving, all: []const column_units.Break, one: *const column_units.List.Repeat) Allocator.Error!void {
+        const filling = self.filling;
+        const table = &filling.list.units.items[one.table];
+        try filling.learn();
+        for ([_]Index{ one.header, one.footer }, 0..) |box, which| if (box != box_tree.none) {
+            const its = filling.absolute(filling.runner.places[filling.begun.get(box) orelse continue]);
+            var here = filling.runner.places[one.table];
+            for (all) |*own| {
+                if (own.unit <= one.table or own.unit > table.link) continue;
+                defer here = own.to;
+                if (which == 0) {
+                    if (own.unit <= one.last) continue;
+                    const top_of: Place = .{ .row = own.to.row, .column = own.to.column, .y = filling.list.headroom(one.table) };
+                    try self.tree.sheets.?.repeat(box, filling.absolute(top_of) - its);
+                } else {
+                    if (own.unit >= one.first) continue;
+                    try self.tree.sheets.?.repeat(box, filling.absolute(.{ .row = here.row, .column = here.column, .y = own.stops }) - its);
+                }
+            }
+        };
     }
 
     /// Whether the box that begins with unit `i` does not go on to the end of a column that ends above unit `next`: a group of rows between two of them, and
@@ -1469,11 +1832,13 @@ const Moving = struct {
                     // (What is in the box begins on the line that this one does, and what is behind it on that where it ends.)
                     var next = from.*;
                     var last = next;
+                    const rows: []const bool = if (c.flags.block_line) tree.block_rows.get(child).? else &.{};
                     for (tree.fragmentsOf(c), 0..) |rect, k| {
-                        last = lineOf(list, rect.y + rect.height / 2, next);
+                        const is_block = k < rows.len and rows[k];
+                        last = lineOf(list, rect.y + rect.height / 2, next, is_block);
                         if (k == 0) from.* = last;
                         // (One with no height is before the block's line, or behind it.)
-                        try self.fragments.append(self.scratch, .{ .by = by[last], .place = self.filling.runner.places[own.units[last]], .line = if (rect.height > 0) list[last].block else box_tree.none });
+                        try self.fragments.append(self.scratch, .{ .by = by[last], .place = self.filling.runner.places[own.units[last]], .line = if (rect.height > 0 and is_block) list[last].block else box_tree.none });
                         // (On a line that a block has to itself the box has one, and so it has on one with nothing on it.)
                         next = if (list[last].block != box_tree.none or isBare(&list[last])) @min(last + 1, list.len - 1) else last;
                     }
@@ -1481,17 +1846,46 @@ const Moving = struct {
                     if (c.kind == .inline_box) try self.onLines(child, own, by, from);
                     from.* = @max(from.*, last);
                 },
-                .atomic_inline => if (c.inFlow()) try self.keep(child, by[lineAt(list, c.y + c.height / 2)]),
+                .atomic_inline => if (c.inFlow()) {
+                    const middle = c.y + c.height / 2;
+                    const n = ofKind(list, lineAt(list, middle), 0, middle, false);
+                    try self.keep(child, by[n]);
+                    const runner = &self.filling.runner;
+                    if (self.filling.list.is_paper) try self.keepTall(child, runner.places[own.units[n]], runner.ends[own.units[n]]);
+                },
                 .block, .anonymous_block => {},
             }
         }
     }
 
-    /// The line that is at `y`, of those from `first` on: one with nothing on it may be right there, and others below it.
-    fn lineOf(list: []const LineBox, y: f64, first: usize) usize {
-        var n = @max(first, lineAt(list, y));
+    /// Box `index`, which is not parted, is on more sheets of paper than one if it does not end where it begins.
+    noinline fn keepTall(self: *Moving, index: Index, begins: Place, ends: Place) Allocator.Error!void {
+        const first = self.filling.inRow(begins).column;
+        const last = self.filling.inRow(ends).column;
+        if (first != last) try self.tree.sheets.?.keepTall(index, first, last);
+    }
+
+    /// The line that is at `y`, of those from `first` on that a block has to itself, or of the others: one with nothing on it may be right there, and others below it.
+    fn lineOf(list: []const LineBox, y: f64, first: usize, of_block: bool) usize {
+        var n = ofKind(list, @max(first, lineAt(list, y)), first, y, of_block);
         while (n > first and isBare(&list[n - 1]) and @abs(list[n - 1].top - y) <= column_units.tiny) n -= 1;
         return n;
+    }
+
+    /// Line `n`, or the nearest one to `y` that is of this kind: letters are higher than a line of `line-height: 0`, and their middle may be where a block is that comes next.
+    fn ofKind(list: []const LineBox, n: usize, first: usize, y: f64, of_block: bool) usize {
+        if ((list[n].block != box_tree.none) == of_block) return n;
+        var before = n;
+        const above: ?usize = while (before > first) {
+            before -= 1;
+            if ((list[before].block != box_tree.none) == of_block) break before;
+        } else null;
+        const below: ?usize = for (list[n..], n..) |*line, at| {
+            if ((line.block != box_tree.none) == of_block) break at;
+        } else null;
+        const one = above orelse return below orelse n;
+        const other = below orelse return one;
+        return if (y - list[one].bottom <= list[other].top - y) one else other;
     }
 
     fn isBare(line: *const LineBox) bool {
@@ -1616,7 +2010,7 @@ const Moving = struct {
         const id = filling.flowOfPlaced(index) orelse try filling.list.putPositioned(index, corner);
         try filling.takeIn(null);
         // (Its insets are of its holder as high as all of that comes to. But an area of a grid is none higher for a break in another.)
-        const more = if (inset[bottom].kind == .auto or filling.isInArea(index, holder)) 0 else self.grownBy(holder);
+        const more = if (inset[bottom].kind == .auto or filling.isInArea(index, holder) or filling.isOfPage(holder)) 0 else self.grownBy(holder);
         if (self.tree.get(index).style.height.kind == .auto and inset[top].kind != .auto) filling.list.grow(id, more);
         const runner = &filling.runner;
         const endless = runner.endless;
@@ -1705,12 +2099,13 @@ const Moving = struct {
     }
 
     /// Where an inline box is that has a line which is a block's, in more than one column: its fragments, and one for each piece of that block where
-    /// that stood, in the order of the columns. `own`: the fragments as they were, which go to `to`, and `from` is how far the container of the lines went.
+    /// that stood, in the order of the columns. `own`: the fragments of box `index` as they were, which go to `to`, and `from` is how far the container of the lines went.
     /// Null where each such block is in one column.
-    fn aroundBlocks(self: *const Moving, general: Allocator, own: []const Rect, to: []const Moves.Shift, goes: anytype, from: Point) Allocator.Error!?[]Rect {
+    fn aroundBlocks(self: *const Moving, general: Allocator, index: Index, own: []const Rect, to: []const Moves.Shift, goes: anytype, from: Point) Allocator.Error!?struct { rects: []Rect, blocks: []const u32 } {
         const Piece = struct {
             rect: Rect,
             place: Place,
+            block: u32,
 
             fn isBefore(_: void, one: @This(), other: @This()) bool {
                 return if (one.place.row != other.place.row) one.place.row < other.place.row else one.place.column < other.place.column;
@@ -1718,10 +2113,12 @@ const Moving = struct {
         };
         var all: std.ArrayList(Piece) = .empty;
         var is_parted = false;
-        for (own, to, goes) |*rect, *shift, *line| {
+        var count: u32 = 0;
+        for (own, to, goes, self.tree.block_rows.get(index).?) |*rect, *shift, *line, is_block| {
+            count += @intFromBool(is_block);
             const move = if (line.line == box_tree.none) null else self.boxes.getPtr(line.line);
             if (move == null or move.?.pieces.len == 0) {
-                try all.append(self.scratch, .{ .rect = .{ .x = shift.to.x, .y = shift.to.y, .width = rect.width, .height = rect.height }, .place = line.place });
+                try all.append(self.scratch, .{ .rect = .{ .x = shift.to.x, .y = shift.to.y, .width = rect.width, .height = rect.height }, .place = line.place, .block = if (is_block) count else 0 });
                 continue;
             }
             is_parted = true;
@@ -1733,14 +2130,15 @@ const Moving = struct {
             for (pieces, move.?.places, 0..) |*piece, place, n| {
                 const above = if (n == 0) block_box.y - rect.y else 0;
                 const below = if (n == pieces.len - 1) rect.y + rect.height - block_box.y - block_box.height else 0;
-                try all.append(self.scratch, .{ .rect = .{ .x = x + piece.x, .y = y + piece.y - above, .width = rect.width, .height = above + piece.height + below }, .place = place });
+                try all.append(self.scratch, .{ .rect = .{ .x = x + piece.x, .y = y + piece.y - above, .width = rect.width, .height = above + piece.height + below }, .place = place, .block = count });
             }
         }
         if (!is_parted) return null;
         sorting.stable(Piece, all.items, {}, Piece.isBefore);
         const out = try general.alloc(Rect, all.items.len);
-        for (out, all.items) |*rect, *piece| rect.* = piece.rect;
-        return out;
+        const blocks = try general.alloc(u32, all.items.len);
+        for (out, blocks, all.items) |*rect, *nth, *piece| rect.*, nth.* = .{ piece.rect, piece.block };
+        return .{ .rects = out, .blocks = blocks };
     }
 
     /// Box `index` stands in another column than what is around it, as a menu may below the last item of one, or in several: how far a box around it can be
@@ -1763,7 +2161,7 @@ const Moving = struct {
     }
 
     /// All of it: each box as far as what it is in does not take it there. In memory of `general`, an arena.
-    fn moves(self: *const Moving, general: Allocator) Allocator.Error!Moves {
+    fn moves(self: *Moving, general: Allocator) Allocator.Error!Moves {
         const tree = self.tree;
         const scratch = self.scratch;
         var boxes: std.ArrayList(Moves.Moved) = .empty;
@@ -1809,13 +2207,14 @@ const Moving = struct {
                 const moved: Rect = .{ .x = shift.to.x, .y = shift.to.y, .width = one.width, .height = one.height };
                 out.to = if (i == 0) moved else boundsOf(&.{ out.to, moved });
             }
-            if (box.flags.block_line) if (try self.aroundBlocks(general, own, fragments[at..][0..own.len], goes, from)) |rects| {
+            if (box.flags.block_line) if (try self.aroundBlocks(general, run.box, own, fragments[at..][0..own.len], goes, from)) |around_blocks| {
+                const rects = around_blocks.rects;
                 out.to = boundsOf(rects);
                 for (rects) |*piece| {
                     piece.x -= out.to.x;
                     piece.y -= out.to.y;
                 }
-                try pieces.append(scratch, .{ .box = run.box, .own = .{ .rects = rects, .width = rect.width, .height = rect.height } });
+                try pieces.append(scratch, .{ .box = run.box, .own = .{ .rects = rects, .blocks = around_blocks.blocks, .width = rect.width, .height = rect.height } });
             };
             at += own.len;
             // (Without the lines that the blocks in it have to themselves, which are as wide as the
@@ -1824,6 +2223,8 @@ const Moving = struct {
                 try areas.append(scratch, .{ .box = run.box, .by = .{ .from = .{ .x = area.x, .y = area.y }, .to = .{ .x = area.x + x, .y = area.y + y } } });
             };
         }
+        var again: std.ArrayList(Moves.Repeated) = .empty;
+        if (self.filling.list.repeats.count() != 0) try self.repeats(&again, general);
         const lines_out = try general.alloc(Moves.Lines, self.lined.items.len);
         for (lines_out, self.lined.items) |*out, *one| {
             const from = self.ofBlock(one.block.box);
@@ -1839,6 +2240,7 @@ const Moving = struct {
             .fragments = fragments,
             .pieces = try general.dupe(Moves.InPieces, pieces.items),
             .lines = lines_out,
+            .repeats = try general.dupe(Moves.Repeated, again.items),
             .ends = try general.dupe(Moves.End, ends.items),
             .areas = try general.dupe(Moves.Moved, areas.items),
             .shifts = try general.dupe(Moves.Dropped, shifts.items),
@@ -1913,6 +2315,15 @@ fn moveIn(tree: *Tree, general: Allocator, scratch: Allocator, filling: *Filling
     const kept = tree.columns.getPtr(filling.index).?;
     var own = try movesOf(tree, general, scratch, filling);
     own.is_alone = is_alone;
+    if (!is_alone) {
+        errdefer own.deinit();
+        const rows = try own.arena.allocator().dupe(Row, filling.rows.items);
+        for (rows) |*row| {
+            row.folds = try own.arena.allocator().dupe(f64, row.folds);
+            row.tops = try own.arena.allocator().dupe(Row.Top, row.tops);
+        }
+        own.rows = rows;
+    }
     kept.dropMoves();
     kept.moves = own;
     try doMoves(tree, general, filling.index);
@@ -1967,7 +2378,7 @@ fn cornersOf(tree: *const Tree, scratch: Allocator, index: Index) Allocator.Erro
     const box = tree.get(index);
     const above = box.border()[top] + box.padding[top];
     const out = try scratch.alloc(Point, pieces.len);
-    for (out, pieces, 0..) |*corner, *piece, n| corner.* = .{ .x = piece.x, .y = piece.y - if (n == 0) 0 else above };
+    for (out, pieces, 0..) |*corner, *piece, n| corner.* = .{ .x = piece.x, .y = piece.y - if (n == 0 or box.style.frames_each_piece) 0 else above };
     return out;
 }
 
@@ -2036,5 +2447,6 @@ pub noinline fn measure(tree: *Tree) void {
 pub fn gather(tree: *Tree) void {
     tree.pieces.clearRetainingCapacity();
     tree.line_places.clearRetainingCapacity();
+    tree.repeats.clearRetainingCapacity();
     undoAfter(tree, 0);
 }

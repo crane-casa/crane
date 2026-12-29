@@ -6,9 +6,11 @@
 //! and the user agent (html.window.host_overrides, read by the media
 //! queries and the navigator). Chrome's EmulationHandler and Blink's
 //! InspectorEmulationAgent keep them per page and clear a session's own
-//! when it detaches (content/browser/devtools/protocol/emulation_handler.cc;
-//! third_party/blink/renderer/core/inspector/inspector_emulation_agent.cc;
-//! reproduced, not copied): each override here records the session that set
+//! when it detaches (content/browser/devtools/protocol/emulation_handler.cc at
+//! fd3e994ba46d and third_party/blink/renderer/core/inspector/
+//! inspector_emulation_agent.cc at 77b2a3c590a2, BSD-3-Clause). The commands
+//! follow them, with their checks and the texts of their errors
+//! (THIRD_PARTY_NOTICES.md): each override here records the session that set
 //! it, and `sessionEnded` clears only those.
 
 const std = @import("std");
@@ -154,7 +156,7 @@ pub fn sessionEnded(session: *PageSession) void {
 /// one keeps the real screen - and its orientation (screenOrientation, which
 /// screen.orientation reports and fires `change` for). Blink's
 /// ScreenMetricsEmulator::Apply and Chrome's EmulationHandler::
-/// SetDeviceMetricsOverride (its checks and messages), reproduced.
+/// SetDeviceMetricsOverride (its checks and messages) are followed.
 pub fn setDeviceMetricsOverride(session: *PageSession, params: E.setDeviceMetricsOverride.Params) !E.setDeviceMetricsOverride.Result {
     const browser = session.browser orelse return session.fail("Target is not a page");
     const bc = tabOf(session) orelse return session.fail("Target is not a page");

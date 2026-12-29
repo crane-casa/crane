@@ -40,6 +40,15 @@ pub fn isDocument(path: []const u8) bool {
     return true;
 }
 
+/// The lists of the web tests' runs: the report and the site read them, and no check of a tree does but the tools' own.
+const lists = [_][]const u8{ "tools/wpt_generation_hosts.txt", "tools/wpt_loss_dispositions.txt" };
+
+/// A document or one of those lists: nothing that runs behind main can say anything about it.
+pub fn isText(path: []const u8) bool {
+    for (lists) |list| if (std.mem.eql(u8, path, list)) return true;
+    return isDocument(path);
+}
+
 /// What the bindings' generator writes, below src/webidl/: thousands of files, and no test.
 const generated = [_][]const u8{ "interfaces/", "typedefs/", "dictionaries/", "callbacks/", "mixins/", "namespaces/", "enums/" };
 
@@ -51,9 +60,27 @@ pub fn mayHoldTests(path: []const u8) bool {
         (std.mem.startsWith(u8, path, "tests/") and std.mem.endsWith(u8, path, "_test.zig"));
 }
 
+/// The directories that `-Dspec=` names, by the text of build.zig.
+pub fn specsOf(arena: Allocator, build: []const u8) ![]const []const u8 {
+    const from = std.mem.find(u8, build, "const valid_specs = [_]") orelse return error.NoSpecs;
+    const all = build[from .. std.mem.findPos(u8, build, from, "};") orelse return error.NoSpecs];
+    var out: std.ArrayList([]const u8) = .empty;
+    var parts = std.mem.splitScalar(u8, all, '"');
+    _ = parts.next();
+    while (parts.next()) |name| : (_ = parts.next()) try out.append(arena, name);
+    return out.items;
+}
+
+/// A file as `commit` has it, or null when it has none. An error when git does not answer.
+pub fn textAt(arena: Allocator, git: Git, commit: []const u8, path: []const u8) !?[]const u8 {
+    if (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:{s}", .{ commit, path }) })) |text| return text;
+    const there = (try git.run(arena, &.{ "ls-tree", "--name-only", commit, "--", path })) orelse return error.GitFailed;
+    return if (there.len == 0) null else error.GitFailed;
+}
+
 /// The titles of the tests in the file at `path`, as `commit` has it.
 pub fn titlesOf(arena: Allocator, git: Git, commit: []const u8, path: []const u8) ![]const []const u8 {
-    const text = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:{s}", .{ commit, path }) })) orelse return &.{};
+    const text = (try textAt(arena, git, commit, path)) orelse return &.{};
     return (try written.titlesOf(arena, text)).keys();
 }
 
@@ -76,8 +103,7 @@ test "every directory of tests that reaches.txt names is one that the build know
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const text = try Io.Dir.cwd().readFileAlloc(testing.io, "build.zig", arena, .unlimited);
-    const from = std.mem.find(u8, text, "const valid_specs = [_]").?;
-    const known = text[from..std.mem.findPos(u8, text, from, "};").?];
+    const known = try specsOf(arena, text);
     for ([_][]const u8{ "src", "tests" }) |top| {
         var dir = try Io.Dir.cwd().openDir(testing.io, top, .{ .iterate = true });
         defer dir.close(testing.io);
@@ -86,7 +112,9 @@ test "every directory of tests that reaches.txt names is one that the build know
             for (try testsOf(arena, try std.fmt.allocPrint(arena, "{s}/{s}/x.zig", .{ top, entry.name }))) |d| {
                 // The engine's own directory is its build file's to name.
                 if (std.mem.eql(u8, d, "v8")) continue;
-                if (std.mem.find(u8, known, try std.fmt.allocPrint(arena, "\"{s}\"", .{d})) != null) continue;
+                if (for (known) |k| {
+                    if (std.mem.eql(u8, k, d)) break true;
+                } else false) continue;
                 std.debug.print("{s}/{s}: -Dspec={s} is not known to the build\n", .{ top, entry.name, d });
                 return error.UnknownDirectory;
             }

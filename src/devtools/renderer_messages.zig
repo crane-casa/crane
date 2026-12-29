@@ -66,7 +66,7 @@ pub fn firstIdOf(n: u64) u64 {
 /// The start of a page's process (service `.process`): all that it is given, in two messages.
 pub const ToProcess = union(enum) {
     /// Make a Browser. One that waits ready has heard this and no more: a new tab then costs what
-    /// a tab costs (RemoteRenderer.Started).
+    /// a tab costs (RemoteRenderer.Started). A copy of that one hears it first, and has done it.
     prepare: struct {
         /// The program that says it: the same one that hears it, or neither knows what
         /// the other means (`build_id`).
@@ -236,6 +236,8 @@ pub const ToPage = union(enum) {
     /// (BrowserHost.renewTabAbort). `document`: as host_bridge.abortTabScript has it.
     abort_script: struct { tab: TabId, document: ?u64 },
     renew_abort: TabId,
+    /// The tab closes, and its page's time for that is over once it has had `page_has_ms`. It was told to at `since_ns` (BrowserHost.abortTabEnd).
+    abort_end: struct { tab: TabId, page_has_ms: i64, since_ns: u64 },
     /// The tab's open dialog is answered.
     answer_dialog: struct { tab: TabId, accept: bool, text: []const u8 },
 

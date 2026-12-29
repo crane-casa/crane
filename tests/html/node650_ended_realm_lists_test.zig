@@ -3,7 +3,8 @@
 //! A platform object has one wrapper, made in its own realm, whichever realm reads it first. A node that a page takes out of a frame's
 //! document keeps the realm that it was made in, and so has what the browser makes for it: a list that a search found, a mutation's
 //! record, an event that the browser fires at it. When the frame has gone and the collector has taken its realm, the page's stands in: the
-//! wrapper's record is in the page's cache, and the object names a realm that has ended.
+//! wrapper's record is in the page's cache, and the object named a realm that has ended. (A node has its document's realm since, from the first
+//! time that a script asks for it: GitHub #2215.)
 //!
 //! A dead object leaves its storage with a realm, for the next one of its interface there (runtime.DeadObjects), and a realm's end gives that
 //! back to the heap. What was kept for a realm that had ended had no end any more, once the page had dropped objects of its own and kept
@@ -24,9 +25,11 @@ fn listsOfAMovedNode() !void {
         \\  const f = document.body.appendChild(document.createElement('iframe')), d = f.contentDocument;
         \\  const moved = d.createElement('div'); moved.id = 'moved'; moved.innerHTML = '<b>1</b><b>2</b>';
         \\  document.body.appendChild(moved);
-        \\  f.remove();
+        \\  globalThis.leave = () => { f.remove(); leave = null; };
         \\}
     );
+    const frames = (try page.node("document.getElementById('moved')")).instance().ctx;
+    try page.run("leave()");
     const node = moved: {
         // counted wait: a round lets go of the wrapper, finds the frame's realm dead and runs the task that ends it.
         for (0..8) |_| {
@@ -34,12 +37,13 @@ fn listsOfAMovedNode() !void {
             try page.collect();
             _ = try page.browser.runEventLoopBlocking(20);
             const instance = (try page.node("document.getElementById('moved')")).instance();
-            if (instance.ctx.engineGone() and instance.ctx.getV8WrapperCacheStorage() == null) break :moved instance;
+            if (frames.engineGone() and frames.getV8WrapperCacheStorage() == null) break :moved instance;
         }
         return error.TheFramesRealmStands;
     };
     const realm = page.browser.getRealm() orelse return error.NoRealm;
-    try testing.expect(node.ctx != realm);
+    try testing.expect(frames != realm);
+    try testing.expectEqual(realm, node.ctx);
     const queue = (page.browser.event_loop orelse return error.NoEventLoop).deferred_teardown orelse return error.NoQueue;
     for (0..3) |round| {
         errdefer std.debug.print("round {d}\n", .{round});

@@ -22,6 +22,11 @@
 //! becomes `ready/<change>`, a file with the message's and the logs' paths is written for
 //! whoever lands it, and the times go into the file of tools/change_times.zig.
 //!
+//!   lander prove --rides --message=<file>
+//!
+//! hands in documents and the lists of the web tests' runs without a job of their own: they
+//! land with the next round, and begin none.
+//!
 //! It is a ticket and no proof: the round before a landing checks everything again.
 //!
 //! Exit status: 0 all passed; 1 something failed or is not as it must be; 2 a usage error.
@@ -47,6 +52,8 @@ pub const Options = struct {
     tests: []const []const u8 = &.{},
     /// What it is compared with, where that is not main.
     base: ?[]const u8 = null,
+    /// Only text: no job, and it lands with the next round.
+    rides: bool = false,
 };
 
 // What a change needs, from its files alone.
@@ -286,7 +293,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     const root = (try git.run(arena, &.{ "rev-parse", "--show-toplevel" })) orelse return refuse(r, "this is no checkout", .{});
     const branch = (try git.run(arena, &.{ "branch", "--show-current" })) orelse "";
     if (branch.len == 0 or std.mem.eql(u8, branch, r.settings.main)) return refuse(r, "not on a change's branch", .{});
-    const dirty = (try git.run(arena, &.{ "status", "--porcelain", "--ignore-submodules=all" })) orelse "";
+    const dirty = (try git.run(arena, &.{ "status", "--porcelain", "--ignore-submodules=all" })) orelse return refuse(r, "git does not say whether the checkout is clean", .{});
     if (dirty.len > 0) return refuse(r, "the checkout is not clean:\n{s}", .{dirty});
     const tip = (try git.commit(arena, "HEAD")).?;
     if (options.base) |rev| if (try git.commit(arena, rev) == null) return refuse(r, "--base={s} is no commit here", .{rev});
@@ -309,7 +316,7 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
     change.tests = tests.items;
 
     // The failing test, or why there is none.
-    const red_table = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_red_paths.txt", .{base}) })) orelse "";
+    const red_table = (try git.run(arena, &.{ "show", try std.fmt.allocPrint(arena, "{s}:tools/merge_gate_red_paths.txt", .{base}) })) orelse return refuse(r, "{s} has no tools/merge_gate_red_paths.txt, which says what needs a failing test", .{below.name});
     const code = for (change.paths) |p| {
         if (needsRed(red_table, p)) break p;
     } else null;
@@ -331,6 +338,16 @@ pub fn prove(r: *const Run, options: Options, at: ?i64) !u8 {
         const argv = try settings_.fill(arena, r.settings.message_check, &.{.{ "{file}", file }});
         const checked = try std.process.run(arena, r.io, .{ .argv = argv });
         if (!checked.term.success()) return refuse(r, "the message is not ready:\n{s}{s}", .{ checked.stdout, checked.stderr });
+    }
+
+    if (options.rides) {
+        const file = options.message orelse return refuse(r, "--rides hands in: it needs --message=<file>", .{});
+        for (change.paths) |p| if (!reaches.isText(p)) return refuse(r, "--rides: {s} is no text that nothing but its round has to look at", .{p});
+        var o = options;
+        o.no_red = options.no_red orelse "text alone";
+        try handIn(r, change_name, branch, tip, file, o, if (try git.isAncestor(arena, base, r.settings.main)) null else base, &.{}, &.{}, at orelse Io.Clock.real.now(r.io).toSeconds());
+        try r.say("lander: {s} {s} is handed in, and lands with the next round", .{ change_name, tip[0..9] });
+        return 0;
     }
 
     const checks = try plan(arena, change);
@@ -456,6 +473,8 @@ pub const Paper = struct {
     base: ?[]const u8 = null,
     /// It takes another change out of main again.
     takes_out: bool = false,
+    /// It lands with the next round, and begins none by itself.
+    rides: bool = false,
 };
 
 /// The change's paper, and its branch, by which whoever lands it finds it.
@@ -469,7 +488,7 @@ pub fn writePaper(arena: Allocator, io: Io, git: Git, settings: *const Settings,
 
 fn handIn(r: *const Run, change: []const u8, branch: []const u8, tip: []const u8, message: []const u8, options: Options, base: ?[]const u8, asked: []const Asked, tests: []const []const u8, now: i64) !void {
     const arena = r.arena;
-    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base };
+    var paper: Paper = .{ .change = change, .branch = branch, .commit = tip, .message = message, .at = now, .no_red = options.no_red, .base = base, .rides = options.rides };
     var logs: std.ArrayList([]const u8) = .empty;
     var times: std.ArrayList(change_times.Record) = .empty;
     const known = try change_times.parse(arena, Io.Dir.cwd().readFileAlloc(r.io, r.settings.events, arena, .unlimited) catch |err| switch (err) {
@@ -749,6 +768,50 @@ test "what is not as it must be is refused, each with its reason, and nothing is
     try lane.expectSaid("not clean:\nA  src/csp/b.zig");
     try testing.expectEqual(0, fake.started.items.len);
     try testing.expectEqual(null, try git.commit(arena, "ready/x"));
+}
+
+test "text and the lists of the web tests can ride with the next round, without a job of their own; code cannot" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    var fake: jobs_.Fake = .{ .gpa = testing.allocator, .ends = &.{} };
+    defer fake.deinit();
+    const message = try lane.message();
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .rides = true, .no_red = "x", .message = message }));
+    try lane.expectSaid("src/csp/a.zig is no text");
+    try lane.repository.do(&.{ "switch", "-q", "main" });
+    try lane.repository.do(&.{ "switch", "-q", "-c", "lane/list" });
+    try lane.write("tools/wpt_generation_hosts.txt", "a line\n");
+    const tip = try lane.repository.commit("a line", 1_700_000_400);
+    try testing.expectEqual(1, try lane.prove_(&fake, .{ .rides = true }));
+    try lane.expectSaid("--rides hands in: it needs --message=");
+    try testing.expectEqual(0, try lane.prove_(&fake, .{ .rides = true, .message = message }));
+    try lane.expectSaid("lands with the next round");
+    try testing.expectEqual(0, fake.started.items.len);
+    try testing.expectEqualStrings(tip, (try lane.repository.git.commit(arena, "ready/list")).?);
+    const text = try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ lane.settings.ready, "list.json" }), arena, .unlimited);
+    try testing.expect((try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).rides);
+}
+
+test "what git does not answer is no answer" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const git = lane.repository.git;
+    // A file that is not there has no tests; a commit that is not there says nothing about it.
+    try testing.expectEqual(0, (try reaches.titlesOf(arena, git, "HEAD", "tests/csp/gone_test.zig")).len);
+    try testing.expectError(error.GitFailed, reaches.titlesOf(arena, git, "0123456789012345678901234567890123456789", "tests/csp/a_test.zig"));
+    try testing.expect(try git.isAncestor(arena, "HEAD~1", "HEAD"));
+    try testing.expect(!try git.isAncestor(arena, "HEAD", "HEAD~1"));
+    try testing.expectError(error.GitFailed, git.isAncestor(arena, "0123456789012345678901234567890123456789", "HEAD"));
 }
 
 test "a test that stands beside the code in src/ is repeated and seen to fail as one below tests/ is" {

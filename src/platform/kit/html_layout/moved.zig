@@ -53,6 +53,8 @@ pub const Moves = struct {
     kept: std.AutoArrayHashMapUnmanaged(Index, platform.BoxTransforms) = .empty,
     /// The source is asked something about one of the boxes right now (`ask`).
     asking: bool = false,
+    /// How large the viewport is that the boxes were laid out in.
+    viewport: platform.Size = .{},
     /// It said then that a transform is another one, or of an element with no box
     /// of its own: nothing here and no extent stands, and the next read begins
     /// anew (Layout.frameOf).
@@ -104,7 +106,7 @@ pub const Matrices = struct {
 
     /// `of`, or as far as the box that what `index` is in the space of is drawn
     /// flat on.
-    fn upTo(self: Matrices, index: Index, end: enum { viewport, flat }) ?Matrix {
+    pub fn upTo(self: Matrices, index: Index, end: enum { viewport, flat }) ?Matrix {
         var sum: ?Matrix = null;
         var at = index;
         while (true) {
@@ -126,33 +128,55 @@ pub const Matrices = struct {
         }
     }
 
-    const Which = enum { own, contents };
+    /// What piece `n` of box `index` is seen through, which is in several columns: a matrix about that piece, as large as that is (`reachOfPieces`), with the perspective of the box around
+    /// it. (What is in one space with those around it is so in one piece alone.)
+    pub fn ofPiece(self: Matrices, index: Index, n: usize) ?Matrix {
+        const pieces = self.tree.piecesOf(index) orelse return null;
+        const piece = pieces[n];
+        const size: platform.Size = .{ .width = piece.width, .height = piece.height };
+        const both = ask(self.tree, index, size) orelse return null;
+        const at = self.tree.cornerOf(index).at(piece.x, piece.y).scrolled(self.frame.scrolledBy(self.tree, index)).rect(.{ .width = size.width, .height = size.height });
+        const own = about(&both.own, at.x, at.y);
+        var outer = self.tree.get(index).parent;
+        while (outer != box_tree.none and self.tree.get(outer).node.id == 0) outer = self.tree.get(outer).parent;
+        if (outer == box_tree.none) return own;
+        return if (self.around(outer, .contents)) |seen_through| multiply(&seen_through, &own) else own;
+    }
+
+    pub const Which = enum { own, contents };
 
     /// One of the two matrices of `index`'s box, about its corner in the plane;
     /// null where the box has none.
-    fn around(self: Matrices, index: Index, which: Which) ?Matrix {
+    pub fn around(self: Matrices, index: Index, which: Which) ?Matrix {
         const both = transformsOf(self.tree, index) orelse return null;
         const matrix = switch (which) {
             .own => &both.own,
             .contents => &both.contents,
         };
         if (std.mem.eql(f64, matrix, &in_place)) return null;
-        const x, const y = self.tree.absolute(index);
         const first = beginning(self.tree, index);
-        const by = self.frame.scrolledBy(self.tree, index);
-        return about(matrix, x + first.x - by.x, y + first.y - by.y);
+        const box = self.tree.get(index);
+        const at = self.tree.cornerOf(index).at(first.x, first.y).scrolled(self.frame.scrolledBy(self.tree, index)).rect(.{ .width = box.width, .height = box.height });
+        return about(matrix, at.x, at.y);
     }
 
     /// Whether box `index` shows its back, with `backface-visibility: hidden`
     /// (CSS Transforms 2 5): the plane that it is drawn flat on sees it from
     /// behind.
-    fn isTurnedAway(self: Matrices, index: Index) bool {
+    pub fn isTurnedAway(self: Matrices, index: Index) bool {
         const box = self.tree.get(index);
         if (!box.style.hides_back or !box.isTransformable()) return false;
         const matrix = self.upTo(index, .flat) orelse return false;
         // Its front's direction after the matrix, by the one entry of the
         // inverse that says it (Blink: gfx::Transform::IsBackFaceVisible).
         return determinantOf3(&seenOf(&matrix)) * determinantOf4(&matrix) < 0;
+    }
+
+    /// Whether the matrix of box `index` itself has no inverse, as that of `scale(0)`.
+    pub fn isFlattened(self: Matrices, index: Index) bool {
+        if (!self.tree.get(index).style.transformed) return false;
+        const matrix = self.around(index, .own) orelse return false;
+        return @abs(determinantOf4(&matrix)) < 1e-20;
     }
 
     /// `rect`, in the plane of `index`'s box, where it is seen: the smallest
@@ -195,10 +219,14 @@ pub const Matrices = struct {
     pub fn rectUnder(self: Matrices, index: Index, rect: Rect) ?Rect {
         if (!self.tree.any_moved) return rect;
         const matrix = self.of(index) orelse return rect;
-        const from = pointUnder(&matrix, .{ .x = rect.x, .y = rect.y }) orelse return null;
+        return boundsUnder(&matrix, rect);
+    }
+
+    fn boundsUnder(matrix: *const Matrix, rect: Rect) ?Rect {
+        const from = pointUnder(matrix, .{ .x = rect.x, .y = rect.y }) orelse return null;
         var all: [4]f64 = .{ from.x, from.y, from.x, from.y };
         for ([_][2]f64{ .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 } }) |at| {
-            const corner = pointUnder(&matrix, .{ .x = rect.x + at[0] * rect.width, .y = rect.y + at[1] * rect.height }) orelse return null;
+            const corner = pointUnder(matrix, .{ .x = rect.x + at[0] * rect.width, .y = rect.y + at[1] * rect.height }) orelse return null;
             all = .{ @min(all[0], corner.x), @min(all[1], corner.y), @max(all[2], corner.x), @max(all[3], corner.y) };
         }
         return .{ .x = all[0], .y = all[1], .width = all[2] - all[0], .height = all[3] - all[1] };
@@ -209,6 +237,8 @@ pub const Matrices = struct {
         /// In the box's plane. NaN, which is in no rectangle, for one that the point
         /// is not on, or that shows its back.
         point: Point,
+        /// The pixel that begins at the point, there: the smallest rectangle around it.
+        pixel: Rect,
         /// The box whose space it is in: a box with `preserve-3d` that is in no other's
         /// is in its own, and so is what is in it, each on its plane; `none` for any
         /// other.
@@ -230,7 +260,7 @@ pub const Matrices = struct {
     pub fn underAll(self: Matrices, point: Point, allocator: Allocator) Allocator.Error!?[]Place {
         if (!self.tree.any_moved or self.tree.root == box_tree.none) return null;
         const out = try allocator.alloc(Place, self.tree.boxes.items.len);
-        self.visit(self.tree.root, point, .{ .point = point }, out);
+        self.visit(self.tree.root, point, .{ .point = point, .pixel = pixelAt(point) }, out);
         return out;
     }
 
@@ -243,8 +273,9 @@ pub const Matrices = struct {
         const in_space = !top_layer and self.isInSpace(index);
         // A box goes with the one that it is drawn flat on.
         const gone = if (top_layer) false else if (in_space) outer.gone else std.math.isNan(outer.point.x);
-        const own = if (gone or self.isTurnedAway(index)) null else if (top_layer or in_space or box.isTransformed()) self.under(index, point) else outer.point;
-        var place: Place = .{ .point = own orelse nowhere, .gone = gone };
+        const own: ?Seen = if (gone or self.isTurnedAway(index)) null else if (top_layer or in_space or box.isTransformed()) self.placeUnder(index, point) else .{ outer.point, outer.pixel };
+        const seen_at, const pixel = own orelse Seen{ nowhere, .{ .x = nowhere.x, .y = nowhere.y } };
+        var place: Place = .{ .point = seen_at, .pixel = pixel, .gone = gone };
         if (in_space or (box.style.preserves_3d and box.isTransformable())) {
             place.space = if (in_space) outer.space else index;
             place.depth = self.depthOf(index, place.point);
@@ -258,8 +289,17 @@ pub const Matrices = struct {
         while (it.next()) |child| self.visit(child, point, place, out);
     }
 
+    const Seen = struct { Point, Rect };
+
+    fn placeUnder(self: Matrices, index: Index, point: Point) ?Seen {
+        const matrix = self.of(index) orelse return .{ point, pixelAt(point) };
+        const at = pointUnder(&matrix, point) orelse return null;
+        // (A corner of it may be behind the eye.)
+        return .{ at, boundsUnder(&matrix, pixelAt(point)) orelse .{ .x = at.x, .y = at.y } };
+    }
+
     /// Whether `index`'s box is one of its own in the space of the box around it.
-    fn isInSpace(self: Matrices, index: Index) bool {
+    pub fn isInSpace(self: Matrices, index: Index) bool {
         if (!self.tree.get(index).isTransformable()) return false;
         var parent = self.tree.get(index).parent;
         while (parent != box_tree.none and self.tree.get(parent).node.id == 0) parent = self.tree.get(parent).parent;
@@ -268,12 +308,17 @@ pub const Matrices = struct {
 
     /// How near `point` of the plane of `index`'s box is, seen from the plane that
     /// the space it is in is drawn flat on.
-    fn depthOf(self: Matrices, index: Index, point: Point) f64 {
+    pub fn depthOf(self: Matrices, index: Index, point: Point) f64 {
         const m = self.upTo(index, .flat) orelse return 0;
         const w = m[3] * point.x + m[7] * point.y + m[15];
         return (m[2] * point.x + m[6] * point.y + m[14]) / w;
     }
 };
+
+/// The pixel of the viewport that a point says (hit_test.zig).
+pub fn pixelAt(point: Point) Rect {
+    return .{ .x = point.x, .y = point.y, .width = 1, .height = 1 };
+}
 
 /// Where `rect` is seen on the box around `index`'s, a transformed one: from the
 /// corner of `index`'s border box, as `rect` is, which is at `x`, `y` from its
@@ -282,9 +327,27 @@ pub const Matrices = struct {
 /// rendering context" (CSS Overflow 3 3.3) - here onto its parent's, which it may
 /// be in the space of.
 pub noinline fn reachOf(tree: *const Tree, index: Index, x: f64, y: f64, rect: Rect) Rect {
+    const space = tree.spaceOf(index);
+    if (space.isNone()) return reachOn(tree, index, x, y, rect);
+    // (A matrix is of the page's sides.)
+    const box = tree.get(index);
+    const own: platform.Size = .{ .width = box.width, .height = box.height };
+    const parent = tree.get(index).parent;
+    const outside: platform.Size = if (parent == box_tree.none) .{} else .{ .width = tree.get(parent).width, .height = tree.get(parent).height };
+    const at = space.rectIn(.{ .x = x, .y = y, .width = own.width, .height = own.height }, outside);
+    return space.back().rectIn(reachOn(tree, index, at.x, at.y, space.rectIn(rect, own)), space.size(own));
+}
+
+fn reachOn(tree: *const Tree, index: Index, x: f64, y: f64, rect: Rect) Rect {
     if (tree.piecesOf(index)) |pieces| return reachOfPieces(tree, index, pieces, x, y, rect);
     const matrix = onParent(tree, index, x, y, if (transformsOf(tree, index)) |both| both.own else in_place);
     return boundsOf(&matrix, rect);
+}
+
+/// Whether what `index`'s box, a transformed one, has at one of its sides is seen at another one of it. One that is moved, or larger, has each side where it was.
+pub noinline fn turns(tree: *const Tree, index: Index) bool {
+    const m = seenOf(&onParent(tree, index, 0, 0, if (transformsOf(tree, index)) |both| both.own else in_place));
+    return m[0] < 0 or m[4] < 0 or m[1] != 0 or m[3] != 0 or m[6] != 0 or m[7] != 0;
 }
 
 /// The same of one in several columns, of which each piece is moved by itself: "such effects are applied per fragment: for example, rotation applied to a
@@ -326,6 +389,7 @@ fn onParent(tree: *const Tree, index: Index, x: f64, y: f64, own: Matrix) Matrix
 /// itself (`reachOfPieces`). So does Firefox 162, and Chrome 160 where it paints and looks for what is at a point; its client rectangles are as here. Safari
 /// 27.3 moves the box in one column, and parts what comes of that. Whoever asks for what is in the box would have to say in which of its pieces that is, for
 /// each such box around it.
+/// (Where it is painted each piece is moved by itself: `Matrices.ofPiece`, sheets.zig `Copies`.)
 fn beginning(tree: *const Tree, index: Index) Point {
     const pieces = tree.piecesOf(index) orelse return .{};
     return .{ .x = pieces[0].x, .y = pieces[0].y };
@@ -350,16 +414,42 @@ fn ask(tree: *const Tree, index: Index, size: platform.Size) ?platform.BoxTransf
     const src = moves.source orelse return null;
     const transform = src.transform orelse return null;
     const box = tree.get(index);
-    const border = box.border();
+    const space = tree.spaceOf(index);
+    const border = space.sidesOut(f64, tree.borderOf(index));
+    const whole = space.size(size);
     var content = fragments.contentOf(tree, index).content;
     content.x += border[style_mod.left];
     content.y += border[style_mod.top];
-    content.height = @max(0, content.height - (tree.sizeOf(index).height - size.height));
+    content.height = @max(0, content.height - (space.size(tree.sizeOf(index)).height - whole.height));
+    var asked: platform.TransformBox = .{ .width = whole.width, .height = whole.height, .content = content };
+    // What a path of its own is in (Motion Path 1).
+    var holder = tree.containingBlock(index);
+    while (holder != box_tree.none and tree.get(holder).kind == .anonymous_block) holder = tree.containingBlock(holder);
+    const own = tree.cornerOf(index).rect(.{ .width = size.width, .height = size.height });
+    if (holder == box_tree.none) {
+        const view: platform.Rect = .{ .x = -own.x, .y = -own.y, .width = moves.viewport.width, .height = moves.viewport.height };
+        asked.holder_border = view;
+        asked.holder_padding = view;
+        asked.holder_content = view;
+    } else {
+        const its = tree.get(holder);
+        const all = tree.sizeOf(holder);
+        const around = tree.cornerOf(holder).rect(.{ .width = all.width, .height = all.height });
+        const its_space = tree.spaceOf(holder);
+        asked.holder = its.node;
+        asked.holder_border = .{ .x = around.x - own.x, .y = around.y - own.y, .width = around.width, .height = around.height };
+        asked.holder_padding = inside(asked.holder_border, its_space.sidesOut(f64, its.border()));
+        asked.holder_content = inside(asked.holder_padding, its_space.sidesOut(f64, its.padding));
+    }
     var out: platform.BoxTransforms = .{};
     const outer = moves.ask();
-    _ = transform(src.context, box.node, &.{ .width = size.width, .height = size.height, .content = content }, &out);
+    _ = transform(src.context, box.node, &asked, &out);
     moves.asking = outer;
     return out;
+}
+
+fn inside(rect: platform.Rect, by: [4]f64) platform.Rect {
+    return .{ .x = rect.x + by[style_mod.left], .y = rect.y + by[style_mod.top], .width = @max(0, rect.width - by[style_mod.left] - by[style_mod.right]), .height = @max(0, rect.height - by[style_mod.top] - by[style_mod.bottom]) };
 }
 
 /// What moves the box of foreignObject `index`, and with it those of the others in
@@ -421,7 +511,7 @@ fn flatten(matrix: *Matrix) void {
 
 /// The part of `matrix` that takes a point of a plane to where it is seen, row
 /// by row: of x, y and w, from x, y and 1.
-fn seenOf(matrix: *const Matrix) [9]f64 {
+pub fn seenOf(matrix: *const Matrix) [9]f64 {
     return .{ matrix[0], matrix[4], matrix[12], matrix[1], matrix[5], matrix[13], matrix[3], matrix[7], matrix[15] };
 }
 

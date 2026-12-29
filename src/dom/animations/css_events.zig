@@ -217,7 +217,7 @@ pub fn waitsToBeSeen(animation: *const model.Animation, at: ?timing_mod.Computed
 /// are as they were: it is seen by nobody again, and what waited for that waited for ever.
 fn isSkipped(element: *runtime.Instance) bool {
     const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return false;
-    return node.is_connected and @import("../style/content_visibility.zig").isInSkipped(element);
+    return node.is_connected and @import("../style/content_visibility.zig").isInSkipped(element, .any);
 }
 
 /// `waitsToBeSeen`, kept for `Animation.attend`.

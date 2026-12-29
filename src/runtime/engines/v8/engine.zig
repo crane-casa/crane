@@ -226,7 +226,12 @@ pub fn v8RunTaskInRealm(realm: runtime.Context, steps: runtime.RealmSteps, data:
     // navigable was destroyed are removed without running. Its realm lives on
     // while script holds its WindowProxy (protocol_realms detach), and script
     // may still call into it; its tasks never run.
-    if (@import("protocol_realms.zig").isDetached(realm)) return EngineError.OperationFailed;
+    const protocol_realms = @import("protocol_realms.zig");
+    if (protocol_realms.isDetached(realm)) return EngineError.OperationFailed;
+    // In a realm that waits for its context nobody listens and no value is a script's: these
+    // are the host's steps alone, and they enter nothing (engine.runStepsOf). One that needs
+    // the context has it made.
+    if (realm.waitsForEngine()) return if (protocol_realms.isGivenUp(realm)) EngineError.OperationFailed else steps(data);
     const entered = try enterRealm(realm);
     defer entered.leaveAgent();
     {

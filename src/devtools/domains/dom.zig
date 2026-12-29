@@ -7,8 +7,9 @@
 //! backendNodeId -> resolveNode {backendNodeId, executionContextId}
 //! (Puppeteer's and Playwright's adoption; 1,229 round trips in Vue's e2e).
 //! Blink's InspectorDOMAgent (third_party/blink/renderer/core/inspector/
-//! inspector_dom_agent.cc: describeNode, resolveNode, getFrameOwner,
-//! BuildObjectForNode; reproduced, not copied).
+//! inspector_dom_agent.cc at Chrome 157.0.8103.78, BSD-3-Clause: describeNode,
+//! resolveNode, getFrameOwner, BuildObjectForNode and those named below) is what
+//! this follows, function by function: THIRD_PARTY_NOTICES.md.
 //!
 //! The nodeId tree (lane tpw, 2026-11-22): DOM.getDocument binds the
 //! session's node ids (dom_node_map.zig) to the document and its children to
@@ -2392,7 +2393,7 @@ fn resolveNodeLive(session: *PageSession, params: D.resolveNode.Params, reply: R
     const realm: runtime.Context = if (params.executionContextId) |context_id| blk: {
         break :blk contexts.realmNamed(session, context_id) orelse return session.fail("Cannot find context with specified id");
     } else blk: {
-        if (frames.navigable(session, session.tab)) |top| if (frames.mainRealmOf(top) == node.ctx) contexts.makeWaiting(session, top);
+        if (frames.ofRealm(node.ctx)) |bc| contexts.makeWaiting(session, bc);
         break :blk node.ctx;
     };
     const value: engine.JSValue = if (mayTouch(realm, node)) .{ .instance = node } else .null;

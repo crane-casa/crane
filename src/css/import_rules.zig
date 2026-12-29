@@ -15,12 +15,12 @@
 //! rule is invalid"). Its prelude starts with a URL: a <url-token>, a url()
 //! function whose argument is a string, or a <string-token>.
 //!
-//! Not modelled, stated: whether a rule after the imports is itself valid.
-//! Selectors and at-rule preludes are not parsed here, so any qualified rule
-//! or other at-rule ends the imports - an @import after a rule that CSS would
-//! drop as invalid is dropped too. The import's supports() condition and
-//! media query list are not evaluated: every import is fetched, as browsers
-//! fetch imports whose media does not match.
+//! A rule that CSS drops ends no imports: "all other valid at-rules and style rules". That is an at-rule nobody knows, one with no block that has to have one
+//! (`@media;`), and a style rule with a selector that is none, which who asks says (`Drops`): the selectors are not this module's. What is wrong in the prelude of an at-rule
+//! that is known is not seen here, nor by dom/style/rules.zig, which has to count the same imports.
+//!
+//! The import's media query list is not evaluated: every import is fetched whose supports() condition holds (dom/style/rules.zig
+//! `blocksImport`), as browsers fetch imports whose media does not match.
 //!
 //! The input is the sheet's bytes as UTF-8: bytes at or above 0x80 are
 //! non-ASCII code points, which CSS treats as name code points, so a sheet in
@@ -44,6 +44,8 @@ const RequestModifiers = resources.RequestModifiers;
 pub const ImportRequest = struct {
     url: []u8,
     modifiers: RequestModifiers = .{},
+    /// What its rule says behind the URL. BORROWED: of the sheet's text.
+    conditions: []const u8 = "",
 
     pub fn deinit(self: *ImportRequest, allocator: Allocator) void {
         allocator.free(self.url);
@@ -51,10 +53,24 @@ pub const ImportRequest = struct {
     }
 };
 
+/// Whether CSS drops the style rule whose prelude is `selector`.
+pub const Drops = *const fn (allocator: Allocator, selector: []const u8) Allocator.Error!bool;
+
+fn dropsNone(_: Allocator, _: []const u8) Allocator.Error!bool {
+    return false;
+}
+
+/// Whether the at-rule `name` (lowercase) is one, which ends the imports where it has a block.
+pub fn isKnown(name: []const u8) bool {
+    const names = [_][]const u8{ "media", "supports", "container", "layer", "scope", "starting-style", "keyframes", "-webkit-keyframes", "property", "function", "position-try", "font-palette-values", "font-feature-values", "view-transition", "counter-style", "font-face", "page" };
+    for (names) |known| if (tokenizer.nameEql(name, known)) return true;
+    return false;
+}
+
 /// The URL of every valid @import rule at the start of `sheet`, in order.
 /// Owned by the caller: free with `freeUrls`.
 pub fn importUrls(allocator: Allocator, sheet: []const u8) Allocator.Error![][]u8 {
-    const requests = try importRequests(allocator, sheet);
+    const requests = try importRequests(allocator, sheet, dropsNone);
     defer allocator.free(requests);
     const urls = allocator.alloc([]u8, requests.len) catch |err| {
         for (requests) |*request| request.deinit(allocator);
@@ -71,7 +87,7 @@ pub fn importUrls(allocator: Allocator, sheet: []const u8) Allocator.Error![][]u
 /// the rules dom/style/rules.zig's buildImport keeps, so the index of each
 /// is the one the fetched sheet is delivered by. Owned by the caller: free
 /// with `freeRequests`.
-pub fn importRequests(allocator: Allocator, sheet: []const u8) Allocator.Error![]ImportRequest {
+pub fn importRequests(allocator: Allocator, sheet: []const u8, drops: Drops) Allocator.Error![]ImportRequest {
     var urls: std.ArrayList(ImportRequest) = .empty;
     errdefer {
         for (urls.items) |*url| url.deinit(allocator);
@@ -81,6 +97,7 @@ pub fn importRequests(allocator: Allocator, sheet: []const u8) Allocator.Error![
     // "Consume a stylesheet's contents", with the top-level flag set, as far as an @import may stand: a sheet has them before all its other rules,
     // and is not read for them behind the first of those. (Each sheet was, to its end, token by token; GitHub #1042.)
     while (true) {
+        const begins = tokens.pos;
         const token = tokens.next();
         switch (token.token_type) {
             .eof => break,
@@ -90,8 +107,12 @@ pub fn importRequests(allocator: Allocator, sheet: []const u8) Allocator.Error![
             .at_keyword => {
                 const import = tokenizer.nameEql(token.value, "import");
                 const layer = tokenizer.nameEql(token.value, "layer");
-                if (!import and !layer and !tokenizer.nameEql(token.value, "charset")) break;
+                const is_other = !import and !layer and !tokenizer.nameEql(token.value, "charset");
+                // (An @namespace is one that no @import comes behind.)
+                if (is_other and tokenizer.nameEql(token.value, "namespace")) break;
+                const is_known = is_other and isKnown(token.value);
                 const rule = try consumeAtRuleHead(allocator, &tokens);
+                if (is_known and rule.has_block) break;
                 // A @layer statement may precede the imports, and @charset is
                 // ignored where it stands. A @layer block is a rule.
                 if (layer and rule.has_block) break;
@@ -107,7 +128,12 @@ pub fn importRequests(allocator: Allocator, sheet: []const u8) Allocator.Error![
                 };
             },
             // A qualified rule.
-            else => break,
+            else => {
+                const selector = try consumeSelector(allocator, &tokens, token) orelse break;
+                const text = std.mem.trim(u8, sheet[begins..selector], " \t\r\n\x0c");
+                if (std.mem.indexOf(u8, text, "/*") != null or !try drops(allocator, text)) break;
+                try consumeBlockContents(allocator, &tokens, .right_brace);
+            },
         }
     }
     return urls.toOwnedSlice(allocator);
@@ -135,6 +161,21 @@ const AtRuleHead = struct {
     prelude: Span,
     has_block: bool,
 };
+
+/// The prelude of a style rule, which `first` begins, up to its {} block, whose `{` is consumed: where that is. Null: the sheet ends first.
+fn consumeSelector(allocator: Allocator, tokens: *Tokenizer, first: Token) Allocator.Error!?usize {
+    if (first.token_type == .left_brace) return tokens.pos - 1;
+    try consumeComponentValue(allocator, tokens, first);
+    while (true) {
+        const before = tokens.pos;
+        const token = tokens.next();
+        switch (token.token_type) {
+            .eof => return null,
+            .left_brace => return before,
+            else => try consumeComponentValue(allocator, tokens, token),
+        }
+    }
+}
 
 /// "Consume an at-rule", its at-keyword consumed, up to its {} block: the
 /// prelude runs to a semicolon, the block's `{` (consumed too) or EOF.
@@ -200,8 +241,8 @@ fn importUrl(allocator: Allocator, sheet: []const u8, prelude: Span) Allocator.E
     tokens.pos = prelude.start;
     const first = nextNonWhitespace(&tokens);
     switch (first.token_type) {
-        .url => return .{ .url = try tokenizer.decode(allocator, first.value) },
-        .string => return .{ .url = try tokenizer.decode(allocator, first.stringContents()) },
+        .url => return .{ .url = try tokenizer.decode(allocator, first.value), .conditions = sheet[tokens.pos..prelude.end] },
+        .string => return .{ .url = try tokenizer.decode(allocator, first.stringContents()), .conditions = sheet[tokens.pos..prelude.end] },
         .function => {
             if (!tokenizer.nameEql(first.value, "url")) return null;
             if (tokens.next().token_type != .left_paren) return null;
@@ -209,7 +250,7 @@ fn importUrl(allocator: Allocator, sheet: []const u8, prelude: Span) Allocator.E
             if (argument.token_type != .string) return null;
             var modifiers = (try RequestModifiers.consume(allocator, resources.SkippingTokenizer{ .tok = &tokens })) orelse return null;
             errdefer modifiers.deinitOwned(allocator);
-            return .{ .url = try tokenizer.decode(allocator, argument.stringContents()), .modifiers = modifiers };
+            return .{ .url = try tokenizer.decode(allocator, argument.stringContents()), .modifiers = modifiers, .conditions = sheet[@min(tokens.pos, prelude.end)..prelude.end] };
         },
         else => return null,
     }

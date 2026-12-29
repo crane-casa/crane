@@ -31,11 +31,20 @@ fn unlock(mutex: *std.Io.Mutex) void {
     std.Io.Threaded.mutexUnlock(mutex);
 }
 
+/// Each is a call, whose answer is `Entries`: what has been said for the key. Its changes are said
+/// from then on.
 const FromPage = union(enum) {
-    /// A call: `Entries`, what has been said for the key. Its changes are said from then on.
     ask: []const u8,
-    /// The browser has answered a page that asked for a permission (`BrowserStore.answer`).
-    answer: struct { key: []const u8, descriptor: Descriptor, state: types.PermissionState },
+    /// The browser has answered a page that asked for a permission (`BrowserStore.answer`), and
+    /// this is what it has said by each of the permission's names.
+    answer: struct { key: []const u8, descriptors: []const Descriptor, state: types.PermissionState },
+
+    fn keyOf(self: FromPage) []const u8 {
+        return switch (self) {
+            .ask => |key| key,
+            .answer => |its| its.key,
+        };
+    }
 };
 
 /// What has been said for a key and, `everywhere`, for all: whole each time, for it is little.
@@ -101,13 +110,19 @@ pub const PermissionChannel = struct {
             defer unlock(&self.mutex);
             if (self.keys.contains(key)) return;
         }
+        self.call(store, .{ .ask = key });
+    }
+
+    /// The browser's process answers `question`, and `store` has what was said for its key by then.
+    fn call(self: *PermissionChannel, store: *BrowserStore, question: FromPage) void {
         var arena: std.heap.ArenaAllocator = .init(self.allocator);
         defer arena.deinit();
         // (Nothing has been said, for whom the browser's process does not answer: this one ends.)
-        const entries = self.channel.ask(.permissions, FromPage, .{ .ask = key }, Entries, arena.allocator()) catch return;
+        const entries = self.channel.ask(.permissions, FromPage, question, Entries, arena.allocator()) catch return;
         // A change that was said after the answer has overtaken it where it is there already.
         lock(&self.mutex);
         defer unlock(&self.mutex);
+        const key = question.keyOf();
         const place = self.keys.getOrPut(self.allocator, key) catch return;
         if (place.found_existing) return;
         place.key_ptr.* = self.allocator.dupe(u8, key) catch return self.keys.swapRemoveAt(place.index);
@@ -122,8 +137,14 @@ pub const PermissionChannel = struct {
         _ = self.channel.ask(.permissions, FromPage, .{ .ask = key }, Entries, arena.allocator()) catch return;
     }
 
-    pub fn answer(self: *PermissionChannel, key: []const u8, descriptor: types.PermissionDescriptor, state: types.PermissionState) void {
-        _ = self.channel.tell(.permissions, FromPage, .{ .answer = .{ .key = key, .descriptor = .of(descriptor), .state = state } });
+    /// `BrowserStore.answer` in a page's process: said to the browser's, whose word `store` has when
+    /// this returns. (Kept here too, before the browser's process had heard of it, the answer was
+    /// undone by what that one said last without it: GitHub #2254.)
+    pub fn answer(self: *PermissionChannel, store: *BrowserStore, key: []const u8, descriptors: []const types.PermissionDescriptor, state: types.PermissionState) Allocator.Error!void {
+        const said = try self.allocator.alloc(Descriptor, descriptors.len);
+        defer self.allocator.free(said);
+        for (said, descriptors) |*one, descriptor| one.* = .of(descriptor);
+        self.call(store, .{ .answer = .{ .key = key, .descriptors = said, .state = state } });
     }
 
     fn heard(context: *anyopaque, _: *ipc.Channel, message: ipc.Message) ipc.wire.Error!void {
@@ -182,27 +203,32 @@ pub const PermissionRelay = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         const said = try ipc.wire.decode(message.bytes, arena, FromPage);
-        if ((said == .ask) != (message.call != null)) return error.Malformed;
+        const call = message.call orelse return error.Malformed;
+        // (An answer of the browser's to a page is no more than "denied": nobody is there who
+        // could say more. `Notification.requestPermission`.)
+        if (said == .answer and said.answer.state != .denied) return error.Malformed;
+        self.answerTo(arena, call, said) catch |err| {
+            if (said == .answer) log.warn("a page's answer was not kept: {t}", .{err});
+            self.channel.refuse(.permissions, call);
+        };
+    }
+
+    fn answerTo(self: *PermissionRelay, arena: Allocator, call: ipc.CallId, said: FromPage) Allocator.Error!void {
+        const key = said.keyOf();
+        // First: the page hears the change that is its own answer before it goes on.
+        try self.note(key);
         switch (said) {
-            .ask => |key| {
-                // Told while the store stands still: what changes after this is said after it.
-                self.store.stand();
-                defer self.store.goOn();
-                self.note(key) catch return self.channel.refuse(.permissions, message.call.?);
-                const entries = self.entriesOf(arena, key) catch return self.channel.refuse(.permissions, message.call.?);
-                self.channel.answerWith(.permissions, message.call.?, Entries, entries);
-            },
+            .ask => {},
             .answer => |its| {
-                // (An answer of the browser's to a page is no more than "denied": nobody is there who
-                // could say more. `Notification.requestPermission`.)
-                if (its.state != .denied) return error.Malformed;
-                const batch = self.store.answer(its.key, its.descriptor.descriptorOf(), its.state) catch |err| {
-                    log.warn("a page's answer was not kept: {t}", .{err});
-                    return;
-                };
-                batch.release();
+                const descriptors = try arena.alloc(types.PermissionDescriptor, its.descriptors.len);
+                for (descriptors, its.descriptors) |*descriptor, one| descriptor.* = one.descriptorOf();
+                try self.store.answer(key, descriptors, its.state);
             },
         }
+        // Told while the store stands still: what changes after this is said after it.
+        self.store.stand();
+        defer self.store.goOn();
+        self.channel.answerWith(.permissions, call, Entries, try self.entriesOf(arena, key));
     }
 
     fn note(self: *PermissionRelay, key: []const u8) Allocator.Error!void {

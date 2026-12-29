@@ -3,7 +3,7 @@
 //! net/socket/ssl_client_socket_impl.cc at 157.0.8103.51 - SSLContext's
 //! constructor for the SSL_CTX (`configureContext`), SSLClientSocketImpl::
 //! Init for each SSL (`configureConnection`) - so that Crane's ClientHello
-//! is Chrome's by construction. Reproduced, not copied (BSD-3-Clause, The
+//! is Chrome's by construction. Both follow that file (BSD-3-Clause, The
 //! Chromium Authors: THIRD_PARTY_NOTICES.md). curl makes the SSL_CTX and the
 //! SSL; kit/curl's options hand both callbacks to every handle
 //! (CURLOPT_SSL_CTX_FUNCTION, and Crane's curl fork's CURLOPT_SSL_FUNCTION,

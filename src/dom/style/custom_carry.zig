@@ -259,7 +259,7 @@ pub fn carry(job: *Job, from: *NodeBase, serial: u32, old: ?*CustomProperties, s
             if (cached.awaitsState(job.key) and !invalidation.markReader(child, state, job.document, from)) return false;
             continue;
         }
-        if (job.reads(cached, at.old, at.new) or engine.childrenInheritFromPicker(child)) {
+        if (job.reads(cached, at.old, at.new) or engine.childrenInheritFromPseudo(child)) {
             if (!invalidation.markReader(child, state, job.document, from)) return false;
             continue;
         }

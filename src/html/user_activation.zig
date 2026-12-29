@@ -298,24 +298,29 @@ pub fn sandboxBlocksNavigation(source_document: ?*Instance, target: *const Brows
     });
 }
 
-/// Gecko's ComputeIsFramebustingAllowed for `context` under `top`: it is
-/// top, it is same origin-domain with top (WebKit's canAccessAncestor; Gecko
-/// asks same origin - see topNavigationBlocked), or it is sandboxed with
-/// allow-top-navigation and its parent is allowed.
+/// Whether `context`, a frame of `top` that its user has not touched, may navigate `top` for who shows it: it is of `top`'s own origin, or the document
+/// around it has given it leave and may do so itself. `top` may navigate itself. (html/semantics/embedded-content/the-iframe-element/
+/// sandbox-top-navigation-*.tentative.sub.window.js has each case, and crane/nf-top-navigation.sub.html those that are refused.)
 fn framebustingAllowed(context: *BrowsingContext, top: *BrowsingContext) bool {
-    var current = context;
-    // (A page whose frames are nested deeper than this is refused.)
-    for (0..256) |_| {
-        const parent = current.parent orelse return true;
-        if (current == top) return true;
-        if (sameOriginDomainWith(current, top)) return true;
-        // Sandboxed with allow-top-navigation: its active document's active
-        // sandboxing flag set is not empty, and lacks the sandboxed top-level
-        // navigation without user activation browsing context flag.
-        const document: *Instance = @ptrCast(@alignCast(current.getActiveDocument() orelse return false));
-        const flags = dom.document_scripts.activeSandboxingFlags(document);
-        if (flags.isEmpty() or flags.top_level_navigation_without_user_activation) return false;
-        current = parent;
+    var frame = context;
+    // Up to the first of them that is of `top`'s origin, as long as each on the way was given leave.
+    while (frame != top) : (frame = frame.parent orelse return false) {
+        if (sameOriginDomainWith(frame, top)) return true;
+        if (!hasLeaveToNavigateTop(frame, top)) return false;
+    }
+    return true;
+}
+
+/// Whether the document around `context` lets it navigate `top` unasked: by `allow-top-navigation` in its iframe's `sandbox` (HTML 7.1.5, "sandboxed top-level
+/// navigation without user activation"), or, with no `sandbox` there, by the leave that this document has itself, as a frame inherits its flags. What a
+/// document's own Content-Security-Policy says counts for nothing: it would give itself leave.
+fn hasLeaveToNavigateTop(context: *BrowsingContext, top: *BrowsingContext) bool {
+    var frame = context;
+    while (frame != top) : (frame = frame.parent orelse return false) {
+        const container: *Instance = @ptrCast(@alignCast(frame.container orelse return false));
+        const data = dom.element_data.of(container) orelse return false;
+        const sandbox = data.findValue(null, "sandbox") orelse continue;
+        return !dom.sandboxing.parseSandboxingDirective(sandbox).top_level_navigation_without_user_activation;
     }
     return false;
 }

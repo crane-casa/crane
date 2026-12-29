@@ -1089,8 +1089,10 @@ pub const Browser = struct {
             registry.joinAll();
         }
         // What the pages want sent whatever becomes of them leaves, as at `leave`: a client that has closed a tab, or disposed of its
-        // context, does not lose the beacon of its `pagehide` (GitHub #1549). (A crashed one's agent answers nothing any more.)
-        if (self.crashed() == null) self.agent_host.fetches.sendKept(self.config.send_wait_ms);
+        // context, does not lose the beacon of its `pagehide` (GitHub #1549), nor what a page put off, though it has crashed (GitHub
+        // #2237). (A crashed one's agent answers nothing any more.)
+        @import("dom").deferred_fetches.terminateAll(self.scope);
+        if (self.crashed() == null) self.agent_host.fetches.sendKept(self.config.send_wait_ms) else self.agent_host.fetches.letLeave(self.config.send_wait_ms);
         // The pages the back/forward cache keeps leave first: their realms
         // are children of the page's (which would end them), and their
         // eviction needs the loop, which ends below.
@@ -1118,6 +1120,7 @@ pub const Browser = struct {
         self.tabs.deinit(self.allocator);
         self.paused_tabs.deinit(self.allocator);
         self.closing_tabs.deinit(self.allocator);
+        self.closing_tabs = .empty;
         // What the pages' end tells the host from here on reaches nobody.
         self.listeners.deinit(self.allocator);
         self.listeners = .{};
@@ -1578,7 +1581,32 @@ pub const Browser = struct {
     /// (`deinit`), which frees everything and runs none of its pages'
     /// script. Any thread (an atomic).
     pub fn crashed(self: *const Browser) ?CrashReason {
-        return if (self.agent_host.memoryLimitExceeded()) .out_of_memory else null;
+        if (self.agent_host.memoryLimitExceeded()) return .out_of_memory;
+        const asked = self.agent_host.crash_asked.load(.acquire);
+        return if (asked == 0) null else @fromBackingInt(@intCast(asked - 1));
+    }
+
+    /// Whether a page that its user or a client sends to `url` crashes there, however `url` is spelled
+    /// (navigate_steps.crashAddress): for who asks from outside and waits for the crash to be told.
+    pub fn isCrashAddress(allocator: std.mem.Allocator, url: []const u8) bool {
+        const serialized = serializedUrl(allocator, url) orelse return false;
+        defer allocator.free(serialized);
+        return html_mod.navigation.navigate_steps.crashAddress(serialized) != null;
+    }
+
+    /// Whether its user or a client sends a page to `url` for it to crash (navigate_steps.crashAddress).
+    /// Then the pages crash (`crashed` says how) and the Browser ends as at its memory limit: once what
+    /// runs on its thread now is over, and no script of its runs before that. On that thread; from
+    /// another one it is BrowserHost.crashPages.
+    fn crashesAt(self: *Browser, url: []const u8) bool {
+        const reason: CrashReason = switch (html_mod.navigation.navigate_steps.crashAddress(url) orelse return false) {
+            .crash => .at_crash_address,
+            .kill => .at_kill_address,
+        };
+        self.agent_host.crash_asked.store(@as(u8, @backingInt(reason)) + 1, .release);
+        self.agent_host.killed.store(true, .release);
+        if (comptime engine.capabilities.agent_kill != .unsupported) if (self.agent) |agent| engine.killAgent(agent);
+        return true;
     }
 
     /// The condition `spinEventLoopUntil` waits for: `met(context)` is asked
@@ -1897,11 +1925,13 @@ pub const Browser = struct {
     /// its navigable's own navigate with no source document. The navigation
     /// runs as tasks of the loop: run it to see the new document.
     /// error.InvalidUrl for a `url` the basic URL parser does not take as an
-    /// absolute URL: nothing is navigated.
+    /// absolute URL: nothing is navigated. error.NavigationAborted for one that
+    /// is there to make the page crash (`crashesAt`).
     pub fn navigateTraversable(self: *Browser, id: u64, url: []const u8) !void {
         const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
         const serialized = serializedUrl(self.allocator, url) orelse return error.InvalidUrl;
         defer self.allocator.free(serialized);
+        if (self.crashesAt(serialized)) return error.NavigationAborted;
         if (self.hostContextOf(bc)) |ctx| return ctx.navigate(serialized);
         const integration = integrationOf(bc) orelse return error.NoSuchTraversable;
         // A "browser UI" navigation: no sourceDocument, the user's own
@@ -1958,6 +1988,7 @@ pub const Browser = struct {
         if (bc.is_closed or bc.active_window == null) return error.NoSuchTab;
         const serialized = serializedUrl(self.allocator, url) orelse return error.InvalidUrl;
         defer self.allocator.free(serialized);
+        if (self.crashesAt(serialized)) return .none;
         if (bc.parent == null) if (self.hostContextOf(bc)) |ctx| {
             return ctx.navigateWithOptions(serialized, .{ .referrer = options.referrer, .referrer_policy = options.referrer_policy, .transition = options.transition, .request_headers = options.request_headers });
         };
@@ -2403,7 +2434,7 @@ pub const Browser = struct {
             try self.restoreHistory(bc, saved, options.restore_current);
             return id;
         }
-        if (std.mem.eql(u8, serialized, "about:blank")) return id;
+        if (std.mem.eql(u8, serialized, "about:blank") or self.crashesAt(serialized)) return id;
         _ = try ctx.navigateWithOptions(serialized, .{ .transition = options.transition, .request_headers = options.request_headers });
         return id;
     }
@@ -2715,14 +2746,14 @@ pub const Browser = struct {
     }
 
     /// `tabOfRealm`, and the document that the tab is on its way from (`TraversableState.document_generation`,
-    /// `.navigating`): null while it stays where it is.
-    pub fn pageOfRealm(realm: runtime.Context) ?struct { tab: TabId, leaves: ?u64 } {
+    /// `.navigating`): null while it stays where it is. And when its user let it stay (`BrowsingContext.stayed_ns`).
+    pub fn pageOfRealm(realm: runtime.Context) ?struct { tab: TabId, leaves: ?u64, stayed_ns: u64 } {
         const record = realm.getRealm() orelse return null;
         const global = record.global_object orelse return null;
         const window: *runtime.Instance = @ptrCast(@alignCast(global));
         const top = (@import("dom").browser_state.browsingContextOf(window) orelse return null).getTop();
         const document: ?*const runtime.Instance = if (top.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
-        return .{ .tab = top.id, .leaves = if (document) |d| if (isOnItsWay(top)) runtime.SlabAllocator.generationOf(d) else null else null };
+        return .{ .tab = top.id, .leaves = if (document) |d| if (isOnItsWay(top)) runtime.SlabAllocator.generationOf(d) else null else null, .stayed_ns = top.stayed_ns };
     }
 
     /// `listener` hears the Browser's events from now on (host_events), on

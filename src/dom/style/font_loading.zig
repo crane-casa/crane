@@ -14,6 +14,7 @@ const interfaces = @import("interfaces");
 const fetch = @import("fetch");
 const hooks = @import("hooks.zig");
 const document_activity = @import("../document_activity.zig");
+const window_documents = @import("../window_documents.zig");
 const Rule = @import("rules.zig").Rule;
 const invariant = @import("invariant");
 const NodeBase = @import("../node_base.zig").NodeBase;
@@ -23,9 +24,16 @@ const ShadowIncludingWalk = @import("../tree_helpers.zig").ShadowIncludingWalk;
 /// Once settled, the owner keeps the promise through a collector-traced
 /// edge. Pending reactions that reach the owner can retain it until its
 /// realm ends; a traced-capability engine operation is a recorded follow-up.
+///
+/// Nobody can tell a promise that is made when it is first read, as far as its owner
+/// is by then, from one that was made with its owner. So it is made then: of most
+/// owners nobody asks for it, and a page without a script has no context to make
+/// it in (GitHub #1981).
 pub const OwnerPromise = struct {
     capability: ?engine.PromiseCapability = null,
+    /// There is a promise.
     initialized: bool = false,
+    /// It is fulfilled, or will be as it is made.
     fulfilled: bool = false,
     slot: engine.TracedSlot,
 
@@ -39,6 +47,18 @@ pub const OwnerPromise = struct {
         try self.ensure(owner);
         if (self.capability) |capability| return engine.retainValue(owner.ctx, capability.promiseValue().?);
         return engine.tracedValue(owner, self.slot) orelse error.InvalidStateError;
+    }
+
+    /// `get` of a promise that its owner itself fulfills, with itself (`fulfill`).
+    pub fn getOwn(self: *OwnerPromise, owner: *runtime.Instance) !engine.Owned {
+        if (!self.initialized and self.fulfilled) try self.settle(owner, .{ .instance = owner }, false);
+        return self.get(owner);
+    }
+
+    /// Fulfill it with its owner: now, or as it is made (`getOwn`).
+    pub fn fulfill(self: *OwnerPromise, owner: *runtime.Instance) !void {
+        if (self.initialized) return self.settle(owner, .{ .instance = owner }, false);
+        self.fulfilled = true;
     }
 
     pub fn settle(self: *OwnerPromise, owner: *runtime.Instance, value: runtime.JSValue, rejected: bool) !void {
@@ -78,10 +98,53 @@ pub const LoadedFont = struct {
     letters: ?*platform.FontLetters,
     /// Which letters of ASCII it has, by their numbers.
     ascii: u128 = std.math.maxInt(u128),
+    /// Those of the features that some style asks for (`lettersWith`), each by them.
+    featured: std.ArrayList(Featured) = .empty,
+    /// The bytes that it was read from, and which face of them, OWNED: what a picture of the page draws its letters from.
+    file: []const u8,
+    name: []const u8,
+    /// Those as one face of OpenType, once a picture asked for it (`fileOf`).
+    open_type: ?[]const u8 = null,
+    /// Which font it is, for who keeps its letters: made with `open_type`.
+    key: u64 = 0,
 
-    fn make(allocator: Allocator, decoded: *platform.DecodedFont) Allocator.Error!*LoadedFont {
+    const Featured = struct { features: []const platform.FontFeature, letters: ?*platform.FontLetters };
+    /// (A page has two or three such texts in a font. What asks for one more gets the font's own letters.)
+    const most_featured = 24;
+
+    /// The letters that the font has for a style with `features` (font_features.zig). The file is read again for each such list, once.
+    pub fn lettersWith(self: *LoadedFont, features: []const platform.FontFeature) Allocator.Error!?*platform.FontLetters {
+        if (features.len == 0 or platform.capabilities.font_decoding == .unsupported) return self.letters;
+        next: for (self.featured.items) |*known| {
+            if (known.features.len != features.len) continue;
+            for (known.features, features) |a, b| if (!std.meta.eql(a, b)) continue :next;
+            return known.letters;
+        }
+        if (self.featured.items.len == most_featured) return self.letters;
+        try self.featured.ensureUnusedCapacity(self.allocator, 1);
+        const own = try self.allocator.dupe(platform.FontFeature, features);
+        errdefer self.allocator.free(own);
+        var limits = font_limits;
+        limits.features = own.ptr;
+        limits.feature_count = @intCast(own.len);
+        var decoded = platform.decodeFont(self.allocator, .from(self.file), .from(self.name), limits) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // (It was read before.)
+            else => return self.letters,
+        };
+        defer decoded.deinit(self.allocator);
+        const letters = decoded.takeLetters();
+        self.featured.appendAssumeCapacity(.{ .features = own, .letters = letters });
+        return letters;
+    }
+
+    fn make(allocator: Allocator, decoded: *platform.DecodedFont, bytes: []const u8, name: []const u8) Allocator.Error!*LoadedFont {
+        const file = try allocator.dupe(u8, bytes);
+        errdefer allocator.free(file);
+        const own_name = try allocator.dupe(u8, name);
+        errdefer allocator.free(own_name);
         const self = try allocator.create(LoadedFont);
-        self.* = .{ .allocator = allocator, .metrics = decoded.metrics, .letters = decoded.takeLetters() };
+        self.* = .{ .allocator = allocator, .metrics = decoded.metrics, .letters = decoded.takeLetters(), .file = file, .name = own_name };
         for (0..0x80) |letter| if (!self.has(@intCast(letter))) {
             self.ascii &= ~(@as(u128, 1) << @intCast(letter));
         };
@@ -111,6 +174,14 @@ pub const LoadedFont = struct {
         self.refs -= 1;
         if (self.refs != 0) return;
         if (self.letters) |letters| letters.deinit();
+        for (self.featured.items) |*known| {
+            if (known.letters) |letters| letters.deinit();
+            self.allocator.free(known.features);
+        }
+        self.featured.deinit(self.allocator);
+        if (self.open_type) |data| self.allocator.free(data);
+        self.allocator.free(self.file);
+        self.allocator.free(self.name);
         self.allocator.destroy(self);
     }
 
@@ -118,6 +189,17 @@ pub const LoadedFont = struct {
         return if (font) |its| its.retain() else null;
     }
 };
+
+/// `font`'s file, for who draws its letters (LayoutSource.fontFile); it stands as long as the font does.
+pub fn fileOf(font: *LoadedFont, out: *platform.FontFile) bool {
+    if (platform.capabilities.font_decoding == .unsupported) return false;
+    if (font.open_type == null) {
+        font.open_type = (platform.openTypeFont(font.allocator, .from(font.file), .from(font.name), font_limits) catch return false).slice();
+        font.key = std.hash.Wyhash.hash(font.name.len, font.file) | 1 << 63;
+    }
+    out.* = .{ .data = font.open_type.?, .key = font.key };
+    return true;
+}
 
 /// Shared state reached only through the FontFace owner's hook. Its owner
 /// pointer is a back link; loading owns an explicit pending-activity hold.
@@ -182,6 +264,41 @@ pub const Face = struct {
         };
         if (self.load) |load| load.cancel();
         if (self.ownerLive()) self.loaded.abandon(self.owner);
+    }
+
+    /// Where it stands on its timeline (CSS Fonts 4 3.2), as `font-display` says it (4.9). `swap` has a block period of "100ms or less", which is none here.
+    fn period(self: *const Face) FontPeriod {
+        const waited: Waited = if (self.load) |load| load.waited else .never;
+        const display = std.meta.stringToEnum(enum { auto, block, swap, fallback, optional }, self.getDescriptor("font-display")) orelse .auto;
+        return switch (display) {
+            .auto, .block => if (waited.isUnder(.long)) .block else .swap,
+            .swap => .swap,
+            .fallback => if (waited.isUnder(.short)) .block else if (waited.isUnder(.over)) .swap else .failure,
+            .optional => if (waited.isUnder(.short)) .block else .failure,
+        };
+    }
+
+    /// No text has it, now and later: its file could not be had, or its failure period is there and the file is not ("it's marked as a failed load, causing normal
+    /// font fallback", CSS Fonts 4 3.2). A script is told the second when the file has come, as in Firefox: until then another `font-display` may still wait for it.
+    fn isOut(self: *const Face) bool {
+        return self.status == .failure or self.status == .loading and self.period() == .failure;
+    }
+
+    /// Whether a text that needs it says something new: nobody asked for the file, or only a script did, and no period has begun.
+    fn isNewToTexts(self: *const Face) bool {
+        if (self.binary) return false;
+        return switch (self.status) {
+            .unloaded => true,
+            .loading => if (self.load) |load| load.waited == .never else false,
+            .loaded, .failure => false,
+        };
+    }
+
+    /// A text needs it: "the user agent first attempts to use" it (CSS Fonts 4 3.2), and its periods begin. (A script's `load()` is no use: a page that loads its
+    /// font and shows its texts in it only then has it whenever it comes, in Chrome 160; Firefox 162 and Safari 27.3 count from the `load()`.)
+    fn neededByText(self: *Face) !void {
+        try self.start();
+        if (self.status == .loading and self.isNewToTexts()) self.load.?.beginPeriods();
     }
 
     /// No set has more of it than its place: it had no font yet when it was discarded. One that has its font keeps it for as long as a set has the face, in whatever
@@ -440,7 +557,7 @@ fn readFontData(allocator: Allocator, bytes: []const u8, fragment: []const u8, f
             else => return .invalid,
         };
         defer decoded.deinit(allocator);
-        font.* = try LoadedFont.make(allocator, &decoded);
+        font.* = try LoadedFont.make(allocator, &decoded, bytes, fragment);
         // Row131 Q21 / protocol.zig decodeFont: a successful face-0
         // fallback validates even when the requested name did not match.
         return .valid;
@@ -675,6 +792,31 @@ pub const ResourceCache = struct {
     }
 };
 
+/// The periods of a face whose file is not there yet (CSS Fonts 4 3.2): "render with an invisible fallback font face", "render with a fallback font face", and not
+/// at all.
+pub const FontPeriod = enum { block, swap, failure };
+
+/// How long the texts have waited for a face, by the page's own clock, whose timers a script's stand beside: each moment at which some `font-display` has another
+/// period. Nothing here asks whether anybody looks: a page has the same lines for a script as in a picture.
+const Waited = enum(u8) {
+    /// No text has needed the face.
+    never,
+    at_first,
+    /// "An extremely small block period (100ms or less is recommended in most cases)" is over.
+    short,
+    /// "A short block period (3s is recommended in most cases)" is.
+    long,
+    /// The swap period of 3 s that `fallback` has behind the smallest is.
+    over,
+
+    fn isUnder(self: Waited, other: Waited) bool {
+        return @backingInt(self) < @backingInt(other);
+    }
+
+    /// Those that come with time, and how many ms after the first text needed the face.
+    const later = [_]struct { Waited, u64 }{ .{ .short, 100 }, .{ .long, 3_000 }, .{ .over, 3_100 } };
+};
+
 /// A shared resource and each queued task own this context independently of the face's
 /// registry block. WebKit FontFace::fontStateChanged chooses SyntaxError
 /// for buffer data and NetworkError for exhausted URL sources; its pending
@@ -701,6 +843,10 @@ const FaceLoad = struct {
     queued: bool = false,
     action: Action = .next_source,
     abort_marked: bool = false,
+    /// The font download timer of CSS Fonts 4 3.2: how far it is, and what still comes of it, whose timers hold this load (window_documents.startTimeoutSteps). Each has its own, all from the same
+    /// moment: a page that is busy for four seconds has waited as long as one that is not.
+    waited: Waited = .never,
+    timers: [Waited.later.len]?usize = @splat(null),
     /// Whether this load delays its document's load event (start to
     /// finishPending: beginLoadEventDelay, endLoadEventDelay).
     delaying_load_event: bool = false,
@@ -760,6 +906,7 @@ const FaceLoad = struct {
     }
     fn finishPending(self: *FaceLoad) void {
         self.endLoadEventDelay();
+        self.endPeriods();
         if (self.kept) {
             self.kept = false;
             if (self.ownerLive()) engine.releasePlatformObject(self.owner);
@@ -770,6 +917,54 @@ const FaceLoad = struct {
         self.abort_marked = false;
         if (self.resource) |resource| resource.removeClient(self);
         self.finishPending();
+    }
+    /// CSS Fonts 4 3.2: "the font face's font download timer is started". (A worker has no lines that could move: nobody waits there, and its canvases have the font from when it comes.)
+    fn beginPeriods(self: *FaceLoad) void {
+        self.waited = .at_first;
+        inline for (Waited.later, 0..) |step, i| switch (window_documents.startTimeoutSteps(self.realm, step[1], &Timed(i).steps, self)) {
+            .started => |key| {
+                self.timers[i] = key;
+                self.retain();
+            },
+            .never, .elsewhere => {},
+        };
+    }
+    fn endPeriods(self: *FaceLoad) void {
+        for (&self.timers) |*timer| if (timer.*) |key| {
+            timer.* = null;
+            // (Where it cannot be taken back, `Timed.dropped` has let go.)
+            if (window_documents.cancelTimeoutSteps(key)) self.release();
+        };
+    }
+    /// The timer of `Waited.later[i]`.
+    fn Timed(comptime i: usize) type {
+        return struct {
+            const steps: window_documents.TimeoutSteps = .{ .completed = completed, .cleared = dropped, .dropped = dropped };
+            fn completed(data: *anyopaque) void {
+                const self: *FaceLoad = @ptrCast(@alignCast(data));
+                defer self.release();
+                self.timers[i] = null;
+                self.haveWaited(Waited.later[i][0]);
+            }
+            fn dropped(data: *anyopaque) void {
+                const self: *FaceLoad = @ptrCast(@alignCast(data));
+                self.timers[i] = null;
+                self.release();
+            }
+        };
+    }
+    fn haveWaited(self: *FaceLoad, waited: Waited) void {
+        if (!self.current()) return;
+        const face = hooks.fontFaceOf(self.owner) orelse return;
+        // A file that is there by now is in time, though its task is still to run.
+        if (face.status != .loading or self.font != null) return;
+        const was_out = face.isOut();
+        self.waited = waited;
+        if (face.isOut() == was_out) return;
+        const hold = engine.holdTeardowns(self.realm);
+        defer hold.release();
+        for (face.memberships.items) |link| if (link.isLive()) if (hooks.fontSetOf(link.instance)) |set| set.faceIsOut(face);
+        face.fontsMoved(null);
     }
     fn destroy(self: *FaceLoad) void {
         self.cancel();
@@ -822,7 +1017,10 @@ const FaceLoad = struct {
             .next_source => self.tryNext(),
             .success, .failure => {
                 defer self.finishPending();
-                if (self.action == .failure) face.reject(if (face.binary) .syntax else .network) catch {} else face.succeed(self.font) catch {};
+                // It has come, and no text is to have it any more.
+                const is_out = face.isOut();
+                if (is_out) self.takeFont(null);
+                if (self.action == .failure or is_out) face.reject(if (face.binary) .syntax else .network) catch {} else face.succeed(self.font) catch {};
             },
         }
     }
@@ -857,6 +1055,9 @@ const FaceLoad = struct {
             key.referrer_policy = fetch.internal.policy_container.parseReferrerPolicyHeader(source.referrer_policy);
             key.origin_clean = source.origin_clean;
         }
+        // A file has no headers that could let its page have it, and a page that is a file has an origin that no other is the same as: by the letter none could
+        // show the fonts that lie beside it. Chrome 160, Firefox 162 and Safari 27.3 all do. Which page may read a file at all is fetch's to say.
+        if (std.ascii.startsWithIgnoreCase(resource.url, "file:")) key.mode = .no_cors;
         // CSS Values 4 §4.5.4 step 5: the url()'s request modifier steps.
         resource_loading.applyModifiers(&key, resource.modifiers);
         const entry = if (cache) |kept| (try kept.getOrPut(key)).entry else try self.makeOwn(key);
@@ -2309,12 +2510,12 @@ pub const Described = struct {
     /// `Set.faces_version` when they were read.
     version: u64,
     /// The faces that have a family and ranges, in the set's order, and beside each whose it is, borrowed as a member's is, and
-    /// whether its source could not be had.
+    /// whether no text has it (`Face.isOut`).
     faces: []const FamilyFace = &.{},
     links: []const InstanceLink = &.{},
     failed: []bool = &.{},
     families: []const Family = &.{},
-    /// No face is left that nobody asked for: none ever is again, for as long as this stands.
+    /// No face is left that is new to the texts: none ever is again, for as long as this stands.
     all_asked: bool = false,
     /// One of them is of another realm than the set's, which may end before the set and says nothing to it then (`stands`).
     of_other_realms: bool = false,
@@ -2352,7 +2553,7 @@ pub const Described = struct {
             faces.appendAssumeCapacity(.{ .family = family.name, .ranges = ranges, .matching = try matchingDescriptors(set.allocator, &face.descriptors.block) });
             links.appendAssumeCapacity(member.face);
             if (member.face.realm != set.realm) self.of_other_realms = true;
-            failed.appendAssumeCapacity(face.status == .failure);
+            failed.appendAssumeCapacity(face.isOut());
         }
         self.faces = faces.items;
         self.links = links.items;
@@ -2415,14 +2616,14 @@ pub const Described = struct {
         return if (face.isGone()) null else face;
     }
 
-    /// Whether the face at `place` was never asked for, and can be.
+    /// Whether no text has asked for the face at `place`, and one can.
     fn isUnasked(self: *const Described, place: usize) bool {
         if (self.failed[place]) return false;
         const face = self.faceAt(place) orelse return false;
-        return face.status == .unloaded and !face.binary;
+        return face.isNewToTexts();
     }
 
-    /// Whether some face is left that nobody asked for. One that was is never again one that was not.
+    /// Whether some face is left that no text asked for. One that was is never again one that was not.
     fn hasUnasked(self: *Described) bool {
         if (self.all_asked) return false;
         for (0..self.faces.len) |place| if (self.isUnasked(place)) return true;
@@ -2456,7 +2657,7 @@ pub const Described = struct {
         return self.room[1][0..count];
     }
 
-    /// The source of the face `instance` could not be had.
+    /// No text has the face `instance` from here on.
     fn noteFailed(self: *Described, instance: *runtime.Instance) void {
         for (self.links, self.failed) |link, *failed| if (link.instance == instance) {
             failed.* = true;
@@ -2652,7 +2853,7 @@ const UsedFonts = struct {
             while (i > 0) {
                 i -= 1;
                 const face = described.faceAt(places[i]) orelse continue;
-                if (face.status == .failure) continue;
+                if (face.isOut()) continue;
                 var has: u128 = 0;
                 for (described.faces[places[i]].ranges) |range| if (range.first < 0x80) {
                     const from = @as(u128, std.math.maxInt(u128)) << @intCast(range.first);
@@ -2694,30 +2895,42 @@ const UsedFonts = struct {
         if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| try self.selectTextsIn(selection, shadow);
         if (@import("../slot_helpers.zig").slotState(node)) |slot| for (slot.assigned_nodes.items) |link| {
             const assigned = link.get() orelse continue;
-            if (assigned.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, assigned);
+            if (assigned.isText()) try self.selectNode(selection, assigned);
         };
     }
 
     fn selectTextsIn(self: *UsedFonts, selection: ?*ResourceSelection, parent: *NodeBase) !void {
         var child = parent.firstChild();
-        while (child) |node| : (child = node.next_sibling) if (node.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, node);
+        while (child) |node| : (child = node.next_sibling) if (node.isText()) try self.selectNode(selection, node);
     }
 
     /// The faces that the text `node`, or the element `node` for what it generates and for its value, needs.
     fn selectNode(self: *UsedFonts, selection: ?*ResourceSelection, node: *NodeBase) !void {
         if (!node.is_connected) return;
         const instance: *runtime.Instance = @ptrCast(@alignCast(@import("../instance_bridge.zig").getInstance(node) orelse return));
-        if (node.node_type == NodeBase.TEXT_NODE) {
+        if (node.isText()) {
             const text = @import("../character_data.zig").dataOf(instance) orelse return;
             if (text.len == 0) return;
             const held = (try @import("engine.zig").fontStyleForText(selection, node)) orelse return;
             defer held.release();
-            return self.selectText(held.style, text);
+            try self.selectText(held.style, text);
+            // And the fonts of the first letter and of the first line that it may be on.
+            var above = node;
+            while (@import("engine.zig").firstTextAbove(above)) |found| {
+                above = found.node;
+                for ([_][]const u8{ "first-letter", "first-line" }) |pseudo| if (found.has.has(pseudo)) {
+                    ResourceSelection.noteRead(selection);
+                    const its = (try @import("engine.zig").computedStyle(found.element, pseudo)) orelse continue;
+                    defer its.release();
+                    try self.selectText(its.style, text);
+                };
+            }
+            return;
         }
         if (node.node_type != NodeBase.ELEMENT_NODE) return;
         try self.selectControl(selection, instance);
-        for ([_][]const u8{ "before", "after" }) |pseudo| {
-            // No rule makes it: no box, no text (engine.pseudoMayGenerate).
+        for ([_][]const u8{ "before", "after", "marker" }) |pseudo| {
+            // No rule makes it: no box, no text (engine.pseudoMayGenerate). (And a marker without a rule has the font of its item.)
             if (!@import("engine.zig").pseudoMayGenerate(instance, pseudo)) continue;
             ResourceSelection.noteRead(selection);
             const held = (try @import("engine.zig").computedStyle(instance, pseudo)) orelse continue;
@@ -2725,15 +2938,37 @@ const UsedFonts = struct {
             const style = held.style;
             if (style.display().box == .none or style.display().box == .contents) continue;
             const content = style.get(.content);
-            if (content != .content) continue;
+            if (content != .content) {
+                if (pseudo[0] == 'm' and try @import("engine.zig").generatedTextSelectsFonts(selection, instance)) switch (@import("generated_text.zig").Marker.of(style)) {
+                    .nothing, .bullet, .disclosure => {},
+                    .string => |string| try self.selectText(style, string),
+                    .number => |number| try self.selectNumber(style, instance, number.style),
+                };
+                continue;
+            }
             // Reads the originating element and its ancestors: the
             // pseudo-element's style stays held across them.
             if (!try @import("engine.zig").generatedTextSelectsFonts(selection, instance)) continue;
             const visual_end = content.content.alternate orelse content.content.items.len;
             for (content.content.items[0..visual_end]) |item| {
-                if (item.kind == .text) try self.selectText(style, item.text);
+                switch (item.kind) {
+                    .text => try self.selectText(style, item.text),
+                    .counter => try self.selectNumber(style, instance, std.mem.trim(u8, item.text[if (std.mem.lastIndexOfScalar(u8, item.text, ',')) |comma| comma + 1 else 0..], " )")),
+                    .quote => try self.selectText(style, "\u{201c}\u{201d}\u{2018}\u{2019}"),
+                    else => {},
+                }
             }
         }
+    }
+
+    /// The faces that a number in the counter style `name` needs: which number it is, only the layout knows. A page's own style has the symbols that its rule says, and
+    /// of the others all but those of a script have digits and letters of ASCII.
+    fn selectNumber(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, element: *runtime.Instance, name: []const u8) !void {
+        try self.selectText(style, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-.");
+        const engine_mod = @import("engine.zig");
+        const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+        const rule = engine_mod.counterStyleOf(hooks.engineOf(document) orelse return, name, engine_mod.treeScopeOf(element)) orelse return;
+        for ([_]css.counter_style_descriptors.Descriptor{ .symbols, .additive_symbols, .prefix, .suffix, .negative, .pad }) |descriptor| try self.selectText(style, rule.get(descriptor));
     }
 
     fn selectText(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, content: []const u8) !void {
@@ -2830,11 +3065,13 @@ const UsedFonts = struct {
                 switch (face.status) {
                     .failure => continue,
                     .loaded => if (whose == .line or face.font == null or face.font.?.has(letter)) return else continue,
-                    .loading => {},
-                    .unloaded => if (!face.binary) {
-                        if (self.auditing) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
-                        try face.start();
-                        for (self.chosen.items) |*one| if (!one.all_asked) self.noteAsked(one);
+                    .loading, .unloaded => {
+                        if (face.isOut()) continue;
+                        if (face.isNewToTexts()) {
+                            if (self.auditing) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
+                            try face.neededByText();
+                            for (self.chosen.items) |*one| if (!one.all_asked) self.noteAsked(one);
+                        }
                     },
                 }
                 if (whose == .line or chosen.all_asked) return;
@@ -2958,6 +3195,13 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
         };
         return;
     }
+    if (!which.auditing) {
+        for (set.figures_wanted.items) |one| if (selector.familyOf(one.family)) |family| {
+            const chosen = try selector.chosenOf(try selector.room.allocator().dupe(UsedFonts.Known, &.{.{ .family = family }}), one.request);
+            if (!chosen.all_asked) try selector.selectLetter(chosen, ' ', .line);
+        };
+        set.forgetWanted();
+    }
     if (which.touched) |touched| {
         for (touched) |*one| if (one.nodeIn(document)) |node| try selector.selectTouched(selection, node, one.below);
         return;
@@ -3070,6 +3314,8 @@ pub const Set = struct {
     news_held: u32 = 0,
     news: News = .{},
     named: NamedFamilies = .{},
+    /// The families that a length was made of the figures of, before anything asked for their fonts (`figuresOf`): the next selection does, as for a text of a space.
+    figures_wanted: std.ArrayList(struct { family: []u8, request: MatchRequest }) = .empty,
     /// The active sheets that the CSS-connected members were made from (engine.fontRulesVersion), once `reconcile` has gone over
     /// all of their rules.
     reconciled: ?u64 = null,
@@ -3125,8 +3371,8 @@ pub const Set = struct {
     }
 
     /// What the first face of the family `name` that is there says of itself, for `request`, and how high its lines are; `absent` where no face of that name is
-    /// loaded that has a space (CSS Fonts 4 5.1, "first available font"), and `undeclared` where there is none at all.
-    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest) Allocator.Error!union(enum) {
+    /// loaded that has `letter`, a space (CSS Fonts 4 5.1, "first available font") or a "0", and `undeclared` where there is none at all.
+    pub fn figuresOf(self: *Set, name: []const u8, request: MatchRequest, letter: enum { space, zero }) Allocator.Error!union(enum) {
         font: struct { metrics: platform.FontMetrics, line: @import("layout_fonts.zig").Line },
         absent,
         undeclared,
@@ -3136,12 +3382,30 @@ pub const Set = struct {
         defer self.giveDescribed(described);
         const at = Described.indexIn(described.families, name) orelse return .undeclared;
         for (described.choose(&described.families[at], request)) |place| {
-            if (!textIntersects(described.faces[place].ranges, " ")) continue;
+            if (!textIntersects(described.faces[place].ranges, if (letter == .space) " " else "0")) continue;
             const face = described.faceAt(place) orelse continue;
-            const metrics = (face.font orelse continue).metrics;
+            const metrics = (face.font orelse {
+                // "The first available font ... is used for font-relative units" (CSS Fonts 4 5.1), in a box without a text too: 10ex of a rule's font has it loaded,
+                // in Chrome (FontFallbackList::PrimarySimpleFontData), in Firefox (gfxFontGroup::GetFirstValidFont) and in Safari (FontCascadeFonts::primaryFont).
+                if (face.status == .unloaded and !face.binary and letter == .space) try self.wantFigures(name, request);
+                continue;
+            }).metrics;
             return .{ .font = .{ .metrics = metrics, .line = .of(face, &metrics) } };
         }
         return .absent;
+    }
+
+    fn wantFigures(self: *Set, name: []const u8, request: MatchRequest) Allocator.Error!void {
+        for (self.figures_wanted.items) |one| if (std.meta.eql(one.request, request) and std.mem.eql(u8, one.family, name)) return;
+        const document = self.liveDocument() orelse return;
+        try self.figures_wanted.ensureUnusedCapacity(self.allocator, 1);
+        self.figures_wanted.appendAssumeCapacity(.{ .family = try self.allocator.dupe(u8, name), .request = request });
+        if (hooks.engineOf(document)) |style| if (style.resourceState()) |resources| resources.ask();
+    }
+
+    fn forgetWanted(self: *Set) void {
+        for (self.figures_wanted.items) |one| self.allocator.free(one.family);
+        self.figures_wanted.clearRetainingCapacity();
     }
 
     /// `face`, a member of the family `name`, came (`more` is 1), goes (-1), has loaded its font, could not, or says something else of itself: the layout measures the
@@ -3202,7 +3466,11 @@ pub const Set = struct {
         var room: std.heap.ArenaAllocator = .init(self.allocator);
         defer room.deinit();
         const names: ?[]const []const u8 = if (self.news.of_all) null else self.movedNames(document, room.allocator()) catch null;
-        if (names) |its| if (its.len == 0) return;
+        if (names) |its| if (its.len == 0) {
+            // A length may be made of the figures of a face that came without its font, which nobody asked for yet (`wantFigures`).
+            for (self.news.families.values()) |family| if (family.more > 0) return figures.moved(document);
+            return;
+        };
         self.fonts_version += 1;
         figures.moved(document);
         if (is_laid_out) _ = @import("layout_fonts.zig").moved(self, @import("../instance_bridge.zig").getNodeBase(document) orelse return, names);
@@ -3392,6 +3660,8 @@ pub const Set = struct {
         self.layout_fonts.deinit(self.allocator);
         self.news.deinit(self.allocator);
         self.named.deinit(self.allocator);
+        self.forgetWanted();
+        self.figures_wanted.deinit(self.allocator);
         self.members.deinit(self.allocator);
         self.ready.deinit(self.owner, self.ownerLive());
     }
@@ -3430,8 +3700,8 @@ pub const Set = struct {
         face.memberships.appendAssumeCapacity(InstanceLink.to(self.owner));
         self.forgetDescribed();
         if (face.status == .loading) self.faceStatusChanged(face);
-        // (One that was asked for, or that a script had the bytes of, no text asks for.)
-        if (face.status == .unloaded and !face.binary) self.othersMayBeNeeded(face);
+        // (One that was asked for by a text, or that a script had the bytes of, no text asks for.)
+        if (face.isNewToTexts()) self.othersMayBeNeeded(face);
         self.facesChanged();
         self.fontsMoved(face, face.getDescriptor("font-family"), 1);
     }
@@ -3551,6 +3821,33 @@ pub const Set = struct {
         self.reconciled = rules;
     }
 
+    /// The fonts that the document's rules bring with them, at an address that is their data, are there at once, and no other is asked for: a drawing that is a picture loads nothing (SVG 2, "secure
+    /// static mode"), and nobody waits for it. (A font that has more than one source has the first of these that is one.)
+    pub fn takeBrought(self: *Set) !void {
+        if (platform.capabilities.font_decoding == .unsupported) return;
+        try self.reconcile();
+        const hold = engine.holdTeardowns(self.realm);
+        defer hold.release();
+        for (self.members.items) |member| {
+            if (!member.face.isLive()) continue;
+            const face = hooks.fontFaceOf(member.face.instance) orelse continue;
+            if (face.status != .unloaded or face.retired) continue;
+            var sources = (try parseSources(self.allocator, face.getDescriptor("src"))) orelse continue;
+            defer sources.deinit();
+            for (sources.items) |*source| {
+                const address = std.mem.trim(u8, source.value, " \t\n\r\x0C");
+                if (source.kind != .url or !std.ascii.startsWithIgnoreCase(address, "data:")) continue;
+                var read = (fetch.algorithms.processDataUrl(self.allocator, address) catch continue) orelse continue;
+                defer read.deinit();
+                var font: ?*LoadedFont = null;
+                defer if (font) |its| its.release();
+                if (try readFontData(self.allocator, read.body, "", &font) != .valid) continue;
+                try face.succeed(font);
+                break;
+            }
+        }
+    }
+
     /// The @font-face rules that a document's own sheets have, each once and held, in the order of the sheets.
     const RuleGathering = struct {
         allocator: Allocator,
@@ -3596,10 +3893,7 @@ pub const Set = struct {
     }
     fn faceStatusChanged(self: *Set, face: *Face) void {
         const index = self.indexOf(face.owner) orelse return;
-        if (face.status == .failure) {
-            // Whoever has it in hand gives it back to nobody.
-            if (self.described) |kept| kept.noteFailed(face.owner) else self.faces_version += 1;
-        }
+        if (face.status == .failure) self.noteOut(face);
         const had_loading = self.anyLoading();
         self.members.items[index].state = switch (face.status) {
             .unloaded => .idle,
@@ -3613,7 +3907,6 @@ pub const Set = struct {
             if (self.ready.fulfilled) {
                 self.ready.deinit(self.owner, true);
                 self.ready = .{ .slot = .{ .name = "FontFaceSet:ready" } };
-                self.ready.ensure(self.owner) catch {};
             }
             self.queueEvent(.loading);
         }
@@ -3624,6 +3917,18 @@ pub const Set = struct {
         }
         if (!self.anyLoading()) self.facesChanged();
     }
+    fn noteOut(self: *Set, face: *const Face) void {
+        // Whoever has it in hand gives it back to nobody.
+        if (self.described) |kept| kept.noteFailed(face.owner) else self.faces_version += 1;
+    }
+
+    /// The failure period of `face` has begun: the texts have another face of its family, or the next family, which may have been asked for by nobody.
+    fn faceIsOut(self: *Set, face: *const Face) void {
+        self.noteOut(face);
+        self.othersMayBeNeeded(face);
+        self.environmentChanged();
+    }
+
     /// The document may have become busy with its fonts again: its style sheets,
     /// its styles. A worker's set has no document. The next frame says when it is
     /// not (`environmentReady`), and looks at no text for it (`othersMayBeNeeded`).
@@ -3634,7 +3939,7 @@ pub const Set = struct {
         const resources = self.resourcesOf(document) orelse return;
         resources.set_waits = true;
         resources.pending = true;
-        @import("../window_documents.zig").requestRendering(document);
+        window_documents.requestRendering(document);
     }
 
     /// Some text may need a face that nobody has asked for: the set has others than it had, or one of them could not be had. (One that has loaded is asked for
@@ -3695,7 +4000,7 @@ pub const Set = struct {
         self.environment_pending = false;
         const was_loading = self.status == .loading;
         self.status = .loaded;
-        self.ready.settle(self.owner, .{ .instance = self.owner }, false) catch return;
+        self.ready.fulfill(self.owner) catch return;
         if (was_loading) self.queueEvent(.done);
     }
     fn queueEvent(self: *Set, kind: EventTask.Kind) void {
@@ -3763,6 +4068,9 @@ pub const Set = struct {
         }
     };
     fn fire(self: *Set, name: []const u8, candidates: []const InstanceLink) void {
+        // Nobody listens in a realm that waits for its context: a set of fonts has no
+        // handlers in the markup.
+        if (self.realm.waitsForEngine()) return;
         var members: std.ArrayList(*runtime.Instance) = .empty;
         defer members.deinit(self.allocator);
         for (candidates) |face| if (face.isLive() and self.indexOf(face.instance) != null) {

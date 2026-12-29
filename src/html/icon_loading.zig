@@ -485,19 +485,13 @@ fn queueRefreshTask(load: *IconLoad) void {
         load.releaseIfIdle();
         return;
     };
-    const pin = engine.retainValue(document.ctx, .{ .instance = document }) catch {
-        allocator.destroy(task);
-        load.allow_default_fallback = false;
-        load.releaseIfIdle();
-        return;
-    };
     task.* = .{
         .document = document,
         .generation = runtime.SlabAllocator.generationOf(document),
         .realm = document.ctx,
         .allocator = allocator,
-        .pin = pin,
     };
+    if (dom.instance_bridge.getNodeBase(document)) |base| task.pin.take(document, base);
     load.update_queued = true;
     loop.queueTask(.{
         .callback = &UpdateTask.run,
@@ -514,7 +508,7 @@ const UpdateTask = struct {
     generation: u64,
     realm: runtime.Context,
     allocator: std.mem.Allocator,
-    pin: engine.Owned,
+    pin: dom.node_holds.ReachableHold = .{},
 
     fn run(context: ?*anyopaque) void {
         const self: *@This() = @ptrCast(@alignCast(context orelse return));
@@ -587,19 +581,13 @@ fn queueDefaultFaviconTask(load: *IconLoad) void {
         load.releaseIfIdle();
         return;
     };
-    const pin = engine.retainValue(document.ctx, .{ .instance = document }) catch {
-        allocator.destroy(task);
-        load.default_state = .none;
-        load.releaseIfIdle();
-        return;
-    };
     task.* = .{
         .document = document,
         .generation = runtime.SlabAllocator.generationOf(document),
         .realm = document.ctx,
         .allocator = allocator,
-        .pin = pin,
     };
+    if (dom.instance_bridge.getNodeBase(document)) |base| task.pin.take(document, base);
     load.default_state = .task_queued;
     loop.queueTask(.{
         .callback = &DefaultFaviconTask.run,
@@ -616,7 +604,7 @@ const DefaultFaviconTask = struct {
     generation: u64,
     realm: runtime.Context,
     allocator: std.mem.Allocator,
-    pin: engine.Owned,
+    pin: dom.node_holds.ReachableHold = .{},
 
     fn run(context: ?*anyopaque) void {
         const self: *@This() = @ptrCast(@alignCast(context orelse return));

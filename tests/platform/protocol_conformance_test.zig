@@ -148,15 +148,21 @@ test "conformance: the bound platform matches every operation" {
     // (6.12: a write to a pipe that a stop can end; GitHub #1872); 294 since
     // compactStore (6.6: a store gives back the room of its log; GitHub #1902);
     // 295 since readTrustAnchorsAhead (6.7: macOS's roots before a handshake
-    // needs them; GitHub #1985); 296 since textGlyphs (6.9: the letters of a
-    // canvas's text; GitHub #717); 305 since a page's process is started,
-    // spoken to and ended (startPageProcess and the eight around it; GitHub
-    // #691); 306 since webSocketWaits (6.7: what a thread that sleeps on more
-    // than one connection waits for; GitHub #691); 309 since a page's process
+    // needs them; GitHub #1985); 296 since displayList (6.9: what there is to be
+    // seen of a page; GitHub #717); 297 since textGlyphs (6.9: the letters of a
+    // canvas's text; GitHub #717); 298 since printList (6.9: a page on sheets of
+    // paper; GitHub #717); 300 since openTypeFont and fallbackFont (the letters of
+    // a page's font and of the machine's; GitHub #717); 309 since a page's process
+    // is started, spoken to and ended (startPageProcess and the eight around it;
+    // GitHub #691); 310 since webSocketWaits (6.7: what a thread that sleeps on more
+    // than one connection waits for; GitHub #691); 313 since a page's process
     // may be a copy of another (6.13: copyPageProcess, waitForPageCopy,
-    // copyThisProcess); 310 since what the system allows says how many of them
-    // there may be (6.13: pageProcessRoom; GitHub #691).
-    try testing.expectEqual(@as(usize, 310), count);
+    // copyThisProcess); 314 since what the system allows says how many of them
+    // there may be (6.13: pageProcessRoom; GitHub #691); 316 since a browser
+    // holds its own program's file for them (6.13: holdOwnProgram,
+    // letOwnProgramGo; GitHub #691); 317 since stickyBoxes (6.9: the boxes that
+    // stick, for where they are at any scroll position; GitHub #2228).
+    try testing.expectEqual(@as(usize, 317), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {
@@ -955,6 +961,9 @@ test "every built-in platform lays out through the source it is handed: the HTML
         try testing.expectEqual(platform.Rect{ .x = 7 + sign * rects[0].x, .y = 4 + sign * rects[0].y, .width = 2 }, mapped);
     }
     try testing.expectEqual(@as(?platform.Rect, null), platform.adapter.mapRect(browser, document, .{ .id = 3 }, .{}, .into));
+    const sticky = try platform.adapter.stickyBoxes(browser, document, root, document, allocator);
+    defer allocator.free(sticky);
+    try testing.expectEqual(@as(usize, 0), sticky.len);
     const hits = try platform.adapter.hitTest(browser, document, .{ .x = 5, .y = 5 }, .pointer, allocator);
     defer allocator.free(hits);
     try testing.expectEqual(@as(usize, 1), hits.len);

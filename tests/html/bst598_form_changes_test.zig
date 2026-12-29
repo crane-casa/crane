@@ -12,6 +12,7 @@ const dom = @import("dom");
 const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
+const styles_oracle = @import("styles_oracle.zig");
 
 const a = std.testing.allocator;
 
@@ -329,8 +330,47 @@ test "a form hears of the controls that the parser gave it, which are not in it"
     try helpers.onFreshThread(givenAreStyled);
 }
 
-/// `step()` puts elements of forms into the page, takes them out, moves them or changes one. `holds()` compares every style with what it is once all are made
-/// anew. (Of 40 pages of radio buttons, Firefox 162 keeps no old style on any, and Chrome 160 on five.)
+/// The value of a text area is what is in it as long as nobody wrote another one, so its text and its children are a state of it: `:invalid` and `:placeholder-shown`
+/// of the area beside it, of what holds it (`:has()`), and of its form and its fieldset. Chrome 160, Firefox 162 and Safari 27.3 say the same. (GitHub #2247)
+const area =
+    \\const said = []; document.head.innerHTML = '<style>textarea:invalid + b { --a: 1 } div:has(:invalid) > i { --b: 1 } :placeholder-shown + b { --c: 1 } form:invalid { --d: 1 } fieldset:valid > u { --e: 1 }</style>';
+    \\document.body.innerHTML = '<form><fieldset><div><textarea required placeholder=p></textarea><b></b><i></i></div><u></u></fieldset></form>';
+    \\const [form, area, b, i, u] = ['form', 'textarea', 'b', 'i', 'u'].map((s) => document.querySelector(s));
+    \\const say = (what) => said.push(what + ': ' + [[b, '--a'], [i, '--b'], [b, '--c'], [form, '--d'], [u, '--e']].map(([e, n]) => getComputedStyle(e).getPropertyValue(n) || '0').join(' '));
+    \\say('no text'); area.append('v'); say('a text comes'); area.firstChild.data = ''; say('it is empty'); area.firstChild.appendData('w'); say('it is not'); area.firstChild.remove(); say('it goes');
+    \\area.textContent = 'v'; say('another one'); area.replaceChildren(); say('none'); area.defaultValue = 'v'; say('a default value'); area.innerHTML = ''; say('no markup');
+    \\area.append(document.createComment('v')); say('a comment'); area.append(document.createElement('s')); area.lastChild.append('v'); say('a text further in'); area.append('v'); say('one beside it');
+    \\area.value = ''; say('a value of its own'); area.lastChild.data = 'w'; say('its text again'); form.reset(); say('the form is reset');
+;
+
+const area_answers =
+    \\no text: 1 1 1 1 0
+    \\a text comes: 0 0 0 0 1
+    \\it is empty: 1 1 1 1 0
+    \\it is not: 0 0 0 0 1
+    \\it goes: 1 1 1 1 0
+    \\another one: 0 0 0 0 1
+    \\none: 1 1 1 1 0
+    \\a default value: 0 0 0 0 1
+    \\no markup: 1 1 1 1 0
+    \\a comment: 1 1 1 1 0
+    \\a text further in: 1 1 1 1 0
+    \\one beside it: 0 0 0 0 1
+    \\a value of its own: 1 1 1 1 0
+    \\its text again: 1 1 1 1 0
+    \\the form is reset: 0 0 0 0 1
+;
+
+fn areaIsStyled() !void {
+    try answersAre(area, area_answers);
+}
+
+test "a text area whose text is another one has another state, and so has what hangs on it" {
+    try helpers.onFreshThread(areaIsStyled);
+}
+
+/// `step()` puts elements of forms into the page, takes them out, moves them or changes one. (Of 40 pages of radio buttons, Firefox 162 keeps no old style on
+/// any, and Chrome 160 on five.)
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
     \\// A page of one kind of element, whose groups have several, and which has no rule but for the state that one of a group takes from another; or of all kinds.
@@ -356,10 +396,7 @@ const random_page =
     \\const some = () => { const own = about && next(4) ? all().filter((e) => e.localName === kind) : []; return one(own.length ? own : all()); };
     \\globalThis.step = () => { const e = some(), into = one([home(), one(roots), one(all()), one(all())]); try { switch (next(about ? 14 : 9)) { case 0: case 1: into.insertBefore(make(next(3)), one([null, into.firstChild])); break; case 2: case 3: e.remove(); break; case 4: case 5: into.insertBefore(e, one([null, into.firstChild])); break;
     \\  default: set(e); break; case 8: if (e.firstChild?.nodeType === 3) e.firstChild.data = one(['', 'v', 'w']); else e.append('t'); break; } } catch (x) { if (x.name !== 'HierarchyRequestError') throw x; } if (all().length < 12) home().append(make(3)); };
-    \\// A registered property reaches every style: each is made anew.
-    \\let n = 0;
-    \\globalThis.holds = () => { const kept = read(); const s = document.createElement('style'); s.textContent = `@property --n${n++} { syntax: '*'; inherits: false }`; document.head.append(s); const anew = read(); s.remove(); read(); const at = kept.findIndex((k, i) => k !== anew[i]); if (at < 0) return 'ok';
-    \\  const e = all()[at]; let path = ''; for (let u = e; u && u.nodeType !== 9; u = u.parentNode ?? u.host) path = (u.localName ?? '#') + (path ? '/' + path : ''); return `${path} ${e.outerHTML.slice(0, 200)}: ${kept[at]}, made anew ${anew[at]}; rules ${[document, ...roots].map((r) => r.querySelector('style').textContent).join(' | ')}`; }; read(); }
+    \\globalThis.rules = () => [document, ...roots].map((r) => r.querySelector('style').textContent).join(' | ') + '\n' + document.body.innerHTML; read(); }
 ;
 
 fn asMadeAnew() !void {
@@ -385,11 +422,13 @@ fn heldAgainstNew(kinds: []const []const u8) !void {
         defer a.free(script);
         try page.run(script);
         for (0..30) |round| {
-            errdefer std.debug.print("round {d}\n", .{round});
             try page.run("for (let i = 0; i < 2; i++) step();");
-            const said = try page.evaluate("holds()");
+            var what: [64]u8 = undefined;
+            if (try styles_oracle.staleStyles(page.browser.current_context.?.document_instance.?, &.{null}, &.{}, try std.fmt.bufPrint(&what, "a random page of seed {d}, round {d}", .{ seed, round })) == 0) continue;
+            const said = try page.evaluate("rules()");
             defer a.free(said);
-            try std.testing.expectEqualStrings("ok", said);
+            std.debug.print("its rules and its page: {s}\n", .{said});
+            return error.StaleStyle;
         }
     }
 }

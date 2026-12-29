@@ -238,6 +238,8 @@ pub const InternalState = struct {
     dirty_checkedness: bool = false,
     /// The indeterminate IDL attribute's state.
     indeterminate: bool = false,
+    /// Its type was password once: what it holds is one, though a page's "show" button has made it a text field since. No history keeps it.
+    was_password: bool = false,
     /// What the legacy-pre-activation behaviour saved for the
     /// legacy-canceled-activation behaviour (`Rest.saved_checked_radio` too).
     saved_checkedness: bool = false,
@@ -683,7 +685,7 @@ pub fn installHooks() void {
         .legacy_pre_activation = &legacyPreActivation,
         .legacy_canceled_activation = &legacyCanceledActivation,
     });
-    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .parts_caret = &partsCaret, .stepped_value = &steppedValue, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations, .selected_coordinate = &selectedCoordinate });
+    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .own = &ownHeld, .parts_caret = &partsCaret, .stepped_value = &steppedValue, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations, .selected_coordinate = &selectedCoordinate });
     // An input removed from its tree while script held no wrapper of it is
     // an orphan nothing deinits: the states no deinit reached free their
     // value, editor text and custom validity at their Browser's end
@@ -691,7 +693,7 @@ pub fn installHooks() void {
     // where an engine traces it, is the collector's.
     dom.orphan_states.installRegistrySweep(Own);
     dom.orphan_states.installRegistrySweep(ImageButtons);
-    dom.image_sources.installImageButton(&pictureSize, &insteadOfPicture);
+    dom.image_sources.installImageButton(&pictureOf, &insteadOfPicture);
     dom.document_fetches.install(.{ .discard = discardImageRealm, .prepare_abort = prepareImageAbort, .abort = abortImageDocument });
 }
 
@@ -729,6 +731,7 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
     target.checkedness = source.checkedness;
     target.dirty_checkedness = source.dirty_checkedness;
     target.indeterminate = source.indeterminate;
+    target.was_password = source.was_password;
     return true;
 }
 
@@ -812,7 +815,10 @@ fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?
         const now = InputType.fromAttribute(value);
         if (previous != now) typeChangeSteps(instance, previous, now);
     } else if (name == .src) {
-        if (typeOf(instance) == .image) updateImageResource(instance, value, true);
+        // The parser gives an element all of its attributes and tells of each then: with `type` before it, this one was read for that already. (While a button
+        // has none, none is recorded.)
+        const is_read = old_value == null and value != null and if (imageOf(instance)) |image| (if (image.src) |src| std.mem.eql(u8, src, value.?) else false) else false;
+        if (typeOf(instance) == .image and !is_read) updateImageResource(instance, value, true);
     } else if (name == .multiple) {
         // HTML 4.10.5.1.5: setting or removing multiple runs the Email
         // state's value sanitization algorithm. A clean value is derived
@@ -871,6 +877,10 @@ fn sanitizeOwn(instance: *runtime.Instance, now: InputType) void {
 
 /// § 4.10.5 "When an input element's type attribute changes state".
 fn typeChangeSteps(instance: *runtime.Instance, previous: InputType, now: InputType) void {
+    // Crane's own note (`InternalState.was_password`), also of an empty one: it may be typed after it was made visible.
+    if (previous == .password) if (getInternal(instance)) |made| {
+        made.was_password = true;
+    };
     const internal = madeState(instance) orelse {
         // An untouched input has no value, edit, files, checkedness or selection for the steps to change. What is left: the
         // image a button of that state shows, and step 2's note that the value was taken from the attribute.
@@ -1033,9 +1043,9 @@ fn pictureChanged(instance: *runtime.Instance) void {
 }
 
 /// How large the picture of an image button is (dom.image_sources), once there is one.
-fn pictureSize(instance: *runtime.Instance) ?dom.image_sources.Picture {
+fn pictureOf(instance: *runtime.Instance) ?*const dom.style.engine.available_images.Image {
     if (typeOf(instance) != .image) return null;
-    return .of((loaderOf(instance) orelse return null).image orelse return null);
+    return (loaderOf(instance) orelse return null).image;
 }
 
 /// What stands in its place where there is none: "a button whose content is the element's alternative text" (HTML 15.4.2), but while the
@@ -1321,6 +1331,19 @@ fn setUserValidity(instance: *runtime.Instance, value: bool) !void {
         internal.user_validity = value;
         dom.style.dynamicStateChanged(instance);
     }
+}
+
+/// dom.form_controls: the dirty value flag, or for what is checked the dirty checkedness flag; and who set it.
+fn ownHeld(instance: *runtime.Instance) dom.form_controls.Own {
+    const internal = madeState(instance) orelse return .{};
+    return .{
+        .is_set = switch (typeOf(instance)) {
+            .checkbox, .radio => internal.dirty_checkedness,
+            else => internal.value != null,
+        },
+        .by_user = internal.user_validity or internal.restNow().editor_text != null,
+        .is_secret = internal.was_password or typeOf(instance) == .password,
+    };
 }
 
 /// dom.form_controls: "The reset algorithm for input elements is to set the
@@ -2454,14 +2477,14 @@ fn imageDimension(instance: *runtime.Instance, comptime side: enum { width, heig
     if (typeOf(instance) != .image) return 0;
     // 1. "If the element is being rendered": the size of its content box, the renderer's.
     if (@import("html").layout_reads.contentBox(instance)) |box| {
-        const value = @field(box.content, @tagName(side));
+        const value = @field(box.content, @tagName(side)) / @import("dom").zoom.used(instance);
         return if (value > 0) std.math.lossyCast(u32, @round(value)) else 0;
     }
     // 2. Its attribute, parsed "using the rules for parsing non-negative integers".
     if (borrowedAttribute(instance, @tagName(side))) |text| if (reflection.parseNonNegativeInteger(text)) |parsed| return @intCast(@min(parsed, std.math.maxInt(u32)));
     // 3 and 4. Its natural size, and 0 with no image.
-    const picture = pictureSize(instance) orelse return 0;
-    return @intFromFloat(@field(picture, @tagName(side)));
+    const picture = pictureOf(instance) orelse return 0;
+    return @field(picture, @tagName(side));
 }
 
 /// Getter for list

@@ -8,8 +8,10 @@
 //! so it holds nodes by plain pointer only for that extent (src/AGENTS.md,
 //! "DOM lifetime"). With no DevTools session asking, none is ever built.
 //!
-//! Blink's rules are reproduced, not copied (Chromium tag 157.0.8103.78,
-//! BSD-3; each function cites the one it follows):
+//! The rules follow Blink's function by function (third_party/blink/renderer/
+//! modules/accessibility/ax_node_object.cc and ax_object.cc, and ui/
+//! accessibility/ax_role_properties.cc, at 157.0.8103.78; BSD-3-Clause,
+//! changed: THIRD_PARTY_NOTICES.md; each function cites the one it follows):
 //! - which nodes get an object (AXObjectCacheImpl DetermineAXObjectType,
 //!   IsLayoutTextRelevantForAccessibility, CanIgnoreSpace,
 //!   IsRelevantPseudoElement, IsSubtreePrunedForAccessibility);
@@ -25,9 +27,8 @@
 //! Crane has no layout. "Has a layout object" is answered from the cascade:
 //! an element has a box when it and its flat-tree ancestors are rendered and
 //! its display is not contents (style.engine.isBeingRendered); a Text has one
-//! when its parent renders children and Blink's layout tree builder would make
-//! one (the white-space rules of Text::TextLayoutObjectIsNeeded). None of it
-//! is geometry. Where a rule needs geometry (a scrollable container, a 1x1
+//! when its parent renders children and it has more than white space that
+//! collapses away (CSS Text 3, 4.1). None of it is geometry. Where a rule needs geometry (a scrollable container, a 1x1
 //! canvas) Crane answers as for content that is not, and says so there.
 //!
 //! The accessible name stays dom/accessibility.zig's AccName implementation,
@@ -41,6 +42,7 @@ const address_map = @import("infra").address_map;
 const a11y = @import("accessibility.zig");
 const roles = @import("accessibility_roles.zig");
 const data = @import("element_data.zig");
+const character_data = @import("character_data.zig");
 const bridge = @import("instance_bridge.zig");
 const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
@@ -2865,7 +2867,7 @@ fn relatedList(tree: *Tree, dom: *Instance, comptime name: []const u8, allow_ign
 /// character boundary.
 fn objectUrl(tree: *Tree, dom: *Instance, role: Role) !?[]const u8 {
     const url = if (role == .Link)
-        try linkUrl(tree, dom)
+        try linkUrl(tree.arena, dom)
     else if (role == .Image and dom.stateAs(interfaces.HTMLImageElement.State) != null)
         try imageUrl(tree, dom)
     else if (isImageButton(dom))
@@ -2910,12 +2912,13 @@ fn inputImageUrl(tree: *Tree, dom: *Instance) !?[]const u8 {
     return try tree.arena.dupe(u8, src);
 }
 
-fn linkUrl(tree: *Tree, dom: *Instance) !?[]const u8 {
+/// Where `dom`, an `a` or an `area` element, leads to, if it does: in `arena`.
+pub fn linkUrl(arena: Allocator, dom: *Instance) !?[]const u8 {
     // An SVG link: SVGAElement::HrefURL, href else xlink:href, stripped of
     // HTML white space and completed against the document.
     if (isSvg(dom)) {
         const raw = attribute(dom, "href") orelse xlinkHref(dom) orelse return null;
-        const url = (try @import("encoding_parse.zig").encodingParseAndSerializeWithAllocator(tree.arena, dom, std.mem.trim(u8, raw, spaces))) orelse return null;
+        const url = (try @import("encoding_parse.zig").encodingParseAndSerializeWithAllocator(arena, dom, std.mem.trim(u8, raw, spaces))) orelse return null;
         return if (absoluteUrl(url)) url else null;
     }
     if (dom.stateAs(interfaces.HTMLAnchorElement.State) == null) return null;
@@ -2924,7 +2927,7 @@ fn linkUrl(tree: *Tree, dom: *Instance) !?[]const u8 {
     // HrefURL: an href that does not parse against the base (a path on a
     // data: URL) is no URL - the getter then answers the attribute as is.
     if (href.len == 0 or !absoluteUrl(href)) return null;
-    return try tree.arena.dupe(u8, href);
+    return try arena.dupe(u8, href);
 }
 
 /// The length of an attribute's value, 0 when it is absent.
@@ -3062,52 +3065,110 @@ fn isPositioned(element: *Instance) !bool {
     return computed.keyword(.position) != .static;
 }
 
-/// Text::TextLayoutObjectIsNeeded for white space (with
-/// CanHaveWhitespaceChildren): table parts, flex and grid containers take
-/// none unless it follows text that does not end in white space; preserved
-/// breaks always make one; otherwise one follows inline content that is not
-/// a <br> or text ending in white space, or starts an inline parent.
+/// Whether white space `text` in `parent_element` has a place in the tree; asked once for each text.
 fn whitespaceNeedsLayout(tree: *Tree, text: *Instance, parent_element: *Instance) bool {
     if (tree.whitespace_layout.get(text)) |known| return known;
-    const result = whitespaceNeedsLayoutOnce(tree, text, parent_element);
+    const result = separates(text, parent_element);
     tree.whitespace_layout.put(tree.arena, text, result) catch {};
     return result;
 }
 
-fn whitespaceNeedsLayoutOnce(tree: *Tree, text: *Instance, parent_element: *Instance) bool {
-    const prev = previousInFlow(tree, text);
-    if (!canHaveWhitespaceChildren(parent_element)) {
-        const p = prev orelse return false;
-        if (!isText(p)) return false;
-        return preservesBreaks(parent_element) or !endsWithWhitespace(p);
+/// Whether `text`, white space alone in `parent_element`, is there where the page is shown: it separates two things on a line, or is kept as it is written.
+///
+/// Written from CSS Text 3, 4.1.1 and 4.1.2, and from what each kind of container says of such a text. By the tree and not by the layout, whose lines take
+/// a space away at which they are broken: the two words that it is between are two all the same. One at the end of a block is still said here; who
+/// writes the names and the lines drops it (`canKeepSpace`).
+fn separates(text: *Instance, parent_element: *Instance) bool {
+    // Between the items of a flex or a grid container (CSS Flexbox 4: "instead not rendered"), and the parts of a table (CSS 2, 17.2.1), kept or not.
+    var around = parent_element;
+    while (isDisplayContentsElement(around)) around = a11y.parent(around) orelse return false;
+    if (!holdsLines(around)) return false;
+    // It does not collapse, or a line feed in it is a line's end.
+    if (preservesWhiteSpace(parent_element)) return true;
+    if (preservesNewlines(parent_element) and hasLineFeed(text)) return true;
+    // "A sequence of collapsible spaces at the beginning of a line is removed", and "any collapsible space immediately following another collapsible space"
+    // is, "even one outside the boundary of the inline containing that space". So: what is before it on its line?
+    var at = bridge.getNodeBase(text) orelse return false;
+    while (true) {
+        var before = at.previousSibling() orelse {
+            // Nothing in here. An inline box is on a line of what is around it; in any other the line begins.
+            const parent_node = at.parent_node orelse return false;
+            const element = a11y.instance(parent_node) orelse return false;
+            if (parent_node.node_type != NodeBase.ELEMENT_NODE or onLine(element) != .open) return false;
+            at = parent_node;
+            continue;
+        };
+        // The last thing in it, where its contents are on the line.
+        while (before.node_type == NodeBase.ELEMENT_NODE and onLine(a11y.instance(before) orelse return false) == .open) before = before.lastChild() orelse break;
+        at = before;
+        const node = a11y.instance(before) orelse continue;
+        if (isText(node)) {
+            const data_before = character_data.dataOf(node) orelse continue;
+            if (data_before.len == 0) continue;
+            const holder = a11y.parent(node) orelse return false;
+            const last = data_before[data_before.len - 1];
+            if (preservesWhiteSpace(holder)) return last != '\n';
+            // White space that went for the same reason is as good as white space that is there: this one goes too.
+            return std.mem.indexOfScalar(u8, spaces, last) == null;
+        }
+        if (before.node_type == NodeBase.ELEMENT_NODE) switch (onLine(node)) {
+            .thing => return true,
+            .edge => return false,
+            .nothing, .open => {},
+        };
     }
-    if (preservesBreaks(parent_element)) return true;
-    const p = prev orelse return isInlineLevel(parent_element) and !isDisplayContentsElement(parent_element);
-    if (isText(p)) return !endsWithWhitespace(p);
-    return isInlineLevel(p) and !(isHtml(p) and eq(localName(p), "br"));
 }
 
-fn canHaveWhitespaceChildren(element: *Instance) bool {
-    const computed_hold = (style.computedStyle(element, null) catch return true) orelse return true;
+/// What an element is to the line that it stands in.
+const OnLine = enum {
+    /// It has no box, or is out of the flow.
+    nothing,
+    /// An inline box, or no box of its own: what is in it is on the line.
+    open,
+    /// One thing on the line: an image, a control, an inline block.
+    thing,
+    /// The line is over: a block, or a line break.
+    edge,
+};
+
+fn onLine(element: *Instance) OnLine {
+    const computed_hold = (style.computedStyle(element, null) catch return .nothing) orelse return .nothing;
     defer computed_hold.release();
     const computed = computed_hold.style;
     const display = computed.display();
-    if (display.box == .internal) switch (display.internal) {
-        .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => return false,
-        else => {},
+    if (display.box == .none or (isSvg(element) and !svgRenders(element))) return .nothing;
+    if (display.box == .contents) return .open;
+    if (isOutOfFlow(computed)) return .nothing;
+    if (isHtml(element) and eq(localName(element), "br")) return .edge;
+    if (display.box == .internal) return switch (display.internal) {
+        .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .open,
+        else => .edge,
     };
-    if (display.box == .normal and (display.inner == .table or display.inner == .flex or display.inner == .grid)) return false;
-    return !isSvg(element) or eq(localName(element), "text");
+    if (display.outer != .inline_) return .edge;
+    if (display.inner != .flow and display.inner != .ruby) return .thing;
+    return if (rendersChildren(element) and !(isSvg(element) and eq(localName(element), "svg"))) .open else .thing;
 }
 
-fn preservesBreaks(element: *Instance) bool {
+/// Whether text in `element`, which has a box, is on lines: not among items or the parts of a table.
+fn holdsLines(element: *Instance) bool {
     const computed_hold = (style.computedStyle(element, null) catch return false) orelse return false;
     defer computed_hold.release();
-    const computed = computed_hold.style;
-    return switch (computed.keyword(.white_space_collapse)) {
-        .preserve, .preserve_breaks, .break_spaces => true,
-        else => false,
+    const display = computed_hold.style.display();
+    return switch (display.box) {
+        .none, .contents => false,
+        .normal => switch (display.inner) {
+            .flow, .flow_root, .ruby, .math => true,
+            .flex, .grid, .table => false,
+        },
+        .internal => switch (display.internal) {
+            .table_cell, .table_caption, .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => true,
+            .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => false,
+        },
     };
+}
+
+fn hasLineFeed(text: *Instance) bool {
+    return std.mem.indexOfScalar(u8, character_data.dataOf(text) orelse return false, '\n') != null;
 }
 
 fn isWhitespaceText(text: *Instance) bool {
@@ -3122,41 +3183,6 @@ fn endsWithWhitespace(text: *Instance) bool {
     const bytes = value.asSlice();
     if (bytes.len == 0) return false;
     return std.mem.indexOfScalar(u8, spaces, bytes[bytes.len - 1]) != null;
-}
-
-/// The previous in-flow sibling with a layout object: an element with a
-/// box that is not out of flow, a display: contents element, or a text
-/// that has a LayoutText (white space that made none is skipped).
-fn previousInFlow(tree: *Tree, n: *Instance) ?*Instance {
-    var at = (bridge.getNodeBase(n) orelse return null).previousSibling();
-    var depth: usize = 0;
-    while (at) |current| : (at = current.previousSibling()) {
-        const s = a11y.instance(current) orelse continue;
-        if (current.node_type == NodeBase.ELEMENT_NODE) {
-            if (isDisplayContents(s) catch false) return s;
-            if (!(hasBox(s) catch false)) continue;
-            if (outOfFlow(s)) continue;
-            return s;
-        } else if (current.node_type == NodeBase.TEXT_NODE or current.node_type == NodeBase.CDATA_SECTION_NODE) {
-            var value = interfaces.CharacterData.get_data(s) catch continue;
-            defer value.deinit(s.ctx.allocator);
-            const bytes = value.asSlice();
-            if (bytes.len == 0) continue;
-            if (std.mem.trim(u8, bytes, spaces).len != 0) return s;
-            // White space: in flow only if it made a LayoutText itself.
-            depth += 1;
-            if (depth > 8) return null;
-            const p = a11y.parent(s) orelse return null;
-            if (whitespaceNeedsLayout(tree, s, p)) return s;
-        }
-    }
-    return null;
-}
-
-fn outOfFlow(element: *Instance) bool {
-    const computed_hold = (style.computedStyle(element, null) catch return false) orelse return false;
-    defer computed_hold.release();
-    return isOutOfFlow(computed_hold.style);
 }
 
 /// It floats, or is placed by its containing block.

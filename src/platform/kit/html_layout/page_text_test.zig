@@ -3,6 +3,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const test_tree = @import("test_tree.zig");
+const page_text = @import("page_text.zig");
 const Fixture = @import("incremental_test.zig").Fixture;
 
 const testing = std.testing;
@@ -301,6 +302,22 @@ test "a line break that a text begins with ends the line of what stands before i
     }
 }
 
+test "a line break behind larger letters stands on their baseline, as high as its own" {
+    var f = try open();
+    defer f.deinit();
+    var style = blockOf(300);
+    style.white_space_collapse = .preserve;
+    const box = try f.tree.element(3, "div", style);
+    var large = spanOf(style);
+    large.font_size = 30;
+    const before = try f.tree.text(try f.tree.element(box, "b", large), "ab");
+    const behind = try f.tree.text(box, "\ncd");
+    try f.start();
+    // (Ahem: 24 px of the larger letters are over the baseline, and 8 of the others.)
+    const caret = (try of(&f, behind, 0)).caret;
+    try testing.expectEqual([3]f64{ 60, (try of(&f, before, 0)).caret.y + 16, 10 }, [3]f64{ caret.x, caret.y, caret.height });
+}
+
 test "a line break that comes behind spaces which collapse ends the line of what stands before it too" {
     var f = try open();
     defer f.deinit();
@@ -359,6 +376,47 @@ test "the space before a letter that is not shown is one with the space that the
     };
 }
 
+test "the space that a text begins with is there behind an image whose margin takes back some of its room" {
+    var f = try open();
+    defer f.deinit();
+    const style = blockOf(300);
+    const box = try f.tree.element(3, "div", style);
+    var over = spanOf(style);
+    over.margin[1] = LayoutLength.fixed(-10);
+    const image = try f.tree.element(box, "img", over);
+    f.tree.setNatural(image, .{ .has_width = true, .width = 40, .has_height = true, .height = 20 });
+    const behind = try f.tree.text(box, " cd");
+    try f.start();
+    for ([_]f64{ 30, 40, 50, 60 }, 0..) |x, letter| try testing.expectEqual(x, (try of(&f, behind, letter)).caret.x);
+}
+
+test "the lines of a control are in the order that they are read in: a part for all that goes the same way" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const Part = struct { u32, u32, f64, f64, u8 };
+    const Row = struct { []const u8, platform.LayoutStyle.Direction, platform.LayoutStyle.UnicodeBidi, []const Part };
+    for ([_]Row{
+        .{ "ab cd", .ltr, .normal, &.{.{ 0, 5, 0, 50, 0 }} },
+        // Digits and signs alone, from right to left: "@", "123" and "!".
+        .{ "!123@", .rtl, .normal, &.{ .{ 4, 5, 0, 10, 1 }, .{ 1, 4, 10, 40, 2 }, .{ 0, 1, 40, 50, 1 } } },
+        // By the first letter of each paragraph, and one of signs alone is from left to right.
+        .{ "...!", .rtl, .plaintext, &.{.{ 0, 4, 0, 40, 0 }} },
+        .{ "a \u{5D0}\u{5D1}", .ltr, .normal, &.{ .{ 0, 2, 0, 20, 0 }, .{ 2, 6, 20, 40, 1 } } },
+        .{ "\u{5D0}\u{5D1} a", .ltr, .plaintext, &.{ .{ 5, 6, 0, 10, 2 }, .{ 0, 5, 10, 40, 1 } } },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var style = blockOf(300);
+        style.direction = row[1];
+        style.unicode_bidi = row[2];
+        // utf-8: a literal of the test
+        const letters: f64 = @floatFromInt(try std.unicode.utf8CountCodepoints(row[0]));
+        const lines = [_]page_text.Line{.{ .first = 0, .last = @intCast(row[0].len), .left = 0, .right = 10 * letters, .top = 0, .height = 10, .baseline = 8 }};
+        const parts = try page_text.bothWays(.same(row[0]), &style, &lines, arena.allocator());
+        try testing.expectEqual(row[3].len, parts.len);
+        for (row[3], parts) |want, part| try testing.expectEqual(want, Part{ part.first, part.last, part.left, part.right, part.level });
+    }
+}
+
 test "a line that begins farther to the right than the one before it ends is a line of its own" {
     var f = try open();
     defer f.deinit();
@@ -379,6 +437,121 @@ test "a line that begins farther to the right than the one before it ends is a l
     try testing.expectEqual(Found{ text, 6 }, try at(&f, box, 99, first.y + 5));
     try testing.expectEqual(Found{ image, 0 }, try at(&f, box, 86, first.y + 25));
     try testing.expectEqual(Found{ image, 0 }, try at(&f, box, 0, first.y + 25));
+}
+
+test "a justified line goes from side to side, but for the last one and one that a line break ends" {
+    var f = try open();
+    defer f.deinit();
+    var style = blockOf(100);
+    style.text_align = .justify;
+    const box = try f.tree.element(3, "div", style);
+    // "aa bb cc", 80 px of 100: each space has 10 more.
+    const text = try f.tree.text(box, "aa bb cc dd ee");
+    // The same with an inline box in the middle, whose own space is one of them.
+    const other = try f.tree.element(3, "div", style);
+    const before = try f.tree.text(other, "aa ");
+    const inner = try f.tree.element(other, "b", spanOf(style));
+    const within = try f.tree.text(inner, "b b");
+    const behind = try f.tree.text(other, " c dd ee");
+    // The first line fills its box, the second one is before a line break, and one word alone stands where it does.
+    style.white_space_collapse = .preserve;
+    const broken = try f.tree.element(3, "div", style);
+    const lines = try f.tree.text(broken, "aaaaa bbbb cc cc\ndddddddd eeeeee");
+    try f.start();
+    for ([_]struct { u64, usize, f64 }{
+        .{ text, 0, 0 },    .{ text, 2, 20 },                     .{ text, 3, 40 },                                .{ text, 6, 80 },   .{ text, 7, 90 },  .{ text, 9, 0 },   .{ text, 12, 30 },
+        // "aa b b c", with 20 for three spaces.
+        .{ before, 1, 10 }, .{ within, 0, 20 + 10 + 20.0 / 3.0 }, .{ within, 2, 40 + 2 * (10 + 20.0 / 3.0) - 10 }, .{ behind, 1, 90 }, .{ behind, 3, 0 }, .{ lines, 6, 60 }, .{ lines, 11, 0 },
+        .{ lines, 14, 30 }, .{ lines, 17, 0 },
+    }) |row| {
+        errdefer std.debug.print("{d} of {d}\n", .{ row[1], row[0] });
+        const place = try of(&f, row[0], row[1]);
+        try testing.expectApproxEqAbs(row[2], place.caret.x, 1e-3);
+        try testing.expectEqual(row[1], (try at(&f, if (row[0] == text) box else if (row[0] == lines) broken else other, place.caret.x + 1, place.caret.y + 5))[1]);
+    }
+    const rects = try f.layout.textRects(TestTree.document, .{ .id = text }, 0, 8, testing.allocator);
+    defer testing.allocator.free(rects);
+    try testing.expectEqualSlices(platform.Rect, &.{.{ .x = 0, .y = 5, .width = 100, .height = 10 }}, rects);
+}
+
+test "text-wrap-style: with balance the lines are as long as one another, with pretty the last one is no word alone (CSS Text 4 5.3)" {
+    const Row = struct { width: f64, text: []const u8, auto: []const u8, balance: []const u8, pretty: []const u8, indent: f64 = 0, float: f64 = 0 };
+    for ([_]Row{
+        // One line more is never made, and one that is alone stays as it is.
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd", .auto = "aaaa bbbb cccc dddd", .balance = "aaaa bbbb cccc dddd", .pretty = "aaaa bbbb cccc dddd" },
+        // The last one is as long as a third of the room with `pretty`, and no longer than it needs to be.
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd ee", .auto = "aaaa bbbb cccc dddd|ee", .balance = "aaaa bbbb|cccc dddd ee", .pretty = "aaaa bbbb cccc|dddd ee" },
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd eeee ff", .auto = "aaaa bbbb cccc dddd|eeee ff", .balance = "aaaa bbbb cccc|dddd eeee ff", .pretty = "aaaa bbbb cccc dddd|eeee ff" },
+        // What is gone from the last line but one is not missed two lines above.
+        .{ .width = 100, .text = "aaaa bbbb cccc dddd eeee ffff g", .auto = "aaaa bbbb|cccc dddd|eeee ffff|g", .balance = "aaaa bbbb|cccc dddd|eeee ffff|g", .pretty = "aaaa bbbb|cccc dddd|eeee|ffff g" },
+        // A word that has no room of its own is no reason for another line.
+        .{ .width = 100, .text = "aaaaaaaaaaaaaa bb cc dd ee", .auto = "aaaaaaaaaaaaaa|bb cc dd|ee", .balance = "aaaaaaaaaaaaaa|bb cc|dd ee", .pretty = "aaaaaaaaaaaaaa|bb cc|dd ee" },
+        // The first line begins behind its indent.
+        .{ .width = 100, .indent = 40, .text = "aa bb cc dd ee ff", .auto = "aa bb|cc dd ee|ff", .balance = "aa|bb cc dd|ee ff", .pretty = "aa|bb cc dd|ee ff" },
+        // The last paragraph is one line, which `pretty` leaves.
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd\nee", .auto = "aaaa bbbb cccc dddd|ee", .balance = "aaaa bbbb cccc dddd|ee", .pretty = "aaaa bbbb cccc dddd|ee" },
+        .{ .width = 200, .text = "aaaa bbbb cccc dddd e\nff", .auto = "aaaa bbbb cccc dddd|e|ff", .balance = "aaaa bbbb|cccc dddd e|ff", .pretty = "aaaa bbbb cccc dddd|e|ff" },
+        // Beside a float, two lines high, there is less room than below it: the lines are as much shorter as it takes (Chrome 160, Firefox 162).
+        .{ .width = 235, .float = 70, .text = "abc de fg hij klm nop qrst uvw xyz!", .auto = "abc de fg hij|klm nop qrst uvw|xyz!", .balance = "abc de fg|hij klm|nop qrst uvw xyz!", .pretty = "abc de fg hij|klm nop qrst|uvw xyz!" },
+    }) |row| inline for (.{ "auto", "balance", "pretty" }) |name| {
+        errdefer std.debug.print("{s} of \"{s}\"\n", .{ name, row.text });
+        var f = try open();
+        defer f.deinit();
+        var style = blockOf(row.width);
+        style.text_wrap_style = @field(LayoutStyle.TextWrapStyle, name);
+        style.white_space_collapse = .preserve_breaks;
+        style.text_indent = LayoutLength.fixed(row.indent);
+        style.text_align = .right;
+        const box = try f.tree.element(3, "div", style);
+        if (row.float != 0) {
+            var beside = blockOf(row.float);
+            beside.height = LayoutLength.fixed(40);
+            beside.float = .left;
+            _ = try f.tree.element(box, "div", beside);
+        }
+        const text = try f.tree.text(box, row.text);
+        try f.start();
+        var found: std.ArrayList(u8) = .empty;
+        defer found.deinit(testing.allocator);
+        try found.appendSlice(testing.allocator, row.text);
+        // Where a letter begins a line, what is before it was the end of one.
+        var above = (try of(&f, text, 0)).caret.y;
+        for (row.text, 0..) |character, i| if (character != ' ' and character != '\n') {
+            const caret = (try of(&f, text, i)).caret;
+            if (caret.y != above) found.items[i - 1] = '|';
+            above = caret.y;
+        };
+        try testing.expectEqualStrings(@field(row, name), found.items);
+        // Every line ends at the side of the block, and not where its choice was made.
+        try testing.expectEqual(row.width, (try of(&f, text, row.text.len)).caret.x);
+    };
+}
+
+test "the last line of a block stands where text-align-last has it, and one that a line break ends" {
+    const Last = LayoutStyle.TextAlignLast;
+    // "aa bb" behind "cccccccc", in 100 px: where the first a is, and the first b, with `text-align: justify`; and where the first a is with `center`.
+    for ([_]struct { Last, f64, f64, f64 }{
+        .{ .auto, 0, 30, 25 }, .{ .start, 0, 30, 0 }, .{ .end, 50, 80, 50 }, .{ .left, 0, 30, 0 }, .{ .right, 50, 80, 50 }, .{ .center, 25, 55, 25 }, .{ .justify, 0, 80, 0 },
+    }) |row| for ([_]LayoutStyle.TextAlign{ .justify, .center }) |all| {
+        errdefer std.debug.print("{t} and {t}\n", .{ all, row[0] });
+        var f = try open();
+        defer f.deinit();
+        var style = blockOf(100);
+        style.text_align = all;
+        style.text_align_last = row[0];
+        style.white_space_collapse = .preserve_breaks;
+        const box = try f.tree.element(3, "div", style);
+        const text = try f.tree.text(box, "cccccccc aa bb\naa bb");
+        // (Beside a block the lines are in a box without a node.)
+        if (row[1] != 0) _ = try f.tree.element(box, "div", blockOf(10));
+        try f.start();
+        for ([_]usize{ 9, 15 }) |first| {
+            try testing.expectEqual(if (all == .justify) row[1] else row[3], (try of(&f, text, first)).caret.x);
+            if (all == .justify) try testing.expectEqual(row[2], (try of(&f, text, first + 3)).caret.x);
+        }
+        // The first line is as the others are.
+        try testing.expectEqual(if (all == .justify) @as(f64, 0) else 10, (try of(&f, text, 0)).caret.x);
+    };
 }
 
 test "a page that is scrolled has its letters where they are seen" {
@@ -445,12 +618,15 @@ fn round(random: std.Random) !void {
     if (random.boolean()) style.overflow_wrap = .break_word;
     if (random.uintLessThan(u32, 4) == 0) style.word_break = .break_all;
     style.text_align = random.enumValue(LayoutStyle.TextAlign);
+    if (random.uintLessThan(u32, 3) == 0) style.text_align_last = random.enumValue(LayoutStyle.TextAlignLast);
+    if (random.uintLessThan(u32, 3) == 0) style.text_wrap_style = random.enumValue(LayoutStyle.TextWrapStyle);
     if (random.uintLessThan(u32, 4) == 0) style.letter_spacing = 1.7;
     if (random.uintLessThan(u32, 4) == 0) style.font_size = 13.3;
     if (random.uintLessThan(u32, 4) == 0) style.text_transform = random.enumValue(LayoutStyle.TextTransform);
     if (random.uintLessThan(u32, 4) == 0) style.text_indent = LayoutLength.fixed(25);
     if (random.boolean()) style.font_family_len = 0;
     const box = try f.tree.element(3, "div", style);
+    if (random.boolean()) try f.tree.setAttribute(box, "lang", "ja");
     if (random.uintLessThan(u32, 3) == 0) {
         var float = blockOf(30);
         float.height = LayoutLength.fixed(30);
@@ -481,6 +657,8 @@ fn round(random: std.Random) !void {
                 for (0..1 + random.uintLessThan(usize, 30)) |_| try data.appendSlice(testing.allocator, switch (random.uintLessThan(u32, 12)) {
                     0, 1, 2 => " ",
                     3 => if (random.boolean()) "\n" else "  ",
+                    // (Between two ideographs the end of a source line is none, and beside a wide mark where the language has it so.)
+                    7 => if (random.uintLessThan(u32, 3) != 0) "x" else if (random.boolean()) "\u{4E00}\n" else "\u{3002}\n",
                     4 => "-",
                     5 => "\u{E9}",
                     6 => if (random.boolean()) "\u{4E00}" else "i",
@@ -734,5 +912,22 @@ test "fuzz: each letter of a text is on one of its lines, whose width its letter
     for (0..300) |i| {
         errdefer std.debug.print("round {d}\n", .{i});
         try round(prng.random());
+    }
+}
+
+test "a text on one line of its own: what says which way it goes is no part of the letter before it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const style: LayoutStyle = .{};
+    // Overridden digits stand from right to left (UAX #9, RLO and PDF), Hebrew letters too, and a mark on a letter goes with it.
+    const cases = [_]struct { []const u8, []const []const u8 }{
+        .{ "abc \u{202E}123\u{202C} def", &.{ "abc \u{202E}", "123\u{202C}", " def" } },
+        .{ "abc \u{5D0}\u{5D1}\u{5D2} def", &.{ "abc ", "\u{5D0}\u{5D1}\u{5D2}", " def" } },
+        .{ "\u{5D0}\u{5B0}\u{5D1} a", &.{ "\u{5D0}\u{5B0}\u{5D1}", " a" } },
+    };
+    for (cases) |case| {
+        const line: page_text.Drawn = try .writtenBothWays(case[0], &style, 0, 0, false, arena.allocator());
+        try testing.expectEqual(case[1].len, line.lines.len);
+        for (case[1], line.lines) |expected, part| try testing.expectEqualStrings(expected, case[0][part.first..part.last]);
     }
 }

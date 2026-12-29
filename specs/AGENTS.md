@@ -14,6 +14,11 @@ you need that is not there: fetch it and save it (`specs/get <url> <dir>`:
 `specs/w3c/` for W3C, WICG and CSSWG drafts, `specs/whatwg/` for WHATWG), as its
 own commit. A cached spec six months old or more: compare it with upstream before
 relying on it, and update it when a newer version exists, as its own commit.
+**A copy says where it is from and under which terms**: one in `specs/w3c/` has its row in
+[specs/w3c/README.md](w3c/README.md) in the same commit - the original's address, its status, its
+copyright line, the day (`lint-notices` fails without it). A standard whose terms do not let a copy be
+given on is linked and not kept: ITU-T X.690, the encoding rules of ASN.1, is at
+https://www.itu.int/rec/T-REC-X.690-202102-I/en.
 `specs/mcp/<version>/` has the pages of the Model Context Protocol that Crane's MCP
 server is built from, one file a page (GitHub #1494).
 `specs/whatwg/` is gitignored (local only; worktrees link it). `specs/idl/` is

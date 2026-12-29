@@ -13,7 +13,8 @@ const Text = @import("text_metrics.zig").Text;
 const Allocator = std.mem.Allocator;
 
 pub const Reader = struct {
-    source: platform.LayoutSource,
+    /// Borrowed, of who made this one: it has a function for each thing that is asked, and every part of a pass has a reader.
+    source: *const platform.LayoutSource,
     /// Where child lists and copies go: the layout pass's scratch arena,
     /// reset when the pass is done.
     scratch: Allocator,
@@ -25,6 +26,17 @@ pub const Reader = struct {
         @setRuntimeSafety(builtin.mode == .debug);
         var buffer: [64]LayoutNode = undefined;
         return self.childrenWith(&buffer, node);
+    }
+
+    /// The body element whose overflow and writing mode the page has, by the children of its html element: "the first such child element" that is a `body` (CSS Overflow 3 3.1.4, CSS Writing Modes 4 8),
+    /// whether it has a box or not; 0 without one. (A `<frameset>` before it is the document's body for a script, HTML 3.1.4, and none here.)
+    pub fn bodyAmong(self: Reader, all: []const LayoutNode) u64 {
+        for (all) |child| {
+            if (self.kind(child) != .element) continue;
+            const named, const space = self.name(child);
+            if (space == .html and std.mem.eql(u8, named, "body")) return child.id;
+        }
+        return 0;
     }
 
     fn childrenWith(self: Reader, buffer: *[64]LayoutNode, node: LayoutNode) Allocator.Error![]const LayoutNode {
@@ -52,10 +64,16 @@ pub const Reader = struct {
     }
 
     /// `text`, and what is shown for it: for a node whose style has a `text_transform`.
-    pub fn shownText(self: Reader, node: LayoutNode) Text {
+    pub fn shownText(self: Reader, node: LayoutNode, by: LayoutNode) Text {
         const ask = self.source.shownText orelse return .same(self.text(node));
-        const read = ask(self.source.context, node);
+        const read = ask(self.source.context, node, by);
         return .{ .own = read.text.slice(), .shown = read.shown.slice(), .starts = read.starts };
+    }
+
+    /// Whether the text of `node` is in Chinese or Japanese.
+    pub fn isIdeographic(self: Reader, node: LayoutNode) bool {
+        const ask = self.source.isIdeographic orelse return false;
+        return ask(self.source.context, node);
     }
 
     /// An element's local name (borrowed: compare it at once) and namespace.
@@ -80,8 +98,43 @@ pub const Reader = struct {
     pub fn style(self: Reader, node: LayoutNode, out: *platform.LayoutStyle) bool {
         out.* = .{};
         if (!self.source.style(self.source.context, node, out)) return false;
+        if (out.display.box == .contents) self.standsAlone(node, out);
         @import("text_metrics.zig").settleFamilies(out);
         return true;
+    }
+
+    /// What a ::before or an ::after with `display: contents` writes stands in its element, and it has no box itself: here it is one on a line of which nothing is seen.
+    noinline fn standsAlone(self: Reader, node: LayoutNode, out: *platform.LayoutStyle) void {
+        const own = self.kind(node);
+        if (own != .before and own != .after) return;
+        const was = out.*;
+        out.* = @import("box_tree.zig").anonymousStyle(&was);
+        out.display = was.display;
+        out.display.outer = .inline_;
+        out.pictures = was.pictures;
+        out.picture_count = was.picture_count;
+    }
+
+    /// The style of the ::first-letter of `block` in `around`, and its node (LayoutSource.letterStyle); null for one without.
+    pub fn letterStyle(self: Reader, block: LayoutNode, around: LayoutNode, out: *platform.LayoutStyle) ?LayoutNode {
+        const ask = self.source.letterStyle orelse return null;
+        out.* = .{};
+        const node = ask(self.source.context, block, around, out);
+        if (node.id == 0) return null;
+        @import("text_metrics.zig").settleFamilies(out);
+        return node;
+    }
+
+    /// What is asked from here on is of what stands on `line`, a first one, with the ::first-line of as many of its blocks as `count`, or anywhere if that is null (LayoutSource.onFirstLine).
+    pub fn onFirstLine(self: Reader, line: ?*const @import("first_line.zig").Kept, count: usize) void {
+        const tell = self.source.onFirstLine orelse return;
+        const its = line orelse return tell(self.source.context, .none, null, 0);
+        tell(self.source.context, its.holder, its.blocks.items.ptr, @intCast(@min(count, its.blocks.items.len)));
+    }
+
+    /// The same with all of them.
+    pub fn onLine(self: Reader, line: ?*const @import("first_line.zig").Kept) void {
+        self.onFirstLine(line, std.math.maxInt(usize));
     }
 
     /// The pass's number for what `style` would answer for `node`
@@ -121,6 +174,14 @@ pub const Reader = struct {
         return list[0..@min(count, ask(self.source.context, svg, size, list.ptr, count))];
     }
 
+    /// The rows of the shape of float `node` (LayoutSource.floatShape), in the scratch; null for one that lines go around as they do around any other.
+    pub fn floatShape(self: Reader, node: LayoutNode, boxes: *const platform.ClipBoxes, width: f64, lines: platform.ShapeLines) Allocator.Error!?[]const platform.ShapeRow {
+        const ask = self.source.floatShape orelse return null;
+        // (As many as it is high.)
+        const room = try self.scratch.alloc(platform.ShapeRow, @intFromFloat(std.math.clamp(@ceil(if (lines.crosses) boxes.margin.width else boxes.margin.height), 0, 1 << 16)));
+        return room[0..@min(room.len, ask(self.source.context, node, boxes, width, lines, room.ptr, @intCast(room.len)))];
+    }
+
     /// Whether there may be any in `document`.
     pub fn hasForeignObjects(self: Reader, document: LayoutNode) bool {
         const ask = self.source.foreignObjects orelse return false;
@@ -138,7 +199,7 @@ pub const Reader = struct {
 };
 
 /// The source's revision of `document`, read once per 6.9 call.
-pub fn revision(source: platform.LayoutSource, document: LayoutNode) platform.LayoutRevision {
+pub fn revision(source: *const platform.LayoutSource, document: LayoutNode) platform.LayoutRevision {
     var out: platform.LayoutRevision = .{};
     source.revision(source.context, document, &out);
     return out;

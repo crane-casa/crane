@@ -5961,8 +5961,9 @@ fn nodeInWorld(isolate: *v8.Isolate, instance: *runtime.Instance, world: u32) ?*
 /// `instanceToV8Checked` in `world` (engine.WorldId; protocol_worlds.zig):
 /// the object's wrapper in its relevant realm's world realm for `world` - the
 /// relevant realm itself for the main world. An object with no realm in that
-/// world (its realm was detached, or a world realm could not be made) is
-/// undefined there: never another world's wrapper.
+/// world (its realm has ended, or a world realm could not be made) is undefined
+/// there: never another world's wrapper. (A node's realm is its document's when
+/// its own has ended: `takeHome`.)
 pub fn instanceToV8InWorld(isolate: *v8.Isolate, instance: *runtime.Instance, world: u32) error{OutOfMemory}!*v8.Value {
     const template_registry = @import("template_registry.zig");
 
@@ -5976,6 +5977,7 @@ pub fn instanceToV8InWorld(isolate: *v8.Isolate, instance: *runtime.Instance, wo
     if (world == 0) {
         if (plainWrapper(isolate, instance)) |wrapper| return wrapper;
     } else if (instance.vtable.counted != null) if (nodeInWorld(isolate, instance, world)) |wrapper| return wrapper;
+    if (instance.ctx.engine_gone) takeHome(isolate, instance);
 
     // Get interface name from instance vtable
     const interface_name = template_registry.getInstanceInterfaceName(instance);
@@ -6008,13 +6010,18 @@ pub fn instanceToV8InWorld(isolate: *v8.Isolate, instance: *runtime.Instance, wo
     // and that handle, from v8_Isolate_GetCurrentContext, is this call's.
     // (It used to be released on the other branch too, which disposed the
     // realm's own context handle.)
-    const relevant = if (world != 0)
-        (worldContext(isolate, instance, world) orelse return v8.v8_Undefined(isolate) orelse invariant.fail(@src(), "an isolate always has undefined"))
+    const home = if (world != 0)
+        (worldRealm(isolate, instance, world) orelse return v8.v8_Undefined(isolate) orelse invariant.fail(@src(), "an isolate always has undefined"))
     else
-        relevantContext(isolate, instance);
+        relevantRealm(isolate, instance);
+    const relevant: ?*v8.Context = if (home) |realm| @ptrCast(@alignCast(realm.engine_ctx.?)) else null;
     const current: ?*v8.Context = if (relevant == null) v8.v8_Isolate_GetCurrentContext(isolate) else null;
     defer if (current) |c| v8.v8_Context_Dispose(c);
     const context: *v8.Context = relevant orelse current orelse return v8.v8_Undefined(isolate) orelse invariant.fail(@src(), "an isolate always has undefined");
+    // A detached realm's context is the collector's to take, and what is made
+    // now may be the first that keeps it again.
+    const held: ?*anyopaque = if (relevant != null and @import("protocol_worlds.zig").isWeak(home.?)) v8.v8_Context_GlobalHandle_New(isolate, context) else null;
+    defer if (held) |handle| v8.v8_Context_Dispose(@ptrCast(@alignCast(handle)));
 
     // Wrap with correct prototype using template registry
     const v8_obj = template_registry.wrapInstanceAsV8Object(
@@ -6029,6 +6036,32 @@ pub fn instanceToV8InWorld(isolate: *v8.Isolate, instance: *runtime.Instance, wo
     };
 
     return @ptrCast(v8_obj);
+}
+
+/// `instance`'s realm has ended, and is not to come back. When it is a node, its
+/// node document's realm is its own from here, if that stands.
+///
+/// A frame that has gone goes as soon as nothing of script reaches it, whatever
+/// it has made: an element that it parsed and no script has met since stands in
+/// the document that a page has moved it to, and was in no realm any more. Each
+/// realm that asked for it wrapped it in itself, and in an isolated world it was
+/// undefined, for nothing there tells whose it is (GitHub #2215). HTML has no
+/// such state: a node keeps its realm, and the realm is there. The document's
+/// is what a script would find the element in, whoever asks first - a realm of
+/// another origin among them, which must not be the one whose functions the
+/// document's own script is handed. (Gecko does that at the adoption: a node
+/// is reflected in its document's global.)
+fn takeHome(isolate: *v8.Isolate, instance: *runtime.Instance) void {
+    @branchHint(.unlikely);
+    if (instance.vtable.counted == null) return;
+    const node = @import("dom").node_base.ofLiveNode(instance) orelse return;
+    if (!node.documentIsLive()) return;
+    const document = node.documentInstance() orelse return;
+    const home = document.ctx;
+    // Its Browser is the same, and so what the node was allocated from.
+    if (!home.hasEngine() or home.browser_scope != instance.ctx.browser_scope) return;
+    if (@import("realm_entry.zig").agentOf(home) != isolate) return;
+    instance.ctx = home;
 }
 
 /// A Window as script sees it: the global it is bound to (a `Global<Object>*`,
@@ -6090,24 +6123,20 @@ fn worldWindowProxyOrNull(isolate: *v8.Isolate, window: *runtime.Instance, world
     return @ptrCast(global);
 }
 
-/// The context of `instance`'s relevant realm's world realm for `world`,
-/// BORROWED from its record - or null when it has none of `isolate`'s.
-fn worldContext(isolate: *v8.Isolate, instance: *runtime.Instance, world: u32) ?*v8.Context {
-    const relevant = instance.ctx;
-    if (relevant.engineContext() == null) return null;
-    if (@import("realm_entry.zig").agentOf(relevant) != isolate) return null;
-    return @import("protocol_worlds.zig").wrapperContext(relevant, world);
+/// The world realm for `world` of `instance`'s relevant realm, which has its
+/// context - or null when it has none of `isolate`'s.
+fn worldRealm(isolate: *v8.Isolate, instance: *runtime.Instance, world: u32) ?runtime.Context {
+    const realm = @import("protocol_worlds.zig").wrapperRealm(relevantRealm(isolate, instance) orelse return null, world) orelse return null;
+    return if (realm.engineContext() != null) realm else null;
 }
 
-/// `instance`'s relevant realm's context, BORROWED from the realm record -
-/// or null when that realm has no engine realm of `isolate` behind it (it
-/// ended: context_manager nulls a retired realm's engine_ctx; or it belongs
-/// to another agent).
-fn relevantContext(isolate: *v8.Isolate, instance: *runtime.Instance) ?*v8.Context {
+/// `instance`'s relevant realm, which has its context - or null when that realm
+/// has no engine realm of `isolate` behind it (it ended: context_manager nulls
+/// a retired realm's engine_ctx; or it belongs to another agent).
+fn relevantRealm(isolate: *v8.Isolate, instance: *runtime.Instance) ?runtime.Context {
     const realm = instance.ctx;
-    const engine_ctx = realm.engineContext() orelse return null;
-    if (@import("realm_entry.zig").agentOf(realm) != isolate) return null;
-    return @ptrCast(@alignCast(engine_ctx));
+    if (realm.engineContext() == null) return null;
+    return if (@import("realm_entry.zig").agentOf(realm) == isolate) realm else null;
 }
 
 /// Chunk type tag for type-safe chunk conversion
