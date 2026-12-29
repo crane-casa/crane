@@ -606,7 +606,7 @@ test "a file that does not compile and is one change's own sends it back while o
     try clean(&d);
 }
 
-test "a test that nobody changed runs alone, then on what was there before: chance, main's own, or his who is alone in its area" {
+test "a test that nobody changed runs alone, then on what was there before: chance, or his who is alone in its area" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -620,15 +620,12 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     const chance = (try t.verdict(arena, &.{fails})).green;
     try testing.expectEqual(.chance, chance[0].kind);
     try testing.expectEqualStrings("tests@words repeated@words alone@words", try t.started(arena));
-    try testing.expectEqualStrings("end=0; for i in 1 2 3; do zig build test-launch -Dspec=fetch -Dtest-filter='old_test.test.it isn*t new' -Dlaunch-batch=1 -Dlaunch-seed=0x1 -j4 --summary line || end=1; done; exit $end", t.fake.started.items[2].command);
+    try testing.expectEqualStrings("end=0; for i in 1 2 3; do zig build test-launch -Dspec=fetch -Dtest-filter='old_test.test.it isn*t new' -Dlaunch-batch=1 -Dlaunch-seed=0x1 -Dlaunch-timeout=$((300 + ($(date +%s) * 3 + i) % 300)) -j4 --summary line || end=1; done; exit $end", t.fake.started.items[2].command);
 
     const area = (try t.verdict(arena, &.{ fails, alone_fails })).red;
     try testing.expectEqual(1, area.out[0].member);
     try testing.expectEqual(.its_area, area.out[0].why);
     try testing.expectEqualStrings("tests@words repeated@words alone@words alone@main", try t.started(arena));
-
-    const before = (try t.verdict(arena, &.{ fails, alone_fails, try t.end(arena, alone, "main", 1, failing("tests-fetch", name, "fail")) })).green;
-    try testing.expectEqual(.there_before, before[0].kind);
 
     // A run in which no test had the name says nothing: it is not taken for a pass.
     const empty = (try t.verdict(arena, &.{ fails, try t.end(arena, alone, "words", 0, "Build Summary: 3/3 steps succeeded") })).red;
@@ -643,6 +640,53 @@ test "a test that nobody changed runs alone, then on what was there before: chan
     try testing.expectEqual(.known, (try t.verdict(arena, &.{try t.end(arena, "tests", "words", 1, failing("tests-storage", "x_test.test.y", "leak"))})).green[0].kind);
 }
 
+test "a failure is main's own only where main's commit says so in plain words" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: Trial = try .init(arena, &tmp.sub_path);
+    const name = "old_test.test.it isn't new";
+    const alone = try aloneName(arena, name);
+    const fails = try t.end(arena, "tests", "words", 1, failing("tests-fetch", name, "fail"));
+    const alone_fails = try t.end(arena, alone, "words", 1, failing("tests-fetch", name, "fail"));
+    // On December 29, 2026 the test passed at main's commit, and the build knew the two runs after the
+    // first: one pass in the log, which was taken for a failure, and a wrong change landed.
+    for ([_]struct { u8, []const u8 }{
+        .{ 0, "+- test tests-fetch stderr\ntest_launcher: tests-fetch: filter x: 1 of 94 tests; seed 0x1, batch 1: PASS 1 SKIP 0 FAIL 0; wall 0.0 s\nBuild Summary: 48/48 steps succeeded; 1/1 tests passed\nBuild Summary: 48/48 steps succeeded\nBuild Summary: 48/48 steps succeeded" },
+        .{ 0, "Build Summary: 48/48 steps succeeded" },
+        .{ 1, "test\n+- compile exe x debug native 1 errors\nsrc/webidl/x.zig:1:1: error: no\nfailed command: x" },
+        .{ 1, "Killed" },
+        .{ 1, failing("tests-fetch", "other_test.test.y", "fail") },
+    }) |main_says| {
+        const red = (try t.verdict(arena, &.{ fails, alone_fails, try t.end(arena, alone, "main", main_says[0], main_says[1]) })).red;
+        try testing.expectEqual(1, red.out[0].member);
+        try testing.expectEqual(0, red.notes.len);
+    }
+    // Three runs, and none that the build knows from the one before.
+    try testing.expect(std.mem.find(u8, t.fake.started.items[2].command, " -Dlaunch-timeout=$((300 + ($(date +%s) * 3 + i) % 300)) ") != null);
+    // Main has the failure too: it is red, whoever says so has to look, and nothing lands.
+    const both = try t.verdict(arena, &.{ fails, alone_fails, try t.end(arena, alone, "main", 1, failing("tests-fetch", name, "fail")) });
+    try testing.expect(std.mem.startsWith(u8, both.stuck, "old_test.test.it isn't new fails at "));
+    // An issue for a test that fails now and then is no word for one that fails every time.
+    t.known = &.{name};
+    try testing.expectEqual(1, (try t.verdict(arena, &.{ fails, alone_fails })).red.out[0].member);
+    try testing.expectEqual(.chance, (try t.verdict(arena, &.{fails})).green[0].kind);
+    t.known = &.{};
+
+    // What names no test has passed on main's commit, or main would not have it: there somebody has to look.
+    for ([_][]const u8{ "Segmentation fault", "it is wrong\ntest\n+- run exe lint_x failure\nfailed command: x", "test\n+- compile exe x debug native 1 errors\nsrc/webidl/x.zig:1:1: error: no\nfailed command: x" }) |said| {
+        const wrong = try t.end(arena, "tests", "words", 1, said);
+        const at_main = try t.verdict(arena, &.{
+            wrong,
+            try t.end(arena, "again-tests", "words", 1, said),
+            try t.end(arena, "again-tests", "main", 1, said),
+        });
+        try testing.expect(std.mem.startsWith(u8, at_main.stuck, "tests fails at "));
+    }
+}
+
 test "the failing tests of one suite are one question, and each has its own answer" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -652,21 +696,23 @@ test "the failing tests of one suite are one question, and each has its own answ
     var t: Trial = try .init(arena, &tmp.sub_path);
     const three = comptime failing("tests-html", "a_test.test.1", "fail") ++ "\n" ++ failing("tests-html", "a_test.test.2", "fail") ++ "\n" ++ failing("tests-html", "a_test.test.3", "fail");
     const alone = try aloneName(arena, "a_test.test.1,a_test.test.2,a_test.test.3");
-    // The first one is main's own, the second passes alone, and the third begins to fail with the DOM.
+    const ran = "\ntest_launcher: tests-html: filter x: 3 of 94 tests; seed 0x1, batch 1: PASS 1 SKIP 0 FAIL 2 FLAKY 0; wall 0.0 s";
+    // The second one passes alone, and the others begin to fail with the DOM.
     const red = (try t.verdict(arena, &.{
         try t.end(arena, "tests", "words", 1, three),
-        try t.end(arena, alone, "words", 1, comptime failing("tests-html", "a_test.test.1", "fail") ++ "\n" ++ failing("tests-html", "a_test.test.3", "fail")),
-        try t.end(arena, alone, "main", 1, failing("tests-html", "a_test.test.1", "fail")),
-        try t.end(arena, alone, "layout", 1, failing("tests-html", "a_test.test.1", "fail")),
+        try t.end(arena, alone, "words", 1, comptime failing("tests-html", "a_test.test.1", "fail") ++ "\n" ++ failing("tests-html", "a_test.test.3", "fail") ++ ran ++ ran ++ ran),
     })).red;
     try testing.expectEqualStrings("tests@words repeated@words alone@words alone@main alone@layout", try t.started(arena));
     try testing.expectEqual(1, red.out.len);
     try testing.expectEqual(2, red.out[0].member);
-    try testing.expectEqualStrings("a_test.test.3", red.out[0].failure.names[0]);
-    try testing.expectEqual(2, red.notes.len);
+    try testing.expectEqualStrings("a_test.test.1", red.out[0].failure.names[0]);
+    try testing.expectEqualStrings("a_test.test.3", red.out[0].failure.names[1]);
+    try testing.expectEqual(1, red.notes.len);
     try testing.expectEqual(.chance, red.notes[0].kind);
     try testing.expectEqualStrings("a_test.test.2", red.notes[0].failure.names[0]);
-    try testing.expectEqual(.there_before, red.notes[1].kind);
+    // A tree between that says nothing plain is no answer either: somebody has to look.
+    const unclear = try t.verdict(arena, &.{ try t.end(arena, "tests", "words", 1, three), try t.end(arena, alone, "words", 1, three), try t.end(arena, alone, "layout", 0, "Build Summary: 48/48 steps succeeded") });
+    try testing.expect(std.mem.find(u8, unclear.stuck, " says nothing plain at ") != null);
 }
 
 test "where several could have done it, the trees between them say who" {

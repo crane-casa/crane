@@ -797,6 +797,23 @@ test "text and the lists of the web tests can ride with the next round, without 
     try testing.expect((try std.json.parseFromSliceLeaky(Paper, arena, text, .{})).rides);
 }
 
+test "what git does not answer is no answer" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var lane: Lane = try .init(arena, &tmp.sub_path);
+    defer lane.deinit();
+    const git = lane.repository.git;
+    // A file that is not there has no tests; a commit that is not there says nothing about it.
+    try testing.expectEqual(0, (try reaches.titlesOf(arena, git, "HEAD", "tests/csp/gone_test.zig")).len);
+    try testing.expectError(error.GitFailed, reaches.titlesOf(arena, git, "0123456789012345678901234567890123456789", "tests/csp/a_test.zig"));
+    try testing.expect(try git.isAncestor(arena, "HEAD~1", "HEAD"));
+    try testing.expect(!try git.isAncestor(arena, "HEAD", "HEAD~1"));
+    try testing.expectError(error.GitFailed, git.isAncestor(arena, "0123456789012345678901234567890123456789", "HEAD"));
+}
+
 test "a test that stands beside the code in src/ is repeated and seen to fail as one below tests/ is" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

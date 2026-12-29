@@ -800,7 +800,7 @@ test "the checkout of a commit stays as long as a job of it runs, whichever roun
     try testing.expectError(error.FileNotFound, Io.Dir.cwd().access(testing.io, checkout.dir, .{}));
 }
 
-test "what measures takes a landing of speed by itself, by its category or its issue's label" {
+test "what measures takes a landing of speed by itself, by its category or its issue's label, and one of which nobody says it" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -810,7 +810,7 @@ test "what measures takes a landing of speed by itself, by its category or its i
     try t.init(arena, &tmp.sub_path);
     const d = &t.d;
     d.lander.checks = &.{ Trial.table[0], .{ .name = "pair", .command = "pair {base} {commit}", .stands = .behind, .within = 5, .apart = true, .minutes = 9 } };
-    d.settings.labels = &.{ "sh", "-c", "[ $1 = 9 ] && echo area && echo perf || echo area", "sh", "{issue}" };
+    d.settings.labels = &.{ "sh", "-c", "[ $1 != 8 ] || exit 1; [ $1 = 9 ] && echo area && echo perf || echo area", "sh", "{issue}" };
     _ = try step(&d.lander, arena);
     for ([_][]const u8{ "a", "b", "quick", "c", "said", "d" }, 7..) |name, issue| {
         try d.handIn(name, "main", try std.fmt.allocPrint(arena, "src/{s}.zig", .{name}), "x", @intCast(issue));
@@ -834,7 +834,7 @@ test "what measures takes a landing of speed by itself, by its category or its i
         }
         try got.append(arena, ']');
     };
-    try testing.expectEqualStrings("[a b ][quick ][c ][said ][d ]", got.items);
+    try testing.expectEqualStrings("[a ][b ][quick ][c ][said ][d ]", got.items);
 
     // Shared measurements hid too much: each has its own.
     try d.lander.write(arena, "single/always.json", .{ .day = "x" });
