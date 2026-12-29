@@ -45,6 +45,7 @@ pub const Jobs = struct {
     state_: *const fn (context: *anyopaque, arena: Allocator, ask: Ask) anyerror!State,
     log_: *const fn (context: *anyopaque, arena: Allocator, ask: Ask) anyerror![]const u8,
     busy_: *const fn (context: *anyopaque, arena: Allocator, commit: []const u8) anyerror!bool,
+    end_: *const fn (context: *anyopaque, arena: Allocator, commit: []const u8) anyerror!void,
 
     pub fn start(self: Jobs, arena: Allocator, ask: Ask) !void {
         return self.start_(self.context, arena, ask);
@@ -63,6 +64,12 @@ pub const Jobs = struct {
     pub fn busy(self: Jobs, arena: Allocator, commit: []const u8) !bool {
         return self.busy_(self.context, arena, commit);
     }
+
+    /// Ends what runs still of a commit that nobody asks about any more: it has a machine, and
+    /// the place of the next one's.
+    pub fn end(self: Jobs, arena: Allocator, commit: []const u8) !void {
+        return self.end_(self.context, arena, commit);
+    }
 };
 
 pub const Local = struct {
@@ -71,9 +78,11 @@ pub const Local = struct {
     runs: []const u8,
     /// `Settings.job`.
     program: []const []const u8,
+    /// `Settings.end_job`.
+    end_program: []const []const u8 = &.{},
 
     pub fn jobs(self: *Local) Jobs {
-        return .{ .context = self, .start_ = start, .state_ = state, .log_ = log, .busy_ = busy };
+        return .{ .context = self, .start_ = start, .state_ = state, .log_ = log, .busy_ = busy, .end_ = end };
     }
 
     pub fn logPath(self: *const Local, arena: Allocator, ask: Ask) ![]const u8 {
@@ -121,9 +130,15 @@ pub const Local = struct {
 
     fn busy(context: *anyopaque, arena: Allocator, commit: []const u8) anyerror!bool {
         const self: *Local = @ptrCast(@alignCast(context));
+        return (try self.running(arena, commit)).len > 0;
+    }
+
+    /// The logs of the jobs of a commit that run still.
+    fn running(self: *Local, arena: Allocator, commit: []const u8) ![]const []const u8 {
+        var out: std.ArrayList([]const u8) = .empty;
         const above = try std.fs.path.join(arena, &.{ self.runs, commit });
         var dir = Io.Dir.cwd().openDir(self.io, above, .{ .iterate = true }) catch |err| switch (err) {
-            error.FileNotFound => return false,
+            error.FileNotFound => return out.items,
             else => return err,
         };
         defer dir.close(self.io);
@@ -131,9 +146,18 @@ pub const Local = struct {
         while (try each.next(self.io)) |e| {
             if (!std.mem.endsWith(u8, e.name, ".log.pid")) continue;
             const path = try std.fs.path.join(arena, &.{ above, e.name[0 .. e.name.len - ".pid".len] });
-            if (try self.ended(arena, path) == null and try self.isRunning(arena, path)) return true;
+            if (try self.ended(arena, path) == null and try self.isRunning(arena, path)) try out.append(arena, path);
         }
-        return false;
+        return out.items;
+    }
+
+    fn end(context: *anyopaque, arena: Allocator, commit: []const u8) anyerror!void {
+        const self: *Local = @ptrCast(@alignCast(context));
+        if (self.end_program.len == 0) return;
+        for (try self.running(arena, commit)) |path| {
+            // Where it cannot be ended it runs to its own end, as it would have.
+            _ = std.process.run(arena, self.io, .{ .argv = try settings.fill(arena, self.end_program, &.{.{ "{log}", path }}) }) catch continue;
+        }
     }
 
     fn ended(self: *Local, arena: Allocator, path: []const u8) !?u8 {
@@ -168,6 +192,8 @@ pub const Fake = struct {
     started: std.ArrayList(Ask) = .empty,
     /// The commits of which a job runs still.
     running: []const []const u8 = &.{},
+    /// The commits whose jobs were ended.
+    ended: std.ArrayList([]const u8) = .empty,
     gpa: Allocator,
 
     /// `{commit}` in a log is the job's commit.
@@ -177,11 +203,17 @@ pub const Fake = struct {
     pub const passed = "crane-remote: tree {commit} clean\ntest_launcher: x: seed 0x1, batch 1: PASS 3 SKIP 0 FAIL 0; wall 1 s\ncrane-remote: exit 0 at 3:51 PM ET 2026-12-28\n";
 
     pub fn jobs(self: *Fake) Jobs {
-        return .{ .context = self, .start_ = start, .state_ = state, .log_ = log, .busy_ = busy };
+        return .{ .context = self, .start_ = start, .state_ = state, .log_ = log, .busy_ = busy, .end_ = end };
     }
 
     pub fn deinit(self: *Fake) void {
         self.started.deinit(self.gpa);
+        self.ended.deinit(self.gpa);
+    }
+
+    fn end(context: *anyopaque, _: Allocator, commit: []const u8) anyerror!void {
+        const self: *Fake = @ptrCast(@alignCast(context));
+        try self.ended.append(self.gpa, commit);
     }
 
     fn endOf(self: *Fake, ask: Ask) End {
@@ -297,6 +329,17 @@ test "a job goes on by itself: another tool finds it running, reads its end, and
     try testing.expectEqual(4, try waitFor(arena, jobs, here_ask));
     const said = try jobs.log(arena, here_ask);
     try testing.expect(std.mem.startsWith(u8, said, "crane-remote: tree 0123456789 clean\ncheckout\ncrane-remote: exit 4 at "));
+
+    // One that nobody wants any more is ended by the program that knows how, and no other one.
+    var first_of_two = ask;
+    first_of_two.commit = "5555555555";
+    first_of_two.command = "while [ ! -e stop ]; do [ -e ../checkout ] || exit 9; sleep 0.01; done; exit 130";
+    try jobs.start(arena, first_of_two);
+    second.end_program = &.{ "/bin/sh", "-c", "case $0 in */5555555555/check.log) : > \"$1\" ;; *) exit 1 ;; esac", "{log}", try std.fs.path.join(arena, &.{ here, "checkout", "stop" }) };
+    try jobs.end(arena, "4444444444");
+    try testing.expectEqual(State.running, try jobs.state(arena, first_of_two));
+    try jobs.end(arena, "5555555555");
+    try testing.expectEqual(130, try waitFor(arena, jobs, first_of_two));
 
     var nowhere = ask;
     nowhere.checkout = "/nowhere";

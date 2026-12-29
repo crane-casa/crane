@@ -21,8 +21,8 @@
 //!
 //! Session messages (browser.BrowserHost.postSessionMessage: every message of
 //! a page session, from the devtools thread) are queued here AND announced to
-//! the Browser's loop: not paused, the loop's task runs the oldest; paused in
-//! the debugger, the nested loop does. Each runs once, in posting order.
+//! the Browser's loop: not paused, the message's own turn there runs it; paused
+//! in the debugger, the nested loop does. Each runs once, in posting order.
 //!
 //! One per Browser: a supplement of its scope. Any thread posts and wakes;
 //! only the Browser's thread takes and pauses.
@@ -40,7 +40,7 @@ pub const Policy = enum { dialog, debugger };
 /// What runs after each session message a throttle's pause runs
 /// (`pauseUntilDeadline`): the event loop's end of a task - its microtask
 /// checkpoint - which a message gets when it runs as a task of its own
-/// (BrowserHost.runNextSessionMessage, the loop's `after`).
+/// (BrowserHost.PostedCommand.runTurn, the loop's `after`).
 pub const AfterMessage = struct {
     context: *anyopaque,
     run: *const fn (context: *anyopaque) void,
@@ -132,6 +132,14 @@ pub const BrowserPause = struct {
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         if (self.messages.items.len == 0) return null;
         return self.messages.orderedRemove(0).task;
+    }
+
+    /// `takeMessage` as long as the message whose task has `data` is in the queue: none that came after it.
+    pub fn takeMessageUpTo(self: *BrowserPause, data: *const anyopaque) ?CrossThreadTask {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.messages.items) |message| if (message.task.data == data) return self.messages.orderedRemove(0).task;
+        return null;
     }
 
     /// The oldest one that a dialog does not hold up.

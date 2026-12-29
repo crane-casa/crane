@@ -32,6 +32,11 @@ pub const platform = @import("platform");
 /// Whether CDP and built-in MCP servers were compiled into this build (`-Dcdp=true`).
 pub const cdp_enabled: bool = devtools.enabled;
 
+/// Whether this package gives its pages processes of their own. It does not, on any system: a `Browser` is a thread of the
+/// process that makes it, its pages are on that thread, and Crane starts no other process (docs/embedding.md, "Every page is in
+/// your process").
+pub const has_page_processes = false;
+
 pub const BrowserConfig = browser.BrowserConfig;
 pub const TabId = browser.Browser.TabId;
 pub const Readiness = browser.BrowserHost.Readiness;

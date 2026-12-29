@@ -256,6 +256,11 @@ const TransactionRecord = struct {
     /// OWNED (server allocator).
     scope: [][]u8,
     started: bool = false,
+    /// In a page's process: the browser let it start. It has started once its
+    /// agent hears so (`clientLocked`), in the order in which the browser said it: a
+    /// request that a script places meanwhile would go ahead of those of a
+    /// transaction made before, whose agent has a task to come that starts it.
+    may_start: bool = false,
     /// It was made to wait, and those before it have been told
     /// (`IDBServer.contendLocked`).
     contended: bool = false,
@@ -1540,6 +1545,20 @@ pub const IDBServer = struct {
         return true;
     }
 
+    /// `tryStart` as its agent ends, or stands still, and hears no word that
+    /// comes later. In a page's process the browser is asked, whose word may be
+    /// on its way: a page that commits and goes in one task has not heard it.
+    pub fn tryStartLast(self: *IDBServer, database: *UniqueIDBDatabase, id: Id) bool {
+        if (self.tryStart(database, id)) return true;
+        const away = self.away orelse return false;
+        if (!away.hasStarted(id)) return false;
+        self.lock();
+        defer self.unlock();
+        const record = database.findTransaction(id) orelse return true;
+        record.started = record.may_start;
+        return record.started;
+    }
+
     /// Whether transaction `id`, whose page is kept, is over all the same.
     /// Those that waited for it to be ask again should it not be.
     pub fn setEndsByItself(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, ends: bool) void {
@@ -1648,7 +1667,7 @@ pub const IDBServer = struct {
                         if (generator.store == store.record_data.definition_id) store.record_data.key_generator = generator.current;
                     };
                 };
-                record.started = true;
+                record.may_start = true;
                 self.noteLocked(&deliveries, database, .transaction, record.id, record.connection.endpoint, .wake, 0);
             },
             .contend => |environment| {
@@ -1838,12 +1857,17 @@ pub const IDBServer = struct {
         record.client.call(record.client.context, delivery.note);
     }
 
+    /// Whom to tell, on the record's thread: a transaction that the browser let
+    /// start has started from here on.
     fn clientLocked(_: *IDBServer, delivery: Delivery) ?Client {
         const database = delivery.database;
         return switch (delivery.kind) {
             .entry => if (database.findEntry(delivery.id)) |entry| if (entry.abandoned) null else entry.client else null,
             .connection => if (database.findConnection(delivery.id)) |connection| if (connection.close_pending) null else connection.client else null,
-            .transaction => if (database.findTransaction(delivery.id)) |transaction| transaction.client else null,
+            .transaction => if (database.findTransaction(delivery.id)) |transaction| found: {
+                if (delivery.note == .wake and transaction.may_start) transaction.started = true;
+                break :found transaction.client;
+            } else null,
         };
     }
 

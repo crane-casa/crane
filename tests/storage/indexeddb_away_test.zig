@@ -603,6 +603,39 @@ test "a page hears that its transaction is written before the next one of the sa
     try second.abort();
 }
 
+test "two transactions that may run together start in the order in which they were made, however soon the browser lets the second" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
+    var home = idb.IDBServer.init(testing.allocator);
+    defer home.deinit();
+    var one: Page = undefined;
+    try one.start(&home);
+    defer one.end();
+    var agent = FakeAgent.init(testing.allocator);
+    defer agent.deinit();
+    const connection = try openWithStores(&one.server, &agent, "d");
+    defer closed(connection);
+    const first = try connection.transaction(&.{"s"}, .readonly, .{});
+    defer first.releaseHeapOwnership();
+    const second = try connection.transaction(&.{"s"}, .readonly, .{});
+    defer second.releaseHeapOwnership();
+    // The browser has let both start: what it says comes in order, and this is its answer to a later question. The script that made them
+    // is not over, so that their agent has heard nothing.
+    server_mod.freeInfos(testing.allocator, try one.server.databaseInfos(server_mod.firstPartyKey(origin), testing.allocator));
+    // A request that is placed now goes behind the first one's.
+    try testing.expect(!second.canStart());
+    try testing.expect(!first.canStart());
+    var order: Order = .{};
+    var one_starts: Order.Of = .{ .order = &order, .name = "the first starts" };
+    var other_starts: Order.Of = .{ .order = &order, .name = "the second starts" };
+    first.wake_hook = .{ .context = &one_starts, .call = Order.Of.note };
+    second.wake_hook = .{ .context = &other_starts, .call = Order.Of.note };
+    while (order.count < 2) if (agent.drain() == 0) std.Thread.yield() catch {};
+    for ([_][]const u8{ "the first starts", "the second starts" }, order.heard[0..2]) |expected, heard| try testing.expectEqualStrings(expected, heard);
+    try testing.expect(first.canStart() and second.canStart());
+    try first.commit();
+    try second.commit();
+}
+
 test "a request is blocked by a connection that closes once it has heard versionchange, however soon" {
     if (comptime !ipc.built_in) return error.SkipZigTest;
     var home = idb.IDBServer.init(testing.allocator);

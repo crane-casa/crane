@@ -153,7 +153,7 @@ const host_reads = [_][]const u8{
 
 /// What `getrusage` counts beside times: asked for by name in the same
 /// expression, `getrusage(who).maxrss`, it is no clock.
-const counts_of_usage = [_][]const u8{ "maxrss", "minflt", "majflt" };
+const counts_of_usage = [_][]const u8{ "maxrss", "minflt", "majflt", "nvcsw" };
 
 /// `<receiver>.<name>(` pairs that read the host clock.
 const qualified_reads = [_][2][]const u8{
@@ -836,18 +836,19 @@ test "every spelling of a host clock read counts: std.Io timestamps, timers, lib
     });
 }
 
-test "what getrusage says of memory is no clock, and what it says of time is" {
+test "what getrusage says of memory, or of how often a thread slept, is no clock, and what it says of time is" {
     try expectScan(
         \\fn f() void {
         \\    _ = std.posix.getrusage(std.posix.rusage.CHILDREN).maxrss;
         \\    _ = std.posix.getrusage(who(self)).minflt;
+        \\    _ = std.posix.getrusage(std.posix.rusage.THREAD).nvcsw;
         \\    _ = std.posix.getrusage(0).utime;
         \\    const read = std.posix.getrusage;
         \\}
         \\
     , .whole, &.{
-        .{ .line = 4, .column = 19, .kind = .host_clock },
-        .{ .line = 5, .column = 28, .kind = .host_clock },
+        .{ .line = 5, .column = 19, .kind = .host_clock },
+        .{ .line = 6, .column = 28, .kind = .host_clock },
     });
 }
 
