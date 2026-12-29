@@ -367,6 +367,9 @@ const TestLaunch = struct {
     own_tests: *std.Build.Step.Compile,
     /// -Dlaunch-batch: overrides every suite's batch size (`suite_configs`).
     batch: ?u32,
+    /// -Dlaunch-chance-runs: how often a test that failed once, and passes alone and
+    /// behind the tests before it, runs alone again before the run fails for it.
+    chance_runs: u32,
     /// -Dlaunch-jobs: test processes at once, for the whole build.
     jobs: ?u32,
     /// -Dlaunch-seed: "digest" (the default: a seed derived from the
@@ -667,6 +670,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.addArg(b.fmt("--name={s}", .{name}));
     run.addArg(b.fmt("--batch={d}", .{launch.batch orelse config.batch}));
     if (config.jobs orelse launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
+    if (launch.chance_runs != 0) run.addArg(b.fmt("--chance-runs={d}", .{launch.chance_runs}));
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     if (!(launch.shuffle orelse config.shuffle)) run.addArg("--no-shuffle");
@@ -3448,6 +3452,7 @@ fn addPageProcessesRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.
     run.addArg(b.fmt("--name={s}-page-processes", .{name}));
     run.addArg(b.fmt("--batch={d}", .{launch.batch orelse config.batch}));
     if (config.jobs orelse launch.jobs) |jobs| run.addArg(b.fmt("--jobs={d}", .{jobs}));
+    if (launch.chance_runs != 0) run.addArg(b.fmt("--chance-runs={d}", .{launch.chance_runs}));
     run.addArg(b.fmt("--launch-seed={s}", .{launch.seed}));
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
@@ -4786,6 +4791,7 @@ pub fn build(b: *std.Build) void {
             .launcher = launcher,
             .own_tests = own_tests,
             .batch = b.option(u32, "launch-batch", "Tests per child process for every suite, overriding build.zig's suite_configs (1 = a process per test; 0 = the whole suite in one process)"),
+            .chance_runs = b.option(u32, "launch-chance-runs", "In front of a landing: a FLAKY test runs alone so many times more, several at once, and when all pass its verdict is CHANCE: printed for an issue, and no failure (default 0: FLAKY fails the run; never after a crash or a leak)") orelse 0,
             .jobs = b.option(u32, "launch-jobs", "Test processes at once for the whole build (default: the CPU count)"),
             .seed = b.option([]const u8, "launch-seed", "The launcher's seed: digest (default: from each test executable's bytes, printed; unchanged suites stay cached), random (fresh every run, never cached), or a value") orelse "digest",
             .timeout = b.option(u32, "launch-timeout", "Per-test timeout in seconds (default 300; tests build.zig lists as slow get 4x)") orelse 300,
