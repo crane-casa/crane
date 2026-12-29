@@ -29,6 +29,7 @@ const backend = @import("backend.zig");
 const cache_transaction = @import("../cache/transaction.zig");
 const http_cache = @import("../cache/http_cache.zig");
 const stored_response = @import("../cache/stored_response.zig");
+const WalkedList = @import("../internal/walked_list.zig").WalkedList;
 const Transaction = cache_transaction.Transaction;
 const HttpCache = http_cache.HttpCache;
 pub const InFlight = http_cache.InFlight;
@@ -216,6 +217,10 @@ pub const Waiting = struct {
     since: u64,
     news_at: u64,
     progress: u32 = 0,
+    /// Its request, and its place among those that wait (`NetworkRelay.waiting`), unless it
+    /// `begins`.
+    id: u64 = 0,
+    node: WalkedList.Node = .{},
 
     /// Who brings that response may be in this process itself, on another thread, which
     /// wakes nobody here: it is looked at so often.

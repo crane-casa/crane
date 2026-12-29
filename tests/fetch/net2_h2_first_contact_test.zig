@@ -220,8 +220,10 @@ test "a slow first handshake to a server known to speak HTTP/2 holds the other r
     var url_buf: [128]u8 = undefined;
     const request = get(try server.url(&url_buf, "/image"));
     // Known from before (a handshake or a response of an earlier visit).
-    var destination_buf: [network.network_context.max_host_key]u8 = undefined;
-    try context.noteMultiplexed(network.network_context.destinationOf(&destination_buf, request.url).?);
+    var destination_buf: [network.network_context.max_group_key]u8 = undefined;
+    const destination = network.network_context.connectionGroupOf(&destination_buf, request.url, request.connection_key).?;
+    try context.noteMultiplexed(destination);
+    try testing.expect(context.multiplexes(destination));
     var outcomes: [10]Outcome = @splat(.{});
     const started = clock.monotonicMillis();
     for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, outcome);
