@@ -9487,7 +9487,12 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .Debug,
     });
-    const foreign_source_exe = b.addExecutable(.{ .name = "foreign_source", .root_module = foreign_source_module });
+    // (For any machine of its system: one builds it for all of them.)
+    const foreign_source_exe = b.addExecutable(.{ .name = "foreign_source", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/foreign_source.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_model = .baseline }),
+        .optimize = .ReleaseSafe,
+    }) });
     b.step("foreign-source-exe", "Build only zig-out/bin/foreign_source: shows a file of another project if its own licence is one that MIT can carry").dependOn(&b.addInstallArtifact(foreign_source_exe, .{}).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = foreign_source_module }), "tools-foreign_source", null).step);
 
