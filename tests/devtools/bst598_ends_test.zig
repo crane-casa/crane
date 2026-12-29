@@ -1,6 +1,6 @@
 //! A page that a client closes has half a second for all that it does about it (GitHub #2191): for its listeners of `beforeunload`, where it is asked, and
 //! again for those of `visibilitychange`, `pagehide` and `unload`. What has not begun by then does not begin, in whichever of its documents and worlds: a
-//! listener that takes all of it does so once for the page.
+//! listener that takes all of it does so once for the page. What the page has done by then is kept (GitHub #691).
 //!
 //! Chrome 160 (content/browser/renderer_host/render_frame_host_impl.cc BeforeUnloadTimeout and ClosePageTimeout) and WebKit
 //! (UIProcess/WebPageProxy.cpp tryCloseTimedOut) have one time for the page too, half a second and a twentieth; their page's process goes with the rest.
@@ -10,7 +10,6 @@ const std = @import("std");
 const testing = std.testing;
 const cdp = @import("cdp_client.zig");
 const events = @import("page_events.zig");
-const PagesIn = @import("page_ways.zig").Way;
 const all_ways = @import("page_ways.zig").ways;
 const Tab = @import("cmds1_tabs.zig").Tab;
 
@@ -51,12 +50,12 @@ test "a page that closes has one time for all that it does about it" {
         _ = try Tab.browser(&fx).ok("Target.setDiscoverTargets", .{ .discover = true });
         for (cases) |case| {
             errdefer std.debug.print("{s}\n", .{case.name});
-            try closes(&fx, pages_in, case);
+            try closes(&fx, case);
         }
     }
 }
 
-fn closes(fx: *events.Fixture, pages_in: PagesIn, case: Case) !void {
+fn closes(fx: *events.Fixture, case: Case) !void {
     const browser: Tab = .browser(fx);
     const page = try Tab.first(fx).opened(case.page, null);
     _ = try page.ok("Runtime.enable", .{});
@@ -69,9 +68,37 @@ fn closes(fx: *events.Fixture, pages_in: PagesIn, case: Case) !void {
     const asked = std.mem.eql(u8, case.method, "Page.close");
     _ = if (asked) try page.ok(case.method, .{}) else try browser.ok(case.method, .{ .targetId = page.target });
     _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
-    const begun = fx.rec.countEvents("Runtime.consoleAPICalled", page.session, from, &.{});
-    // (A page with a process of its own that has not answered in time has its script stopped, and is ended if that is not enough.)
-    try testing.expectEqual(1, if (asked and pages_in == .processes and begun == 2) 1 else begun);
+    try testing.expectEqual(1, fx.rec.countEvents("Runtime.consoleAPICalled", page.session, from, &.{}));
+}
+
+test "a page whose time is over loses the listeners that are left, and nothing of what it has done" {
+    for (all_ways) |pages_in| {
+        errdefer std.debug.print("the pages have {t}\n", .{pages_in});
+        var fx: events.Fixture = .{ .own_processes = pages_in == .processes };
+        try fx.start(.{}, &pages);
+        defer fx.stop();
+        const browser: Tab = .browser(&fx);
+        _ = try browser.ok("Target.setDiscoverTargets", .{ .discover = true });
+        const other: Tab = .first(&fx);
+        try other.go("/page");
+        for ([_][]const u8{ "Target.closeTarget", "Page.close" }) |method| {
+            errdefer std.debug.print("{s}\n", .{method});
+            const page = try other.opened("/page", null);
+            try page.expect("ready", "(async () => { const q = indexedDB.open('last', 1); q.onupgradeneeded = () => q.result.createObjectStore('s'); " ++
+                "await new Promise((done, fail) => { q.onsuccess = done; q.onerror = fail; }); const cache = await caches.open('last'); " ++
+                "onpagehide = () => { localStorage.last = 'kept'; cache.put('/last', new Response('kept')); navigator.sendBeacon('/sent'); " ++
+                "const t = q.result.transaction('s', 'readwrite'); t.objectStore('s').put('kept', 'last'); t.commit(); for (;;); }; return 'ready'; })()");
+            const from = fx.rec.log.items.len;
+            _ = if (std.mem.eql(u8, method, "Page.close")) try page.ok(method, .{}) else try browser.ok(method, .{ .targetId = page.target });
+            _ = try browser.hears("Target.targetDestroyed", from, &.{.{ .path = "params.targetId", .equals = page.target }});
+            try other.expect("kept, kept, kept", "(async () => { const q = indexedDB.open('last', 1); const db = await new Promise((done, fail) => { q.onsuccess = () => done(q.result); q.onerror = fail; }); " ++
+                "const r = db.transaction('s').objectStore('s').get('last'); await new Promise((done) => { r.onsuccess = done; }); db.close(); " ++
+                "const said = [localStorage.last, await (await caches.match('/last'))?.text(), r.result].join(', '); " ++
+                "localStorage.clear(); await caches.delete('last'); await new Promise((done) => { indexedDB.deleteDatabase('last').onsuccess = done; }); return said; })()");
+            try testing.expect(fx.site.awaitAsked("/sent"));
+            testing.allocator.free(try fx.site.takeAsked(testing.allocator));
+        }
+    }
 }
 
 test "a page whose question has taken its time has its end, and one that stays has its listeners as before" {

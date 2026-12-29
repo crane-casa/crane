@@ -698,6 +698,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     run.addArg(b.fmt("--timeout={d}", .{launch.timeout}));
     if (!(launch.shuffle orelse config.shuffle)) run.addArg("--no-shuffle");
     addDeclaredTests(b, run, "", config);
+    if (ownFileOf(b, test_exe)) |own| run.addArg(b.fmt("--own={s}", .{own}));
     if (launch.sanitize_thread) {
         run.addArg("--sanitize-thread");
         addThreadSanitizerFiles(b, launch, run);
@@ -921,6 +922,7 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         run.has_side_effects = true;
         run.setCwd(b.path("."));
         for (not_built) |dir| run.addArg(b.fmt("--not-built={s}", .{dir}));
+        run.addArg("--also=" ++ wpt_runner_dir);
     }
     var listed: std.ArrayList(*std.Build.Step.Compile) = .empty;
     for (launch.test_exes.items) |test_exe| {
@@ -929,7 +931,8 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
             .src_path => |p| if (p.owner == b) p.sub_path else continue,
             else => continue,
         };
-        if (!std.mem.startsWith(u8, sub_path, "src/")) continue;
+        const own = ownFileOf(b, test_exe);
+        if (!std.mem.startsWith(u8, sub_path, "src/") and own == null) continue;
         // One listing per executable.
         if (std.mem.indexOfScalar(*std.Build.Step.Compile, listed.items, test_exe) != null) continue;
         listed.append(b.allocator, test_exe) catch @panic("OOM");
@@ -937,6 +940,7 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
         list.setName(b.fmt("list the tests of {s} ({s})", .{ test_exe.name, sub_path }));
         list.addArtifactArg(test_exe);
         list.addArg("--list");
+        if (own) |file| list.addArg(b.fmt("--own={s}", .{file}));
         const names = list.captureStdOut(.{});
         const arg = b.fmt("--suite={s}=", .{std.fs.path.dirname(sub_path).?});
         check.addPrefixedFileArg(arg, names);
@@ -946,6 +950,20 @@ fn addSrcTestReach(b: *std.Build, launch: *const TestLaunch, test_step: *std.Bui
     check_step.dependOn(&by_hand.step);
     lints_step.dependOn(&check.step);
 }
+
+/// The file whose tests alone `test_exe` runs (test_launcher `--own`): a module of the WPT runner's, which is a program's root and is
+/// imported by others of them. `addSuiteRun` runs it so and `addSrcTestReach` lists it so, so a file with no program of its own has tests that
+/// are in no list, and fails check-src-tests.
+fn ownFileOf(b: *std.Build, test_exe: *std.Build.Step.Compile) ?[]const u8 {
+    const sub_path = switch (test_exe.root_module.root_source_file orelse return null) {
+        .src_path => |p| if (p.owner == b) p.sub_path else return null,
+        else => return null,
+    };
+    if (!std.mem.startsWith(u8, sub_path, wpt_runner_dir ++ "/") or std.mem.endsWith(u8, sub_path, "_test.zig")) return null;
+    return std.fs.path.stem(sub_path);
+}
+
+const wpt_runner_dir = "tests/wpt_runner";
 
 /// The held-loop variant (-Dheld-loop) for `run`, where the tests of
 /// `test_exe` can turn a Browser's event loop: the executable imports the
@@ -4460,6 +4478,8 @@ pub fn build(b: *std.Build) void {
     // The counted profile of the release programs (GitHub #790): the tool
     // that hands one to the optimizer and makes one, and which it is.
     const counted_bar_module = b.createModule(.{ .root_source_file = b.path("tools/counted_bar.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    // Both tools that start LLVM over a release as a whole start it so.
+    const one_processor_module = b.createModule(.{ .root_source_file = b.path("tools/one_processor.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const counted_profile_module = b.createModule(.{
         .root_source_file = b.path("tools/release/counted_profile.zig"),
         .target = b.graph.host,
@@ -4470,7 +4490,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/fw_matrix/server.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
-        }) }, .{ .name = "counted_bar", .module = counted_bar_module }, .{ .name = "cdp_ws", .module = b.createModule(.{
+        }) }, .{ .name = "counted_bar", .module = counted_bar_module }, .{ .name = "one_processor", .module = one_processor_module }, .{ .name = "cdp_ws", .module = b.createModule(.{
             .root_source_file = b.path("tools/perf_bench/cdp.zig"),
             .target = b.graph.host,
             .optimize = .ReleaseSafe,
@@ -4483,6 +4503,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tools/llvm_parts/main.zig"),
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "one_processor", .module = one_processor_module }},
     });
     const llvm_parts_exe = b.addExecutable(.{ .name = "llvm_parts", .root_module = llvm_parts_module });
     // Each is read where it is made. The memory: the most that was seen of a release on any
@@ -4615,12 +4636,13 @@ pub fn build(b: *std.Build) void {
             .target = b.graph.host,
             .optimize = .Debug,
         });
+        const launcher_counters = b.createModule(.{ .root_source_file = b.path("tools/perf_bench/counters.zig"), .target = b.graph.host, .optimize = .Debug });
         const launcher_module = b.createModule(.{
             .root_source_file = b.path("tools/test_launcher/main.zig"),
             // Build-time tool: runs on the host, as codegen does.
             .target = b.graph.host,
             .optimize = .Debug,
-            .imports = &.{.{ .name = "poisoning", .module = launcher_poisoning }},
+            .imports = &.{ .{ .name = "poisoning", .module = launcher_poisoning }, .{ .name = "perf_counters", .module = launcher_counters } },
         });
         const launcher = b.addExecutable(.{ .name = "test_launcher", .root_module = launcher_module });
         const launch_step = b.step("test-launch", "Run the selected test executables through tools/test_launcher, without test's lints and checks (-Dspec=<dir> -Dlaunch-batch=B -Dlaunch-seed=S|random)");
@@ -4783,6 +4805,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "launcher_fixture", .module = launcher_fixture_options.createModule() },
                 .{ .name = "poisoning", .module = launcher_poisoning },
+                .{ .name = "perf_counters", .module = launcher_counters },
             },
         });
         const own_tests = b.addTest(.{ .name = "test_launcher", .root_module = launcher_test_module });
@@ -5085,6 +5108,7 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
                     options.addOptionPath("counted_profile_tool", counted_profile_tool.getEmittedBin());
+                    options.addOptionPath("llvm_parts_tool", llvm_parts_exe.getEmittedBin());
                     // A small program through the whole way of a counted profile. It takes no memory to speak of.
                     var small: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1 };
                     const counted = countedFixture(b, &small, counted_profile_tool, target);
@@ -8032,6 +8056,7 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = crash_lines_module }), "tools-crash_lines", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = counted_profile_module }), "tools-counted_profile", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = c_units_module }), "tools-c_units", null).step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = one_processor_module }), "tools-one_processor", null).step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tools/release/taken_symbols.zig"),
         .target = b.graph.host,

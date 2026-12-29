@@ -817,6 +817,20 @@ fn isDisplayInsideTable(node: *Instance) bool {
     return display.box == .normal and display.inner == .table;
 }
 
+fn holdsLines(element: *Instance) bool {
+    const style_hold = heldStyleOf(element) orelse return false;
+    defer style_hold.release();
+    const display = style_hold.style.display();
+    return switch (display.box) {
+        .none, .contents => false,
+        .normal => display.inner != .flex and display.inner != .grid and display.inner != .table,
+        .internal => switch (display.internal) {
+            .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => false,
+            else => true,
+        },
+    };
+}
+
 fn isOutOfFlow(element: *Instance) bool {
     const style_hold = heldStyleOf(element) orelse return false;
     defer style_hold.release();
@@ -849,6 +863,8 @@ const TextInfo = struct {
     /// Per code unit: not collapsed. Empty without a layout object.
     rendered: []const bool,
     has_layout: bool,
+    /// Its line feeds are line ends.
+    keeps_breaks: bool = false,
     /// Per offset 0..len: a grapheme cluster boundary.
     boundaries: []const bool = &.{},
 
@@ -890,13 +906,12 @@ const TextInfo = struct {
     fn isAfterNonCollapsedCharacter(self: *const TextInfo, offset: u32) bool {
         return offset > 0 and self.isRendered(offset - 1);
     }
-    /// LayoutText::ContainsCaretOffset: before a rendered character, or
-    /// after one that is not a forced line break.
+    /// Whether a caret can stand at `offset` of this text: before one of its characters that is shown, or behind one. Between two that have collapsed there
+    /// is no place, and behind a line feed that ends a line the place is the next line's, before what stands there.
     fn containsCaretOffset(self: *const TextInfo, offset: u32) bool {
-        if (offset > self.len()) return false;
-        if (self.isBeforeNonCollapsedCharacter(offset)) return true;
-        if (!self.isAfterNonCollapsedCharacter(offset)) return false;
-        return self.units[offset - 1] != '\n';
+        if (self.isRendered(offset)) return true;
+        if (offset == 0 or !self.isRendered(offset - 1)) return false;
+        return !(self.keeps_breaks and self.units[offset - 1] == '\n');
     }
     /// LayoutText::CaretMinOffset.
     fn caretMinOffset(self: *const TextInfo) u32 {
@@ -950,6 +965,8 @@ const ElementFacts = struct {
     display_contents: bool,
     out_of_flow: bool,
     rendered: bool,
+    /// Text in it stands on lines: it is no flex or grid container, and no table's part but a cell.
+    holds_lines: bool,
     white_space: editing.WhiteSpace,
 
     fn of(element: *Instance) ElementFacts {
@@ -958,13 +975,14 @@ const ElementFacts = struct {
             .display_contents = isDisplayContents(element),
             .out_of_flow = isOutOfFlow(element),
             .rendered = dom.style.engine.isBeingRenderedOrDelegating(element) catch false,
+            .holds_lines = holdsLines(element),
             .white_space = editing.whiteSpaceOf(element),
         };
     }
 
     fn eql(a: ElementFacts, b: ElementFacts) bool {
         return a.box == b.box and a.display_contents == b.display_contents and a.out_of_flow == b.out_of_flow and
-            a.rendered == b.rendered and a.white_space == b.white_space;
+            a.rendered == b.rendered and a.holds_lines == b.holds_lines and a.white_space == b.white_space;
     }
 };
 
@@ -1084,10 +1102,11 @@ const InlineBuilder = struct {
         if (!parent_facts.rendered or insideReplaced(node)) return;
         if (units.len == 0) return;
         const white_space = parent_facts.white_space;
-        info.has_layout = try self.textLayoutObjectIsNeeded(node, units, white_space);
+        info.has_layout = try self.hasBox(node, units, white_space);
         if (!info.has_layout) return;
         const collapses = !white_space.preservesSpaces();
         const keeps_breaks = white_space.preservesNewlines();
+        info.keeps_breaks = keeps_breaks;
         for (units, 0..) |unit, i| {
             const offset: u32 = @intCast(i);
             if (unit == '\n' and keeps_breaks) {
@@ -1114,76 +1133,24 @@ const InlineBuilder = struct {
         }
     }
 
-    /// Blink's Text::TextLayoutObjectIsNeeded: white-space-only text gets
-    /// no layout object unless white-space keeps its breaks, or it follows
-    /// inline content that does not end in white-space.
-    fn textLayoutObjectIsNeeded(self: *InlineBuilder, node: *Instance, units: []const u16, white_space: editing.WhiteSpace) !bool {
-        for (units) |unit| switch (unit) {
-            ' ', '\t', '\n', '\r', 0x0c => {},
-            else => return true,
-        };
-        if (white_space.preservesNewlines()) return true;
-        const previous = (try self.previousInFlow(node)) orelse {
-            // No previous sibling box: only inside an inline box.
-            var parent = parentOf(node);
-            while (parent) |p| : (parent = parentOf(p)) {
-                if (!isElement(p) or !(try self.factsOf(p)).display_contents) break;
+    /// Whether the text `node` has a box: one of white space alone often has none, by the rules that the accessibility tree has for the same question
+    /// (dom/accessibility_tree.zig, `separates`; CSS Text 3, 4.1.1). Here what stands before it on its line is known: the builder has just been there.
+    fn hasBox(self: *InlineBuilder, node: *Instance, units: []const u16, white_space: editing.WhiteSpace) !bool {
+        for (units) |unit| {
+            if (unit != ' ' and unit != '\t' and unit != '\n' and unit != '\r') break;
+        } else {
+            // Among the items of a flex or a grid container, and the parts of a table, kept or not.
+            var around = parentOf(node) orelse return false;
+            while ((try self.factsOf(around)).display_contents) {
+                around = parentOf(around) orelse return false;
+                if (!isElement(around)) return false;
             }
-            const p = parent orelse return false;
-            return isElement(p) and (try self.factsOf(p)).box == .inline_flow;
-        };
-        if (isTextNode(previous)) {
-            const info = self.texts.get(previous) orelse return true;
-            if (info.units.len == 0) return true;
-            return switch (info.units[info.units.len - 1]) {
-                ' ', '\t', '\n', '\r', 0x0c => false,
-                else => true,
-            };
+            if (!(try self.factsOf(around)).holds_lines) return false;
+            if (white_space.preservesSpaces()) return true;
+            if (white_space.preservesNewlines() and std.mem.indexOfScalar(u16, units, '\n') != null) return true;
+            return !self.after_space;
         }
-        // LayoutObject::IsInline (Context.isInlineLevel), from the facts.
-        const box = (try self.factsOf(previous)).box;
-        return (box == .inline_flow or box == .atomic_inline) and !isHtml(previous, "br");
-    }
-
-    /// The previous in-flow sibling box of `node` (Blink's AttachContext
-    /// previous_in_flow): Text with a layout object, or an element box;
-    /// display: contents is looked through, out-of-flow boxes are not in
-    /// flow.
-    fn previousInFlow(self: *InlineBuilder, node: *Instance) !?*Instance {
-        var current = node;
-        while (true) {
-            var sibling = previousSiblingOf(current);
-            while (sibling) |s| : (sibling = previousSiblingOf(s)) {
-                if (try self.lastInFlowOf(s)) |found| return found;
-            }
-            const p = parentOf(current) orelse return null;
-            if (!isElement(p) or !(try self.factsOf(p)).display_contents) return null;
-            current = p;
-        }
-    }
-
-    /// `node` when it is in flow; for one with display: contents, the last
-    /// node in flow under it. One loop, however many such elements are in one
-    /// another (GitHub #796).
-    fn lastInFlowOf(self: *InlineBuilder, node: *Instance) !?*Instance {
-        var current = node;
-        while (true) {
-            if (isTextNode(current)) {
-                if (self.texts.get(current)) |info| if (info.has_layout) return current;
-            } else if (isElement(current)) {
-                const facts = try self.factsOf(current);
-                if (facts.box == .none) {
-                    if (facts.display_contents) if (lastChildOf(current)) |child| {
-                        current = child;
-                        continue;
-                    };
-                } else if (!facts.out_of_flow) return current;
-            }
-            current = while (current != node) {
-                if (previousSiblingOf(current)) |sibling| break sibling;
-                current = parentOf(current) orelse return null;
-            } else return null;
-        }
+        return true;
     }
 };
 

@@ -206,7 +206,52 @@ test "the runtime's typeId gives distinct types distinct identities, in every bu
 
     // And the brand check built on it: a chain holds its own levels, not a
     // stranger with the same shape.
-    const chain = comptime runtime.ancestorsOf(First);
+    const chain = comptime runtime.ancestorsOf(First).entries();
     try std.testing.expectEqual(runtime.typeId(First), chain[0].id);
     for (chain) |level| try std.testing.expect(level.id != runtime.typeId(Second));
+}
+
+// ---------------------------------------------------------------------------
+// The proof that one read of an ancestry finds what a scan of it finds
+// (src/runtime/instance.zig, faultOf; GitHub #2043)
+// ---------------------------------------------------------------------------
+
+/// The levels of the runtime's own table of `State`, as `ancestorsOf` has them while it makes it.
+fn levelsOf(comptime State: type) [runtime.depthOf(State) + 1]runtime.Level {
+    var out: [runtime.depthOf(State) + 1]runtime.Level = undefined;
+    for (&out, comptime runtime.ancestorsOf(State).entries(), 0..) |*level, entry, i| level.* = .{ .entry = entry, .depth = out.len - 1 - i };
+    return out;
+}
+
+fn expectFault(levels: []const runtime.Level, said: []const u8) !void {
+    const fault = runtime.faultOf(levels) orelse return error.NothingIsSaidToBeWrong;
+    std.testing.expect(std.mem.indexOf(u8, fault, said) != null) catch |err| {
+        std.debug.print("{s}\n", .{fault});
+        return err;
+    };
+}
+
+test "an ancestry in which one read would not find what a scan finds is refused, with what is wrong with it" {
+    const Root = Flattened(null, struct { a: u32 = 0 });
+    const Middle = Flattened(Root, struct { b: u64 = 0 });
+    const Leaf = Flattened(Middle, struct { c: u8 = 0 });
+    const right = levelsOf(Leaf);
+    try std.testing.expectEqual(@as(?[]const u8, null), runtime.faultOf(&right));
+    try std.testing.expectEqual(@as(?[]const u8, null), runtime.faultOf(right[1..]));
+    try std.testing.expectEqual(@as(?[]const u8, null), runtime.faultOf(right[2..]));
+
+    // One State twice: at its own place and at another's, and beside itself.
+    var twice = right;
+    twice[1].entry.id = right[2].entry.id;
+    try expectFault(&twice, "twice");
+    try expectFault(&.{ right[0], right[1], right[1], right[2] }, "place");
+    // Two entries exchanged.
+    try expectFault(&.{ right[0], right[2], right[1] }, "place");
+    try expectFault(&.{ right[1], right[0], right[2] }, "place");
+    // One missing, wherever it stood, and one too many.
+    try expectFault(&.{ right[0], right[2] }, "place");
+    try expectFault(&.{ right[0], right[1] }, "place");
+    try expectFault(&.{ right[0], right[1], right[2], levelsOf(Flattened(null, struct { d: u16 = 0 }))[0] }, "place");
+    // None at all is no State's: a State is the first of its own.
+    try expectFault(&.{}, "no State");
 }

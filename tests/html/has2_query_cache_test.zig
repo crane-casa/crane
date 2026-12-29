@@ -164,7 +164,8 @@ test ":nth-child(of :has()) recounts its siblings from the answers its query kep
 }
 
 fn noResultCrossesQueries() !void {
-    const page = try openCards(250);
+    // (The oracle walks the section for each of its elements, so fifty cards are a twenty-fifth of 250; the 41st has the second badge.)
+    const page = try openCards(50);
     defer page.close();
     // The same selector texts - the same parsed lists, so the same keys -
     // before and after each change; every answer against matches().
@@ -187,9 +188,9 @@ fn noResultCrossesQueries() !void {
         \\check('card 2 lost its badge');
         \\cards[7].querySelector('.flag').classList.remove('flag');
         \\check('the flag removed');
-        \\cards[100].remove();
-        \\cards[120].append(cards[100]);
-        \\check('card 100 moved into card 120');
+        \\cards[30].remove();
+        \\cards[35].append(cards[30]);
+        \\check('card 30 moved into card 35');
         \\cards[5].querySelector('.badge').remove();
         \\check('card 5 lost its badge');
     );

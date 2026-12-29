@@ -165,13 +165,8 @@ pub fn processingInstructionDataChanged(node: *runtime.Instance) void {
 /// - up to `inline_capacity` (8) bytes in the word itself - the shape of
 ///   Lightpanda's 16-byte German string (src/string.zig at c6d54d8f7c10: a
 ///   length, then an 8-byte extern union of inline bytes and a pointer);
-/// - whitespace of the shape Gecko shares (`sharedWhitespace`) as a slice of
-///   ONE static blob - Gecko's CharacterDataBuffer points such text into its
-///   static sSpaceSharedString/sTabSharedString and tells it from the heap by
-///   its state word's `mInHeap` bit (dom/base/CharacterDataBuffer.{h,cpp} at
-///   7d1680b9a0d4, SetTo and ReleaseBuffer); Blink's parser shares the same
-///   texts as atoms (core/html/parser/html_construction_site.cc
-///   CheckWhitespaceAndConvertToString at 3ad43ecbc857);
+/// - the white space that pages indent their markup with (`sharedWhitespace`)
+///   as a slice of one of two static texts;
 /// - anything else one block of the node's allocator, which the nodes with
 ///   the same text may have together (`Holders`).
 /// Which is told by the length and the `shared` bit, never by an address
@@ -208,8 +203,6 @@ pub const Data = struct {
     /// Append fails past NS_MAX_CHARACTER_DATA_BUFFER_LENGTH.
     pub const max_bytes: usize = std.math.maxInt(u31);
 
-    /// Gecko's CharacterDataBuffer::FragmentBits keeps the same word: its
-    /// `mInHeap` bit beside a 29-bit `mLength`.
     pub const Size = packed struct(u32) {
         bytes: u31,
         /// The bytes are a slice of the shared whitespace blob: never freed.
@@ -615,56 +608,35 @@ comptime {
 // The shared whitespace
 // ============================================================================
 
-/// Gecko's shared shape (dom/base/CharacterDataBuffer.cpp at 7d1680b9a0d4,
-/// TEXTFRAG_MAX_NEWLINES and TEXTFRAG_WHITE_AFTER_NEWLINE): an optional
-/// space, up to 7 newlines, then up to 50 spaces or up to 50 tabs. It holds
-/// Blink's NewlineThenWhitespaceStringsTable (a newline, then up to 30
-/// spaces: platform/wtf/text/wtf_string.h, kTableSize 32, at 3ad43ecbc857).
-pub const shared_max_newlines = 7;
-pub const shared_max_white = 50;
-/// The longest shared data: 58 bytes.
-pub const shared_max_bytes = 1 + shared_max_newlines + shared_max_white;
+/// White space that stands between elements and is longer than a node's word is nearly always a line's end and the next line's indentation. Counted over
+/// the documents of 43 recorded pages (December 29, 2026; 40,578 texts of white space alone, 10,858 of them longer than the word): line feeds and then
+/// spaces alone, or tabs alone, are 77 in 100 of those with up to 8 of the one and 64 of the other, and more of either adds nothing. Two lines with an
+/// indentation each are 9 in 100 more, and would need a text for each first one; they take blocks.
+const most_line_feeds = 8;
+const most_of_one = 64;
 
-/// Gecko's sSpaceSharedString and sTabSharedString as ONE `const` blob, made
-/// at compile time: row [w][n] is a space, `n` newlines, then the white
-/// character `w` (0 a space, 1 a tab) to the row's end - Gecko's row is
-/// `1 + n + 50` long; the extra whites past 50 are never handed out. In
-/// read-only memory: never written, never freed, the same for every Browser
-/// on every thread, so it is no global state (AGENTS.md "Global state").
-const shared_rows: [2][shared_max_newlines + 1][shared_max_bytes]u8 = blk: {
-    @setEvalBranchQuota(10_000);
-    var rows: [2][shared_max_newlines + 1][shared_max_bytes]u8 = undefined;
-    for (&rows, [_]u8{ ' ', '\t' }) |*kind, white| {
-        for (kind, 0..) |*row, n| {
-            row[0] = ' ';
-            for (row[1..][0..n]) |*c| c.* = '\n';
-            for (row[1 + n ..]) |*c| c.* = white;
-        }
-    }
-    break :blk rows;
-};
+/// The longest shared data.
+pub const shared_max_bytes = most_line_feeds + most_of_one;
 
-/// Where `data` is in the shared blob, when it is over `inline_capacity`
-/// bytes and has Gecko's shared shape; null otherwise. The steps of Gecko's
-/// CharacterDataBuffer::SetTo, "Check if we can use a shared string", over
-/// WTF-8 bytes (every character of the shape is ASCII, one byte each).
+/// Such a text is a part of one of these two, which are written at compile time: it begins as many line feeds before the middle as it has.
+const before_spaces = lineFeedsAnd(' ');
+const before_tabs = lineFeedsAnd('\t');
+
+fn lineFeedsAnd(comptime of: u8) [shared_max_bytes]u8 {
+    return @as([most_line_feeds]u8, @splat('\n')) ++ @as([most_of_one]u8, @splat(of));
+}
+
+/// Where `data` is in memory that every document shares: null when it is no white space of that shape, and for one that is short enough to be in the node.
 fn sharedWhitespace(data: []const u8) ?[*]const u8 {
     if (data.len <= Data.inline_capacity or data.len > shared_max_bytes) return null;
-    // "if (firstChar == ' ') ++ucp;"
-    const lead = data[0] == ' ';
-    var i: usize = @intFromBool(lead);
-    // "while (ucp < uend && *ucp == '\n') ++ucp;"
-    const newline_start = i;
-    while (i < data.len and data[i] == '\n') i += 1;
-    const newline_count = i - newline_start;
-    // "char16_t space = ucp < uend && *ucp == '\t' ? '\t' : ' ';"
-    const white: u8 = if (i < data.len and data[i] == '\t') '\t' else ' ';
-    const white_start = i;
-    while (i < data.len and data[i] == white) i += 1;
-    // "if (ucp == uend && endNewLine - start <= TEXTFRAG_MAX_NEWLINES &&
-    //  ucp - endNewLine <= TEXTFRAG_WHITE_AFTER_NEWLINE)"
-    if (i != data.len or newline_count > shared_max_newlines or i - white_start > shared_max_white) return null;
-    const row: [*]const u8 = &shared_rows[@intFromBool(white == '\t')][newline_count];
-    // "If we didn't find a space in the beginning, skip it now."
-    return if (lead) row else row + 1;
+    const all = switch (data[data.len - 1]) {
+        ' ' => &before_spaces,
+        '\t' => &before_tabs,
+        else => return null,
+    };
+    var line_feeds: usize = 0;
+    while (line_feeds < most_line_feeds and data[line_feeds] == '\n') line_feeds += 1;
+    const from = all[most_line_feeds - line_feeds ..];
+    if (data.len > from.len or !std.mem.eql(u8, from[0..data.len], data)) return null;
+    return from.ptr;
 }

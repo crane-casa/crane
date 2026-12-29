@@ -56,17 +56,22 @@ pub fn sanitizeColor(allocator: std.mem.Allocator, value: []const u8) ![]u8 {
     return result;
 }
 
-/// HTML 4.10.5.3.8: test the remainder, not the rounded quotient. Number
-/// and Range use the real-number tolerance and precision cutoff used by
-/// Blink StepRange::StepMismatch and WebKit StepRange::stepMismatch.
-/// Parse the original strings as f128 before calling: promoting an f64
-/// quotient cannot recover the fraction it already lost (17 / 3e-15).
+/// HTML 4.10.5.3.8, "suffering from a step mismatch", for Number and Range: `value` "subtracted from the step base is not an integral multiple of the
+/// allowed value step". The three are decimal texts, read with more digits than a double has. A text is not always what somebody typed: a script adds two
+/// doubles and writes 0.30000000000000004. So a value counts as on a step when it is off by no more than
+///
+/// - a ten-millionth of a step, or
+/// - four times the distance of a double of its size to the next one, where that is less than a hundredth of a step.
 pub fn numericStepMismatch(value: f128, base: f128, step: f128) bool {
-    const distance = @abs(value - base);
-    if (distance > step * 9007199254740992.0) return false;
-    const remainder = @mod(distance, step);
-    const tolerance = step / 16777216.0;
-    return remainder > tolerance and step - remainder > tolerance;
+    const size = @max(@abs(value), @abs(base));
+    var allowed = step * 1e-7;
+    // Not even these digits tell one step from the next: nobody can say that it is off.
+    if (size * std.math.floatEps(f128) >= allowed) return false;
+    const of_doubles = size * 4 * std.math.floatEps(f64);
+    if (of_doubles < step / 100) allowed = @max(allowed, of_doubles);
+    // From the step below it, and from the one above it.
+    const past = @rem(@abs(value - base), step);
+    return @min(past, step - past) > allowed;
 }
 
 /// DOM "string replace all", steps 1–3, inside the caller's reaction scope.
@@ -266,6 +271,7 @@ test {
     // Pure color-value tests require both HTML sanitization and CSS parsing.
     _ = color_values;
     _ = textarea_value;
+    _ = form_state;
 }
 
 pub const select_picker = @import("select_picker.zig");

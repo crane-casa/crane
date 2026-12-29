@@ -158,8 +158,10 @@ test "conformance: the bound platform matches every operation" {
     // than one connection waits for; GitHub #691); 313 since a page's process
     // may be a copy of another (6.13: copyPageProcess, waitForPageCopy,
     // copyThisProcess); 314 since what the system allows says how many of them
-    // there may be (6.13: pageProcessRoom; GitHub #691).
-    try testing.expectEqual(@as(usize, 314), count);
+    // there may be (6.13: pageProcessRoom; GitHub #691); 316 since a browser
+    // holds its own program's file for them (6.13: holdOwnProgram,
+    // letOwnProgramGo; GitHub #691).
+    try testing.expectEqual(@as(usize, 316), count);
 }
 
 test "conformance: every operation of the bound platform compiles, whether or not anything calls it" {

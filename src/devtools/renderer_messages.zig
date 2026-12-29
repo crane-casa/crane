@@ -236,6 +236,8 @@ pub const ToPage = union(enum) {
     /// (BrowserHost.renewTabAbort). `document`: as host_bridge.abortTabScript has it.
     abort_script: struct { tab: TabId, document: ?u64 },
     renew_abort: TabId,
+    /// The tab closes, and its page's time for that is over once it has had `page_has_ms` (BrowserHost.abortTabEnd).
+    abort_end: struct { tab: TabId, page_has_ms: i64 },
     /// The tab's open dialog is answered.
     answer_dialog: struct { tab: TabId, accept: bool, text: []const u8 },
 

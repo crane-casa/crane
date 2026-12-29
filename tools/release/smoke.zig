@@ -18,10 +18,11 @@
 //! (`Client`), and so has an MCP client of a second start (`evaluatesOverMcp`).
 //!
 //! A third start gives every page a process of its own (`--process-per-tab`, GitHub
-//! #691), and kills them all as the system's memory killer does: the browser and its
-//! client's connection go on, and a page is loaded again (`runProcesses`). A program
-//! that is built with one process for every page has to refuse that instead, and to say
-//! why (`runOneProcess`, GitHub #2149).
+//! #691). The program's file is deleted then, as an update does to a browser that runs, and
+//! the pages' processes are killed, all of them, as the system's memory killer does it: the
+//! browser and its client's connection go on, and a page is loaded again (`runProcesses`). A
+//! program that is built with one process for every page has to refuse that instead, and to
+//! say why (`runOneProcess`, GitHub #2149).
 //!
 //! `zig build crane-smoke` does all of it with the release crane that the build
 //! makes, and says what did not pass. By hand, on any program:
@@ -82,6 +83,8 @@ const Client = struct {
     right: bool = false,
     /// The browser whose pages' processes it kills then, all of them; null: it kills none.
     kills_pages_of: ?std.posix.pid_t = null,
+    /// That one's program, which it deletes first.
+    program: []const u8 = "",
     pages_killed: usize = 0,
     /// The page was loaded again after that and answered right, and so did a new one.
     came_back: bool = false,
@@ -110,6 +113,7 @@ const Client = struct {
         client.right = try evaluatesRight(arena, &session, page_session);
         if (!client.right) client.failure = "another answer";
         const browser = client.kills_pages_of orelse return;
+        try Io.Dir.cwd().deleteFile(client.io, client.program);
         client.pages_killed = try killChildren(arena, client.io, browser);
         // Its process has gone, and the tab waits to be loaded again.
         _ = try session.call("Page.navigate", "{\"url\":\"data:text/html,<p>again\"}", page_session);
@@ -418,7 +422,7 @@ fn serve(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8,
         status = exitedAlready(pid);
         if (status != null) break;
     }
-    var client: Client = .{ .gpa = gpa, .io = io, .port = port orelse 0, .kills_pages_of = if (own_flags.len == 0) null else pid };
+    var client: Client = .{ .gpa = gpa, .io = io, .port = port orelse 0, .kills_pages_of = if (own_flags.len == 0) null else pid, .program = binary };
     const asking: ?std.Thread = if (port != null) try .spawn(.{}, Client.run, .{&client}) else null;
     waited_ms = 0;
     while (asking != null and !client.over.load(.acquire) and waited_ms < ready_timeout_s * 1000) : (waited_ms += 50) try io.sleep(.fromMilliseconds(50), .awake);
@@ -477,7 +481,11 @@ pub const Processes = struct {
 };
 
 pub fn runProcesses(gpa: Allocator, io: Io, binary: []const u8, log_path: []const u8) !Processes {
-    const served = try serve(gpa, io, &.{}, binary, &.{"--process-per-tab"}, log_path);
+    const copy = try std.fmt.allocPrint(gpa, "{s}.crane", .{log_path});
+    defer gpa.free(copy);
+    try Io.Dir.cwd().copyFile(binary, Io.Dir.cwd(), copy, io, .{});
+    defer Io.Dir.cwd().deleteFile(io, copy) catch {};
+    const served = try serve(gpa, io, &.{}, copy, &.{"--process-per-tab"}, log_path);
     defer gpa.free(served.text);
     const client = served.client;
     return .{ .ran = served.ran, .evaluated = client.right, .killed = client.pages_killed, .came_back = client.came_back, .exit_status = served.exit_status, .snapshot = !startedWithoutSnapshot(served.text), .failure = client.failure, .refusal = client.refusal };

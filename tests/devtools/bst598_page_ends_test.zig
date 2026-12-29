@@ -156,7 +156,7 @@ test "a process that went before its page began is no crash: another one takes i
 
 test "a page whose process cannot start has crashed, once, and comes when it is loaded again" {
     if (!ends.supported) return error.SkipZigTest;
-    var two: ends.Two = .{};
+    var two: ends.Two = .{ .are_copies = false };
     try two.start();
     defer two.stop();
     two.server.options.page_processes.?.path = "/usr/bin/false";

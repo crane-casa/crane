@@ -140,7 +140,7 @@ fn formAssociatedTarget(instance: *runtime.Instance) !*runtime.Instance {
 }
 
 pub fn installHooks() void {
-    ce.installInternals(.{ .set_target = &setTarget, .states = &statesIfCreated, .validity_flags = &validityFlags, .refresh_form = &refreshForm, .append_form_entries = &appendFormEntries, .validation_state = &form_associated.validationState, .disabled_state = &form_associated.customDisabledState, .validation_anchor = &validationAnchor });
+    ce.installInternals(.{ .set_target = &setTarget, .states = &statesIfCreated, .validity_flags = &validityFlags, .refresh_form = &refreshForm, .append_form_entries = &appendFormEntries, .validation_state = &form_associated.validationState, .disabled_state = &form_associated.customDisabledState, .validation_anchor = &validationAnchor, .restorable_state = &restorableState });
     @import("dom").form_controls.install(.{ .is = &ce.isFormAssociated, .reset = &resetControl });
     // CE2-S1: the mutations that can change a form-associated custom
     // element's owner or disabled state reset just the elements they reach.
@@ -154,6 +154,16 @@ pub fn installHooks() void {
         .get_elements = &getAriaElements,
         .set_elements = &setAriaElements,
     });
+}
+
+/// HTML 4.13.7.3 "state", for a history to keep (dom.custom_elements).
+fn restorableState(instance: *runtime.Instance) ce.RestorableState {
+    const internal = getInternal(instance) catch return .none;
+    return switch (internal.form_state) {
+        .none, .file => .none,
+        .string => |text| .{ .text = text },
+        .form_data => .{ .entries = internal.form_state.object() orelse return .none },
+    };
 }
 
 fn resetControl(element: *runtime.Instance) void {

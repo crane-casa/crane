@@ -6,15 +6,11 @@
 //! debugging-a-heuristic-over-pointer-ranges-breaks-when-the-allocators-layout-moves):
 //! - up to 8 bytes in the Data's own word (Lightpanda's small string,
 //!   src/string.zig, keeps 12 there; tendril keeps 8);
-//! - whitespace of the shape Gecko shares - an optional space, up to 7
-//!   newlines, then up to 50 spaces or 50 tabs - a slice of ONE static blob
-//!   (Gecko's sSpaceSharedString/sTabSharedString,
-//!   dom/base/CharacterDataBuffer.cpp; it covers Blink's
-//!   NewlineThenWhitespaceStringsTable, a newline then up to 30 spaces,
-//!   platform/wtf/text/wtf_string.h), never freed and never written;
+//! - line feeds, up to 8, and then up to 64 spaces, or tabs: a slice of ONE
+//!   static text, never freed and never written (character_data.zig,
+//!   `sharedWhitespace`, has the count of recorded pages that says so);
 //! - anything else one exact-size block of the node's allocator.
-//! A change to data in the word or the blob writes a new copy first, as
-//! Gecko copies a shared buffer out before it appends.
+//! A change to data in the word or the blob writes a new copy first.
 //!
 //! The data stays WTF-8, its byte length and its UTF-16 length exact through
 //! every storage change: the astral and lone-surrogate cases below sit on the
@@ -43,9 +39,9 @@ fn expectData(data: Data, storage: Data.Storage, bytes: []const u8, units: u32) 
     try testing.expectEqual(storage, data.storage());
 }
 
-const spaces: [64]u8 = @splat(' ');
-const tabs: [64]u8 = @splat('\t');
-const newlines: [8]u8 = @splat('\n');
+const spaces: [80]u8 = @splat(' ');
+const tabs: [80]u8 = @splat('\t');
+const newlines: [16]u8 = @splat('\n');
 
 // ============================================================================
 // The word
@@ -140,16 +136,19 @@ test "a lone surrogate in the word is its three WTF-8 bytes, one code unit" {
 // The shared whitespace blob
 // ============================================================================
 
-test "whitespace of Gecko's shared shape is a slice of the static blob" {
+test "line feeds and then spaces alone, or tabs alone, are a slice of the static blob" {
     const shapes = [_][]const u8{
-        "\n" ++ spaces[0..30], // Blink's longest NewlineThenWhitespace string
-        " " ++ newlines[0..7] ++ tabs[0..50], // Gecko's longest: 58 bytes
+        "\n" ++ spaces[0..8], // the shortest that the word has no place for
+        "\n" ++ spaces[0..30],
+        "\n" ++ spaces[0..64],
+        newlines[0..8] ++ spaces[0..64], // the longest: 72 bytes
+        newlines[0..8] ++ tabs[0..64],
+        newlines[0..8] ++ " ",
         newlines[0..7] ++ spaces[0..2],
         tabs[0..9],
         spaces[0..9],
-        " " ++ spaces[0..50],
+        spaces[0..64],
         "\n" ++ tabs[0..12],
-        " " ++ newlines[0..3] ++ spaces[0..20],
     };
     for (shapes) |shape| {
         var a_cell: dom.character_data.Cell = .{};
@@ -169,15 +168,20 @@ test "whitespace of Gecko's shared shape is a slice of the static blob" {
 
 test "whitespace outside the shared shape takes a block" {
     const others = [_][]const u8{
-        newlines[0..8] ++ " ", // 8 newlines: Gecko keeps 7
-        " " ++ spaces[0..51], // 51 spaces after the lead: Gecko keeps 50
+        newlines[0..9] ++ " ", // one line feed too many
+        newlines[0..9],
+        "\n" ++ spaces[0..65], // one space too many
+        tabs[0..65],
+        " " ++ newlines[0..3] ++ spaces[0..20],
         "\n" ++ spaces[0..10] ++ "\t", // spaces then a tab
         "\n" ++ tabs[0..10] ++ " ",
         "\r\n" ++ spaces[0..8],
         " \n \n" ++ spaces[0..8],
+        "\n" ++ spaces[0..8] ++ "\n" ++ spaces[0..8],
         "\x0c" ++ spaces[0..8],
         spaces[0..8] ++ "\n",
         spaces[0..10] ++ "x",
+        "x" ++ spaces[0..10],
     };
     for (others) |other| {
         var data_cell: dom.character_data.Cell = .{};

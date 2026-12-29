@@ -1231,6 +1231,7 @@ pub fn unfocusingSteps(old_focus_target_in: *Instance) void {
 /// position without rewriting its Range.
 pub const focusSelectionPosition = @import("selection_focus.zig").focusPosition;
 pub const focusSelectionRange = @import("selection_focus.zig").focusRange;
+pub const firstCaretPosition = @import("selection_focus.zig").firstCaretPosition;
 
 /// The HTMLOrSVGElement focus(options) method steps (6.6.6), for every
 /// element type that includes the mixin.

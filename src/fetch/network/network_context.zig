@@ -1229,6 +1229,7 @@ pub const NetworkContext = struct {
         self.network_thread = NetworkThread.create(self.allocator, .{
             .kept_connections = self.keeping.connections,
             .early_wait_ns = self.keeping.early_wait_ns,
+            .session_wait_ns = self.keeping.session_wait_ns,
             .tidier = .{ .context = self, .due_ns = &self.tidy_due_ns, .tidy = tidy },
             .slots = self,
         }) catch |err| {
@@ -1445,8 +1446,11 @@ pub const Keeping = struct {
     /// thread looks over them, at the soonest (`NetworkContext.tidy`).
     look_ns: u64 = 5 * std.time.ns_per_s,
     /// How long a request waits at most for a connection to its site that is being made ahead of it, before it makes its own (`NetworkThread.awaitEarly`):
-    /// as long as Chromium has one wait for a session of HTTP/2 (`NetworkThread.session_wait_ns`).
+    /// as long as one waits for a session of HTTP/2.
     early_wait_ns: u64 = 300 * std.time.ns_per_ms,
+    /// How long a request to a server that is known to speak HTTP/2 waits at most for a session that is being made, before it may connect on its own
+    /// (`NetworkThread.endThrottles`): Chromium's kHTTP2ThrottleMs (net/http/http_stream_factory_job.h).
+    session_wait_ns: u64 = 300 * std.time.ns_per_ms,
     /// How long a WebSocket waits at most for its server while it closes
     /// (websocket.connection `ClosingWait`).
     closing_ns: u64 = 20 * std.time.ns_per_s,

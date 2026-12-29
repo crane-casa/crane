@@ -13,6 +13,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
+const styles_oracle = @import("styles_oracle.zig");
 
 fn styleEngine(page: helpers.Page) !*dom.style.engine.StyleEngine {
     return dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse error.NoStyleEngine;
@@ -141,7 +142,7 @@ test "a change of a host reaches what a rule lets it reach" {
     try helpers.onFreshThread(eachIsReached);
 }
 
-/// Random hosts in hosts under random rules about hosts, slots and parts, and random changes of them. `step()` makes a change; `read()` says every value.
+/// Random hosts in hosts under random rules about hosts, slots and parts, and random changes of them. `step()` makes a change.
 const random_page =
     \\{ let seed = @SEED@; const next = (n) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n; }, one = (list) => list[next(list.length)];
     \\const inner = [':host(.a) { color: rgb(1, 1, 1) }', ':host([x]) { --v: 2px }', ':host(.b) p { left: 1px }', ':host([x="1"]) .a { left: 2px }', ':host(.a) * { right: 1px }', ':host(:not(.a)) > b { left: 3px }', ':host(.b) ::slotted(p) { left: 4px }',
@@ -157,8 +158,7 @@ const random_page =
     \\const style = document.createElement('style'); style.textContent = sheet(outer, 9); document.head.append(style); make(document.body, 6, 3);
     \\const holds = (e, n) => { while (n && n !== e) n = n.parentNode ?? n.host; return n === e; };
     \\globalThis.step = () => { const e = one(all); const what = next(8); if (what < 4) e.classList.toggle(one(['a', 'b'])); else if (what === 4) e.setAttribute('x', next(3)); else if (what === 5) e.removeAttribute('x'); else if (what === 6) dress(e); else { const to = one(all); if (!holds(e, to)) to.after(e); }
-    \\  if (next(3) === 0) document.body.offsetHeight; };
-    \\globalThis.read = () => all.map((e) => { const s = getComputedStyle(e); return [s.color, s.left, s.right, s.top, s.bottom, getComputedStyle(e, '::before').content].join(); }).join(';'); }
+    \\  if (next(3) === 0) document.body.offsetHeight; }; }
 ;
 
 fn keptAsMade() !void {
@@ -166,23 +166,20 @@ fn keptAsMade() !void {
     var prng = std.Random.DefaultPrng.init(std.testing.random_seed ^ 0x1263);
     for (0..6) |_| {
         const seed = prng.random().int(u31) | 1;
-        errdefer std.debug.print("a random page of seed {d}\n", .{seed});
         const page = try helpers.Page.open();
         defer page.close();
         var number: [16]u8 = undefined;
         const script = try std.mem.replaceOwned(u8, a, random_page, "@SEED@", try std.fmt.bufPrint(&number, "{d}", .{seed}));
         defer a.free(script);
         try page.run(script);
-        a.free(try page.evaluate("read()"));
+        const document = page.browser.current_context.?.document_instance.?;
+        const reads = [_]?[]const u8{ null, "before" };
+        var warm: styles_oracle.Styles = try .read(document, &reads);
+        warm.deinit();
         for (0..40) |step| {
-            errdefer std.debug.print("step {d}\n", .{step});
-            const kept = try page.evaluate("step(); read()");
-            defer a.free(kept);
-            // Every style is stale from here on, and made anew.
-            (try styleEngine(page)).generation +%= 1;
-            const made = try page.evaluate("read()");
-            defer a.free(made);
-            try std.testing.expectEqualStrings(made, kept);
+            try page.run("step();");
+            var what: [64]u8 = undefined;
+            if (try styles_oracle.staleStyles(document, &reads, &.{}, try std.fmt.bufPrint(&what, "a random page of seed {d}, step {d}", .{ seed, step })) != 0) return error.StaleStyle;
         }
     }
 }

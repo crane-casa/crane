@@ -175,13 +175,20 @@ fn resourceKind(inputs: Inputs) Kind {
     };
 }
 
-/// TypeToPriority (resource_fetcher.cc).
+/// Which priority a request begins with, before `fetchpriority` (HTML 2.5.8, Fetch 2.2.5) and render-blocking move it. Fetch leaves it to the browser; RFC
+/// 9218, 4.1 says what for: "the order in which a client prefers to receive" them. So: by what waits for it. The levels are the ones that a server sees
+/// Chrome 157 ask for each kind (`urgency` on the wire, wpt-results/lanes/net2/probes/fingerprint-248), as Crane's requests are to look like Chrome's.
 fn typeToPriority(kind: Kind) Level {
     return switch (kind) {
-        .stylesheet, .font => .very_high,
-        .xsl, .raw, .script => .high,
+        // The page is not drawn without it, or its text is not.
+        .stylesheet, .xsl, .font => .very_high,
+        // A script of the page, or what one asked for: the page can be read and does not work yet.
+        .script, .raw => .high,
+        // The page is whole without it; something beside it waits.
         .manifest => .medium,
+        // It fills its place whenever it comes.
         .image, .media, .track => .low,
+        // Another page's.
         .link_prefetch => .very_low,
     };
 }

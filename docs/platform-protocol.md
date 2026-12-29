@@ -1211,6 +1211,7 @@ Blocking calls, from threads that a channel has of its own.
 | Operation | Signature | Notes |
 |---|---|---|
 | `startPageProcess` | `(options: *const PageProcessOptions) Error!PageProcess` | `program` (empty: this very program) with `arguments` behind its name, on the end of `channel` or of a new pair. Nothing of this process is open in it but its end of the channel and stderr. The process and the channel are owned apart. With `is_copied` it gives copies and has no page. |
+| `holdOwnProgram` / `letOwnProgramGo` | `() OwnProgram`, `(own) void` | This very program's file, for `PageProcessOptions.own`: a page's process is started from it for as long as this one runs, though an update replaces it or deletes it meanwhile. A system that always finds the file of a program that runs holds nothing (Linux). |
 | `pageProcessRoom` | `() PageProcessRoom` | The memory that there is for them, how many there can be, and how many threads all of them can have together where the system counts those: the machine's and the user's limits, a container's where it allows less. |
 | `inheritedPageChannel` | `() Error!InheritedPageChannel` | In the started process, once, before any thread: its end, and where it is asked for copies. The terminal's signals are the browser's from then on. |
 | `copyPageProcess` | `(copier, channel) Error!i64` | The browser asks for a process as that one is by now, on an end of a channel of its own: its id, for `waitPageProcess`. After an error `copier` gives none any more. |
@@ -1221,7 +1222,10 @@ Blocking calls, from threads that a channel has of its own.
 | `pageChannelWrite` | `(channel, head: Bytes, body: Bytes, waits: bool) Error!usize` | All of it, or without `waits` what there is room for now: the browser never waits for a page. |
 | `pageChannelShutdown` / `pageChannelClose` | `(channel) void` | Ends another thread's read or write; lets go of the end. |
 
-kit/posix implements the group for macOS and Linux (posix_spawn, a stream socket pair, descriptor 3). A copy is
+kit/posix implements the group for macOS and Linux (posix_spawn, a stream socket pair, descriptor 3). macOS starts a program
+by its path alone: once Crane's own file was replaced, one with the same content gets a name in the user's temporary
+folder, until the server ends. On Linux `/proc/self/exe` is that file, but where the system's loader was told to start
+Crane (`ld.so [option]... crane`): then it is the loader's, which starts the page's process with the same words. A copy is
 Linux's (`clone` with `CLONE_PARENT`, so that the browser waits for it as for a process that it started; asked for over a
 socket at descriptor 4): macOS lets no process that is a copy use Apple's libraries. iOS, whose
 browsers may start a web content process through BrowserEngineKit alone, aliases kit/headless (`NotSupported`), and

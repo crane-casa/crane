@@ -42,6 +42,7 @@ const verify_mod = @import("verify.zig");
 const filter_mod = @import("filter.zig");
 const written_mod = @import("written.zig");
 const spawn_mod = @import("spawn.zig");
+const instructions = @import("instructions.zig");
 
 test {
     _ = plan_mod;
@@ -55,6 +56,7 @@ test {
     _ = filter_mod;
     _ = written_mod;
     _ = @import("filter_check.zig");
+    _ = instructions;
     _ = Args;
     // Analyse main, so `zig build test` catches what only the executable uses.
     _ = &main;
@@ -104,6 +106,10 @@ const Args = struct {
     /// characters), or in a grouped executable its name without its group's
     /// prefix. None: every test.
     filters: []const []const u8 = &.{},
+    /// `--own=NAME`: the tests of the program's own file, NAME.zig, are run, and those of the files that it imports are left to the programs
+    /// of theirs (GitHub #2043: some ran in twelve). That each such file has one is `zig build check-src-tests`' to say, which asks the same
+    /// programs for their `--list` with the same `--own` (tools/src_test_reach.zig).
+    own: ?[]const u8 = null,
     /// `--filter-note=PATH`: where the run writes how many tests the patterns
     /// took (filter.zig `Note`).
     filter_note: ?[]const u8 = null,
@@ -229,6 +235,9 @@ const Args = struct {
             } else if (value(arg, "--filter=")) |v| {
                 if (v.len == 0) return error.EmptyFilter;
                 try filters.append(arena, v);
+            } else if (value(arg, "--own=")) |v| {
+                if (v.len == 0) return error.EmptyOwn;
+                a.own = v;
             } else if (value(arg, "--out=")) |v| {
                 a.out = v;
             } else if (value(arg, "--timings=")) |v| {
@@ -669,6 +678,23 @@ test "args: how long the held loop holds a call at most, and that a hold of no t
     try std.testing.expectError(error.HeldLoopWithoutTime, Args.parse(arena, &.{ "x", "--held-loop=0" }));
 }
 
+/// Whether the test `name` is one of the file `own`.zig, the program's root.
+fn isOf(own: []const u8, name: []const u8) bool {
+    return std.mem.startsWith(u8, name, own) and name.len > own.len and name[own.len] == '.';
+}
+
+test "a program's own file: its tests, and not those of the files that it imports" {
+    try std.testing.expect(isOf("config", "config.test.every folder is named"));
+    try std.testing.expect(isOf("config", "config.Table.test.a row"));
+    try std.testing.expect(!isOf("config", "configurations.test.agree"));
+    try std.testing.expect(!isOf("config", "manifest.test.config.zig is read"));
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const args = try Args.parse(arena_state.allocator(), &.{ "x", "--own=config", "--list" });
+    try std.testing.expectEqualStrings("config", args.own.?);
+    try std.testing.expectError(error.EmptyOwn, Args.parse(arena_state.allocator(), &.{ "x", "--own=" }));
+}
+
 test "args: groups keep their own batch size, and plain prefixes are listed" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -728,22 +754,56 @@ test "args: server mode takes the digest seed and ignores the build runner's --s
 /// The digest seed: a hash of the executable's bytes. The same build of a
 /// suite gets the same plan; a rebuilt one, a new plan. (The hash need not
 /// be stable across Zig versions: a replay names the seed itself.)
+///
+/// It is taken 256 bytes at a time, in one vector: the launcher is a Debug
+/// build, whose Wyhash takes 9 instructions for each byte, and a test program
+/// has 256 MB, or over a GB with its debug information. Of the 3.9 billion
+/// instructions before the first test of tests/html, 2.3 were for this
+/// (x86-64 Linux; GitHub #2043).
 fn seedFromFile(io: Io, path: []const u8) !u64 {
     const file = try Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     var buf: [1 << 16]u8 = undefined;
-    var r = file.reader(io, &buf);
-    var h = std.hash.Wyhash.init(0x6372616e65); // "crane"
+    var r = file.reader(io, &.{});
+    var digest: Digest = .{};
     while (true) {
-        const chunk = r.interface.peekGreedy(1) catch |err| switch (err) {
-            error.EndOfStream => break,
-            error.ReadFailed => return r.err.?,
-        };
-        h.update(chunk);
-        r.interface.toss(chunk.len);
+        const had = r.interface.readSliceShort(&buf) catch return r.err.?;
+        digest.update(buf[0..had]);
+        if (had < buf.len) break;
     }
-    return h.final();
+    return digest.final();
 }
+
+/// A hash of a file's bytes, which come in whole blocks but for the last.
+const Digest = struct {
+    lanes: Lanes = @splat(0x811c9dc5),
+    length: u64 = 0,
+
+    const Lanes = @Vector(64, u32);
+    const block = @sizeOf(Lanes);
+
+    fn update(self: *Digest, bytes: []const u8) void {
+        self.length += bytes.len;
+        var lanes = self.lanes;
+        var at: usize = 0;
+        while (at + block <= bytes.len) : (at += block) lanes = step(lanes, bytes[at..][0..block]);
+        if (at < bytes.len) {
+            var last: [block]u8 = @splat(0);
+            @memcpy(last[0 .. bytes.len - at], bytes[at..]);
+            lanes = step(lanes, &last);
+        }
+        self.lanes = lanes;
+    }
+
+    /// FNV-1a's step for each 32 bits: another word leaves another state, whatever comes after it.
+    inline fn step(lanes: Lanes, bytes: *const [block]u8) Lanes {
+        return (lanes ^ @as(Lanes, @bitCast(bytes.*))) *% @as(Lanes, @splat(0x01000193));
+    }
+
+    fn final(self: *const Digest) u64 {
+        return std.hash.Wyhash.hash(self.length, std.mem.asBytes(&@as([64]u32, self.lanes)));
+    }
+};
 
 test "the digest seed is a function of the executable's bytes" {
     var tmp = testing.tmpDir(.{});
@@ -759,6 +819,32 @@ test "the digest seed is a function of the executable's bytes" {
     const a = try seedFromFile(testing.io, paths[0]);
     try testing.expectEqual(a, try seedFromFile(testing.io, paths[1]));
     try testing.expect(a != try seedFromFile(testing.io, paths[2]));
+}
+
+test "one other byte anywhere, or one more, is another digest seed, over many reads of the file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try std.fmt.allocPrint(testing.allocator, ".zig-cache/tmp/{s}/program", .{tmp.sub_path});
+    defer testing.allocator.free(path);
+    const bytes = try testing.allocator.alloc(u8, (3 << 16) + 1000);
+    defer testing.allocator.free(bytes);
+    var random_state = std.Random.DefaultPrng.init(testing.random_seed);
+    random_state.random().bytes(bytes);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "program", .data = bytes });
+    const seed = try seedFromFile(testing.io, path);
+    try testing.expectEqual(seed, try seedFromFile(testing.io, path));
+    for ([_]usize{ 0, 255, 256, (1 << 16) - 1, 1 << 16, (2 << 16) + 77, 3 << 16, bytes.len - 1 }) |at| {
+        bytes[at] ^= 0x10;
+        defer bytes[at] ^= 0x10;
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "program", .data = bytes });
+        try testing.expect(seed != try seedFromFile(testing.io, path));
+    }
+    // The bytes that fill up the last block are none of the file's.
+    bytes[bytes.len - 1] = 0;
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "program", .data = bytes });
+    const with_zero = try seedFromFile(testing.io, path);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "program", .data = bytes[0 .. bytes.len - 1] });
+    try testing.expect(with_zero != try seedFromFile(testing.io, path));
 }
 
 const Printer = struct {
@@ -868,6 +954,8 @@ pub fn main(init: std.process.Init) !void {
     // What the filter took (all, unfiltered), as the build runner lists it.
     var listed: std.ArrayList(u32) = .empty;
 
+    var others: usize = 0;
+
     var selected: std.ArrayList(u32) = .empty;
     const is_selected = try arena.alloc(bool, md.names.len);
     @memset(is_selected, false);
@@ -896,6 +984,10 @@ pub fn main(init: std.process.Init) !void {
         if (count > 0) try out.print("test_launcher: {s}: {d} tests are left in it that no file has any more, and are not run: {s}{s}\n", .{ name, count, md.names[std.mem.findScalar(bool, left, true).?], if (count > 1) ", ..." else "" });
     }
     for (md.names, md.expects_panic, group_of, 0..) |n, panics, g, i| {
+        if (args.own) |own| if (!isOf(own, n)) {
+            others += 1;
+            continue;
+        };
         if (gone) |left| if (left[i]) continue;
         if (!filter.selects(n, if (g == 0) null else args.groups[g - 1].prefix)) continue;
         try listed.append(arena, @intCast(i));
@@ -910,6 +1002,9 @@ pub fn main(init: std.process.Init) !void {
         try selected.append(arena, @intCast(i));
         is_selected[i] = true;
     }
+
+    if (args.own) |own| if (others == md.names.len and others != 0)
+        launcherFailure(out, "{s} has no test of its own file, {s}.zig, which --own names", .{ name, exe, own });
 
     if (args.list) {
         for (selected.items) |i| try out.print("{s}\n", .{md.names[i]});
@@ -1054,6 +1149,7 @@ pub fn main(init: std.process.Init) !void {
     for (args.plain) |p| try replay_groups.writer.print(" --plain={s}", .{p});
     // The same selection: the plan's batches are made from the selected tests.
     for (args.filters) |f| try replay_groups.writer.print(" '--filter={s}'", .{f});
+    if (args.own) |own| try replay_groups.writer.print(" --own={s}", .{own});
     const replay = try std.fmt.allocPrint(arena, "test_launcher {s} --seed=0x{x} --batch={d}{s}{s}{s}{s}", .{
         exe,                                                    seed,                                               args.batch,              if (args.shuffle) "" else " --no-shuffle",
         if (args.sanitize_thread) " --sanitize-thread" else "", if (args.many_browsers) " --many-browsers" else "", replay_groups.written(),
@@ -1083,7 +1179,7 @@ pub fn main(init: std.process.Init) !void {
         session = try server_mod.Session.init(gpa, io, md.names, md.expects_panic, is_selected, &run, seed);
         session.report_only = args.report_only;
         session.results = args.out;
-        if (filter.active()) session.listed = listed.items;
+        if (filter.active() or args.own != null) session.listed = listed.items;
         defer session.deinit(gpa);
         var stdin_buf: [4096]u8 = undefined;
         var stdin_reader = Io.File.stdin().readerStreaming(io, &stdin_buf);
@@ -1126,6 +1222,7 @@ pub fn main(init: std.process.Init) !void {
         Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = said.written() }) catch |err|
             launcherFailure(out, "could not write {s}: {f}", .{ name, path, child_mod.FmtError{ .err = err } });
     }
+    if (others != 0) try note.writer.print("{d} tests of the files that it imports are left to their own programs; ", .{others});
     if (filter.active()) {
         try filter.writeNote(&note.writer, listed.items.len, md.names.len);
         try note.writer.writeAll(if (listed.items.len == 0) "" else "; ");
@@ -1164,6 +1261,7 @@ pub fn main(init: std.process.Init) !void {
     try largest.write(out, md.names);
     // The thread checker and a busy Browser hold more than the test does.
     const undeclared = if (args.sanitize_thread or args.many_browsers) 0 else try largest.writeUndeclared(out, name, md.names, heavy);
+    try instructions.writeCostly(out, gpa, md.names, run.records);
 
     // What the launcher could not run fails the run; say what, once.
     try report.writeLauncherErrors(out, gpa, name, md.names, run.records);
