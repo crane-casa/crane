@@ -1834,8 +1834,6 @@ pub const Browser = struct {
         const bc = self.openTraversable(id) orelse return null;
         const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
         const integration = integrationOf(bc);
-        const navigating = if (integration) |i| i.ongoing_navigation != .none else false;
-        const queued = if (bc.traversal_queue) |queue| !queue.isIdle() else false;
         const loaded = if (document) |d| ((interfaces.Document.get_readyState(d) catch ._loading_) == ._complete_) else false;
         var navigating_to: ?[]const u8 = null;
         if (integration) |i| switch (i.ongoing_navigation) {
@@ -1849,9 +1847,15 @@ pub const Browser = struct {
             .document = if (document) |d| @ptrCast(d) else null,
             .document_generation = if (document) |d| runtime.SlabAllocator.generationOf(d) else 0,
             .initial_about_blank = if (document) |d| @import("dom").document_lifecycle.isInitialAboutBlank(d) else false,
-            .navigating = navigating or queued,
+            .navigating = isOnItsWay(bc),
             .loaded = loaded,
         };
+    }
+
+    /// `TraversableState.navigating` of the traversable `bc`. Reads only (`pageOfRealm`).
+    fn isOnItsWay(bc: *html_mod.BrowsingContext) bool {
+        if (integrationOf(bc)) |integration| if (integration.ongoing_navigation != .none) return true;
+        return if (bc.traversal_queue) |queue| !queue.isIdle() else false;
     }
 
     /// Traversable `id`'s active document's URL ("about:blank" while it has
@@ -2672,11 +2676,18 @@ pub const Browser = struct {
     /// Browser (a worklet's, a realm with no global). Reads only: callable
     /// inside an engine interrupt (BrowserHost.ScriptAbort).
     pub fn tabOfRealm(realm: runtime.Context) ?TabId {
+        return if (pageOfRealm(realm)) |page| page.tab else null;
+    }
+
+    /// `tabOfRealm`, and the document that the tab is on its way from (`TraversableState.document_generation`,
+    /// `.navigating`): null while it stays where it is.
+    pub fn pageOfRealm(realm: runtime.Context) ?struct { tab: TabId, leaves: ?u64 } {
         const record = realm.getRealm() orelse return null;
         const global = record.global_object orelse return null;
         const window: *runtime.Instance = @ptrCast(@alignCast(global));
-        const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
-        return bc.getTop().id;
+        const top = (@import("dom").browser_state.browsingContextOf(window) orelse return null).getTop();
+        const document: ?*const runtime.Instance = if (top.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
+        return .{ .tab = top.id, .leaves = if (document) |d| if (isOnItsWay(top)) runtime.SlabAllocator.generationOf(d) else null else null };
     }
 
     /// `listener` hears the Browser's events from now on (host_events), on
