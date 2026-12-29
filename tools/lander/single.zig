@@ -46,14 +46,130 @@ pub const Step = enum { wait, held, done };
 
 /// Looks at everything that was drawn, and starts what can start: one job of each check at a time.
 pub fn step(l: *Lander, arena: Allocator, o: Options) !Step {
-    _ = .{ l, arena, o };
-    return error.NotWritten;
+    const open_path = "single/open.json";
+    const last_path = "single/last.json";
+    const before = try l.read(arena, Last, last_path);
+    var open = (try l.read(arena, Open, open_path)) orelse blk: {
+        var buf: [32]u8 = undefined;
+        const now = change_times.common.easternTime(&buf, l.now, true);
+        const day = try arena.dupe(u8, now[(std.mem.findScalarLast(u8, now, ' ') orelse 0) + 1 ..]);
+        if (before) |b| if (std.mem.eql(u8, b.day, day)) return .done;
+        if (!try l.mayBegin(arena)) return .held;
+        const new: Open = .{ .day = day, .drawn = try draw(l, arena, day, o) };
+        try l.write(arena, open_path, new);
+        break :blk new;
+    };
+
+    const d = try l.desk(arena);
+    var told: std.ArrayList([]const u8) = .empty;
+    try told.appendSlice(arena, open.told);
+    var waits = false;
+    // A landing that lost something in two measurements is one.
+    var losses: std.AutoArrayHashMapUnmanaged(usize, void) = .empty;
+    for (l.checks) |*c| if (c.apart) {
+        var alone = c.*;
+        alone.name = try std.fmt.allocPrint(arena, "single-{s}", .{c.name});
+        alone.when = .always;
+        for (open.drawn, 0..) |*one, i| {
+            const round: round_.Round = .{ .main = one.base, .members = (&one.member)[0..1] };
+            const what: land.Entry.What, const text = switch (try round_.judgeBy(&d, &round, &.{&alone})) {
+                .wait => {
+                    waits = true;
+                    break;
+                },
+                .green => .{ .alone, try std.fmt.allocPrint(arena, "{s}: nothing over its bar", .{c.name}) },
+                .stuck => |why| .{ .stuck, why },
+                .red => |red| red: {
+                    try losses.put(arena, i, {});
+                    var lines: std.ArrayList([]const u8) = .empty;
+                    for (red.out) |out| try lines.appendSlice(arena, out.failure.lines);
+                    break :red .{ .hidden_loss, try std.fmt.allocPrint(arena, "{s} against {s}: {s}", .{ c.name, one.base[0..9], try std.mem.join(arena, "; ", lines.items) }) };
+                },
+            };
+            const key = try std.fmt.allocPrint(arena, "{s} {s}", .{ c.name, one.member.merge });
+            for (told.items) |t| {
+                if (std.mem.eql(u8, t, key)) break;
+            } else {
+                try told.append(arena, key);
+                try l.tell(arena, .{ .at = l.now, .what = what, .change = one.member.change, .commit = one.member.merge, .text = text });
+            }
+        }
+    };
+    if (waits) {
+        open.told = told.items;
+        try l.write(arena, open_path, open);
+        return .wait;
+    }
+    if (hidesTooMuch(before, losses.count()) and try l.fileText(arena, always_path) == null) {
+        try l.write(arena, always_path, Last{ .day = open.day, .losses = losses.count() });
+        try l.tell(arena, .{ .at = l.now, .what = .stuck, .text = try std.fmt.allocPrint(arena, "{d} hidden losses on {s} and {d} on {s}: from now on each landing is measured by itself", .{ before.?.losses, before.?.day, losses.count(), open.day }) });
+    }
+    try l.write(arena, last_path, Last{ .day = open.day, .losses = losses.count() });
+    try l.remove(arena, open_path);
+    try round_.clean(&d);
+    return .done;
+}
+
+/// There when the shared measurement hid too much.
+const always_path = "single/always.json";
+
+/// Whether each landing is measured by itself.
+pub fn always(l: *Lander, arena: Allocator) !bool {
+    return try l.fileText(arena, always_path) != null;
 }
 
 /// Whether the shared measurement hides more than it may.
 fn hidesTooMuch(before: ?Last, losses: usize) bool {
-    _ = .{ before, losses };
-    return false;
+    return losses >= too_many and before != null and before.?.losses >= too_many;
+}
+
+/// Some landings of the last days that were measured together with others.
+fn draw(l: *Lander, arena: Allocator, day: []const u8, o: Options) ![]const Drawn {
+    const main = (try l.git.commit(arena, l.settings.main)) orelse return error.NoMain;
+    const since = l.now - @as(i64, o.days) * std.time.s_per_day;
+    // The newest commit from before those days, or the first one there is.
+    var from = main;
+    for (try join.lines(arena, l.git, &.{ "log", "--first-parent", "-n", "5000", "--format=%H %ct", main, "--" })) |line| {
+        const commit, const at = std.mem.cutScalar(u8, line, ' ') orelse continue;
+        from = commit;
+        if (try std.fmt.parseInt(i64, at, 10) <= since) break;
+    }
+    const members = (try behind.rangeOf(arena, l.git, from, main)).members;
+
+    const Lot = struct {
+        number: u64,
+        place: usize,
+        fn less(_: void, a: @This(), b: @This()) bool {
+            return a.number < b.number;
+        }
+        fn earlier(_: void, a: @This(), b: @This()) bool {
+            return a.place < b.place;
+        }
+    };
+    var lots: std.ArrayList(Lot) = .empty;
+    for (members, 0..) |m, i| {
+        // A revert brings back what was measured, and words weigh nothing.
+        if (std.mem.startsWith(u8, m.change, "take-out-") or !isOfTheBrowser(m.paths)) continue;
+        try lots.append(arena, .{ .number = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, day), m.merge), .place = i });
+    }
+    std.mem.sort(Lot, lots.items, {}, Lot.less);
+    var taken: std.ArrayList(Lot) = .empty;
+    for (lots.items) |lot| {
+        if (taken.items.len == o.count) break;
+        if (try behind.isOfSpeed(l, arena, members[lot.place])) continue;
+        try taken.append(arena, lot);
+    }
+    std.mem.sort(Lot, taken.items, {}, Lot.earlier);
+    const out = try arena.alloc(Drawn, taken.items.len);
+    for (out, taken.items) |*one, lot| one.* = .{ .base = if (lot.place == 0) from else members[lot.place - 1].merge, .member = members[lot.place] };
+    return out;
+}
+
+/// Whether the browser may be another one after a change of these files.
+fn isOfTheBrowser(paths: []const []const u8) bool {
+    return for (paths) |p| {
+        if (std.mem.startsWith(u8, p, "src/") or std.mem.startsWith(u8, p, "build.zig")) break true;
+    } else false;
 }
 
 const testing = std.testing;

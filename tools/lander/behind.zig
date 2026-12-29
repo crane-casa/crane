@@ -22,6 +22,7 @@ const prove = @import("prove.zig");
 const reaches = @import("reaches.zig");
 const results = @import("results.zig");
 const round_ = @import("round.zig");
+const single = @import("single.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Check = checks_.Check;
@@ -193,7 +194,7 @@ fn pick(chain: []const []const u8, passes: []const Pass, p: *const Pass, checks:
 /// or memory, and that one by itself.
 fn measuredNext(l: *Lander, arena: Allocator, last: []const u8, newest: []const u8) ![]const u8 {
     const range = try rangeOf(arena, l.git, last, newest);
-    const always = false;
+    const always = try single.always(l, arena);
     for (range.members, 0..) |m, i| if (always or try isOfSpeed(l, arena, m)) return if (i == 0) m.merge else range.members[i - 1].merge;
     return newest;
 }
