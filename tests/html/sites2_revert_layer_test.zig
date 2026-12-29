@@ -1,6 +1,7 @@
 //! What `revert-layer` and `revert-rule` roll back to (CSS Cascading 5, 7.3.5 and 7.3.6), on a page.
 //!
-//! - GitHub #2166: the layer that is rolled back is the one at the declaration's own place in the cascade: the style attribute is not the rules in no layer, and the first layer of a
+//! - GitHub #2164: more than eight of them, one below the other, lost the value that is below them all.
+//! - The layer that is rolled back is the one at the declaration's own place in the cascade: the style attribute is not the rules in no layer, and the first layer of a
 //!   document is not the first one of a shadow tree. And of an important declaration's layer it is all that stands between its important level and its normal one.
 //!
 //! Every row says what Chrome 160, Firefox 162 and Safari 27.3 say, asked on December 28, 2026; where one of them says something else, the row has it.
@@ -9,7 +10,8 @@
 //! Spec: https://drafts.csswg.org/css-cascade-5/#revert-rule-keyword
 const helpers = @import("edges_node_holders_helpers.zig");
 
-/// `ask(what, want, css, make, property)`: the style that the element of `make` has with `css` in the head. `asIs` has the same with a custom property as well.
+/// `ask(what, want, css, make, property)`: the style that the element of `make` has with `css` in the head. With no property named: its color, and a custom property that the same text
+/// declares.
 const asking =
     \\globalThis.wrong = [];
     \\const names = { 'rgb(0, 0, 255)': 'blue', 'rgb(0, 0, 0)': 'black', 'rgb(255, 0, 0)': 'red' };
@@ -26,6 +28,31 @@ const asking =
     \\globalThis.slotted = (inner) => shadow(inner, null, '<p></p>', (h) => h.firstChild);
     \\globalThis.end = () => { if (wrong.length) throw new Error(wrong.length + ' wrong: ' + wrong.join('; ')); };
 ;
+
+fn inARow() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(asking);
+    try page.run(
+        \\for (const n of [1, 7, 8, 9, 10, 100, 400]) {
+        \\  const row = (say) => Array.from({ length: n }, (_, k) => say(k)).join(' ');
+        \\  ask(`${n} layers with no name`, 'blue', '@layer { p { color: blue } } ' + row(() => '@layer { p { color: revert-layer } }'), p());
+        \\  ask(`${n} layers with a name`, 'blue', '@layer a { p { color: blue } } ' + row((k) => `@layer b${k} { p { color: revert-layer } }`), p());
+        \\  ask(`${n} layers over a rule of the first`, 'blue', '@layer a { p { color: red } p { color: blue } } ' + row((k) => `@layer b${k} { p { color: red } p { color: revert-layer } }`), p());
+        \\  ask(`${n} layers, important`, 'blue', '@layer first { p { color: blue } } ' + row((k) => `@layer b${k} { p { color: revert-layer !important } }`), p());
+        \\  ask(`${n} rules`, 'blue', 'p { color: blue } ' + row(() => 'p { color: revert-rule }'), p());
+        \\  ask(`${n} rules, important`, 'blue', 'p { color: blue } ' + row(() => 'p { color: revert-rule !important }'), p());
+        \\  ask(`${n} rules, important, each with a normal one of its own`, '5px', 'p { margin-left: 5px } ' + row(() => 'p { margin-left: revert-rule !important; margin-inline-start: 3px }'), p(), 'margin-left');
+        \\  ask(`${n} rules of a layer over one in another`, 'blue', '@layer a { p { color: blue } } @layer b { ' + row(() => 'p { color: revert-rule }') + ' }', p());
+        \\  ask(`${n} layers by turns with rules`, 'blue', '@layer { p { color: blue } } ' + row((k) => `@layer { p { color: ${k % 2 ? 'revert-rule' : 'revert-layer'} } }`), p());
+        \\}
+        \\end();
+    );
+}
+
+test "a value is found below any number of revert-layer and revert-rule" {
+    try helpers.onFreshThread(inARow);
+}
 
 fn byItsPlace() !void {
     const page = try helpers.Page.open();
