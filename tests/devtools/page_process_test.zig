@@ -39,10 +39,19 @@ const Fixture = struct {
     }
 
     fn startLimited(allocator: std.mem.Allocator, program: devtools.remote_renderer.Program, most: u32) !*Fixture {
+        return startOn(allocator, program, most, null);
+    }
+
+    /// On the profile directory `profile_dir`.
+    fn startIn(allocator: std.mem.Allocator, profile_dir: []const u8) !*Fixture {
+        return startOn(allocator, .{}, 8, profile_dir);
+    }
+
+    fn startOn(allocator: std.mem.Allocator, program: devtools.remote_renderer.Program, most: u32, profile_dir: ?[]const u8) !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
         // (A host that is short of memory for a moment takes no process away from a test.)
-        const profile = try browser.Profile.create(allocator, .{ .watches_memory = false });
+        const profile = try browser.Profile.create(allocator, .{ .profile_dir = profile_dir, .watches_memory = false });
         errdefer profile.release();
         const server = try devtools.Server.start(allocator, .{ .port = 0, .page_processes = program, .default_profile = profile, .renderer_limit = most });
         errdefer server.stop();
@@ -886,6 +895,34 @@ test "a page's process that is killed inside a transaction leaves nothing of it,
     try other.expect(client, "new Promise((r) => setTimeout(r)).then(() => String(found.length))", "0");
     platform.killPageProcess(try processOf(fixture.server, one.target));
     try other.expect(client, "new Promise((ok) => { const look = () => found.length ? ok(found.join()) : setTimeout(look, 1); look() })", "before");
+}
+
+test "a transaction that was committed and waits for another is on the disk when the browser ends, though no page heard that it may start" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    const allocator = testing.allocator;
+    var directory = testing.tmpDir(.{});
+    defer directory.cleanup();
+    const base = try directory.dir.realPathFileAlloc(testing.io, ".", allocator);
+    defer allocator.free(base);
+    const profile_dir = try std.fs.path.join(allocator, &.{ base, "profile" });
+    defer allocator.free(profile_dir);
+    const site = try events.Site.start(allocator, &.{.{ "/page", "<!doctype html><title>page</title>", "" }});
+    defer site.stop();
+    for ([_]struct { []const u8, []const u8 }{
+        // The first asks for one more as long as it hears of the last, and is not over when the browser ends.
+        .{ "db('d', 1, (d) => { d.createObjectStore('s') }).then((d) => { const long = d.transaction('s', 'readwrite').objectStore('s'); const more = () => { long.put(0, 'long').onsuccess = more }; more();" ++
+            " const t = d.transaction('s', 'readwrite'), s = t.objectStore('s'); s.put('a', 1); s.put('b', 2); t.commit(); return 'committed' })", "committed" },
+        .{ "db('d').then((d) => done(d.transaction('s').objectStore('s').getAllKeys())).then((keys) => 'has ' + keys)", "has 1,2" },
+    }) |step| {
+        const code, const said = step;
+        const fixture = try Fixture.startIn(allocator, profile_dir);
+        defer fixture.stop();
+        const tab = try Tab.open(fixture.client, allocator);
+        defer tab.deinit();
+        try tab.navigateIn(fixture.client, site, "/page");
+        try tab.expect(fixture.client, database_helpers, "ready");
+        try tab.expect(fixture.client, code, said);
+    }
 }
 
 test "a worker of a page in a process of its own is a target: it waits for its client, answers it, and goes" {
