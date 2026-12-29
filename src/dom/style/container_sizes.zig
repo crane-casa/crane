@@ -43,8 +43,10 @@ const Range = css.container_sizes.Range;
 
 /// A container that has a box.
 pub const Record = struct {
-    /// Its content box.
+    /// Its content box, in px of its own.
     size: Size,
+    /// How many px of the page one of those is (dom.zoom).
+    zoom: f64 = 1,
     /// The widths and the heights with which every answer given since stays.
     width: Range = .{},
     height: Range = .{},
@@ -61,7 +63,8 @@ pub const Record = struct {
     }
 
     /// Its content box is `now`: whether what was asked of it has another answer.
-    fn moves(self: *Record, now: Size) bool {
+    fn moves(self: *Record, now: Size, zoom: f64) bool {
+        self.zoom = zoom;
         const same = self.width.holds(self.size.width, now.width) and self.height.holds(self.size.height, now.height);
         self.size = now;
         if (same) return false;
@@ -93,6 +96,9 @@ pub const Containers = struct {
     /// A style that nobody keeps asked for a size: that of a first letter or of a first line (`engine.styleUnder`), which the layout alone has. No element is stale by it, so
     /// the document is laid out as a whole again when a container says another size, or its first.
     unkept: bool = false,
+    /// The `zoom` of an element is another one than it was (layout_source.zoomMoved). The layout says a size where a box is another one on the page, and one that is not
+    /// may be of more px of its own now, or of fewer: the sizes are counted again at the end of the next pass (GitHub #2286).
+    zoom_moved: bool = false,
 
     pub fn create(allocator: Allocator) Allocator.Error!*Containers {
         const self = try allocator.create(Containers);
@@ -106,13 +112,13 @@ pub const Containers = struct {
         allocator.destroy(self);
     }
 
-    /// The layout says that the content box of container `id` is `size` now, or that
-    /// it has no box (null). Whether a style that asked for it may be another.
-    pub fn told(self: *Containers, allocator: Allocator, id: u64, size: ?Size) Allocator.Error!bool {
+    /// The layout says that the content box of container `id` is `size` now, in px of which
+    /// each is `zoom` of the page, or that it has no box (null). Whether a style that asked for it may be another.
+    pub fn told(self: *Containers, allocator: Allocator, id: u64, size: ?Size, zoom: f64) Allocator.Error!bool {
         const now = size orelse return self.records.swapRemove(id);
         const entry = try self.records.getOrPut(allocator, id);
-        if (entry.found_existing) return entry.value_ptr.moves(now);
-        entry.value_ptr.* = .{ .size = now };
+        if (entry.found_existing) return entry.value_ptr.moves(now, zoom);
+        entry.value_ptr.* = .{ .size = now, .zoom = zoom };
         return self.refused;
     }
 };
@@ -122,18 +128,18 @@ test "a container's other size is news only where an answer changes" {
     const containers: *Containers = try .create(allocator);
     defer containers.destroy(allocator);
     // Its first size changes nothing, unless a style was told that it has none.
-    try std.testing.expect(!try containers.told(allocator, 1, .{ .width = 100, .height = 50 }));
+    try std.testing.expect(!try containers.told(allocator, 1, .{ .width = 100, .height = 50 }, 1));
     containers.refused = true;
-    try std.testing.expect(try containers.told(allocator, 2, .{ .width = 100, .height = 50 }));
-    const record = containers.records.getPtr(1).?;
-    record.range(true).compared(100, 80);
-    try std.testing.expect(!try containers.told(allocator, 1, .{ .width = 300, .height = 10 }));
-    try std.testing.expect(try containers.told(allocator, 1, .{ .width = 70, .height = 10 }));
+    try std.testing.expect(try containers.told(allocator, 2, .{ .width = 100, .height = 50 }, 1));
+    containers.records.getPtr(1).?.range(true).compared(100, 80);
+    try std.testing.expect(!try containers.told(allocator, 1, .{ .width = 300, .height = 10 }, 1));
+    try std.testing.expect(try containers.told(allocator, 1, .{ .width = 70, .height = 10 }, 1));
     // The styles are made again and ask again: until then nobody did.
-    try std.testing.expect(!try containers.told(allocator, 1, .{ .width = 300, .height = 10 }));
-    try std.testing.expectEqual(@as(f64, 10), record.length(false));
-    try std.testing.expect(!try containers.told(allocator, 1, .{ .width = 200, .height = 10 }));
-    try std.testing.expect(try containers.told(allocator, 1, .{ .width = 200, .height = 11 }));
-    try std.testing.expect(try containers.told(allocator, 1, null));
-    try std.testing.expect(!try containers.told(allocator, 1, null));
+    try std.testing.expect(!try containers.told(allocator, 1, .{ .width = 300, .height = 10 }, 1));
+    // (A size that is told may move the records.)
+    try std.testing.expectEqual(@as(f64, 10), containers.records.getPtr(1).?.length(false));
+    try std.testing.expect(!try containers.told(allocator, 1, .{ .width = 200, .height = 10 }, 1));
+    try std.testing.expect(try containers.told(allocator, 1, .{ .width = 200, .height = 11 }, 1));
+    try std.testing.expect(try containers.told(allocator, 1, null, 1));
+    try std.testing.expect(!try containers.told(allocator, 1, null, 1));
 }
