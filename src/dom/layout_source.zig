@@ -3058,7 +3058,7 @@ noinline fn withPageAround(context: ?*anyopaque, inputs: u64, container: *Instan
 }
 
 /// The element that the navigable of `document`'s window is in; null for a top-level one.
-inline fn containerOf(document: *runtime.Instance) ?*Instance {
+fn containerOf(document: *runtime.Instance) ?*Instance {
     const navigable: *const browser_state.BrowsingContext = @ptrCast(@alignCast(document.ctx.navigable orelse return null));
     if (navigable.parent == null) return null;
     return @ptrCast(@alignCast(navigable.container orelse return null));
