@@ -560,6 +560,8 @@ pub const State = struct {
     /// face that nobody asked for yet, or one of a family could not be had, and
     /// some text names its family.
     every_text: bool = true,
+    /// How many of `touched` a read of a box has looked at the texts of (`fontsForRead`): the next look is at those behind them, and at all of them for their images.
+    texts_looked: usize = 0,
     /// Sheets of the document brought @font-face rules, or took some: its font
     /// set is gone over before anything is looked at.
     face_rules_moved: bool = true,
@@ -648,7 +650,7 @@ pub const State = struct {
         // What is under one of a shadow tree in the flat tree may be elsewhere in the document, for a slot has the children of the host.
         if (below and (instance_bridge.getNodeBase(self.document) orelse return).documentBits().shadow_trees_seen and isInShadowTree(element)) return self.touchAll();
         const items = self.touched.items;
-        if (items.len != 0) {
+        if (items.len > self.texts_looked) {
             // Script restyles one element over and over.
             const last = &items[items.len - 1];
             if (last.element == element and last.generation == runtime.SlabAllocator.generationOf(element)) {
@@ -735,6 +737,7 @@ pub const State = struct {
     pub fn touchAll(self: *State) void {
         self.every_image = true;
         self.touchTexts();
+        self.texts_looked = 0;
         self.touched.clearAndFree(self.allocator);
     }
 
@@ -1337,6 +1340,42 @@ fn renderingSteps(context: ?*anyopaque) void {
     if (state.fontSet()) |set| set.environmentReady();
 }
 
+/// Whether `fontsForRead` has something to do before a script is told of a box in `document`: asked at each such read.
+pub fn fontsWait(style_engine: *StyleEngine, document: *runtime.Instance) bool {
+    const state = style_engine.resourceState() orelse return false;
+    if (state.unshown) return false;
+    if (state.face_rules_moved or style_engine.sheetsWait()) return true;
+    // (What a layout read has a style, and its texts are among those that were touched.)
+    return state.font_interested and (state.every_text or state.touched.items.len > state.texts_looked or @import("engine.zig").stylesWait(document) and !hooks.layoutOf(document, .is_current));
+}
+
+/// A script asks for a box in `document`, in whose realm this runs: the faces that its sheets say now are its set's, and those that its texts need are asked for, as the next frame would. A page
+/// looks for its images in its frames alone. (Chrome 160, Firefox 162 and Safari 27.3 ask for a font in the layout that a script forces, too: tests/html/sel667_first_read_fonts_test.zig.)
+pub fn fontsForRead(document: *runtime.Instance) void {
+    const engine = @import("engine.zig");
+    const style_engine = hooks.engineOf(document) orelse return;
+    const state = style_engine.resourceState() orelse return;
+    // (Who looks at a page now says itself what it uses.)
+    if (state.selecting or !document_activity.fullyActive(document, state.document_generation) or !engine.documentHasBoxes(document)) return;
+    // The sheets first: whether @font-face rules came is known when they are built.
+    if (style_engine.sheetsWait()) _ = style_engine.ensureActive(document) catch return;
+    if (!state.face_rules_moved and !state.font_interested) return;
+    const set = (documentFaces(state) catch return) orelse return;
+    // The layout that the read asks for makes the styles that are to be made, and says so of each (`State.touch`), the lengths of the figures of a face that came just now among them (`Set.figures_wanted`): an update of all of them would go to each element once more. It is made anew only
+    // where a face comes with no wait.
+    if (!hooks.layoutOf(document, .make_current)) engine.updateForSelection(document);
+    state.selecting = true;
+    defer state.selecting = false;
+    if (!state.font_interested) return;
+    const texts: ?[]const State.Touched = if (state.every_text) null else state.touched.items[state.texts_looked..];
+    state.every_text = false;
+    var selection = ResourceSelection.init(state.allocator);
+    defer selection.deinit();
+    defer state.selection_reads += selection.style_reads;
+    font_loading.selectUsedFonts(set, &selection, .{ .touched = texts }) catch return state.touchTexts();
+    state.texts_looked = state.touched.items.len;
+}
+
 /// The images and the fonts of the elements that were touched since the last selection, or of every element, whose styles stand.
 fn select(state: *State, selection: *ResourceSelection) !void {
     // A volatile style is another at each read, the selection's own too: those reads are looked at here.
@@ -1355,7 +1394,8 @@ fn select(state: *State, selection: *ResourceSelection) !void {
     // And the pseudo-elements that they give a picture: a new one is looked for at every element.
     const pictured = if (hooks.engineOf(state.document)) |style_engine| state.picturedCame(style_engine) else false;
     const images: ?[]const State.Touched = if (state.every_image or pictured) null else touched.items;
-    const texts: ?[]const State.Touched = if (state.every_text) null else touched.items;
+    const texts: ?[]const State.Touched = if (state.every_text) null else touched.items[state.texts_looked..];
+    state.texts_looked = 0;
     // A change of what all are read with may come while this runs (a face that settles at once): it is the next one's.
     state.every_image = false;
     state.every_text = false;
