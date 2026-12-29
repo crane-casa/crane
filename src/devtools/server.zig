@@ -482,6 +482,15 @@ pub const Server = struct {
         return .{ .context = self, .call = Heard.call };
     }
 
+    /// A thread of a client's - who writes its answers, or serves its calls over MCP - has freed what it had of a page's messages. With
+    /// a process for each page it may be the last: the page rests, the Profile's thread has asked for the free memory to go back, and
+    /// this was still there. So it counts as work of the page's (GitHub #2273).
+    pub fn hasLetGo(self: *Server) void {
+        if (self.options.page_processes == null) return;
+        const watch = self.options.default_profile.?.pageWatch();
+        watch.call(watch.context);
+    }
+
     fn unhearPressure(self: *Server) void {
         if (self.options.page_processes == null) return;
         if (self.options.default_profile) |profile| profile.unhearPressure(self.pressureHearer());
@@ -4850,6 +4859,11 @@ pub const LocalLink = struct {
     pending: std.ArrayList(outbound.Item) = .empty,
     closed: bool = false,
 
+    /// The MCP server's threads: what was read here for one call has gone (`Server.hasLetGo`).
+    pub fn hasLetGo(self: *LocalLink) void {
+        self.connection.server.hasLetGo();
+    }
+
     /// Post `text` (copied) to the devtools thread. error.Closed once the
     /// connection has ended.
     pub fn send(self: *LocalLink, text: []const u8) !void {
@@ -5241,8 +5255,10 @@ pub const Connection = struct {
         var few: [64]outbound.Item = undefined;
         while (true) switch (self.outbound.next(&few, piece_bytes)) {
             .items => |items| {
-                defer for (items) |item| allocator.free(item.bytes);
-                self.write(items, &together) catch break;
+                const written = self.write(items, &together);
+                for (items) |item| allocator.free(item.bytes);
+                server.hasLetGo();
+                written catch break;
             },
             .ended => break,
             .overrun => {
