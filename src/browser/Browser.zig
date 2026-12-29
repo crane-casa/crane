@@ -164,6 +164,10 @@ pub const BrowserConfig = struct {
     /// seconds where an administrator says so (its policy FetchKeepaliveDurationSecondsOnShutdown): it closes when somebody closes it, long
     /// after the page was read, and a run of crane's ends as soon as the page is printed, and a client's context as soon as its test is over.
     send_wait_ms: u32 = 1000,
+    /// How long a page that its embedder closes (`BrowserHost.closeTab`) has for what it does as it is asked whether it may go, and again for what it
+    /// does as it ends. Then the tab goes without the rest of that. Half a second in Chrome too (render_frame_host_impl.cc kUnloadTimeout), a
+    /// twentieth in WebKit (WebPageProxy.cpp tryCloseTimeoutDelay).
+    close_wait_ms: u32 = 500,
     /// Initial URL to navigate to (optional)
     initial_url: ?[]const u8 = null,
     /// Enable debug logging
@@ -846,7 +850,10 @@ pub const Browser = struct {
         // its host at shutdown (BrowserHost.endPages, GH #161): the loop runs
         // and waits for nothing more, nor does a pause.
         event_loop.agent_killed = &agent_host.killed;
-        if (scope.of(runtime.BrowserPause)) |pause| pause.agent_killed = &agent_host.killed else |_| {}
+        if (scope.of(runtime.BrowserPause)) |pause| {
+            pause.agent_killed = &agent_host.killed;
+            pause.scope = scope;
+        } else |_| {}
         // The Browser's heap: its quarantine runs while the loop runs a
         // task, and its empty spans go back when the loop is idle
         // (allocator-hardening batch A).

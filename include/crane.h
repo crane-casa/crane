@@ -373,7 +373,10 @@ crane_status crane_tab_evaluate_with_options(crane_browser_t *browser, crane_tab
 void         crane_evaluate_result_free(crane_evaluate_result_t *result);
 /* prompt_unload: the page's beforeunload runs, and a prompt it asks for is
  * answered (answers_dialogs: by the embedder) before the call returns;
- * answered "stay", the tab stays open: CRANE_ERR_CLOSE_CANCELED. */
+ * answered "stay", the tab stays open: CRANE_ERR_CLOSE_CANCELED. The page has
+ * half a second for its beforeunload listeners, and again for those of
+ * pagehide, visibilitychange and unload: then the tab closes without the
+ * rest of them. The time that a dialog takes does not count. */
 crane_status crane_tab_close(crane_browser_t *browser, crane_tab_id tab, bool prompt_unload);
 /* Answer the dialog open in a tab: any thread, the event callback included.
  * text (NULL: none) is what an accepted prompt() returns. */
