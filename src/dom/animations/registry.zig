@@ -1000,7 +1000,8 @@ fn commitWhatWaits(document: *runtime.Instance, which: Look) void {
                 if (registry.entryFor(document)) |entry| entry.some_wait = true;
             } else @import("css_events.zig").updateAt(animation, at);
         }
-        animation.settle();
+        // A document's time alone is given here, and most are where they were, at their beginning: their styles stand (GitHub #2253).
+        if (on_progress) animation.settle() else animation.timeMoved();
     }
 }
 
