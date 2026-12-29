@@ -1,0 +1,1874 @@
+# Files of other projects that Crane's comments name, and whether their own heads have a licence that MIT can carry:
+# `name project:open|closed|both ...`, "both" where files of that name differ, "gone" for one that is not there any more,
+# "none" for what only looks like a name
+# (tools/lint_foreign_files.zig, GitHub #2220). Asked on December 29, 2026 of Chromium b1913044458f, WebKit cff55fc2477b,
+# Firefox 4f8f30701bae, V8 503741189f6b, Servo 2ca85441d322, Stylo af11cdb514b6, LLVM 169470462b9a, Node 56d3b8863d91,
+# the OpenType Sanitizer a87547d323c6 and BoringSSL f24cd3cd5e22. A new line: what `foreign_source` says of the file.
+AbortSignal.cpp gecko:closed webkit:open
+AbortSignal.h gecko:closed webkit:open
+AbstractRange.h gecko:closed
+AccessibilityNodeObject.cpp webkit:open
+AccessibilityObject.cpp webkit:open
+ActorsParent.cpp gecko:closed
+AffineTransform.cpp webkit:open
+Animation.cpp gecko:closed
+AnimationTimelinesController.cpp gecko:closed webkit:open
+Attribute.h webkit:closed
+AuthenticatorCoordinator.cpp webkit:open
+AuthenticatorManager.cpp webkit:open
+AutoTableLayout.cpp webkit:closed
+AvailableMemoryTracker.cpp gecko:closed
+AvailableMemoryWatcherLinux.cpp gecko:closed
+AvailableMemoryWatcherMac.cpp gecko:closed
+BRFrame.cpp gecko:closed
+BackForwardCache.cpp webkit:open
+BackgroundHangMonitor.cpp gecko:closed
+BarProp.cpp webkit:open
+BasicEvents.h gecko:closed
+BasicTableLayoutStrategy.cpp gecko:closed
+BindingUtils.cpp gecko:closed
+BindingUtils.h gecko:closed
+BitcodeWriter.cpp llvm:open
+BlobRegistry.h webkit:open
+BlobRegistryImpl.cpp webkit:open
+BlobURLProtocolHandler.cpp gecko:closed
+BodyConsumer.cpp gecko:closed
+BodyUtil.cpp gecko:closed
+BrowsingContext.cpp gecko:closed
+BufferedChangeEvent.cpp webkit:open
+CCGCScheduler.cpp gecko:closed
+CSSCounterStyleRule.cpp gecko:closed webkit:open
+CSSParser.cpp webkit:open
+CSSPreloadScanner.cpp webkit:open
+CSSPropertyAnimation.cpp gone:closed
+CSSPropertyParserConsumer+Image.cpp webkit:open
+Cache.cpp gecko:closed
+CacheEntry.cpp gecko:closed
+CacheFileIOManager.cpp gecko:closed
+CacheModel.cpp webkit:open
+CacheStorageCache.cpp webkit:open
+CacheStorageDiskStore.cpp webkit:open
+CachedFrame.cpp webkit:open
+CachedResource.cpp webkit:closed
+CachedResourceLoader.cpp webkit:closed
+CallbackObject.cpp gecko:closed
+CanonicalBrowsingContext.cpp gecko:closed
+CharacterData.cpp gecko:closed webkit:closed
+CharacterData.h webkit:closed
+CharacterDataBuffer.cpp gecko:closed
+CharacterDataBuffer.h gecko:closed
+ChildChangeInvalidation.cpp webkit:open
+ChildNodeList.cpp webkit:closed
+ClassChangeInvalidation.cpp webkit:open
+ClientManagerService.cpp gecko:closed
+Clients.cpp gecko:closed
+Clipboard.cpp gecko:closed webkit:open
+ClipboardItem.cpp gecko:closed webkit:open
+ClipboardItemBindingsDataSource.cpp webkit:open
+CodeGenerator.cpp gecko:closed
+CollectionIndexCache.h webkit:open
+CollectionIndexCacheInlines.h webkit:open
+Collector.cpp webkit:closed
+ColorTransferFunctions.h webkit:open
+ConnectionEntry.cpp gecko:closed
+ConnectionUnix.cpp webkit:open
+Console.cpp gecko:closed
+ContainerNode.cpp webkit:closed
+ContainerNode.h webkit:closed
+ContainerNodeAlgorithms.cpp webkit:closed
+ContainerNodeAlgorithms.h webkit:closed
+ContentParent.cpp gecko:closed
+ContentVisibilityDocumentState.cpp webkit:open
+Cookie.h webkit:open
+CookieJar.cpp webkit:open
+CookieParser.cpp gecko:closed
+CookieService.cpp gecko:closed
+CookieStoreParent.cpp gecko:closed
+CookieValidation.cpp gecko:closed
+CounterStyleManager.cpp gecko:closed
+CurlRequestScheduler.cpp webkit:open
+CustomElementDefaultARIA.cpp webkit:open
+CustomElementReactionQueue.cpp webkit:open
+CustomElementReactionQueue.h webkit:open
+CustomElementRegistry.h gecko:closed webkit:open
+CustomEvent.h gecko:closed webkit:open
+CustomStateSet.h webkit:open
+CycleCollectedJSContext.cpp gecko:closed
+CycleCollectedJSRuntime.cpp gecko:closed
+DBSchema.cpp gecko:closed
+DIV.cc none:open
+DOMCache.cpp webkit:open
+DOMIntersectionObserver.cpp gecko:closed
+DOMIntersectionObserver.h gecko:closed
+DOMJSProxyHandler.cpp gecko:closed
+DOMParser.cpp gecko:closed
+DOMPromiseProxy.h webkit:open
+DOMQuad.h gecko:closed webkit:open
+DOMSVGLength.h gecko:closed
+DOMSVGLengthList.h gecko:closed
+DOMTokenList.h webkit:open
+DOMWrapperWorld.h webkit:closed
+DateMath.cpp webkit:closed
+DebugInfo.cpp llvm:open
+DebugInfoMetadata.h llvm:open
+Document.cpp gecko:closed webkit:closed
+Document.h gecko:closed webkit:closed
+DocumentLoader.cpp webkit:open
+DocumentOrShadowRoot.cpp gecko:closed
+DocumentSharedObjectPool.cpp webkit:open
+DocumentTimeline.cpp gecko:closed webkit:open
+DwarfUnit.cpp llvm:open
+EdenGCActivityCallback.cpp webkit:open
+Editing.cpp webkit:open
+Editor.cpp webkit:open
+EditorCommand.cpp webkit:open
+Element.cpp gecko:closed webkit:closed
+Element.h gecko:closed webkit:closed
+ElementData.h webkit:open
+ElementInternals.cpp gecko:closed
+ElementInternals.h webkit:open
+ElementRareData.h webkit:closed
+EnterpriseRoots.cpp gecko:closed
+EquivalenceClasses.h llvm:open
+Event.cpp gecko:closed llvm:open webkit:closed
+Event.h gecko:closed llvm:open webkit:both
+EventContext.cpp webkit:open
+EventContext.h webkit:open
+EventDispatcher.cpp gecko:closed webkit:both
+EventHandler.cpp webkit:open
+EventListenerManager.cpp gecko:closed
+EventListenerManager.h gecko:closed
+EventListenerMap.cpp webkit:open
+EventListenerMap.h webkit:open
+EventLoop.cpp webkit:open
+EventPath.cpp webkit:closed
+EventPath.h webkit:closed
+EventStateManager.cpp gecko:closed
+EventTarget.cpp webkit:open
+EventTarget.h gecko:closed webkit:open
+ExternalHelperAppParent.cpp gecko:closed
+Fetch.cpp gecko:closed
+FetchBody.cpp webkit:open
+FetchBodyConsumer.cpp webkit:open
+FetchDriver.cpp gecko:closed
+FetchEventOpChild.cpp gecko:closed
+FetchParent.cpp gecko:closed
+FetchResponse.cpp webkit:open
+FetchService.cpp gecko:closed
+FileReader.cpp webkit:open
+FileUtils.cpp gecko:closed
+FixedTableLayoutStrategy.cpp gecko:closed
+FocusController.cpp webkit:open
+FocusEvent.h gecko:closed webkit:open
+FontCustomPlatformDataCoreText.cpp webkit:closed
+FontFaceImpl.cpp gecko:closed
+ForceFunctionAttrs.cpp llvm:open
+ForkServer.cpp gecko:closed
+FormDataStreamCFNet.mm webkit:open
+FormSubmission.cpp webkit:open
+FragmentOrElement.cpp gecko:closed
+FragmentOrElement.h gecko:closed
+FrameLoader.cpp webkit:open
+FramingChecker.cpp gecko:closed
+FullGCActivityCallback.cpp webkit:open
+GC.cpp gecko:closed
+GCActivityCallback.cpp webkit:open
+GCReachableRef.h webkit:open
+GIFImageDecoder.cpp webkit:open
+GIFImageReader.cpp webkit:closed
+GarbageCollectionController.cpp webkit:open
+GenericMediaQuerySerialization.cpp webkit:open
+Geolocation.cpp gecko:closed webkit:open
+GridMasonryLayout.cpp webkit:open
+GridTrackSizingAlgorithm.cpp webkit:open
+HTMLAnchorElement.cpp gecko:closed webkit:closed
+HTMLBaseElement.cpp webkit:closed
+HTMLButtonElement.cpp gecko:closed webkit:closed
+HTMLCollection.cpp webkit:closed
+HTMLConstructionSite.h webkit:open
+HTMLDialogElement.cpp gecko:closed webkit:open
+HTMLDialogElement.h webkit:open
+HTMLDocumentParser.cpp webkit:open
+HTMLEditSubActionHandler.cpp gecko:closed
+HTMLEditUtils.cpp gecko:closed
+HTMLEditUtils.h gecko:closed
+HTMLEditor.cpp gecko:closed
+HTMLEditorDeleteHandler.cpp gecko:closed
+HTMLEditorInsertParagraphHandler.cpp gecko:closed
+HTMLFormSubmission.cpp gecko:closed
+HTMLImageElement.cpp gecko:closed webkit:closed
+HTMLImageMapAccessible.cpp gecko:closed
+HTMLInputElement.cpp gecko:closed webkit:closed
+HTMLMapElement.cpp gecko:closed webkit:closed
+HTMLMarqueeElement.cpp gecko:closed webkit:closed
+HTMLMediaElement.cpp webkit:open
+HTMLMetaCharsetParser.cpp webkit:open
+HTMLMetaElement.cpp gecko:closed webkit:closed
+HTMLPreloadScanner.cpp webkit:open
+HTMLScriptRunner.cpp webkit:open
+HTMLSharedElement.cpp gecko:closed
+HTMLStackItem.h webkit:open
+HTMLTableRowsCollection.cpp webkit:open
+HTMLTokenizer.cpp webkit:open
+HTMLTrackElement.cpp gecko:closed webkit:open
+HTMLTreeBuilder.cpp webkit:open
+HTTPParsers.cpp webkit:open
+HashTable.h webkit:closed
+Heap.cpp gecko:closed webkit:closed
+Heap.h webkit:closed
+HelperThreads.cpp gecko:closed
+History.cpp webkit:open
+Http2Session.cpp gecko:closed
+HttpChannelParent.cpp gecko:closed
+ICState.h gecko:closed
+IDBBindingUtilities.cpp webkit:open
+IDBKeyRange.cpp gecko:closed webkit:open
+IDBObjectStore.cpp gecko:closed
+IDBRequest.cpp gecko:closed
+IDBTransaction.cpp webkit:open
+IDLTypes.h webkit:open
+ImageLoader.cpp gecko:closed webkit:closed
+ImageLoader.h gecko:closed webkit:closed
+InlineCost.cpp llvm:open
+InlineLevelBox.h webkit:open
+InlineStyleSheetOwner.cpp webkit:closed
+InputTaskManager.cpp gecko:closed
+InspectorConsoleAgent.cpp webkit:open
+InspectorTargetProxy.cpp webkit:open
+InstrProf.h llvm:open
+InternalFunction.cpp webkit:closed
+IntersectionObserver.h webkit:open
+IterableIterator.h gecko:closed
+JITWorklist.cpp webkit:open
+JSAbortSignalCustom.cpp webkit:open
+JSBase.h webkit:open
+JSContextRef.h webkit:open
+JSCustomElementInterface.h webkit:open
+JSDOMAbstractOperations.h webkit:open
+JSDOMAttribute.h webkit:closed
+JSDOMConvertCallbacks.h webkit:open
+JSDOMConvertInterface.h webkit:open
+JSDOMExceptionHandling.cpp webkit:closed
+JSDOMGuardedObject.cpp webkit:open
+JSDOMIterator.h webkit:open
+JSDOMWrapper.cpp webkit:open
+JSDOMWrapper.h webkit:closed
+JSDOMWrapperCache.h webkit:closed
+JSGlobalObject.cpp webkit:open
+JSImageDataCustom.cpp gone:closed
+JSNodeCustom.cpp webkit:open
+JSNodeDOMJIT.cpp webkit:open
+JSNodeListCustom.cpp webkit:open
+JSObservableArray.cpp webkit:open
+JSValidatorChild.cpp gecko:closed
+JSValueRef.h webkit:open
+JSVirtualMachine.h webkit:open
+Key.cpp gecko:closed
+Key.h gecko:closed
+LLVMBitCodes.h llvm:open
+LSSnapshot.cpp gecko:closed
+LineBreaker.cpp gecko:closed
+Link.cpp gecko:closed
+LinkLoader.cpp webkit:open
+LinuxProcessPriority.cpp gecko:closed
+Loader.cpp gecko:closed
+LocalAccessible.cpp gecko:closed
+LocalDOMWindow.cpp webkit:open
+LocalFrame.cpp webkit:closed
+LoopVectorize.cpp llvm:open
+MIMETypeRegistry.cpp webkit:open
+MachOAnalyzer.cpp gone:closed
+MarkupAccumulator.cpp webkit:open
+MatchedDeclarationsCache.cpp webkit:closed
+MediaQueryFeatures.cpp webkit:open
+MediaQueryList.cpp gecko:closed
+MediaQueryMatcher.cpp webkit:closed
+MemoryBlobImpl.cpp gecko:closed
+MemoryCache.cpp webkit:closed
+MemoryPressureHandler.h webkit:open
+MemoryPressureHandlerCocoa.mm webkit:open
+MemoryPressureHandlerUnix.cpp webkit:open
+MemoryPressureMonitor.cpp webkit:open
+MemoryRelease.cpp webkit:open
+MessageEvent.h gecko:closed webkit:open
+MessagePortChannelRegistry.cpp webkit:open
+MessagePortService.cpp gecko:closed
+MixedContentChecker.cpp webkit:open
+ModuleLoaderBase.cpp gecko:closed
+MouseEvent.h gecko:closed webkit:closed
+MutationObserver.cpp webkit:open
+MutationObserver.h webkit:open
+MutationRecord.cpp webkit:open
+NSSCertDBTrustDomain.cpp gecko:closed
+NavigationScheduler.cpp webkit:open
+NetworkCache.cpp webkit:open
+NetworkCacheStorage.cpp webkit:open
+NetworkLoadScheduler.cpp webkit:open
+NetworkResourceLoader.cpp webkit:open
+NetworkSession.cpp webkit:open
+NetworkSessionCocoa.mm webkit:open
+NetworkStorageManager.cpp webkit:open
+Node.cpp webkit:closed
+Node.h webkit:both
+NodeInfo.cpp gecko:closed
+NodeInlines.h webkit:closed
+NodeIterator.h gecko:closed webkit:closed
+NodeRareData.h webkit:closed
+Notification.cpp gecko:closed webkit:open
+Nursery.cpp gecko:closed
+ObservableArrayProxyHandler.cpp gecko:closed
+OnDiskHashTable.h llvm:open
+OpaqueResponseUtils.cpp gecko:closed
+OptionsList.h webkit:open
+OriginAttributes.cpp gecko:closed
+PGOInstrumentation.cpp llvm:open
+Page.cpp webkit:closed
+PathHelpers.h gecko:closed
+PendingStyles.cpp gecko:closed
+Performance.cpp gecko:closed webkit:open
+PerformanceEventTiming.h gecko:closed webkit:open
+PerformanceMainThread.cpp gecko:closed
+PerformanceObserver.cpp gecko:closed webkit:open
+PerformanceResourceTiming.cpp webkit:open
+Permissions.cpp gecko:closed webkit:open
+PingLoader.cpp webkit:open
+PointerEventHandler.cpp gecko:closed
+PolicyChecker.cpp webkit:open
+PresShell.cpp gecko:closed
+PresShell.h gecko:closed
+ProcessHangMonitor.cpp gecko:closed
+ProcessLauncherCocoa.mm webkit:open
+ProcessLauncherGLib.cpp webkit:open
+ProcessingInstruction.cpp gecko:closed webkit:closed
+ProfileSummaryBuilder.cpp llvm:open
+PropertyAllowlist.cpp webkit:open
+PublicKeyCredential.cpp gecko:closed webkit:open
+QualifiedName.cpp webkit:closed
+QualifiedName.h webkit:closed
+Range.cpp gecko:closed webkit:closed
+RangeBoundary.h gecko:closed
+RangeBoundaryPoint.h webkit:open
+RasterImage.cpp gecko:closed
+ReadableStream.h gecko:closed webkit:open
+ReadableStreamDefaultController.cpp gecko:closed
+ReadableStreamDefaultReader.cpp gecko:closed webkit:open
+ReadableStreamPipeTo.cpp gecko:closed
+Realm.cpp gecko:closed
+RejectedPromiseTracker.h webkit:open
+RemoteWorkerController.cpp gecko:closed
+RemoteWorkerManager.cpp gecko:closed
+RenderElement.cpp webkit:closed
+RenderLineBreak.cpp webkit:closed
+RenderQuote.cpp gone:closed
+RenderText.cpp webkit:closed
+RenderingUpdateScheduler.cpp webkit:open
+ReportingObserver.cpp gecko:closed webkit:open
+Request.cpp gecko:closed
+RequestCallbackManager.h gecko:closed
+ResizeObserver.cpp gecko:closed webkit:open
+ResourceCryptographicDigest.cpp webkit:open
+RuleData.cpp webkit:closed
+RuleFeature.cpp webkit:closed
+RuleSet.cpp webkit:closed
+RunLoopCF.cpp webkit:open
+RunLoopGLib.cpp webkit:open
+Runtime.cpp gecko:closed
+SMILAnimationFunction.cpp gecko:closed
+SQLiteDatabase.cpp webkit:open
+SQLiteStorageArea.cpp webkit:open
+SRIMetadata.cpp gecko:closed
+SVGAnimateElementBase.cpp webkit:closed
+SVGAnimatedNumberPair.cpp gecko:closed
+SVGAnimatedString.cpp gecko:closed webkit:open
+SVGAnimationDiscreteFunction.h webkit:open
+SVGAnimationElement.cpp gecko:closed webkit:closed
+SVGElement.cpp webkit:closed
+SVGPropertyAnimatorFactory.h webkit:open
+SVGRect.cpp gecko:closed
+SVGScriptElement.cpp gecko:closed webkit:closed
+SVGUseElement.cpp webkit:closed
+SWServer.cpp webkit:open
+SWServerJobQueue.cpp webkit:open
+Sanitizer.cpp gecko:closed
+SavedStacks.cpp gecko:closed
+Scheduler.cpp llvm:open webkit:open
+ScriptElement.cpp gecko:closed webkit:closed
+ScriptElement.h gecko:closed webkit:closed
+ScriptLoadHandler.cpp gecko:closed
+ScriptLoader.cpp gecko:closed
+ScriptModuleLoader.cpp webkit:open
+ScriptRunner.cpp webkit:open
+ScriptRunner.h webkit:open
+ScriptWrappable.h webkit:open
+ScriptedAnimationController.cpp webkit:open
+ScrollSnap.cpp gecko:closed
+SecFetch.cpp gecko:closed
+SecurityOrigin.cpp webkit:open
+SelectorChecker.cpp webkit:closed
+SelectorChecker.h webkit:closed
+SelectorCompiler.cpp webkit:open
+SelectorQuery.cpp webkit:open
+ServiceWorkerContainer.cpp gecko:closed webkit:open
+ServiceWorkerFetchTask.cpp webkit:open
+ServiceWorkerManager.cpp gecko:closed
+ServiceWorkerRegistration.cpp gecko:closed
+ServiceWorkerRoute.cpp webkit:open
+ServiceWorkerUpdateJob.cpp gecko:closed
+SessionStateConversion.cpp webkit:open
+Settings.cpp ladybird:open webkit:closed
+SharedScriptCache.cpp gecko:closed
+SharedWorkerManager.cpp gecko:closed
+Signals.cpp webkit:open
+SimulatedClick.cpp webkit:open
+SingleLineTextInputTypes.cpp gecko:closed
+SkBlurMF.cpp skia:open
+SkColorSpace.h gecko:open webkit:open
+SkFontHost_FreeType_common.cpp skia:open
+SkScan_AAAPath.cpp gecko:open webkit:open
+SkWuffsCodec.cpp webkit:open
+SourceCodeKey.h webkit:open
+SpatialNavigation.cpp webkit:open
+SpinEventLoopUntil.h gecko:closed
+SplitModule.cpp llvm:open
+StaticNodeList.h webkit:open
+StaticRange.h gecko:closed webkit:open
+Storage.cpp gecko:closed webkit:open
+StorageAreaMap.cpp webkit:open
+StorageEventDispatcher.cpp webkit:open
+StorageNotifierService.cpp gecko:closed
+StoragePrincipalHelper.cpp gecko:closed
+StreamPipeToUtilities.cpp webkit:open
+StreamTransferUtilities.cpp webkit:open
+StructuredCloneData.cpp gecko:closed
+StyleAdjuster.cpp webkit:closed
+StyleInvalidator.cpp webkit:open
+StylePropertyMap.cpp webkit:open
+StyleResolver.cpp webkit:closed
+StyleScope.cpp webkit:closed
+StyleTreeResolver.cpp webkit:closed
+SubresourceIntegrity.cpp webkit:open
+SubresourceLoader.cpp webkit:open
+SubtleCrypto.cpp webkit:open
+SurfaceCache.cpp gecko:closed
+TaskController.cpp gecko:closed
+TaskController.h gecko:closed
+TestUtils.cpp gecko:closed
+TextCodecSingleByte.cpp webkit:open
+TextEditor.cpp gecko:closed webkit:open
+TextEvents.h gecko:closed
+TextIterator.cpp webkit:open
+TextResourceDecoder.cpp webkit:closed
+ThreadTimers.cpp webkit:open
+Threading.cpp llvm:open webkit:open
+TimeEvent.cpp gecko:closed
+Timer.cpp webkit:open
+ToggleEventTask.cpp webkit:open
+Touch.h gecko:closed webkit:open
+TouchEvent.h webkit:open
+TransformStream.cpp gecko:closed webkit:open
+TransformationMatrix.cpp webkit:open
+Traversal.h webkit:closed
+TreeScope.cpp webkit:open
+TreeScopeOrderedMap.cpp webkit:open
+TreeScopeOrderedMap.h webkit:open
+TreeWalker.h gecko:closed webkit:closed
+URL.h gecko:closed webkit:open
+URLInputType.cpp webkit:open
+URLParser.cpp webkit:open
+UserActivation.cpp gecko:closed
+V8GCController.cpp gone:closed
+VM.cpp webkit:open
+VMAllocate.h webkit:open
+VMTraps.cpp webkit:open
+ValueEnumerator.cpp llvm:open
+ViewTransition.cpp webkit:open
+VisibleUnits.cpp webkit:open
+WaveDecoder.cpp gecko:closed
+WeakBlock.cpp webkit:open
+WebAnimation.cpp webkit:open
+WebAuthnHandler.cpp gecko:closed
+WebAuthnUtil.cpp gecko:closed
+WebAutomationScriptValues.cpp webkit:open
+WebCryptoTask.cpp gecko:closed
+WebLockManager.cpp webkit:open
+WebLockRegistryProxy.cpp webkit:open
+WebPageProxy.cpp webkit:open
+WebProcess.cpp webkit:open
+WebProcessCocoa.mm webkit:open
+WebProcessGLib.cpp webkit:open
+WebProcessPool.cpp webkit:open
+WebProcessProxy.cpp webkit:open
+WebSWClientConnection.cpp webkit:open
+WebSharedWorkerServer.cpp webkit:open
+WebSocketChannel.cpp gecko:closed
+WebTaskScheduler.cpp gecko:closed
+WebViewImpl.mm webkit:open
+WheelEvent.cpp gecko:closed
+WidgetEventImpl.cpp gecko:closed
+WindowEventLoop.cpp webkit:open
+WindowOrWorkerGlobalScope.cpp webkit:open
+WindowProxy.cpp webkit:closed
+WindowProxy.h webkit:closed
+Worker.cpp webkit:open
+WorkerDebugger.cpp gecko:closed
+WorkerInspectorProxy.cpp webkit:open
+WorkerPrivate.cpp gecko:closed
+WorkerThreadableLoader.cpp webkit:open
+WritableStreamDefaultWriter.cpp gecko:closed webkit:open
+XMLErrors.cpp webkit:open
+XMLHttpRequest.cpp gecko:closed webkit:closed
+XMLHttpRequestMainThread.cpp gecko:closed
+XMLStylesheetProcessingInstruction.cpp gecko:closed
+XPathFunctions.cpp webkit:open
+XPathStep.cpp webkit:open
+XrayWrapper.cpp gecko:closed
+abort_signal.cc chromium:open
+abort_signal.h chromium:open
+abort_signal_registry.h chromium:open
+access-info.cc node:open v8:open
+access.cc v8:open
+active_script_wrappable_base.h chromium:open
+active_script_wrappable_manager.cc chromium:open
+active_script_wrappable_manager.h chromium:open
+active_style_sheets.cc chromium:open
+allocator_shim_default_dispatch_to_partition_alloc.cc chromium:open
+allocator_shim_override_libc_symbols.h chromium:open
+ancestor_throttle.cc chromium:open
+animation.cc chromium:open
+animation_frame_timing_monitor.cc chromium:open
+animation_frame_timing_monitor.h chromium:open
+api-arguments.h node:open v8:open
+api-callbacks-inl.h node:open v8:open
+api-inl.h node:open v8:open
+api-natives.cc node:open v8:open
+api.cc node:open v8:open
+append_node_command.cc chromium:open
+apply_style_command.cc chromium:open
+array_buffer.cc chromium:open
+ascii_ctype.h chromium:open
+assembler.h gecko:open node:open v8:open webkit:open
+async_dom_storage_database.cc chromium:open
+atomic_string_table.h chromium:open
+attr.cc chromium:closed
+attribute.h chromium:closed
+authentication_credentials_container.cc chromium:open
+authenticator_common_impl.cc chromium:open
+authenticator_environment.cc chromium:open
+author_styles.rs gecko:closed
+avif_image_decoder.cc chromium:open
+ax_node_object.cc chromium:open
+ax_object.cc chromium:open
+ax_role_properties.cc chromium:open
+ax_utilities_generated_naming.cc chromium:open
+ax_utilities_generated_roles.cc chromium:open
+back_forward_cache_buffer_limit_tracker.cc chromium:open
+back_forward_cache_can_store_document_result.cc chromium:open
+back_forward_cache_impl.cc chromium:open
+back_forward_cache_impl.h chromium:open
+backing_store.cc chromium:open
+backoff_entry.h chromium:open
+base.h boringssl:open gecko:both llvm:closed node:both webkit:open
+base_fetch_context.cc chromium:open
+base_object-inl.h node:open
+base_object.cc node:closed
+baseline-batch-compiler.cc node:open v8:open
+basic_shape.rs gecko:closed stylo:closed
+bcm.cc boringssl:open webkit:open
+big_buffer.h chromium:open
+blink_isolates_pressure_listener.cc chromium:open
+blink_leak_detector.cc chromium:open
+blob.cc chromium:open
+blob_data.cc chromium:open
+blob_event.cc chromium:open
+blob_registry_impl.cc chromium:open
+blob_url_null_origin_map.h chromium:open
+blob_url_registry.cc chromium:open
+blob_url_store_impl.cc chromium:open
+bloom.rs gecko:closed
+bmp_image_reader.cc chromium:open
+body.cc chromium:open
+body_stream_buffer.cc chromium:open
+bootstrapper.cc node:open v8:open
+box_border_painter.cc chromium:open
+broadcast_channel_service.cc chromium:open
+brotli_source_stream.cc chromium:open
+browser_context.h chromium:open
+browser_devtools_agent_host.cc chromium:open
+browser_handler.cc chromium:open
+bucket_lookup.h chromium:open
+build_config.h node:open v8:open
+builtins-api.cc node:open v8:open
+builtins-arm64.cc node:open v8:open
+builtins-date-gen.cc node:open v8:open
+builtins-error.cc node:open v8:open
+builtins-function.cc node:open v8:open
+builtins-microtask-queue-gen.cc node:open v8:open
+builtins-x64.cc node:open v8:open
+bytecode-graph-builder.cc node:open v8:open
+bytes_consumer_tee.cc chromium:open
+bytestring.h boringssl:open webkit:open
+cache.cc chromium:open
+cache.rs gecko:closed stylo:closed
+cache_storage_cache.cc chromium:open
+cache_storage_scheduler.cc chromium:open
+cache_storage_scheduler.h chromium:open
+cache_util.cc chromium:open
+cached_storage_area.cc chromium:open
+calculation_value.h chromium:open
+call-optimization.cc node:open v8:open
+call-site-info.cc node:open v8:open
+callback_function_base.h chromium:open
+callback_invoke_helper.cc chromium:open
+canonical_cookie.cc chromium:closed
+canvas_2d_recorder_context.cc chromium:open
+canvas_path.cc chromium:open
+captured_mouse_event.cc chromium:open
+cascade.rs gecko:closed stylo:closed
+cascade_priority.h chromium:open
+case_folding_hash.h chromium:closed
+cbor.cc chromium:open node:open v8:open
+cctest.cc node:open
+ce_reactions_scope.cc chromium:open
+ce_reactions_scope.h chromium:open
+cert_compression.cc chromium:open
+cert_issuer_source_static.cc boringssl:open webkit:open
+cert_verify_proc_builtin.cc chromium:open
+cff.cc gecko:open ots:open
+check_pseudo_has_cache_scope.h chromium:open
+checker.cc chromium:closed
+child_frame_disconnector.cc chromium:open
+child_node_list.cc chromium:closed
+child_process_launcher.cc chromium:open
+child_process_launcher_helper_linux.cc chromium:open
+chrome_blob_storage_context.cc chromium:open
+chrome_browser_main_mac.mm chromium:open
+chrome_devtools_manager_delegate.cc chromium:open
+chrome_main_delegate.cc chromium:open
+chrome_paths_mac.mm chromium:open
+classic_script.cc chromium:open
+clear_site_data_handler.cc chromium:open
+clear_site_data_utils.cc chromium:open
+client_hints.cc chromium:open
+client_socket_pool.cc chromium:open
+client_socket_pool.h chromium:open
+client_socket_pool_manager.cc chromium:open
+clipboard_commands.cc chromium:open
+clipboard_constants.cc gone:closed
+clipboard_item.cc chromium:open
+clipboard_promise.cc chromium:open
+clipboard_reader.cc chromium:open
+cmap.cc gecko:open ots:open
+code-generator.cc node:open v8:open
+code-memory-access.cc node:open v8:open
+code-stub-assembler.cc node:open v8:open
+collection-barrier.cc node:open v8:open
+collection_index_cache.h chromium:open
+collection_items_cache.h chromium:open
+color.cc chromium:open gecko:open webkit:open
+command.cc chromium:open
+comparison.rs gecko:closed
+compilation-cache-table.cc node:open v8:open
+composite_edit_command.cc chromium:open
+computed_style.cc chromium:closed
+computed_style.h chromium:closed
+configured_proxy_resolution_service.cc chromium:open
+connect_job_params_factory.cc chromium:open
+console_message_storage.cc chromium:open
+container_node.cc chromium:closed
+container_node.h chromium:closed
+content_constants.cc chromium:open
+content_constants.h chromium:open
+content_favicon_driver.cc chromium:open
+content_main.cc chromium:open
+content_main_runner_impl.cc chromium:open
+content_navigation_policy.cc chromium:open
+content_security_policy.cc chromium:open
+content_switches.cc chromium:open
+context-serializer.cc node:open v8:open
+context.rs gecko:closed
+contexts-inl.h node:open v8:open
+contexts.h node:open v8:open
+controller.cc chromium:open gecko:open webkit:open
+convert.rs chromium:both gecko:both node:closed servo:closed stylo:closed
+convert_argb.cc gecko:open webkit:open
+cookie_access_delegate_impl.cc chromium:open
+cookie_base.cc chromium:open
+cookie_jar.cc chromium:open
+cookie_monster.cc chromium:closed
+cookie_partition_key.cc chromium:open
+cookie_partition_key.h chromium:open
+cookie_util.cc chromium:open
+core_initializer.h chromium:open
+cors.cc chromium:open
+cors_error_string.cc chromium:open
+cors_url_loader.cc chromium:open
+cors_url_loader_factory.cc chromium:open
+counters.cc node:open v8:open
+cpp-heap.cc node:open v8:open
+cpp-marking-state.h node:open v8:open
+cppgc.cc chromium:open
+cppgc_helpers.h node:closed
+cppheap-pointer-table-inl.h node:open v8:open
+cppheap-pointer-table.cc node:open v8:open
+crash_key.h chromium:open
+crashpad_client_linux.cc chromium:open
+create_window.cc chromium:open
+credentials_container.cc chromium:open
+cross_origin_opener_policy_access_report_manager.cc chromium:open
+cross_origin_opener_policy_reporter.cc chromium:open
+csp_directive_list.cc chromium:open
+csp_source.cc chromium:open
+css_computed_style_declaration.cc chromium:closed
+css_computed_style_declaration.h chromium:closed
+css_counter_style_rule.cc chromium:open
+css_parser_fast_paths.cc chromium:open
+css_parser_impl.cc chromium:open
+css_position_try_rule.cc chromium:open
+css_preload_scanner.cc chromium:open
+css_property_value_set.cc chromium:closed
+css_selector.h chromium:closed
+css_selector_parser.cc chromium:open
+css_style_declaration.cc chromium:open
+css_style_sheet.cc chromium:closed
+css_value_clamping_utils.cc chromium:open
+css_variable_parser.cc chromium:open
+cubic_bezier.cc chromium:open
+curl.h gecko:closed
+custom_element_reaction.h chromium:open
+custom_element_reaction_stack.h chromium:open
+custom_event.h chromium:open
+custom_properties.rs gecko:closed stylo:closed
+custom_state_set.h chromium:open
+cxa_noexception.cpp llvm:open
+cxa_thread_atexit.cpp llvm:open
+d.cc none:open
+d8.cc node:open v8:open
+data_transfer_item.cc chromium:open
+date.cc node:open v8:open
+debug-evaluate.cc node:open v8:open
+debug-interface.cc node:open v8:open
+debug-interface.h node:open v8:open
+debug.cc node:open v8:open
+debug.h node:open v8:open
+debugger_handler.cc chromium:open
+declaration_block.rs gecko:closed stylo:closed
+decode.h chromium:open gecko:both node:open webkit:open
+dedicated_worker.cc chromium:open
+dedicated_worker_host.cc chromium:open
+default-job.cc node:open v8:open
+default-platform.cc node:open v8:open
+default-worker-threads-task-runner.cc node:open v8:open
+delay_based_time_source.cc chromium:open
+delete_from_text_node_command.cc chromium:open
+delete_selection_command.cc chromium:open
+descriptor-array.h node:open v8:open
+devtools_agent.cc chromium:open
+devtools_agent_host_impl.cc chromium:open
+devtools_browser_context_manager.cc chromium:open
+devtools_download_manager_delegate.cc chromium:open
+devtools_http_handler.cc chromium:open
+devtools_instrumentation.cc chromium:open
+devtools_io_context.cc chromium:open
+devtools_pipe_handler.cc chromium:open
+devtools_session.cc chromium:open
+devtools_stream_file.cc chromium:open
+devtools_url_loader_interceptor.cc chromium:open
+dictionary.h chromium:open gecko:open node:open v8:open
+dispatch.cc chromium:open node:open v8:open
+display_list.rs gecko:closed
+display_lock_document_state.cc chromium:open
+document.cc chromium:closed
+document.h chromium:closed
+document_fragment.h chromium:closed
+document_loader.cc chromium:open
+document_timeline.cc chromium:open
+dom_apis.rs gecko:closed stylo:closed
+dom_array_buffer.cc chromium:open
+dom_data_store.cc chromium:open
+dom_data_store.h chromium:open
+dom_editor.cc chromium:open
+dom_node_ids.h chromium:open
+dom_patch_support.cc chromium:open
+dom_scheduler.cc chromium:open
+dom_selection.cc chromium:open
+dom_storage_constants.h chromium:open
+dom_task_signal.cc chromium:open
+dom_url.cc gone:closed
+dom_window.cc chromium:open
+dom_wrapper_world.h chromium:open
+downgrade_manager.cc chromium:open
+dynamic_module_resolver.cc chromium:open
+easy_selector_checker.cc gone:closed
+editing_behavior.cc chromium:open
+editing_commands_utilities.cc chromium:open
+editing_strategy.cc chromium:open
+editing_style.cc chromium:open
+editing_utilities.cc chromium:open
+editor.cc chromium:open
+editor_command.cc chromium:open
+editor_command_names.h chromium:open
+element.cc chromium:closed
+element.h chromium:closed
+element_commands.cc chromium:open
+element_data.h chromium:open
+element_data_cache.cc chromium:open
+element_fragment_anchor.cc chromium:open
+element_inner_text.cc chromium:open
+element_internals.cc chromium:open
+element_internals.h chromium:open
+element_rule_collector.cc chromium:closed
+element_util.cc chromium:open
+elements-kind.h node:open v8:open
+elf.h chromium:both gecko:both webkit:both
+embedded-file-writer.cc node:open v8:open
+embedder-data-slot-inl.h node:open v8:open
+emulation_handler.cc chromium:open
+encode.h chromium:open gecko:both node:open
+encrypted_client_hello.cc boringssl:open webkit:open
+env.cc chromium:open node:closed
+error_event.cc chromium:open
+error_event.h chromium:open
+event.cc chromium:closed
+event.h chromium:closed
+event_dispatcher.cc chromium:closed
+event_handler.cc chromium:open
+event_listener_map.cc chromium:open
+event_listener_map.h chromium:open
+event_loop.h chromium:open
+event_path.cc chromium:open
+event_path.h chromium:open
+event_source_parser.cc chromium:open
+event_target.cc chromium:open
+event_target.h chromium:open
+exception_handler.cc chromium:open gecko:open
+exception_messages.cc chromium:open
+execution.cc node:open v8:open
+execution_context.cc chromium:open
+execution_context.h chromium:open
+external-reference-encoder.cc node:open v8:open
+external_protocol_handler.cc chromium:open
+factory.cc node:open v8:open
+fast-api-call-lowering-reducer.h node:open v8:open
+favicon_handler.cc chromium:open
+favicon_service_impl.cc chromium:open
+fcntl.h llvm:open node:open
+feature-flags.h node:open v8:open
+features.cc chromium:open
+fetch_data_loader.cc chromium:open
+fetch_handler.cc chromium:open
+fetch_later_util.cc chromium:open
+fetch_manager.cc chromium:open
+file.cc boringssl:open chromium:open webkit:open
+file_input_type.cc chromium:closed
+file_reader.cc chromium:open
+file_reader_client.cc chromium:open
+file_reader_loader.cc chromium:open
+filename_util_internal.cc chromium:open
+filter_source_stream.cc chromium:open
+find_buffer.cc chromium:open
+fixed-array.h node:open v8:open
+flag-definitions.h node:open v8:open
+flags.cc chromium:open gecko:open node:open v8:open webkit:open
+flat_tree_node_data.h chromium:open
+flat_tree_traversal.cc chromium:open
+flex_layout_algorithm.cc chromium:open
+focus_controller.cc chromium:open
+font_face.rs gecko:closed stylo:closed
+fontconfig.h chromium:open
+form_autofill_issues.cc chromium:open
+form_controller.cc chromium:closed
+form_data.cc chromium:open
+form_data_encoder.cc chromium:closed
+form_submission.cc chromium:open
+format_block_command.cc chromium:open
+frame-constants.h node:open v8:open
+frame.cc chromium:closed
+frame_auto_attacher.cc chromium:open
+frame_loader.cc chromium:open
+frame_loader_types.h chromium:open
+frame_request_callback_collection.cc chromium:open
+frame_scheduler_impl.cc chromium:open
+frame_selection.cc chromium:open
+frame_tree_node.cc chromium:open
+frames.h node:open v8:open
+free-list.h node:open v8:open
+frozen_array_base.cc chromium:open
+gb18030.rs gecko:open
+gc-callbacks.h node:open v8:open
+gc-extension.cc node:open v8:open
+gc-tracer.cc node:open v8:open
+gc_controller.cc chromium:open
+generated_code_helper.cc chromium:open
+generator.cc chromium:open gecko:open llvm:open webkit:open
+geolocation.cc chromium:open
+geolocation_impl.cc chromium:open
+gfxOTSUtils.h gecko:closed
+gin_features.cc chromium:open
+global-handles.cc node:open v8:open
+global_descriptors.h chromium:open
+global_file_system_access.cc chromium:open
+global_performance.cc chromium:open
+glue.rs gecko:closed
+glyf.cc gecko:open ots:open
+gpu_watchdog_thread.cc chromium:open
+grid_lanes_layout_algorithm.cc chromium:open
+grid_placement.cc chromium:open
+grid_track_sizing_algorithm.cc chromium:open
+gzip_source_stream.cc chromium:open
+handles.rs chromium:open gecko:both
+hash-table.h node:open v8:open
+hash_table.h chromium:closed
+hb-ot-shape-fallback.cc gecko:open
+hb-ot-shaper-arabic.cc harfbuzz:open
+head.cc gecko:open ots:open
+header_field_tokenizer.cc chromium:open
+header_util.cc chromium:open
+headless_browser_main_parts.cc chromium:open
+headless_browser_main_parts_posix.cc chromium:open
+headless_clipboard.cc chromium:open
+headless_command_handler.cc chromium:open
+heap-allocator.cc node:open v8:open
+heap-base.cc node:open v8:open
+heap-base.h node:open v8:open
+heap-controller.cc node:open v8:open
+heap-controller.h node:open v8:open
+heap-object-header.cc node:open v8:open
+heap-write-barrier.cc node:open v8:open
+heap.cc node:open v8:open
+heap.h node:open v8:open
+hhea.cc gecko:open ots:open
+history.cc chromium:open
+history_item.cc chromium:open
+host.cc chromium:open
+host_resolver_proc.h chromium:open
+host_resolver_system_task.cc chromium:open
+html_anchor_element.cc chromium:closed
+html_area_element.cc chromium:closed
+html_base_element.cc chromium:closed
+html_body_element.h chromium:closed
+html_button_element.cc chromium:closed
+html_construction_site.cc chromium:open
+html_details_element.cc chromium:closed
+html_document_parser_fastpath.cc chromium:open
+html_element.cc chromium:closed
+html_element_factory.cc gone:closed
+html_form_element.cc chromium:closed
+html_frame_owner_element.cc chromium:closed
+html_input_element.cc chromium:closed
+html_label_element.cc chromium:closed
+html_map_element.cc chromium:closed
+html_marquee_element.cc chromium:closed
+html_media_element.cc chromium:open
+html_meta_charset_parser.cc chromium:open
+html_meta_element.cc chromium:closed
+html_plugin_element.cc chromium:closed
+html_preload_scanner.cc chromium:open
+html_select_element.cc chromium:closed
+html_stack_item.h chromium:open
+html_summary_element.cc chromium:closed
+html_token.h chromium:open
+html_tokenizer.cc chromium:open
+html_track_element.cc chromium:open
+html_tree_builder.cc chromium:open
+http2_priority_dependencies.cc chromium:open
+http_auth_cache.h chromium:open
+http_auth_controller.cc chromium:open
+http_auth_controller.h chromium:open
+http_basic_state.cc chromium:open
+http_cache.cc chromium:open
+http_cache_transaction.cc chromium:open
+http_cache_util.cc chromium:open
+http_cache_writers.cc chromium:open
+http_connection.cc chromium:open
+http_content_disposition.cc chromium:open
+http_equiv.cc chromium:open
+http_header_map.h chromium:open
+http_network_session.cc chromium:open
+http_network_transaction.cc chromium:open
+http_request_headers.cc chromium:open
+http_response_headers.cc chromium:open
+http_server_properties.h chromium:open
+http_stream_factory_job.cc chromium:open
+http_stream_factory_job.h chromium:open
+http_util.cc chromium:open
+ic.cc node:open v8:open
+icu_util.cc node:open v8:open
+idb_key_range.cc chromium:open
+identifiers_factory.cc chromium:open
+idl_member_installer.cc chromium:open
+idle_helper.cc chromium:open
+idleness_detector.cc chromium:open
+image_data.cc chromium:open
+image_loader.cc chromium:closed
+imgLoader.cpp gecko:closed
+impl.cc v8:open
+incremental-marking.cc node:open v8:open
+indexed_db_backing_store.cc gone:closed
+indexed_db_leveldb_coding.cc chromium:open
+indexed_db_transaction.cc gone:closed
+indexeddb_key.h chromium:open
+inflate_transformer.cc chromium:open
+injected-script.cc node:open v8:open
+inline_css_style_declaration.h chromium:open
+inline_layout_algorithm.cc chromium:open
+inline_node.cc chromium:open
+input_handler.cc chromium:open
+insert_into_text_node_command.cc chromium:open
+insert_node_before_command.cc chromium:open
+insert_paragraph_separator_command.cc chromium:open
+insert_text_command.cc chromium:open
+inspected-context.cc node:open v8:open
+inspector_accessibility_agent.cc chromium:open
+inspector_css_agent.cc chromium:open
+inspector_css_parser_observer.cc chromium:open
+inspector_dom_agent.cc chromium:open
+inspector_dom_debugger_agent.cc chromium:open
+inspector_dom_snapshot_agent.cc chromium:open
+inspector_dom_storage_agent.cc chromium:open
+inspector_emulation_agent.cc chromium:open
+inspector_handler.cc chromium:open
+inspector_history.cc chromium:open
+inspector_issue_conversion.cc chromium:open
+inspector_issue_storage.cc chromium:open
+inspector_log_agent.cc chromium:open
+inspector_memory_agent.cc chromium:open
+inspector_network_agent.cc chromium:open
+inspector_page_agent.cc chromium:open
+inspector_performance_agent.cc chromium:open
+inspector_style_sheet.cc chromium:open
+inspector_task_runner.cc chromium:open
+inspector_type_builder_helper.cc chromium:open
+instance-type-inl.h node:open v8:open
+instrumentation.cc chromium:open
+instrumenting_probes_impl.cc gone:closed
+interception.h chromium:open gecko:open llvm:open
+internal.h boringssl:open webkit:open
+interpreter-generator.cc node:open v8:open
+interrupts-scope.h node:open v8:open
+intersection_geometry.cc chromium:open
+intersection_observation.cc chromium:open
+intersection_observer.cc chromium:open
+intersection_observer.h chromium:open
+intersection_observer_entry.cc chromium:open
+intl-objects.cc node:open v8:open
+invalidation_set.cc chromium:open
+invalidation_set.h chromium:open
+io_handler.cc chromium:open
+ipc_channel.h gecko:open
+isolate-data.h node:open v8:open
+isolate-group.cc node:open v8:open
+isolate-group.h node:open v8:open
+isolate.cc node:open v8:open
+isolate.h node:open v8:open
+isolate_holder.cc chromium:open
+isolated_world_csp.cc chromium:open
+item.rs chromium:closed gecko:both node:closed
+iterable.h chromium:open
+jconfigint.h gecko:closed
+jinclude.h gecko:closed
+js-array-buffer-inl.h node:open v8:open
+js-array-buffer.h node:open v8:open
+js-array.h node:open v8:open
+js-call-reducer.cc node:open v8:open
+js-date-time-format.cc node:open v8:open
+js-inlining-heuristic.cc node:open v8:open
+js-objects-inl.h node:open v8:open
+js-objects.cc node:open v8:open
+js-objects.tq node:open v8:open
+js_based_event_listener.cc chromium:open
+jsexn.cpp gone:closed
+jsimd.h gecko:closed
+jsimddct.h gecko:closed
+json-parser.cc node:open v8:open
+json-parser.h node:open v8:open
+json.cc chromium:open gecko:open node:open v8:open webkit:open
+keep_alive_url_loader.cc chromium:open
+keep_alive_url_loader.h chromium:open
+keep_alive_url_loader_service.cc chromium:open
+keyboard_event_manager.cc chromium:open
+keys.cc node:open v8:open
+kill_posix.cc chromium:open
+kurl.h chromium:open
+large-spaces.cc node:open v8:open
+launch_mac.cc chromium:open
+launch_posix.cc chromium:open
+layout_br.cc chromium:closed
+layout_object.cc chromium:closed
+layout_object.h chromium:closed
+layout_theme.cc chromium:closed
+layout_theme_font_provider.cc chromium:open
+layout_upgrade.h chromium:open
+layout_utils.cc chromium:open
+lazy_load_frame_observer.cc chromium:open
+lazy_load_media_observer.cc chromium:open
+legacy_cache_storage.cc chromium:open
+legacy_dom_snapshot_agent.cc chromium:open
+leveldb_transaction.cc gone:closed
+line_clamp_data.h chromium:open
+line_flexer.cc chromium:open
+line_truncator.cc chromium:open
+linear-allocation-area.h node:open v8:open
+linux_ui_factory.cc chromium:open
+list_marker.cc chromium:open
+literal_buffer.h chromium:open
+live_node_list_base.h chromium:closed
+live_node_list_registry.h chromium:open
+loader.h chromium:both gecko:closed
+loading_params.cc chromium:open
+loca.cc gecko:open ots:open
+local_dom_window.cc chromium:open
+local_frame.cc chromium:closed
+local_frame_view.cc chromium:closed
+local_storage_impl.cc chromium:open
+local_window_proxy.cc chromium:open
+locale_controller.cc chromium:open
+lock_manager.cc chromium:open
+lock_manager.h chromium:open
+longhands_custom.cc chromium:open
+lookup-inl.h node:open v8:open
+lookup.cc node:open v8:open
+loop-unrolling-reducer.h node:open v8:open
+low_level_alloc.cc chromium:open gecko:open node:open webkit:open
+maglev-assembler.cc node:open v8:open
+maglev-code-generator.cc node:open v8:open
+maglev-concurrent-dispatcher.cc node:open v8:open
+maglev-graph-builder.cc node:open v8:open
+maglev-ir-arm64.cc node:open v8:open
+main-allocator.cc node:open v8:open
+main_thread_debugger.cc chromium:open
+main_thread_scheduler_impl.cc chromium:open
+main_thread_scheduler_impl.h chromium:open
+malloc.h chromium:closed llvm:both node:open webkit:open
+map-word-inl.h node:open v8:open
+map.cc node:open v8:open
+map.h node:open v8:open
+mark-compact.cc node:open v8:open
+marker.cc node:open v8:open
+marking-visitor-inl.h node:open v8:open
+markup.cpp webkit:open
+markup_accumulator.cc chromium:open
+markup_formatter.cc chromium:open
+matched_properties_cache.cc chromium:closed
+matching.rs gecko:closed stylo:closed
+math-random.cc node:open v8:open
+math_functions.h chromium:open
+matrix44.cc chromium:open
+maxp.cc gecko:open ots:open
+md4.cc boringssl:open webkit:open
+measure_cache.h chromium:open
+media_query_matcher.cc chromium:closed
+media_query_matcher.h chromium:closed
+mem_backend_impl.cc chromium:open
+memory-chunk.h node:open v8:open
+memory-pool.cc node:open v8:open
+memory-pool.h node:open v8:open
+memory-reducer.cc node:open v8:open
+memory_cache.h chromium:closed
+memory_coordinator_features.cc chromium:open
+memory_handler.cc chromium:open
+memory_info.cc chromium:open
+memory_pressure_listener.cc chromium:open
+memory_pressure_listener_policy.cc gone:closed
+memory_pressure_listener_registry.cc gone:closed
+memory_pressure_source.cc chromium:open
+memory_reclaimer.cc chromium:open
+memory_reclaimer_pressure_listener.cc chromium:open
+message-template.h node:open v8:open
+message.h chromium:open
+message_port.cc chromium:open
+message_pump_default.cc chromium:open
+messages.cc node:open v8:open
+metrics.cc several:both
+microtask-queue.cc node:open v8:open
+microtask-queue.h node:open v8:open
+mime_sniffer.cc chromium:open
+mime_util.cc chromium:open
+mime_util_internal.cc chromium:open
+min_max_sizes_cache.h chromium:open
+minor-gc-job.cc node:open v8:open
+mixed_content_checker.cc chromium:open
+mksnapshot.cc node:open v8:open
+mock_host_resolver.h chromium:open
+mod.rs chromium:closed gecko:both stylo:closed
+modulator.cc chromium:open
+modulator.h chromium:open
+module_script.cc chromium:open
+module_script.h chromium:open
+module_script_fetcher.cc chromium:open
+module_tree_linker.cc chromium:open
+mouse_event.cc chromium:closed
+mouse_event_manager.cc chromium:open
+mozStorageConnection.cpp gecko:closed
+mozjemalloc.cpp gecko:closed
+mp4box.rs crabbyavif:open
+multipart_parser.cc chromium:open
+mutation_observer.cc chromium:open
+mutation_observer.h chromium:open
+mutation_observer_registration.cc chromium:open
+mutation_record.cc chromium:open
+mutex.h node:open v8:open
+name-inl.h node:open v8:open
+name.cc chromium:open gecko:open ots:open
+name_node_list.cc chromium:closed
+native_event_listener.h chromium:open
+native_value_traits_impl.h chromium:open
+navigation_controller_impl.cc chromium:open
+navigation_entry_impl.cc chromium:open
+navigation_entry_impl.h chromium:open
+navigation_policy_container_builder.cc chromium:open
+navigation_request.cc chromium:open
+navigation_state_keep_alive.h chromium:open
+navigation_url_loader_impl.cc chromium:open
+navigator.cc chromium:open
+navigator_language.cc chromium:open
+navigator_ua.cc chromium:open
+navigator_ua_data.cc chromium:open
+ndef_record.cc chromium:open
+net_error_list.h chromium:open
+network_anonymization_key.h chromium:open
+network_conditions.h chromium:open
+network_handler.cc chromium:open
+network_resources_data.cc chromium:open
+network_service_instance_impl.cc chromium:open
+network_switches.cc chromium:open
+network_utils.cc chromium:open
+new-spaces.h node:open v8:open
+nghttp2.h node:open
+nghttp2ver.h node:open
+nist_kw.h node:closed
+nlist.h gecko:open
+node.cc chromium:both gecko:open
+node.h chromium:closed
+node_event_context.h chromium:open
+node_lists_node_data.h chromium:closed
+node_platform.cc node:closed
+node_platform.h node:closed
+node_rare_data.cc chromium:open
+node_rare_data.h chromium:open
+node_snapshotable.cc node:closed
+node_worker.cc node:closed
+notification_data.cc chromium:open
+nsAppRunner.cpp gecko:closed
+nsAppShell.mm gecko:closed
+nsAtom.h gecko:closed
+nsAtomTable.cpp gecko:closed
+nsAttrValue.cpp gecko:closed
+nsAttrValue.h gecko:closed
+nsBaseClipboard.cpp gecko:closed
+nsBlockFrame.cpp gecko:closed
+nsCORSListenerProxy.cpp gecko:closed
+nsCSPContext.cpp gecko:closed
+nsCSPParser.cpp gecko:closed
+nsCSPUtils.cpp gecko:closed
+nsCSSRenderingBorders.cpp gecko:closed
+nsContentList.cpp gone:closed
+nsContentUtils.cpp gecko:closed
+nsCopySupport.cpp gecko:closed
+nsDocLoader.cpp gecko:closed
+nsDocShell.cpp gecko:closed
+nsDocumentViewer.cpp gecko:closed
+nsFlexContainerFrame.cpp gecko:closed
+nsFocusManager.cpp gecko:closed
+nsGIFDecoder2.cpp gecko:closed
+nsGenericHTMLElement.cpp gecko:closed
+nsGenericHTMLElement.h gecko:closed
+nsGlobalWindowInner.cpp gecko:closed
+nsGridContainerFrame.cpp gecko:closed
+nsHTTPCompressConv.cpp gecko:closed
+nsHostRecord.h gecko:closed
+nsHtml5FragmentFastPath.cpp gecko:closed
+nsHtml5StreamParser.cpp gecko:closed
+nsHtml5Tokenizer.cpp gecko:open
+nsHtml5TreeBuilder.cpp gecko:open
+nsHtml5TreeBuilderCppSupplement.h gecko:closed
+nsHttpAuthCache.h gecko:closed
+nsHttpChannel.cpp gecko:closed
+nsHttpChannelAuthProvider.cpp gecko:closed
+nsHttpConnection.cpp gecko:closed
+nsHttpConnectionInfo.cpp gecko:closed
+nsHttpConnectionMgr.cpp gecko:closed
+nsHttpResponseHead.cpp gecko:closed
+nsHttpTransaction.cpp gecko:closed
+nsIFrame.h gecko:closed
+nsINode.cpp gecko:closed
+nsINode.h gecko:closed
+nsIOService.cpp gecko:closed
+nsImageLoadingContent.cpp gecko:closed
+nsJSProtocolHandler.cpp gecko:closed
+nsLineLayout.cpp gecko:closed
+nsMediaSniffer.cpp gecko:closed
+nsMemoryReporterManager.cpp gecko:closed
+nsMixedContentBlocker.cpp gecko:closed
+nsNSSComponent.cpp gecko:closed
+nsNetUtil.cpp gecko:closed
+nsNodeInfoManager.cpp gecko:closed
+nsParserUtils.cpp gecko:closed
+nsPingListener.cpp gecko:closed
+nsRange.cpp gone:closed
+nsRefreshDriver.cpp gecko:closed
+nsSHistory.cpp gecko:closed
+nsSocketTransport2.cpp gecko:closed
+nsSocketTransportService2.cpp gecko:closed
+nsStandardURL.h gecko:closed
+nsStyleStruct.cpp gecko:closed
+nsTArray.h gecko:closed
+nsTObserverArray.h gecko:closed
+nsTableFrame.cpp gecko:closed
+nsTableRowGroupFrame.cpp gecko:closed
+nsTextEquivUtils.cpp gecko:closed
+nsThread.cpp gecko:closed
+nsThreadUtils.cpp gecko:closed
+nsWindowWatcher.cpp gecko:closed
+nth_index_cache.rs gecko:closed
+number_input_type.cc chromium:open
+object-allocator.cc node:open v8:open
+objects.cc node:open v8:open
+observable_array.cc chromium:open
+observable_array.h chromium:open
+observable_array_exotic_object_handler.h chromium:open
+oom_intervention_impl.cc chromium:open
+operations_controller.h chromium:open
+optimizing-compile-dispatcher.cc node:open v8:open
+orb_impl.cc chromium:open
+ordered-hash-table.h node:open v8:open
+os2.cc gecko:open ots:open
+ots.cc gecko:open ots:open
+ozone_platform_headless.cc chromium:open
+page.cc chromium:closed
+page_allocator.h chromium:open
+page_allocator_internals_posix.h chromium:open
+page_animator.cc chromium:open
+page_handler.cc chromium:open
+pagination_utils.cc chromium:open
+paint_op.h chromium:open
+paint_op_writer.h chromium:open
+paragraph_line_breaker.cc chromium:open
+param.h gecko:open
+parsed_content_disposition.cc chromium:open
+parsed_content_header_field_parameters.cc chromium:open
+parsed_cookie.cc chromium:closed
+parser.rs several:both
+partition_alloc_constants.h chromium:open
+partition_alloc_support.cc chromium:open
+partition_bucket.cc chromium:open
+partition_freelist_entry.h chromium:open
+partition_page.cc chromium:open
+partition_page.h chromium:open
+partition_root.cc chromium:open
+partition_root.h chromium:open
+pas_thread_local_cache.h webkit:open
+path_builder.cc boringssl:open chromium:open webkit:open
+pattern.cc chromium:both
+payment_request_event.cc chromium:open
+pem.h boringssl:open chromium:open node:both webkit:open
+pending_invalidations.cc chromium:open
+pending_sheet_type.cc chromium:open
+percentage.rs gecko:closed stylo:closed
+performance.cc chromium:open
+performance.h chromium:open
+performance_event_timing.h chromium:open
+performance_mark.cc chromium:open
+performance_measure.cc chromium:open
+performance_monitor.cc chromium:open
+performance_observer.cc chromium:open
+performance_resource_timing.cc chromium:open
+permission_overrides.cc chromium:open
+permission_utils.cc chromium:open
+persistent-node.h node:open v8:open
+ping_loader.cc chromium:open
+pipe_to_engine.cc chromium:open
+pipe_to_engine.h chromium:open
+pipeline.cc node:open v8:open
+pk.h node:closed
+platform-posix.cc node:open v8:open
+platform_thread_apple.mm chromium:open
+pointer-authentication-arm64.h node:open v8:open
+pointer_event_manager.cc chromium:open
+policy_container_host.h chromium:open
+position.cc chromium:open
+position.h chromium:open
+position_iterator.cc chromium:open
+position_units.cc chromium:open
+position_units_word.cc chromium:open
+post.cc gecko:open ots:open
+prctl.h llvm:open
+preflight_cache.cc chromium:open
+preflight_controller.cc chromium:open
+preload_helper.cc chromium:open
+presentation_attribute_style.cc chromium:open
+priority_queue.h chromium:open
+process-heap.cc node:open v8:open
+process-heap.h node:open v8:open
+process_util_mac.mm gecko:open
+processing_instruction.cc chromium:closed
+promise_rejection_event.cc chromium:open
+property-details.h node:open v8:open
+protectors.cc node:open v8:open
+protocol_core.cc chromium:open node:open v8:open
+proxy_bypass_rules.cc gone:closed
+proxy_config.cc chromium:open
+proxy_list.cc chromium:open
+proxy_retry_info.h chromium:open
+proxy_string_util.cc chromium:open
+prtime.cc chromium:closed gecko:closed
+pthread.h llvm:both
+pthread_create_linux.cc chromium:open
+ptrace.h chromium:open llvm:open node:open
+qualified_name.cc chromium:closed
+qualified_name.h chromium:closed
+quarantine.h llvm:open
+queue_with_sizes.cc chromium:open
+queue_with_sizes.h chromium:open
+queuing_strategy_common.cc chromium:open
+random-number-generator.cc node:open v8:open
+random.rs gecko:closed stylo:closed
+range.cc chromium:closed
+range_boundary_point.h chromium:open
+rapidhash.h chromium:open
+rare_data_update.h chromium:open
+raster.rs font-rs:open
+raw_hash_set.cc chromium:open gecko:open node:open webkit:open
+read-only-heap.cc node:open v8:open
+read-only-spaces.cc node:open v8:open
+readable_byte_stream_controller.cc chromium:open
+readable_stream.cc chromium:open
+readable_stream.h chromium:open
+readable_stream_default_controller.cc chromium:open
+readable_stream_default_reader.cc chromium:open
+readable_stream_generic_reader.h chromium:open
+referrer_script_info.cc chromium:open
+refresh_result.h chromium:open
+regexp-utils.cc node:open v8:open
+registered_event_listener.h chromium:closed
+rejected_promises.cc chromium:open
+relative_selector.rs gecko:closed
+remote_debugging_server.cc chromium:open
+remove_node_command.cc chromium:open
+render_frame_devtools_agent_host.cc chromium:open
+render_frame_host_impl.cc chromium:open
+render_frame_host_manager.cc chromium:open
+render_frame_impl.cc chromium:open
+render_process_host_impl.cc chromium:open
+render_widget_host_view_cocoa.mm chromium:open
+renderer_preferences.h chromium:open
+reporting_observer.cc chromium:open
+request_conversion.cc chromium:open
+resize_observer.cc chromium:open
+resolve_node.cc chromium:open
+resource.h chromium:both gecko:both node:closed webkit:both
+resource_fetcher.cc chromium:closed
+resource_load_observer_for_frame.cc chromium:open
+resource_loader.cc chromium:open
+resource_request_utils.cc chromium:open
+resource_scheduler_params_manager.cc chromium:open
+resource_timing_utils.cc chromium:open
+responsiveness_metrics.cc chromium:open
+restricted_cookie_manager.cc chromium:open
+result.cc chromium:open
+revocation_checker.cc chromium:open
+rgb_impl.rs crabbyavif:open
+row_common.cc gecko:open webkit:open
+rsa.h boringssl:open chromium:open node:both webkit:open
+rtc_peer_connection.cc chromium:open
+rtc_peer_connection_ice_error_event.h chromium:open
+rtl.cc chromium:open
+rule_cache.rs gecko:closed stylo:closed
+rule_collector.rs gecko:closed
+rule_invalidation_data.h chromium:open
+rule_invalidation_data_visitor.cc chromium:open
+rule_parser.rs gecko:closed
+rule_set.cc chromium:closed
+rule_set_diff.h chromium:open
+run_loop.cc chromium:open gecko:open webkit:open
+run_loop.h chromium:open gecko:open webkit:open
+runtime-internal.cc node:open v8:open
+runtime-object.cc node:open v8:open
+runtime-promise.cc node:open v8:open
+runtime-test.cc node:open v8:open
+sampler.cc v8:open
+sandbox-malloc.h node:open v8:open
+sandbox.cc node:open v8:open
+sanitizer_symbolizer_libcdep.cpp llvm:open
+scale_common.cc gecko:open webkit:open
+scavenger.cc node:open v8:open
+scheduler_loop_quarantine.cc chromium:open
+scheduler_loop_quarantine.h chromium:open
+scheduler_state_machine.cc chromium:open
+scheme_host_port_matcher_rule.cc chromium:open
+screen_orientation.cc chromium:open
+screen_orientation_provider.cc chromium:open
+script_forbidden_scope.h chromium:open
+script_function.cc chromium:open
+script_loader.cc chromium:closed
+script_loader.h chromium:closed
+script_promise_property.h chromium:open
+script_promise_resolver.cc chromium:open
+script_regexp.cc chromium:open
+script_runner.h chromium:open
+script_state.h chromium:open
+script_streamer.cc chromium:open
+script_wrappable.cc chromium:open
+script_wrappable.h chromium:open
+scroll_into_view_util.cc chromium:open
+scroll_promise_resolver.cc chromium:open
+sec_header_helpers.cc chromium:open
+security_context.cc chromium:open
+security_framework_lock.h chromium:open
+security_handler.cc chromium:open
+segmented-table-inl.h node:open v8:open
+selection_modifier.cc chromium:open
+selector_checker.cc chromium:closed
+selector_filter.cc chromium:closed
+selector_map.rs gecko:closed
+selector_query.cc chromium:open
+serialization.cc chromium:open
+serialized_script_value.cc chromium:open
+serialized_script_value.h chromium:open
+service_worker_client_utils.cc chromium:open
+service_worker_context_core.cc chromium:open
+service_worker_context_core.h chromium:open
+service_worker_main_resource_loader.cc chromium:open
+service_worker_new_script_loader.cc chromium:open
+service_worker_process_manager.cc chromium:open
+service_worker_register_job.cc chromium:open
+service_worker_registration.cc chromium:open
+service_worker_router_evaluator.cc chromium:open
+service_worker_subresource_loader.cc chromium:open
+service_worker_version.cc chromium:open
+session.rs gecko:both servo:closed
+session_storage_impl.cc chromium:open
+set_node_attribute_command.cc chromium:open
+shadow_realm_context.cc chromium:open
+shadow_root.cc chromium:open
+shared_worker_client_holder.cc chromium:open
+shared_worker_devtools_agent_host.cc chromium:open
+shared_worker_host.cc chromium:open
+shared_worker_service_impl.cc chromium:open
+shared_worker_service_impl.h chromium:open
+shorthands_custom.cc chromium:open
+shutdown_signal_handlers_posix.cc chromium:open
+signal.h chromium:open llvm:open
+simd.cc node:open v8:open
+simdutf.h chromium:both node:closed
+simple_backend_impl.cc chromium:open
+simple_font_data.cc chromium:open
+simple_index.cc chromium:open
+simple_path_builder_delegate.cc boringssl:open webkit:open
+simple_url_pattern_matcher.h chromium:open
+slot_assignment.cc chromium:open
+smil_time.h chromium:open
+smil_time_container.cc chromium:open
+snap_coordinator.cc chromium:open
+snapshot.cc chromium:open node:open v8:open
+snapshot.h chromium:open node:open v8:open
+socket.h chromium:open gecko:both llvm:open node:open webkit:open
+socket_posix.cc chromium:open
+socketpair.h llvm:open node:open
+software_image_decode_cache.cc chromium:open
+source.h chromium:open llvm:both
+source_location.cc chromium:open gecko:open node:open webkit:open
+space_split_string.h chromium:closed
+spatial_navigation.cc chromium:open
+spdy_http_utils.cc chromium:open
+spdy_session.cc chromium:open
+spdy_session.h chromium:open
+spdy_session_pool.cc chromium:open
+specialization.cc v8:open
+sqlite3.h chromium:open gecko:closed node:closed
+sqlite_database_utils.cc chromium:open
+sqlite_persistent_cookie_store.cc chromium:open
+ss.cc none:open
+ssl_client_session_cache.h chromium:open
+ssl_client_socket_impl.cc chromium:open
+ssl_config_service.cc chromium:open
+ssl_connect_job.cc chromium:open
+ssl_key_share.cc boringssl:open webkit:open
+ssl_privkey.cc boringssl:open webkit:open
+stab.h gecko:open
+stack-guard.cc node:open v8:open
+stack-guard.h node:open v8:open
+static_node_list.h chromium:open
+static_range.h chromium:open
+stats-collector.cc node:open v8:open
+stddef.h llvm:both
+stdio.h chromium:open llvm:both
+stdlib_new_delete.cpp llvm:open
+storage_area.cc chromium:open
+storage_area_impl.cc chromium:open
+storage_controller.cc chromium:open
+storage_handler.cc chromium:open
+storage_key.cc chromium:open
+storage_namespace.cc chromium:open
+storage_partition_test_helpers.cc chromium:open
+string.cc node:open v8:open
+string.h node:open v8:open
+string_hasher.h chromium:closed
+string_impl.h chromium:closed
+string_resource.h chromium:open
+style_adjuster.cc chromium:closed
+style_cascade.cc chromium:open
+style_change_reason.h chromium:open
+style_engine.cc chromium:closed
+style_invalidator.cc chromium:open
+style_property_map.cc chromium:open
+style_property_serializer.cc chromium:closed
+style_recalc_change.h chromium:open
+style_recalc_context.h chromium:open
+style_resolver.cc chromium:closed
+style_rule.cc chromium:closed
+style_rule.h chromium:closed
+style_variables.h chromium:open
+styled_stroke_data.cc chromium:open
+stylesheet_set.rs gecko:closed
+stylesheets.rs gecko:closed
+stylist.rs gecko:closed stylo:closed
+subresource_integrity.cc chromium:open
+subtle_crypto.cc chromium:open
+support.h llvm:open
+svg_a_element.cc chromium:closed
+svg_animate_element.cc chromium:closed
+svg_animated_enumeration_base.cc chromium:open
+svg_animated_href.cc chromium:open
+svg_animated_property.h chromium:open
+svg_animated_string.cc chromium:open
+svg_animation_element.cc chromium:closed
+svg_element.h chromium:closed
+svg_fe_composite_element.cc chromium:closed
+svg_fe_image_element.cc chromium:closed
+svg_parser_utilities.cc chromium:closed
+svg_rect_tear_off.cc chromium:open
+svg_smil_element.cc chromium:open
+svg_text_content_element.cc chromium:closed
+svg_text_layout_algorithm.cc chromium:open
+svg_text_path_element.cc chromium:closed
+svg_use_element.cc chromium:closed
+sweeper.cc node:open v8:open
+sync_load_context.cc chromium:open
+synchronization-point-support.h node:open v8:open
+system_memory_pressure_evaluator.cc chromium:open
+system_memory_pressure_evaluator_mac.cc chromium:open
+system_trust_store.cc chromium:open
+table.cc node:both v8:both
+table_borders.cc chromium:open
+table_layout_algorithm.cc chromium:open
+table_layout_algorithm_types.cc chromium:open
+table_layout_utils.cc chromium:open
+tag_converters.cc chromium:open
+target_handler.cc chromium:open
+task_environment.cc chromium:open
+task_environment.h chromium:open
+task_priority.h chromium:open
+task_queue_impl.cc chromium:open
+task_queue_selector.cc chromium:open
+task_queue_selector.h chromium:open
+tee_engine.cc chromium:open
+tee_engine.h chromium:open
+templates.cc node:open v8:open
+templates.h node:open v8:open
+test-accessors.cc node:open
+test_suite.cc chromium:open
+test_token.rs chromium:closed gecko:closed
+text.cc chromium:closed
+text.rs gecko:closed stylo:closed
+text_break_iterator.cc chromium:closed
+text_codec_cjk.cc chromium:open
+text_codec_latin1.cc chromium:open
+text_encoder.cc chromium:open
+text_encoder_stream.cc chromium:open
+text_resource_decoder.cc chromium:closed
+text_track_cue.h chromium:open
+thread-local-top.h node:open v8:open
+thread_cache.h chromium:open
+thread_controller_with_message_pump_impl.cc chromium:open
+thread_cpu_throttler.cc chromium:open
+thread_debugger.cc chromium:open
+thread_debugger_common_impl.cc chromium:open
+thread_info.h chromium:open gecko:open
+thread_isolation.cc chromium:open
+thread_pthread.cc boringssl:open webkit:open
+thread_state.cc chromium:open
+threaded_messaging_proxy_base.cc chromium:open
+throttling_controller.cc chromium:open
+tick_clock.h chromium:open
+tiering-manager.cc node:open v8:open
+time.h node:open v8:open
+timer.h chromium:open gecko:open webkit:open
+timezone.cpp gecko:closed node:closed
+timezone_controller.cc chromium:open
+to_blink_string.cc chromium:open
+trace_wrapper_v8_reference.h chromium:open
+traced-handles-inl.h node:open v8:open
+traced-handles.cc node:open v8:open
+traced-handles.h node:open v8:open
+transaction.cc chromium:open
+transferable_streams.cc chromium:open
+transform.cc chromium:open gecko:open
+transform.rs gecko:closed stylo:closed
+transform_stream.cc chromium:open
+transitions.cc node:open v8:open
+transport_client_socket_pool.cc chromium:open
+transport_connect_job.cc chromium:open
+tree_ordered_list.cc gone:closed
+tree_ordered_list.h chromium:closed
+tree_ordered_map.h chromium:open
+tree_scope.cc chromium:open
+tree_scope_adopter.cc chromium:closed
+trust_store_mac.cc chromium:open
+trust_store_nss.cc chromium:open
+tsan_interceptors_posix.cpp llvm:open
+tsan_interface.h llvm:open
+turbofan-types.cc node:open v8:open
+type_ahead.cc chromium:closed
+ucasemap.cpp gecko:closed node:closed
+ui_event_with_key_state.cc chromium:closed
+uloc.h gecko:closed node:closed webkit:closed
+underlying_source_wrapper.cc gone:closed
+undo_stack.cc chromium:open
+undo_step.cc chromium:open
+unicode.cc node:open v8:open
+unique_name_helper.cc chromium:open
+unix_domain_socket.cc chromium:open
+url_canon_host.cc chromium:open
+url_formatter.cc chromium:open
+url_input_type.cc chromium:open
+url_loader.cc chromium:open
+url_pattern_component.cc chromium:open
+url_request_http_job.cc chromium:open
+user_activation_state.cc chromium:open
+user_agent_metadata.cc chromium:open
+user_agent_metadata.h chromium:open
+user_agent_utils.cc chromium:open
+utils.rs servo:closed
+v8-callbacks.h node:open v8:open
+v8-console-message.cc node:open v8:open
+v8-console.cc node:open v8:open
+v8-debug.h node:open v8:open
+v8-debugger.cc node:open v8:open
+v8-deep-serializer.cc node:open v8:open
+v8-embedder-heap.h node:open v8:open
+v8-exception.h node:open v8:open
+v8-extension.h node:open v8:open
+v8-external.h node:open v8:open
+v8-fast-api-calls.h node:open v8:open
+v8-function-callback.h node:open v8:open
+v8-initialization.h node:open v8:open
+v8-inspector-impl.cc node:open v8:open
+v8-inspector-session-impl.cc node:open v8:open
+v8-inspector.h node:open v8:open
+v8-internal.h node:open v8:open
+v8-isolate.h node:open v8:open
+v8-local-handle.h node:open v8:open
+v8-metrics.h node:open v8:open
+v8-microtask-queue.h node:open v8:open
+v8-object.h node:open v8:open
+v8-persistent-handle.h node:open v8:open
+v8-platform.h node:open v8:open
+v8-primitive.h node:open v8:open
+v8-promise.h node:open v8:open
+v8-regexp.h node:open v8:open
+v8-runtime-agent-impl.cc node:open v8:open
+v8-sandbox.h node:open v8:open
+v8-script.h node:open v8:open
+v8-snapshot.h node:open v8:open
+v8-template.h node:open v8:open
+v8-traced-handle.h node:open v8:open
+v8-version.h node:open v8:open
+v8-weak-callback-info.h node:open v8:open
+v8.cc node:open v8:open
+v8.h node:open v8:open
+v8_binding_for_modules.cc chromium:open
+v8_context_snapshot_impl.cc chromium:open
+v8_dom_wrapper.h chromium:open
+v8_gc_controller.cc chromium:open
+v8_gc_for_context_dispose.cc chromium:open
+v8_gc_for_context_dispose.h chromium:open
+v8_html_constructor.cc chromium:open
+v8_initializer.cc chromium:open
+v8_per_context_data.cc chromium:open
+v8_per_context_data.h chromium:open
+v8_platform.cc chromium:open
+v8_private_property.cc chromium:open
+v8_script_runner.cc chromium:open
+v8_script_value_deserializer.cc chromium:open
+v8_script_value_serializer.cc chromium:open
+v8_set_return_value.h chromium:open
+v8_throw_exception.cc chromium:open
+v8_throw_exception.h chromium:open
+v8_wasm_response_extensions.cc chromium:open
+v8config.h node:open v8:open
+value-mirror.cc node:open v8:open
+value-serializer.cc node:open v8:open
+vhea.cc gecko:open ots:open
+video_playback_quality.cc chromium:open
+view_transition.cc chromium:open
+virtual_authenticator.cc chromium:open
+virtual_ctap2_device.cc chromium:open
+virtual_fido_device.cc chromium:open
+virtual_u2f_device.cc chromium:open
+visible_units.cc chromium:open
+visible_units_line.cc chromium:open
+visitor.cc node:open v8:open
+vtt_cue.h chromium:open
+wait_until_observer.cc chromium:open
+wasm-js.cc node:open v8:open
+wasm-module.cc node:open v8:open
+wasm-wrappers.h node:open v8:open
+wasm_module_script.cc chromium:open
+web_contents_devtools_agent_host.cc chromium:open
+web_contents_impl.cc chromium:open
+web_font_decoder.cc chromium:open
+web_frame_widget_impl.cc chromium:open
+web_input_event.h chromium:open
+web_socket.cc chromium:open
+web_socket_encoder.cc chromium:open
+web_test_control_host.cc chromium:open
+web_worker_fetch_context.h chromium:open
+webauthn_commands.cc chromium:open
+webauthn_handler.cc chromium:open
+webcrypto_impl.cc chromium:open
+webmcp_handler.cc chromium:open
+websocket_basic_handshake_stream.cc chromium:open
+websocket_deflate_parameters.cc chromium:open
+websocket_deflater.cc chromium:open
+websocket_frame.cc chromium:open
+websocket_frame_parser.cc chromium:open
+websocket_handshake_stream_base.cc chromium:open
+websocket_inflater.cc chromium:open
+websocket_stream.cc chromium:open
+widget_input_handler_manager.cc chromium:open
+widget_scheduler_impl.cc chromium:open
+window_agent.cc chromium:open
+window_commands.cc chromium:open
+window_event_context.h chromium:open
+window_performance.cc chromium:open
+window_proxy.h chromium:open
+window_proxy_manager.h chromium:open
+woff2_dec.cc chromium:open gecko:open
+worker_backing_thread.cc chromium:open
+worker_inspector_controller.cc chromium:open
+worker_navigator.cc chromium:open
+worker_or_worklet_script_controller.cc chromium:open
+worker_script_fetcher.cc chromium:open
+worker_thread.cc chromium:open
+worker_thread.h chromium:open
+worker_thread_debugger.cc chromium:open
+world_safe_v8_reference.cc chromium:open
+world_safe_v8_reference.h chromium:open
+wrapper_type_info.cc chromium:open
+wrapper_type_info.h chromium:open
+writable_stream.cc chromium:open
+writable_stream_default_controller.cc chromium:open
+writable_stream_default_writer.cc chromium:open
+wtf_string.h chromium:closed
+x509_certificate.cc chromium:open
+x509_util.cc chromium:open
+xml_document_parser.cc chromium:closed
+xml_errors.cc chromium:open
+xml_http_request.cc chromium:closed
+xpath_functions.cc chromium:open
+xpath_result.cc chromium:open
+xpath_step.cc chromium:open
+zig_llvm.cpp zig:open
+zlib.h chromium:open gecko:open node:both
+zygote_communication_linux.cc chromium:open
+zygote_linux.cc chromium:open

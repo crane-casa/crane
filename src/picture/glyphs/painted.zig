@@ -5,7 +5,7 @@
 //!
 //! TODO: what an axis of a variable font makes of a colour, a gradient or a transform (the formats with `Var`): it is as the axis has it at its default.
 //!
-//! The specification has all of it; how Skia (SkScalerContext_FreeType_common.cpp) and FreeType (ttcolr.c) walk it was read, and nothing taken.
+//! The specification has all of it; how Skia (SkFontHost_FreeType_common.cpp) and FreeType (ttcolr.c) walk it was read, and nothing taken.
 
 const std = @import("std");
 const list = @import("display_list");

@@ -9541,6 +9541,29 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = foreign_source_module }), "tools-foreign_source", null).step);
 
     // ========================================================================
+    // LINT: a comment names a file of another project that Crane may follow
+    // ========================================================================
+    // tools/lint_foreign_files.zig, by the list tools/foreign_files.txt (GitHub #2220).
+    // `-- --update` records fewer, `-- --list` prints the closed ones.
+    const lint_foreign_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_foreign_files.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_foreign_exe = b.addExecutable(.{ .name = "lint_foreign_files", .root_module = lint_foreign_module });
+    const lint_foreign = b.addRunArtifact(lint_foreign_exe);
+    // It reads the source, which the build graph does not track.
+    lint_foreign.has_side_effects = true;
+    lint_foreign.setCwd(b.path("."));
+    lint_foreign.addPassthruArgs();
+    b.step("lint-foreign-files", "Fail where a new comment names a file of another project that Crane may not open, or a permissive one with no word of what was taken (-- --update after taking some away, -- --list to see them)").dependOn(&lint_foreign.step);
+    const lint_foreign_check = b.addRunArtifact(lint_foreign_exe);
+    lint_foreign_check.has_side_effects = true;
+    lint_foreign_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_foreign_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_foreign_module }), "tools-lint_foreign_files", null).step);
+
+    // ========================================================================
     // LINT: AGENTS.md is short
     // ========================================================================
     // Every agent has the whole of it in front of it at every call. tools/lint_agents_size.zig
