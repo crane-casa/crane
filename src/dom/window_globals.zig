@@ -81,6 +81,8 @@ pub const Implementation = struct {
     scrolls: ?*const fn (window: *runtime.Instance) Scrolls = null,
     /// The scroll position of `window`'s viewport, what its scrollX and scrollY read: both in one step, for one who wants both.
     scroll_position: ?*const fn (window: *runtime.Instance) [2]f64 = null,
+    /// The same as it was laid out last, for whoever only writes it down (html.layout_reads.lastViewportScrollPosition).
+    last_scroll_position: ?*const fn (window: *runtime.Instance) [2]f64 = null,
     /// WindowLocalStorage.localStorage (HTML 12.2.3).
     local_storage: ?*const fn (window: *runtime.Instance) anyerror!*runtime.Instance = null,
     /// WindowSessionStorage.sessionStorage (HTML 12.2.2).
@@ -216,6 +218,13 @@ pub fn scrolls(window: *runtime.Instance) Scrolls {
 pub fn scrollPosition(window: *runtime.Instance) [2]f64 {
     const impl = hooks.read().window orelse return .{ 0, 0 };
     const read = impl.scroll_position orelse return .{ 0, 0 };
+    return read(window);
+}
+
+/// See Implementation.last_scroll_position. The origin with no Window installed.
+pub fn lastScrollPosition(window: *runtime.Instance) [2]f64 {
+    const impl = hooks.read().window orelse return .{ 0, 0 };
+    const read = impl.last_scroll_position orelse return .{ 0, 0 };
     return read(window);
 }
 

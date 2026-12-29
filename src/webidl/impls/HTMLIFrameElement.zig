@@ -7182,7 +7182,7 @@ fn saveScrollPosition(document: *runtime.Instance, navigable: ?*html_core.Browsi
     const history = bc.getTop().joint_history orelse return;
     if (document_lifecycle.isInitialAboutBlank(document)) return;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
-    const at = dom_module.window_globals.scrollPosition(window);
+    const at = dom_module.window_globals.lastScrollPosition(window);
     history.saveScrollPosition(bc.id, at[0], at[1]);
 }
 
@@ -7592,7 +7592,8 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
             // persisted state", JointHistory.saveScrollPosition).
             if (bc.getActiveWindow()) |raw| {
                 const frame_window: *runtime.Instance = @ptrCast(@alignCast(raw));
-                history.saveScrollPosition(bc.id, interfaces.Window.get_scrollX(frame_window) catch 0, interfaces.Window.get_scrollY(frame_window) catch 0);
+                const at = dom_module.window_globals.lastScrollPosition(frame_window);
+                history.saveScrollPosition(bc.id, at[0], at[1]);
             }
             const api_state = destination_state.clone(allocator) catch null;
             pending = history.navigateSameDocument(bc.id, url, .null, jointHandling(handling), api_state) catch null;
