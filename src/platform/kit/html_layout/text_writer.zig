@@ -14,6 +14,7 @@ const upright = @import("upright.zig");
 const capitals = @import("capitals.zig");
 const emoji = @import("emoji.zig");
 const machine_fonts = @import("machine_fonts.zig");
+const syllabic = @import("syllabic.zig");
 const mirrored = @import("mirrored.zig").mirrored;
 const inline_layout = @import("inline.zig");
 const TextLine = inline_layout.TextLine;
@@ -40,6 +41,8 @@ pub const Writer = struct {
     of_machine: std.AutoHashMapUnmanaged(u64, ?*const Font) = .empty,
     /// The shapes of those that have letters which are joined.
     forms: std.AutoHashMapUnmanaged(*const Font, glyphs.joining.Forms) = .empty,
+    /// What they have for the scripts of India.
+    words: std.AutoHashMapUnmanaged(*const Font, *glyphs.words.Words) = .empty,
     /// The text that is written now, and what it is taken for where nobody says its language (`languageByLetters`).
     shown: []const u8 = "",
     /// The letters that stand right before it and behind it, in other elements of its line, of the same font: "text shaping must not be broken across inline box boundaries when there is no effective
@@ -362,6 +365,12 @@ pub const Writer = struct {
         var joined_at: ?f64 = null;
         var i: usize = 0;
         while (i < row.len) {
+            if (glyphs.syllables.isOne(row[i].character)) if (try self.placeSyllables(row[i..], line, font, style, look, blanks, all)) |count| {
+                i += count;
+                blanks = 0;
+                base, under, joined_at = .{ null, null, null };
+                continue;
+            };
             var own_letter = row[i];
             const first = &own_letter;
             i += 1;
@@ -459,6 +468,70 @@ pub const Writer = struct {
             }
             try all.append(self.scratch, placed);
         }
+    }
+
+    /// The letters that `row` begins with are of a script of India: puts what their font has for the syllables that they are in their word (syllabic.zig), which the layout has measured so, and says how many of
+    /// `row` those are. Null where the font has no rules for them, or the line begins within a syllable, or each of its letters has a place of its own: they are put one by one.
+    noinline fn placeSyllables(self: *Writer, row: []const page_text.Drawn.Letter, line: usize, font: *const text_metrics.Font, style: *const platform.LayoutStyle, look: *const platform.TextLook, blanks: u16, all: *std.ArrayList(Placed)) Error!?usize {
+        const middle: ?Middle = .of(font, style);
+        if (row[0].goes_left or font.face.how == .upright) return null;
+        if (middle) |own| if (own.isUprightThere(row[0].character)) return null;
+        const whole = self.textAround(row[0].shown);
+        const start = @intFromPtr(row[0].shown.ptr) - @intFromPtr(whole.ptr);
+        const run = syllabic.runAround(whole, start);
+        const owner: Owner = .of(font.face, run.characters[0]);
+        // (Of the machine's fonts the one that is measured by: machine_fonts.zig `syllables`.)
+        const script = glyphs.syllables.scriptOf(run.characters[0]) orelse return null;
+        const its, _ = try self.glyphOf(owner, style, look, if (owner == .page) run.characters[0] else glyphs.syllables.letterOf(script)) orelse return null;
+        for (run.all()) |character| {
+            if (text_metrics.isIgnorable(character)) continue;
+            if (its.font.file.glyphOf(character) == 0) return null;
+            if (owner == .page and !std.meta.eql(owner, Owner.of(font.face, character))) return null;
+        }
+        const words = self.words.get(its.font) orelse made: {
+            const made = try self.scratch.create(glyphs.words.Words);
+            made.* = .{ .tables = .of(&its.font.file) };
+            try self.words.put(self.scratch, its.font, made);
+            break :made made;
+        };
+        const reader: glyphs.words.Reader = .{ .font = &its.font.file };
+        const shaper = try words.shaperOf(self.scratch, reader, run.characters[0]) orelse return null;
+        var buffer: glyphs.syllables.Buffer = .{};
+        shaper.shape(reader, run.all(), true, &buffer);
+
+        const size = font.size * owner.scale();
+        const em = size / its.font.file.units_per_em;
+        var taken: usize = 0;
+        var items = buffer.all();
+        var each = run.each();
+        while (each.next()) |own| {
+            const count = for (items, 0..) |*item, i| {
+                if (item.syllable != own.number) break i;
+            } else items.len;
+            defer items = items[count..];
+            if (own.from < start) {
+                if (own.end > start) return null;
+                continue;
+            }
+            // (The rest is on another line.)
+            if (taken == row.len or row[taken].shown.ptr != whole.ptr + own.from) break;
+            const letter = &row[taken];
+            while (taken < row.len and @intFromPtr(row[taken].shown.ptr) >= @intFromPtr(whole.ptr) + own.from and @intFromPtr(row[taken].shown.ptr) < @intFromPtr(whole.ptr) + own.end) taken += 1;
+            var pen: f64 = 0;
+            // (What the font has made one with the syllable before it is seen there.)
+            if (count == 0 and all.items.len != 0) all.items[all.items.len - 1].shown.len += own.end - own.from;
+            for (items[0..count], 0..) |*item, i| {
+                const x = letter.x + (pen + @as(f64, @floatFromInt(item.x))) * em;
+                pen += @floatFromInt(item.advance);
+                // The first one is all of the syllable for who reads the text, and the others are no characters.
+                var placed: Placed = .{ .font = its.font, .drawing = its.drawing, .id = item.glyph, .size = size, .x = x, .y = letter.y - @as(f64, @floatFromInt(item.y)) * em, .character = if (i == 0) letter.character else 0, .shown = if (i == 0) whole[own.from..own.end] else "", .line = line, .along = x, .level = letter.y };
+                if (i == 0) placed.spaces = letter.spaces +| if (own.from == start) blanks else 0;
+                if (owner == .page and its.font.file.has_colours) placed.palette = paletteOf(look, owner.page);
+                if (middle) |turned| turned.turn(&placed);
+                try all.append(self.scratch, placed);
+            }
+        }
+        return if (taken == 0) null else taken;
     }
 
     const Found = struct { font: *const Font, glyph: u16, scale: f64 = 1, length: usize, face: ?*const platform.LayoutFace = null };
@@ -1478,5 +1551,53 @@ test "an emoji is drawn in the colours of the machine's font, one letter for all
         if (want[1] != 0) try std.testing.expectEqual(want[1], ids[0]);
         try std.testing.expectEqual(x, dl.some(list.tables.glyph_places, run.glyphs)[0].x);
         if (want[2]) |colour| try std.testing.expectEqual(colour, run.paint.color) else try std.testing.expectEqual(0, run.paint.color.alpha);
+    }
+}
+
+test "a word of Hindi is drawn as the syllables that it was measured by, and is the text for who reads the list" {
+    const allocator = std.testing.allocator;
+    var files: Files = .{ .allocator = allocator };
+    defer files.deinit();
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    machine_fonts.begin(try glyphs.made_fonts.hindi(arena.allocator()));
+    defer machine_fonts.end();
+    var to: dl.Builder = .init(allocator);
+    defer to.deinit();
+    var style: platform.LayoutStyle = .{ .font_size = 2048, .font_generic = .sans_serif };
+    var writer: Writer = .{ .to = &to, .scratch = arena.allocator(), .files = &files };
+    const words = "\u{915}\u{94D}\u{937}\u{93F}\u{924}\u{947} \u{930}\u{94D}\u{924}";
+    try writer.oneLine(&style, "a" ++ words, .of(.black), 0);
+    var made = try to.finish(.{ .x = 1, .y = 1 });
+    defer made.deinit();
+    const list = &made.list;
+    const runs = list.tables.glyphs;
+    try std.testing.expectEqual(2, runs.len);
+    try std.testing.expectEqualStrings("a", list.textOf(runs[0].text));
+    try std.testing.expectEqualStrings(words, list.textOf(runs[1].text));
+    // The sign of an I and a KSSA, 32 and 256 wide, and a TA, which is 4 and has an E over it; behind the space, 569, a TA with the hook of an R over it (made_fonts.zig `hindi`).
+    const Hindi = glyphs.made_fonts.Hindi;
+    const a = 1139;
+    const ta = a + 32 + 256;
+    const next = ta + 4 + 569;
+    const ids = dl.some(list.tables.glyph_ids, runs[1].glyphs);
+    const wanted = [_]struct { Hindi, f32, f32 }{ .{ .i, a, 0 }, .{ .kssa, a + 32, 0 }, .{ .ta, ta, 0 }, .{ .e, ta + 105, -703 }, .{ .ta, next, 0 }, .{ .hook, next + 105, -703 } };
+    try std.testing.expectEqual(wanted.len, ids.len);
+    for (wanted, ids, dl.some(list.tables.glyph_places, runs[1].glyphs)) |want, id, place| {
+        errdefer std.debug.print("{t}\n", .{want[0]});
+        try std.testing.expectEqual(@backingInt(want[0]), id);
+        try std.testing.expectEqual(dl.Point{ .x = want[1], .y = want[2] }, place);
+    }
+    // As wide as that, however it is asked, and with room behind each letter.
+    const letters = @import("letters.zig");
+    var advances: [words.len]f64 = undefined;
+    for ([_]f64{ 0, 10 }) |spacing| {
+        style.letter_spacing = spacing;
+        const wide = text_metrics.Font.of(&style).width(words);
+        if (spacing == 0) try std.testing.expectEqual(next + 4 - a, wide);
+        try std.testing.expectEqual(wide, letters.ink(&style, words).width);
+        try std.testing.expectEqual(wide, letters.measure(&style, words, &advances).width);
+        // A letter has the width of the syllable that begins with it.
+        try std.testing.expect(advances[0] >= 32 + 256 + spacing);
     }
 }

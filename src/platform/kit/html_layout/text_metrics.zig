@@ -43,6 +43,8 @@ const machine_fonts = @import("machine_fonts.zig");
 const joining = @import("glyphs").joining;
 const compositions = @import("glyphs").compositions;
 const PageFonts = @import("page_fonts.zig").PageFonts;
+const conjuncts = @import("conjuncts.zig");
+const syllabic = @import("syllabic.zig");
 
 pub const units_per_em: f64 = 2048;
 
@@ -583,7 +585,12 @@ pub const Font = struct {
                 i = read.addWord(self.face, text, i);
                 continue;
             }
+            const from = i;
             const cp = decoded(text, &i);
+            if (cp >= 0x300 and syllabic.isOne(cp)) if (read.addSyllables(self.face, text, from)) |end| {
+                i = end;
+                continue;
+            };
             if (!spaces_pair and cp == ' ') read.before = 0;
             read.add(self.face, cp);
             if (!spaces_pair and cp == ' ') read.before = 0;
@@ -645,6 +652,8 @@ pub const Reading = struct {
     /// The characters of an emoji that the text is in, behind the first of them, and what they came to so far.
     emoji: emoji.Sequence = .{},
     emoji_units: i32 = 0,
+    /// Some are of the scripts of India, which are counted by the word: who reads one letter by letter asks for it anew (`Font.width`).
+    has_syllables: bool = false,
 
     /// Another word begins beside the last letter: that, and how it is joined, are as they were, and nothing else.
     // inline: once for each word of a page, and it is six stores.
@@ -655,11 +664,15 @@ pub const Reading = struct {
         self.gaps = 0;
         self.begins_joined = false;
         self.emoji.count = 0;
+        self.has_syllables = false;
     }
 
     pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
         if (cp >= 0x200D and (self.emoji.count != 0 or emoji.mayGoOn(cp))) if (self.goesOn(face, cp)) return;
-        if (cp >= 0x300 and compositions.mayEnd(cp)) if (self.composes(face, cp)) return;
+        if (cp >= 0x300) {
+            if (compositions.mayEnd(cp)) if (self.composes(face, cp)) return;
+            if (syllabic.isOne(cp)) self.has_syllables = true;
+        }
         const own = unitsOf(face, cp);
         // (What has no width of its own is no letter.)
         if (own == 0) return if (cp == joining.joiner or joining.isJoining(self.before)) self.parts(face, cp);
@@ -670,6 +683,20 @@ pub const Reading = struct {
         if (joining.isJoining(cp)) self.join(face, cp) else self.letters += @intFromBool(!isSpacingMark(cp));
         self.spaces += @intFromBool(cp == ' ' or cp == 0xA0);
         self.before = cp;
+    }
+
+    /// Reads the letters of a script of India that begin at `from` in `text`, as wide as the signs that they are together: where they end. Null for a font without rules for them.
+    noinline fn addSyllables(self: *Reading, face: *const Face, text: []const u8, from: usize) ?usize {
+        const run = syllabic.runAt(text, from);
+        var widths: syllabic.Widths = .{ .each = undefined };
+        if (!syllabic.widthsOf(face, &run, &widths)) return null;
+        self.units += widths.total();
+        if (self.autospace.any()) self.gaps += @intFromBool(self.autospace.isBetween(self.before, run.characters[0]));
+        self.letters += syllabic.lettersOf(text, &run);
+        self.before = lastLetter(text[from..run.end]);
+        self.is_joined = false;
+        self.emoji.count = 0;
+        return run.end;
     }
 
     /// Whether `cp` is of the emoji that the last letter is, which is as wide as the one letter for all of them then.
@@ -865,17 +892,20 @@ pub inline fn isSpacingMark(cp: u21) bool {
 }
 
 /// The first letter of `text`, which has one, in bytes: what is one character for a reader (UAX #29's clusters), a code point with the marks that
-/// stand on it, a syllable of Korean letters, a flag, an emoji of several people. There is no place for a caret or a line break in it.
+/// stand on it, a syllable of Korean letters, a flag, an emoji of several people, the consonants of India that are joined. There is no place for a caret or a line break in it.
 pub fn letterLength(text: []const u8) usize {
     if (text[0] < 0x80 and (text.len == 1 or text[1] < 0x80)) return 1;
     var before: line_breaks.Before = .{};
     var at: usize = 0;
+    // A sign before joins the next consonant to the last one (conjuncts.zig), whatever marks are between, but for a non-joiner.
+    var links = false;
     while (at < text.len) {
         var next = at;
         const cp = decoded(text, &next);
         const may_end = before.takes(.{ .strictness = .anywhere }, cp, text[next..]) and !isZeroWidth(cp);
         // (Thai's and Lao's sara am, a letter for a line's end and a part of the one before it for a reader: UAX #29, SpacingMark.)
-        if (may_end and !isSpacingMark(cp)) break;
+        if (may_end and !isSpacingMark(cp) and !(links and conjuncts.isConsonant(cp))) break;
+        if (cp >= 0x900) links = conjuncts.isLinker(cp) or links and cp != 0x200C and isZeroWidth(cp);
         at = next;
     }
     return at;

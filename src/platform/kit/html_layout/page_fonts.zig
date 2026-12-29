@@ -13,6 +13,7 @@ const text_metrics = @import("text_metrics.zig");
 const emoji = @import("emoji.zig");
 const font_kerning = @import("font_kerning.zig");
 const joining = @import("glyphs").joining;
+const machine_fonts = @import("machine_fonts.zig");
 
 const Allocator = std.mem.Allocator;
 const Face = text_metrics.Face;
@@ -361,6 +362,27 @@ pub const PageFonts = struct {
             .installed => |installed| installed.face.joined(is_joined, first, second),
             .page => |face| joining.wider(face.advances.joins.letters, &face.advances.joins.lam_alef, is_joined, first, second),
         });
+    }
+
+    /// How wide each syllable of `characters` is in the font that has all of them, into `each`: how many they are, and 0 where it has no rules for them or none has all (syllabic.zig).
+    pub noinline fn syllables(self: *PageFonts, characters: []const u21, each: []i32) usize {
+        var owner: u8 = nobody;
+        for (characters) |character| {
+            if (text_metrics.isIgnorable(character)) continue;
+            const own = (self.pageOf(@intCast(character >> 8)) catch return 0).owners[character & 0xFF];
+            if (owner != nobody and own != owner) return 0;
+            owner = own;
+        }
+        // (What no font of the page's has is the last one's, which asks the machine.)
+        const font = self.list[if (owner == nobody) self.list.len - 1 else owner];
+        const count = switch (font) {
+            .page => |face| if (face.advances.syllables) |its| its.widths(its.context, characters, each) else 0,
+            .installed => |its| machine_fonts.syllables(its.face, characters, each),
+        };
+        if (font.scale() != 1) for (each[0..count]) |*own| {
+            own.* = @intFromFloat(@round(@as(f32, @floatFromInt(own.*)) * font.scale()));
+        };
+        return count;
     }
 
     /// In which font of the page's own the characters `all` of an emoji are shown, which are more than one.

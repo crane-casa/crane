@@ -11,6 +11,12 @@
 //! | coloured.zig | letters in colours: small pictures, and layers of others |
 //! | painted.zig | letters that are drawings of others, with gradients, turns and blend modes |
 //! | ligatures.zig | one letter for several |
+//! | rules.zig | all that a font does with letters beside one another |
+//! | syllables.zig | the syllables of the scripts of India, by those rules |
+//! | mainland.zig | those of Khmer, Burmese, Thai and Lao |
+//! | universal.zig | those of Sinhala, Tibetan, Javanese and fifty more |
+//! | grammar.zig | where a syllable ends |
+//! | words.zig | what a font has for them, and how wide its words are |
 //! | morx.zig | the same as Apple's own fonts have it |
 //! | substitutes.zig | one letter for another, where a style asks for it |
 //! | variations.zig | where a variable font stands, and what that adds to its numbers |
@@ -28,6 +34,9 @@ pub const compositions = @import("compositions.zig");
 pub const arabic_marks = @import("arabic_marks.zig");
 pub const bidi = @import("bidi.zig");
 pub const marks = @import("marks.zig");
+pub const syllables = @import("syllables.zig");
+pub const words = @import("words.zig");
+pub const Place = @import("variations.zig").Place;
 pub const Look = @import("outline.zig").Look;
 pub const Outline = @import("outline.zig").Outline;
 pub const Ligature = @import("ligatures.zig").Ligature;
@@ -53,6 +62,12 @@ test {
     _ = @import("bidi.zig");
     _ = @import("compositions.zig");
     _ = @import("marks.zig");
+    _ = @import("rules.zig");
+    _ = @import("syllables.zig");
+    _ = @import("words.zig");
+    _ = @import("mainland.zig");
+    _ = @import("universal.zig");
+    _ = @import("syllables_test.zig");
     _ = @import("morx.zig");
     _ = @import("coverage.zig");
     _ = @import("masks.zig");
