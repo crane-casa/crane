@@ -249,7 +249,10 @@ fn partOf(other: Other, failed: *usize) void {
 /// commit - a dry run only (a lane's branch proven before it merges; the
 /// published nightly is always main). The commit is a full SHA, which the
 /// macOS host fetches by name too.
-pub fn sourceRef(dry_run: bool, commit: ?[]const u8) error{ CommitNeedsDryRun, NotACommit }![]const u8 {
+pub const proven = "proven";
+
+pub fn sourceRef(dry_run: bool, commit: ?[]const u8, listed: []const u8) error{ CommitNeedsDryRun, NotACommit }![]const u8 {
+    _ = listed;
     const sha = commit orelse return "main";
     if (!dry_run) return error.CommitNeedsDryRun;
     if (sha.len != 40) return error.NotACommit;
