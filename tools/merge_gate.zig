@@ -1859,12 +1859,15 @@ pub fn suiteCounts(arena: Allocator, text: []const u8) ![]const SuiteCount {
         const head = "test_launcher: ";
         if (!mem.startsWith(u8, l, head)) continue;
         const rest = l[head.len..];
-        const colon = mem.indexOf(u8, rest, ": seed ") orelse continue;
+        const colon = mem.indexOf(u8, rest, ": ") orelse continue;
         const name = rest[0..colon];
         if (name.len == 0 or mem.indexOfScalar(u8, name, ' ') != null) continue;
-        const batch = mem.indexOf(u8, rest, ", batch ") orelse continue;
-        const counts = rest[batch..];
-        var tests: u64 = 0;
+        const said = LeftToOthers.of(rest[colon + 2 ..]);
+        if (!mem.startsWith(u8, said.rest, "seed ")) continue;
+        const batch = mem.indexOf(u8, said.rest, ", batch ") orelse continue;
+        const counts = said.rest[batch..];
+        // They ran in their own programs, whose floors hold them; a reference from before has them here.
+        var tests: u64 = said.tests;
         var any = false;
         for ([_][]const u8{ " PASS ", " SKIP ", " FAIL ", " ORDER-DEPENDENT ", " FLAKY ", " NOT-RUN " }) |key| {
             if (numberAfter(counts, key)) |n| {
@@ -1880,6 +1883,21 @@ pub fn suiteCounts(arena: Allocator, text: []const u8) ![]const SuiteCount {
     }
     return list.items;
 }
+
+/// What the launcher says of a suite before everything else when its program holds tests of the files that it imports (GitHub #2043): `N tests of the
+/// files that it imports are left to their own programs; `.
+const LeftToOthers = struct {
+    tests: u64 = 0,
+    /// The line behind it, as it is without.
+    rest: []const u8,
+
+    fn of(after: []const u8) LeftToOthers {
+        const words = " tests of the files that it imports are left to their own programs; ";
+        const at = mem.indexOf(u8, after, words) orelse return .{ .rest = after };
+        const n = std.fmt.parseInt(u64, after[0..at], 10) catch return .{ .rest = after };
+        return .{ .tests = n, .rest = after[at + words.len ..] };
+    }
+};
 
 /// A suite may hold this many fewer tests than the reference run's without
 /// a refusal: max(3, 5%) - tests come and go with every lane; a suite that
@@ -2564,7 +2582,8 @@ pub const FailingTest = struct {
 /// A test verify mode passed: `VERIFY PASS <name>: ...`.
 pub const VerifyPass = struct { suite: []const u8, name: []const u8, shown: []const u8 };
 
-/// A launcher batch line: `test_launcher: <suite>: [filter <patterns>: k of
+/// A launcher batch line: `test_launcher: <suite>: [N tests of the files that it
+/// imports are left to their own programs; ][filter <patterns>: k of
 /// N tests; ]seed <s>, batch <b>: PASS p SKIP s FAIL f ORDER-DEPENDENT o
 /// FLAKY y NOT-RUN r LAUNCHER-ERROR e; ...`.
 pub const Batch = struct {
@@ -2647,7 +2666,7 @@ pub fn parseBatchLine(l: []const u8, shown: []const u8) ?Batch {
     const colon = mem.indexOf(u8, rest, ": ") orelse return null;
     const suite = rest[0..colon];
     if (suite.len == 0 or mem.indexOfScalar(u8, suite, ' ') != null) return null;
-    const after = rest[colon + 2 ..];
+    const after = LeftToOthers.of(rest[colon + 2 ..]).rest;
     const seed = mem.indexOf(u8, after, "seed ") orelse return null;
     const batch_at = mem.indexOf(u8, after, ", batch ") orelse return null;
     var b: Batch = .{ .suite = suite, .shown = shown };
@@ -4458,10 +4477,12 @@ pub fn flakyVerdicts(arena: Allocator, file: []const u8, sec: Section) !?[]const
         const l = mem.trimEnd(u8, raw, "\r");
         if (mem.startsWith(u8, l, "test_launcher: ")) {
             const rest = l["test_launcher: ".len..];
-            const colon = mem.indexOf(u8, rest, ": seed ") orelse continue;
-            const batch = mem.indexOf(u8, rest, ", batch ") orelse continue;
+            const colon = mem.indexOf(u8, rest, ": ") orelse continue;
             const name = rest[0..colon];
-            const counts = rest[batch..];
+            const said = LeftToOthers.of(rest[colon + 2 ..]).rest;
+            if (!mem.startsWith(u8, said, "seed ")) continue;
+            const batch = mem.indexOf(u8, said, ", batch ") orelse continue;
+            const counts = said[batch..];
             for ([_][]const u8{ " FAIL ", " NOT-RUN ", " LAUNCHER-ERROR " }) |key| {
                 if ((numberAfter(counts, key) orelse 0) != 0) return null;
             }
