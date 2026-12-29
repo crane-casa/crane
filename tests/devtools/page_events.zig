@@ -51,6 +51,9 @@ pub const status_line = "X-Status: ";
 /// that is not kept comes from the HTTP cache then, whatever its age (GitHub #2214), but this answer matches no other request (RFC 9111 section 4.1).
 pub const asked_again = "Vary: *\r\n";
 
+/// The header lines of a page that the site gives to "user" with the password "right" alone, and to anybody else as a 401 without a body.
+pub const for_the_user = "WWW-Authenticate: Basic realm=\"the site\"\r\n";
+
 /// The value of `head`'s header `name`: a request's, as an `echo` page has it.
 pub fn header(head: []const u8, name: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, head, '\n');
@@ -186,6 +189,10 @@ pub const Site = struct {
                 try answerSocket(out, head);
                 while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
                 return;
+            }
+            if (std.mem.eql(u8, page[2], for_the_user) and !std.mem.eql(u8, header(head, "Authorization") orelse "", "Basic dXNlcjpyaWdodA==")) {
+                try out.writeAll("HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n" ++ for_the_user ++ "Connection: close\r\n\r\n");
+                return out.flush();
             }
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
             const status = if (std.mem.startsWith(u8, page[2], status_line)) page[2][status_line.len..std.mem.indexOfScalar(u8, page[2], '\r').?] else if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
