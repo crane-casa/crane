@@ -3516,7 +3516,7 @@ pub const StyleMatcher = struct {
     /// Whether `node` is the root of a scope with the <scope-start> `start`, an @scope rule's in no other.
     pub fn isScopeStart(self: *StyleMatcher, node: *NodeBase, start: *const SelectorList) bool {
         work_counts.add(.scope_starts);
-        return self.matcher.matchesList(.{ .node = node }, start);
+        return self.matcher.matchesListNonSubject(.{ .node = node }, start);
     }
 
     /// The combinators of `complex` from `node`, the element whose style is
@@ -3630,19 +3630,21 @@ pub const StyleMatcher = struct {
                 };
             }
         }
+        // (A :has() in a boundary is asked of an element around the one that is styled, or for the elements in it: a change that it reads has all of these
+        // styled again, not that element alone; style/invalidation.zig `addFeatures`.)
         for (chain.items, 0..) |candidate, distance| {
             const is_document = candidate.node.node_type == DOCUMENT_NODE;
             const is_root = if (start) |list| blk: {
                 if (is_document) break :blk false;
                 work_counts.add(.scope_starts);
-                const outers = outer orelse break :blk self.matcher.matchesList(candidate, list);
+                const outers = outer orelse break :blk self.matcher.matchesListNonSubject(candidate, list);
                 for (outers) |o| {
                     // The candidate must be in that outer scope: an
                     // inclusive descendant of its root.
                     if (o.proximity < distance) continue;
                     const saved = self.enterScope(o.root);
                     defer self.leaveScope(saved);
-                    if (self.matcher.matchesList(candidate, list)) break :blk true;
+                    if (self.matcher.matchesListNonSubject(candidate, list)) break :blk true;
                 }
                 break :blk false;
             } else if (implicit) |root| blk: {
@@ -3665,7 +3667,7 @@ pub const StyleMatcher = struct {
                 const saved = self.enterScope(.{ .node = candidate.node, .featureless = candidate.featureless });
                 defer self.leaveScope(saved);
                 const limited = for (chain.items[0 .. distance + 1]) |below| {
-                    if (self.matcher.matchesList(below, limits)) break true;
+                    if (self.matcher.matchesListNonSubject(below, limits)) break true;
                 } else false;
                 if (limited) continue;
             }
