@@ -68,7 +68,12 @@ fn members() !void {
         try expectValue(page, "document.webkitFullscreenElement === null && !document.webkitIsFullScreen", "true");
     }
     // A player that asks for the names in an order of its own (Twitch's: the first one is misspelt, the last ones are other browsers').
-    try expectValue(page, "typeof (document.exitFullScreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen)", "function");
+    activate(page);
+    try page.run("heard = []; box.requestFullscreen()");
+    try expectLater(page, "heard.length", "1");
+    try page.run("(document.exitFullScreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen || function () { console.error('Exitscreen API is not available') }).call(document)");
+    try expectLater(page, "heard.length", "2");
+    try expectValue(page, "document.fullscreenElement", "null");
 }
 
 test "an element goes into full screen and out by the names that Chrome and Safari have beside the standard's" {
