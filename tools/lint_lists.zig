@@ -12,6 +12,9 @@
 //! `zig build lint-lists -- --update` puts right what needs no thought: a line that is
 //! there twice goes once, and the paths are put in order. `lander` does the same when it
 //! joins changes (tools/lander/join.zig).
+//!
+//! Of two versions of one entry it says which one was written later, where it runs in a
+//! repository; a machine that only builds has none.
 
 const std = @import("std");
 const Io = std.Io;
@@ -27,7 +30,12 @@ pub const lists = [_]List{
     .{ .path = "tests/wpt_0_1_worklist.txt", .kind = .paths },
 };
 
-pub const Problem = struct { line: usize, what: []const u8 };
+pub const Problem = struct {
+    line: usize,
+    what: []const u8,
+    /// The line with the other version of the same entry.
+    other: ?usize = null,
+};
 
 /// Everything that is wrong with the list `text` by itself.
 pub fn problems(arena: Allocator, kind: Kind, text: []const u8) ![]const Problem {
@@ -43,7 +51,7 @@ pub fn problems(arena: Allocator, kind: Kind, text: []const u8) ![]const Problem
         const key = keyOf(kind, line) orelse continue;
         const known = try seen.getOrPut(arena, key);
         if (known.found_existing) {
-            try out.append(arena, .{ .line = n, .what = try std.fmt.allocPrint(arena, "it is in line {d} too: {s}", .{ known.value_ptr.*, short(key) }) });
+            try out.append(arena, .{ .line = n, .what = try std.fmt.allocPrint(arena, "it is in line {d} too: {s}", .{ known.value_ptr.*, short(key) }), .other = known.value_ptr.* });
             continue;
         }
         known.value_ptr.* = n;
@@ -59,7 +67,7 @@ pub fn problems(arena: Allocator, kind: Kind, text: []const u8) ![]const Problem
                     continue;
                 };
                 for (rows.items) |row| if (isSame(row[1], cells)) {
-                    try out.append(arena, .{ .line = n, .what = try std.fmt.allocPrint(arena, "line {d} speaks of the same: {s}", .{ row[0], short(line) }) });
+                    try out.append(arena, .{ .line = n, .what = try std.fmt.allocPrint(arena, "line {d} speaks of the same: {s}", .{ row[0], short(line) }), .other = row[0] });
                 };
                 try rows.append(arena, .{ n, cells });
             },
@@ -166,7 +174,27 @@ fn short(text: []const u8) []const u8 {
     return text[0..@min(120, text.len)];
 }
 
-fn check(arena: Allocator, io: Io, dir: Io.Dir, w: *Io.Writer, update: bool) !usize {
+/// Which of the lines `a` and `b` of the file at `path` was written later, and by which commit. Null
+/// where there is no repository, as on a machine that only builds.
+fn newer(arena: Allocator, io: Io, root: []const u8, path: []const u8, a: usize, b: usize) !?struct { line: usize, commit: []const u8 } {
+    var times: [2]i64 = undefined;
+    var commits: [2][]const u8 = undefined;
+    for ([_]usize{ a, b }, &times, &commits) |line, *time, *commit| {
+        const r = std.process.run(arena, io, .{ .argv = &.{ "git", "-C", root, "blame", "--porcelain", "-L", try std.fmt.allocPrint(arena, "{d},{d}", .{ line, line }), "--", path } }) catch return null;
+        if (!r.term.success() or r.stdout.len < 40) return null;
+        commit.* = r.stdout[0..9];
+        const at = std.mem.find(u8, r.stdout, "\nauthor-time ") orelse return null;
+        const from = at + "\nauthor-time ".len;
+        time.* = std.fmt.parseInt(i64, r.stdout[from .. std.mem.findScalarPos(u8, r.stdout, from, '\n') orelse return null], 10) catch return null;
+    }
+    if (times[0] == times[1]) return null;
+    const i: usize = if (times[0] > times[1]) 0 else 1;
+    return .{ .line = if (i == 0) a else b, .commit = commits[i] };
+}
+
+/// Checks the lists below `dir`, and answers how much is to put right. `root` is the same
+/// directory as a path, for git.
+pub fn check(arena: Allocator, io: Io, dir: Io.Dir, root: []const u8, w: *Io.Writer, update: bool) !usize {
     var found: usize = 0;
     for (lists) |list| {
         var text = try dir.readFileAlloc(io, list.path, arena, .limited(1 << 26));
@@ -177,6 +205,9 @@ fn check(arena: Allocator, io: Io, dir: Io.Dir, w: *Io.Writer, update: bool) !us
         for (try problems(arena, list.kind, text)) |p| {
             found += 1;
             try w.print("{s}:{d}: {s}\n", .{ list.path, p.line, p.what });
+            const other = p.other orelse continue;
+            const n = (try newer(arena, io, root, list.path, other, p.line)) orelse continue;
+            try w.print("  line {d} is the newer one ({s})\n", .{ n.line, n.commit });
         }
         if (list.kind != .lessons) continue;
         var lines = std.mem.splitScalar(u8, text, '\n');
@@ -208,12 +239,12 @@ pub fn main(init: std.process.Init) !u8 {
         try w.writeAll("usage: lint_lists [--update]\n");
         return 2;
     }
-    const found = try check(arena, init.io, .cwd(), w, update);
+    const found = try check(arena, init.io, .cwd(), ".", w, update);
     if (found == 0) {
         try w.print("lint-lists: {d} lists, each entry once.\n", .{lists.len});
         return 0;
     }
-    try w.print("lint-lists: {d} to put right. A merge takes the lines of both sides (.gitattributes): keep the right one of two. `zig build lint-lists -- --update` takes out a line that is there twice, and puts paths in order.\n", .{found});
+    try w.print("lint-lists: {d} to put right. A merge takes the lines of both sides (.gitattributes): keep the right one of two, which is most often the newer one. `zig build lint-lists -- --update` takes out a line that is there twice, and puts paths in order.\n", .{found});
     return 1;
 }
 
@@ -287,4 +318,36 @@ test "two sides of a list: what each added is there, what one took out is gone, 
     try testing.expectEqual(1, (try problems(arena, .departures, clash)).len);
     // Paths come out in order wherever they were put.
     try testing.expectEqualStrings("# head\na\nb\nc\nd\n", try merge(arena, .paths, "# head\na\n", "# head\na\nc\n", "# head\na\nb\nd\n"));
+}
+
+test "of two versions of a row it says which one is newer, by the commits that wrote them" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = testing.io;
+    const root = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    const git = struct {
+        fn run(a: Allocator, dir: []const u8, argv: []const []const u8) !void {
+            const r = try std.process.run(a, testing.io, .{ .argv = try std.mem.concat(a, []const u8, &.{ &.{ "git", "-C", dir, "-c", "user.name=x", "-c", "user.email=x@example.com", "-c", "commit.gpgsign=false" }, argv }) });
+            if (!r.term.success()) return error.GitFailed;
+        }
+    }.run;
+    try git(arena, root, &.{ "init", "-q" });
+    for (lists) |list| {
+        try tmp.dir.createDirPath(io, std.fs.path.dirname(list.path).?);
+        try tmp.dir.writeFile(io, .{ .sub_path = list.path, .data = "" });
+    }
+    const newest = "| CSS a | step 1 | does more | c | w | none | r2 |\n";
+    // The newer one stands above the older one: a merge puts them in either order.
+    for ([_][]const u8{ table, comptime newest ++ table }, [_][]const u8{ "--date=@1700000000 +0000", "--date=@1700000100 +0000" }) |text, date| {
+        try tmp.dir.writeFile(io, .{ .sub_path = lists[0].path, .data = text });
+        try git(arena, root, &.{ "add", "-A" });
+        try git(arena, root, &.{ "commit", "-q", "-m", "x", date });
+    }
+    var said: Io.Writer.Allocating = .init(arena);
+    try testing.expectEqual(1, try check(arena, io, tmp.dir, root, &said.writer, false));
+    try testing.expect(std.mem.find(u8, said.written(), "docs/deviations.md:6: line 1 speaks of the same: | CSS a |") != null);
+    try testing.expect(std.mem.find(u8, said.written(), "\n  line 1 is the newer one (") != null);
 }
