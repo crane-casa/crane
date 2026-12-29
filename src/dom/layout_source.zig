@@ -312,6 +312,8 @@ pub const Source = struct {
     /// Whether the element of number `id`, whose style is `values`, remembers how large it is (a `contain-intrinsic-*` or the `content-visibility` of it says
     /// `auto`), or did until now (`rememberedSize`): it is laid out by more than its style.
     fn isAskedForSize(self: *Source, id: LayoutNode, values: *const ComputedStyle) bool {
+        // (What it looks like on a first line says nothing of the element: `onFirstLine`.)
+        if (self.line.isOn()) return false;
         if (values.keyword(.content_visibility) == .auto) return true;
         if (css.sizing_values.saysAuto(values.get(.contain_intrinsic_width)) or css.sizing_values.saysAuto(values.get(.contain_intrinsic_height))) return true;
         const pass = self.openPass() orelse return true;
@@ -322,6 +324,8 @@ pub const Source = struct {
     /// Whether the element of number `id`, whose style is `values`, snaps what is scrolled in it, or is what a scroll container around it snaps to, or was
     /// until now (`noteSnapped`): the document has it by its number.
     fn isSnapped(self: *Source, id: LayoutNode, values: *const ComputedStyle) bool {
+        // (Nor does that: `isAskedForSize`.)
+        if (self.line.isOn()) return false;
         const computed: Read = .{ .style = values };
         if (computed.hasOwn(.scroll_snap_type) and !computed.get(.scroll_snap_type).isKeyword(.none) or
             computed.hasOwn(.scroll_snap_align) and !computed.get(.scroll_snap_align).isKeyword(.none)) return true;
