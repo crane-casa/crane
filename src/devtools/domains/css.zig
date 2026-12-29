@@ -736,7 +736,7 @@ fn fillAncestors(session: *PageSession, contexts: *Contexts, rule: *Rule, result
                 try types.append(arena, .LayerRule);
             },
             .media => |*m| {
-                try media.append(arena, try mediaObject(session, &m.list, .mediaRule, r.sheet(), header_range, sheet_id));
+                try media.append(arena, try mediaObject(session, &m.shared.list, .mediaRule, r.sheet(), header_range, sheet_id));
                 try types.append(arena, .MediaRule);
             },
             .container => |*ct| {
@@ -1229,7 +1229,7 @@ pub fn getMediaQueries(session: *PageSession, _: C.getMediaQueries.Params) !C.ge
             switch (rule.data) {
                 .media => |*m| {
                     const data = c.mapping.sourceFor(rule);
-                    try out.append(arena, try mediaObject(session, &m.list, .mediaRule, sheet.record, if (data) |d| sourceRangeOf(c, d.header) else null, sheet.id));
+                    try out.append(arena, try mediaObject(session, &m.shared.list, .mediaRule, sheet.record, if (data) |d| sourceRangeOf(c, d.header) else null, sheet.id));
                 },
                 .import => |*imp| try out.append(arena, try mediaObject(session, &imp.media, .importRule, sheet.record, null, sheet.id)),
                 else => {},
@@ -1870,7 +1870,7 @@ fn editHeader(session: *PageSession, sheet_id: []const u8, range_param: C.Source
 pub fn setMediaText(session: *PageSession, params: C.setMediaText.Params) !C.setMediaText.Result {
     const edited = try editHeader(session, params.styleSheetId, params.range, params.text, &.{.media}, "Selector or media text is not valid.");
     const data = edited.context.mapping.sourceFor(edited.rule);
-    return .{ .media = try mediaObject(session, &edited.rule.data.media.list, .mediaRule, edited.context.sheet.record, if (data) |d| sourceRangeOf(edited.context, d.header) else null, edited.context.sheet.id) };
+    return .{ .media = try mediaObject(session, &edited.rule.data.media.shared.list, .mediaRule, edited.context.sheet.record, if (data) |d| sourceRangeOf(edited.context, d.header) else null, edited.context.sheet.id) };
 }
 
 pub fn setSupportsText(session: *PageSession, params: C.setSupportsText.Params) !C.setSupportsText.Result {
