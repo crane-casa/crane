@@ -38,21 +38,34 @@ pub const World = struct {
 
 /// Makes the tags of a night at `commit`. Answers those that somebody else has to make.
 pub fn begin(a: Allocator, w: World, tags: []const []const u8, commit: []const u8) ![]const []const u8 {
-    _ = .{ a, w, tags, commit };
-    return &.{};
+    for (tags) |tag| {
+        const at = (try w.vtable.commitOf(w.ctx, tag)) orelse continue;
+        // Of another run of this night, which nobody has got anything from.
+        if (!std.mem.eql(u8, at, commit) and !try w.vtable.isPublished(w.ctx, tag)) try w.vtable.take(w.ctx, tag);
+    }
+    return missing(a, w, tags, commit);
 }
 
-/// The tags that are not there when the files are finished.
+/// The tags that are not there, and that GitHub refuses still.
 pub fn missing(a: Allocator, w: World, tags: []const []const u8, commit: []const u8) ![]const []const u8 {
-    // GitHub makes them with the release.
     var out: std.ArrayList([]const u8) = .empty;
-    for (tags) |tag| if (!try w.vtable.make(w.ctx, tag, commit)) try out.append(a, tag);
+    for (tags) |tag| {
+        if (try w.vtable.commitOf(w.ctx, tag)) |at| {
+            // A published one stays where it is, and gets this run's files.
+            if (std.mem.eql(u8, at, commit) or try w.vtable.isPublished(w.ctx, tag)) continue;
+            return error.TagOfAnotherCommit;
+        }
+        if (!try w.vtable.make(w.ctx, tag, commit)) try out.append(a, tag);
+    }
     return out.items;
 }
 
 /// Takes away the tags that no release has.
 pub fn takeBack(w: World, tags: []const []const u8) !void {
-    _ = .{ w, tags };
+    for (tags) |tag| {
+        if (try w.vtable.commitOf(w.ctx, tag) == null or try w.vtable.isPublished(w.ctx, tag)) continue;
+        try w.vtable.take(w.ctx, tag);
+    }
 }
 
 /// A line for each tag that is wanted, "<tag> <commit>".
