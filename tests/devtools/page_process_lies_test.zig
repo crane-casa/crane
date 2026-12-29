@@ -216,6 +216,8 @@ const everything =
     \\  locks() { navigator.locks.request('l', async () => { await navigator.locks.query() }); navigator.locks.request('l', { mode: 'shared' }, () => 1) },
     \\  blobs() { const url = URL.createObjectURL(new Blob(['blob'.repeat(100)])); fetch(url).then((r) => r.text()).then(() => URL.revokeObjectURL(url)) },
     \\  async net() { await (await fetch('/data?' + Math.random())).text(); fetch('/data', { method: 'POST', body: 'b'.repeat(1000) }); new Image().src = '/none.png'; navigator.sendBeacon('/data', 'x') },
+    \\  last() { fetch(location.origin.replace('127.0.0.1', 'localhost') + '/data', { method: 'POST', keepalive: true, headers: { 'X-Own': '1' } }).catch(() => 1);
+    \\    const back = new AbortController(); for (const init of [{}, { activateAfter: 30 }, { signal: back.signal }]) fetchLater('/data', init); back.abort() },
     \\  xhr() { const x = new XMLHttpRequest(); x.open('GET', '/data', false); x.send(); return x.responseText },
     \\  worker() { const w = new Worker('/worker.js'); w.onmessage = () => w.terminate(); w.postMessage('go') },
     \\  shared() { const w = new SharedWorker('/shared.js'); const c = new MessageChannel(); w.port.onmessage = () => 1; w.port.postMessage('a', [c.port2]); c.port1.onmessage = () => c.port1.close(); c.port1.postMessage('b') },
@@ -482,6 +484,9 @@ const Claim = enum {
     /// A popup with a number that the process was not given; and one whose opener is the other page.
     a_tab_of_nobodys,
     the_other_page_opened_it,
+    /// The history, and the window, of a tab that it has not.
+    the_history_of_no_tab,
+    the_window_of_no_tab,
     /// A worker whose target has the name of the other page's.
     a_worker_by_the_others_name,
     /// In the browser's own session: an answer to a command that it was not asked, an event where it was asked for an answer,
@@ -521,6 +526,12 @@ const Claimed = struct {
             .the_other_page_opened_it => if (its == .tab_created) {
                 const number = devtools.ids.parseFrameId(&self.other).?.navigable_id;
                 one.tab_created.opened_by = .{ .tab = number, .navigable = number };
+            },
+            .the_history_of_no_tab => if (its == .history) {
+                one.history.tab += 1000;
+            },
+            .the_window_of_no_tab => if (its == .history) {
+                try said.append(arena, .{ .window = .{ .tab = its.history.tab + 1000, .bounds = .{ .rect = .{ .width = 1, .height = 1 }, .state = .normal } } });
             },
             .a_worker_by_the_others_name => if (its == .worker_created) {
                 one.worker_created.target_id = self.other;
@@ -576,6 +587,7 @@ fn withClaim(claim: Claim) !void {
     var id: i64 = 8000;
     const go = switch (claim) {
         .a_tab_of_nobodys, .the_other_page_opened_it => "\"Runtime.evaluate\",\"params\":{\"expression\":\"window.open('about:blank'), 1\"}",
+        .the_history_of_no_tab, .the_window_of_no_tab => "\"Runtime.evaluate\",\"params\":{\"expression\":\"history.pushState(1, ''), 1\"}",
         .a_worker_by_the_others_name, .the_other_page_asks => "\"Runtime.evaluate\",\"params\":{\"expression\":\"new Worker(URL.createObjectURL(new Blob(['']))), 1\"}",
         .an_event_for_a_request, .a_request_of_nobodys => try std.fmt.bufPrint(&params, "\"Page.navigate\",\"params\":{{\"url\":\"http://127.0.0.1:{d}/frame\"}}", .{fixture.site.listener.port()}),
         .an_event_of_the_browsers, .answers_to_nothing => "\"Runtime.evaluate\",\"params\":{\"expression\":\"1\"}",
