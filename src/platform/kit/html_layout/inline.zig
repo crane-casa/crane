@@ -185,6 +185,9 @@ pub const Collector = struct {
     before: ?u21 = null,
     /// White space that begins the text which comes next is none: it goes on from the end of a source line that is none (`isNoSpace`).
     skips: bool = false,
+    /// The text that `asksOfEnd` read ahead, and what is in it: the document's own bytes (LayoutSource.text), so they are there for its turn.
+    ahead: Index = box_tree.none,
+    ahead_text: []const u8 = "",
     /// How wide the hyphen is of the soft one that `place` ends with (`softHyphen`).
     hyphen: f32 = 0,
     /// A letter runs from right to left here, or a box: what is on a line may be in
@@ -595,7 +598,7 @@ pub const Collector = struct {
         const style = box.style;
         // Read from the source (borrowed until its next read: nothing below
         // reads it again before the text is segmented).
-        var read = box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
+        var read: text_metrics.Text = if (self.ahead == index) .same(self.ahead_text) else box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
         var data = read.shown;
         const font = self.ctx.tree.fontOf(index);
         const face = font.face;
@@ -660,17 +663,15 @@ pub const Collector = struct {
                         self.after_space = false;
                     } else if (!self.after_space) {
                         // The end of a source line is in what collapses here, or may be: in another text, behind the last space of this one.
-                        if (style.white_space_collapse == .collapse and (is_newline or i + 1 == data.len or data[i + 1] <= ' ')) {
+                        if (style.white_space_collapse == .collapse and (is_newline or i + 1 == data.len or data[i + 1] <= ' ') and self.asksOfEnd(index, data, i)) {
                             self.settle(&it, data[0..i]);
-                            if (self.asksOfEnd(data, i)) {
-                                const is_none = isNoSpace(self.ctx.tree, self.ctx.reader, index, i, if (i == 0) self.before else segment_breaks.lastOf(data[0..i]));
-                                // (That one read others, and this one has to be read again.)
-                                read = box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
-                                data = read.shown;
-                                if (is_none) {
-                                    i = self.skipped(data, i);
-                                    continue;
-                                }
+                            const is_none = isNoSpace(self.ctx.tree, self.ctx.reader, index, i, if (i == 0) self.before else segment_breaks.lastOf(data[0..i]));
+                            // (That one read others, and this one has to be read again.)
+                            read = box_tree.shownForLines(self.ctx.tree, self.ctx.reader, index);
+                            data = read.shown;
+                            if (is_none) {
+                                i = self.skipped(data, i);
+                                continue;
                             }
                         }
                         const by = self.joins(&it, ' ');
@@ -758,12 +759,27 @@ pub const Collector = struct {
         }
     }
 
-    /// Whether `isNoSpace` has to be asked of the white space at `at` in `data`: between two letters of ASCII, as most of all are, it is a space.
-    noinline fn asksOfEnd(self: *const Collector, data: []const u8, at: usize) bool {
+    /// Whether `isNoSpace` has to be asked of the white space at `at` in `data`, the text of box `index`: with no end of a line in it, or between two letters of ASCII, as most
+    /// of all are, it is a space. Of the text behind this one the first byte says as much, if it is a Text node's as it is shown: nothing that was read is another thing for that
+    /// (LayoutSource.text), and it is read for its own turn (`ahead`).
+    noinline fn asksOfEnd(self: *Collector, index: Index, data: []const u8, at: usize) bool {
+        var ends_line = false;
         var end = at;
-        while (end < data.len and isCollapsed(data[end])) end += 1;
-        if (end == data.len or data[end] >= 0x80) return true;
-        return if (at == 0) self.before == null or self.before.? >= 0x80 else data[at - 1] >= 0x80;
+        while (end < data.len and isCollapsed(data[end])) : (end += 1) ends_line = ends_line or data[end] == '\n' or data[end] == '\r';
+        const next = if (end < data.len) data[end] else behind: {
+            const tree = self.ctx.tree;
+            const behind_it = textBehind(tree, index) orelse return ends_line;
+            const box = tree.get(behind_it);
+            if (box.node.id == 0 or box.style.text_transform != .none or tree.given_text != null or tree.text_cuts.count() != 0) return true;
+            const other = self.ctx.reader.text(box.node);
+            self.ahead = behind_it;
+            self.ahead_text = other;
+            // (Nothing, or more white space, which may have the end of a line: then what is behind that.)
+            if (other.len == 0 or isCollapsed(other[0])) return true;
+            break :behind other[0];
+        };
+        if (!ends_line) return false;
+        return next >= 0x80 or (if (at == 0) self.before == null or self.before.? >= 0x80 else data[at - 1] >= 0x80);
     }
 
     /// Where the white space ends that is at `at` in `data`, and is none. What comes next begins with more of it if that is the end of the text.
