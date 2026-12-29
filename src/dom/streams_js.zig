@@ -96,7 +96,7 @@ pub const Realm = struct {
     /// A realm with no engine realm behind it (retired, or never made) runs
     /// nothing.
     pub fn ofContext(ctx: runtime.Context) Error!Realm {
-        if (ctx.engine_ctx == null) return error.NoContext;
+        if (!ctx.hasEngine()) return error.NoContext;
         return .{ .ctx = ctx };
     }
 

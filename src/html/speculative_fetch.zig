@@ -396,7 +396,7 @@ const Detached = struct {
 
     fn alive(context: *anyopaque) bool {
         const self: *Detached = @ptrCast(@alignCast(context));
-        return self.realm.engine_ctx != null;
+        return self.realm.hasEngine();
     }
 
     fn ended(context: *anyopaque) void {
