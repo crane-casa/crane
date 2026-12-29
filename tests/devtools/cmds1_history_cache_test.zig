@@ -4,7 +4,8 @@
 //! its scripts fetched before its load was over. A history shows what its user left, whatever the age of that (RFC 9111 section 6), so nothing
 //! of it is asked for again but what said `no-store`. Crane asked for all of it, as for a click on a link, and its user saw another page.
 //!
-//! Chrome 160 and Firefox 162 ask for the same in each line here (wpt-results/lanes/cmds1/t43-backcache/evidence/backparts.txt).
+//! Chrome 160 and Firefox 162 ask for the same in each line here; Safari 27.3 has the page and its frame from the cache, and asks for what else
+//! it has not in memory (wpt-results/lanes/cmds1/t43-backcache/evidence/backparts.txt).
 
 const std = @import("std");
 const testing = std.testing;
