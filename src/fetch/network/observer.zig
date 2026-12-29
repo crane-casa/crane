@@ -106,9 +106,9 @@ pub const Observer = struct {
     /// HTTP-network-or-cache fetch answered from the Browser's HTTP cache.
     served_from_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) void = null,
 
-    /// Whether somebody hears of the answer to `request`, and with it of the server's
-    /// certificate, which is read for nobody else. Asked right before `request_sent`.
-    hears_certificate: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+    /// Whether somebody hears of the answer to `request`, and with it of the server's certificate
+    /// and the head as it came, which are kept for nobody else. Asked right before `request_sent`.
+    hears_details: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
 
     /// In a page's process (NetworkContext.channel): by which numbers the browser's tells its
     /// own watcher what goes over the network for `request`, the headers among it that this
