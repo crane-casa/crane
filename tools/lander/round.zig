@@ -99,6 +99,7 @@ const Judging = struct {
     /// machine ended it, is given again, twice.
     fn result(self: *Judging, name: []const u8, commit: []const u8, check: *const Check, command: []const u8) !?Done {
         const d = self.d;
+        const stands = if (check.stands == .front) "land" else "behind";
         for (1..4) |try_| {
             // The command of a program says which commit it is about.
             const own = try std.mem.replaceOwned(u8, d.arena, command, "{commit}", commit);
@@ -107,10 +108,11 @@ const Judging = struct {
                 .commit = commit,
                 .checkout = "",
                 // As many trees on the machines as may run at once, whatever the rounds are about.
+                // What a landing waits for goes first there, by this name.
                 .place = if (std.mem.startsWith(u8, name, "alone-") or std.mem.startsWith(u8, name, "again-"))
-                    try std.fmt.allocPrint(d.arena, "land-q{d}", .{std.hash.Wyhash.hash(try_, try std.mem.concat(d.arena, u8, &.{ name, commit })) % 8})
+                    try std.fmt.allocPrint(d.arena, "{s}-q{d}", .{ stands, std.hash.Wyhash.hash(try_, try std.mem.concat(d.arena, u8, &.{ name, commit })) % 8 })
                 else
-                    try std.fmt.allocPrint(d.arena, "land-{s}{s}", .{ name, if (try_ == 1) "" else "-2" }),
+                    try std.fmt.allocPrint(d.arena, "{s}-{s}{s}", .{ stands, name, if (try_ == 1) "" else "-2" }),
                 .system = check.system,
                 .command = own,
                 .minutes = check.minutes,

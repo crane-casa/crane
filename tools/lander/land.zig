@@ -265,6 +265,8 @@ pub const Lander = struct {
     fn waiting(self: *Lander, arena: Allocator) ![]const join.Candidate {
         const main = try self.standsOn(arena);
         var out: std.ArrayList(join.Candidate) = .empty;
+        // What each of them stands on that main does not have.
+        var bases: std.ArrayList(?[]const u8) = .empty;
         const urgent = (try self.fileText(arena, "urgent.txt")) orelse "";
         const back = try self.wentBack(arena);
         for (try join.lines(arena, self.git, &.{ "for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads/ready/" })) |line| {
@@ -293,6 +295,7 @@ pub const Lander = struct {
                 try self.sendBack(arena, 0, change, commit, why);
                 continue;
             }
+            try bases.append(arena, if (paper.base) |b| if (try self.git.isAncestor(arena, b, main)) null else b else null);
             try out.append(arena, .{
                 .change = change,
                 .branch = paper.branch,
@@ -302,7 +305,15 @@ pub const Lander = struct {
                 .rank = if (paper.takes_out) .takes_out else if (hasLine(urgent, change)) .urgent else .ordinary,
             });
         }
-        return out.items;
+        // It waits for that, or lands behind the change that brings it.
+        var kept: std.ArrayList(join.Candidate) = .empty;
+        for (out.items, bases.items) |c, base| {
+            const brought = base == null or for (out.items) |other| {
+                if (!std.mem.eql(u8, other.commit, c.commit) and try self.git.isAncestor(arena, base.?, other.commit)) break true;
+            } else false;
+            if (brought) try kept.append(arena, c);
+        }
+        return kept.items;
     }
 
     /// What is wrong with the failing test that a change names: its log has to say that the
