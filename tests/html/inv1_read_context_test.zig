@@ -534,8 +534,15 @@ fn oracle(seed: u64) !void {
         var c: u32 = 0;
         while (c < changes) : (c += 1) try page.run(try std.fmt.bufPrint(&source, "oracleApply({d});", .{random.int(u32)}));
         try page.run(try std.fmt.bufPrint(&source, "oracleRead({d});", .{random.int(u32)}));
+        var kept = try styles_oracle.Styles.read(document, &oracle_reads);
+        defer kept.deinit();
+        // A read behind the styles' own lays out what they have changed: a Debug build holds that against the whole page's layout.
+        try page.run("oracleRead(0);");
+        var fresh: styles_oracle.Styles = .{};
+        defer fresh.deinit();
         var what: [64]u8 = undefined;
-        if (try styles_oracle.staleStyles(document, &oracle_reads, &.{}, try std.fmt.bufPrint(&what, "inv1 oracle (seed {d}) step {d}", .{ seed, step })) != 0) stale += 1;
+        if (try kept.staleAgainstNew(document, &oracle_reads, &.{}, try std.fmt.bufPrint(&what, "inv1 oracle (seed {d}) step {d}", .{ seed, step }), &fresh) != 0) stale += 1;
+        try page.run("oracleRead(0);");
     }
     if (stale != 0) return error.StaleStyle;
 }
