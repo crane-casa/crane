@@ -3556,3 +3556,11 @@ test "the lines of a flex container are as long as one another, as many as they 
         },
     });
 }
+
+test "an item that is stretched and held to its contents is no larger than those, in a container whose lines go down and stand from behind (Chrome 160, Firefox 162 and Safari 27.3; GitHub #1888)" {
+    try test_page.expectBrowser(&.{
+        .{ .what = "beside one with a flex basis", .page = "<div t=g style=\"font-size:10px;line-height:1;display:table;width:52px\"><div t=f style=\"display:flex;flex-wrap:wrap-reverse;writing-mode:vertical-rl;float:left;justify-content:center;overflow:hidden\">X<div t=i style=\"box-sizing:border-box;writing-mode:vertical-lr;flex-basis:17px;width:min-content;height:stretch;max-width:stretch\">Z</div><div t=a style=\"direction:rtl;width:stretch;height:stretch;min-height:4px;max-height:max-content;overflow:hidden\"><div t=e style=\"line-height:1\">XX XXX</div></div></div></div>", .browser = "g=0,0,52,80 | f=0,0,20,80 | i=0,36.5,10,17 | a=10,10,10,60 | e=10,10,10,60" },
+        .{ .what = "behind one with a size", .page = "<div t=g style=\"font-size:10px;line-height:1;display:table;width:52px\"><div t=f style=\"display:flex;flex-wrap:wrap-reverse;writing-mode:vertical-rl;float:left;justify-content:center;overflow:hidden\">X<div t=i style=\"width:30px;height:60px\"></div><div t=a style=\"direction:rtl;width:stretch;height:stretch;min-height:4px;max-height:max-content;overflow:hidden\"><div t=e style=\"line-height:1\">XX XXX</div></div></div></div>", .browser = "g=0,0,52,130 | f=0,0,30,130 | i=0,10,30,60 | a=0,70,30,60 | e=20,70,10,60" },
+        .{ .what = "alone, on one line", .page = "<div t=g style=\"font-size:10px;line-height:1;width:52px\"><div t=f style=\"display:flex;flex-wrap:nowrap;writing-mode:vertical-rl;float:left;justify-content:center;overflow:hidden\">X<div t=a style=\"height:stretch;max-height:max-content\"><div t=e style=\"line-height:1\">XX XXX</div></div></div></div>", .browser = "g=0,0,52,0 | f=0,0,10,70 | a=0,10,10,60 | e=0,10,10,60" },
+    });
+}

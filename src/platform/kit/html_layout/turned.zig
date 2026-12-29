@@ -69,6 +69,7 @@ pub noinline fn layout(ctx: *block.Context, index: Index, level: *block.Midway, 
             break :ratio held;
         } else known) orelse level.heightWithLegend(ctx, index, available, try lineWithin(ctx, index, own, around));
         const line = try heldByLines(ctx, index, own, try longEnough(ctx, own, said), around);
+        level.turned_line = line;
         tree.itemOf(own).?.offered = .{ .width = line, .height = high, .definite = !by_contents, .tracks = tree.subgridNumber(own) };
         _ = try block.layoutBlockLevel(ctx, own, .{ .width = line, .height = if (by_contents) null else high, .baseline = available.baseline, .trims = ownTrims(tree.get(index).style) }, .normal);
     } else {
@@ -310,15 +311,15 @@ fn longEnough(ctx: *block.Context, own: Index, said: f64) Allocator.Error!f64 {
     return if (block.isTable(ctx.tree.get(own).style)) @max(said, (try wanted(ctx, own)).min) else said;
 }
 
-/// `longEnough` of the table in box `index`, whose lines go down where those of `index` go across.
-pub noinline fn tableLine(ctx: *block.Context, index: Index, said: f64) Allocator.Error!f64 {
+/// `longEnough` and `heldByLines` of what is in box `index`, if its lines go down where those of `index` go across.
+pub noinline fn lineOf(ctx: *block.Context, index: Index, said: f64, around: [2]?f64) Allocator.Error!f64 {
     const own = ctx.tree.turnedIn(index);
     if (own == box_tree.none) return said;
     // (Asked as one of no known width, whoever asked it last.)
     const offered = (try ctx.tree.keepItem(ctx.allocator, own)).offered;
     ctx.tree.itemOf(own).?.offered = .{ .by_contents = true };
     defer ctx.tree.itemOf(own).?.offered = offered;
-    return longEnough(ctx, own, said);
+    return heldByLines(ctx, index, own, try longEnough(ctx, own, said), around);
 }
 
 /// `line`, how long those of turned box `own` are to be, held by what the least and the largest height of `index` around it say by its contents: along the lines each of `min-content`,
