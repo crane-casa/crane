@@ -98,10 +98,34 @@ pub fn answeredInBrowser(method: []const u8) bool {
 
 /// Whether `method` asks nothing of the page, runs no script of it and takes nothing away that a
 /// script which stands in a dialog uses: it goes beside the dialog (Server.goesBesideDialogs;
-/// GitHub #1952).
+/// GitHub #1952), and beside a script that runs on and on or waits in a synchronous request
+/// (BrowserHost.besideScripts; GitHub #1863).
 pub fn goesBesideDialogs(method: []const u8) bool {
-    return beside_dialogs.has(method);
+    return beside_dialogs.has(method) or goesBesideScripts(method);
 }
+
+/// Of those, what is done between two steps of a script: in a worker too (WorkerRelay.postBesideScripts; GitHub #2210).
+pub fn goesBesideScripts(method: []const u8) bool {
+    return beside_scripts.has(method);
+}
+
+/// What is done between two steps of a script, of what Blink takes there (`sent_on_io`; devtools_agent.cc
+/// ShouldInterruptForMethod): a client stops a loop that runs, looks at its source, has it stand
+/// at a line of it, and lets none run after it. (Chrome 160 leaves them for the end of a dialog; here the script stands in that as it does
+/// between two steps. Debugger.resume is for a page that stands, whose own loop takes it, and
+/// Runtime.terminateExecution is the server's.)
+const beside_scripts = setOf(&.{
+    "Debugger.getPossibleBreakpoints",
+    "Debugger.getScriptSource",
+    "Debugger.getStackTrace",
+    "Debugger.pause",
+    "Debugger.removeBreakpoint",
+    "Debugger.setBreakpoint",
+    "Debugger.setBreakpointByUrl",
+    "Debugger.setBreakpointsActive",
+    "Emulation.setScriptExecutionDisabled",
+    "Performance.getMetrics",
+});
 
 /// Chrome's browser process answers each of these beside a dialog (670 commands were asked, of
 /// Chrome 160 and of Crane). Of those that it answers there and that have a handler here, these
@@ -109,8 +133,7 @@ pub fn goesBesideDialogs(method: []const u8) bool {
 /// - Fetch.disable: the requests that it lets go go on in the page's thread, and their answers
 ///   with them;
 /// - Input.cancelDragging: the page hears of the end of its drag;
-/// - Network.loadNetworkResource: the request is the page's own;
-/// - Debugger.setBreakpointByUrl: V8 sets it, in the page's thread.
+/// - Network.loadNetworkResource: the request is the page's own.
 /// (Page.navigate and its kin answer the dialog, and Page.stopLoading and the input of a
 /// tab whose own dialog is open are the server's to answer.)
 const beside_dialogs = setOf(&.{
@@ -141,6 +164,8 @@ const beside_dialogs = setOf(&.{
     "Security.disable",
     "Security.enable",
     "Security.setIgnoreCertificateErrors",
+    "Storage.getStorageKey",
+    "Storage.getStorageKeyForFrame",
     "WebAuthn.addCredential",
     "WebAuthn.addVirtualAuthenticator",
     "WebAuthn.clearCredentials",

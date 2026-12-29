@@ -88,6 +88,18 @@ class Isolate {
 public:
     void set_default_locale(const std::string& locale);
 };
+
+/// V8's own stack guard, by which a script's checks for interrupts go: of its
+/// class (src/execution/stack-guard.h), only its list of the scopes that hold
+/// interrupts back or let them through (src/execution/interrupts-scope.h,
+/// `LetsInterruptsThrough` below). Where an isolate has it is public
+/// (Internals::kIsolateStackGuardOffset).
+class InterruptsScope;
+class StackGuard {
+public:
+    void PushInterruptsScope(InterruptsScope* scope);
+    void PopInterruptsScope();
+};
 }  // namespace v8::internal
 
 using namespace v8;
@@ -32483,6 +32495,45 @@ bool v8_Isolate_IsExecutionTerminating(Isolate* isolate) {
 // check, or when script next runs.
 void v8_Isolate_RequestInterrupt(Isolate* isolate, v8::InterruptCallback callback, void* data) {
     if (isolate && callback) isolate->RequestInterrupt(callback, data);
+}
+
+// engine.runInPause. A debugger's break holds every interrupt back until it is over
+// (src/debug/debug.h DebugScope::no_interrupts_), the request for a script's end among them: a
+// loop that a client evaluated there ran for ever, whoever asked for its end, and so did the
+// thread (GitHub #1891). V8 had a public scope for that, Isolate::SafeForTerminationScope, which
+// its inspector put around each evaluation (V8 commit e81b0db787): it did nothing from 12.1 on, and
+// went with 12.7 (7cd2b0c434). The scope that it was made of is V8's still:
+// this is one, SafeForInterruptsScope (src/execution/interrupts-scope.h), by its layout, for
+// TERMINATE_EXECUTION and API_INTERRUPT (stack-guard.h INTERRUPT_LIST). V8's archive has both
+// symbols; one without them does not link, and tests/v8/cmds1_run_in_pause_test.zig and
+// tests/devtools/cmds1_beside_a_loop_test.zig ask what it does at each change of V8. Blink,
+// whose page is a process, ends that.
+static_assert(CRANE_READ_OF_V8(16, 0), "re-read src/execution/interrupts-scope.h and stack-guard.h INTERRUPT_LIST before upgrading");
+namespace {
+class LetsInterruptsThrough {
+public:
+    explicit LetsInterruptsThrough(Isolate* isolate)
+        : stack_guard_(reinterpret_cast<internal::StackGuard*>(reinterpret_cast<internal::Address>(isolate) + internal::Internals::kIsolateStackGuardOffset)) {
+        stack_guard_->PushInterruptsScope(reinterpret_cast<internal::InterruptsScope*>(this));
+    }
+    ~LetsInterruptsThrough() { stack_guard_->PopInterruptsScope(); }
+    LetsInterruptsThrough(const LetsInterruptsThrough&) = delete;
+    LetsInterruptsThrough& operator=(const LetsInterruptsThrough&) = delete;
+
+private:
+    enum Mode : uint8_t { kPostponeInterrupts, kRunInterrupts, kNoop };
+    // The fields of V8's, in its order.
+    internal::StackGuard* const stack_guard_;
+    LetsInterruptsThrough* prev_ = nullptr;
+    const uint32_t intercept_mask_ = 1u << 0 | 1u << 4;
+    uint32_t intercepted_flags_ = 0;
+    const Mode mode_ = kRunInterrupts;
+};
+}  // namespace
+
+void v8_Isolate_RunInPause(Isolate* isolate, void (*run)(void*), void* data) {
+    LetsInterruptsThrough through(isolate);
+    run(data);
 }
 
 // [agent_kill] One call of the host's on a thread of the platform's (ffi.zig).

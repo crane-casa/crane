@@ -1014,6 +1014,8 @@ pub const MessageTask = struct {
     allocator: Allocator,
     /// Until the message runs or is dropped.
     departs: Departure = .{},
+    /// It asks nothing of the page, and may run between two steps of a script of it, for which nothing changes meanwhile.
+    is_beside: bool = false,
 
     pub fn post(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
         if (side.remote) |remote| return remote.message(session, .in_order, raw);
@@ -1029,7 +1031,15 @@ pub const MessageTask = struct {
     pub fn postBesideDialogs(side: *BrowserSide, session: *PageSession, raw: []const u8) !void {
         if (side.remote) |remote| return remote.message(session, .beside_dialogs, raw);
         const task = try make(side, session, raw);
-        if (!host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop)) return error.BrowserGone;
+        task.is_beside = true;
+        if (!host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, isAttached)) return error.BrowserGone;
+    }
+
+    /// The Browser's thread: whether the session's attach, which waits as any other, was before it. (It went before that where the page
+    /// stood as its client came, and nobody answered it.)
+    fn isAttached(context: ?*anyopaque) bool {
+        const task: *const MessageTask = @ptrCast(@alignCast(context.?));
+        return task.session.attached;
     }
 
     /// `post` for the client's input (host_bridge.postSessionMessageOfInput).
@@ -1071,7 +1081,7 @@ pub const MessageTask = struct {
         if (task.session.closing.load(.acquire)) return;
         // What another page had written to localStorage before the client sent this is there, where no task of the page has come to it as
         // well: at a breakpoint, and in the pauses of a page whose processor is slowed down for a client (GitHub #2204).
-        @import("dom").storage_events.hearNow(browser.scope);
+        if (!task.is_beside) @import("dom").storage_events.hearNow(browser.scope);
         if (task.session.attached) task.session.handleMessage(task.raw);
     }
 
@@ -1259,7 +1269,7 @@ pub const DialogLeftTask = struct {
         if (side.remote) |remote| return remote.tell(.{ .dialog_left = tab }) catch {};
         const task = side.allocator.create(DialogLeftTask) catch return;
         task.* = .{ .side = side.retain(), .tab = tab };
-        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop);
+        _ = host_bridge.postSessionMessageBesideDialogs(side.host, task, run, drop, host_bridge.always);
     }
 
     fn run(context: ?*anyopaque, browser: *host_bridge.Browser) void {
