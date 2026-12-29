@@ -168,6 +168,14 @@ test "the tests of the tools stand in front of a change of theirs, and behind ma
     try testing.expectEqual(11, behind);
 }
 
+test "what somebody types who builds Crane from source on a Mac is compiled there" {
+    // The release is built in parts, and a build in one piece meets the types in another order (GitHub #2185).
+    for (table) |c| {
+        if (std.mem.startsWith(u8, c.command, "zig build crane -Doptimize=ReleaseSafe ")) return testing.expect(c.system == .macos and c.stands == .behind and std.meta.activeTag(c.when) == .always);
+    }
+    return error.NobodyBuildsIt;
+}
+
 test "a check is asked where it has something to do" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
