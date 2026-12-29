@@ -1629,7 +1629,7 @@ fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile)
 /// any system in December 2026 and a fifth more. The steps of a program in parts and
 /// those of a release say theirs where they are made (`compileInParts`, `addProgram`). One says
 /// none: the second optimization of a release where it makes the machine code as well
-/// (kit_build.zig `linkTimeParts`). It takes 11 to 20 GB, as the counted profile fits, and
+/// (kit_build.zig `linkTimeParts`). It takes 13 to 20 GB, as the counted profile fits, and
 /// runs when the others are over.
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
@@ -4441,7 +4441,7 @@ pub fn build(b: *std.Build) void {
     // Each is read where it is made. The memory: the most that was seen of a release on any
     // system in December 2026, and a fifth more.
     var release_graph: ModuleGraph = .{ .gpa = b.allocator };
-    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 10_600_000_000, .machine_code_memory = 3_800_000_000 };
+    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 12_800_000_000, .llvm_memory_bare = 11_100_000_000, .machine_code_memory = 4_200_000_000 };
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -11424,9 +11424,9 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .archives = archives.items,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-        // 10,170 MB with debug information and 8,860 without, the most that was seen in December
+        // 10.7 GB with debug information and 9.3 without, the most that was seen in December
         // 2026, and a fifth more.
-        .memory = if (program.strip == true) 10_600_000_000 else 12_800_000_000,
+        .memory = if (program.strip == true) 11_100_000_000 else 12_800_000_000,
     }, .in_parts);
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
