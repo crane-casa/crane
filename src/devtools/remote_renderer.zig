@@ -1365,11 +1365,17 @@ pub const RemoteRenderer = struct {
                 .event => |name| if (std.mem.startsWith(u8, name, "Target.") or std.mem.startsWith(u8, name, "Browser.")) return error.Malformed,
                 .failure => {},
             },
-            .holder => |holds| switch (said) {
+            .holder => switch (said) {
                 .answer => |id| if (!link.answered(id)) return,
                 .event => |name| {
                     if (!std.mem.startsWith(u8, name, "Fetch.")) return error.Malformed;
-                    if (holds == null) return;
+                    const own = try link.allocator.dupe(u8, text);
+                    // One step with `holdFor`'s: the client hears of a request that is held before the answer to its Fetch.disable, or
+                    // not at all (GitHub #398).
+                    lock(&self.lines_lock);
+                    defer unlock(&self.lines_lock);
+                    const holds = if (self.lines.getPtr(line)) |now| now.whose == .holder and now.whose.holder != null else false;
+                    return if (holds) link.send(own) else link.allocator.free(own);
                 },
                 .failure => return error.Malformed,
             },
