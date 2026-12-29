@@ -397,6 +397,8 @@ pub const Item = struct {
     /// `safe`.
     place: [2]Place = .{ .start, .start },
     safe: [2]bool = .{ false, false },
+    /// How high its area was, where that was known, when it was asked how wide it is.
+    asked_in: ?f64 = null,
     fill: [2]Fill = .{ .never, .never },
     /// Which of its margins are automatic.
     auto: [4]bool = @splat(false),
@@ -1059,6 +1061,7 @@ pub const Grid = struct {
                 // (4.4.1: along the lanes it is in all of the container.)
                 self.sides[1].size orelse if (self.constraint != .none) block.definiteHeight(self.ctx, self.index) else null
             else if (in_rows and item.is_free and self.constraint == .none) null else self.mostOf(item, 1);
+            item.asked_in = height;
             self.ctx.known = .{ .box = self.index, .width = self.sides[0].size, .height = height, .quirk_height = height };
             self.current = item;
             self.asked_for = .widths;
@@ -1078,7 +1081,7 @@ pub const Grid = struct {
         switch (self.asked_for) {
             .nothing => {},
             .widths => {
-                const takes = self.takesAcross(item, self.answer);
+                const takes: Takes = .{ .least = self.leastAcross(item, self.answer.min, 0), .min = self.answer.min, .max = self.answer.max };
                 if (self.step == .across) {
                     item.before = takes;
                     item.by_height = self.isByHeight(item) and (self.depends or goesAgain(self.ctx.tree, self.index));
@@ -1761,10 +1764,13 @@ pub const Grid = struct {
     fn leastOf(self: *const Grid, item: *const Item, s: usize, outer: f64, around: f64, extra: f64) f64 {
         const style = self.ctx.tree.get(item.box).style;
         const own = if (s == 0) &style.width else &style.height;
+        // (No size that a table says makes it narrower than its columns, or lower than its rows. With a ratio `outer` can be what that makes of its other side, and
+        // is no least size then.)
+        if (style.aspect_ratio <= 0 and (block.isTable(style) or block.holdsTable(self.ctx.tree, item.box))) return outer;
         switch (own.kind) {
             .length => if (!own.has_percent) return outer,
-            // (A height that is called so is an automatic one, CSS Sizing 3 3.2.)
-            .min_content, .max_content, .fit_content => if (s == 0) return outer,
+            // (Across its lines a size that is called so is an automatic one, CSS Sizing 3 3.2.)
+            .min_content, .max_content, .fit_content => if ((s == 0) != block.crossesLines(style)) return outer,
             else => {},
         }
         const min = if (s == 0) &style.min_width else &style.min_height;
@@ -1783,21 +1789,25 @@ pub const Grid = struct {
 
     /// What `item` takes of the columns, whose contents are so wide.
     pub fn takesAcross(self: *const Grid, item: *const Item, outer: block.Intrinsic) Takes {
+        return .{ .least = self.leastAcross(item, outer.min, 0), .min = outer.min, .max = outer.max };
+    }
+
+    /// The least that `item` takes of the columns, whose contents are `outer` wide at the least, with `shim` beside it for where it stands (`shimColumns`): that is as a margin of it.
+    fn leastAcross(self: *const Grid, item: *const Item, outer: f64, shim: f64) f64 {
         const style = self.ctx.tree.get(item.box).style;
         const pad = style_mod.paddings(style, 0);
         const margins = style_mod.margins(style, 0);
-        const around = pad[left] + pad[right] + style.border[left] + style.border[right] + (margins[left] orelse 0) + (margins[right] orelse 0);
-        const extra = style_mod.sizingExtra(style, pad, style.border, true);
-        return .{ .least = self.leastOf(item, 0, outer.min, around, extra), .min = outer.min, .max = outer.max };
+        const around = shim + pad[left] + pad[right] + style.border[left] + style.border[right] + (margins[left] orelse 0) + (margins[right] orelse 0);
+        return self.leastOf(item, 0, outer + shim, around, style_mod.sizingExtra(style, pad, style.border, true));
     }
 
-    /// What it takes of the rows: it was measured.
     /// How high the item is that was measured last, with its margins.
     fn outerHeight(self: *const Grid, item: *const Item) f64 {
         const margins = style_mod.margins(self.ctx.tree.get(item.box).style, self.areaOf(item, 0));
         return self.ctx.tree.itemOf(item.box).?.measured.height + (margins[top] orelse 0) + (margins[bottom] orelse 0);
     }
 
+    /// What it takes of the rows: it was measured.
     pub fn takesDown(self: *const Grid, item: *Item) Allocator.Error!void {
         const box = self.ctx.tree.get(item.box);
         const style = box.style;
@@ -1819,12 +1829,14 @@ pub const Grid = struct {
         const around = pad[top] + pad[bottom] + style.border[top] + style.border[bottom] + outer - measured.height;
         const extra = style_mod.sizingExtra(style, pad, style.border, false);
         item.takes[1] = .{ .least = self.leastOf(item, 1, outer, around, extra), .min = outer, .max = outer };
-        if (!block.crossesLines(style) or (style.height.kind != .auto and !style.height.has_percent)) return;
+        if (!block.crossesLines(style) or (style.height.kind != .auto and style.height.kind != .fit_content and !style.height.has_percent)) return;
         // One whose lines go down takes as much as these want there, as any does across. (A part of a row that is by what is in it is no height yet: CSS Sizing 3 5.2.1.)
         const lines = try turned.linesOf(self.ctx, item.box) orelse return;
         const beside = outer - measured.height + pad[top] + pad[bottom] + style.border[top] + style.border[bottom];
-        const least = beside + style_mod.clamp(style, lines.min, style.min_height, style.max_height, null, extra);
-        item.takes[1] = .{ .least = self.leastOf(item, 1, least, around, extra), .min = least, .max = beside + style_mod.clamp(style, lines.max, style.min_height, style.max_height, null, extra) };
+        // (No size that a table says makes its columns narrower than what is in them.)
+        const needs = if (block.holdsTable(self.ctx.tree, item.box)) lines.min else 0;
+        const least = beside + @max(needs, style_mod.clamp(style, lines.min, style.min_height, style.max_height, null, extra));
+        item.takes[1] = .{ .least = self.leastOf(item, 1, least, around, extra), .min = least, .max = beside + @max(needs, style_mod.clamp(style, lines.max, style.min_height, style.max_height, null, extra)) };
     }
 
     /// 12.3: the track sizing algorithm, for the tracks of side `s` as `trackOf` has them.
@@ -2338,6 +2350,14 @@ pub const Grid = struct {
         return (item.place[1] == .first_baseline) != self.comesOtherWay(item);
     }
 
+    /// The same of `item` in its column, whose first side is that of the container's direction. Its own is the one where its first line is. (And on a page's vertical side it is
+    /// the upper one, whatever the direction is, for one whose lines run along the column's: Chrome 160 and Firefox 162.)
+    fn beginsAtTheEnd(self: *const Grid, item: *const Item) bool {
+        const turn: Turn = .of(self.ctx.tree.get(item.box).style.writing_mode);
+        const far = self.sides[0].far;
+        return if (turn.crosses) turn.from_right != far else far and self.ctx.tree.spaceOf(self.index).crosses;
+    }
+
     fn comesOtherWay(self: *const Grid, item: *const Item) bool {
         const turn: Turn = .of(self.ctx.tree.get(item.box).style.writing_mode);
         return !turn.crosses and turn.from_below;
@@ -2369,11 +2389,12 @@ pub const Grid = struct {
             // "If a box's size on the axis depends on the size of an intrinsically-sized track ...
             // such an item does not participate in baseline alignment, and instead uses its
             // fallback alignment": so it is where its edge is what it would stand by, in Chrome and
-            // Firefox. One with a line in it does.
+            // Firefox. One with a line in it does. (That is a `safe` one: CSS Align 3 9.3.)
             if (!is_lender and (style.height.has_percent or style.min_height.has_percent or style.max_height.has_percent) and
-                (style.writing_mode != .horizontal_tb or std.math.isNan(baseline)) and self.isByContents(item))
+                (block.crossesLines(style) or std.math.isNan(baseline)) and self.isByContents(item))
             {
-                item.place[1] = if (item.place[1] == .first_baseline) .start else .end;
+                item.place[1] = if (group == 0) .start else .end;
+                item.safe[1] = true;
                 continue;
             }
             const margins = style_mod.margins(style, self.areaOf(item, 0));
@@ -2630,8 +2651,7 @@ pub const Grid = struct {
 
     fn acrossLineOf(self: *const Grid, item: *const Item, width: f64, own: f64, margins: *const [4]f64) AcrossLine {
         const place = block.standOf(self.ctx.tree, self.index, item.box, .across, own, width);
-        // (Its first line is at the start of the columns where its blocks begin at the side that those do.)
-        const by_first = (item.place[0] == .first_baseline) != (place.is_opposite != self.sides[0].far);
+        const by_first = (item.place[0] == .first_baseline) != self.beginsAtTheEnd(item);
         const from_left = by_first != self.sides[0].far;
         return .{ .from = if (from_left) margins[left] + place.at else margins[right] + width - place.at, .by_first = by_first, .from_left = from_left };
     }
@@ -2649,6 +2669,11 @@ pub const Grid = struct {
             const pad = style_mod.paddings(box.style, 0);
             const border = box.border();
             const around = (margin[left] orelse 0) + (margin[right] orelse 0) + border[left] + border[right] + pad[left] + pad[right];
+            // (In the height that it was asked in for that.)
+            const known = self.ctx.known;
+            defer self.ctx.known = known;
+            const height = item.asked_in orelse self.mostOf(item, 1);
+            self.ctx.known = .{ .box = self.index, .width = self.sides[0].size, .height = height, .quirk_height = height };
             _ = try turned.widths(self.ctx, item.box, .{ .baseline = self.baselineAsked(item), .width = @max(0, item.own.max - around) });
         };
         const most = try self.allocator.alloc([2]f64, self.sides[0].tracks.len);
@@ -2659,7 +2684,8 @@ pub const Grid = struct {
                 const own = tree.askedBaselineOf(item.box);
                 // (As for rows: `shareBaselines`.)
                 if (std.math.isNan(own) and (style.width.has_percent or style.min_width.has_percent or style.max_width.has_percent) and !self.isAlone(item, 0)) {
-                    item.place[0] = if (item.place[0] == .first_baseline) .start else .end;
+                    item.place[0] = if ((item.place[0] == .first_baseline) != self.beginsAtTheEnd(item)) .start else .end;
+                    item.safe[0] = true;
                     continue;
                 }
                 const found = style_mod.margins(style, 0);
@@ -2674,7 +2700,7 @@ pub const Grid = struct {
                 const more = shared.* - line.from;
                 if (is_most) item.takes[0].max += more else {
                     item.takes[0].min += more;
-                    item.takes[0].least += more;
+                    item.takes[0].least = self.leastAcross(item, item.own.min, more);
                 }
             };
         }

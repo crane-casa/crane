@@ -42,6 +42,7 @@ const sorting = @import("sorting");
 const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
+const turn_mod = @import("turn.zig");
 const turned = @import("turned.zig");
 const replaced = @import("replaced.zig");
 const style_mod = @import("style.zig");
@@ -617,6 +618,10 @@ const Flex = struct {
             tree.showAll(child);
             if (tree.get(child).out_of_flow.isApart()) continue;
             _ = try tree.keepItem(ctx.allocator, child);
+            // (Its turned box is asked for the room along its lines before anything else is: `wholeOf`.)
+            if (tree.has_turned) if (tree.turnedIn(child) != box_tree.none) {
+                _ = try tree.keepItem(ctx.allocator, tree.turnedIn(child));
+            };
             self.items[i] = self.describe(child);
             if (self.items[i].order != self.items[0].order) in_order = false;
             if (self.items[i].collapsed) self.collapses = true;
@@ -918,7 +923,19 @@ const Flex = struct {
     fn definiteBase(self: *const Flex, style: *const LayoutStyle, item: *const Item) ?f64 {
         const basis = self.basisOf(style);
         if (basis.kind == .stretch) return self.filling(item);
-        return style_mod.contentSize(style, basis, self.definiteMain(), if (self.axes.across) item.extra_width else item.extra_height);
+        const base = style_mod.contentSize(style, basis, self.wholeOf(item, &.{basis}), if (self.axes.across) item.extra_width else item.extra_height) orelse return null;
+        // (A table or a fieldset with other lines has its borders and paddings inside, and its width and its height count them already: turn.zig `outside`.)
+        if (self.ctx.tree.has_turned and style.flex_basis.kind == .length and style.box_sizing == .content_box) return base + turned.frameInside(self.ctx.tree, item.box)[@intFromBool(!self.axes.across)];
+        return base;
+    }
+
+    /// What a percentage in one of `lengths` of `item` on the main axis is of: how large the container is there; and where nothing says that of a column, the room that there is for an item
+    /// whose lines go down ("an additional constraint is used as a fallback", CSS Writing Modes 4 7.3.1; Chrome 160 and Firefox 162).
+    fn wholeOf(self: *const Flex, item: *const Item, lengths: []const LayoutLength) ?f64 {
+        if (self.definiteMain()) |main| return main;
+        if (self.axes.across or !self.goesDown(item)) return null;
+        for (lengths) |length| if (length.has_percent) return turned.roomAlong(self.ctx, item.box);
+        return null;
     }
 
     /// The size on the main axis of the content box of an `item` that fills its container
@@ -972,7 +989,7 @@ const Flex = struct {
     fn specified(self: *const Flex, box: *const Box, item: *const Item) ?f64 {
         const across = self.axes.across;
         const style = box.style;
-        const basis = if (replaced.isControl(box.replaced)) 0 else self.definiteMain();
+        const basis = if (replaced.isControl(box.replaced)) 0 else self.wholeOf(item, &.{style.height});
         return style_mod.contentSize(style, if (across) style.width else style.height, basis, if (across) item.extra_width else item.extra_height);
     }
 
@@ -1012,7 +1029,7 @@ const Flex = struct {
         const style = box.style;
         const across = self.axes.across;
         const extra = if (across) item.extra_width else item.extra_height;
-        const main = self.definiteMain();
+        const main = self.wholeOf(item, &.{ style.min_height, style.max_height });
         const contents: Contents = if (item.asks) try self.contentsOf(box, item) else .{};
         const basis = self.basisOf(style);
         // `fit-content`: of the room that the line has for it alone.
@@ -1555,7 +1572,9 @@ const Flex = struct {
     fn isWideByHeight(self: *const Flex, item: *const Item) bool {
         const style = self.ctx.tree.get(item.box).style;
         if (style_mod.contentSize(style, style.width, self.width, item.extra_width) != null) return false;
-        return style.aspect_ratio > 0 or self.ctx.tree.itemOf(item.box).?.widths_by_height;
+        const record = self.ctx.tree.itemOf(item.box).?;
+        // (And one whose lines go down is as wide as they are many at the length that they have now.)
+        return style.aspect_ratio > 0 or record.widths_by_height or self.goesDown(item);
     }
 
     /// Whether the size of `item` across its line is asked: it makes that of the
@@ -1746,7 +1765,9 @@ const Flex = struct {
         const size = if (axes.across) record.measured.height else item.cross;
         const own = if (axes.across or item.across != .known) record.measured.baseline else record.across.baseline;
         const stand = block.standOf(tree, self.index, item.box, if (axes.across) .down else .across, own, size);
-        return .{ .at = start + if (axes.cross_far) size - stand.at else stand.at, .is_opposite = stand.is_opposite };
+        // (Which side is the first one the container's direction says in a column, and the item's own lines for those that go down: grid.zig `beginsAtTheEnd`.)
+        const is_rtl = !axes.across and tree.get(self.index).style.direction == .rtl;
+        return .{ .at = start + if (axes.cross_far) size - stand.at else stand.at, .is_opposite = stand.is_opposite != is_rtl };
     }
 
     // ------------------------------------------------------------------
@@ -1795,7 +1816,7 @@ const Flex = struct {
 
     /// Step 11: what `item` of `line` is laid out in. Its height is definite in a row
     /// (9.8 cases 3 and 4); in a column where the container's is, where its flex basis
-    /// was, and where it is of its width (cases 1 and 2).
+    /// was, and where it is of its width (cases 1 and 2); and where it is how long its lines are.
     noinline fn give(self: *Flex, line: *const Line, item: *const Item) void {
         self.ctx.tree.itemOf(item.box).?.offered = self.givenTo(item, if (item.stretches) self.stretchedAcross(item, line.cross) else self.heldByLine(item, line.cross));
         self.offer.baseline = self.baselineAsked(item);
@@ -1806,7 +1827,7 @@ const Flex = struct {
         const main = item.main + item.frame(self.axes);
         if (self.axes.across) return .{ .width = main, .height = cross, .definite = true };
         const box = self.ctx.tree.get(item.box);
-        return .{ .width = cross, .height = main, .definite = self.height != null or !item.by_contents or box.style.aspect_ratio > 0 };
+        return .{ .width = cross, .height = main, .definite = self.height != null or !item.by_contents or box.style.aspect_ratio > 0 or self.goesDown(item) };
     }
 
     /// Steps 12, 13 and 14: `item`, laid out, has its place on `line`, where the one
@@ -2021,7 +2042,7 @@ pub const Shared = struct {
 /// at `own`, if it has one (`Box.baseline`). One that is written down has none that goes
 /// that way, but the edge that `none` is (CSS Align 3 9.1).
 pub fn alongLine(style: *const LayoutStyle, own: f64, none: f64) f64 {
-    return if (style.writing_mode != .horizontal_tb or std.math.isNan(own)) none else own;
+    return if (!turn_mod.liesAlike(style) or std.math.isNan(own)) none else own;
 }
 
 /// The edge of a box that a static position is of, for one that stands there.

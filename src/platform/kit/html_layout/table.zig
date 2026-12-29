@@ -228,6 +228,14 @@ const Contents = struct {
         return out;
     }
 
+    /// Whether something in `box` is of its flow. One that holds what is positioned alone is as empty as one that holds nothing, and what is in it stands at its start: Chrome 160 and
+    /// Firefox 162.
+    fn holdsFlow(tree: *const Tree, box: *const Box) bool {
+        var child = box.first_child;
+        while (child != box_tree.none) : (child = tree.get(child).next_sibling) if (!tree.get(child).out_of_flow.isPositioned()) return true;
+        return false;
+    }
+
     fn beginsBelow(tree: *const Tree, index: Index) bool {
         const own = tree.turnedIn(index);
         return own != box_tree.none and !tree.turnOf(own).crosses and tree.turnOf(own).from_below;
@@ -799,7 +807,7 @@ const Table = struct {
         var height: f64 = 0;
         // (Of those that begin above, and of those that begin below: they share none, "baseline-sharing group", CSS Align 3 9.3.)
         var ascent: [2]?f64 = .{ null, null };
-        var descent: [2]f64 = .{ 0, 0 };
+        var descent: [2]?f64 = .{ null, null };
         for (self.cells[row.first..][0..row.count]) |*cell| {
             const style = tree.get(cell.box).style;
             const least = @max(cell.contents, cell.own);
@@ -807,7 +815,7 @@ const Table = struct {
                 const at = @intFromBool(Contents.beginsBelow(tree, cell.box));
                 ascent[at] = @max(ascent[at] orelse baseline, baseline);
                 // (What is below its baseline may go on in the next row.)
-                if (cell.rows == 1) descent[at] = @max(descent[at], cell.contents - baseline);
+                if (cell.rows == 1) descent[at] = @max(descent[at] orelse cell.contents - baseline, cell.contents - baseline);
             }
             if (cell.rows > 1) {
                 row.begins_tall = true;
@@ -832,7 +840,8 @@ const Table = struct {
             }
         }
         for (ascent, descent) |above, below| if (above) |a| {
-            height = @max(height, a + below);
+            // (Less than nothing where a line leaves its cell: the row need not reach down to that.)
+            height = @max(height, a + (below orelse 0));
         };
         row.height = height;
     }

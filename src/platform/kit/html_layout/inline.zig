@@ -3620,6 +3620,12 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     const indents: Indents = .of(collector.ctx.tree, index, 0);
     var indent = indents.first;
     var letters: Collector.Letters = .{};
+    // Behind an indent of less than nothing the words, pictures and letters of the first line go on as long as they need no room at all: `run` has them all then,
+    // and is less than nothing. What is seen in part is on that line too, and takes the part.
+    // (By the letter - "Typically, the inline size that would fit around its contents if all soft wrap opportunities within the box were taken", CSS Sizing 3 2.1 -
+    // each would have the box be as wide as it is. A box all of whose words are hidden is 0 wide in all three browsers. So is one with pictures in Firefox 162 and
+    // Safari 27.3; in Chrome 160 it is as wide as the widest of them: docs/deviations.md, GitHub #2127.)
+    var is_under = indent < 0;
     // The last thing on the line is a letter that a line may end behind.
     var taken_apart = false;
     // Behind a space that a line may end at: what is before that, and which boxes began since. What ends there, or is empty, stays on the line
@@ -3648,6 +3654,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                     run += indent;
                 }
                 indent = if (p.kind == .forced_break) indents.behind_break else indents.other;
+                is_under = false;
                 out.max = @max(out.max, line - trailing_space + floats.most);
                 floats = .{};
                 line = frames;
@@ -3669,6 +3676,12 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                 run += indent;
                 indent = 0;
                 trailing_space = if (p.collapsible) p.width else if (p.rare.hangs_always) trailing_space + p.width else 0;
+                if (is_under and run + width <= 0) {
+                    run += width;
+                    run_space = trailing_space;
+                    continue;
+                }
+                is_under = false;
                 if (p.break_after) {
                     const before = run - run_space;
                     out.min = @max(out.min, before);
@@ -3702,7 +3715,10 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         var at: usize = p.from;
                         while (at < p.from + p.len) {
                             const len = text.letterAt(at, p.from + p.len);
-                            if (at > p.from) run = frames;
+                            if (at > p.from and !(is_under and run <= 0)) {
+                                is_under = false;
+                                run = frames;
+                            }
                             run += font.width(text.shown[at..][0..len]);
                             out.min = @max(out.min, run);
                             at += len;
@@ -3725,7 +3741,9 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
                         framed = frames;
                     }
                 }
+                if (is_under and run <= 0) continue;
                 if (p.break_after and !(keeps_pictures and isAtPicture(collector, i))) {
+                    is_under = false;
                     out.min = @max(out.min, run + hyphen + p.gives);
                     run = frames;
                 }
@@ -3755,7 +3773,7 @@ noinline fn widthsOf(collector: *const Collector, index: Index) Allocator.Error!
     // (A hanging indent is of each line but the first, and as narrow as it can be the text has some.)
     if (indents.other > 0 and indents.first == 0) out.min = @min(out.min + indents.other, @max(out.max, out.min));
     // "the effective max-content size is floored by the min-content size" (CSS Sizing 3 2.1): an indent of less than nothing makes a line
-    // narrower than a word on it, or than the float beside it. (Chrome 160 the same; Firefox 162 has no such floor.)
+    // narrower than the float beside it.
     out.max = @max(out.max, out.min);
     return out;
 }

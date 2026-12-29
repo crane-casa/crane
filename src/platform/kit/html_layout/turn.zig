@@ -7,10 +7,8 @@
 //! reads where on the page a box is has that turned back in one place (box_tree.Origin). So no other part of the layout
 //! asks how lines run, and a page without such an element pays for two compared bytes for each box that is made.
 //!
-//! Blink does the layout in logical sizes and turns each child's offset into a physical one when its parent's fragment is
-//! made (WritingModeConverter); Gecko has LogicalRect and WritingMode in all of its reflow; WebKit asks at each width
-//! whether the lines are horizontal, and keeps positions flipped along the blocks for `vertical-rl`
-//! (flipForWritingMode). They were read for the design; no code is taken.
+//! Chrome does the layout in logical sizes and turns each child's offset into a physical one when its parent's fragment is made
+//! (third_party/blink/renderer/core/layout/geometry/writing_mode_converter.h, BSD-3-Clause, read on December 27, 2026). Nothing here follows it.
 
 const std = @import("std");
 const hot = @import("invariant").hot;
@@ -36,7 +34,9 @@ pub const Turn = packed struct(u8) {
     /// It begins at the right of what is around it, and not at the left; and at the bottom, not at the top.
     from_right: bool = false,
     from_below: bool = false,
-    rest: u5 = 0,
+    /// Of `sideways-rl`, whose lines lie as those of `vertical-rl`, and which is another mode all the same.
+    sideways: bool = false,
+    rest: u4 = 0,
 
     pub fn isNone(self: Turn) callconv(hot) bool {
         return @as(u8, @bitCast(self)) == 0;
@@ -52,31 +52,36 @@ pub const Turn = packed struct(u8) {
     pub fn of(lines: LayoutStyle.WritingMode) Turn {
         return switch (lines) {
             .horizontal_tb => .{},
-            .vertical_rl, .sideways_rl => .{ .crosses = true, .from_right = true },
+            .vertical_rl => .{ .crosses = true, .from_right = true },
+            .sideways_rl => .{ .crosses = true, .from_right = true, .sideways = true },
             .vertical_lr => .{ .crosses = true },
             .sideways_lr => .{ .crosses = true, .from_below = true },
             .horizontal_bt => .{ .from_below = true },
             .mirrored_tb => .{ .from_right = true },
             .mirrored_bt => .{ .from_right = true, .from_below = true },
             .mirrored_vertical_rl => .{ .crosses = true, .from_right = true, .from_below = true },
+            .other_tb => .{ .sideways = true },
         };
     }
 
     /// The mode whose lines lie so.
     pub fn mode(self: Turn) LayoutStyle.WritingMode {
         if (self.crosses) return if (self.from_right) (if (self.from_below) .mirrored_vertical_rl else .vertical_rl) else if (self.from_below) .sideways_lr else .vertical_lr;
-        return if (self.from_right) (if (self.from_below) .mirrored_bt else .mirrored_tb) else if (self.from_below) .horizontal_bt else .horizontal_tb;
+        return if (self.from_right) (if (self.from_below) .mirrored_bt else .mirrored_tb) else if (self.from_below) .horizontal_bt else if (self.sideways) .other_tb else .horizontal_tb;
     }
 
     /// A space that lies so in one that lies `around` in a third: how it lies there.
     pub fn within(self: Turn, around: Turn) Turn {
         const from_right, const from_below = if (around.crosses) .{ self.from_below, self.from_right } else .{ self.from_right, self.from_below };
-        return .{ .crosses = self.crosses != around.crosses, .from_right = from_right != around.from_right, .from_below = from_below != around.from_below };
+        var out: Turn = .{ .crosses = self.crosses != around.crosses, .from_right = from_right != around.from_right, .from_below = from_below != around.from_below };
+        // (Only where that is all that differs.)
+        out.sideways = out.isNone() and self.sideways != around.sideways;
+        return out;
     }
 
     /// How the space around lies in this one.
     pub fn back(self: Turn) Turn {
-        return if (self.crosses) .{ .crosses = true, .from_right = self.from_below, .from_below = self.from_right } else self;
+        return if (self.crosses) .{ .crosses = true, .from_right = self.from_below, .from_below = self.from_right, .sideways = self.sideways } else self;
     }
 
     /// `own`, a rectangle here, in the space around, where the corner that both count from is the same point.
@@ -138,6 +143,11 @@ pub const Turn = packed struct(u8) {
     }
 };
 
+/// Whether the lines of a box of `style` lie as those around it.
+pub fn liesAlike(style: *const LayoutStyle) callconv(hot) bool {
+    return style.writing_mode == .horizontal_tb or style.writing_mode == .other_tb;
+}
+
 /// The style of a box, which its element says by the page's sides, as the space sees it that the box is in and that lies `space` on the page: sizes and
 /// sides are those that are there, and its own lines run as they do from there.
 pub fn turnStyle(style: *LayoutStyle, space: Turn) void {
@@ -173,8 +183,9 @@ pub fn framesInside(role: box_tree.HtmlRole, display: platform.LayoutDisplay.Inn
 pub fn outside(style: *LayoutStyle, role: box_tree.HtmlRole) void {
     const initial: LayoutStyle = .{};
     if (style.display.box == .normal and framesInside(role, style.display.inner, style)) {
-        // (What it says of its size is of all of the turned box. APPROXIMATION: a border that is one with those of the cells is taken for half of its own, and
-        // a percentage of a padding for nothing, where a table's size is one of its contents.)
+        // (What it says of its size is of all of the turned box. APPROXIMATION: a border that is one with those of the cells is taken for half of its own,
+        // and an aspect ratio goes by the size with the borders and the paddings, that of a content box too.
+        // What a padding in percent adds is known in the layout: turned.zig `percentSides`.)
         if (style.box_sizing == .content_box) {
             const part: f64 = if (style.border_collapse and style.display.inner == .table) 0.5 else 1;
             const pad: [4]f64 = if (part != 1) @splat(0) else style_mod.paddings(style, 0);
@@ -183,6 +194,12 @@ pub fn outside(style: *LayoutStyle, role: box_tree.HtmlRole) void {
                 if (@field(style, across).kind == .length) @field(style, across).px += frame[0];
                 if (@field(style, down).kind == .length) @field(style, down).px += frame[1];
             }
+        }
+        // (And so is the size of one that is as if it were empty, which is of its content box.)
+        if (style.size_containment != .none) {
+            const pad = style_mod.paddings(style, 0);
+            style.contain_intrinsic_width = @max(0, style.contain_intrinsic_width) + pad[left] + pad[right] + style.border[left] + style.border[right];
+            style.contain_intrinsic_height = @max(0, style.contain_intrinsic_height) + pad[top] + pad[bottom] + style.border[top] + style.border[bottom];
         }
         style.border = initial.border;
         style.border_hidden = 0;

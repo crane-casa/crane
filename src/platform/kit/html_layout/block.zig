@@ -84,6 +84,9 @@ pub const Context = struct {
     placing: Placing = .{},
     /// The box that is laid out between floats now, and what `Tree.rooms` is to have of it (`besideFloats`).
     beside: struct { box: Index = box_tree.none, room: box_tree.RoomBeside = .{} } = .{},
+    /// The box whose margins and paddings in percent are of another length now than it has across: of how long the lines are of what holds it, where those go down there (CSS Writing
+    /// Modes 4 7.2), or for a turned box that has the paddings of the element, of what these are of there.
+    sides: struct { box: Index = box_tree.none, of: f64 = 0 } = .{},
     /// How many positioned boxes it placed (`placePositioned`), for a test.
     placed: u64 = 0,
     /// What an incremental pass laid out; null in a layout of the whole
@@ -1404,14 +1407,17 @@ pub const Midway = struct {
         const beside: ?f64 = if (ctx.beside.box == index) numberOrNull(ctx.beside.room.width) else null;
         if (ctx.beside.box == index or box.flags.beside_floats) try tree.setRoom(ctx.allocator, index, if (ctx.beside.box == index) ctx.beside.room else null);
         const border = box.border();
-        box.padding = style_mod.paddings(style, cb_width);
+        const sides_of = if (ctx.sides.box == index) ctx.sides.of else cb_width;
+        box.padding = style_mod.paddings(style, sides_of);
         const part = box.part();
         // A cell is as large as its table says: its margins count for nothing (CSS 2 8.3), nor does an aspect ratio, a least or a largest size (CSS
         // Sizing 4 4, CSS 2 10.7; the three browsers).
         const is_cell = part == .cell;
-        const margins: [4]?f64 = if (is_cell) @splat(0) else style_mod.margins(style, cb_width);
-        const extra_h = style_mod.sizingExtra(style, box.padding, border, true);
-        var extra_v = style_mod.sizingExtra(style, box.padding, border, false);
+        const margins: [4]?f64 = if (is_cell) @splat(0) else style_mod.margins(style, sides_of);
+        // (The paddings of a table or a fieldset whose lines run another way are in there: those in percent count beside what it says of its size, and what its contents take, from here on.)
+        const framed: [2]f64 = if (tree.has_turned) turned.percentSides(tree, index, sides_of) else @splat(0);
+        const extra_h = style_mod.sizingExtra(style, box.padding, border, true) - if (style.box_sizing == .content_box) framed[0] else 0;
+        var extra_v = style_mod.sizingExtra(style, box.padding, border, false) - if (style.box_sizing == .content_box) framed[1] else 0;
         const frame_h = box.padding[left] + box.padding[right] + border[left] + border[right];
         var frame_v = box.padding[top] + box.padding[bottom] + border[top] + border[bottom];
         box.flags.shrink = false;
@@ -1447,7 +1453,7 @@ pub const Midway = struct {
         const known: Known = if (ignored) .{ .box = index, .around = around, .height = available.height, .quirk_height = available.quirk_height } else .{ .box = index, .around = around, .height = known_height, .quirk_height = known_height orelse if (ctx.quirks == .quirks and passesQuirkHeight(tree, box)) passedHeight(tree, index, available.quirk_height, margins, frame_v) else null };
         const holds_table = holdsTable(tree, index);
         const sizes: ?Intrinsic = if (holds_table)
-            try widthsAs(ctx, known)
+            (try widthsAs(ctx, known)).with(framed[0])
         else if (part == .table)
             tableByRatio(style, try widthsAs(ctx, known), given_width != null or style_mod.contentSize(style, style.width, cb_width, extra_h) != null, known_height, height_basis, extra_h, extra_v)
         else if (box.replaced == .no and !is_cell and rare.held_by_contents and given_width == null)
@@ -1479,7 +1485,9 @@ pub const Midway = struct {
         } else if (style.aspect_ratio > 0 and known_height != null and stretched == null and style.width.kind != .stretch) {
             // CSS Sizing 4 aspect-ratio: an auto width from a definite height
             // through the preferred aspect ratio (the box-sizing box's).
-            content_width = ratioWidth(style, known_height.?, extra_h, extra_v);
+            // (A table in it whose lines go down has them as long as they need to be, however low it is to be.)
+            const line = if (holds_table and crossesLines(style)) try turned.tableLine(ctx, index, known_height.?) else known_height.?;
+            content_width = ratioWidth(style, line, extra_h, extra_v);
             // (Not of one that a grid makes as high as its area, Chrome, but where that is how long its lines are.)
             if (hasRatioMinimum(style) and (given_height == null or !tree.get(box.parent).isGridContainer() or crossesLines(style))) {
                 content_width = @max(content_width, (try widthsAs(ctx, known)).min);
@@ -1500,9 +1508,9 @@ pub const Midway = struct {
             // From its content: a change inside it may change its width
             // (incremental.zig lays it out again).
             box.flags.shrink = width_mode == .shrink or isNamed(style.width);
-            content_width = if (box.flags.shrink) ofContents(sizes orelse try widthsAs(ctx, known), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
+            content_width = if (box.flags.shrink) ofContents(sizes orelse (try widthsAs(ctx, known)).with(framed[0]), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
             // (Where its lines go down they were held by that, and made this width: turned.zig `widths`.)
-            if (style.width.kind != .stretch and tree.turnedIn(index) == box_tree.none) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
+            if (style.width.kind != .stretch and !crossesLines(style)) content_width = heldByRatio(style, content_width, true, height_basis, extra_h, extra_v);
             content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
         }
         // (It is as wide as its columns need, or as its rows do, whatever width it has.)
@@ -1560,7 +1568,9 @@ pub const Midway = struct {
         // Sizing 4), as a minimum the content may exceed (its automatic minimum).
         // One that is called after its contents (`max-content`) is an automatic one.
         // (`auto` with a ratio is of the content box, whatever `box-sizing` says, and that has the room of a legend in it.)
-        const by_ratio = if (replaced_height == null and own_height == null and !is_cell) ratioHeight(style, content_width, extra_h, extra_v) else null;
+        // (Of a table whose lines go down it goes from what is said of its width, however much more its rows need.)
+        const of_width = if (holds_table and style.aspect_ratio > 0 and crossesLines(style)) @min(content_width, turned.saidOfTable(tree, index, style, cb_width, sides_of) orelse content_width) else content_width;
+        const by_ratio = if (replaced_height == null and own_height == null and !is_cell) ratioHeight(style, of_width, extra_h, extra_v) else null;
         const ratio_height = if (by_ratio) |h| (if (style.aspect_ratio_auto) @max(0, h - legend_room) else h) else null;
         const specified_height = replaced_height orelse own_height;
         const bfc = establishesBfc(tree, box);
@@ -1763,7 +1773,7 @@ pub const Midway = struct {
         // it; size containment alone leaves it one (WPT css/css-contain/
         // contain-layout-baseline-001.html, contain-size-baseline-001.html).
         const no_baseline = style.layout_containment;
-        content_height = level.heightWithLegend(ctx, index, offered, contents_height);
+        content_height = @max(level.heightWithLegend(ctx, index, offered, contents_height), level.leastHeight(tree, index, contents_height));
         // The margins that end what is in it are below it where it is as high as
         // that. One that min-height makes higher has them in the room which that
         // gives, and those of one that max-height cuts, or that has its height from
@@ -1867,17 +1877,20 @@ pub const Midway = struct {
 
     /// How high the content box of the box is, if its contents are `contents` high.
     pub fn usedHeight(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
-        return @max(0, level.heightWithLegend(ctx, index, available, contents) - level.legend_inside);
+        return @max(0, level.heightWithLegend(ctx, index, available, contents) - level.legend_inside, level.leastHeight(ctx.tree, index, contents));
     }
 
-    /// The same with the room of a legend that its height does not know of (`legend_inside`).
-    fn heightWithLegend(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
+    /// A table whose lines run another way is no lower than its columns or its rows need, `contents`: turned.zig `longEnough`.
+    fn leastHeight(level: *const Midway, tree: *const Tree, index: Index, contents: f64) f64 {
+        return if (level.contents == .turned and holdsTable(tree, index)) contents else 0;
+    }
+
+    /// The same with the room of a legend that its height does not know of (`legend_inside`), and without `leastHeight`.
+    pub fn heightWithLegend(level: *const Midway, ctx: *const Context, index: Index, available: *const Available, contents: f64) f64 {
         // A table's height is that of its rows, whatever is said of it.
         if (level.contents == .table) return contents;
-        // (Nor is a table whose lines run another way lower than its columns or its rows need: turned.zig `longEnough`.)
-        const least = if (level.contents == .turned and holdsTable(ctx.tree, index)) contents else 0;
         // Its container has said it.
-        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return @max(level.specified_height.?, least);
+        if (ctx.tree.itemOf(index)) |item| if (!std.math.isNan(item.offered.height)) return level.specified_height.?;
         const box = ctx.tree.get(index);
         if (box.part() == .cell) return contents;
         const style = level.style;
@@ -1890,7 +1903,7 @@ pub const Midway = struct {
         if (ctx.quirks == .quirks) if (quirkFill(ctx, index, available.*, level)) |high| {
             height = @max(height, high - level.frame_v);
         };
-        return @max(height, least);
+        return height;
     }
 
     /// Whether the content box is `height` high because it is the body's, or the html element's, that
@@ -1925,7 +1938,7 @@ pub const Midway = struct {
 };
 
 /// Whether the contents of a block container of that style may begin below its top (`belowTop`). (Its table moves those of a cell: table.zig.)
-fn alignsContents(style: *const LayoutStyle) bool {
+pub fn alignsContents(style: *const LayoutStyle) bool {
     return style.align_content.position != .normal and !isCell(style);
 }
 
@@ -2365,7 +2378,8 @@ pub fn baselineGiven(tree: *const Tree, child: Index, asked: box_tree.AskedBasel
 /// browsers, and so has a flex or a grid container.
 pub fn endsOnEdge(tree: *const Tree, index: Index) bool {
     const b = tree.get(index);
-    if (b.replaced != .no) return b.replaced == .textarea;
+    // (A text area: on its first line where it says so, WPT css-inline/baseline-source/baseline-source-first-textarea-001.)
+    if (b.replaced != .no) return b.replaced == .textarea and b.style.baseline_source != .first;
     if (b.html_role.isButton() or b.style.baseline_source != .auto or !style_mod.isScrollContainer(b.style)) return false;
     return b.style.display.inner == .flow or b.style.display.inner == .flow_root;
 }
@@ -2803,7 +2817,7 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     const style = box.style;
     const border = box.border();
     const pad = style_mod.paddings(style, available.width);
-    const frame = pad[left] + pad[right] + border[left] + border[right];
+    const frame = pad[left] + pad[right] + border[left] + border[right] + if (ctx.tree.has_turned) turned.percentSides(ctx.tree, child, available.width)[0] else 0;
     const extra_h = style_mod.sizingExtra(style, pad, border, true);
     const extra_v = style_mod.sizingExtra(style, pad, border, false);
     if (box.replaced != .no) {
@@ -2818,7 +2832,7 @@ fn leastWidth(ctx: *Context, child: Index, available: *const Available) Allocato
     }
     const height: ?f64 = if (style_mod.contentSize(style, style.height, available.height, extra_v)) |h| style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v) else null;
     const own = style_mod.contentSize(style, style.width, available.width, extra_h);
-    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
+    const asks = isHeldByContents(style) or (own == null and (isNamed(style.width) or isTable(style) or holdsTable(ctx.tree, child) or crossesLines(style) or (isOfContents(asksAcross(ctx.tree, box)) and (style.aspect_ratio <= 0 or height == null))));
     const sizes: ?Intrinsic = if (asks) try widthsAs(ctx, .{ .box = child, .height = height, .quirk_height = height }) else null;
     const width = own orelse if (sizes) |of| (if (style.width.kind == .max_content) of.max else of.min) else if (style.aspect_ratio > 0 and height != null) ratioWidth(style, height.?, extra_h, extra_v) else narrowest: {
         // One whose width is automatic is so wide at the least that it and its margins come to nothing (CSS 2 10.3.3): with negative ones it does not fit where that is more than there is
@@ -3098,7 +3112,14 @@ pub fn withinHeight(style: *const LayoutStyle, height: f64, basis: ?f64, extra: 
     return if (isNamed(style.min_height)) @max(held, itself) else style_mod.clamp(style, held, style.min_height, .{ .kind = .none }, basis, extra);
 }
 
-pub const Intrinsic = struct { min: f64 = 0, max: f64 = 0 };
+pub const Intrinsic = struct {
+    min: f64 = 0,
+    max: f64 = 0,
+
+    pub fn with(self: Intrinsic, more: f64) Intrinsic {
+        return .{ .min = self.min + more, .max = self.max + more };
+    }
+};
 
 pub fn evenly(width: f64) Intrinsic {
     return .{ .min = width, .max = width };
@@ -3148,10 +3169,10 @@ noinline fn heightOf(ctx: *const Context, index: Index, passes: bool) ?f64 {
     var at = index;
     var height: ?f64 = while (at != box_tree.none) : (at = tree.get(at).parent) {
         if (tree.itemOf(at)) |item| item.widths_by_height = true;
+        if (at == ctx.known.box) break if ((passes or count != 0) and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
         // (Whose lines only begin at other sides is as high as what it is in says.)
         if (tree.get(at).html_role == .turned and !tree.turnOf(at).crosses) continue;
         if (tree.get(at).html_role == .turned) break if (tree.itemOf(at)) |item| (if (item.offered.definite) numberOrNull(item.offered.height) else null) else null;
-        if (at == ctx.known.box) break if ((passes or count != 0) and ctx.quirks == .quirks) ctx.known.quirk_height else ctx.known.height;
         const box = tree.get(at);
         const style = box.style;
         // CSS 2 9.2.1.1: a percentage is of what an anonymous block is in.
@@ -3303,11 +3324,11 @@ const BesideFloats = struct {
         self.* = .{};
         if (floats.at_left == 0 and floats.at_right == 0) return width;
         if (box.replaced == .no and !establishesBfc(tree, box)) return width;
-        // Its margins are under the floats.
+        // Its margins are under the floats, but for one that is less than nothing: that draws it over them.
         const margins = style_mod.margins(style, 0);
         const at_left = margins[left] orelse 0;
         const at_right = margins[right] orelse 0;
-        return width - at_left - at_right + @max(floats.at_left, at_left) + @max(floats.at_right, at_right);
+        return width - @max(0, at_left) - @max(0, at_right) + @max(floats.at_left, at_left) + @max(floats.at_right, at_right);
     }
 };
 
@@ -3400,6 +3421,14 @@ pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     return outerOf(ctx, index, if (asks) &sizes else null);
 }
 
+/// The same by what is in the box alone, whatever it says of its width.
+pub noinline fn contentsOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
+    const sizes = try intrinsicContent(ctx, index);
+    const style = ctx.tree.get(index).style;
+    const pad = style_mod.paddings(style, 0);
+    return sizes.with(pad[left] + pad[right] + style.border[left] + style.border[right]);
+}
+
 /// `intrinsicOuter` of a box whose contents' widths are `sizes`, if they are asked for.
 noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic) Intrinsic {
     const box = ctx.tree.get(index);
@@ -3419,14 +3448,15 @@ noinline fn outerOf(ctx: *const Context, index: Index, sizes: ?*const Intrinsic)
         if (style_mod.contentSize(style, style.width, null, extra)) |w| {
             inner = evenly(w);
         } else if (by_ratio) |w| {
-            inner = evenly(if (hasRatioMinimum(style)) @max(w, inner.min) else w);
+            // (One whose lines go down is no wider for its contents where it says a width in percent: Chrome 160 and Firefox 162.)
+            inner = evenly(if (hasRatioMinimum(style) and !(style.width.has_percent and crossesLines(style))) @max(w, inner.min) else w);
         } else {
             switch (style.width.kind) {
                 .min_content => inner.max = inner.min,
                 .max_content => inner.min = inner.max,
                 else => {},
             }
-            if (ctx.tree.turnedIn(index) == box_tree.none) inner = bothByRatio(style, inner, basis, extra, extra_v);
+            if (!crossesLines(style)) inner = bothByRatio(style, inner, basis, extra, extra_v);
         }
         const held: ?Intrinsic = if (isTable(style))
             tableByRatio(style, sizes.?.*, style_mod.contentSize(style, style.width, null, extra) != null, if (by_ratio != null) definiteHeight(ctx, index) else null, basis, extra, extra_v)
@@ -3769,23 +3799,24 @@ pub const Stand = struct {
 };
 
 /// That of `item`, `size` large on `axis`, in `container`: `own` is its baseline (`Tree.baselineOf`), NaN for none. One without, or whose lines do not lie
-/// along those of the others, has it made of its border box (9.1, "synthesize baselines"): on the side under them; of one whose lines go by their middle that is where the text has it
-/// ("synthesize the central baseline"), but of one without a line it is that side where the lines of `container` do not (Chrome 160 and Firefox 162, and WPT
-/// css-grid/alignment/self-baseline/grid-self-baseline-changes-grid-area-size-009.html, css-flexbox/baseline-synthesis-001.html).
+/// along those of the others, has it made of its border box (9.1, "synthesize baselines"): in the middle where lines go by that, and else on the side under
+/// them: how the letters of the container stand says which, and not those of the item (Chrome 160 and Firefox 162). (For one whose lines lie across the context "an
+/// axis-compatible writing mode must be assumed": along the columns of a grid that is the page's horizontal one.)
 pub fn standOf(tree: *const Tree, container: Index, item: Index, axis: Axis, own: f64, size: f64) Stand {
     const style = tree.get(item).style;
+    const by_middle = tree.get(container).style.letters != .along_lines;
     const turn: Turn = .of(style.writing_mode);
     if (turn.crosses == (axis == .across)) {
         const is_opposite = if (axis == .across) turn.from_right else turn.from_below;
         if (!std.math.isNan(own)) return .{ .at = if (style_mod.isScrollContainer(style)) @min(@max(0, own), size) else own, .is_opposite = is_opposite };
-        if (tree.get(container).style.letters != .along_lines) return .{ .at = size / 2, .is_opposite = is_opposite };
+        if (by_middle) return .{ .at = size / 2, .is_opposite = is_opposite };
         // (Of a control too, which has no turned box in it.)
         const over_is_last = turn.within(tree.spaceOf(item)).overIsLast();
         return .{ .at = if (is_opposite == over_is_last) size else 0, .is_opposite = is_opposite };
     }
     if (axis == .down) return .{ .at = edgeBaseline(tree, container, size) };
-    if (style.letters != .along_lines) return .{ .at = size / 2 };
-    // (Under the lines is the left side of lines that go down, and the lower one of others.)
+    if (by_middle) return .{ .at = size / 2 };
+    // (Under vertical lines of the page is to their left, under horizontal ones below them.)
     const space = tree.spaceOf(container);
     return .{ .at = if (!space.crosses or space.from_below) 0 else size };
 }
@@ -3941,9 +3972,14 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const leaves_width = cb.width - (inset_left orelse 0) - (inset_right orelse 0);
     const leaves_height = cb.height - (inset_top orelse 0) - (inset_bottom orelse 0);
     // (`stretch` does so whatever the ratio says, on each axis: Chrome, and WPT css-align/abspos/stretch-intrinsic-size-htb-htb.html.)
-    const fills_width = across and on_x.isFilledBy(tree, index) and style.width.kind == .auto and
+    var fills_width = across and on_x.isFilledBy(tree, index) and style.width.kind == .auto and
         (style.aspect_ratio <= 0 or on_x.fills == .all or style_mod.isAuto(style, style.height, cb.height));
-    const by_ratio = style.aspect_ratio > 0 and on_y.fills != .all and (fills_width or !style_mod.isAuto(style, style.width, cb.width));
+    var fills_height = down and on_y.isFilledBy(tree, index) and style.height.kind == .auto;
+    if (style.aspect_ratio <= 0) {} else if (crossesLines(style)) {
+        // (The ratio goes from how long its lines are, and those go down.)
+        fills_height = fills_height and (on_y.fills == .all or style_mod.isAuto(style, style.width, cb.width));
+        fills_width = across and on_x.isFilledBy(tree, index) and style.width.kind == .auto and (on_x.fills == .all or !(fills_height or !style_mod.isAuto(style, style.height, cb.height)));
+    } else fills_height = fills_height and (on_y.fills == .all or !(fills_width or !style_mod.isAuto(style, style.width, cb.width)));
     const from_static = inset_left == null and inset_right == null;
     // (In the middle of a flex container as much as there is to both sides.)
     const before_static = static_x - cb.x;
@@ -3968,7 +4004,6 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     }
     // (Nor of what a height is stretched to, or lines go down in.)
     if (style_mod.stretchesDown(style) or crossesLines(style)) box.flags.needs_layout = true;
-    const fills_height = down and on_y.isFilledBy(tree, index) and !by_ratio and style.height.kind == .auto;
     // (Nor whether its insets make a size at all.)
     const filled: box_tree.Static.Filled = .{ .across = fills_width, .down = fills_height };
     if (filled != static.filled) {
@@ -3976,8 +4011,12 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         box.flags.needs_layout = true;
     }
     // (It may be in a container whose columns are filled now: columns.zig, `takePlaced`.)
-    const before = .{ ctx.placing, ctx.known, ctx.beside };
-    defer ctx.placing, ctx.known, ctx.beside = before;
+    const before = .{ ctx.placing, ctx.known, ctx.beside, ctx.sides };
+    defer ctx.placing, ctx.known, ctx.beside, ctx.sides = before;
+    const sides_of = if (isAlongLines(cb.writing_mode, .across)) cb.width else cb.height;
+    ctx.sides = .{ .box = index, .of = sides_of };
+    // (The layout cache does not know of it.)
+    if (sides_of != cb.width and style_mod.hasPercentSides(style)) box.flags.needs_layout = true;
     ctx.placing = .{
         .width = if (fills_width) leaves_width else null,
         .height = if (fills_height) leaves_height else null,
@@ -3991,7 +4030,7 @@ pub fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     // half of it each, but the start one none where there is less than
     // nothing along the lines. The insets leave no less than nothing (CSS
     // Position 3 3.5.2: the one at the end gives).
-    const margins = style_mod.margins(style, cb.width);
+    const margins = style_mod.margins(style, sides_of);
     for (&placed.margin, margins) |*used, margin| used.* = margin orelse 0;
     if (across) {
         const rest = @max(0, leaves_width) - placed.width - placed.margin[left] - placed.margin[right];

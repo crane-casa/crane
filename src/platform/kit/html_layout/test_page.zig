@@ -382,6 +382,7 @@ const Reader = struct {
         style.writing_mode = around.writing_mode;
         style.letters = around.letters;
         style.text_align = around.text_align;
+        style.text_indent = around.text_indent;
         style.aligns_blocks = around.aligns_blocks;
         style.visibility = around.visibility;
         style.white_space_collapse = around.white_space_collapse;
@@ -462,7 +463,9 @@ pub const Style = struct {
             return;
         }
         if (eql(u8, name, "text-orientation")) {
-            out.letters = if (eql(u8, value, "sideways")) .along_lines else try keyword(LayoutStyle.Letters, value);
+            // (After `writing-mode`: in the other modes it says nothing.)
+            const is_vertical = out.writing_mode == .vertical_rl or out.writing_mode == .vertical_lr;
+            out.letters = if (!is_vertical or eql(u8, value, "sideways")) .along_lines else try keyword(LayoutStyle.Letters, value);
             return;
         }
         if (eql(u8, name, "text-combine-upright")) {
@@ -517,7 +520,9 @@ pub const Style = struct {
                 out.paint_containment = true;
                 return;
             }
-            out.size_containment = if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
+            // (As layout_source.zig `Containment` has it: a table and its parts have none.)
+            const has_none = out.display.inner == .table or (out.display.box == .internal and out.display.internal != .table_caption);
+            out.size_containment = if (has_none) .none else if (eql(u8, value, "size")) .size else if (eql(u8, value, "inline-size")) .inline_size else return error.UnknownValue;
         } else if (eql(u8, name, "transform")) {
             // (One that moves nothing: what is positioned in the box is held by it.)
             if (!eql(u8, value, "translate(0,0)")) return error.UnknownValue;

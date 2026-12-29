@@ -29,10 +29,6 @@ pub const Fixture = struct {
     /// child list, or a text, that it said it reads again anyway, no more until
     /// it has (GitHub #1125). Off, of every change.
     marks: bool = false,
-    /// It is told what changes in a select that is in no document, which Crane tells
-    /// nobody yet: the select has its old label when it comes back (GitHub #512's
-    /// lane found it; TODO with that fixed: always).
-    tells_options: bool = false,
     /// How many changes it was told of none of, and of all that were made.
     held_back: usize = 0,
     changed: usize = 0,
@@ -116,7 +112,7 @@ pub const Fixture = struct {
     fn tell(self: *Fixture, node: u64, reason: platform.InvalidationReason, child: u64) void {
         if (self.elsewhere) return self.note("(in another document) ", .{});
         const n = self.tree.at(node);
-        if (self.marks and n.kind == .element and !n.styled and !self.tree.isIn(node) and !(self.tells_options and self.inSelect(node))) return self.note("(new) ", .{});
+        if (self.marks and n.kind == .element and !n.styled and !self.tree.isIn(node) and !self.inSelect(node)) return self.note("(new) ", .{});
         const of_node = switch (reason) {
             .tree, .inserted, .removed => n.kind != .text and n.kind != .document,
             .text => n.kind == .text,
@@ -3327,7 +3323,7 @@ test "a size container that is too high for its room beside a float for what is 
 
 test "a size container that is as wide as its cell, whose line goes by what is a part of that width, comes to an end (GitHub #1431)" {
     // (The cell's lines go down, and so what is on one makes the cell wider: by a part of the container's width, which is that of the cell. Firefox 162 goes round so
-    // too; Chrome 160 has the cell as wide as it was with nothing said of the container.)
+    // too, and Safari 27.3 in an item of a grid; Chrome 160 has it as large as it was with nothing said of the container: root.zig `tooMany`.)
     var inline_block = test_tree.block();
     inline_block.display = .{ .outer = .inline_, .inner = .flow_root };
     for ([_]f64{ 60, 97 }) |percent| {
@@ -5151,7 +5147,6 @@ fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
     var f = try Fixture.init();
     defer f.deinit();
     f.marks = model.marks;
-    f.tells_options = version >= 26;
     f.tree.draws = version >= 29;
     defer if (model.held_back) |count| {
         count.* += f.held_back;
@@ -6684,6 +6679,30 @@ test "fuzz (versions 52 and 53): lines that run in any way in one another, in al
     for (0..80) |n| try fuzzRoundWith(prng.random().int(u64), if (n % 4 < 2) 53 else 52, .{ .marks = n % 2 == 0, .changes = if (n % 3 == 0) 40 else if (n % 3 == 1) 3 else 1 });
 }
 
+test "a fuzz round that once differed (version 53): a vertical box with a ratio was as wide as the lines made it that somebody had asked for last, where its own widths were kept (GitHub #1431)" {
+    try fuzzRoundWith(0xf2c3499d31e630fa, 53, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once ended the layout (version 53): a vertical table with a ratio that is as high as something says was asked for its lines before it had a record (GitHub #1431)" {
+    try fuzzRoundWith(0xbe2ec9ac07e8d0c7, 53, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 53): the line of a vertical item of a grid was asked in another height than its width (GitHub #1431)" {
+    try fuzzRoundWith(0xf31beadb409ada, 53, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 53): the paddings in percent of a vertical fieldset that a ratio says the width of, asked how wide it is in between (GitHub #1431)" {
+    try fuzzRoundWith(0x4b615567b88ad3b9, 53, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 52): a transform in a box whose lines turn, which was asked how wide it is and not laid out (GitHub #1431)" {
+    try fuzzRoundWith(0x441f161ee871c231, 52, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 37): what a vertical item of a column says in percent counted for nothing when it was asked the first time (GitHub #1431)" {
+    try fuzzRoundWith(0x7813d8f3eec76974, 37, .{ .marks = true, .changes = 3 });
+}
+
 test "a fuzz round that once differed (version 34): the cells of a table in a grid were asked how wide they are with the height of the table around them, and the grid read what they had said last (GitHub #512)" {
     try fuzzRoundWith(0xb1bd85be6a4dff54, 34, .{ .marks = true, .changes = 3 });
 }
@@ -6713,6 +6732,14 @@ test "a fuzz round that once differed (version 37): how high a vertical box is t
 
 test "a fuzz round that once stopped (version 53): what the lines of a vertical box with a ratio need was asked with no word of who asks, and all around it was laid out once more (GitHub #1431)" {
     try fuzzRoundWith(0x5d6cb7794f3238c5, 53, .{ .marks = false, .changes = 3 });
+}
+
+test "a fuzz round that once differed (version 34): the rows of a vertical table that says its width went by how wide it became, and not by what it says (GitHub #1431)" {
+    try fuzzRoundWith(0xc87029077806293d, 34, .{ .marks = true, .changes = 40 });
+}
+
+test "a fuzz round that once differed (version 21): a text that went into an option of a select in no document was told in the later versions alone" {
+    try fuzzRoundWith(0xae87b170ffd30198, 21, .{ .marks = true, .changes = 40 });
 }
 
 test "a fuzz round that once differed (version 53): how wide a vertical table is was kept with no word of the room that it was asked in, and was read in another (GitHub #1431)" {
@@ -6850,6 +6877,15 @@ fn turnOver(at: *platform.LayoutVerticalAlign) void {
     };
 }
 
+/// A picture that says no size, or whose place asks for that in percent (`replaced.contentSize`), says the one that it has then.
+fn sayUsualSize(natural: *platform.NaturalSize, is_in_percent: bool) void {
+    if (natural.ratio > 0 and !is_in_percent) return;
+    if (!natural.has_width) natural.width = 300;
+    if (!natural.has_height) natural.height = 150;
+    natural.has_width = true;
+    natural.has_height = true;
+}
+
 /// A random page of `version`, some of whose elements have lines of the second of `modes` and all others of the first. (`fuzz` has its grids.)
 fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]LayoutStyle.WritingMode) !void {
     var prng = std.Random.DefaultPrng.init(seed);
@@ -6889,6 +6925,9 @@ fn chooseTurned(f: *Fixture, fuzz: *Fuzz, seed: u64, version: u8, modes: [2]Layo
         }
         // (A drawing knows nothing of lines.)
         if (node.namespace == .svg) node.style.display = .{ .box = .none };
+        // A picture that says no size is 300 by 150 px whichever way the page lies.
+        sayUsualSize(&node.natural, node.style.width.has_percent or node.style.height.has_percent);
+        for (@constCast(@import("style.zig").picturesOf(&node.style))) |*picture| sayUsualSize(&picture.size, false);
     }
     try chooseModes(&f.tree, rand, TestTree.document.id, modes[0], modes);
     chooseEdges(&f.tree, TestTree.document.id, .{});

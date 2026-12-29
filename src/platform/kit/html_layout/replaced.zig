@@ -99,7 +99,7 @@ pub fn ownHeight(natural: *const platform.NaturalSize, space: turn.Turn) f64 {
     return usualSize(space)[1];
 }
 
-/// "The default object size is a width of 300px and a height of 150px" (CSS Images 3 5.1), of the page, as `space` has them.
+/// The "default object size of 300px×150px does not re-orient" (CSS Writing Modes 4 3.2): it is of the page, here as `space` has it.
 fn usualSize(space: turn.Turn) [2]f64 {
     return if (space.crosses) .{ 150, 300 } else .{ 300, 150 };
 }
@@ -236,7 +236,7 @@ fn withinLimits(w: f64, h: f64, ratio: f64, least: [2]f64, most: [2]f64) struct 
 /// (block.zig `endsOnEdge`).
 /// One whose lines do not run as those around it has none here.
 pub fn baseline(box: *const Box, content_height: f64) ?f64 {
-    if (box.style.writing_mode != .horizontal_tb) return null;
+    if (!turn.liesAlike(box.style)) return null;
     return baselineInLines(box, content_height);
 }
 
@@ -323,7 +323,7 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
 }
 
 /// CSS Contain 2 3.1 and 3.2: a replaced element with size containment has a natural
-/// width (and with `contain: size` a height) of 0 and no natural ratio, or what
+/// size along its lines (and with `contain: size` one across them) of 0 and no natural ratio, or what
 /// `contain-intrinsic-size` says (CSS Sizing 4 5.1). A control of a form keeps the size
 /// that it is drawn in, for the browsers differ for each kind of those (Chrome 160 and
 /// Firefox 162), but a drop-down box, which is as wide as one without an option.
@@ -336,12 +336,14 @@ noinline fn containedSize(box: *const Box, natural: platform.NaturalSize) platfo
         return out;
     }
     if (isControl(box.replaced)) return natural;
-    const both = style.size_containment == .size;
+    // (`inline-size` holds its height where its lines go down.)
+    const across = style_mod.holdsWidth(style);
+    const down = style_mod.holdsHeight(style);
     return .{
-        .has_width = true,
-        .width = @max(0, style.contain_intrinsic_width),
-        .has_height = both or natural.has_height,
-        .height = if (both) @max(0, style.contain_intrinsic_height) else natural.height,
+        .has_width = across or natural.has_width,
+        .width = if (across) @max(0, style.contain_intrinsic_width) else natural.width,
+        .has_height = down or natural.has_height,
+        .height = if (down) @max(0, style.contain_intrinsic_height) else natural.height,
     };
 }
 
