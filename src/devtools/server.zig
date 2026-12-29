@@ -385,6 +385,12 @@ pub const Server = struct {
         // The JavaScript engine's version, as the engine reports it.
         if (self.options.js_version.len == 0) self.options.js_version = @import("engine").engineVersion() catch "";
 
+        // (An update may put another file in its place at any time.)
+        if (options.page_processes) |given| {
+            var program = given;
+            if (program.path == null) program.own = platform.holdOwnProgram();
+            self.options.page_processes = program;
+        }
         // What a failure below leaves of pages' processes and of what stands for them.
         // (An embedder's own Browser keeps the listener that it is given here.)
         errdefer if (options.page_processes != null) {
@@ -1372,6 +1378,7 @@ pub const Server = struct {
             remote.join();
         };
         self.renderers.clearAndFree(self.allocator);
+        if (self.options.page_processes) |program| platform.letOwnProgramGo(program.own);
     }
 
     /// `remote`'s process has gone and its channel's thread ends: join that, and let go of what
