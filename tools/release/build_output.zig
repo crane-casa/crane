@@ -16,13 +16,18 @@ pub const Options = struct {
     path: []const u8,
     /// Its process while it runs, else 0.
     pid: ?*std.atomic.Value(i64) = null,
+    /// The most that all of its processes have held together until now, in MB.
+    together_mb: ?*std.atomic.Value(u64) = null,
 };
 
-/// How a build ended, what the largest of its processes held at its peak, and
-/// all that it wrote.
+/// How a build ended, what its processes held of the host's memory, and all
+/// that it wrote.
 pub const Ended = struct {
     term: std.process.Child.Term,
-    /// Null where the system does not say.
+    /// The most that they held together at any time: what the host has less
+    /// while the build runs.
+    together_mb: u64,
+    /// What the largest one held at its peak. Null where the system does not say.
     largest_mb: ?u64,
     text: []const u8,
 };
@@ -45,9 +50,11 @@ pub fn into(arena: Allocator, io: Io, options: Options) !Ended {
     if (options.pid) |pid| pid.store(child.id.?, .release);
     defer if (options.pid) |pid| pid.store(0, .release);
     const term = try child.wait(io);
+    const largest_mb = if (child.resource_usage_statistics.getMaxRss()) |bytes| bytes >> 20 else null;
     return .{
         .term = term,
-        .largest_mb = if (child.resource_usage_statistics.getMaxRss()) |bytes| bytes >> 20 else null,
+        .together_mb = largest_mb orelse 0,
+        .largest_mb = largest_mb,
         .text = try Io.Dir.cwd().readFileAlloc(io, options.path, arena, .unlimited),
     };
 }
