@@ -1,0 +1,42 @@
+# The directories of tests that a change asks before it is handed in (`lander prove`, tools/lander/prove.zig).
+# One line for each kind of path: <path pattern> TAB <directories below tests/, with commas | = | ->.
+# `**` is any run of characters, `*` any run without `/`. The first line that a path matches decides.
+#   =   the directory that the path is in: tests/dom/x_test.zig asks tests/dom
+#   -   nothing here: the round before a landing has all tests
+# It says where a mistake shows first, not everything that a file can reach: every test runs again in the round.
+tests/wpt/**	-
+tests/wpt_runner/**	wpt_runner
+tests/support/**	-
+tests/benchmarks/**	-
+tests/c_abi/**	-
+tests/cli/**	-
+tests/frameworks/**	-
+tests/js_bindings/**	-
+tests/linked_libraries/**	-
+tests/perf/**	-
+tests/profile/**	-
+tests/test_runner/**	-
+tests/test_runner_fixture/**	-
+tests/eventsource/**	-
+tests/*/**	=
+src/platform/kit/html_layout/**	html
+src/platform/**	platform
+src/runtime/engines/v8/**	v8,runtime
+src/runtime/**	runtime,v8
+src/webidl/codegen/**	codegen,webidl
+src/webidl/parser/**	webidl,codegen
+src/webidl/**	dom,html
+src/dom/**	dom,html
+src/css/**	css,html
+src/selector/**	selector,dom
+src/browser/**	browser,html
+src/fetch/**	fetch,xhr
+src/base/**	infra
+src/credentials/**	html
+src/webcrypto/**	html
+src/picture/**	html
+src/referrer_policy/**	fetch
+src/eventsource/**	-
+src/js_bindings/**	-
+src/ipc/**	ipc
+src/*/**	=

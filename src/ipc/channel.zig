@@ -60,8 +60,9 @@ pub const Service = enum(u16) {
     downloads,
     /// Message ports whose two ends are in two processes.
     ports,
-    /// Shared and service workers.
+    /// Shared workers.
     workers,
+    service_workers,
 
     pub const count = @typeInfo(Service).@"enum".field_names.len;
 };
@@ -69,9 +70,15 @@ pub const Service = enum(u16) {
 /// Which end this is.
 pub const Side = enum { browser, page };
 
-/// The longest message: Chrome's limit for one of Mojo's (mojo/core/configuration.h
-/// max_message_num_bytes, 256 MB). What may be longer goes in pieces.
+/// The longest message, as Firefox's (ipc/chromium/src/chrome/common/ipc_channel.h
+/// kMaximumMessageSize; read December 27, 2026). What may be longer goes in pieces. (Chrome 160 and WebKit have
+/// no such number: they put into shared memory what is longer than 64 KB, mojo/public/cpp/base/
+/// big_buffer.h, or than 4 KB, Source/WebKit/Platform/IPC/unix/ConnectionUnix.cpp.)
 pub const max_frame: usize = 256 << 20;
+
+/// The longest that a page's process says: what the browser passes on of it to another one
+/// has room for what the browser says with it.
+pub const most_said: usize = max_frame - (1 << 20);
 
 /// How much may wait in the browser for a page's process to read it.
 pub const most_waiting: usize = 512 << 20;
@@ -202,7 +209,8 @@ pub const Channel = struct {
         OutOfMemory,
         /// The other process has gone, or went while it was asked.
         Gone,
-        /// Nobody hears that service there, or it could not answer.
+        /// Nobody hears that service there, or it could not answer; or the question or the
+        /// answer has no room in a message.
         Refused,
     };
 
@@ -306,8 +314,25 @@ pub const Channel = struct {
         _ = self.write(.refusal, service, call_id, "");
     }
 
+    /// The longest that is said to `side`.
+    fn longestTo(side: Side) usize {
+        return if (side == .browser) most_said else max_frame;
+    }
+
+    /// A message of `length` bytes, which has no room in one. What may be so long goes in pieces, and what a
+    /// script or a client gives a length to is looked at before; this is for what nobody thought of. The browser lets go of
+    /// the process that would hear it, and of no other, and a call that has such an answer is refused. A
+    /// page's process ends here: its report says who spoke.
+    fn tooLong(self: *Channel, kind: Kind, service: Service, call_id: CallId, length: usize) bool {
+        if (self.side == .page) invariant.fail(@src(), "a page's process says more at once than a message has room for");
+        log.warn("{d} MB are too much for a message to a page's process ({s})", .{ length >> 20, @tagName(service) });
+        if (kind == .answer) return self.write(.refusal, service, call_id, "");
+        self.finish(.closed);
+        return false;
+    }
+
     fn write(self: *Channel, kind: Kind, service: Service, call_id: CallId, payload: []const u8) bool {
-        invariant.assert(payload.len <= max_frame, @src());
+        if (payload.len > longestTo(if (self.side == .page) .browser else .page)) return self.tooLong(kind, service, call_id, payload.len);
         const header: Header = .{ .length = @intCast(payload.len), .service = @backingInt(service), .kind = @backingInt(kind), .call = @backingInt(call_id) };
         const head = std.mem.asBytes(&header);
         const total = head.len + payload.len;
@@ -392,6 +417,7 @@ pub const Channel = struct {
     /// reads: it would wait for itself.
     pub fn call(self: *Channel, service: Service, bytes: []const u8, allocator: Allocator) CallError![]u8 {
         if (self.side == .browser) invariant.fail(@src(), "the browser does not wait for a page");
+        if (bytes.len > most_said) return error.Refused;
         var waiting: Call = .{ .allocator = allocator };
         const id = id: {
             lock(&self.calling);
@@ -437,8 +463,17 @@ pub const Channel = struct {
     /// Read until the end, on the calling thread: the channel's. When it returns every
     /// waiting call has failed and every listener has heard `over`.
     pub fn run(self: *Channel) void {
-        const end = self.readAll();
-        self.finish(end);
+        self.endWith(self.readAll());
+    }
+
+    /// In the place of `run`, where the other end is nobody's that this side knows: the channel is over at once, and no listener
+    /// hears what was said there by now.
+    pub fn runUnheard(self: *Channel) void {
+        self.endWith(.closed);
+    }
+
+    fn endWith(self: *Channel, how: End) void {
+        self.finish(how);
         // The calls first: a listener's end may wait for a thread that stands in one.
         var left: std.AutoArrayHashMapUnmanaged(u64, *Call) = .empty;
         {
@@ -464,7 +499,7 @@ pub const Channel = struct {
             var wants: usize = @sizeOf(Header);
             while (have - at >= @sizeOf(Header)) {
                 const header = std.mem.bytesToValue(Header, buffer[at..][0..@sizeOf(Header)]);
-                if (header.length > max_frame) return self.refusedMessage("longer than any may be", header.service);
+                if (header.length > longestTo(self.side)) return self.refusedMessage("longer than any may be", header.service);
                 wants = @sizeOf(Header) + header.length;
                 if (have - at < wants) break;
                 self.dispatch(header, buffer[at + @sizeOf(Header) ..][0..header.length]) catch |err| switch (err) {
@@ -626,6 +661,26 @@ test "a call is answered with what the browser says, from any thread, and a mess
     try testing.expectEqual(1, echo.over.load(.acquire));
 }
 
+test "a channel that is run unheard is over at once, for both ends, and what was said on it by then reaches nobody" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var echo: Echo = .{};
+    defer echo.deinit();
+    const streams = try platform.newPageChannelPair();
+    const browser: *Channel = try .create(testing.allocator, streams[0], .browser);
+    defer browser.release();
+    const page: *Channel = try .create(testing.allocator, streams[1], .page);
+    defer page.release();
+    browser.listen(.cookies, echo.listener());
+    try testing.expect(page.send(.cookies, "one"));
+    browser.runUnheard();
+    try testing.expectEqual(0, echo.messages.items.len);
+    try testing.expectEqual(1, echo.over.load(.acquire));
+    try testing.expect(!browser.send(.cookies, "two"));
+    // (It returns: the other end hears of it.)
+    page.run();
+    try testing.expect(page.isOver());
+}
+
 test "values of the services' own types, both ways" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const Question = union(enum) { sum: struct { a: u32, b: u32 }, name };
@@ -721,6 +776,52 @@ test "the end of one process fails the other's calls, tells its services once, a
     two.browser.release();
 }
 
+/// Answers "long" with more than a message has room for, and anything else with itself.
+const TooLong = struct {
+    /// Nothing is written to it, and nothing read: it takes no memory.
+    bytes: []u8,
+
+    // page-allocator: a test's 256 MB of pages that nobody touches; any other allocator writes to them where the build checks.
+    const pages = std.heap.page_allocator;
+
+    fn init() !TooLong {
+        // (Not `alloc`, which writes to all of it as well.)
+        const bytes = pages.rawAlloc(max_frame + 1, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+        return .{ .bytes = bytes[0 .. max_frame + 1] };
+    }
+
+    fn deinit(self: *TooLong) void {
+        pages.rawFree(self.bytes, .@"1", @returnAddress());
+    }
+
+    fn hear(context: *anyopaque, channel: *Channel, message: Message) wire.Error!void {
+        const self: *TooLong = @ptrCast(@alignCast(context));
+        channel.answer(.cookies, message.call.?, if (std.mem.eql(u8, message.bytes, "long")) self.bytes else message.bytes);
+    }
+};
+
+test "what no message has room for never ends the browser's process: a call is refused, and a page's process is let go of" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var long: TooLong = try .init();
+    defer long.deinit();
+    var two: Two = try .init();
+    two.browser.listen(.cookies, .{ .context = &long, .heard = TooLong.hear });
+    try two.run();
+    // A question that is too long, and one whose answer is.
+    try testing.expectError(error.Refused, two.page.call(.cookies, long.bytes, testing.allocator));
+    try testing.expectError(error.Refused, two.page.call(.cookies, "long", testing.allocator));
+    const answered = try two.page.call(.cookies, "short", testing.allocator);
+    defer testing.allocator.free(answered);
+    try testing.expectEqualStrings("short", answered);
+    // What is only said is not said in part.
+    try testing.expect(!two.browser.send(.cookies, long.bytes));
+    for (two.threads) |thread| thread.join();
+    try testing.expectEqual(End.closed, two.browser.ended.load(.acquire));
+    try testing.expectEqual(End.gone, two.page.ended.load(.acquire));
+    two.page.release();
+    two.browser.release();
+}
+
 test "a page's process that says what is no message is cut off" {
     if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
     const good: Header = .{ .length = 4, .service = @backingInt(Service.cookies), .kind = @backingInt(Kind.message), .call = 0 };
@@ -729,7 +830,7 @@ test "a page's process that says what is no message is cut off" {
     var no_kind = good;
     no_kind.kind = 4;
     var too_long = good;
-    too_long.length = max_frame + 1;
+    too_long.length = most_said + 1;
     var an_answer = good;
     an_answer.kind = @backingInt(Kind.answer);
     an_answer.call = 1;

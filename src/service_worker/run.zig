@@ -370,6 +370,7 @@ const service_hooks: worker_host.ServiceHooks = .{
     .import_script = importScript,
     .module_fetched = moduleFetched,
     .devtools_attached = devtoolsAttached,
+    .devtools_closes = devtoolsCloses,
 };
 
 /// A DevTools session attached to the worker, or the last went (CDP worker
@@ -378,6 +379,12 @@ const service_hooks: worker_host.ServiceHooks = .{
 /// SetDevToolsAttached).
 fn devtoolsAttached(manager: *anyopaque, worker_id: u64, attached: bool) void {
     managerOf(manager).setDevToolsAttached(worker_id, attached);
+}
+
+/// A DevTools client closes the worker: an event that comes for it from now on is
+/// for the next one (Registry.workerStopping), whatever its thread still does.
+fn devtoolsCloses(manager: *anyopaque, worker_id: u64) void {
+    managerOf(manager).report(.{ .stopping = .{ .worker = worker_id } });
 }
 
 /// A module service worker's graph fetched `url` (a good response): kept in
@@ -898,7 +905,7 @@ fn dispatchFetch(manager: *Manager, started: manager_mod.Started, fetch_dispatch
     worker_host.postServiceTask(manager.allocator, link, handle, .{ .run = FetchTask.run, .drop = FetchTask.drop, .data = task });
 }
 
-/// "If task is discarded, set handleFetchFailed to true": a network error,
+/// "If task is discarded, set handleFetchFailed to true" (`FetchDispatch.fail`),
 /// and the event reported done.
 fn fetchLost(fetch_dispatch: *manager_mod.FetchDispatch, done: fetch_event.FetchDone) void {
     fetch_dispatch.fail();

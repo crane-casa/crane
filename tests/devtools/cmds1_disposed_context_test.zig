@@ -131,6 +131,8 @@ fn expectNobodyWaits(by: By) !void {
     var fx: events.Fixture = .{};
     try fx.start(.{}, &pages);
     defer fx.stop();
+    // (A process that does not go is ended: bst598_page_ended_from_outside_test.zig.)
+    _ = try fx.browserHost();
     const first: Tab = .first(&fx);
     try first.go("/page");
     for (0..2) |_| try live(&fx, lives[0]);

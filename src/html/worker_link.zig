@@ -101,6 +101,9 @@ pub const WorkerLink = struct {
     /// worker the one that started it; 0 for a service worker, which is of none.
     /// Set before the registry has the link.
     tab: u64 = 0,
+    /// Of a tab in another process, the half of its frames' DevTools ids that only that process has (OutsideSettings.frame_token):
+    /// what is said to be for the workers of a tab is for those whose process has it (WorkerRegistry.give). Set as `tab`.
+    tab_token: ?u64 = null,
     /// The time zone and the locale that a client gave that tab
     /// (html.emulated_region). Under `region_lock`, which is held for the copy only.
     region: Region = .{},
