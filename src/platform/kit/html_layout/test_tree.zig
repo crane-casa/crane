@@ -91,9 +91,10 @@ pub const TestTree = struct {
     /// inherit another style (`.inherited`), in the middle of a pass. None:
     /// the source reports nothing by itself.
     resolves: ?struct { context: *anyopaque, tell: *const fn (context: *anyopaque, node: LayoutNode) void } = null,
-    /// How often the source answered a style, a flat-tree parent, and a list of
-    /// children.
+    /// How often the source answered a style, a text, a flat-tree parent, and a list
+    /// of children.
     styles_read: u64 = 0,
+    texts_read: u64 = 0,
     parents_asked: u64 = 0,
     lists_read: u64 = 0,
     /// Whether the source has a number for each style of a pass, as Crane's
@@ -648,6 +649,7 @@ pub const TestTree = struct {
 
     fn textOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.Str {
         const self = of(context);
+        self.texts_read += 1;
         self.lowest_frame = @min(self.lowest_frame, @frameAddress());
         const n = self.nodeOf(node) orelse return .empty;
         if (!self.keeps_marks and n.kind == .text) n.marked = false;
