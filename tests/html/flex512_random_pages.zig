@@ -48,7 +48,7 @@ pub const script =
     \\  globalThis.change = () => {
     \\    for (let i = 1 + r(2); i > 0; i--) {
     \\      const e = any();
-    \\      switch (r(18)) {
+    \\      switch (r(21)) {
     \\        default: e.classList.toggle(pick(classes)); break;
     \\        case 6: (r(2) ? e : pick(lists)).style.width = pick([100, 300, 600]) + 'px'; break;
     \\        case 7: if (e.title) e.removeAttribute('title'); else e.title = pick(['x', 'y']); break;
@@ -57,6 +57,9 @@ pub const script =
     \\        case 10: e.style.cssText = r(3) ? declaration() : ''; break;
     \\        case 12: if ('open' in e) e.open = !e.open; else e.lang = pick(['de', 'en', '']); break;
     \\        case 13: e.animate({ color: ['rgb(9, 9, 9)', 'rgb(9, 9, 9)'] }, 1e9); break;
+    \\        // (Of what nothing inherits, of what everything below has, and of what else a child reads.)
+    \\        case 18: e.animate(pick([{ opacity: [0.1, 0.9] }, { transform: ['none', 'translateX(9px)'] }, { visibility: ['hidden', 'visible'] }, { display: ['none', 'flex'] }, { '--v': ['1px', '3px'] }, { fontSize: ['10px', '20px'] }, { marginLeft: ['1px', '9px'], opacity: [0, 1] }]), { duration: 1e9, easing: 'steps(4)' }).currentTime = 1e8 * r(10); break;
+    \\        case 19: case 20: for (const a of document.getAnimations()) if (!a.transitionProperty && r(2)) a.currentTime = 1e8 * r(10); break;
     \\        case 14: for (const a of document.getAnimations()) if (r(3)) a.cancel(); else a.finish(); break;
     \\        case 15: e.focus(); break;
     \\        case 16: if ('disabled' in e) e.disabled = !e.disabled; else e.dir = pick(['rtl', 'ltr', '']); break;
