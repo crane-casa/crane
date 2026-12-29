@@ -170,7 +170,7 @@ test "a String that is found in its second place again and again gets the first 
     var page = try open();
     defer page.end();
     try page_mod.ok(page.realm, sharing);
-    try page_mod.ok(page.realm, "el.setAttribute('data-other', ''); globalThis.two = sharing((i) => 'data-turned-' + i, 2); 'ok'");
+    try page_mod.ok(page.realm, "el.setAttribute('data-other', ''); globalThis.three = sharing((i) => 'data-turned-' + i, 3); globalThis.two = three.slice(0, 2); 'ok'");
     // Behind a collection, so no text of before has a place. The one gets the first of the two, and nobody passes it any more. The other gets the second.
     try page_mod.ok(page.realm, "collectYoung(); for (const s of two) { el.hasAttribute(s); el.hasAttribute(s); } 'ok'");
     const before = try counter(&page, "argument_strings_beside");
@@ -178,9 +178,13 @@ test "a String that is found in its second place again and again gets the first 
     const beside = try counter(&page, "argument_strings_beside") - before;
     errdefer std.debug.print("{d} of 1000 were found in the second place\n", .{beside});
     try testing.expect(beside > 0 and beside <= 32);
-    // Both in turn: each is found, and one of the two in the second place, as before.
-    try expectHits(&page, 2000, 0, "for (let i = 0; i < 1000; i++) { el.hasAttribute(two[0]); el.hasAttribute(two[1]); } 'ok'");
-    const in_turn = try counter(&page, "argument_strings_beside") - before - beside;
+    // A third one takes the place of the one that came first, wherever that is by now.
+    try page_mod.ok(page.realm, "el.hasAttribute(three[2]); el.hasAttribute(three[2]); 'ok'");
+    try expectHits(&page, 2, 0, "el.hasAttribute(two[1]); el.hasAttribute(three[2]); 'ok'");
+    // Two in turn: each is found, and one of the two in the second place, as before.
+    const until = try counter(&page, "argument_strings_beside");
+    try expectHits(&page, 2000, 0, "for (let i = 0; i < 1000; i++) { el.hasAttribute(two[1]); el.hasAttribute(three[2]); } 'ok'");
+    const in_turn = try counter(&page, "argument_strings_beside") - until;
     errdefer std.debug.print("{d} of 2000 in turn were\n", .{in_turn});
     try testing.expect(in_turn >= 900 and in_turn <= 1100);
 }
