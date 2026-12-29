@@ -529,6 +529,49 @@ test "a file that does not compile is one failure, however many programs have it
     try testing.expectEqual(null, fileOfError("error: 1 compilation errors"));
 }
 
+test "a file that the build looks through before it makes a program of it is a file that does not compile" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const log =
+        \\cannot delete non-empty directory: x
+        \\test-browser
+        \\+- test lib-exports
+        \\   +- compile test debug native
+        \\      +- LLVM src/lib_exports.zig, part 32 of 64
+        \\         +- analyse src/lib_exports.zig failure
+        \\src/devtools/domains/document_watch.zig:80:31: error: no field named 'notices' in struct 'domains.crane_content.State'
+        \\    for (session.states.Crane.notices.values) |notice| if (notice != null) return true;
+        \\                              ^~~~~~~
+        \\src/devtools/domains/crane_content.zig:45:19: note: struct declared here
+        \\referenced by:
+        \\    watchDocument: src/devtools/domains/crane_content.zig:126:36
+        \\error: process exited with code 1 (expected exited with code 0)
+        \\failed command: llvm_parts --inputs=x
+        \\
+        \\test-browser
+        \\+- test crane-api
+        \\   +- analyse src/crane.zig failure
+        \\src/devtools/domains/document_watch.zig:80:31: error: no field named 'notices' in struct 'domains.crane_content.State'
+        \\    for (session.states.Crane.notices.values) |notice| if (notice != null) return true;
+        \\                              ^~~~~~~
+        \\src/devtools/domains/crane_content.zig:45:19: note: struct declared here
+        \\error: process exited with code 1 (expected exited with code 0)
+        \\failed command: llvm_parts --inputs=y
+        \\test-browser
+        \\+- analyse src/other.zig failure
+        \\error: process exited with signal 9
+        \\failed command: llvm_parts --inputs=z
+        \\
+    ;
+    const found = try failures(arena_state.allocator(), log, 1);
+    try testing.expectEqual(2, found.len);
+    try testing.expectEqual(.compile, found[0].kind);
+    try expectNames(&.{"src/devtools/domains/document_watch.zig"}, found[0].names);
+    try testing.expectEqual(4, found[0].lines.len);
+    // What ended it otherwise is no fault of a file.
+    try testing.expectEqual(.step, found[1].kind);
+}
+
 test "a lint that failed says what it found, without the others that found nothing" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
