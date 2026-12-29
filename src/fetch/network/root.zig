@@ -109,4 +109,5 @@ pub const DEFAULT_CHUNK_SIZE = streaming_source.DEFAULT_CHUNK_SIZE;
 
 test {
     std.testing.refAllDecls(@This());
+    _ = @import("destinations.zig");
 }

@@ -1,10 +1,11 @@
 //! What a build of Crane costs as a whole (GitHub #1815): the most memory that
 //! all of its processes hold at one moment, and the instructions that they retire.
+//! Tests that run while the build goes on are counted apart (GitHub #2160).
 //!
 //!   build_cost [options] -- <command> <argument>...
 //!
-//!   --limit=<bytes>     fail when all processes together reach this much
-//!                       (default 12000000000; 0: no limit)
+//!   --limit=<bytes>     fail when all processes together, without the tests,
+//!                       reach this much (default 12000000000; 0: no limit)
 //!   --build=<name>      the build's name in its record
 //!   --commit=<sha>      the commit in its record
 //!   --history=<file>    add the record to this file, one line of JSON
@@ -19,6 +20,11 @@
 //! - memory: on Linux the pages of each process that are in memory, those of the
 //!   files that it has mapped with them, and what is swapped out; on macOS its
 //!   footprint. The sum of all processes at one moment, never of their peaks.
+//! - the tests' memory: that of the test launcher (tools/test_launcher/) and of
+//!   what it starts. It says how many tests ran beside each other, which large
+//!   ones among them, and on how many cores: nothing of the compiler. The limit
+//!   is not for it. Thirty processes of one program have its file in memory once,
+//!   so its pages count once.
 //! - instructions and cycles: user space. On Linux from counters that every
 //!   process of the build is born with, so none is missed. On macOS from each
 //!   process, as last seen.
@@ -67,11 +73,15 @@ pub const Record = struct {
     /// 0 where the system counts none.
     instructions: u64 = 0,
     cycles: u64 = 0,
-    /// All processes at the moment when they held the most.
+    /// All processes but the tests at the moment when they held the most.
     memory: u64,
     largest: []const u8 = "",
     /// The largest process's own peak.
     largest_memory: u64 = 0,
+    /// The same of the tests that ran. Before December 2026 `memory` had them.
+    tests_memory: u64 = 0,
+    largest_test: []const u8 = "",
+    largest_test_memory: u64 = 0,
 };
 
 pub const system_name = @tagName(builtin.cpu.arch) ++ "-" ++ @tagName(builtin.os.tag);
@@ -103,8 +113,9 @@ fn gigabytes(bytes: u64) f64 {
 }
 
 /// What a process of a build is, by its command line: the compiler with what it
-/// makes, a C file, a linker, or the program's name. `response`: the text of the
-/// file that the compiler takes its arguments from (`@file`).
+/// makes ("zig test tests": it makes the test program `tests`, which runs under its
+/// own name), a C file, a linker, or the program's name. `response`: the text of
+/// the file that the compiler takes its arguments from (`@file`).
 pub fn describe(arena: Allocator, argv: []const []const u8, response: ?[]const u8) ![]const u8 {
     if (argv.len == 0) return "?";
     const program = std.fs.path.basename(argv[0]);
@@ -112,11 +123,11 @@ pub fn describe(arena: Allocator, argv: []const []const u8, response: ?[]const u
     const verb = argv[1];
     for ([_][]const u8{ "build-exe", "build-lib", "build-obj", "test" }) |kind| if (std.mem.eql(u8, verb, kind)) {
         const name = argumentAfter(argv, response, "--name") orelse "";
-        if (name.len > 0 and !std.mem.eql(u8, name, "test")) return std.fmt.allocPrint(arena, "{s} {s}", .{ kind, name });
+        if (name.len > 0 and !std.mem.eql(u8, name, "test")) return std.fmt.allocPrint(arena, "zig {s} {s}", .{ kind, name });
         // A suite inside a source file has that file for its name, no other, and a part of
         // a program that LLVM gets by itself (tools/llvm_parts) its object.
-        const root = argumentWith(argv, response, "-Mroot=") orelse argumentWith(argv, response, "-femit-bin=") orelse return kind;
-        return std.fmt.allocPrint(arena, "{s} {s}", .{ kind, fromRepository(root) });
+        const root = argumentWith(argv, response, "-Mroot=") orelse argumentWith(argv, response, "-femit-bin=") orelse return std.fmt.allocPrint(arena, "zig {s}", .{kind});
+        return std.fmt.allocPrint(arena, "zig {s} {s}", .{ kind, fromRepository(root) });
     };
     for ([_][]const u8{ "ld.lld", "ld64.lld", "lld-link", "wasm-ld" }) |linker| if (std.mem.eql(u8, verb, linker)) {
         return std.fmt.allocPrint(arena, "{s} {s}", .{ linker, std.fs.path.basename(argumentAfter(argv, response, "-o") orelse "") });
@@ -187,11 +198,36 @@ fn fromRepository(path: []const u8) []const u8 {
     return std.fs.path.basename(path);
 }
 
+/// The program that starts the tests (tools/test_launcher/).
+const launcher_name = "test_launcher";
+
+/// What one running test holds: memory of its own, and the pages of the program's file.
+const Test = struct { program: []const u8, own: u64, file: u64 };
+
+/// What the tests hold together. The pages of a file are in memory once, for all
+/// processes that have it mapped: as many as the one has that has the most.
+fn heldByTests(tests: []const Test) u64 {
+    var sum: u64 = 0;
+    for (tests, 0..) |t, i| {
+        sum += t.own;
+        var most = t.file;
+        for (tests, 0..) |other, j| {
+            if (j == i or !std.mem.eql(u8, other.program, t.program)) continue;
+            // The first of a program answers for all of them.
+            if (j < i) break;
+            most = @max(most, other.file);
+        } else sum += most;
+    }
+    return sum;
+}
+
 /// One process of the build, as it was last seen.
 const Seen = struct {
     pid: i32,
     start: u64,
     name: []const u8 = "?",
+    /// The test launcher, or what it started.
+    is_test: bool = false,
     /// How often its command line was read: it is another one after an exec.
     named: u8 = 0,
     peak: u64 = 0,
@@ -206,9 +242,15 @@ const Watch = struct {
     io: Io,
     root: i32,
     processes: std.ArrayList(Seen) = .empty,
+    /// The build's own: all but the tests.
     memory: u64 = 0,
     /// The processes at that moment, the largest first.
     at_peak: std.ArrayList(Part) = .empty,
+    /// What the tests held at that moment.
+    beside: u64 = 0,
+    /// The most that the tests held, at a moment of their own, and the largest of them then.
+    tests_memory: u64 = 0,
+    tests_at_peak: std.ArrayList(Part) = .empty,
 
     const Part = struct { name: []const u8, memory: u64 };
     /// The looks at a process in which its command line may still change.
@@ -224,6 +266,10 @@ const Watch = struct {
         const n = proc.members(.{ .root = self.root }, &pids);
         var parts: std.ArrayList(Part) = .empty;
         var together: u64 = 0;
+        var tests: std.ArrayList(Test) = .empty;
+        var tests_parts: std.ArrayList(Part) = .empty;
+        // A process stands after the one that started it.
+        var started_by_launcher: std.AutoHashMapUnmanaged(i32, void) = .empty;
         for (pids[0..n]) |pid| {
             const usage = proc.usageOf(pid) orelse continue;
             const seen = try self.find(pid, usage.start_abs);
@@ -233,23 +279,45 @@ const Watch = struct {
                     if (!std.mem.eql(u8, name, seen.name)) seen.name = try self.arena.dupe(u8, name);
                 } else |_| {}
             }
+            if (std.mem.eql(u8, seen.name, launcher_name) and !started_by_launcher.contains(pid)) {
+                var below: [proc.max_processes]i32 = undefined;
+                for (below[0..proc.members(.{ .root = pid }, &below)]) |one| try started_by_launcher.put(scratch, one, {});
+            }
+            seen.is_test = started_by_launcher.contains(pid);
             const memory = memoryOf(usage);
-            seen.peak = @max(seen.peak, memory, usage.peak_lifetime);
+            const own = @min(memory, usage.footprint);
+            seen.peak = @max(seen.peak, if (seen.is_test) own else memory, usage.peak_lifetime);
             seen.cpu_ns = @max(seen.cpu_ns, usage.cpu_ns);
             seen.instructions = @max(seen.instructions, usage.instructions);
             seen.cycles = @max(seen.cycles, usage.cycles);
+            if (seen.is_test) {
+                try tests.append(scratch, .{ .program = seen.name, .own = own, .file = memory - own });
+                try tests_parts.append(scratch, .{ .name = seen.name, .memory = own });
+                continue;
+            }
             together += memory;
             try parts.append(scratch, .{ .name = seen.name, .memory = memory });
         }
+        const by_tests = heldByTests(tests.items);
+        if (by_tests > self.tests_memory) {
+            self.tests_memory = by_tests;
+            try self.keep(&self.tests_at_peak, tests_parts.items);
+        }
         if (together <= self.memory) return;
         self.memory = together;
-        std.mem.sort(Part, parts.items, {}, struct {
+        self.beside = by_tests;
+        try self.keep(&self.at_peak, parts.items);
+    }
+
+    /// `parts`, the largest first, in place of what `list` had.
+    fn keep(self: *Watch, list: *std.ArrayList(Part), parts: []Part) !void {
+        std.mem.sort(Part, parts, {}, struct {
             fn larger(_: void, a: Part, b: Part) bool {
                 return a.memory > b.memory;
             }
         }.larger);
-        self.at_peak.clearRetainingCapacity();
-        try self.at_peak.appendSlice(self.arena, parts.items);
+        list.clearRetainingCapacity();
+        try list.appendSlice(self.arena, parts);
     }
 
     fn find(self: *Watch, pid: i32, start: u64) !*Seen {
@@ -280,9 +348,10 @@ const Watch = struct {
         return sum;
     }
 
-    fn largest(self: *const Watch) ?*const Seen {
+    /// The process that held the most by itself: of the tests, or of the others.
+    fn largest(self: *const Watch, of_tests: bool) ?*const Seen {
         var found: ?*const Seen = null;
-        for (self.processes.items) |*p| if (found == null or p.peak > found.?.peak) {
+        for (self.processes.items) |*p| if (p.is_test == of_tests and (found == null or p.peak > found.?.peak)) {
             found = p;
         };
         return found;
@@ -384,7 +453,8 @@ fn recordOf(arena: Allocator, outcome: *const Outcome, argv: []const []const u8,
     }
     const day = (std.time.epoch.EpochSeconds{ .secs = @intCast(Io.Clock.real.now(io).toSeconds()) }).getEpochDay().calculateYearDay();
     const month = day.calculateMonthDay();
-    const largest = outcome.watch.largest();
+    const largest = outcome.watch.largest(false);
+    const largest_test = outcome.watch.largest(true);
     return .{
         .commit = commit,
         .date = try std.fmt.allocPrint(arena, "{d}-{d:0>2}-{d:0>2}", .{ day.year, month.month.numeric(), month.day_index + 1 }),
@@ -397,6 +467,9 @@ fn recordOf(arena: Allocator, outcome: *const Outcome, argv: []const []const u8,
         .memory = outcome.watch.memory,
         .largest = if (largest) |p| p.name else "",
         .largest_memory = if (largest) |p| p.peak else 0,
+        .tests_memory = outcome.watch.tests_memory,
+        .largest_test = if (largest_test) |p| p.name else "",
+        .largest_test_memory = if (largest_test) |p| p.peak else 0,
     };
 }
 
@@ -473,7 +546,7 @@ fn valueOf(argument: []const u8, flag: []const u8) ?[]const u8 {
 fn report(arena: Allocator, outcome: *const Outcome, record: Record, seen: f64) !void {
     var text: std.Io.Writer.Allocating = .init(arena);
     const w = &text.writer;
-    try w.print("build_cost: {s}{s}{d:.2} GB held by all processes at once; {d:.1} billion instructions, {d:.1} billion cycles; {d} s; {d} processes, {d:.1} % of the CPU time seen\n", .{
+    try w.print("build_cost: {s}{s}{d:.2} GB held at once by all processes but tests; {d:.1} billion instructions, {d:.1} billion cycles; {d} s; {d} processes, {d:.1} % of the CPU time seen\n", .{
         record.build,
         if (record.build.len > 0) ": " else "",
         gigabytes(record.memory),
@@ -483,10 +556,21 @@ fn report(arena: Allocator, outcome: *const Outcome, record: Record, seen: f64) 
         outcome.watch.processes.items.len,
         100 * seen,
     });
+    const watch = &outcome.watch;
     try w.writeAll("  at that moment:");
-    for (outcome.watch.at_peak.items[0..@min(5, outcome.watch.at_peak.items.len)], 0..) |part, i| try w.print("{s} {s} {d:.2}", .{ if (i > 0) "," else "", part.name, gigabytes(part.memory) });
+    try writeParts(w, watch.at_peak.items);
     try w.print("\n  the largest process: {s}, {d:.2} GB\n", .{ record.largest, gigabytes(record.largest_memory) });
+    if (watch.tests_memory > 0) {
+        try w.print("  tests that ran beside it, for which the limit is not: {d:.2} GB at that moment, {d:.2} GB at their most:", .{ gigabytes(watch.beside), gigabytes(watch.tests_memory) });
+        try writeParts(w, watch.tests_at_peak.items);
+        try w.print("\n  the largest of them: {s}, {d:.2} GB\n", .{ record.largest_test, gigabytes(record.largest_test_memory) });
+    }
     std.debug.print("{s}", .{text.written()});
+}
+
+/// The five largest.
+fn writeParts(w: *std.Io.Writer, parts: []const Watch.Part) !void {
+    for (parts[0..@min(5, parts.len)], 0..) |part, i| try w.print("{s} {s} {d:.2}", .{ if (i > 0) "," else "", part.name, gigabytes(part.memory) });
 }
 
 /// The record at the end of the history file, which is made if there is none.
@@ -513,10 +597,13 @@ test "describe: a compile by its program's name, from the command line or its ar
     const response =
         \\"-cflags" "--" "/home/x/crane/a.c" "--dep" "dom" "-Mroot=/home/x/crane/tools/crane.zig" "--name" "crane" "--listen=-"
     ;
-    try testing.expectEqualStrings("build-exe crane", try describe(arena, &.{ "/opt/zig-0.17.1/bin/zig", "build-exe", "@/home/x/cache/args/fe8a" }, response));
-    try testing.expectEqualStrings("test src/dom/root.zig", try describe(arena, &.{ "zig", "test", "-Mroot=/home/x/crane/src/dom/root.zig", "--name", "test" }, null));
-    try testing.expectEqualStrings("build-exe snapshot_generator", try describe(arena, &.{ "zig", "build-exe", "--name", "snapshot_generator" }, null));
-    try testing.expectEqualStrings("build-obj crane-2.o", try describe(arena, &.{ "zig", "build-obj", "/home/x/cache/o/12/part1.bc", "-femit-bin=/home/x/cache/o/13/crane-2.o", "-fstrip" }, null));
+    try testing.expectEqualStrings("zig build-exe crane", try describe(arena, &.{ "/opt/zig-0.17.1/bin/zig", "build-exe", "@/home/x/cache/args/fe8a" }, response));
+    try testing.expectEqualStrings("zig test src/dom/root.zig", try describe(arena, &.{ "zig", "test", "-Mroot=/home/x/crane/src/dom/root.zig", "--name", "test" }, null));
+    // The compiler with a test program is not that program, which runs under its own name.
+    try testing.expectEqualStrings("zig test tests", try describe(arena, &.{ "zig", "test", "--name", "tests" }, null));
+    try testing.expectEqualStrings("tests", try describe(arena, &.{ "/home/x/cache/o/12/tests", "--listen=-" }, null));
+    try testing.expectEqualStrings("zig build-exe snapshot_generator", try describe(arena, &.{ "zig", "build-exe", "--name", "snapshot_generator" }, null));
+    try testing.expectEqualStrings("zig build-obj crane-2.o", try describe(arena, &.{ "zig", "build-obj", "/home/x/cache/o/12/part1.bc", "-femit-bin=/home/x/cache/o/13/crane-2.o", "-fstrip" }, null));
     try testing.expectEqualStrings("ld.lld crane", try describe(arena, &.{ "zig", "ld.lld", "-O3", "-o", "/home/x/cache/o/12/crane" }, null));
     try testing.expectEqualStrings("clang sqlite3.c", try describe(arena, &.{ "zig", "clang", "-c", "/home/x/sqlite3.c", "-o", "x.o" }, null));
     try testing.expectEqualStrings("zig ar", try describe(arena, &.{ "/opt/zig", "ar", "x" }, null));
@@ -603,13 +690,57 @@ test "a build's processes: the memory of two grandchildren at one moment is one 
     try looked;
     try testing.expectEqual(@as(usize, 3), watch.processes.items.len);
     try testing.expect(watch.memory >= 2 * each and watch.memory < 3 * each);
-    const largest = watch.largest().?;
+    const largest = watch.largest(false).?;
     try testing.expect(largest.peak >= each and largest.peak < 2 * each);
     try testing.expectEqualStrings("build_cost_fixture", largest.name);
     // Later looks that find less leave the figure as it is.
     const most = watch.memory;
     try watch.look();
     try testing.expectEqual(most, watch.memory);
+}
+
+test "what the test launcher starts is not the build's: the limit is for the compiler, the linker and the C files (GitHub #2160)" {
+    if (!proc.supported) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // The same program under the launcher's name.
+    const launcher = try std.fmt.allocPrint(arena, ".zig-cache/tmp/{s}/test_launcher", .{&tmp.sub_path});
+    try Io.Dir.cwd().copyFile(fixture.path, Io.Dir.cwd(), launcher, testing.io, .{});
+    const each = 64 << 20;
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{ fixture.path, "beside", std.fmt.comptimePrint("{d}", .{each}), launcher }, .stdin = .pipe, .stdout = .pipe });
+    var watch: Watch = .{ .arena = arena, .io = testing.io, .root = child.id.? };
+    var said: [1]u8 = undefined;
+    const got = child.stdout.?.readStreaming(testing.io, &.{&said}) catch 0;
+    const looked = watch.look();
+    child.stdin.?.close(testing.io);
+    child.stdin = null;
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(testing.io));
+    try testing.expectEqual(@as(usize, 1), got);
+    try looked;
+    // One of three holds its memory for the build, and two for the tests.
+    try testing.expectEqual(@as(usize, 5), watch.processes.items.len);
+    try testing.expect(watch.memory >= each and watch.memory < 2 * each);
+    try testing.expect(watch.tests_memory >= 2 * each and watch.tests_memory < 3 * each);
+    try testing.expectEqual(watch.tests_memory, watch.beside);
+    try testing.expectEqualStrings("build_cost_fixture", watch.largest(false).?.name);
+    try testing.expectEqualStrings(launcher_name, watch.largest(true).?.name);
+    try testing.expect(watch.largest(true).?.peak < 2 * each);
+}
+
+test "the pages of a program's file count once for all of its processes, and what each has of its own every time" {
+    try testing.expectEqual(@as(u64, 0), heldByTests(&.{}));
+    const tests = [_]Test{
+        .{ .program = "tests", .own = 100, .file = 50 },
+        .{ .program = "tests-dom", .own = 10, .file = 7 },
+        .{ .program = "tests", .own = 200, .file = 60 },
+        .{ .program = "tests", .own = 1, .file = 40 },
+        .{ .program = "tests-dom", .own = 5, .file = 0 },
+    };
+    try testing.expectEqual(@as(u64, 100 + 200 + 1 + 60 + 10 + 5 + 7), heldByTests(&tests));
+    try testing.expectEqual(@as(u64, 150), heldByTests(tests[0..1]));
 }
 
 test "of a process its name is kept, and not its arguments" {

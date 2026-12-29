@@ -68,6 +68,7 @@ const navigable_container = @import("../navigable_container.zig");
 const frame_reads = @import("../frame_reads.zig");
 const container_sizes = @import("container_sizes.zig");
 const remembered_sizes = @import("remembered_sizes.zig");
+const scroll_snaps = @import("scroll_snaps.zig");
 const top_layer_mod = @import("../top_layer.zig");
 const svg_use_shadow = @import("../svg_use_shadow.zig");
 const view_transition_tree = @import("../view_transitions.zig");
@@ -204,6 +205,11 @@ const ActiveSheet = struct {
     layer_order: []u16,
     /// The layer an `@import ... layer(...)` put the whole sheet in.
     import_layer: ?u16,
+    /// Where it stands, for one that has an @scope with no prelude, which is
+    /// about the parent of the sheet's owner node (`beginScopes`): which node that
+    /// is, by its generation, which is no other's. 0 for any other sheet, and for
+    /// one with no owner node: that is about the root of its tree.
+    place: u64,
     /// What `contents` say of themselves (`Contents.facts`): they may be freed when
     /// the next build asks it of this one, where the sheet was edited since.
     facts: Contents.Facts,
@@ -937,6 +943,8 @@ pub const StyleEngine = struct {
         /// How large the document's elements were that remember it, from the first
         /// declaration on that asks for it. Owned.
         remembered: ?*remembered_sizes.RememberedSizes = null,
+        /// Which of the document's elements snap when they are scrolled, and which they snap to, from the first declaration on that has one snap. Owned.
+        snaps: ?*scroll_snaps.ScrollSnaps = null,
         /// The texts of counters, quotation marks and list items' numbers, from the
         /// first that a layout of the document asked for on (generated_text.zig).
         generated_text: ?*generated_text.GeneratedText = null,
@@ -1110,6 +1118,7 @@ pub const StyleEngine = struct {
             }
             if (self.containers) |containers| containers.destroy(allocator);
             if (self.remembered) |sizes| sizes.destroy();
+            if (self.snaps) |snaps| snaps.destroy();
             if (self.generated_text) |texts| texts.destroy();
             if (self.font_figures) |*known| known.deinit(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
@@ -1379,17 +1388,12 @@ pub const StyleEngine = struct {
         // the whole document's.
         if (!(if (active.sheets_version == self.sheets_version) self.contentsFresh(active) else active.contentsCurrent())) return null;
         const features = try self.allocator.create(invalidation.Features);
-        features.* = .{ .allocator = self.allocator };
-        errdefer {
-            features.deinit();
-            self.allocator.destroy(features);
-        }
+        errdefer self.allocator.destroy(features);
         // The user agent's sheets. The dynamic view transition sheet styles
         // the document element's ::view-transition-* pseudo-elements by
         // view-transition-name and view-transition-class, no attribute.
-        if (ua_sheet.get()) |ua| for (ua.all()) |contents| {
-            try features.addContents(contents);
-        };
+        features.* = if (try ua_sheet.features()) |asked| try .begin(self.allocator, asked) else .{ .allocator = self.allocator };
+        errdefer features.deinit();
         // (A component's sheet is in the tree of each, and many sheets may have one index: text_sheets.zig.)
         rare.invalidation.gathering +%= 1;
         const gathering = rare.invalidation.gathering;
@@ -2701,6 +2705,16 @@ pub const StyleEngine = struct {
         @import("../update_the_rendering.zig").watchStyle(document);
     }
 
+    /// A declaration reached this document by which a scroll container snaps: from now on who asks where something is, or how far it is scrolled, is told after
+    /// what its layout may have scrolled (html.scroll_snap).
+    fn noteScrollSnaps(self: *StyleEngine, document: *runtime.Instance) void {
+        const rare = self.ensureRare() catch return;
+        if (rare.snaps != null) return;
+        const counts = @import("../refcount.zig").documentCounts(document) orelse return;
+        rare.snaps = scroll_snaps.ScrollSnaps.create(self.allocator) catch return;
+        counts.may_snap = true;
+    }
+
     /// `record` is a sheet of this document, or one of its sheets with other rules: what one of them says that only an update of the rendering finds.
     fn sheetJoins(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) void {
         self.noteSaid(document, record.says(self.notYetSaid()));
@@ -2708,14 +2722,15 @@ pub const StyleEngine = struct {
 
     /// What only an update of the rendering finds of a declaration, as long as none of the document's has said it.
     fn notYetSaid(self: *const StyleEngine) Says {
-        const rare = self.rare orelse return .{ .animates = true, .remembers = true };
-        return .{ .animates = !rare.animations.declares, .remembers = rare.remembered == null };
+        const rare = self.rare orelse return .{ .animates = true, .remembers = true, .snaps = true };
+        return .{ .animates = !rare.animations.declares, .remembers = rare.remembered == null, .snaps = rare.snaps == null };
     }
 
     /// A declaration of `document`, whose engine this is, said so.
     fn noteSaid(self: *StyleEngine, document: *runtime.Instance, said: Says) callconv(hot) void {
         if (said.animates) self.noteAnimationDeclaration(document);
         if (said.remembers) self.noteRememberedSizes(document);
+        if (said.snaps) self.noteScrollSnaps(document);
     }
 
     fn noteAnimationNames(self: *StyleEngine, style: *const ComputedStyle) void {
@@ -2874,6 +2889,11 @@ pub const StyleEngine = struct {
                 changed.append(self.allocator, contents) catch return false;
             }
             if (document_tree and (!std.mem.eql(u16, after.layer_order, before.layer_order) or after.import_layer != before.import_layer)) return false;
+            // (It was moved, and is another element's now: `moveBefore()`.)
+            if (after.place != before.place) {
+                if (!localRules(after.contents)) return false;
+                changed.append(self.allocator, after.contents) catch return false;
+            }
         }
         for (new, is_old) |*after, which| {
             if (which != none) continue;
@@ -2936,12 +2956,12 @@ pub const StyleEngine = struct {
         return true;
     }
 
-    /// Whether the rules of `now` are those of `was`, in the same layers: the same sheet as it was, or another of the same text (`text_sheets`), which
-    /// reads the same rules. (`was`'s are there still, where its sheet has not been written to since: so no others have their address.)
+    /// Whether the rules of `now` are those of `was`, in the same layers and about the same element where that goes by the sheet's place: the same sheet as it
+    /// was, or another of the same text (`text_sheets`), which reads the same rules. (`was`'s are there still, where its sheet has not been written to since: so no others have their address.)
     fn meansSame(was: *const ActiveSheet, now: *const ActiveSheet) bool {
         if (sameSheet(was, now)) return true;
         return was.contents == now.contents and was.record.contents_version == was.contents_version and
-            was.import_layer == now.import_layer and std.mem.eql(u16, was.layer_order, now.layer_order);
+            was.import_layer == now.import_layer and was.place == now.place and std.mem.eql(u16, was.layer_order, now.layer_order);
     }
 
     /// Whether an added or removed sheet's rules reach no style beyond what
@@ -2972,7 +2992,7 @@ pub const StyleEngine = struct {
             const index = sheetIndex(old, after.record) orelse continue;
             if (index < next) return false;
             next = index + 1;
-            if (after.import_layer != old[index].import_layer or !std.mem.eql(u16, after.layer_order, old[index].layer_order)) return false;
+            if (after.import_layer != old[index].import_layer or after.place != old[index].place or !std.mem.eql(u16, after.layer_order, old[index].layer_order)) return false;
         }
         return true;
     }
@@ -3003,7 +3023,7 @@ pub const StyleEngine = struct {
 
     fn sameSheet(a: *const ActiveSheet, b: *const ActiveSheet) bool {
         return a.record == b.record and a.contents == b.contents and a.contents_version == b.contents_version and
-            a.import_layer == b.import_layer and std.mem.eql(u16, a.layer_order, b.layer_order);
+            a.import_layer == b.import_layer and a.place == b.place and std.mem.eql(u16, a.layer_order, b.layer_order);
     }
 
     /// CSSOM 6.2's final CSS style sheets of the document and of each shadow tree
@@ -3153,6 +3173,7 @@ pub const StyleEngine = struct {
                 .order_base = @as(u32, @intCast(index + 1)) << 20,
                 .layer_order = map,
                 .import_layer = if (p.import_layer_node) |n| layers.nodes.items[n].rank else null,
+                .place = scopedPlaceOf(p.record, p.contents),
                 .facts = p.contents.facts(),
                 .use = .uncounted,
             });
@@ -3882,9 +3903,7 @@ fn beginScopes(res: *Resolution, contents: *const Contents, active_sheet: ?*cons
     try res.scope_spans.appendNTimes(res.allocator, null, contents.scopes.items.len);
     res.implicit_root = null;
     const sheet = active_sheet orelse return;
-    var record = sheet.record;
-    while (record.parentSheet()) |parent| record = parent;
-    if (record.owner_node) |owner| {
+    if (ownerOf(sheet.record)) |owner| {
         const owner_node = instance_bridge.getNodeBase(owner) orelse return;
         const parent = owner_node.parent_node orelse return;
         res.implicit_root = treeScopeRoot(parent);
@@ -3893,6 +3912,21 @@ fn beginScopes(res: *Resolution, contents: *const Contents, active_sheet: ?*cons
     var root = tree_node;
     while (root.parent_node) |p| root = p;
     res.implicit_root = treeScopeRoot(root);
+}
+
+/// The owner node of `record`, or of the sheet that its @imports begin at.
+fn ownerOf(record: *SheetRecord) ?*runtime.Instance {
+    var first = record;
+    while (first.parentSheet()) |parent| first = parent;
+    return first.owner_node;
+}
+
+/// `ActiveSheet.place` of `contents`, those of `record`.
+fn scopedPlaceOf(record: *SheetRecord, contents: *const Contents) u64 {
+    if (!contents.isScopedByPlace()) return 0;
+    const owner_node = instance_bridge.getNodeBase(ownerOf(record) orelse return 0) orelse return 0;
+    const parent = owner_node.parent_node orelse return 0;
+    return if (instanceOf(parent)) |instance| runtime.SlabAllocator.generationOf(instance) else @intFromPtr(parent);
 }
 
 /// `node` as a scoping root: an element; for a shadow root, its host,
@@ -10822,7 +10856,7 @@ pub fn reparseInline(element: *runtime.Instance, state: *ElementStyle, value: []
 /// engine to tell: a parsed inline block that declares a transition or
 /// an animation opens the gate, and one that has a size remembered says so.
 fn noteParsedAnimations(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock) void {
-    noteElementSaid(element, sheet_says.ofBlock(block, .{ .animates = true, .remembers = true }));
+    noteElementSaid(element, sheet_says.ofBlock(block, .{ .animates = true, .remembers = true, .snaps = true }));
 }
 
 /// `StyleEngine.noteSaid` for the style attribute of `element`.
@@ -11035,6 +11069,19 @@ pub fn rememberSizes(document: *runtime.Instance) ?*remembered_sizes.RememberedS
     return rememberedSizes(document);
 }
 
+/// What in `document` snaps when it is scrolled (scroll_snaps.zig); null where nothing in it says so.
+pub fn scrollSnaps(document: *runtime.Instance) ?*scroll_snaps.ScrollSnaps {
+    const engine = hooks.engineOf(document) orelse return null;
+    return if (engine.rare) |rare| rare.snaps else null;
+}
+
+/// `scrollSnaps` for a style of `document` that its layout reads, by which an element snaps. Null where the document has no engine, or there is no memory for it.
+pub fn keepScrollSnaps(document: *runtime.Instance) ?*scroll_snaps.ScrollSnaps {
+    const engine = hooks.engineOf(document) orelse return null;
+    engine.noteScrollSnaps(document);
+    return scrollSnaps(document);
+}
+
 /// What of `open` a rule of one of the sheets of `active` says.
 fn activeSays(active: *const Active, open: Says) Says {
     var found: Says = .{};
@@ -11152,7 +11199,7 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
     if (open.isNone()) return;
     const block = if (state.inline_block) |*b| b else return;
     if (!block.kind.animated) {
-        if (builtin.mode == .debug and !sheet_says.ofBlock(block, .{ .animates = true, .remembers = true }).isNone()) invariant.fail(@src(), "a block with a declaration that animates, or has a size remembered, does not say so");
+        if (builtin.mode == .debug and !sheet_says.ofBlock(block, .{ .animates = true, .remembers = true, .snaps = true }).isNone()) invariant.fail(@src(), "a block with a declaration that animates, snaps or has a size remembered does not say so");
         return;
     }
     const document = write.document.registeredInstance() orelse return;
@@ -11163,8 +11210,8 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
 /// `element`'s, is what the steps of a changed style attribute read in its
 /// `text`, asked where the text is made.
 pub fn checkInlineText(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock, text: []const u8) void {
-    const asked: Says = .{ .animates = true, .remembers = true };
-    if (!sheet_says.ofBlock(block, asked).without(css.block_text.says(text, asked)).isNone()) invariant.fail(@src(), "a style attribute's declarations animate, or have a size remembered, and its text does not say so");
+    const asked: Says = .{ .animates = true, .remembers = true, .snaps = true };
+    if (!sheet_says.ofBlock(block, asked).without(css.block_text.says(text, asked)).isNone()) invariant.fail(@src(), "a style attribute's declarations animate, snap or have a size remembered, and its text does not say so");
     if (resource_loading.namesResource(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text names a resource that its declarations do not");
 }
 
@@ -11227,7 +11274,7 @@ pub fn textReplaced(node: *NodeBase, old: *const NodeBase, document: *NodeBase) 
 /// opens its node document's gate, and one that may have a size remembered says
 /// so. One scan, of style attribute values only.
 fn styleAttributeChanged(element: *runtime.Instance, value: ?[]const u8) void {
-    noteElementSaid(element, css.block_text.says(value orelse return, .{ .animates = true, .remembers = true }));
+    noteElementSaid(element, css.block_text.says(value orelse return, .{ .animates = true, .remembers = true, .snaps = true }));
 }
 
 /// The generation a style read keys its cached styles on: the engine's,

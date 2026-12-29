@@ -63,8 +63,9 @@ const log = std.log.scoped(.devtools);
 /// What the devtools thread hears about a Browser's tabs.
 pub const TargetEvent = union(enum) {
     /// `has_opener`: it can reach who opened it, as `window.opener`. `held`: it waits
-    /// until the remote end releases it.
-    tab_created: struct { tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool = false },
+    /// until the remote end releases it. `behind`: OWNED with a reference each, the links of the page halves whose thread has opened it, which
+    /// wait for this to be heard as `navigated.held` do.
+    tab_created: struct { tab: host_bridge.TabId, opened_by: ?host_bridge.OpenedBy, has_opener: bool, held: bool = false, behind: []*SessionLink = &.{} },
     tab_destroyed: struct { tab: host_bridge.TabId },
     /// A navigable's URL changed (a commit, or a same-document navigation):
     /// the devtools thread updates the target whose tab it is
@@ -124,7 +125,8 @@ pub const TargetEvent = union(enum) {
             .download => |change| change.destroy(),
             .process_gone => |remote| remote.release(),
             .crashed => |keep| if (keep) |k| k.destroy(),
-            .tab_created, .tab_destroyed, .tab_made, .run_if_waiting, .dialog_opening, .dialog_closed => {},
+            .tab_created => |e| BrowserSide.letGo(allocator, e.behind),
+            .tab_destroyed, .tab_made, .run_if_waiting, .dialog_opening, .dialog_closed => {},
         }
     }
 };
@@ -523,6 +525,7 @@ pub const BrowserSide = struct {
                 .opened_by = created.opened_by,
                 .has_opener = created.opener != null,
                 .held = created.held,
+                .behind = if (created.opened_by != null) self.holdForOpened() else &.{},
             } }),
             .tab_destroyed => |destroyed| {
                 log_domain.tabGone(self, destroyed.tab);
@@ -668,7 +671,27 @@ pub const BrowserSide = struct {
         };
     }
 
-    /// `held` (`holdForWorkers`), taken.
+    /// A page has opened a tab: the links of this thread's page halves, held. What a page says next reaches a client behind the news of the
+    /// tab, which the devtools thread tells (GitHub #2137). None in a page's process, for which the browser's does it (remote_renderer.zig).
+    /// OWNED (`letGo`).
+    fn holdForOpened(self: *BrowserSide) []*SessionLink {
+        var links: std.ArrayListUnmanaged(*SessionLink) = .empty;
+        for (self.sessions.items) |session| {
+            if (session.link.away != null) continue;
+            links.append(self.allocator, session.link) catch break;
+            session.link.retain().hold();
+        }
+        return links.toOwnedSlice(self.allocator) catch {
+            for (links.items) |link| {
+                link.letGo();
+                link.release();
+            }
+            links.deinit(self.allocator);
+            return &.{};
+        };
+    }
+
+    /// `held` (`holdForWorkers`, `holdForOpened`), taken.
     pub fn letGo(allocator: Allocator, held: []*SessionLink) void {
         for (held) |link| {
             link.letGo();

@@ -2,7 +2,7 @@
 # Do not hand-edit, and do not run from it: the worklist holds these files too.
 # It is the gate's index of which worklist files are crashtests (MANIFEST.json
 # items.crashtest), judged by the crashtest rule (tools/wpt_progress.py gate_status).
-# 1463 sources, 1463 test URLs
+# 1465 sources, 1465 test URLs
 FileAPI/blob/Blob-stream-byob-crash.html
 FileAPI/blob/Blob-stream-sync-xhr-crash.html
 accessibility/crashtests/activedescendant-crash.html
@@ -645,6 +645,8 @@ css/css-properties-values-api/crashtests/initial-in-audio-crash.html
 css/css-properties-values-api/crashtests/transition-to-none-crash-001.html
 css/css-properties-values-api/crashtests/transition-to-none-crash-002.html
 css/css-properties-values-api/registered-property-parse-crash.html
+css/css-scroll-snap/crashtests/fractional-covering-area-crash.html
+css/css-scroll-snap/scroll-snap-stop-dynamic-crash.html
 css/css-shapes/crashtests/shape-outside-extreme-percent.html
 css/css-shapes/shape-outside-infinite-crash.html
 css/css-shapes/shape-outside/supported-shapes/circle/shape-outside-circle-integer-overflow-crash.html

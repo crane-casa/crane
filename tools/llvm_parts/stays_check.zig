@@ -5,6 +5,9 @@
 //! It asks this program for both, as the build does: once with `--stay` and once without,
 //! each of the latter with a cache of its own.
 //!
+//! And whether a program that the compiler has in its cache already comes out the same, down to
+//! the paths in its debug information.
+//!
 //! Where the compiler makes the machine code of a Debug program itself, the one that stays patches
 //! the program too (patched.zig). There the program is run after each edit, and one that was made
 //! from nothing: both have to say the same. It is linked with two libraries of which it needs nothing.
@@ -49,7 +52,7 @@ const main_text =
     \\const other = @import("other.zig");
     \\const options = @import("options");
     \\pub fn main() void {
-    \\    std.debug.print("{s}\n", .{options.path});
+    \\    std.debug.print("{s}\n", .{options.path()});
     \\    const word = other.words[other.count() % other.words.len];
     \\    std.debug.print("{s} {d} {d}\n", .{ word, other.twice(u32, 21), other.least(&.{ 3, 1, 2 }) catch 0 });
     \\    std.debug.print("{s}\n", .{other.told(other.count())});
@@ -132,8 +135,8 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         try write(arena, io, work, "main.zig", edit.main);
         try write(arena, io, work, "other.zig", edit.other);
         const options = try makeOptions(arena, io, work, edit.options);
-        const stayed = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "stayed-{d}", .{number}), stay_in, edit.wrong);
-        const fresh = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "fresh-{d}", .{number}), null, edit.wrong);
+        const stayed = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "stayed-{d}", .{number}), .{ .stay_in = stay_in, .wrong = edit.wrong });
+        const fresh = try ask(arena, io, tool, work, options, argv, try std.fmt.allocPrint(arena, "fresh-{d}", .{number}), .{ .wrong = edit.wrong });
         for ([_]?Made{ stayed, fresh }, [_][]const u8{ "the compiler that stays", "one from nothing" }) |made, who| {
             if ((made == null) != edit.wrong) return try std.fmt.allocPrint(arena, "after \"{s}\" {s} {s}", .{ edit.said, who, if (edit.wrong) "found no error" else "found an error" });
         }
@@ -163,7 +166,42 @@ pub fn run(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: [
         try said.print(arena, "llvm_parts: {s}: {d} of {d} parts for LLVM\n", .{ edit.said, others, parts });
         try forget(arena, io, work, number);
     }
+    return twice(arena, io, tool, work, argv, said);
+}
+
+/// A command of the build is given again when it is told something else, and then the compiler has
+/// the program in its cache and writes no file for LLVM. The parts have to be the same all the
+/// same: two builds of one source are one program.
+fn twice(arena: Allocator, io: Io, tool: []const u8, work: []const u8, argv: []const []const u8, said: *std.ArrayList(u8)) !?[]const u8 {
+    const cache = try std.fs.path.join(arena, &.{ work, "again" });
+    // In the compiler's cache, as every file is that the build makes: its path there is in the
+    // debug information.
+    const options = try makeOptions(arena, io, cache, "one place");
+    const names = [_][]const u8{ "again-0", "again-1" };
+    for (names) |name| if (try ask(arena, io, tool, work, options, argv, name, .{ .cache = cache, .debug_info = true }) == null)
+        return "a program with debug information does not compile";
+    for (0..parts) |part| {
+        var texts: [names.len][]u8 = undefined;
+        for (&texts, names) |*text, name| {
+            text.* = try Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}/{s}/part{d}.bc", .{ work, name, part }), arena, .unlimited);
+            forgetBuiltin(text.*);
+        }
+        if (!std.mem.eql(u8, texts[0], texts[1])) return try std.fmt.allocPrint(arena, "part {d} of a program that the compiler has in its cache is another than it was: {s}/again-{{0,1}}/part{d}.bc", .{ part, work, part });
+    }
+    for ([_][]const u8{ "again", "again-0", "again-1" }) |name| try Io.Dir.cwd().deleteTree(io, try std.fs.path.join(arena, &.{ work, name }));
+    try said.print(arena, "llvm_parts: a program that the compiler has in its cache: 0 of {d} parts are others\n", .{parts});
     return null;
+}
+
+/// The directory of `builtin.zig` has a name that the compiler makes of the module's options, and of
+/// the address at which it knows the processor (Builtin.zig `hash`). On macOS that is another address
+/// each time that the compiler runs.
+fn forgetBuiltin(text: []u8) void {
+    var rest = text;
+    while (std.mem.indexOf(u8, rest, "/builtin.zig")) |at| : (rest = rest[at + 1 ..]) {
+        const digits = 2 * std.Build.Cache.bin_digest_len;
+        if (at >= digits and std.mem.indexOfNone(u8, rest[at - digits .. at], "0123456789abcdef") == null) @memset(rest[at - digits .. at], '0');
+    }
 }
 
 /// What the two made of one edit stays only when it is not right.
@@ -179,9 +217,10 @@ fn write(arena: Allocator, io: Io, work: []const u8, name: []const u8, text: []c
     try Io.Dir.rename(.cwd(), beside, .cwd(), path, io);
 }
 
-/// A module as the build makes one: its path says what is in it.
+/// A module as the build makes one: its path says what is in it. It has a function, because the parts
+/// name no file of which they have nothing.
 fn makeOptions(arena: Allocator, io: Io, work: []const u8, path: []const u8) ![]const u8 {
-    const text = try std.fmt.allocPrint(arena, "pub const path = \"{s}\";\n", .{path});
+    const text = try std.fmt.allocPrint(arena, "pub noinline fn path() []const u8 {{\n    return \"{s}\";\n}}\n", .{path});
     var sum: [std.Build.Cache.bin_digest_len]u8 = undefined;
     std.crypto.hash.Blake3.hash(text, &sum, .{});
     const directory = try std.fs.path.join(arena, &.{ work, "o", &std.Build.Cache.binToHex(sum) });
@@ -214,22 +253,32 @@ fn makeUnused(arena: Allocator, io: Io, work: []const u8, argv: []const []const 
 /// The parts' sums, and how many of them were written now.
 const Made = struct { sums: [parts][]const u8, made: usize };
 
+const Asked = struct {
+    /// Where the compiler that stays is; without, one begins from nothing.
+    stay_in: ?[]const u8 = null,
+    /// The program does not compile.
+    wrong: bool = false,
+    /// The compiler's own one, beside the parts, when nothing is said.
+    cache: ?[]const u8 = null,
+    debug_info: bool = false,
+};
+
 /// Null when the program did not compile. Says why, unless it is `wrong`. The parts are in the
 /// directory `name`.
-fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, stay_in: ?[]const u8, wrong: bool) !?Made {
+fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []const u8, argv: []const []const u8, name: []const u8, asked: Asked) !?Made {
     const out = try std.fs.path.join(arena, &.{ work, name });
     try Io.Dir.cwd().createDirPath(io, out);
     var command: std.ArrayList([]const u8) = .empty;
     try command.appendSlice(arena, &.{ tool, "--least=1" });
-    if (stay_in) |where| try command.append(arena, try std.mem.concat(arena, u8, &.{ "--stay=", where }));
+    if (asked.stay_in) |where| try command.append(arena, try std.mem.concat(arena, u8, &.{ "--stay=", where }));
     try command.append(arena, try std.fmt.allocPrint(arena, "--inputs={s}/inputs", .{out}));
     for (0..parts) |i| try command.appendSlice(arena, &.{
         try std.fmt.allocPrint(arena, "--part={s}/part{d}.bc", .{ out, i }),
         try std.fmt.allocPrint(arena, "--sum={s}/part{d}.sum", .{ out, i }),
     });
     // The one that stays is known by its arguments, so they are the same each time.
-    const cache = try std.fs.path.join(arena, &.{ if (stay_in != null) work else out, "cache" });
-    try command.appendSlice(arena, &.{ "--", argv[0], "build-exe", "-fstrip", "-Odebug", "-mcpu", cpu, "--dep", "options", try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), options, "--name", "stays", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
+    const cache = asked.cache orelse try std.fs.path.join(arena, &.{ if (asked.stay_in != null) work else out, "cache" });
+    try command.appendSlice(arena, &.{ "--", argv[0], "build-exe", if (asked.debug_info) "-fno-strip" else "-fstrip", "-Odebug", "-mcpu", cpu, "--dep", "options", try std.fmt.allocPrint(arena, "-Mroot={s}/main.zig", .{work}), options, "--name", "stays", "--cache-dir", cache, "--global-cache-dir", argv[2], "--build-root", work, "--zig-lib-dir", argv[1] });
     // A file of now, by the clock of the file system.
     const now = try std.fs.path.join(arena, &.{ out, "now" });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = now, .data = "" });
@@ -237,7 +286,7 @@ fn ask(arena: Allocator, io: Io, tool: []const u8, work: []const u8, options: []
     const ran = try std.process.run(arena, io, .{ .argv = command.items });
     if (ran.term != .exited) return error.ToolEnded;
     if (ran.term.exited != 0) {
-        if (!wrong) std.debug.print("{s}", .{ran.stderr});
+        if (!asked.wrong) std.debug.print("{s}", .{ran.stderr});
         return null;
     }
     var made: Made = .{ .sums = undefined, .made = 0 };

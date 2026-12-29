@@ -5529,7 +5529,7 @@ pub const MadeException = struct { instance: *runtime.Instance, wrapper: *v8.Val
 /// base through the DOMException-owned hook, src/dom/dom_exceptions.zig.
 pub fn makeException(isolate: *v8.Isolate, realm: runtime.Context, name: []const u8, message: []const u8) ?MadeException {
     const interfaces = @import("interfaces");
-    const context: *v8.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    const context: *v8.Context = @ptrCast(@alignCast(realm.engineContext() orelse return null));
     const instance = if (isQuotaExceededError(name)) derived: {
         const params = zig017ParamsOf(@typeInfo(@TypeOf(interfaces.QuotaExceededError.call_constructor)).@"fn");
         const Message = params[1].type.?;
@@ -6044,7 +6044,7 @@ pub fn instanceToV8InWorld(isolate: *v8.Isolate, instance: *runtime.Instance, wo
 /// relevantWrapper (lane nav2 C2's leak hunt; lane leaks1,
 /// tests/v8/window_realm_ended_null_ownership_test.zig).
 fn windowProxyOrNull(isolate: *v8.Isolate, window: *runtime.Instance) *v8.Value {
-    if (!window.ctx.hasEngine()) return borrowedNull(isolate);
+    if (window.ctx.engineContext() == null) return borrowedNull(isolate);
     const bound_global = @import("dom").window_globals.boundGlobal(window) orelse
         return borrowedNull(isolate);
     return @ptrCast(bound_global);
@@ -6068,7 +6068,7 @@ fn borrowedNull(isolate: *v8.Isolate) *v8.Value {
 /// `parent`, an event's `view` read in the world) - BORROWED from that realm's
 /// cache, or null as `windowProxyOrNull` answers it.
 fn worldWindowProxyOrNull(isolate: *v8.Isolate, window: *runtime.Instance, world: u32) *v8.Value {
-    if (!window.ctx.hasEngine()) return borrowedNull(isolate);
+    if (window.ctx.engineContext() == null) return borrowedNull(isolate);
     const realm = @import("protocol_worlds.zig").wrapperRealm(window.ctx, world) orelse return borrowedNull(isolate);
     const storage = realm.getV8WrapperCacheStorage() orelse return borrowedNull(isolate);
     const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
@@ -6080,7 +6080,7 @@ fn worldWindowProxyOrNull(isolate: *v8.Isolate, window: *runtime.Instance, world
 /// BORROWED from its record - or null when it has none of `isolate`'s.
 fn worldContext(isolate: *v8.Isolate, instance: *runtime.Instance, world: u32) ?*v8.Context {
     const relevant = instance.ctx;
-    if (relevant.engine_ctx == null) return null;
+    if (relevant.engineContext() == null) return null;
     if (@import("realm_entry.zig").agentOf(relevant) != isolate) return null;
     return @import("protocol_worlds.zig").wrapperContext(relevant, world);
 }
@@ -6091,7 +6091,7 @@ fn worldContext(isolate: *v8.Isolate, instance: *runtime.Instance, world: u32) ?
 /// to another agent).
 fn relevantContext(isolate: *v8.Isolate, instance: *runtime.Instance) ?*v8.Context {
     const realm = instance.ctx;
-    const engine_ctx = realm.engine_ctx orelse return null;
+    const engine_ctx = realm.engineContext() orelse return null;
     if (@import("realm_entry.zig").agentOf(realm) != isolate) return null;
     return @ptrCast(@alignCast(engine_ctx));
 }

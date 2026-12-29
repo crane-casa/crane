@@ -9,7 +9,8 @@
 //! Chrome; Firefox and Safari likewise coarsen less when isolated), so a
 //! sample's clock is not the noise. Nothing is cached (`no-store`): every
 //! launch starts from a fresh profile anyway, and a page load measures the
-//! network path every time.
+//! network path every time. No browser keeps a page that says so for going
+//! back; one asked for with `kept=1` says `no-cache` (suite.zig `Page.kept`).
 //!
 //! Routes:
 //!   GET  /<path>                a file under the root; a `.gz` or `.br` file
@@ -189,7 +190,7 @@ pub const Server = struct {
             defer self.gpa.free(json);
             return request.respond(json, .{ .extra_headers = comptime headers("application/json") });
         }
-        return self.serveFile(request, path);
+        return self.serveFile(request, path, queryInt(query, "kept") == 1);
     }
 
     /// `n` bytes of a repeating line of text, written in 64 KiB pieces.
@@ -211,7 +212,7 @@ pub const Server = struct {
         try body.end();
     }
 
-    fn serveFile(self: *Server, request: *std.http.Server.Request, path: []const u8) !void {
+    fn serveFile(self: *Server, request: *std.http.Server.Request, path: []const u8, kept: bool) !void {
         const rel = safeRelative(path) orelse return respondStatus(request, .not_found);
         const file_path = if (rel.len == 0 or rel[rel.len - 1] == '/') try std.fmt.allocPrint(self.gpa, "{s}index.html", .{rel}) else try self.gpa.dupe(u8, rel);
         defer self.gpa.free(file_path);
@@ -224,6 +225,9 @@ pub const Server = struct {
         const typed_path = if (coding != null) file_path[0 .. file_path.len - std.fs.path.extension(file_path).len] else file_path;
         var hs: [isolation.len + 2]std.http.Header = undefined;
         @memcpy(hs[0..isolation.len], &isolation);
+        if (kept) for (hs[0..isolation.len]) |*h| if (std.mem.eql(u8, h.name, "cache-control")) {
+            h.value = "no-cache";
+        };
         hs[isolation.len] = .{ .name = "content-type", .value = contentType(typed_path) };
         var count: usize = isolation.len + 1;
         if (coding) |c| {
@@ -397,6 +401,12 @@ test "the server: a file, isolation headers, loopback bytes, a mark, a 404" {
     try testing.expect(std.mem.indexOf(u8, page, "cross-origin-opener-policy: same-origin\r\n") != null);
     try testing.expect(std.mem.indexOf(u8, page, "content-type: text/html; charset=utf-8\r\n") != null);
     try testing.expect(std.mem.endsWith(u8, page, "<!doctype html><p>hi"));
+
+    // A browser may keep a page for going back that does not say no-store.
+    try testing.expect(std.mem.indexOf(u8, page, "cache-control: no-store\r\n") != null);
+    const kept = try fetchRaw(testing.allocator, server.port(), "GET /page.html?perf=t.0&kept=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    defer testing.allocator.free(kept);
+    try testing.expect(std.mem.indexOf(u8, kept, "cache-control: no-cache\r\n") != null and std.mem.indexOf(u8, kept, "no-store") == null);
 
     const bytes = try fetchRaw(testing.allocator, server.port(), "GET /__perf/bytes?n=100000 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
     defer testing.allocator.free(bytes);

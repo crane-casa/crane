@@ -1216,7 +1216,7 @@ pub const AsyncModuleLoader = struct {
 
     fn alive(self: *const AsyncModuleLoader) bool {
         return runtime.SlabAllocator.generationOf(self.owner) == self.owner_generation and
-            self.env.realm().engine_ctx != null;
+            self.env.realm().hasEngine();
     }
 
     pub fn destroy(self: *AsyncModuleLoader) void {

@@ -1465,6 +1465,13 @@ pub const Contents = struct {
         }
     };
 
+    /// Whether an @scope here has no prelude: what its rules match goes by where
+    /// the sheet's owner node stands (Cascade 6 3.5.4).
+    pub fn isScopedByPlace(self: *const Contents) bool {
+        for (self.scopes.items) |scope| if (scope.start == null) return true;
+        return false;
+    }
+
     pub fn facts(self: *Contents) Facts {
         if (self.known_facts) |known| return known;
         var container_styles = false;
@@ -2845,6 +2852,7 @@ test "@scope: its style rules are indexed with their scope, nested scopes chaine
     try testing.expectEqual(@as(?u32, null), contents.scopes.items[0].parent);
     try testing.expectEqual(@as(?u32, 0), contents.scopes.items[1].parent);
     try testing.expect(contents.scopes.items[2].start == null and contents.scopes.items[2].end == null);
+    try testing.expect(contents.isScopedByPlace());
     const expected = [_]?u32{ null, 0, 0, 1, 0, 2 };
     try testing.expectEqual(expected.len, contents.rules.items.len);
     for (expected, contents.rules.items) |scope, rule| try testing.expectEqual(scope, rule.scope);
