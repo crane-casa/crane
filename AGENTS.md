@@ -12,15 +12,17 @@ read before the first change there. "The user" marks his own words. What a progr
 1. **The specification first.** Load the whole algorithm from `specs/`, never fragments; implement it step by step, with numbered
    comments. A missing or six-month-old one is fetched first, as its own commit.
 2. **The best solution, never a vote** (the user: "stop following the browser majority. I want you to select the best solution"),
-   even against the spec. Read how Chrome, Firefox and Safari do it, and the research. A departure: a comment at the code, a row in
+   even against the spec. See how Chrome, Firefox and Safari do it (rule 6), and the research. A departure: a comment at the code, a row in
    docs/deviations.md, a ruling of the integrator ("main").
 3. **Crane is a browser of its own** (the user: "do fair comparisons and contrasts between ALL the ... major browsers"): what names
    one of the three names all three, each with its version and what it does, or "not asked".
 4. **What works stays**: nothing is removed because others lack it. No passing web test is given up without the user's word.
 5. **No invented paths**: every behaviour reaches the engine as in a browser, for hosts and tests too (the user: "We should never
    special case something").
-6. **Other engines' code** (the user: "you can reproduce this in Crane, just not directly copy/paste the original code"): copy only
-   from a BSD, MIT or Apache-2.0 file, its source cited; never LGPL, MPL or GPL.
+6. **Other engines' code** (the user: "you can reproduce this in Crane, just not directly copy/paste the original code"; never
+   opened, "only if the licence is prohibtive"): a file whose own header is LGPL, MPL, GPL, AGPL or no licence is never opened: ask
+   that browser from outside. A BSD, MIT or Apache-2.0 file may be followed or copied: file and licence cited, its notice in the same
+   change. A hand-in lists the foreign files read.
 7. **V8 is stock** (the user: "WE ARE USING THE STOCK v8"): never patched, no patch proposed.
 8. **Correct before fast.** Speed is counted in instructions; a change says what it costs. A row more than 3 % over main, in
    instructions or in the memory that Crane holds, is cleared only as docs/performance.md says.
