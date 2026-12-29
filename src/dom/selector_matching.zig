@@ -3616,6 +3616,7 @@ pub const StyleMatcher = struct {
             const is_document = candidate.node.node_type == DOCUMENT_NODE;
             const is_root = if (start) |list| blk: {
                 if (is_document) break :blk false;
+                work_counts.add(.scope_starts);
                 const outers = outer orelse break :blk self.matcher.matchesList(candidate, list);
                 for (outers) |o| {
                     // The candidate must be in that outer scope: an
