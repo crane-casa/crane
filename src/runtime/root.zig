@@ -46,6 +46,9 @@ pub const Method = @import("instance.zig").Method;
 pub const TypeId = @import("instance.zig").TypeId;
 pub const typeId = @import("instance.zig").typeId;
 pub const Ancestor = @import("instance.zig").Ancestor;
+pub const Ancestry = @import("instance.zig").Ancestry;
+pub const Level = @import("instance.zig").Level;
+pub const faultOf = @import("instance.zig").faultOf;
 pub const ancestorsOf = @import("instance.zig").ancestorsOf;
 pub const depthOf = @import("instance.zig").depthOf;
 

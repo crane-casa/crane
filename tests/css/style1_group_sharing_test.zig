@@ -223,6 +223,47 @@ const UrlResolver = struct {
     }
 };
 
+// The self-check of a Debug build goes over a list of the longhands (GitHub #2043): each that a style stores is in it, in its order.
+test "a value that is another one alone is the difference that the self-check names, for each longhand, and of two the first" {
+    const allocator = testing.allocator;
+    const one = try styleOf(allocator, null, "");
+    defer one.destroy();
+    var last: ?Longhand = null;
+    var named: usize = 0;
+    var observed: usize = 0;
+    for (std.enums.values(Longhand)) |l| {
+        if (l.logical() != null) continue;
+        errdefer std.debug.print("{s}\n", .{l.name()});
+        const other = try one.clone(allocator);
+        defer other.destroy();
+        try testing.expectEqual(@as(?Longhand, null), one.firstDifference(other));
+        try other.set(l, .{ .text = try css.style_values.SharedText.create(allocator, "another") });
+        try testing.expectEqual(@as(?Longhand, l), one.firstDifference(other));
+        // An observer is told of another keyword where a value is one, but where neither keyword is the resolved value (GitHub #2043: the
+        // width of a border that is not drawn is 0px).
+        if (one.get(l) == .keyword) {
+            const third = try one.clone(allocator);
+            defer third.destroy();
+            try third.set(l, .kw(if (one.get(l).keyword == .none) .auto else .none));
+            const was = try serialized(one, l);
+            defer allocator.free(was);
+            const now = try serialized(third, l);
+            defer allocator.free(now);
+            const told = !std.mem.eql(u8, was, now);
+            try testing.expectEqual(if (told) l else null, try one.firstObservableDifference(third, allocator));
+            observed += @intFromBool(told);
+        }
+        if (last) |before| {
+            try other.set(before, .{ .text = try css.style_values.SharedText.create(allocator, "another") });
+            try testing.expectEqual(@as(?Longhand, before), one.firstDifference(other));
+        }
+        last = l;
+        named += 1;
+    }
+    try testing.expectEqual(computed.groups.stored, named);
+    try testing.expect(observed > 200);
+}
+
 /// A child of `parent` whose block sets `background-image: url(./)`,
 /// resolved against `base` and fetched under `policy`.
 fn urlStyle(allocator: Allocator, parent: *const ComputedStyle, base: []const u8, policy: []const u8) !*ComputedStyle {

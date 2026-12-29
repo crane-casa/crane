@@ -129,19 +129,16 @@ test "a name two controls have, and a property that is not the collection's, is 
 const model =
     \\globalThis.html = 'http://www.w3.org/1999/xhtml';
     \\globalThis.names = ['a', 'b', 'c', 'd', 'A', 'none', 'n'.repeat(40), 'n'.repeat(300), 'é', '名', 'x:name', ''];
-    \\globalThis.has = (e, name) => name !== '' && (e.id === name || (e.namespaceURI === html && e.getAttributeNS(null, 'name') === name));
-    \\globalThis.wanted = (list, name, controls) => {
-    \\  const found = [...list].filter((e) => has(e, name));
-    \\  return controls && found.length > 1 ? found : found[0];
-    \\};
     \\globalThis.same = (value, want) => Array.isArray(want) ? value instanceof RadioNodeList && value.length === want.length && want.every((e, i) => value[i] === e) : value === want;
     \\globalThis.namesCheck = (lists, asked, when) => {
-    \\  for (const [what, list, controls] of lists) for (const name of asked) {
-    \\    const want = wanted(list, name, controls);
+    \\  // An element's id and name are read once, whatever lists it is in: nothing changes while the lists are asked.
+    \\  const read = new Map(), of = (e) => { let own = read.get(e); if (!own) read.set(e, own = [e.id, e.namespaceURI === html ? e.getAttributeNS(null, 'name') : null]); return own; };
+    \\  for (const [what, list, controls] of lists) { const all = [...list]; for (const name of asked) {
+    \\    const found = name === '' ? [] : all.filter((e) => of(e).includes(name)), want = controls && found.length > 1 ? found : found[0];
     \\    if (!same(list[name], want)) return when + ': ' + what + '[' + name.slice(0, 20) + '] is ' + String(list[name]) + ', not ' + String(want);
     \\    if (!same(list.namedItem(name) ?? undefined, want)) return when + ': ' + what + '.namedItem(' + name.slice(0, 20) + ')';
     \\    if ((name in list) !== (want !== undefined)) return when + ': ' + name.slice(0, 20) + ' in ' + what;
-    \\  }
+    \\  } }
     \\  return 'ok';
     \\};
     \\'ok'

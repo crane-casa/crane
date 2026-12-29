@@ -278,7 +278,7 @@ pub const Kind = struct {
     }
 
     pub fn matches(self: Kind, instance: *const runtime.Instance) bool {
-        const ancestors = instance.vtable.ancestors;
+        const ancestors = instance.vtable.ancestors.entries();
         return ancestors.len > self.depth and ancestors[ancestors.len - 1 - self.depth].id == self.id;
     }
 };

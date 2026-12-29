@@ -113,7 +113,7 @@ test "a node is still an EventTarget: its ancestry ends with EventTarget's State
     const div = try page.element("div");
     defer interfaces.HTMLDivElement.deinit(div);
 
-    const ancestors = div.vtable.ancestors;
+    const ancestors = div.vtable.ancestors.entries();
     try testing.expectEqual(runtime.typeId(interfaces.EventTarget.State), ancestors[ancestors.len - 1].id);
     try testing.expectEqual(runtime.typeId(interfaces.Node.State), ancestors[ancestors.len - 2].id);
     try testing.expect(div.implements(interfaces.EventTarget.State));

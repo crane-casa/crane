@@ -8,6 +8,9 @@ const testing = std.testing;
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const give_up = @import("give_up");
+const interfaces = @import("interfaces");
+const runtime = @import("runtime");
+const styles_oracle = @import("styles_oracle.zig");
 const Browser = browser_mod.Browser;
 
 const base_url = "https://bst598-root-variable.test/page.html";
@@ -184,50 +187,60 @@ const forest =
     \\      default: root.style.setProperty('--x', value); root.style.setProperty('--y', one(values)); return 'root, two';
     \\    }
     \\  };
-    \\  // The live elements first: a copy with a shadow tree brings sheets, after which nothing is as it was.
-    \\  const compare = (did) => {
-    \\    const all = every(live), a = all.map(say), copy = live.cloneNode(true); live.after(copy);
-    \\    const b = every(copy).map(say); let differ = a.length === b.length ? '' : 'copied otherwise'; copy.remove();
-    \\    for (let i = 0; i < a.length && !differ; i++) for (let k = 0; k < boxes.length && !differ; k++) if (a[i][k] !== b[i][k]) differ = did + ': ' + i + ' ' + all[i].localName + '.' + all[i].className + ' ' + k + '\n' + a[i][k] + '\n' + b[i][k];
-    \\    return differ;
-    \\  };
-    \\  const play = (from, steps) => {
-    \\    seed = from; root.removeAttribute('style'); live.removeAttribute('style'); live.textContent = ''; grow(live, 3);
-    \\    for (let i = 0; i < steps; i++) {
-    \\      const all = every(live), did = [];
-    \\      if (next(5) > 0) for (const e of all) { getComputedStyle(e).color; getComputedStyle(e, one(boxes)).color; }
-    \\      for (let k = 1 + next(3); k > 0; k--) { did.push(step()); switch (next(4)) { case 0: say(one(all)); break; case 1: one(all).offsetWidth; } }
-    \\      const differ = compare(did.join('; ')); if (differ) return i + ': ' + differ;
-    \\    }
-    \\    return 'the same';
+    \\  let copy;
+    \\  const begin = (from) => { seed = from; root.removeAttribute('style'); live.removeAttribute('style'); live.textContent = ''; grow(live, 3); };
+    \\  const change = () => {
+    \\    const all = every(live), did = [];
+    \\    if (next(5) > 0) for (const e of all) { getComputedStyle(e).color; getComputedStyle(e, one(boxes)).color; }
+    \\    for (let k = 1 + next(3); k > 0; k--) { did.push(step()); switch (next(4)) { case 0: say(one(all)); break; case 1: one(all).offsetWidth; } }
+    \\    return did.join('; ');
     \\  };
     \\</script>
 ;
 
+fn elementOf(page: Page, id: []const u8) !*runtime.Instance {
+    const document = page.browser.current_context.?.document_instance orelse return error.NoDocument;
+    return (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned(id))) orelse error.NoElement;
+}
+
+/// `turns` turns from `seed`. After each, every element and pseudo-element of the page's part that is played at has the style that the same
+/// one of the part's copy has.
+fn play(page: Page, seed: u64, turns: usize, pseudos: []const ?[]const u8) !void {
+    var source: [64]u8 = undefined;
+    try page.expect(try std.fmt.bufPrint(&source, "begin({d}); 'begun'", .{seed}), "begun");
+    for (0..turns) |turn| {
+        const did = try page.text("change()");
+        defer testing.allocator.free(did);
+        // The live elements first: a copy with a shadow tree brings sheets, after which nothing is as it was.
+        var own = try styles_oracle.Styles.read(try elementOf(page, "live"), pseudos);
+        defer own.deinit();
+        try page.expect("copy = live.cloneNode(true); copy.id = 'copy'; live.after(copy); 'copied'", "copied");
+        var anew = try styles_oracle.Styles.read(try elementOf(page, "copy"), pseudos);
+        defer anew.deinit();
+        errdefer std.debug.print("that was seed {d}, turn {d}, after {s}\n", .{ seed, turn, did });
+        if (try own.othersThan(&anew, &.{}, "the copy") != 0) return error.StaleStyle;
+        try page.expect("copy.remove(); 'removed'", "removed");
+    }
+}
+
 test "bst598 root variable: every element answers what a copy of it made after the write answers" {
     const page = try Page.open(forest);
     defer page.close();
-    for (1..16) |seed| {
-        var source: [40]u8 = undefined;
-        try page.expect(try std.fmt.bufPrint(&source, "play({d}, 10)", .{seed * 7919}), "the same");
-    }
+    const boxes = [_]?[]const u8{ null, "before", "after" };
+    for (1..16) |seed| try play(page, seed * 7919, 10, &boxes);
     // The steps are of the kind that this is about.
     const carried = try page.carried();
     errdefer std.debug.print("{d} styles took a value\n", .{carried});
     if (builtin.mode == .debug) try testing.expect(carried > 1000);
     try page.expect("ask()", "asked");
-    for (1..7) |seed| {
-        var source: [40]u8 = undefined;
-        try page.expect(try std.fmt.bufPrint(&source, "play({d}, 10)", .{seed * 104729}), "the same");
-    }
+    for (1..7) |seed| try play(page, seed * 104729, 10, &boxes);
     if (builtin.mode == .debug) try testing.expect(try page.carried() > carried);
     // With the highlights, which inherit from one another.
-    try page.expect("boxes = [null, '::selection']; play(7, 1)", "the same");
+    const highlights = [_]?[]const u8{ null, "selection" };
+    try page.expect("boxes = [null, '::selection']; 'read'", "read");
+    try play(page, 7, 1, &highlights);
     const before = try page.carried();
-    for (1..5) |seed| {
-        var source: [40]u8 = undefined;
-        try page.expect(try std.fmt.bufPrint(&source, "play({d}, 10)", .{seed * 15485863}), "the same");
-    }
+    for (1..5) |seed| try play(page, seed * 15485863, 10, &highlights);
     try testing.expectEqual(before, try page.carried());
 }
 

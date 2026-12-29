@@ -14,6 +14,13 @@
 //! one that takes the caller's `@src()` or `@returnAddress()`. Such a one has
 //! a line `// inline: <why>` among the comment lines directly above it.
 //!
+//! And so has one that stands in very many functions of a release, even for its
+//! speed alone. With `callconv(hot)` it is a call in each of them until LLVM copies
+//! it, and to the counted profile each is another function than the one that was
+//! counted. One such change, in the read that nearly every impl begins with, took
+//! the counts that fit from 97 to 73 percent (GitHub #2043), and nothing fails for
+//! it: `zig build crane-release` says the figure ("percent of the counts").
+//!
 //! What is counted, for each file of src/: every `inline fn`, and every
 //! function with `callconv(.@"inline")`, that has no such line (through
 //! std.zig.Tokenizer: a comment or a string is none). Not scanned: the
@@ -200,6 +207,8 @@ pub fn main(init: std.process.Init) !void {
             \\lint-inline: a function that is inline for its speed alone is `fn f(...) callconv(hot) T` (`const hot = invariant.hot;`,
             \\src/base/invariant.zig): inline in a release, plain in a Debug build. One that must be inline - its caller knows its
             \\result or an argument at compile time, or it takes the caller's @src() - says so directly above: "{s} <why>"
+            \\One that very many functions of a release call says so too: as `hot` it makes each of them another function to the counted
+            \\profile. After such a change look at what `zig build crane-release` says ("percent of the counts"): 90 and more, as before.
             \\
         , .{marker});
         std.process.exit(1);
