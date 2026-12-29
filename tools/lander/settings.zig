@@ -24,6 +24,9 @@ pub const Settings = struct {
     /// it), `{held}` (1 where it has to run on that system, 0 where another one with room
     /// will do) and `{command}` are filled in.
     job: []const []const u8,
+    /// The command that ends a job on another machine which nobody wants any more. `{log}` is
+    /// the path of its log. Empty: it runs to its end.
+    end_job: []const []const u8 = &.{},
     /// Patterns of the branches that main may become next, as `git for-each-ref` reads them. A
     /// change on such a tree is compared with it.
     about_to_land: []const []const u8 = &.{},
@@ -60,6 +63,9 @@ pub const Settings = struct {
     /// The branch of the remote that names the newest commit which has passed every check. A
     /// nightly is made from it. Empty: nobody is told.
     proven: []const u8 = "",
+    /// The program that says which tags a nightly wants and could not make itself
+    /// (tools/release/night_tags.zig), "<tag> <commit>" in a line for each. Empty: nobody is asked.
+    night_tags: []const []const u8 = &.{},
     /// How long main goes on with a failure behind it that nobody's change was found for.
     search_minutes: u32 = 60,
     /// The check that starts a release once more, before main goes back to a tree that has passed it.

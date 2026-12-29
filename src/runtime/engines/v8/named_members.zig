@@ -76,8 +76,7 @@ pub inline fn answer(comptime Interface: type, comptime holder: direct_members.H
     // A text is every world's; a wrapper is one world's.
     const state = direct_members.holderState(Interface, holder, isolate, info, Value != ?[]const u8) catch |why| switch (why) {
         error.AskGeneric => return .ask_generic,
-        // A kept object is the page's.
-        error.Elsewhere => return if (comptime Value != ?[]const u8 and holder != .kept) world_members.named(Interface, Definer, read, whole, name, info) else .ask_generic,
+        error.Elsewhere => return if (comptime Value != ?[]const u8) world_members.named(Interface, holder, Definer, read, whole, name, info) else .ask_generic,
     };
     const text = string_caches.propertyText(isolate, name) orelse return .ask_generic;
     const value = (@call(direct_members.page_call, read, .{ direct_members.stateOfDefiner(Definer, state), text }) catch return .ask_generic) orelse {

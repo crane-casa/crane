@@ -104,6 +104,9 @@ pub const RequestClient = struct {
     policy_container: ?*const PolicyContainer = null,
     /// Mixed Content 4.3's answer for this settings object, captured by value.
     prohibits_mixed_security_contexts: bool = false,
+    /// What `navigator.globalPrivacyControl` says there (InternalRequest.global_privacy_control);
+    /// null for a global that no Browser made.
+    global_privacy_control: ?bool = null,
     /// HTML 8.1.3.2: the settings object's "has cross-site ancestor", as its
     /// storage key for non-storage purposes records it - what Fetch
     /// "determine the same-site mode" step 4 reads. False for a global that
@@ -183,6 +186,8 @@ pub fn populateRequestFromClient(request: *InternalRequest, client: RequestClien
     // Mixed Content 4.3: take the client's answer now; redirects and clones
     // must not ask a later document or retain the settings object.
     request.prohibits_mixed_security_contexts = client.prohibits_mixed_security_contexts;
+    // Global Privacy Control 3.2: "consistently reflect the cached value".
+    request.global_privacy_control = client.global_privacy_control;
     // Fetch "determine the same-site mode" step 4 reads the request's
     // client's "has cross-site ancestor": taken now, by value, as Mixed
     // Content's answer is - a redirect or a clone must not ask a later

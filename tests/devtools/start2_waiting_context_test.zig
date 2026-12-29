@@ -74,7 +74,8 @@ test "a client that enables Runtime hears of the first document's context once, 
     const next = try told(&h, from);
     try testing.expectEqual(1, next.n);
     try testing.expect(next.id != first.id);
-    try testing.expectEqual(2, try contexts(&h));
+    // The first one was told and never made (GitHub #2181).
+    try testing.expectEqual(1, try contexts(&h));
 }
 
 test "an isolated world of a first document that waits is one beside the page's own" {

@@ -55,6 +55,7 @@ const engine = @import("engine");
 const realm_finalizers = @import("realm_finalizers.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const platform_anchor = @import("platform_anchor.zig");
+const node_rare_data = @import("dom").node_rare_data;
 /// Isolated worlds (protocol_worlds.wrapped). Named apart from the
 /// functions' own `protocol_worlds` imports, which it would shadow.
 const protocol_worlds_mod = @import("protocol_worlds.zig");
@@ -269,7 +270,8 @@ pub const Cell = extern struct {
         /// wrapperAcquired), which goes when the record is freed
         /// (`releaseWorldCount`) - each world's wrapper holds its node as
         /// every WebKit wrapper holds a Ref. Bit 30, which v8_wrapper.cpp
-        /// reads nothing of (it was `_spare` since lane wrap2).
+        /// reads as kWrapperCellWorldNode: the word that is
+        /// `same_object_owner` in any other record is `kept` here.
         world_counted: bool = false,
 
         /// A full collection's marking reached the record's anchor
@@ -277,6 +279,19 @@ pub const Cell = extern struct {
         /// there, read and cleared by `processWeak` in the same atomic pause.
         marked: bool = false,
     };
+
+    /// What an isolated world keeps for the node that the record's wrapper is of: the holds of the objects of its attributes that have no
+    /// instance (held_objects.zig, "Isolated worlds"), as the node's rare data has the page's. In the word of `same_object_owner`: a node's
+    /// wrapper is no [SameObject] child that says whose it is (v8_wrapper.cpp noteSameObjectOwner). OWNED (`endKept`).
+    pub fn kept(self: *Cell) *node_rare_data.Holder {
+        invariant.assert(self.bits.world_counted, @src());
+        return @ptrCast(&self.same_object_owner);
+    }
+
+    /// Where `kept` has its block: with its cache, which is there for as long as its records are, and not with the node's Browser.
+    pub fn keptContext(self: *Cell) node_rare_data.Context {
+        return .{ .allocator = self.cache().allocator };
+    }
 
     /// The wrapper as the `Global<Object>*` every borrower holds, BORROWED:
     /// the box, or - anchored - the record's own address, read as a Global
@@ -498,6 +513,7 @@ const Link = enum {
 /// whose wrapper a collection already took, but a boxed one's emptied Global
 /// is still disposed. The record itself is the caller's to free (`freeCell`).
 fn letGo(entry: *Cell, link: Link) void {
+    if (entry.bits.world_counted) endKept(entry);
     // A wrapper that lives on by itself reaches its instance through its anchor; one that reaches nothing needs none.
     if (link == .keep) young_objects.settle(entry) else young_objects.forget(entry);
     // A wrapper the cache held strongly is held no more.
@@ -527,6 +543,16 @@ fn letGo(entry: *Cell, link: Link) void {
     // Its weak arm ends with it (v8_Object_Dispose releases the arm; a
     // finalizer still queued for it is cancelled).
     v8.v8_Object_Dispose(box);
+}
+
+/// What an isolated world keeps for `entry`'s node ends with its wrapper (`Cell.kept`): the holds are given back, whose objects the
+/// collection that took the wrapper took too, or which script still has.
+fn endKept(entry: *Cell) void {
+    const kept = entry.kept();
+    if (kept.isEmpty()) return;
+    node_rare_data.releaseKeptObjects(kept);
+    node_rare_data.destroy(entry.keptContext(), kept);
+    invariant.assert(kept.isEmpty(), @src());
 }
 
 /// An isolated world's node wrapper's record lets its counted reference go
@@ -2494,6 +2520,12 @@ pub const WrapperCache = struct {
     /// once, when the world realm is made, before its first wrap.
     world: bool = false,
 
+    /// The main world's realm whose Window an isolated world's realm wraps, of
+    /// that realm's cache while its agent's worlds have it
+    /// (protocol_worlds.zig `mainRealmOf`); null for any other. BORROWED: a
+    /// world's realm ends before it.
+    world_main: ?runtime.Context = null,
+
     /// The isolated worlds of the agent, while this cache's realm is one of a
     /// page that has a world realm - the page's main realm, or a world's
     /// (protocol_worlds.zig `worldsAround`): where else its objects may have
@@ -2536,6 +2568,8 @@ pub const WrapperCache = struct {
     /// engine (plain_node_wrap.zig): open from the first one wrapped here
     /// until the realm leaves its agent's map or is detached.
     plain: @import("plain_node_wrap.zig").Table = .{},
+    /// The same of an isolated world's realm (world_node_wrap.zig).
+    world_nodes: @import("world_node_wrap.zig").Table = .{},
     /// The realm's prepared objects of the kinds with no instance
     /// (held_objects.zig): open and closed as `plain` is.
     held: @import("held_objects.zig").Prepared = .{},
@@ -2874,6 +2908,20 @@ pub const WrapperCache = struct {
     pub inline fn wrapWaits(self: *const Self, instance: *runtime.Instance) bool {
         return waitsIn(&self.pending_before_wrap, instance) or waitsIn(&self.edges_before_wrap, instance) or
             protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
+    }
+
+    /// `wrapWaits` of `instance`, an object of this realm, for its first wrapper in an isolated world: what waits for the one in this
+    /// realm is done with that (`setConstructed`, protocol_worlds.wrapped).
+    pub fn wrapWaitsInWorld(self: *const Self, instance: *runtime.Instance) bool {
+        return waitsIn(&self.pending_before_wrap, instance) or waitsIn(&self.edges_before_wrap, instance);
+    }
+
+    /// `entry`, a record `takeCell` gave for a node, holds this world's wrapper of it now, made in one entry which wrote what the record
+    /// says of it (world_node_wrap.zig): the table names it, for which there is room (`WorldRecords.reserve`), and the cache counts it.
+    pub fn tookForWorld(self: *Self, entry: *Cell) void {
+        invariant.assert(self.world and entry.bits.listed and entry.bits.world_counted, @src());
+        self.world_records.put(entry);
+        self.listed += 1;
     }
 
     /// Whether `map`, whose keys are objects with no wrapper yet, has an entry for `instance`: one that an object freed
@@ -3731,6 +3779,7 @@ pub const WrapperCache = struct {
         // From here the collector may take the realm, its prepared objects
         // with it.
         self.plain.close(self.allocator);
+        self.world_nodes.close(self.allocator);
         self.held.close();
         @import("plain_object_wrap.zig").close(self);
         const holder = v8.v8_Global_Clone(global) orelse return;
@@ -4172,6 +4221,7 @@ pub const WrapperCache = struct {
         self.document_cache_stale = null;
         self.unregister();
         self.plain.close(self.allocator);
+        self.world_nodes.close(self.allocator);
         self.held.close();
         @import("plain_object_wrap.zig").close(self);
         invariant.assert(self.listed == 0, @src());
@@ -4651,6 +4701,11 @@ pub const WrapperCache = struct {
         if (entry.wrapper == null) return;
         // The record's first word IS the TracedReference (`Cell.wrapper`).
         v8.v8_NodeTracer_TraceSlot(visitor, @ptrCast(entry));
+        // What the world keeps for the node, as the walk traces what the page does (dom.wrapper_tracing).
+        if (!bits.world_counted) return;
+        const kept = entry.kept().*;
+        if (kept.isEmpty()) return;
+        inline for (node_rare_data.object_holds) |field| if (node_rare_data.get(kept, field)) |hold| v8.v8_Tracer_TraceHeld(visitor, hold);
     }
 
     /// engine.keepWrapperInYoungCollections, one cache's record: this

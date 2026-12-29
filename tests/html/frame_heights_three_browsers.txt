@@ -1,0 +1,14 @@
+the frame says nothing, height: 100% | 8 8 284 134
+the frame says nothing, a table of 100% | 8 8 0 134
+the frame says nothing, half as high, in a box | 8 8 284 67
+the frame says 20 and 10, height: 100% | 10 20 280 110
+the frame says 20 and 10, a table of 100% | 10 20 0 110
+the frame says 20 and 10, half as high, in a box | 10 20 280 55
+the frame says 0 and 0, height: 100% | 0 0 300 150
+the frame says 0 and 0, a table of 100% | 0 0 0 150
+the frame says 0 and 0, half as high, in a box | 0 0 300 75
+the frame says 20, height: 100% | 8 20 284 110
+the frame says 20, a table of 100% | 8 20 0 110
+the frame says 20, half as high, in a box | 8 20 284 55
+20, then 5, then none | 8 20 284 110, 8 5 284 140, 8 8 284 134
+with a doctype | 8 20 284 0

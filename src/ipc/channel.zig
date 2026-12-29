@@ -29,6 +29,10 @@
 //! is first needed, and a page's process that lets more than `most_waiting` stand
 //! there does not read any more and is cut off.
 //!
+//! A write may wake the other process, which costs more than most messages do. Who has several to
+//! say in one turn of its thread says them `tellSoon`, and `flush` at its end: they go in one
+//! write. Nothing overtakes them: whatever else is said meanwhile takes them along, before it.
+//!
 //! The end. When the other process goes, or says what is no message, or `close` is
 //! called: every call that waits fails with `error.Gone`, every listener hears `over`
 //! once on the reading thread, and from then on a send does nothing and answers false.
@@ -86,6 +90,11 @@ pub const most_waiting: usize = 512 << 20;
 /// What the reading thread reads into, at first and again behind a longer message.
 const usual_buffer: usize = 64 * 1024;
 
+/// `tellSoon` waits for no more once so much is said: one read of the other end's takes no more.
+const most_soon: usize = usual_buffer;
+/// And so much memory is kept for the next.
+const kept_soon: usize = 16 * 1024;
+
 pub const CallId = enum(u64) { none = 0, _ };
 
 /// One message for a service, on the channel's reading thread.
@@ -134,6 +143,10 @@ const Header = extern struct {
     kind: u8,
     reserved: u8 = 0,
     call: u64,
+
+    fn of(kind: Kind, service: Service, call_id: CallId, length: usize) Header {
+        return .{ .length = @intCast(length), .service = @backingInt(service), .kind = @backingInt(kind), .call = @backingInt(call_id) };
+    }
 };
 
 comptime {
@@ -164,6 +177,9 @@ pub const Channel = struct {
 
     // -- Sending: under `sending` ------------------------------------------
     sending: std.Io.Mutex = .init,
+    /// Whole messages that `tellSoon` has said, in their order, and room for one more's header:
+    /// the first of what goes out next.
+    soon: wire.Writer,
     /// The browser's: what the system has not taken yet, oldest first.
     queue: std.Deque(Waiting) = .empty,
     waiting_bytes: usize = 0,
@@ -182,6 +198,8 @@ pub const Channel = struct {
     /// Messages written and read, for counts.
     sent: std.atomic.Value(u64) = .init(0),
     heard: std.atomic.Value(u64) = .init(0),
+    /// How often the system was given some of them: each wakes the other end, if it sleeps.
+    writes: std.atomic.Value(u64) = .init(0),
 
     const Waiting = struct {
         /// OWNED.
@@ -217,7 +235,7 @@ pub const Channel = struct {
     /// `stream` is the channel's from here on, and closed with its last reference.
     pub fn create(allocator: Allocator, stream: platform.PageChannel, side: Side) Allocator.Error!*Channel {
         const self = try allocator.create(Channel);
-        self.* = .{ .allocator = allocator, .side = side, .stream = stream };
+        self.* = .{ .allocator = allocator, .side = side, .stream = stream, .soon = .init(allocator) };
         return self;
     }
 
@@ -232,6 +250,7 @@ pub const Channel = struct {
         if (self.writer) |writer| platform.joinThread(writer);
         while (self.queue.popFront()) |waiting| self.allocator.free(waiting.bytes);
         self.queue.deinit(self.allocator);
+        self.soon.deinit();
         self.calls.deinit(self.allocator);
         platform.pageChannelClose(self.stream);
         self.allocator.destroy(self);
@@ -287,14 +306,63 @@ pub const Channel = struct {
     pub fn tell(self: *Channel, service: Service, comptime T: type, value: T) bool {
         var writer: wire.Writer = .init(self.allocator);
         defer writer.deinit();
-        writer.put(T, value) catch {
-            // Half of what is said is worse than none: the two ends would go on with
-            // two pictures of the page.
-            log.err("no memory to say a {s} to the other process", .{@tagName(service)});
-            self.finish(.closed);
-            return false;
-        };
+        writer.put(T, value) catch return self.cannotSay(service);
         return self.send(service, writer.bytes.items);
+    }
+
+    /// `tell`, which the other end hears once this thread has said `flush`, at the end of its turn,
+    /// or before: with whatever is said next, by any thread, or once it is much.
+    pub fn tellSoon(self: *Channel, service: Service, comptime T: type, value: T) bool {
+        lock(&self.sending);
+        if (self.sends_nothing) {
+            unlock(&self.sending);
+            return false;
+        }
+        const at = self.soon.bytes.items.len;
+        const length = self.putSoon(service, T, value) catch {
+            self.soon.bytes.shrinkRetainingCapacity(at);
+            unlock(&self.sending);
+            return self.cannotSay(service);
+        };
+        if (length > self.longest()) {
+            self.soon.bytes.shrinkRetainingCapacity(at);
+            unlock(&self.sending);
+            return self.tooLong(.message, service, .none, length);
+        }
+        _ = self.sent.fetchAdd(1, .monotonic);
+        if (self.soon.bytes.items.len >= most_soon) return self.goOut(self.soon.bytes.items, "");
+        unlock(&self.sending);
+        return true;
+    }
+
+    /// `sending` held. How long the message is, which has no header where it is too long for one.
+    fn putSoon(self: *Channel, service: Service, comptime T: type, value: T) Allocator.Error!usize {
+        const bytes = &self.soon.bytes;
+        const at = bytes.items.len;
+        try bytes.appendNTimes(self.allocator, 0, @sizeOf(Header));
+        try self.soon.put(T, value);
+        const length = bytes.items.len - at - @sizeOf(Header);
+        if (length > self.longest()) return length;
+        const header: Header = .of(.message, service, .none, length);
+        @memcpy(bytes.items[at..][0..@sizeOf(Header)], std.mem.asBytes(&header));
+        // For the message that goes out with it (`write`).
+        try bytes.ensureUnusedCapacity(self.allocator, @sizeOf(Header));
+        return length;
+    }
+
+    /// What was said `tellSoon` goes out, if it has not.
+    pub fn flush(self: *Channel) void {
+        lock(&self.sending);
+        if (self.sends_nothing or self.soon.bytes.items.len == 0) return unlock(&self.sending);
+        _ = self.goOut(self.soon.bytes.items, "");
+    }
+
+    /// Half of what is said is worse than none: the two ends would go on with two pictures of the
+    /// page.
+    fn cannotSay(self: *Channel, service: Service) bool {
+        log.err("no memory to say a {s} to the other process", .{@tagName(service)});
+        self.finish(.closed);
+        return false;
     }
 
     /// Answer `call`, once, now or later, from any thread.
@@ -319,6 +387,11 @@ pub const Channel = struct {
         return if (side == .browser) most_said else max_frame;
     }
 
+    /// The longest that this side says.
+    fn longest(self: *const Channel) usize {
+        return longestTo(if (self.side == .page) .browser else .page);
+    }
+
     /// A message of `length` bytes, which has no room in one. What may be so long goes in pieces, and what a
     /// script or a client gives a length to is looked at before; this is for what nobody thought of. The browser lets go of
     /// the process that would hear it, and of no other, and a call that has such an answer is refused. A
@@ -332,31 +405,41 @@ pub const Channel = struct {
     }
 
     fn write(self: *Channel, kind: Kind, service: Service, call_id: CallId, payload: []const u8) bool {
-        if (payload.len > longestTo(if (self.side == .page) .browser else .page)) return self.tooLong(kind, service, call_id, payload.len);
-        const header: Header = .{ .length = @intCast(payload.len), .service = @backingInt(service), .kind = @backingInt(kind), .call = @backingInt(call_id) };
+        if (payload.len > self.longest()) return self.tooLong(kind, service, call_id, payload.len);
+        const header: Header = .of(kind, service, call_id, payload.len);
         const head = std.mem.asBytes(&header);
-        const total = head.len + payload.len;
         lock(&self.sending);
         if (self.sends_nothing) {
             unlock(&self.sending);
             return false;
         }
         _ = self.sent.fetchAdd(1, .monotonic);
+        const soon = &self.soon.bytes;
+        if (soon.items.len == 0) return self.goOut(head, payload);
+        // (Whose room `putSoon` has made.)
+        soon.appendSliceAssumeCapacity(head);
+        return self.goOut(soon.items, payload);
+    }
+
+    /// `sending` held, which it lets go: `head`, which begins with all that was said `tellSoon`, and
+    /// `payload` behind it go to the system, or wait until it takes them.
+    fn goOut(self: *Channel, head: []const u8, payload: []const u8) bool {
+        const total = head.len + payload.len;
         var written: usize = 0;
         if (self.queue.len == 0) {
+            _ = self.writes.fetchAdd(1, .monotonic);
             written = platform.pageChannelWrite(self.stream, .from(head), .from(payload), self.side == .page) catch {
                 unlock(&self.sending);
                 self.finish(.gone);
                 return false;
             };
-            if (written == total) {
-                unlock(&self.sending);
-                return true;
-            }
         }
-        const kept = self.keep(head, payload, written);
+        const is_whole = written == total;
+        const kept = is_whole or self.keep(head, payload, written);
         const too_much = self.waiting_bytes > most_waiting;
+        if (self.soon.bytes.capacity > kept_soon) self.soon.bytes.clearAndFree(self.allocator) else self.soon.bytes.clearRetainingCapacity();
         unlock(&self.sending);
+        if (is_whole) return true;
         if (!kept or too_much) {
             log.warn("a page's process is cut off: {s}", .{if (kept) "it does not read what it is told" else "no memory for what it is told"});
             self.finish(.stuck);
@@ -398,6 +481,7 @@ pub const Channel = struct {
                 futexIo().futexWaitTimeout(u32, &self.writer_wake.raw, woken, .none) catch {};
                 continue;
             };
+            _ = self.writes.fetchAdd(1, .monotonic);
             const taken = platform.pageChannelWrite(self.stream, .from(waiting.bytes), .empty, true) catch 0;
             if (taken != waiting.bytes.len) return self.finish(.gone);
             lock(&self.sending);
@@ -703,6 +787,87 @@ test "values of the services' own types, both ways" {
     const arena = arena_state.allocator();
     try testing.expectEqual(4_294_967_296, try two.page.ask(.cookies, Question, .{ .sum = .{ .a = 4_294_967_295, .b = 1 } }, u64, arena));
     try testing.expectEqualStrings("counter", try two.page.ask(.cookies, Question, .name, []const u8, arena));
+}
+
+test "what is said soon goes out in one write, before whatever is said behind it" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var two: Two = try .init();
+    two.page.listen(.network, echo.listener());
+    try two.run();
+    defer two.deinit();
+    const Said = struct { []const u8, u8 };
+    for ([_]Said{ .{ "one", 1 }, .{ "two", 2 }, .{ "three", 3 } }) |said| try testing.expect(two.browser.tellSoon(.network, Said, said));
+    try testing.expectEqual(0, two.browser.writes.load(.acquire));
+    two.browser.flush();
+    try testing.expectEqual(1, two.browser.writes.load(.acquire));
+    // Nothing is left of them.
+    two.browser.flush();
+    try testing.expectEqual(1, two.browser.writes.load(.acquire));
+    try testing.expect(two.browser.tellSoon(.network, Said, .{ "four", 4 }));
+    try testing.expect(two.browser.send(.network, "five"));
+    try testing.expectEqual(2, two.browser.writes.load(.acquire));
+    // One that is long waits for nobody, and what stood there goes with it.
+    const long = try testing.allocator.alloc(u8, most_soon);
+    defer testing.allocator.free(long);
+    @memset(long, 'l');
+    try testing.expect(two.browser.tellSoon(.network, Said, .{ "six", 6 }));
+    try testing.expect(two.browser.tellSoon(.network, Said, .{ long, 7 }));
+    try testing.expectEqual(3, two.browser.writes.load(.acquire));
+    try testing.expectEqual(7, two.browser.sent.load(.acquire));
+    // (Each with its length and its number, but the fifth.)
+    echo.waitBytes("onetwothreefourfivesix".len + most_soon + 6 * 5);
+    lock(&echo.mutex);
+    defer unlock(&echo.mutex);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    try testing.expectEqual(7, echo.messages.items.len);
+    for (echo.messages.items, [_][]const u8{ "one", "two", "three", "four", "five", "six", long }, 1..) |message, text, number| {
+        if (number == 5) {
+            try testing.expectEqualStrings(text, message);
+            continue;
+        }
+        const said = try wire.decode(message, arena_state.allocator(), Said);
+        try testing.expectEqualStrings(text, said[0]);
+        try testing.expectEqual(number, said[1]);
+    }
+}
+
+test "what is said soon by one thread while others say what they have comes whole and in its order" {
+    if (comptime platform.capabilities.page_processes == .unsupported) return error.SkipZigTest;
+    var echo: Echo = .{};
+    defer echo.deinit();
+    var two: Two = try .init();
+    two.page.listen(.network, echo.listener());
+    try two.run();
+    defer two.deinit();
+    const each = 500;
+    const Teller = struct {
+        fn tell(channel: *Channel, who: u32, is_soon: bool) void {
+            for (0..each) |i| {
+                const said: [2]u32 = .{ who, @intCast(i) };
+                _ = if (is_soon) channel.tellSoon(.network, [2]u32, said) else channel.tell(.network, [2]u32, said);
+                if (is_soon and i % 7 == 0) channel.flush();
+            }
+            channel.flush();
+        }
+    };
+    var tellers: [3]std.Thread = undefined;
+    for (&tellers, 0..) |*teller, who| teller.* = try .spawn(.{}, Teller.tell, .{ two.browser, @as(u32, @intCast(who)), who != 0 });
+    for (tellers) |teller| teller.join();
+    echo.waitBytes(3 * each * 8);
+    lock(&echo.mutex);
+    defer unlock(&echo.mutex);
+    var next: [3]u32 = @splat(0);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    for (echo.messages.items) |message| {
+        const said = try wire.decode(message, arena_state.allocator(), [2]u32);
+        try testing.expectEqual(next[said[0]], said[1]);
+        next[said[0]] += 1;
+    }
+    try testing.expectEqual([3]u32{ each, each, each }, next);
 }
 
 test "the browser says 20 MB to a page's process that does not read yet, and does not wait for it" {

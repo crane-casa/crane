@@ -52,8 +52,9 @@ pub const Hearer = struct {
     leaves: bool = false,
 };
 
-/// Maximum cookies per domain (per RFC 6265bis recommendations)
-pub const MAX_COOKIES_PER_DOMAIN: usize = 50;
+/// How many cookies one domain has: what a site can count on in Chrome and Firefox (180, from which both go down to 150 at once; Safari
+/// 27.3 kept all of 250). RFC 6265bis asks for 50 at least and names no upper bound (GitHub #2199).
+pub const MAX_COOKIES_PER_DOMAIN: usize = 180;
 
 /// Maximum total cookies in the jar
 pub const MAX_TOTAL_COOKIES: usize = 3000;

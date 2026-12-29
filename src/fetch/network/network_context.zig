@@ -143,6 +143,13 @@ pub const NetworkContext = struct {
     /// network context). Atomic: set on any Browser's thread
     /// (`overrideCertErrors`), read by every request's `certOptions`.
     cert_override: std.atomic.Value(CertOverride) = .init(.configured),
+    /// Global Privacy Control's do-not-sell-or-share preference (section 2), the
+    /// person's: `configure`'s, or what a client has said since (DevTools
+    /// Browser.setGlobalPrivacyControl, WebDriver's Set Global Privacy Control). Not
+    /// what a page says, which keeps what it began with (dom.privacy_control).
+    /// Atomic: said on any thread, read by each navigation and by every request
+    /// that no page makes.
+    privacy_control: std.atomic.Value(bool) = .init(false),
     /// The certificates the Browser's connections verify against: the
     /// platform's trust store (platform.systemTrustAnchors - on macOS the
     /// trust settings domains, so a Keychain root an administrator or a
@@ -282,6 +289,16 @@ pub const NetworkContext = struct {
         self.cert_override.store(override, .release);
     }
 
+    /// The person's preference is `asked` from now on (`privacy_control`): a page
+    /// that stands keeps what it began with. Any thread.
+    pub fn setPrivacyControl(self: *NetworkContext, asked: bool) void {
+        self.privacy_control.store(asked, .release);
+    }
+
+    pub fn privacyControl(self: *const NetworkContext) bool {
+        return self.privacy_control.load(.acquire);
+    }
+
     /// The installing thread (a Browser's window thread): `o` observes this
     /// thread's fetches from now on - in place of the one this thread
     /// installed before, if any. Out of memory only for a thread's first.
@@ -381,6 +398,9 @@ pub const NetworkContext = struct {
         /// WebDriver's acceptInsecureCerts: certificates are not verified
         /// (neither the chain nor the host name).
         accept_insecure_certs: bool = false,
+        /// Whether its person asks that their data be not sold or shared (Global
+        /// Privacy Control), until a client says otherwise.
+        global_privacy_control: bool = false,
         /// The HTTP cache's caps; a max_bytes of 0 makes none.
         http_cache: HttpCacheConfig = .{},
         /// Whether a public page needs a permission to reach the local
@@ -600,6 +620,7 @@ pub const NetworkContext = struct {
             self.tls.verify_peer = false;
             self.tls.verify_host = false;
         }
+        self.setPrivacyControl(options.global_privacy_control);
         self.local_network = options.local_network;
         self.memory = options.memory;
         const address_overrides = address_space.Override.parseList(self.allocator, options.address_space_overrides) catch |err| switch (err) {

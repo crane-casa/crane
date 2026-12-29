@@ -256,6 +256,11 @@ const TransactionRecord = struct {
     /// OWNED (server allocator).
     scope: [][]u8,
     started: bool = false,
+    /// In a page's process: the browser let it start. It has started once its
+    /// agent hears so (`clientLocked`), in the order in which the browser said it: a
+    /// request that a script places meanwhile would go ahead of those of a
+    /// transaction made before, whose agent has a task to come that starts it.
+    may_start: bool = false,
     /// It was made to wait, and those before it have been told
     /// (`IDBServer.contendLocked`).
     contended: bool = false,
@@ -788,6 +793,52 @@ pub const IDBServer = struct {
                 return err;
             };
         }
+    }
+
+    /// How many bytes the backing store has of the databases of `storage_key` (Storage 6 "storage usage"): their keys and values as
+    /// they are kept, with the indexes and the names. What a transaction has not committed is not among them. Not a
+    /// page's process's, whose databases are the browser's. Any thread.
+    pub fn usage(self: *IDBServer, storage_key: StorageKey) backing_store.Error!u64 {
+        const backing = self.backingStore() orelse return 0;
+        const scratch = self.allocator;
+        const txn = try backing.begin();
+        defer txn.destroy();
+        const view = try txn.view();
+        const names: platform.KeyRange = names: {
+            const serialized = try storage_key.serialize(scratch);
+            defer scratch.free(serialized);
+            self.lock();
+            defer self.unlock();
+            const kept = (try self.keptNameLocked(txn, storage_key, serialized)) orelse return 0;
+            const lower = txn.buffer(.prefix);
+            try lower.append(scratch, backing_store.tag_directory);
+            try backing_store.appendEscaped(lower, scratch, kept);
+            const upper = txn.buffer(.upper);
+            try backing_store.prefixEnd(upper, scratch, lower.items);
+            break :names between(lower.items, upper.items);
+        };
+        var total = try platform.storeSize(view, names);
+        const cursor = try platform.openCursor(view, names, .forward);
+        defer platform.closeCursor(cursor);
+        while (try platform.cursorNext(cursor, scratch)) |entry| {
+            defer scratch.free(entry.key.slice());
+            defer scratch.free(entry.value.slice());
+            if (entry.value.slice().len != 8) return error.Corrupt;
+            const id = std.mem.readInt(u64, entry.value.slice()[0..8], .big);
+            for ([_]u8{ backing_store.tag_schema, backing_store.tag_record, backing_store.tag_index, backing_store.tag_reverse }) |tag| {
+                var bounds: [2][9]u8 = undefined;
+                for (&bounds, [_]u64{ id, id + 1 }) |*bound, number| {
+                    bound[0] = tag;
+                    std.mem.writeInt(u64, bound[1..9], number, .big);
+                }
+                total += try platform.storeSize(view, between(&bounds[0], &bounds[1]));
+            }
+        }
+        return total;
+    }
+
+    fn between(lower: []const u8, upper: []const u8) platform.KeyRange {
+        return .{ .lower = platform.Bytes.from(lower), .has_lower = true, .upper = platform.Bytes.from(upper), .has_upper = true, .upper_open = true };
     }
 
     /// The durable database's version (0: none).
@@ -1494,6 +1545,20 @@ pub const IDBServer = struct {
         return true;
     }
 
+    /// `tryStart` as its agent ends, or stands still, and hears no word that
+    /// comes later. In a page's process the browser is asked, whose word may be
+    /// on its way: a page that commits and goes in one task has not heard it.
+    pub fn tryStartLast(self: *IDBServer, database: *UniqueIDBDatabase, id: Id) bool {
+        if (self.tryStart(database, id)) return true;
+        const away = self.away orelse return false;
+        if (!away.hasStarted(id)) return false;
+        self.lock();
+        defer self.unlock();
+        const record = database.findTransaction(id) orelse return true;
+        record.started = record.may_start;
+        return record.started;
+    }
+
     /// Whether transaction `id`, whose page is kept, is over all the same.
     /// Those that waited for it to be ask again should it not be.
     pub fn setEndsByItself(self: *IDBServer, database: *UniqueIDBDatabase, id: Id, ends: bool) void {
@@ -1602,7 +1667,7 @@ pub const IDBServer = struct {
                         if (generator.store == store.record_data.definition_id) store.record_data.key_generator = generator.current;
                     };
                 };
-                record.started = true;
+                record.may_start = true;
                 self.noteLocked(&deliveries, database, .transaction, record.id, record.connection.endpoint, .wake, 0);
             },
             .contend => |environment| {
@@ -1792,12 +1857,17 @@ pub const IDBServer = struct {
         record.client.call(record.client.context, delivery.note);
     }
 
+    /// Whom to tell, on the record's thread: a transaction that the browser let
+    /// start has started from here on.
     fn clientLocked(_: *IDBServer, delivery: Delivery) ?Client {
         const database = delivery.database;
         return switch (delivery.kind) {
             .entry => if (database.findEntry(delivery.id)) |entry| if (entry.abandoned) null else entry.client else null,
             .connection => if (database.findConnection(delivery.id)) |connection| if (connection.close_pending) null else connection.client else null,
-            .transaction => if (database.findTransaction(delivery.id)) |transaction| transaction.client else null,
+            .transaction => if (database.findTransaction(delivery.id)) |transaction| found: {
+                if (delivery.note == .wake and transaction.may_start) transaction.started = true;
+                break :found transaction.client;
+            } else null,
         };
     }
 

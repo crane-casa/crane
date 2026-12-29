@@ -824,7 +824,9 @@ newest() {
 		tags=$(grep -o '"tag_name": *"nightly-[0-9-]*"' "$tmp/releases.json" | grep -o 'nightly-[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}' || true)
 	fi
 	if [ -z "$tags" ] && curl -fsSL -o "$tmp/releases.atom" "$feed" 2>/dev/null; then
-		tags=$(grep -o 'releases/tag/nightly-[0-9-]*' "$tmp/releases.atom" | grep -o 'nightly-[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}' || true)
+		# By a release's title: the feed names a tag too that has no release
+		# yet, as a nightly's while it is being built.
+		tags=$(grep -o '<title>Crane Nightly ([0-9-]*)' "$tmp/releases.atom" | grep -o '[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}' | sed 's/^/nightly-/' || true)
 	fi
 	[ -n "$tags" ] || die "could not find a Crane nightly at https://github.com/$repo/releases"
 	printf '%s\n' "$tags" | sort | tail -n 1

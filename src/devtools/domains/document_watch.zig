@@ -2,7 +2,8 @@
 //! `Crane._craneWatchDocument`. Local-only, as `Crane._craneDumpDocument` is (crane_content.zig): another client hears that there is no such
 //! method.
 //!
-//! Params: `changes`, `content` (booleans: on or off). What it hears is `Crane._craneDocumentChanged`, with `what`:
+//! Params: `changes`, `content` (booleans: on or off). The answer says whether a look is on its way (`looks`): while there is none, the client
+//! has heard of every change that was made before it asked. What it hears is `Crane._craneDocumentChanged`, with `what`:
 //! - "changes": the tree, an attribute, a text or a control's value changed in one of the page's documents. A tool that waits for an element
 //!   or a text looks again. At most one in 100 ms, however much a page changes.
 //! - "content": the page's Markdown, as get_page_markdown gives it, is another one than at the last look. For a client that has subscribed to
@@ -65,7 +66,7 @@ pub const State = struct {
 
 /// Watch from now on what `on` has, and nothing else.
 pub fn watch(session: *PageSession, on: std.EnumSet(What)) std.mem.Allocator.Error!void {
-    const state = &session.states.Crane;
+    const state = &session.states.Crane.watch;
     if (state.on.count() == 0 and on.count() != 0) try dom_events.registerWatch(session.side orelse return, session);
     if (state.on.count() != 0 and on.count() == 0) if (session.side) |side| dom_events.unregisterWatch(side, session);
     // What the client reads first is what there is now.
@@ -74,9 +75,15 @@ pub fn watch(session: *PageSession, on: std.EnumSet(What)) std.mem.Allocator.Err
     for (std.enums.values(What)) |what| if (!on.contains(what)) disarm(state, what);
 }
 
+/// Whether the client may hear of a change that has been made already.
+pub fn looks(session: *const PageSession) bool {
+    for (session.states.Crane.watch.notices.values) |notice| if (notice != null) return true;
+    return false;
+}
+
 /// page.zig: the session's tab loads nothing any more.
 pub fn stoppedLoading(session: *PageSession) void {
-    const state = &session.states.Crane;
+    const state = &session.states.Crane.watch;
     if (!state.tells_loaded) return;
     state.tells_loaded = false;
     session.emit(Loaded, .{});
@@ -90,19 +97,19 @@ pub fn sessionEnded(session: *PageSession) void {
 
 /// dom_events.zig: something changed in a document of the session's Browser.
 pub fn changed(session: *PageSession) void {
-    const state = &session.states.Crane;
+    const state = &session.states.Crane.watch;
     var on = state.on.iterator();
     while (on.next()) |what| arm(session, what);
 }
 
 /// A document's rendering was updated: a style sheet that came hides or shows what was there.
 pub fn renderingUpdated(session: *PageSession) void {
-    if (session.states.Crane.on.contains(.content)) arm(session, .content);
+    if (session.states.Crane.watch.on.contains(.content)) arm(session, .content);
 }
 
 /// Look again in a moment, unless that is on its way.
 fn arm(session: *PageSession, what: What) void {
-    const state = &session.states.Crane;
+    const state = &session.states.Crane.watch;
     if (state.notices.get(what) != null) return;
     const document = dom_domain.topDocument(session) orelse return;
     const timer = document.ctx.getOptionalTimer() orelse return;
@@ -140,7 +147,7 @@ const Notice = struct {
         const self: *Notice = @ptrCast(@alignCast(context.?));
         defer self.allocator.destroy(self);
         const session = self.session orelse return;
-        const state = &session.states.Crane;
+        const state = &session.states.Crane.watch;
         state.notices.set(self.what, null);
         if (self.what == .content) {
             const hash = contentHash(session) orelse return;
@@ -152,7 +159,7 @@ const Notice = struct {
 
     fn drop(context: ?*anyopaque) void {
         const self: *Notice = @ptrCast(@alignCast(context.?));
-        if (self.session) |session| session.states.Crane.notices.set(self.what, null);
+        if (self.session) |session| session.states.Crane.watch.notices.set(self.what, null);
         self.allocator.destroy(self);
     }
 };
@@ -161,7 +168,7 @@ const Notice = struct {
 fn contentHash(session: *PageSession) ?u64 {
     const document = dom_domain.topDocument(session) orelse return null;
     const began_ms = platform.monotonicMillis();
-    defer session.states.Crane.content_ms = std.math.lossyCast(u32, platform.monotonicMillis() - began_ms);
+    defer session.states.Crane.watch.content_ms = std.math.lossyCast(u32, platform.monotonicMillis() - began_ms);
     var dump = document_dump.dump(session.allocator, document, .{ .format = .markdown, .markdown = .{ .mode = .fit } }) catch return null;
     defer dump.deinit(session.allocator);
     return std.hash.Wyhash.hash(0, dump.text);

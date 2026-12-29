@@ -1,8 +1,8 @@
 //! Lane bind621 (GitHub #621): `form.elements`, `select.options` - the [SameObject] objects an element's impl keeps
 //! itself - are answered by the binding from where the impl keeps them (codegen writer.zig, impl_kept_same_object;
 //! engines/v8 direct_members.zig answerKept). (`el.attributes`, `table.rows` and `row.cells` were of them while they had an
-//! instance: node650_kept_children_test.zig, ins653_kept_element_lists_test.zig. What a page's read of one links is nothing;
-//! an isolated world's is an instance still.)
+//! instance: node650_kept_children_test.zig, ins653_kept_element_lists_test.zig. What a page's read of one links is nothing,
+//! nor what an isolated world's does: bst598_world_kept_test.zig.)
 //!
 //! Each was 780 to 800 instructions and Chrome's 340 to 440: every read ran the generic getter. And the owner's edge to a collection was
 //! drawn twice, in a slot of the impl's own and in the attribute's (dom.same_object_cache.KeptCollection).
@@ -109,11 +109,11 @@ test "an isolated world has collections of its own, each the same at every read,
         errdefer std.debug.print("read: {s}.{s}\n", .{ member.of, member.attribute });
         const read = member.of ++ "." ++ member.attribute;
         try Fixture.expectOkIn(world, "globalThis.kept = " ++ read ++ "; kept.mark === undefined && kept.length === " ++ member.length ++ " ? (kept.mark = 'world', 'ok') : 'the page\\'s: ' + kept.mark + ', length ' + kept.length");
-        const direct = if (counts) try fixture.counter("direct_member_calls") else 0;
+        const direct = if (counts) try fixture.answeredAtOnce() else 0;
         const entries = try fixture.bindingEntries();
         try Fixture.expectOkIn(world, comptime loopOf("if (" ++ read ++ " === kept) k++;"));
         if (!counts) continue;
-        try testing.expectEqual(direct + 100, try fixture.counter("direct_member_calls"));
+        try testing.expectEqual(direct + 100, try fixture.answeredAtOnce());
         try testing.expectEqual(entries, try fixture.bindingEntries());
     }
     try fixture.collect();

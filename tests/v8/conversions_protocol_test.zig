@@ -360,6 +360,43 @@ test "enumerableOwnPropertyKeys: own enumerable String keys in property order, n
     try std.testing.expectError(error.TypeError, protocol.enumerableOwnPropertyKeys(ctx, .{ .number = 1 }, std.testing.allocator));
 }
 
+test "forInPropertyKeys: what a for-in loop visits, the inherited names behind the object's own, nothing Got" {
+    defer test_agent.close();
+    const ctx = try realm();
+    const object = try eval(
+        \\(() => {
+        \\  globalThis.keyGetterRan = 0;
+        \\  const far = { far: 1, get g() { globalThis.keyGetterRan++; return 5; }, shadowed: 1 };
+        \\  const o = Object.create(Object.create(far, { near: { value: 1, enumerable: true }, near2: { value: 1 } }), { shadowed: { value: 1 } });
+        \\  o.b = 1; o[1] = 2; o[Symbol('s')] = 3; o.a = 4;
+        \\  return o;
+        \\})()
+    );
+    defer ffi.v8_Value_Dispose(object);
+    const keys = try protocol.forInPropertyKeys(ctx, handleValue(object), std.testing.allocator);
+    defer freeKeys(keys);
+    const expected = [_][]const u8{ "1", "b", "a", "near", "far", "g" };
+    try std.testing.expectEqual(expected.len, keys.len);
+    for (expected, keys) |want, got| try std.testing.expectEqualStrings(want, got);
+    try std.testing.expectEqual(@as(i32, 0), try evalInt("globalThis.keyGetterRan"));
+    try std.testing.expectError(error.TypeError, protocol.forInPropertyKeys(ctx, .{ .number = 1 }, std.testing.allocator));
+
+    const throwing = try eval("Object.create(new Proxy({}, { ownKeys() { throw globalThis.forInError = new Error('trap'); } }))");
+    defer ffi.v8_Value_Dispose(throwing);
+    var body: struct {
+        ctx: runtime.Context,
+        object: runtime.JSValue,
+        result: protocol.Error![][]u8 = undefined,
+        fn run(self: *@This()) void {
+            self.result = protocol.forInPropertyKeys(self.ctx, self.object, std.testing.allocator);
+        }
+    } = .{ .ctx = ctx, .object = handleValue(throwing) };
+    const thrown = thrownBy(&body) orelse return error.NothingThrown;
+    defer ffi.v8_Global_Dispose(thrown);
+    try std.testing.expectError(error.ExceptionPending, body.result);
+    try std.testing.expect(try holds("forInThrown", thrown, "forInThrown === forInError ? 1 : 0"));
+}
+
 test "enumerableOwnPropertyKeys: a Proxy is asked ownKeys, then getOwnPropertyDescriptor for String keys only" {
     defer test_agent.close();
     const ctx = try realm();

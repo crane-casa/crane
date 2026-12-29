@@ -216,6 +216,8 @@ pub const usage =
     \\                                   back by a sandbox yet
     \\  --disable-back-forward-cache     Keep no page in the back/forward cache (a
     \\                                   traversal back loads the page again)
+    \\  --global-privacy-control         Ask every page that your data be not sold or
+    \\                                   shared (Sec-GPC, navigator.globalPrivacyControl)
     \\  --enable-automation              Tell pages that a program runs the browser:
     \\                                   navigator.webdriver is true
     \\  --enable-test-utils              Expose the TestUtils namespace (TestUtils.gc()) to

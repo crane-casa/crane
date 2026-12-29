@@ -52,7 +52,8 @@ pub const Harness = struct {
     pub fn start(self: *Harness) !void {
         const allocator = self.gpa.allocator();
         self.arena = .init(allocator);
-        if (self.way == null) self.way = page_ways.ofFixtures();
+        // (The address of the command line is this process's page's.)
+        if (self.way == null) self.way = if (self.first != null) .threads else page_ways.ofFixtures();
         // The host's first page is the one page there is.
         switch (self.way.?) {
             .threads => {

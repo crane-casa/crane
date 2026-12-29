@@ -477,7 +477,17 @@ test "the storage engine: ordered keys, snapshot reads, commit and abort" {
     const aborted = try platform.beginTransaction(store, .write);
     try platform.storeDeleteRange(aborted, .all);
     platform.abortTransaction(aborted);
-    try testing.expect(try platform.storeSize(store) > 0);
+    // What a range takes, with a transaction's own changes: "a" to "1", "b" and 0xFF.
+    const counted = try platform.beginTransaction(store, .write);
+    const before_it = try platform.storeSize(counted, .all);
+    const of_a: platform.KeyRange = .{ .upper = platform.Bytes.from("b"), .has_upper = true, .upper_open = true };
+    try testing.expectEqual(2, try platform.storeSize(counted, of_a));
+    try platform.storePut(counted, platform.Bytes.from("a"), platform.Bytes.from("four"));
+    try testing.expectEqual(5, try platform.storeSize(counted, of_a));
+    try testing.expectEqual(before_it + 3, try platform.storeSize(counted, .all));
+    try platform.storeDelete(counted, platform.Bytes.from("a"));
+    try testing.expectEqual(0, try platform.storeSize(counted, of_a));
+    platform.abortTransaction(counted);
     try platform.deleteStore(browser, platform.Str.from("db"));
     try testing.expectError(error.NotFound, platform.deleteStore(browser, platform.Str.from("db")));
 }
