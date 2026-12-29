@@ -420,7 +420,6 @@ pub const Lander = struct {
         const here: Git = .{ .io = self.io, .dir = s.main_checkout };
         const branch = try here.run(arena, &.{ "branch", "--show-current" });
         if (branch == null or !std.mem.eql(u8, branch.?, s.main)) return error.MainIsNotCheckedOut;
-        if ((try here.run(arena, &.{ "diff", "--quiet", "--ignore-submodules=all", "HEAD" })) == null) return error.MainCheckoutHasChanges;
         const remote = (try here.run(arena, &.{ "ls-remote", s.remote, try std.fmt.allocPrint(arena, "refs/heads/{s}", .{s.main}) })) orelse return error.RemoteNotReached;
         const there = remote[0..@min(40, remote.len)];
         if (!std.mem.eql(u8, there, from) and !std.mem.eql(u8, there, head)) return error.RemoteHasMoved;
@@ -430,6 +429,7 @@ pub const Lander = struct {
         if (after) |commit| if (before == null or !std.mem.eql(u8, before.?, commit)) if (self.tests) |tests| {
             if ((try tests.run(arena, &.{ "push", "-q", s.tests_remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ commit, s.tests_branch }) })) == null) return error.WebTestsNotPushed;
         };
+        // Somebody may work there. git goes on over that, but for a file that the landing changes too.
         if ((try here.run(arena, &.{ "merge", "-q", "--ff-only", head })) == null) return error.MainNotMoved;
         if ((try here.run(arena, &.{ "push", "-q", s.remote, try std.fmt.allocPrint(arena, "{s}:refs/heads/{s}", .{ head, s.main }) })) == null) return error.MainNotPushed;
         if (after) |commit| if (self.tests) |tests| if (before == null or !std.mem.eql(u8, before.?, commit)) {
@@ -1085,6 +1085,41 @@ test "it can be told to take one change alone, and what takes a change out is al
     d.lander.only = null;
     try d.work();
     try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
+}
+
+test "main moves over a checkout that somebody works in, but not over what the landing changes too" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var d: Desk = undefined;
+    try d.init(arena, &tmp.sub_path, true);
+    const git = d.world.repository.git;
+    try join.World.write(arena, git, "notes.txt", "one");
+    _ = try d.world.repository.commit("notes", 5);
+    try d.world.repository.do(&.{ "push", "-q", d.settings.remote, "main" });
+    try d.handIn("one", "main", "src/a.zig", "1", 7);
+    const write = struct {
+        fn write(a: Allocator, g: Git, path: []const u8, text: []const u8) !void {
+            try Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = try std.fs.path.join(a, &.{ g.dir, path }), .data = text });
+        }
+    }.write;
+    try write(arena, git, "notes.txt", "one, and what I think");
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed one\n"));
+    try testing.expectEqualStrings("one, and what I think", try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ git.dir, "notes.txt" }), arena, .unlimited));
+    // It is tried again until that file is as main has it.
+    try d.world.repository.do(&.{ "checkout", "-q", "notes.txt" });
+    try d.handIn("two", "main", "notes.txt", "two", 8);
+    try write(arena, git, "notes.txt", "mine");
+    const before = try d.at("main");
+    try testing.expectError(error.MainNotMoved, d.work());
+    try testing.expectEqualStrings(before, try d.at("main"));
+    try testing.expectEqualStrings("mine", try Io.Dir.cwd().readFileAlloc(testing.io, try std.fs.path.join(arena, &.{ git.dir, "notes.txt" }), arena, .unlimited));
+    try d.world.repository.do(&.{ "checkout", "-q", "notes.txt" });
+    try d.work();
+    try testing.expect(std.mem.endsWith(u8, try d.told(), "landed two\n"));
 }
 
 test "without the word that lets it, it moves nothing, and goes on as if main had each round" {
