@@ -779,6 +779,8 @@ pub const DocumentParser = struct {
         parser_scripts.resumeAfterBlockingScript(&self.script_context);
         if (self.detached or !self.isCurrent()) return;
         if (self.xml) |page| return self.readXml(page);
+        // A page may arrive whole, and no turn of the event loop comes while its nodes are made.
+        dom.refcount_teardown.makeRoomFor(self.ctx, self.input_stream.unread());
         try self.tree_builder.parse();
         if (self.trace_failure) |err| return err;
         if (self.pump_depth == 1) self.speculateWhileWaiting();

@@ -25,7 +25,7 @@
 //! the map's own `tests/wpt` line.
 
 const std = @import("std");
-const cost_rows = @import("cost_rows.zig");
+pub const cost_rows = @import("cost_rows.zig");
 const Allocator = std.mem.Allocator;
 const mem = std.mem;
 

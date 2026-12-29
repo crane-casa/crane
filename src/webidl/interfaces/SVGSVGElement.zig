@@ -252,6 +252,8 @@ pub const SVGSVGElement = struct {
             "scrollTo",
             "scrollBy",
             "scrollBy",
+            "webkitRequestFullscreen",
+            "webkitRequestFullScreen",
             "requestFullscreen",
             "streamHTML",
             "streamAppendHTML",

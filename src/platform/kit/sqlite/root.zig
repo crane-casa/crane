@@ -103,8 +103,11 @@ const c = struct {
     const WalHook = *const fn (context: ?*anyopaque, db: *sqlite3, name: [*:0]const u8, pages: c_int) callconv(.c) c_int;
     extern fn sqlite3_wal_hook(db: *sqlite3, hook: ?WalHook, context: ?*anyopaque) ?*anyopaque;
     extern fn sqlite3_wal_checkpoint(db: *sqlite3, name: ?[*:0]const u8) c_int;
-    extern fn sqlite3_prepare_v2(db: *sqlite3, sql: [*]const u8, bytes: c_int, stmt: *?*sqlite3_stmt, tail: ?*?[*]const u8) c_int;
+    const PREPARE_PERSISTENT: c_uint = 0x01;
+    extern fn sqlite3_prepare_v3(db: *sqlite3, sql: [*]const u8, bytes: c_int, flags: c_uint, stmt: *?*sqlite3_stmt, tail: ?*?[*]const u8) c_int;
     extern fn sqlite3_step(stmt: *sqlite3_stmt) c_int;
+    extern fn sqlite3_reset(stmt: *sqlite3_stmt) c_int;
+    extern fn sqlite3_clear_bindings(stmt: *sqlite3_stmt) c_int;
     extern fn sqlite3_finalize(stmt: ?*sqlite3_stmt) c_int;
     extern fn sqlite3_bind_blob(stmt: *sqlite3_stmt, index: c_int, value: ?*const anyopaque, bytes: c_int, destructor: Destructor) c_int;
     extern fn sqlite3_column_blob(stmt: *sqlite3_stmt, column: c_int) ?*const anyopaque;
@@ -158,9 +161,38 @@ const page_bytes = 4096;
 /// How long a connection waits for a lock (the pragmas above).
 const busy_ms = 100;
 
+/// What a connection is asked again and again. SQLite compiles a statement's text
+/// each time that it is prepared, which cost as much as what a small put does.
+const Usual = enum {
+    begin_write,
+    begin_read,
+    first_read,
+    commit,
+    rollback,
+    get,
+    put,
+    delete,
+
+    fn text(self: Usual) []const u8 {
+        return switch (self) {
+            .begin_write => "BEGIN IMMEDIATE;",
+            .begin_read => "BEGIN DEFERRED;",
+            .first_read => "SELECT count(*) FROM kv WHERE 0;",
+            .commit => "COMMIT;",
+            .rollback => "ROLLBACK;",
+            .get => "SELECT value FROM kv WHERE key = ?1;",
+            .put => "INSERT OR REPLACE INTO kv(key, value) VALUES(?1, ?2);",
+            .delete => "DELETE FROM kv WHERE key = ?1;",
+        };
+    }
+};
+
 /// One connection to a store's file.
 const Connection = struct {
     db: *c.sqlite3,
+    /// The usual statements, each compiled when it is first asked for, OWNED:
+    /// `close` ends them. Between two uses each is reset and holds no value.
+    kept: std.EnumArray(Usual, ?*c.sqlite3_stmt) = .initFill(null),
 
     fn open(data: *StoreData) StoreError!Connection {
         var db: ?*c.sqlite3 = null;
@@ -198,16 +230,46 @@ const Connection = struct {
     }
 
     fn close(self: Connection) void {
+        for (self.kept.values) |stmt| _ = c.sqlite3_finalize(stmt);
         _ = c.sqlite3_close_v2(self.db);
+    }
+
+    /// The usual statement `which`, for one use, which `done` ends.
+    fn usual(self: *Connection, which: Usual) StoreError!*c.sqlite3_stmt {
+        if (self.kept.get(which)) |stmt| return stmt;
+        const stmt = try self.compile(which.text(), c.PREPARE_PERSISTENT);
+        self.kept.set(which, stmt);
+        return stmt;
+    }
+
+    /// (What reset says is what the last step said, which its caller has heard.)
+    fn done(stmt: *c.sqlite3_stmt) void {
+        _ = c.sqlite3_reset(stmt);
+        _ = c.sqlite3_clear_bindings(stmt);
+    }
+
+    /// The usual statement `which`, which takes no value and gives none that anybody reads.
+    fn run(self: *Connection, which: Usual) StoreError!void {
+        const stmt = try self.usual(which);
+        defer done(stmt);
+        return switch (c.sqlite3_step(stmt)) {
+            c.ROW, c.DONE => {},
+            else => |code| storeError(code),
+        };
     }
 
     fn exec(self: Connection, sql: [:0]const u8) StoreError!void {
         return check(c.sqlite3_exec(self.db, sql.ptr, null, null, null));
     }
 
-    fn prepare(self: Connection, sql: []const u8) StoreError!*c.sqlite3_stmt {
+    /// A statement for this once, OWNED by the caller.
+    fn prepare(self: *Connection, sql: []const u8) StoreError!*c.sqlite3_stmt {
+        return self.compile(sql, 0);
+    }
+
+    fn compile(self: *Connection, sql: []const u8, flags: c_uint) StoreError!*c.sqlite3_stmt {
         var stmt: ?*c.sqlite3_stmt = null;
-        const code = c.sqlite3_prepare_v2(self.db, sql.ptr, @intCast(sql.len), &stmt, null);
+        const code = c.sqlite3_prepare_v3(self.db, sql.ptr, @intCast(sql.len), flags, &stmt, null);
         if (code != c.OK) {
             _ = c.sqlite3_finalize(stmt);
             return storeError(code);
@@ -469,23 +531,23 @@ pub fn beginTransaction(store: *platform.Store, mode: platform.TransactionMode) 
         data.writer_open = false;
         unlock(&data.mutex);
     };
-    const connection = try data.take();
+    var connection = try data.take();
     errdefer data.give(connection);
     // A write transaction takes the write lock at once (IMMEDIATE); a read
     // one takes its snapshot at once - a WAL read transaction starts at its
     // first read - so it sees the store as of its begin, as 6.6 asks.
     switch (mode) {
-        .write => try connection.exec("BEGIN IMMEDIATE;"),
+        .write => try connection.run(.begin_write),
         .read => {
-            try connection.exec("BEGIN DEFERRED;");
-            connection.exec("SELECT count(*) FROM kv WHERE 0;") catch |err| {
-                connection.exec("ROLLBACK;") catch {};
+            try connection.run(.begin_read);
+            connection.run(.first_read) catch |err| {
+                connection.run(.rollback) catch {};
                 return err;
             };
         },
     }
     const transaction = data.allocator.create(Transaction) catch {
-        connection.exec("ROLLBACK;") catch {};
+        connection.run(.rollback) catch {};
         return error.OutOfMemory;
     };
     transaction.* = .{ .data = data, .mode = mode, .connection = connection };
@@ -510,7 +572,7 @@ pub fn commitTransaction(handle: *platform.StoreTransaction) StoreError!void {
     const data = transaction.data;
     {
         defer end(transaction);
-        transaction.connection.exec("COMMIT;") catch |err| {
+        transaction.connection.run(.commit) catch |err| {
             takeBack(transaction);
             return err;
         };
@@ -525,14 +587,14 @@ pub fn abortTransaction(handle: *platform.StoreTransaction) void {
 }
 
 fn takeBack(transaction: *Transaction) void {
-    transaction.connection.exec("ROLLBACK;") catch {};
+    transaction.connection.run(.rollback) catch {};
     if (transaction.mode == .write) transaction.data.log_is_due.store(true, .monotonic);
 }
 
 pub fn storeGet(handle: *platform.StoreTransaction, allocator: std.mem.Allocator, key: Bytes) StoreError!?[]u8 {
     const transaction = transactionOf(handle);
-    const stmt = try transaction.connection.prepare("SELECT value FROM kv WHERE key = ?1;");
-    defer _ = c.sqlite3_finalize(stmt);
+    const stmt = try transaction.connection.usual(.get);
+    defer Connection.done(stmt);
     try bindBytes(stmt, 1, key.slice());
     return switch (c.sqlite3_step(stmt)) {
         c.ROW => try allocator.dupe(u8, columnBytes(stmt, 0)),
@@ -549,8 +611,8 @@ fn stepDone(stmt: *c.sqlite3_stmt) StoreError!void {
 pub fn storePut(handle: *platform.StoreTransaction, key: Bytes, value: Bytes) StoreError!void {
     const transaction = transactionOf(handle);
     if (transaction.mode != .write) return error.Conflict;
-    const stmt = try transaction.connection.prepare("INSERT OR REPLACE INTO kv(key, value) VALUES(?1, ?2);");
-    defer _ = c.sqlite3_finalize(stmt);
+    const stmt = try transaction.connection.usual(.put);
+    defer Connection.done(stmt);
     try bindBytes(stmt, 1, key.slice());
     try bindBytes(stmt, 2, value.slice());
     try stepDone(stmt);
@@ -559,8 +621,8 @@ pub fn storePut(handle: *platform.StoreTransaction, key: Bytes, value: Bytes) St
 pub fn storeDelete(handle: *platform.StoreTransaction, key: Bytes) StoreError!void {
     const transaction = transactionOf(handle);
     if (transaction.mode != .write) return error.Conflict;
-    const stmt = try transaction.connection.prepare("DELETE FROM kv WHERE key = ?1;");
-    defer _ = c.sqlite3_finalize(stmt);
+    const stmt = try transaction.connection.usual(.delete);
+    defer Connection.done(stmt);
     try bindBytes(stmt, 1, key.slice());
     try stepDone(stmt);
 }

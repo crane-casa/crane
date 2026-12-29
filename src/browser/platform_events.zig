@@ -179,12 +179,7 @@ pub const PlatformEvents = struct {
     fn post(context: ?*anyopaque, event: *const platform.PlatformEvent) callconv(.c) void {
         const self: *PlatformEvents = @ptrCast(@alignCast(context orelse return));
         switch (event.kind) {
-            .memory_pressure => {
-                // The back/forward cache's level first: its evictions come
-                // before the collection (the header).
-                self.postCachePressure(event.memory_pressure);
-                self.answerPressure(event.memory_pressure);
-            },
+            .memory_pressure => self.hearPressure(event.memory_pressure),
             .visibility_changed => self.postSystemVisibility(event.tab, event.visibility),
             .window_rect_changed => self.postWindowRect(event.tab, event.rect),
             .screen_changed => self.postScreen(event.tab, event.screen),
@@ -222,6 +217,24 @@ pub const PlatformEvents = struct {
             // Chromium at its moderate level (the header).
             .warning, .normal => {},
         }
+    }
+
+    /// The system's memory is at `level`: the platform's word, or the Profile's for a
+    /// Browser that has one (`pressureHearer`). Any thread.
+    fn hearPressure(self: *PlatformEvents, level: platform.MemoryPressureLevel) void {
+        // The back/forward cache's level first: its evictions come
+        // before the collection (the header).
+        self.postCachePressure(level);
+        self.answerPressure(level);
+    }
+
+    /// What Profile.hearPressure takes: one watch for the Profile and all its Browsers.
+    pub fn pressureHearer(self: *PlatformEvents) @import("profile_thread.zig").ProfileThread.OnPressure {
+        return .{ .context = self, .call = pressureHeard };
+    }
+
+    fn pressureHeard(context: *anyopaque, level: platform.MemoryPressureLevel) void {
+        hearPressure(@ptrCast(@alignCast(context)), level);
     }
 
     /// The memory-pressure level is `level`: one task for the window's

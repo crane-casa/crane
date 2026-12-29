@@ -117,7 +117,9 @@ pub fn runEngineTasks(agent: *runtime.Agent) bool {
     }
     // What it finds dead goes with the finalizers below, in this turn.
     young_rounds.betweenTasks(entered.isolate);
-    return event_loop.pumpPlatformTasks(entered.isolate) or told;
+    if (!event_loop.pumpPlatformTasks(entered.isolate)) return told;
+    @import("protocol_agents.zig").finishWhatWasAskedFor(entered.isolate);
+    return true;
 }
 
 // ============================================================================

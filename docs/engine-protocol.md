@@ -119,9 +119,19 @@ or a wrapper's release (dom.refcount_teardown) - and the host's event loop
 frees it a slice at a time between tasks (`runSlice`: at most `slice_budget`
 nodes, leaves first, through `dom.tree_teardown`), re-checking the counts
 first, since script has run in between. The node's realm's end drains its own
-items before its coordinated teardown; the agent's end finds the queue empty
-and closes it. Nothing of the queue is freed while a DOM algorithm is on the
-agent's stack (refcount design 9, risk 4), so an adapter COUNTS, on the
+items before its coordinated teardown - but the end of a realm that the
+collector took, as it takes the page that a tab has left, leaves its trees to
+the queue, in a row of their own (`DeferredTeardown.left`, GitHub #2121): the
+event loop frees that row while nobody waits for it, 256 nodes at a time, and
+beside a page that never rests in step with what the pages make, and it counts
+for none of the queue's bounds. The row goes at once and whole where somebody
+asked for a collection: a client, a script's `gc()`, a host short of memory
+(`drainLeft`). The agent's end finds
+the queue empty and closes it. Nothing of the queue is freed while a DOM
+algorithm is on the agent's stack (refcount design 9, risk 4) but of that row,
+where one call is about to make as many nodes as a page has (`makeRoom`): its
+trees were garbage, and their realms had ended, before any frame on the stack
+began. So an adapter COUNTS, on the
 queue's `algorithm_depth`, every binding entry - script calling a platform
 object's operation, attribute or constructor - and every native-to-script
 callback invocation (`invokeCallbackFunction`, `constructCallbackFunction`,
@@ -662,7 +672,7 @@ capability the branch compiles out.
 | `webassembly_streaming` | native (Isolate::SetWasmStreamingCallback: V8 defines compileStreaming and instantiateStreaming and hands each fulfilled source to the host) | unsupported - no streaming hook in the public C API (WebKit's compileStreaming is JSGlobalObject's private GlobalObjectMethodTable) | `WebAssembly.compileStreaming` and `instantiateStreaming` are absent |
 | `wrap_tracking` | native (`instance_lifecycle.markWrapped` wherever the adapter writes an instance into an object: `wrapInstanceAsV8Object` before its cache step, `setInstance`/`setInstanceWithTypeInfo` for constructors and custom element construction and upgrade, the Window and worker global bindings; `markWrapperGone` when `finalizeEntry` drops the last wrapper of an instance the host keeps) | unsupported - the adapter does not mark yet | a missing mark proves nothing (`provablyUnwrapped` is false): a realm's end keeps the slab slot of every node its tree tore down, and a subtree removed while unwrapped stays until its Browser ends (`runtime.orphan_roots` records nothing) |
 | `host_clock` | native (`AgentOptions.clock` goes into the isolate's record before it initializes; CranePlatform's CurrentClockTimeMillis, CurrentClockTimeMilliseconds and CurrentClockTimeMillisecondsHighResolution - what Date reads, 13.1 JSDate::CurrentTimeValue - answer the clock of the isolate current on the asking thread, else the backend platform's; V8's own MonotonicallyIncreasingTime stays the backend's) | unsupported - the public C API has no clock hook (Date reads WTF's wall clock) | Date reads the engine's clock: a Browser with a virtual clock has virtual timers and HR-Time but a real Date |
-| `seeded_random` | native (`AgentOptions.random_seed` goes into the isolate's record before it initializes; the V8::SetEntropySource callback, installed once by v8_Platform_Start, answers that seed for every random number generator V8 makes while the isolate is current - its own, which seeds each context's Math.random (math-random.cc) - and false otherwise, so an unseeded isolate gets V8's own entropy exactly as before; never the process-wide --random-seed, which gives every isolate one sequence) | unsupported - JSGlobalObject's weak random is seeded by the private, process-wide forceWeakRandomSeed option; emulation is possible by replacing Math.random per global with JSObjectMakeFunctionWithCallback | Math.random keeps the engine's entropy: a seeded Browser replays its timers but not Math.random |
+| `seeded_random` | native (`AgentOptions.random_seed` goes into the isolate's record before it initializes; the V8::SetEntropySource callback, installed once by v8_Platform_Start, answers that seed for every random number generator V8 makes while the isolate is current - its own, which seeds each context's Math.random (math-random.cc) - and the platform's randomness otherwise, eight bytes for each generator; never the process-wide --random-seed, which gives every isolate one sequence) | unsupported - JSGlobalObject's weak random is seeded by the private, process-wide forceWeakRandomSeed option; emulation is possible by replacing Math.random per global with JSObjectMakeFunctionWithCallback | Math.random keeps the engine's entropy: a seeded Browser replays its timers but not Math.random |
 | `repl_mode` | native (a session of the agent's one inspector - V8Inspector::create on the agent's isolate, made on the first need (a REPL-mode evaluation, or a host's [inspector_protocol]), deleted at the agent's end after its last checkpoint; one console V8 session per context group, a realm a host registered evaluated in the host's group - dispatching Runtime.evaluate with `replMode: true`, as Chrome DevTools' console and Deno's REPL do; V8 13.1's REPL scripts, v8::debug::EvaluateGlobal's repl flag, are public only through the inspector) | unsupported - no REPL mode in the public C API (QuickJS: JS_EVAL_FLAG_ASYNC, not wired) | a caller evaluates each input as a classic script of its own (`evaluateClassicScript`) - no top-level await, a re-declaration is a SyntaxError, every input is a whole script |
 | `external_memory` | native (`AgentOptions.external_memory`: the figure's change goes to Isolate::AdjustAmountOfExternalAllocatedMemory at the outermost binding exit and each microtask checkpoint outside a DOM algorithm, in 128 KB steps, through the agent's v8::ExternalMemoryAccounter, and the agent's end takes back what it reported; V8 15.7 counts the figure toward its global allocation limit, starts incremental marking when that is reached and collects when it is overshot by a large margin - Heap::UpdateExternalMemory) | unsupported - JSReportExtraMemoryCost is not public API (QuickJS counts only its own allocations) | the option is ignored: the engine collects on its own heap's growth alone, so a dropped wrapper's native tree waits for a collection that growth brings |
 | `external_memory_at_collection` | native (at the end of a full collection's marking - the node anchors' weak processing, node_wrappers.zig `markedCallback` - the adapter offers runtime.lifetime's `dyingWith` hook the node wrappers THIS collection's marking found dead, never one an earlier young collection dropped, and tells V8 the figure as it then stands with one ExternalMemoryAccounter::Decrease, which starts no collection: before Heap::RecomputeLimits, so the next limit is set from survivors - external_memory.zig `endOfMarking`; when its drain has released every recorded reference it settles what was predicted, `releasesDone`) | unsupported (JavaScriptCore would be EMULATED with its internal API: a full collection zeroes the extra-memory sum and SlotVisitor::reportExtraMemoryVisited adds what each visited wrapper keeps - not in the public C API) | the engine hears of a death at the agent's next safe point, when the dead wrapper's reference is released and the counts queue its tree - after the collection that found it dead computed its next threshold with the tree in the figure |
@@ -1039,7 +1049,7 @@ The V8 adapter's build file declares:
 | `-Djitless` | V8 without its JIT compilers: required on iOS (its default there), a large slowdown elsewhere. |
 | `-Dv8-extra-flags="<flags>"` | A measurement route: V8 flags appended to the set V8 starts with. |
 | `-Dv8-young-generation-mb=<n>` | The most memory each isolate's young generation takes at rest - the window agent's and every worker's. Below. |
-| `-Dv8-navigation-collection-mb=<n>` | After a main frame's navigation, collect the page that was left when V8's heap holds at least `n` MB. Below. |
+| `-Dv8-navigation-collection-mb=<n>` | After a main frame's navigation, collect the page that was left when V8's heap and the DOM hold at least `n` MB; and the pages that the back/forward cache lets go when they do. Below. |
 | `-Dv8-collect-young=<n>`, `-Dv8-collect-full=<n>` | A bug-finding build: a collection of the young generation, or a full one, at one in `n` of the places where the adapter asks V8 for memory, so that what does not live through a collection there ends the process on a page that runs it, and not once in millions (src/runtime/engines/v8/collects.h; [`wpt.md`](wpt.md)). Off by default, and then nothing of it is compiled. |
 | `-Dv8-wrapper-trace-check` | A diagnosis build: the node wrapper walk's oracle (src/runtime/engines/v8/node_wrappers.zig `checkWalk`). In every major collection's weak processing it walks, unpruned, the trees every kept node wrapper and every keep holds and logs a `wrapper-trace-check` error for a wrapper in such a tree that the collection dropped, for a kept wrapper whose node the walk did not reach, and for a walked tree whose wrapper was dropped; `engine.diagnosticCounters`' `wrapper_trace_check_failures` counts them. Off by default: a walk of every live tree per collection. |
 | `-Dv8-heap-growth-ceiling=<percent>` | To how many percent of what lived after a full collection a heap may grow until the next. Not given: 200, where V8 16.0 has 400. Below. |
@@ -1208,21 +1218,25 @@ The option is that step:
   Window. Never a frame's realm, never a page, tab or Browser that closed
   (nothing is reused), never a page the back/forward cache keeps (its realm
   does not end).
-- IF: V8's heap then holds at least `n` MB - the objects in its heap, live or
-  not yet collected, plus its ArrayBuffer backing stores (v8::HeapStatistics
-  `used_heap_size + external_memory`; the DOM memory Crane reports to V8 is
-  not in that figure). A page heavy in DOM and light in script reaches it
-  late: V8's own limit - 64 MB of heap plus the reported DOM memory - is the
-  backstop for those.
+- IF: V8's heap and the DOM then hold at least `n` MB - the objects in V8's
+  heap, live or not yet collected, plus its ArrayBuffer backing stores
+  (v8::HeapStatistics `used_heap_size + external_memory`), and the DOM memory
+  that Crane reports to V8.
 - WHAT: one critical memory-pressure notice, from the agent's next
   engine-task step - the event loop's own turn, not inside the realm's end,
   where Crane's finalizers and teardowns may not run. Once per navigation; a
   critical notice the host sends meanwhile pays it.
+- A PAGE THAT THE BACK/FORWARD CACHE LETS GO, whose realm ends then, has a
+  moderate notice (GitHub #2147): V8 marks beside the page that is there and
+  ends in one pause. The agent holds at least `n` MB, and a part in thirty-two
+  of it is such pages'; one that goes while V8 marks waits for the next. Each
+  had two full collections at once, which marked all the pages that the cache
+  still kept.
 
 | `-Dv8-navigation-collection-mb` | what it is |
 |---|---|
 | `0` | never: only the disposal notice, as Chrome on desktop |
-| `n` | when V8's heap holds at least `n` MB |
+| `n` | when V8's heap and the DOM hold at least `n` MB |
 | not given | THE DEFAULT (`default_mb` in src/runtime/engines/v8/navigation_collection.zig): 16 when the build's young generation is limited - the default build, configured for little memory - and never when it is V8's own (`-Dv8-young-generation-mb=0`, a desktop build) |
 
 Measured on the perf suite's four pages that navigate (the 8 MB-semispace
@@ -1237,9 +1251,13 @@ navigation against no collection):
 | every navigation | 23.6 | 39.3 | 28.3 | 24.6 | +7.6% to +20.6% |
 | main on V8 13.1 | 48.8 | 74.9 | 56.0 | 69.5 | |
 
-At 16 MB one notice is sent in about ten pages, 2.4 to 7 ms each.
+At 16 MB one notice is sent in about ten pages, 2.4 to 7 ms each. (Those
+pages say `no-store`, so no cache keeps one. What the pages cost that it lets
+go is measured in navigation_collection.zig.)
 tests/v8/page_realm_operations_test.zig pins when it is owed, when it is
-sent, that it is sent once, and what never owes it.
+sent, that it is sent once, and what never owes it;
+tests/v8/tmpl1_navigation_collection_test.zig and
+tests/html/bst598_let_go_pages_test.zig what is due for the pages let go.
 
 Why neither is an option of the protocol (the user, 2026-11-12): no other
 engine Crane runs on could honour it. JavaScriptCore's public API has no heap

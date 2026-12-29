@@ -14,6 +14,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
+const dom = @import("dom");
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
 
 pub const NodeIds = struct {
@@ -87,8 +88,10 @@ pub const NodeIds = struct {
         return entry.id;
     }
 
-    /// The node named `id`, while it lives; null otherwise - and for a
-    /// pseudo-element's id, which names no node here.
+    /// The node named `id`, while it lives; null otherwise - once nothing
+    /// holds its tree any more, too, a part of which may have been freed
+    /// (dom.refcount.weakLinkLive) - and for a pseudo-element's id, which
+    /// names no node here.
     pub fn nodeOf(self: *NodeIds, id: i64) ?*runtime.Instance {
         const entry = self.by_id.get(id) orelse return null;
         if (entry.node & 7 != 0) return null;
@@ -98,6 +101,6 @@ pub const NodeIds = struct {
             if (self.by_node.remove(entry.node)) self.by_node_guard.noteRemoval(&self.by_node);
             return null;
         }
-        return node;
+        return if (dom.refcount.weakLinkLive(node, entry.generation)) node else null;
     }
 };

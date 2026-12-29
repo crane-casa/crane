@@ -135,7 +135,7 @@ pub fn create(isolate: *ffi.Isolate, realms: *protocol_realms.WindowRealms, opti
     var made_window_generation: u64 = 0;
     errdefer {
         realm.engine_waits = null;
-        context_manager.removeContextByKey(context_manager.keyOfWaiting(realm));
+        context_manager.removeContextByKey(context_manager.keyOfWaiting(realm), .freed);
         if (made_window) |window| if (runtime.window_holders.reusable) runtime.gc.releaseSevered(window, made_window_generation);
     }
     // What a realm knows before its Window is made (createWindowRealm).

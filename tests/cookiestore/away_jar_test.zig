@@ -263,6 +263,7 @@ fn expectSame(jar: *CookieJar, away: *CookieJar, options: cookiestore.RetrieveOp
 }
 
 test "a page that sets one cookie again and again, and reads it each time, asks the browser for it once" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     var two: Two = undefined;
     try two.start();
     defer two.stop();
@@ -297,6 +298,7 @@ test "a page that sets one cookie again and again, and reads it each time, asks 
 }
 
 test "a line that the browser took before, and another now, is what the browser makes of it" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const network: cookiestore.StoreOptions = .{ .is_secure = true, .host = "www.example.com", .http_only_allowed = true };
     var insecure = secure;
     insecure.is_secure = false;
@@ -327,6 +329,7 @@ test "a line that the browser took before, and another now, is what the browser 
 }
 
 test "whatever a page, its server and other pages set, a page's process reads what it would read beside the jar" {
+    if (comptime !ipc.built_in) return error.SkipZigTest;
     const seed = testing.random_seed;
     errdefer std.debug.print("the steps are drawn with seed {d}\n", .{seed});
     var prng: std.Random.DefaultPrng = .init(seed);

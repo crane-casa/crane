@@ -43,8 +43,8 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// In the object's own State (runtime.OwnState): `response` may name `own` there.
     pub const embedded_in_state = true;
-    /// Its wrapper's place for its Headers' (codegen same_object_children.zig, `in_fields`).
-    pub const traced_fields: u8 = 1;
+    /// Its wrapper's places for its Headers' (codegen same_object_children.zig, `in_fields`) and its body's stream's (`body_pin`).
+    pub const traced_fields: u8 = 2;
 
     allocator: std.mem.Allocator,
     /// This's response: `own`, until it takes another - fetch()'s, a clone's - which it owns from then on (`adopt`).

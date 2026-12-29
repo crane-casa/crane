@@ -3860,6 +3860,18 @@ fn mergeGateModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: st
     });
 }
 
+/// tools/lander/, which runs on the machine where the integrator's checkout is, as the merge gate does.
+fn landerModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const module = b.createModule(.{ .root_source_file = b.path("tools/lander/main.zig"), .target = target, .optimize = optimize });
+    for ([_][2][]const u8{
+        .{ "ab_dirs", "tools/ab_dirs.zig" },
+        .{ "change_times", "tools/change_times.zig" },
+        .{ "lists", "tools/lint_lists.zig" },
+        .{ "written", "tools/test_launcher/written.zig" },
+    }) |import| module.addImport(import[0], b.createModule(.{ .root_source_file = b.path(import[1]), .target = target, .optimize = optimize }));
+    return module;
+}
+
 /// tools/browser_cli.zig - the crane CLI's command line, first window,
 /// Browser configuration and stdio MCP server - as a module of one graph.
 /// One per graph: a test executable that joins several directories' tests
@@ -8904,6 +8916,32 @@ pub fn build(b: *std.Build) void {
     const merge_gate_tests_run = addSuiteRun(b, launch, merge_gate_tests, "tools-merge_gate", null);
     test_step.dependOn(&merge_gate_tests_run.step);
     b.step("test-merge-gate", "Run tools/merge_gate.zig's own tests").dependOn(&merge_gate_tests_run.step);
+    // When each change was started, proven, handed in and landed, and how long it
+    // waited (tools/change_times.zig, GitHub #2176). The program is copied from the
+    // machine that built it, as the merge gate's is.
+    const change_times_exe = b.addExecutable(.{ .name = "change_times", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/change_times.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_model = .baseline }),
+        .optimize = .ReleaseSafe,
+    }) });
+    b.step("change-times-exe", "Build only zig-out/bin/change_times: when each change was started, proven, handed in and landed, and what it waited for (tools/change_times.zig)").dependOn(&b.addInstallArtifact(change_times_exe, .{}).step);
+    const change_times_tests_run = addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/change_times.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }), "tools-change_times", null);
+    test_step.dependOn(&change_times_tests_run.step);
+    b.step("test-change-times", "Run tools/change_times.zig's own tests").dependOn(&change_times_tests_run.step);
+    // From a finished change to main (tools/lander/, GitHub #2175): `lander prove`, what a
+    // change needs before it is handed in (#2177).
+    const lander_exe = b.addExecutable(.{ .name = "lander", .root_module = landerModule(b, b.resolveTargetQuery(.{ .cpu_model = .baseline }), .ReleaseSafe) });
+    b.step("lander-exe", "Build only zig-out/bin/lander: a change's checks and its hand-in in one command (tools/lander/)").dependOn(&b.addInstallArtifact(lander_exe, .{}).step);
+    const lander_tests_run = addSuiteRun(b, launch, b.addTest(.{ .root_module = landerModule(b, b.graph.host, .Debug) }), "tools-lander", null);
+    // One of them holds the test directories that reaches.txt names against this file's.
+    lander_tests_run.setCwd(b.path("."));
+    lander_tests_run.addFileInput(b.path("build.zig"));
+    test_step.dependOn(&lander_tests_run.step);
+    b.step("test-lander", "Run tools/lander/'s own tests").dependOn(&lander_tests_run.step);
     // The rows and passes a lane's cost pair needs (tools/cost_rows.zig, lane
     // costfast1): merge_gate derives them, perf_bench checks the suite against
     // the map. A suite of its own, rooted at the file, so test-verify takes it.
@@ -9319,6 +9357,31 @@ pub fn build(b: *std.Build) void {
     lint_sorts_step.dependOn(&lint_sorts.step);
     lints_step.dependOn(&lint_sorts.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_sorts_module }), "tools-lint_sorts", null).step);
+
+    // ========================================================================
+    // LINT: the lists that every change adds a line to
+    // ========================================================================
+    // Git takes the lines of both sides where two changes add to one of them
+    // (.gitattributes), so that they do not conflict (GitHub #2178). tools/lint_lists.zig
+    // fails where that kept two versions of one entry. `-- --update` takes out a line that
+    // is there twice, and puts the paths of the web tests in order.
+    const lint_lists_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_lists.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_lists_exe = b.addExecutable(.{ .name = "lint_lists", .root_module = lint_lists_module });
+    const lint_lists = b.addRunArtifact(lint_lists_exe);
+    // It reads documents, which the build graph does not track.
+    lint_lists.has_side_effects = true;
+    lint_lists.setCwd(b.path("."));
+    lint_lists.addPassthruArgs();
+    b.step("lint-lists", "Fail where a list that every change adds to has an entry twice, or a path out of order (-- --update puts right what needs no thought)").dependOn(&lint_lists.step);
+    const lint_lists_check = b.addRunArtifact(lint_lists_exe);
+    lint_lists_check.has_side_effects = true;
+    lint_lists_check.setCwd(b.path("."));
+    lints_step.dependOn(&lint_lists_check.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_lists_module }), "tools-lint_lists", null).step);
 
     // ========================================================================
     // LINT: a string of script's is read with infra.wtf8, not with std.unicode
