@@ -720,7 +720,7 @@ const counts_floats = builtin.mode == .debug;
 /// How much of `free`, the room beside `box` that neither of its margins takes, is to its left, where the box that it is in aligns it (LayoutStyle.aligns_blocks; HTML
 /// 15.2 "align descendants": "those ... that are over-constrained and that have one of those two margins with a used value forced to a greater value").
 fn alignedBeside(tree: *const Tree, box: *const Box, free: f64) ?f64 {
-    if (free <= 0 or box.parent == box_tree.none) return null;
+    if (box.parent == box_tree.none) return null;
     const around = tree.get(box.parent).style;
     if (!around.aligns_blocks) return null;
     return switch (around.text_align) {
@@ -1111,7 +1111,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
 }
 
 /// A Debug build fills what is declared `undefined`, so that a test finds what nobody has said.
-const fills_undefined = builtin.mode == .debug;
+pub const fills_undefined = builtin.mode == .debug;
 
 // inline: a Debug build has a frame for each call, and this one stands on the stack once for every box around (depth_test.zig).
 inline fn layoutWith(level: *Midway, ctx: *Context, index: Index, available: Available, mode: WidthMode) Allocator.Error!Result {
@@ -1391,7 +1391,8 @@ pub const Midway = struct {
         // The line that it is on is by its baseline, which only a layout says; where the columns of
         // a container end is of where everything in it is; and a list box is as high as so many of
         // its rows.
-        if (box.kind == .atomic_inline or columns.asksFor(style) or box.html_role == .list_box) ctx.measuring = false;
+        const rare = box_tree.StyleStore.Shared.around(style).rare;
+        if (box.kind == .atomic_inline or rare.columns or box.html_role == .list_box) ctx.measuring = false;
         if (tree.items.items.len != 0) readsHeight(ctx, index);
         if (box.html_role == .frameset) try frames.fillWindow(ctx, index);
         const given = givenTo(tree, index);
@@ -1426,7 +1427,6 @@ pub const Midway = struct {
         const across: platform.LayoutAlign = if (mode == .normal and box.out_of_flow == .no) asksAcross(tree, box) else .{};
         // One that is to `stretch` is as wide as there is room for it, a table and a picture too, and with automatic margins (as in Chrome 160: docs/deviations.md).
         const is_stretched = across.position == .stretch and style.width.kind == .auto;
-        const rare = box_tree.StyleStore.Shared.around(style).rare;
         if (is_stretched or rare.stretches) {
             style = try stretchedStyle(ctx, index, offered, fill + extra_h, frame_v, extra_v, is_stretched);
             if (style_mod.stretchesDown(box.style)) tree.stretches_down = true;
@@ -1541,7 +1541,7 @@ pub const Midway = struct {
             if (automatic and left_over >= 0) {
                 if (margins[left] == null) box.margin[left] = if (margins[right] == null) left_over / 2 else left_over;
                 if (margins[right] == null) box.margin[right] = rest - box.margin[left];
-            } else if (if (automatic) null else if (across.position != .normal) alignedAcross(tree, box, across, left_over) else alignedBeside(tree, box, left_over)) |before| {
+            } else if (if (automatic) null else if (across.position != .normal) alignedAcross(tree, box, across, left_over) else if (left_over > 0) alignedBeside(tree, box, left_over) else null) |before| {
                 box.margin[left] += before;
                 box.margin[right] = rest - box.margin[left];
             } else if (containerDirection(tree, box) == .rtl) {
@@ -1570,7 +1570,7 @@ pub const Midway = struct {
         else if (specified_height orelse ratio_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
         const height_inside = if (definite_height) |h| (if (level.legend_inside == 0) h else @max(0, h - level.legend_inside)) else null;
         level.child_available = .{
-            .width = if (columns.asksFor(style)) try columns.begin(tree, ctx.allocator, index, content_width, height_inside) else content_width,
+            .width = if (rare.columns) try columns.begin(tree, ctx.allocator, index, content_width, height_inside) else content_width,
             .height = if (ignored) available.height else height_inside,
             .floats = if (shares) available.floats else &level.own_floats,
             .bfc_x = if (shares) available.bfc_x + box.margin[left] + border[left] + box.padding[left] else 0,
@@ -1788,7 +1788,7 @@ pub const Midway = struct {
             shift = belowTop(style, content_height - level.legend_inside - contents_height);
             box.baseline += shift;
         }
-        try tree.setContentShift(ctx.allocator, index, shift);
+        if (shift != 0 or box.more.contents_shifted) try tree.setContentShift(ctx.allocator, index, shift);
         // (A legend is none of the contents.)
         if (shift != 0 and tree.isFieldset(index)) {
             const legend = tree.legendOf(index);
@@ -1908,7 +1908,7 @@ pub const Midway = struct {
         if (!isHeldHigh(style) or box.replaced != .no) return null;
         const extra_h = style_mod.sizingExtra(style, box.padding, box.border(), true);
         // (Its contents may be laid out in a column of it, and no wider than that.)
-        const width = if (columns.asksFor(style)) box.width - box.padding[left] - box.padding[right] - box.border()[left] - box.border()[right] else level.child_available.width;
+        const width = if (box_tree.StyleStore.Shared.around(box.style).rare.columns) box.width - box.padding[left] - box.padding[right] - box.border()[left] - box.border()[right] else level.child_available.width;
         return level.ratio_height orelse ratioHeight(style, width, extra_h, level.extra_v) orelse contained(tree, index, contents - level.margin_below);
     }
 
@@ -1917,7 +1917,7 @@ pub const Midway = struct {
     /// 4 5.1), else 0, and that of a list box is of its rows.
     pub fn contained(tree: *const Tree, index: Index, contents: f64) f64 {
         const box = tree.get(index);
-        if (!style_mod.holdsHeight(box.style) or box.replaced != .no) return contents;
+        if (!box_tree.StyleStore.Shared.around(box.style).rare.holds_height or box.replaced != .no) return contents;
         const said = box.style.contain_intrinsic_height;
         return if (said < 0 and box.html_role == .list_box) (if (crossesLines(box.style)) list_box.besideLines(box) else list_box.heightOfNone(tree, index)) else @max(0, said);
     }

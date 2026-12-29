@@ -646,6 +646,16 @@ pub const Reading = struct {
     emoji: emoji.Sequence = .{},
     emoji_units: i32 = 0,
 
+    /// Another word begins beside the last letter: that, and how it is joined, are as they were, and nothing else.
+    pub inline fn beginAnother(self: *Reading) void {
+        self.units = 0;
+        self.letters = 0;
+        self.spaces = 0;
+        self.gaps = 0;
+        self.begins_joined = false;
+        self.emoji.count = 0;
+    }
+
     pub inline fn add(self: *Reading, face: *const Face, cp: u21) void {
         if (cp >= 0x200D and (self.emoji.count != 0 or emoji.mayGoOn(cp))) if (self.goesOn(face, cp)) return;
         if (cp >= 0x300 and compositions.mayEnd(cp)) if (self.composes(face, cp)) return;

@@ -192,7 +192,8 @@ pub const Strut = struct {
     }
 
     pub fn join(self: Strut, other: Strut) Strut {
-        return .{ .positive = @max(self.positive, other.positive), .negative = @min(self.negative, other.negative) };
+        // (No margin is NaN, for which `@max` and `@min` look: four instructions more for each of a thousand siblings, four times.)
+        return .{ .positive = if (self.positive > other.positive) self.positive else other.positive, .negative = if (self.negative < other.negative) self.negative else other.negative };
     }
 
     /// The collapsed margin (8.3.1): the largest positive less the most
@@ -468,7 +469,11 @@ pub const Box = struct {
 
     /// Whether it is a box of nobody around some of an element's children, which are of the element's level all the same.
     pub fn isWrapper(self: *const Box) bool {
-        return self.node.id == 0 and self.node_kind == .none or self.node_kind == .details_content;
+        return switch (self.node_kind) {
+            .none => self.node.id == 0,
+            .details_content => true,
+            else => false,
+        };
     }
 
     /// What it is of a table (CSS Tables 3 2.1).
@@ -2694,8 +2699,11 @@ pub const Tree = struct {
     }
 
     /// The turned box in box `index`, that holds all that is in it; none where its lines run as those around it.
-    pub fn turnedIn(self: *const Tree, index: Index) callconv(hot) Index {
-        if (!self.has_turned) return none;
+    pub inline fn turnedIn(self: *const Tree, index: Index) Index {
+        return if (self.has_turned) self.turnedInside(index) else none;
+    }
+
+    fn turnedInside(self: *const Tree, index: Index) Index {
         const first = self.get(index).first_child;
         return if (first != none and self.get(first).html_role == .turned) first else none;
     }
@@ -2906,13 +2914,17 @@ pub const StyleStore = struct {
         /// What few styles say, and every layout of a block asks.
         rare: Rare,
 
-        pub const Rare = packed struct(u8) {
+        pub const Rare = packed struct(u16) {
             /// Something in it makes a block a formatting context of its own (block.zig `isApart`).
             is_apart: bool,
             /// One of its sizes is `stretch`, or its width is by what is in the box (block.zig `isHeldByContents`).
             stretches: bool,
             held_by_contents: bool,
-            _: u5 = 0,
+            /// It asks for columns (columns.zig `asksFor`).
+            columns: bool,
+            /// Its height is none of its contents' (style.zig `holdsHeight`).
+            holds_height: bool,
+            _: u11 = 0,
         };
 
         pub fn of(style: *const LayoutStyle) Shared {
@@ -2921,7 +2933,7 @@ pub const StyleStore = struct {
                 .style = style.*,
                 .font = font,
                 .metrics = inline_layout.metricsOf(style, font),
-                .rare = .{ .is_apart = block_layout.isApart(style), .stretches = style_mod.stretches(style), .held_by_contents = block_layout.isHeldByContents(style) },
+                .rare = .{ .is_apart = block_layout.isApart(style), .stretches = style_mod.stretches(style), .held_by_contents = block_layout.isHeldByContents(style), .columns = columns_mod.asksFor(style), .holds_height = style_mod.holdsHeight(style) },
             };
         }
 
