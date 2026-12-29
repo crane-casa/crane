@@ -1379,17 +1379,12 @@ pub const StyleEngine = struct {
         // the whole document's.
         if (!(if (active.sheets_version == self.sheets_version) self.contentsFresh(active) else active.contentsCurrent())) return null;
         const features = try self.allocator.create(invalidation.Features);
-        features.* = .{ .allocator = self.allocator };
-        errdefer {
-            features.deinit();
-            self.allocator.destroy(features);
-        }
+        errdefer self.allocator.destroy(features);
         // The user agent's sheets. The dynamic view transition sheet styles
         // the document element's ::view-transition-* pseudo-elements by
         // view-transition-name and view-transition-class, no attribute.
-        if (ua_sheet.get()) |ua| for (ua.all()) |contents| {
-            try features.addContents(contents);
-        };
+        features.* = if (try ua_sheet.features()) |asked| try .begin(self.allocator, asked) else .{ .allocator = self.allocator };
+        errdefer features.deinit();
         // (A component's sheet is in the tree of each, and many sheets may have one index: text_sheets.zig.)
         rare.invalidation.gathering +%= 1;
         const gathering = rare.invalidation.gathering;
