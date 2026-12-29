@@ -8,6 +8,7 @@
 // - REPL (persistent handles for context, isolate, etc.)
 // - Namespace bindings (callbacks convert Local→Global→Local)
 
+#include <algorithm>
 #include <atomic>
 #include <array>
 #include <cassert>
@@ -3228,13 +3229,73 @@ class ForegroundTaskRunner final : public TaskRunner {
     std::shared_ptr<TaskRunner> runner_;
 };
 
+/// Whether the task posted at `location` is an offer of help with a job (16.0.141.32 src/libplatform/default-job.cc,
+/// DefaultJobState::CallOnWorkerThread): whoever waits for the job does it, and nobody else has to.
+static bool isHelpWithJob(const SourceLocation& location) {
+    static constexpr std::string_view file = "libplatform/default-job.cc";
+    const char* name = location.FileName();
+    return name && std::string_view(name).ends_with(file);
+}
+
+/// Whether the job made at `location` is of a collection (V8's src/heap, and src/handles for the wrappers), which it ends with.
+static bool isOfCollection(const SourceLocation& location) {
+    const char* name = location.FileName();
+    return name && (std::string_view(name).find("src/heap/") != std::string_view::npos || std::string_view(name).find("src/handles/") != std::string_view::npos);
+}
+
+/// worker_threads.zig: whether the system gives this process a thread, now.
+extern "C" bool crane_WorkerThreads_canBeMade();
+
+/// V8's worker threads are V8's own (libplatform's default platform): one at once, and the others as there is work for them. The time for
+/// them is V8's start, or that of a copy (`makeWorkers`), and no work of V8's: a thread has its maker's rights on memory with a protection
+/// key, and V8 gives all of them what the maker of the first has (default-worker-threads-task-runner.cc, baseline_pku_register_).
+///
+/// V8's platform ends the process where it does not get its first (the same file, CHECK(worker->started())), as a page's did in a container
+/// that allows so many threads and no more (GitHub #691). So where there are many processes (`limitWorkers`) it is made once there is one
+/// to be had, and V8 goes on without until then: its jobs, the collector's among them, are done by the thread that waits for them; what it
+/// posts besides, by the isolate's own as a task of its loop; and the system is asked again, once a second.
 class CranePlatform final : public Platform {
  public:
     /// `made_before_threads`: made by v8_Platform_InitializeBeforeThreadCreation,
     /// on the process's main thread before it made any other thread.
     explicit CranePlatform(bool made_before_threads)
-        : backend_(platform::NewDefaultPlatform()), made_before_threads_(made_before_threads) {}
+        : backend_(platform::NewSingleThreadedDefaultPlatform()), made_before_threads_(made_before_threads) {}
+    /// While `held`, what there is for V8's worker threads waits here, and none is made: a process that
+    /// is to be copied has them made in each copy, which has the thread alone that made it
+    /// (engine.holdThreads, engine.agentCopied; GitHub #691).
+    void holdWorkers(bool held) {
+        {
+            std::lock_guard<std::mutex> guard(workers_mutex_);
+            held_ = held;
+        }
+        if (!held) makeWorkers();
+    }
+    /// engine.EngineOptions.most_threads. Before V8 starts, which asks for their number as it works.
+    void limitWorkers(int most) {
+        most_workers_ = std::max(1, std::min(most, most_workers_));
+        may_have_none_ = true;
+    }
+    /// The time for them has come, unless they are held.
+    void makeWorkers() {
+        std::vector<Held> waiting;
+        {
+            std::lock_guard<std::mutex> guard(workers_mutex_);
+            if (held_ || workers_.load(std::memory_order_relaxed)) return;
+            are_refused_ = may_have_none_ && !crane_WorkerThreads_canBeMade();
+            if (are_refused_) return;
+            workers_.store(platform::NewDefaultPlatform(most_workers_).release(), std::memory_order_release);
+            waiting.swap(waiting_);
+            offers_ = 0;
+        }
+        for (Held& it : waiting) post(it.priority, std::move(it.task), it.delay, false, SourceLocation::Current());
+    }
     Platform* backend() { return backend_.get(); }
+#if CRANE_FOR_TESTS
+    size_t waiting() {
+        std::lock_guard<std::mutex> guard(workers_mutex_);
+        return waiting_.size();
+    }
+#endif
     PageAllocator* GetPageAllocator() override { return backend_->GetPageAllocator(); }
     /// V8's thread isolation (13.1.203 src/common/code-memory-access.cc
     /// ThreadIsolation::Initialize): with an allocator whose memory
@@ -3269,7 +3330,7 @@ class CranePlatform final : public Platform {
     /// PartitionAlloc reserved one (S7, tmp/plans/v8-update-plan.md 2.2).
     size_t GetZeroSegmentSize() override { return backend_->GetZeroSegmentSize(); }
     void OnCriticalMemoryPressure() override { backend_->OnCriticalMemoryPressure(); }
-    int NumberOfWorkerThreads() override { return backend_->NumberOfWorkerThreads(); }
+    int NumberOfWorkerThreads() override { return most_workers_; }
     std::unique_ptr<ScopedBoostablePriority> CreateBoostablePriorityScope() override { return backend_->CreateBoostablePriorityScope(); }
     std::shared_ptr<TaskRunner> GetForegroundTaskRunner(Isolate*, TaskPriority) override;
     bool IdleTasksEnabled(Isolate* isolate) override { return backend_->IdleTasksEnabled(isolate); }
@@ -3289,24 +3350,98 @@ class CranePlatform final : public Platform {
     void DumpWithoutCrashing() override { backend_->DumpWithoutCrashing(); }
     HighAllocationThroughputObserver* GetHighAllocationThroughputObserver() override { return backend_->GetHighAllocationThroughputObserver(); }
  protected:
-    std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority priority, std::unique_ptr<JobTask> job,
-                                           const SourceLocation& location) override {
-        return backend_->CreateJob(priority, std::move(job), location);
+    /// Where there is no thread, a collection's jobs ask nobody for help: what they asked would wait here when they are long over. The
+    /// compilers' are for as long as their isolate or the process, so theirs are made as V8's own platform makes them (default-platform.cc,
+    /// CreateJobImpl), but that they ask this one, and have the threads as soon as there are some.
+    std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority priority, std::unique_ptr<JobTask> job, const SourceLocation& location) override {
+        if (Platform* workers = workers_.load(std::memory_order_acquire)) return workers->CreateJob(priority, std::move(job), location);
+        if (isOfCollection(location)) return backend_->CreateJob(priority, std::move(job), location);
+        return platform::NewDefaultJobHandle(this, priority, std::move(job), static_cast<size_t>(most_workers_));
     }
-    // The backend's public entry points, which reach its Impl overrides with
+    // The public entry points, which reach the platform's Impl overrides with
     // the priority (the Call*OnWorkerThread forms are deprecated in 15.7,
     // "Use PostTaskOnWorkerThread instead", and the delayed one dropped the
     // priority).
     void PostTaskOnWorkerThreadImpl(TaskPriority priority, std::unique_ptr<Task> task,
                                     const SourceLocation& location) override {
-        backend_->PostTaskOnWorkerThread(priority, std::move(task), location);
+        post(priority, std::move(task), 0, isHelpWithJob(location), location);
     }
     void PostDelayedTaskOnWorkerThreadImpl(TaskPriority priority, std::unique_ptr<Task> task,
                                            double delay, const SourceLocation& location) override {
-        backend_->PostDelayedTaskOnWorkerThread(priority, std::move(task), delay, location);
+        post(priority, std::move(task), delay, false, location);
     }
  private:
+    struct Held {
+        TaskPriority priority;
+        std::unique_ptr<Task> task;
+        double delay;
+        /// isHelpWithJob.
+        bool is_help;
+    };
+
+    /// So many offers of help wait at the most: each of an isolate's three compilers has two, and one that is made anew, as a collection may have
+    /// it, has two others. Beyond that the oldest goes, whose job is over as a rule; else that compiler has one helper less until it is made anew.
+    static constexpr size_t most_offers_ = 64;
+
+    /// `is_help`: isHelpWithJob.
+    void post(TaskPriority priority, std::unique_ptr<Task> task, double delay, bool is_help, const SourceLocation& location) {
+        Platform* workers = workers_.load(std::memory_order_acquire);
+        if (!workers) {
+            std::unique_lock<std::mutex> guard(workers_mutex_);
+            workers = workers_.load(std::memory_order_relaxed);
+            if (!workers) {
+                // (There is no thread but the isolates'.)
+                Isolate* isolate = are_refused_ ? Isolate::TryGetCurrent() : nullptr;
+                const bool asks = isolate && !std::exchange(asks_again_, true);
+                if (is_help || !isolate) waiting_.push_back({priority, std::move(task), delay, is_help});
+                std::unique_ptr<Task> oldest;
+                if (is_help && ++offers_ > most_offers_) {
+                    auto first = std::find_if(waiting_.begin(), waiting_.end(), [](const Held& it) { return it.is_help; });
+                    oldest = std::move(first->task);
+                    waiting_.erase(first);
+                    offers_--;
+                }
+                guard.unlock();
+                if (task) GetForegroundTaskRunner(isolate, priority)->PostDelayedTask(std::move(task), delay);
+                if (asks) GetForegroundTaskRunner(isolate, priority)->PostDelayedTask(std::make_unique<Again>(this), 1);
+                return;
+            }
+        }
+        if (delay > 0) return workers->PostDelayedTaskOnWorkerThread(priority, std::move(task), delay, location);
+        workers->PostTaskOnWorkerThread(priority, std::move(task), location);
+    }
+
+    /// The system had no thread: it is asked again, by a task of an isolate's loop.
+    class Again final : public Task {
+     public:
+        explicit Again(CranePlatform* platform) : platform_(platform) {}
+        /// Whether it has run or has gone with its isolate: the next that posts may ask.
+        ~Again() override {
+            std::lock_guard<std::mutex> guard(platform_->workers_mutex_);
+            platform_->asks_again_ = false;
+        }
+        void Run() override { platform_->makeWorkers(); }
+     private:
+        CranePlatform* const platform_;
+    };
+
+    /// All but the worker threads: it has none.
     std::unique_ptr<Platform> backend_;
+    /// As many as V8's own platform takes by itself (libplatform's default-platform.cc
+    /// GetActualThreadPoolSize), or `limitWorkers`.
+    int most_workers_ = std::max(1, std::min(16, static_cast<int>(std::thread::hardware_concurrency()) - 1));
+    /// `limitWorkers` was said.
+    bool may_have_none_ = false;
+    /// Another platform of V8's, whose threads they are. Never deleted, as this is not (`g_platform`).
+    std::atomic<Platform*> workers_ = nullptr;
+    std::mutex workers_mutex_;
+    /// Under the lock, all five.
+    bool held_ = false;
+    bool are_refused_ = false;
+    bool asks_again_ = false;
+    std::vector<Held> waiting_;
+    /// How many of `waiting_` are offers of help.
+    size_t offers_ = 0;
     bool made_before_threads_;
 };
 
@@ -3800,6 +3935,7 @@ int v8_Platform_StartWithDefaultLocale(const char* flags, const char* default_lo
             // here, on this thread, which hands V8 no thread-isolated
             // allocator (CranePlatform::GetThreadIsolatedAllocator).
             if (!g_platform.platform) g_platform.platform = new CranePlatform(false);
+            static_cast<CranePlatform*>(g_platform.platform)->makeWorkers();
             V8::InitializePlatform(g_platform.platform);
             // cppgc's process start, before any agent's C++ heap is made
             // (CppHeap::Create - every isolate this file makes has one,
@@ -3850,6 +3986,29 @@ void v8_Platform_InitializeBeforeThreadCreation() {
     if (g_platform.disposed || g_platform.platform) return;
     g_platform.platform = new CranePlatform(true);
 }
+
+/// The engine protocol's holdWorkers: V8's worker threads take nothing while
+/// `held`, and none is made. After v8_Platform_InitializeBeforeThreadCreation.
+void v8_Platform_HoldWorkers(bool held) {
+    std::lock_guard<std::mutex> guard(g_platform.mutex);
+    if (g_platform.platform) static_cast<CranePlatform*>(g_platform.platform)->holdWorkers(held);
+}
+
+/// The engine protocol's EngineOptions.most_threads: no more than `most` worker threads. Nothing once V8 has started.
+void v8_Platform_LimitWorkers(uint32_t most) {
+    std::lock_guard<std::mutex> guard(g_platform.mutex);
+    if (g_platform.disposed || g_platform.started.load(std::memory_order_relaxed)) return;
+    if (!g_platform.platform) g_platform.platform = new CranePlatform(false);
+    static_cast<CranePlatform*>(g_platform.platform)->limitWorkers(static_cast<int>(std::min(most, 16u)));
+}
+
+#if CRANE_FOR_TESTS
+/// tests/v8: how much waits for the first of V8's worker threads.
+size_t v8_test_Platform_WaitingForWorkers() {
+    std::lock_guard<std::mutex> guard(g_platform.mutex);
+    return g_platform.platform ? static_cast<CranePlatform*>(g_platform.platform)->waiting() : 0;
+}
+#endif
 
 /// Whether V8 runs - or will run, once it starts - with thread isolation:
 /// its platform hands V8 a thread-isolated allocator. Only a platform made
@@ -6285,6 +6444,9 @@ struct IsolateData {
     /// while this isolate is current.
     bool seeded = false;
     uint64_t random_seed = 0;
+    /// How often V8 has asked for a seed while this isolate was the current one: for
+    /// each random number generator that it makes (craneEntropySource).
+    uint32_t seeds_asked = 0;
     /// engine.AgentOptions.clock: the host's wall clock (ns since the epoch)
     /// that Date reads in this isolate, through CranePlatform's
     /// CurrentClockTimeMilli*. Null: the backend platform's clock. Set
@@ -12272,8 +12434,10 @@ double CranePlatform::CurrentClockTimeMillisecondsHighResolution() {
 /// its own entropy (arc4random_buf, /dev/urandom) exactly as with no
 /// callback at all.
 static bool craneEntropySource(unsigned char* buffer, size_t length) {
-    const IsolateData* record = isolateData(Isolate::TryGetCurrent());
-    if (!record || !record->seeded) return false;
+    IsolateData* record = isolateData(Isolate::TryGetCurrent());
+    if (!record) return false;
+    record->seeds_asked++;
+    if (!record->seeded) return false;
     for (size_t i = 0; i < length; i++) {
         buffer[i] = static_cast<unsigned char>(record->random_seed >> (8 * (i % 8)));
     }
@@ -12291,6 +12455,23 @@ std::shared_ptr<TaskRunner> CranePlatform::GetForegroundTaskRunner(Isolate* isol
     if (!runner) runner = std::make_shared<ForegroundTaskRunner>(record->foreground_tasks,
                                                                backend_->GetForegroundTaskRunner(isolate, priority));
     return runner;
+}
+
+/// Have `isolate` make its random number generator now, and whether it had none.
+/// V8 makes it at the first draw, with a seed of the system's, and nothing public
+/// gives it another one later (16.0.141.32 src/execution/isolate.cc, Isolate::
+/// random_number_generator); each realm's Math.random() has its seed from the next
+/// eight numbers of it (src/numbers/math-random.cc). So where a process had drawn
+/// before it was copied, all of its copies would go along one row of numbers, and a
+/// page in one would draw what an earlier one in another did. A new symbol draws one
+/// (src/heap/factory.cc, NewSymbolInternal).
+bool v8_Isolate_MakeRandomNumbers(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return false;
+    const uint32_t before = record->seeds_asked;
+    HandleScope scope(isolate);
+    Symbol::New(isolate);
+    return record->seeds_asked != before;
 }
 
 /// Attach one OWNED wake target. On failure the caller retains ownership.
@@ -35599,7 +35780,7 @@ struct CraneInspectorHooks {
 /// BSD-3 - reproduced, not copied).
 class CraneInspector final : public v8_inspector::V8InspectorClient {
 public:
-    explicit CraneInspector(Isolate* isolate) : isolate_(isolate) {
+    CraneInspector(Isolate* isolate, int64_t names) : isolate_(isolate), unique_id_(names) {
         inspector_ = v8_inspector::V8Inspector::create(isolate, this);
     }
 
@@ -35720,10 +35901,11 @@ public:
         CpuProfiler::UseDetailedSourcePositionsForProfiling(isolate_);
     }
 
-    /// The inspector's ids (each context's unique id, the isolate's) from a
-    /// counter of the agent's own: by default it draws them from the
-    /// isolate's random number generator, which a seeded agent's Math.random
-    /// is seeded from (engine.capabilities.seeded_random).
+    /// The inspector's ids (each context's unique id, the isolate's, which
+    /// every object's begins with) from a counter of the agent's own, which
+    /// begins where nobody else's does (v8_Inspector_New): by default it draws
+    /// them from the isolate's random number generator, which a seeded agent's
+    /// Math.random is seeded from (engine.capabilities.seeded_random).
     int64_t generateUniqueId() override { return ++unique_id_; }
 
     /// The wall clock the agent's Date reads (CranePlatform answers the
@@ -35852,7 +36034,7 @@ private:
     Isolate* isolate_;
     std::unique_ptr<v8_inspector::V8Inspector> inspector_;
     CraneInspectorHooks hooks_{};
-    int64_t unique_id_ = 0x63726e65;
+    int64_t unique_id_;
     /// Functions are compiled with their positions (`beginEnsureAllContextsInGroup`).
     bool keeps_source_positions_ = false;
     /// The contexts made known, by execution context id: weak handles.
@@ -36170,11 +36352,11 @@ private:
 
 extern "C" {
 
-/// The agent's inspector for `isolate` (entered): null when V8 could not make
-/// one.
-CraneInspector* v8_Inspector_New(Isolate* isolate) {
+/// The agent's inspector for `isolate` (entered), whose ids count up from
+/// `names`: null when V8 could not make one.
+CraneInspector* v8_Inspector_New(Isolate* isolate, int64_t names) {
     if (!isolate) return nullptr;
-    auto* inspector = new CraneInspector(isolate);
+    auto* inspector = new CraneInspector(isolate, names);
     if (!inspector->ok()) {
         delete inspector;
         return nullptr;

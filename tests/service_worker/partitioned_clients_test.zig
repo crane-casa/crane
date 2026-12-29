@@ -165,7 +165,7 @@ fn checkKeys(browser: *browser_mod.Browser) !void {
     defer allocator.free(checks);
     for (keys, checks) |key, *check| {
         check.* = .{ .expected = key.storage_key, .endpoint = key.endpoint };
-        if (!key.endpoint.sink.post(.{ .run = Check.run, .drop = Check.drop, .data = check, .source = .internal })) check.outcome.store(4, .release);
+        if (!key.endpoint.sink.?.post(.{ .run = Check.run, .drop = Check.drop, .data = check, .source = .internal })) check.outcome.store(4, .release);
     }
     const waiting: give_up.Deadline = .default();
     while (true) {

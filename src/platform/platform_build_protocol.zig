@@ -32,7 +32,8 @@
 //!   pub fn prepareC(target: std.Build.ResolvedTarget) ?kit.PrepareC
 //!   pub fn linkArtifact(module: *std.Build.Module, target: std.Build.ResolvedTarget) void
 //!   pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *std.Build.Step.Run, name: []const u8) void
-//!   pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step.InstallArtifact) void
+//!   pub fn finished(b: *std.Build, exe: *std.Build.Step.Compile) std.Build.LazyPath
+//!   pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step) void
 //!   pub fn layOut(exe: *std.Build.Step.Compile) void
 //!   pub fn needsStandIns(target: std.Build.ResolvedTarget) bool
 //!   pub fn addStandIns(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget) void
@@ -156,7 +157,8 @@ fn checkAdapter(comptime name: []const u8, comptime A: type) void {
     conforms(who, A, "prepareC", fn (std.Build.ResolvedTarget) ?kit.PrepareC);
     conforms(who, A, "linkArtifact", fn (*std.Build.Module, std.Build.ResolvedTarget) void);
     conforms(who, A, "afterTestBuild", fn (*std.Build, *std.Build.Step.Compile, *std.Build.Step.Run, []const u8) void);
-    conforms(who, A, "installDebugInfo", fn (*std.Build, *std.Build.Step.Compile, *std.Build.Step.InstallArtifact) void);
+    conforms(who, A, "finished", fn (*std.Build, *std.Build.Step.Compile) std.Build.LazyPath);
+    conforms(who, A, "installDebugInfo", fn (*std.Build, *std.Build.Step.Compile, *std.Build.Step) void);
     conforms(who, A, "layOut", fn (*std.Build.Step.Compile) void);
     conforms(who, A, "needsStandIns", fn (std.Build.ResolvedTarget) bool);
     conforms(who, A, "addStandIns", fn (*std.Build, *std.Build.Module, std.Build.ResolvedTarget) void);
@@ -299,13 +301,24 @@ pub fn symbolizerFor(target: std.Target) ?[]const u8 {
     return null;
 }
 
+/// The program that ships, made of the linked one, as the adapter that answers
+/// for its target says: what the linker cannot do is done behind it. The same
+/// addresses, names and build ID, so its debug information is the linked one's.
+pub fn finished(b: *std.Build, exe: *std.Build.Step.Compile) std.Build.LazyPath {
+    inline for (comptime std.meta.fieldNames(@TypeOf(adapters))) |adapter| {
+        const A = @field(adapters, adapter);
+        if (A.ownsTarget(exe.rootModuleTarget())) return A.finished(b, exe);
+    }
+    return exe.getEmittedBin();
+}
+
 /// What a shipped program's debug information needs beside it when it is
 /// installed, so that a crash on a machine that did not build it names its
 /// source lines (tools/crash_handler.zig prints std.debug's trace), as the
 /// adapter that answers for the program's target says: on darwin a dSYM
 /// bundle (the DWARF otherwise stays in the build machine's object files),
 /// on Linux nothing (the DWARF is in the ELF file). `install` waits for it.
-pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step.InstallArtifact) void {
+pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step) void {
     inline for (comptime std.meta.fieldNames(@TypeOf(adapters))) |adapter| {
         const A = @field(adapters, adapter);
         if (A.ownsTarget(exe.rootModuleTarget())) return A.installDebugInfo(b, exe, install);
@@ -500,6 +513,7 @@ pub const capability_names = [_][]const u8{
     "address_space",
     "devtools_transport",
     "page_processes",
+    "page_process_copies",
 };
 
 /// The link-plan items -Dplatform-static may name (contract section 10): a
@@ -639,14 +653,16 @@ pub const conformance: []const Conformance = rows: {
     break :rows rows ++ &compiled_out;
 };
 
-/// The contract with capabilities compiled out: the testing platform, and
-/// darwin without its CoreText fonts (decision 20).
+/// The contract with capabilities compiled out: the testing platform - with
+/// every page in one process, too (GitHub #2149) - and darwin without its
+/// CoreText fonts (decision 20).
 const compiled_out = [_]Conformance{
     .{ .name = "testing_without_camera_clipboard", .platform = .testing, .without = &.{ "camera", "clipboard" } },
     .{ .name = "testing_without_brotli_and_deflate_decoding", .platform = .testing, .without = &.{ "brotli", "deflate_decoding" } },
     .{ .name = "testing_without_image_decoding", .platform = .testing, .without = &.{"image_decoding"} },
     .{ .name = "testing_without_image_encoding", .platform = .testing, .without = &.{"image_encoding"} },
     .{ .name = "testing_without_font_decoding", .platform = .testing, .without = &.{"font_decoding"} },
+    .{ .name = "testing_without_page_processes", .platform = .testing, .without = &.{"page_processes"} },
     .{ .name = "darwin_without_font_decoding", .platform = .darwin, .without = &.{"font_decoding"} },
 };
 
@@ -864,8 +880,8 @@ test "the capability and link-plan names are each named once; `all` is the last 
         try testing.expect(list.len > 0);
         for (list, 0..) |name, i| for (list[i + 1 ..]) |other| try testing.expect(!std.mem.eql(u8, name, other));
     }
-    try testing.expectEqual(@as(usize, 73), capability_names.len);
-    try testing.expectEqualStrings("page_processes", try last(&capability_names));
+    try testing.expectEqual(@as(usize, 74), capability_names.len);
+    try testing.expectEqualStrings("page_process_copies", try last(&capability_names));
     try testing.expectEqualStrings("all", try last(&static_items));
 }
 
@@ -883,6 +899,7 @@ test "the conformance bindings: each listed platform but the tests' own, then th
         .{ "testing_without_image_decoding", .testing, 1, false, false },
         .{ "testing_without_image_encoding", .testing, 1, false, false },
         .{ "testing_without_font_decoding", .testing, 1, false, false },
+        .{ "testing_without_page_processes", .testing, 1, false, false },
         .{ "darwin_without_font_decoding", .darwin, 1, false, false },
     };
     try testing.expectEqual(expected.len, conformance.len);

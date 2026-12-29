@@ -99,7 +99,7 @@ fn timeOriginOf(ctx: runtime.Context) hr_time.TimeOrigin {
     const recorded = if (settings.time_origin) |time_origin| time_origin(global) else null;
     const moment = recorded orelse return hr_time.TimeOrigin.initOn(source, cross_origin_isolated);
     // The origin is the recorded moment, coarsened, measured from the
-    // estimated monotonic time of the Unix epoch - the process's, or on the
+    // estimated monotonic time of the Unix epoch - the browser's, or on the
     // Browser's own clocks.
     var origin = hr_time.TimeOrigin.initAtUnsafe(
         @as(hr_time.Nanoseconds, moment),
@@ -114,8 +114,9 @@ fn timeOriginOf(ctx: runtime.Context) hr_time.TimeOrigin {
 /// (html.platform_state.clockOf: the testing platform's opt-in virtual clock,
 /// which the Browser's timers run on too), else the process's.
 fn clockSourceOf(ctx: runtime.Context) hr_time.clock.Source {
-    const browser_clock = @import("html").platform_state.clockOf(ctx);
-    return .{ .context = browser_clock.context, .monotonic_now = browser_clock.monotonic_now, .wall_now = browser_clock.wall_now };
+    const platform_state = @import("html").platform_state;
+    const browser_clock = platform_state.clockOf(ctx);
+    return .{ .context = browser_clock.context, .monotonic_now = browser_clock.monotonic_now, .wall_now = browser_clock.wall_now, .unix_epoch = platform_state.unixEpochOf(ctx) };
 }
 
 /// `ctx`'s global object, as its realm records it.

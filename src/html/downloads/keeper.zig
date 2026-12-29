@@ -20,7 +20,7 @@ pub const Error = platform.Error || error{
 
 pub const Keeper = union(enum) {
     here: Kept,
-    away: DownloadChannel.File,
+    away: @import("ipc").Only(DownloadChannel.File),
 
     /// A new, empty file for the download `guid`, which has the name `suggested` where the
     /// folder's files go by names.

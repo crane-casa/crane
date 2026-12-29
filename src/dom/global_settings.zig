@@ -437,7 +437,7 @@ pub fn requestClient(global: *runtime.Instance) error{OutOfMemory}!Client {
     }
     // Fetch "determine the network partition key": the top-level site.
     if (try shareableOriginOf(global)) |record|
-        client.request.origin_nonce = try record.opaqueNonce(global.ctx.browserScope());
+        client.request.origin_nonce = record.opaqueNonce(global.ctx.browserScope());
     if (settings.top_level_site) |site_of| client.request.top_level_site = try site_of(global);
     // A srcdoc Window walks to its ancestor document; a worker's realm
     // document URL is already its creation URL (Referrer Policy 8.3).

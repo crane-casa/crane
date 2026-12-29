@@ -45,6 +45,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const platform = @import("platform");
 
 const ffi = @import("ffi.zig");
 const support = @import("protocol_support.zig");
@@ -96,11 +97,17 @@ pub const Inspector = struct {
     /// read it: tests/v8/inspector_bridge_test.zig).
     capture_asks: u64 = 0,
 
-    pub fn create(allocator: std.mem.Allocator, isolate: *ffi.Isolate) Error!*Inspector {
+    pub fn create(allocator: std.mem.Allocator, isolate: *ffi.Isolate, client: ?*const engine.InspectorClient) Error!*Inspector {
         const self = try allocator.create(Inspector);
         errdefer allocator.destroy(self);
-        const native = ffi.v8_Inspector_New(isolate) orelse return error.OperationFailed;
-        self.* = .{ .allocator = allocator, .isolate = isolate, .native = native };
+        // What it calls itself, its contexts and every object that a client has a name for is no other agent's: a
+        // client has sessions on pages of several processes, and may still have the names of a page that crashed,
+        // which the next one is not to answer to. (V8 would draw them from the isolate's generator, as Chrome's
+        // do, and a seeded agent's Math.random comes from that one.)
+        var names: [6]u8 = undefined;
+        platform.fillRandom(&names);
+        const native = ffi.v8_Inspector_New(isolate, std.mem.readInt(u48, &names, .little)) orelse return error.OperationFailed;
+        self.* = .{ .allocator = allocator, .isolate = isolate, .native = native, .client = client };
         self.hooks = .{
             .host = self,
             .run_if_waiting = runIfWaiting,
@@ -506,8 +513,7 @@ fn existingOfRealm(realm: Context) ?*Inspector {
 
 /// engine.installInspectorClient.
 pub fn installInspectorClient(agent: *engine.Agent, client: ?*const engine.InspectorClient) void {
-    const inspector = protocol_agents.inspectorOf(isolateOfAgent(agent)) orelse return;
-    inspector.client = client;
+    protocol_agents.setInspectorClient(isolateOfAgent(agent), client);
 }
 
 /// A session of `agent`'s inspector for `group`, made from what

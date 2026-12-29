@@ -61,7 +61,7 @@ fn recordOrigin(host: ?*anyopaque, realm: runtime.Context, allocator: std.mem.Al
     const record = global_settings.originRecordOf(global);
     // An opaque origin is known again by its nonce, which its record gives
     // every window that shares it.
-    const nonce = if (record) |r| r.opaqueNonce(realm.browser_scope) catch return null else null;
+    const nonce = if (record) |r| r.opaqueNonce(realm.browser_scope) else null;
     return origin_record.recordBytes(allocator, .{ .serialized = serialized, .record = record }, nonce) catch null;
 }
 

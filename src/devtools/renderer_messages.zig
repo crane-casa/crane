@@ -20,8 +20,10 @@ const NetworkContext = fetch.network.NetworkContext;
 
 pub const TabId = host_bridge.TabId;
 const TargetEvent = @import("browser_side.zig").TargetEvent;
-const WorkerDoor = @import("worker_relay.zig").WorkerDoor;
+const worker_relay = @import("worker_relay.zig");
+const WorkerDoor = worker_relay.WorkerDoor;
 const WorkerKind = @import("html").worker_inspection.Kind;
+const PageElsewhere = @import("html").worker_inspection.PageElsewhere;
 const page_domains = @import("domains/page_domains.zig");
 const fetch_domain = @import("domains/fetch.zig");
 const held_tab = @import("held_tab.zig");
@@ -38,7 +40,8 @@ pub const Line = u64;
 pub const own_ids: u64 = 1 << 32;
 
 /// Where the ids of the page's process number `n` begin, which is counted from 0. They come again after
-/// some thirty thousand: an id has 48 bits (Browser.inspectorGroup).
+/// some thirty thousand, for an id has 48 bits (Browser.inspectorGroup): Server.nextIds leaves out those
+/// that a page still has.
 pub fn firstIdOf(n: u64) u64 {
     return own_ids * (1 + n % ((1 << 15) - 1));
 }
@@ -51,12 +54,16 @@ pub const ToProcess = union(enum) {
         /// The program that says it: the same one that hears it, or neither knows what
         /// the other means (`build_id`).
         build: []const u8,
-        /// The first of its own ids (`firstIdOf`).
+        /// The first of its own ids (`firstIdOf`), for what its Browser may make.
         first_id: u64,
         settings: Settings,
+        /// It is to be copied for each page from then on, and has none itself.
+        is_copied: bool,
     },
     /// It is a renderer of the browser's from now on, and tabs come.
     begin: struct {
+        /// As `prepare`'s, which may have been said to the process that this one is a copy of.
+        first_id: u64,
         /// Its half of every frame id (ids.zig), and the browser context it is of.
         token: u64,
         context_id: [32]u8,
@@ -82,6 +89,7 @@ pub const Settings = struct {
     back_forward_cache_ttl_seconds: u64,
     preferences: @import("platform").UserPreferences,
     js_memory_limit: ?usize = null,
+    unix_epoch: ?i64 = null,
     enable_test_utils: bool = false,
     enable_automation: bool = false,
 
@@ -96,6 +104,7 @@ pub const Settings = struct {
             .back_forward_cache_ttl_seconds = given.back_forward_cache_ttl_seconds,
             .preferences = given.preferences,
             .js_memory_limit = given.js_memory_limit,
+            .unix_epoch = given.unix_epoch,
             .enable_test_utils = given.enable_test_utils,
             .enable_automation = given.enable_automation,
         };
@@ -119,6 +128,7 @@ pub const Settings = struct {
             .back_forward_cache_ttl_seconds = self.back_forward_cache_ttl_seconds,
             .preferences = self.preferences,
             .js_memory_limit = self.js_memory_limit,
+            .unix_epoch = self.unix_epoch,
             .enable_test_utils = self.enable_test_utils,
             .enable_automation = self.enable_automation,
         };
@@ -195,7 +205,7 @@ pub const ToPage = union(enum) {
     /// A client ended it (Target.closeTarget).
     close_worker: u64,
     /// How many sessions will wait for a new worker (WorkerDoor.setWaiters).
-    worker_waiters: struct { tabs: []const WorkerDoor.TabWaiters, shared: u32, service: u32, origins: []const []const u8 },
+    worker_waiters: WorkerDoor.Waiters,
 
     /// Say when the page's thread comes to this (`ToBrowser.passed`), ahead of what
     /// its page has queued.
@@ -252,6 +262,8 @@ pub const ToBrowser = union(enum) {
     cookies_of: struct { line: Line, command: i64, urls: []const []const u8, top_level_url: ?[]const u8 },
     /// `line` holds nothing here any more, and all that it asked is answered.
     holds_none: Line,
+    /// A request that the session `line` held went with its worker (SessionLink.Away.aborted).
+    aborted: struct { line: Line, job: u64 },
     /// `line`'s tab shows another page from here on, and what this says of it waits until the devtools thread has
     /// heard of that (`navigated`, which follows): it ends the session's own on the workers of the last page first.
     /// Not `holds`: `navigated` does not follow.
@@ -286,10 +298,12 @@ pub const ToBrowser = union(enum) {
     log: struct { tab: TabId, text: []const u8 },
 
     /// Its workers (worker_relay.WorkerEvent), each by a number that it has from here on.
-    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, parent: u64, url: []const u8, target_id: [32]u8 },
+    worker_created: struct { worker: u64, kind: WorkerKind, tab: TabId, frame: u64, elsewhere: ?PageElsewhere, parent: u64, url: []const u8, target_id: [32]u8 },
     worker_started: struct { worker: u64, url: []const u8, held: bool },
     worker_runs_if_waiting: struct { worker: u64, session_id: [32]u8 },
     worker_destroyed: u64,
+    /// The sessions of a page of another process, which made a shared worker in this one, hear of its script.
+    page_hears: struct { page: PageElsewhere, event: worker_relay.WorkerEvent.ScriptEvent, params: []const u8 },
 };
 
 test "a configuration crosses whole" {
@@ -305,7 +319,7 @@ test "a configuration crosses whole" {
         .js_memory_limit = 123456789,
         .enable_automation = true,
     };
-    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .first_id = own_ids, .settings = .of(&given) } });
+    const bytes = try ipc.wire.encode(arena, ToProcess, .{ .prepare = .{ .build = build_id, .first_id = own_ids, .settings = .of(&given), .is_copied = true } });
     const heard = try ipc.wire.decode(bytes, arena, ToProcess);
     const config = heard.prepare.settings.config();
     try std.testing.expectEqualStrings("Somebody/1.0", config.user_agent.?);

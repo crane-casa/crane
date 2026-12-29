@@ -159,7 +159,7 @@ fn browserCommandEnds(kind: @FieldType(Command, "kind"), hang_path: []const u8, 
     defer site.stop();
     var fx = try fixture.Fixture.open(allocator, .{ .give_up = stream_mod.host_give_up });
     defer fx.close();
-    const host = fx.host;
+    const host = (try fx.browserHost());
     const tab = fx.tab;
     // Once the page's script loops, only an abort or the Browser's end stops
     // it: a wait that gives up ends the Browser's pages, so the fixture's
@@ -210,7 +210,7 @@ test "hung page 4: the address bar of one tab never stops another tab's script t
     defer site.stop();
     var fx = try fixture.Fixture.open(allocator, .{ .give_up = stream_mod.host_give_up });
     defer fx.close();
-    const host = fx.host;
+    const host = (try fx.browserHost());
     var stream: Stream = .watching(fx.client.?, allocator, host);
     try stream.observe(fx.page_session);
     // The observed tab is the busy one; the navigated one is another.
