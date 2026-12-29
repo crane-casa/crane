@@ -652,8 +652,10 @@ pub const Browser = struct {
             // A Profile's Browser opens no directory: its stores are the Profile's.
             .profile_dir = if (config.profile == null) if (config.profile_dir) |dir| platform.Str.from(dir) else null else null,
             .preferences = config.preferences,
-            // In a page's process the browser's says it (devtools/remote_renderer.zig).
-            .watches_memory = config.away == null,
+            // In a page's process the browser's says it (devtools/remote_renderer.zig), and a
+            // Profile watches for all of its Browsers (below): on Linux a thread each that opens
+            // twelve files every five seconds.
+            .watches_memory = config.away == null and config.profile == null,
         }, platform_events.eventSink()) catch |err| return switch (err) {
             // Another live Browser holds the profile directory.
             error.Busy => error.ProfileInUse,
@@ -861,6 +863,8 @@ pub const Browser = struct {
             if (scope.existingHeapEngine()) |heap| heap.pressure_hook = .{ .context = platform_events, .call = @import("platform_events.zig").PlatformEvents.heapPressure };
         }
         errdefer if (@import("platform_events.zig").of(scope)) |platform_events| platform_events.detach();
+        if (config.profile) |profile| if (@import("platform_events.zig").of(scope)) |platform_events| try profile.hearPressure(platform_events.pressureHearer());
+        errdefer if (config.profile) |profile| if (@import("platform_events.zig").of(scope)) |platform_events| profile.unhearPressure(platform_events.pressureHearer());
 
         // The user agent's cookie jar, and the CookieStores that hear it:
         // the listeners are its change hook from before any realm can change
@@ -1053,7 +1057,10 @@ pub const Browser = struct {
         // postSessionMessage; DevTools' thread ends its sessions by one).
         if (self.event_loop) |event_loop| event_loop.leave();
         if (self.scope.existing(runtime.BrowserPause)) |messages| messages.close();
-        if (self.config.profile) |profile| profile.leave();
+        if (self.config.profile) |profile| {
+            if (@import("platform_events.zig").of(self.scope)) |platform_events| profile.unhearPressure(platform_events.pressureHearer());
+            profile.leave();
+        }
         self.config.profile = null;
     }
 
@@ -1150,7 +1157,10 @@ pub const Browser = struct {
         // below, and a post from now on finds no loop. So do the other
         // Browsers' storage changes (lane conc1 B3): the relay stops hearing
         // its Profile's storage before the loop's sink goes.
-        if (@import("platform_events.zig").of(self.scope)) |platform_events| platform_events.detach();
+        if (@import("platform_events.zig").of(self.scope)) |platform_events| {
+            if (self.config.profile) |profile| profile.unhearPressure(platform_events.pressureHearer());
+            platform_events.detach();
+        }
         if (self.scope.existing(@import("dom").storage_events.Relay)) |relay| relay.stop();
         // Its Profile's network outlives it (lane conc1 B5b): a response's
         // Clear-Site-Data no longer reaches this Browser, and its thread's

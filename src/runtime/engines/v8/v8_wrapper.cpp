@@ -3921,7 +3921,7 @@ int v8_Platform_StartWithDefaultLocale(const char* flags, const char* default_lo
             if (flags && *flags) V8::SetFlagsFromString(flags);
             // Per-isolate seeds (engine.AgentOptions.random_seed), before V8
             // makes its first random number generator; an isolate without
-            // one gets V8's own entropy, as before (craneEntropySource).
+            // one gets the platform's randomness (craneEntropySource).
             V8::SetEntropySource(craneEntropySource);
             // ICU's data is linked into V8's archive (icu_use_data_file =
             // false), so there is no icudtl.dat to find: V8 answers true at
@@ -12430,14 +12430,16 @@ double CranePlatform::CurrentClockTimeMillisecondsHighResolution() {
 /// Per isolate, never per process: --random-seed would give every context of
 /// every isolate one sequence (V8's own mjsunit.status skips d8-os in the
 /// isolates variant for exactly that). Every other generator - no isolate
-/// current, or one made without a seed - gets false, and V8 falls back to
-/// its own entropy (arc4random_buf, /dev/urandom) exactly as with no
-/// callback at all.
+/// current, or one made without a seed - gets the platform's randomness
+/// (entropy.zig, which says what V8 does without an answer).
+extern "C" void crane_Entropy_fill(unsigned char* bytes, size_t length);
 static bool craneEntropySource(unsigned char* buffer, size_t length) {
     IsolateData* record = isolateData(Isolate::TryGetCurrent());
-    if (!record) return false;
-    record->seeds_asked++;
-    if (!record->seeded) return false;
+    if (record) record->seeds_asked++;
+    if (!record || !record->seeded) {
+        crane_Entropy_fill(buffer, length);
+        return true;
+    }
     for (size_t i = 0; i < length; i++) {
         buffer[i] = static_cast<unsigned char>(record->random_seed >> (8 * (i % 8)));
     }
