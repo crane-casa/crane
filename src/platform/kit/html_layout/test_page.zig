@@ -410,7 +410,11 @@ pub const Style = struct {
             };
         }
         // (What `normal` is, which every container of columns says here that has no gap of its own.)
-        if ((out.column_count != 0 or !std.math.isNan(out.column_width)) and (std.mem.indexOf(u8, declarations, "gap") == null or std.mem.indexOf(u8, declarations, "column-gap:normal") != null)) out.column_gap = LayoutLength.fixed(out.font_size);
+        out.columns_wrap = std.mem.indexOf(u8, declarations, "column-wrap:wrap") != null or !std.math.isNan(out.column_height) and std.mem.indexOf(u8, declarations, "column-wrap:nowrap") == null;
+        if (out.columns_wrap and std.mem.indexOf(u8, declarations, "row-gap") == null and !std.mem.startsWith(u8, declarations, "gap:") and std.mem.indexOf(u8, declarations, ";gap:") == null) out.row_gap = LayoutLength.fixed(out.font_size);
+        const is_normal = std.mem.indexOf(u8, declarations, "column-gap:normal") != null;
+        const says_gap = if (is_normal) 0 else std.mem.count(u8, declarations, "gap") - std.mem.count(u8, declarations, "row-gap");
+        if ((out.column_count != 0 or !std.math.isNan(out.column_width) or !std.math.isNan(out.column_height)) and says_gap == 0) out.column_gap = LayoutLength.fixed(out.font_size);
         if (out.grid) |grid| if ((grid.columns.subgrid or grid.rows.subgrid) and std.mem.indexOf(u8, declarations, "gap") == null) {
             out.column_gap = .{};
             out.row_gap = .{};
@@ -539,7 +543,9 @@ pub const Style = struct {
     fn columns(out: *LayoutStyle, name: []const u8, value: []const u8) !bool {
         const eql = std.mem.eql;
         if (eql(u8, name, "columns")) {
-            var words = std.mem.tokenizeScalar(u8, value, ' ');
+            var parts = std.mem.splitScalar(u8, value, '/');
+            var words = std.mem.tokenizeScalar(u8, parts.first(), ' ');
+            if (parts.next()) |high| out.column_height = try pixels(std.mem.trim(u8, high, " "));
             while (words.next()) |word| if (std.mem.endsWith(u8, word, "px")) {
                 out.column_width = try pixels(word);
             } else if (!eql(u8, word, "auto")) {
@@ -552,7 +558,7 @@ pub const Style = struct {
         } else if (eql(u8, name, "column-height")) {
             out.column_height = if (eql(u8, value, "auto")) std.math.nan(f64) else try pixels(value);
         } else if (eql(u8, name, "column-wrap")) {
-            out.columns_wrap = eql(u8, value, "wrap");
+            // (`parse` says what it comes to, for `auto` goes by `column-height`.)
         } else if (eql(u8, name, "column-fill")) {
             out.column_fill_auto = eql(u8, value, "auto");
         } else if (eql(u8, name, "column-span")) {
