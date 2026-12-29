@@ -47,9 +47,23 @@ const Line = messages.Line;
 
 const log = std.log.scoped(.devtools);
 
-/// What the process exits with where its Browser crashed (its pages' memory limit,
-/// Browser.crashed). The browser reads no more than that it ended.
+/// What the process exits with where its Browser crashed at its pages' memory limit
+/// (Browser.crashed). Where somebody asked for the crash it is a few more (`exitOf`). The
+/// browser reads no more than that it ended.
 pub const crashed_exit: u8 = 70;
+
+const CrashReason = browser_side.CrashKeep.CrashReason;
+
+fn exitOf(reason: CrashReason) u8 {
+    return crashed_exit + @as(u8, @backingInt(reason));
+}
+
+/// Why its Browser crashed, by the status that a page's process exits with; null: it did not.
+pub fn crashOf(status: i32) ?CrashReason {
+    return for (std.enums.values(CrashReason)) |reason| {
+        if (status == exitOf(reason)) break reason;
+    } else null;
+}
 
 /// What the reading thread answers itself, as the devtools thread does in one process: the
 /// page's thread may stand in what it is about.
@@ -692,7 +706,7 @@ const RendererProcess = struct {
                 self.tell(.{ .download = .{ .guid = told.guid[0..36].*, .navigable = told.navigable, .tab = told.tab, .url = told.url, .suggested_filename = told.suggested_filename, .state = told.state, .received = told.received, .total = told.total, .refused = told.refused } });
             },
             .crashed => |keep| {
-                if (self.own_process) platform.endProcess(crashed_exit);
+                if (self.own_process) platform.endProcess(exitOf(if (keep) |its| its.reason else .out_of_memory));
                 if (keep) |k| k.destroy();
                 self.channel.close();
             },

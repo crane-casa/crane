@@ -3190,12 +3190,13 @@ pub const Server = struct {
         }
         // Page.crash: the page's process ends, wherever its threads stand (GitHub #1308). It is never
         // answered, as in Chrome, which has the renderer's thread that reads do it: the command
-        // waits for the tab's reload with whatever else was asked of the page.
-        // TODO(#1308): a page that shares the browser's process says nothing to it.
+        // waits for the tab's reload with whatever else was asked of the page. A page in this process
+        // takes along the tabs whose Browser is its own, as it does at its memory limit.
         if (session.kind == .page and std.mem.eql(u8, command.method, protocol.Page.crash.method)) {
-            if (session.target) |t| if (t.pending == null and session.page != null) if (t.context.side.remote) |remote| {
+            if (session.target) |t| if (t.pending == null and session.page != null) {
                 _ = session.page.?.link.expect(command.id);
-                return remote.crash();
+                if (t.context.side.remote) |remote| return remote.crash();
+                return t.context.host.crashPages(.by_command);
             };
         }
         // What nothing here takes is refused without the page, which may stand in a dialog.
