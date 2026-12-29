@@ -6,9 +6,9 @@
 //!
 //! The update is Blink's SMILTimeContainer (UpdateIntervals,
 //! UpdateTimedElements, PrepareSeek, Elapsed, SetElapsed, Pause, Unpause;
-//! core/svg/animation/smil_time_container.cc, read 2026-11-20; BSD-2, Apple
-//! 2008), reproduced: elements are visited in the order their next interval
-//! times come due, time advancing to each in turn, so that a syncbase's new
+//! core/svg/animation/smil_time_container.cc at 41ed90601fba, BSD-2-Clause,
+//! Apple 2008; THIRD_PARTY_NOTICES.md): elements are visited in the order their
+//! next interval times come due, time advancing to each in turn, so that a syncbase's new
 //! interval reaches its dependents before they are visited at that time. A
 //! seek moves time without repeats and reports, at the end, how each element
 //! changed (begin and end events, no repeat events).

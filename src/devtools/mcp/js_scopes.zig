@@ -5,7 +5,7 @@
 //! - Upstream project: Chrome DevTools Frontend (devtools-frontend, bundled in
 //!   chrome-devtools-mcp v1.13.0), BSD-3-Clause (Copyright The Chromium
 //!   Authors; THIRD_PARTY_NOTICES.md).
-//! - Upstream files reproduced (algorithm, not copied verbatim):
+//! - Upstream files that this follows:
 //!   - `front_end/models/source_map_scopes/NamesResolver.ts`: `findScopeChain`,
 //!     `scopeIdentifiers`, `resolveScope`, `resolveSourceName`,
 //!     `extractIdentifier`, `toScopeVariableMapping`, `allVariablesAtPosition`
