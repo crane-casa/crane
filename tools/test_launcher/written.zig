@@ -105,7 +105,7 @@ const Files = struct {
 };
 
 /// The titles of the tests in the source `text`.
-fn titlesOf(arena: Allocator, text: []const u8) !std.array_hash_map.String(bool) {
+pub fn titlesOf(arena: Allocator, text: []const u8) !std.array_hash_map.String(bool) {
     var titles: std.array_hash_map.String(bool) = .empty;
     const begin = "test \"";
     var from: usize = 0;
