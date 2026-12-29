@@ -543,16 +543,17 @@ test "a lookup that does not answer fails its transfer at the request's connect 
     // curl's connect timeout covers the name lookup (CURLOPT_CONNECTTIMEOUT:
     // "the entire connection phase - name resolves, connect, handshakes").
     held.connect_timeout_ms = 300;
-    const started_ms = clock.monotonicMillis();
     var held_outcome: Outcome = .{};
     _ = try scheduler.start(testing.allocator, &held, &direct(&context), Outcome.record, &held_outcome);
     try waitForHeldLookup();
     if (!waitForEnd(&scheduler, &held_outcome, 10_000)) return error.LookupHadNoTimeout;
     try testing.expectEqual(@as(?NetworkError, NetworkError.RequestTimeout), held_outcome.err);
     // Its end came while the lookup was still in the stub: the timeout, not
-    // the answer, ended it - and no sooner than the timeout (a lower bound).
+    // the answer, ended it. (After how long is not asked. curl counts whole
+    // milliseconds, and one too many where the second changes on the way: its
+    // 300 are 299 then, if it looks at the transfer in the last one; GitHub
+    // #2227.)
     try testing.expectEqual(@as(u32, 1), held_outcome.held_inside);
-    try testing.expect(clock.monotonicMillis() - started_ms >= 300);
 
     // The timed-out transfer is gone from the thread, its lookup still held:
     // the thread drives the next transfer.
