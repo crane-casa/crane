@@ -2975,6 +2975,17 @@ part and the part that ends once the page is drawn, and every test. Crane lays a
 script's part is the fair comparison, and the section says so. A file that does not read is named in the report's log
 and left out.
 
+**JetStream 3 and MotionMark's Images** (the user, December 27, 2026, 4:47 PM ET; GitHub #1174, #2015). Behind Speedometer,
+in the same way: the unchanged copies of WebKit's JetStream (commit 06785cf861ac, branch `JetStream3.0`) and MotionMark 1.3.2
+(commit 0e740d50f232), a new browser with a new profile for each run, three runs of each browser by turns, Crane every day and
+the others when a figure of theirs no longer stands. JetStream's figure is its own score, the average of the three. Of
+MotionMark's eight tests only Images runs, in every browser alike. Canvas Arcs, Canvas Lines and Paths draw on a canvas that nobody
+reads, and Crane keeps such a canvas as a list of its calls and paints it when somebody does: their score would be of writing lists.
+The four others show what a page without pictures of its frames cannot (GitHub #717). So there is a score of each test that runs and
+none of the whole. The stores are `jetstream/` and `motionmark/` with `linux` and `macos` in them,
+one line for each browser (`tools/perf_bench/suites.zig`), and `perf_bench report --jetstream=<store> --motionmark=<store>` puts
+a section for each behind Speedometer's, JetStream's with a row for each of its 77 programs.
+
 **When other work ran beside a round** (GitHub #1503). The page is made anew every hour from the rounds' journals, so
 nothing that is written into it by hand stays. What it is to say of one day stands in the round's directory on linux-1,
 in `remark.txt`: the day on the first line (`2026-12-25`), below it a sentence for a reader who knows nothing of how the
