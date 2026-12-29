@@ -919,7 +919,14 @@ handles.rs chromium:open gecko:both
 hash-table.h node:open v8:open
 hash_table.h chromium:closed
 hb-ot-shape-fallback.cc gecko:open
+hb-ot-shape-normalize.cc harfbuzz:open
 hb-ot-shaper-arabic.cc harfbuzz:open
+hb-ot-shaper-indic.cc harfbuzz:open
+hb-ot-shaper-khmer.cc harfbuzz:open
+hb-ot-shaper-myanmar.cc harfbuzz:open
+hb-ot-shaper-thai.cc harfbuzz:open
+hb-ot-shaper-use.cc harfbuzz:open
+hb-ot-shaper-vowel-constraints.cc harfbuzz:open
 head.cc gecko:open ots:open
 header_field_tokenizer.cc chromium:open
 header_util.cc chromium:open
