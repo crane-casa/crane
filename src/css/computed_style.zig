@@ -317,11 +317,19 @@ inline fn releaseValue(v: Value) void {
 /// same bits. Storing `b` over an identical `a` changes nothing a reader
 /// can see, so set() keeps the group shared (Blink's and WebKit's setters
 /// compare before writing). Not Value.eql, which compares text.
+///
+/// Most that are asked about are the same byte for byte: an element's style beside the one it had. (What pads a value may differ between two that are identical, and
+/// the values are compared then.)
 pub fn identical(a: Value, b: Value) bool {
+    if (@reduce(.And, bytesOf(&a) == bytesOf(&b))) return true;
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
     return switch (a) {
         inline else => |payload, tag| same(@TypeOf(payload), payload, @field(b, @tagName(tag))),
     };
+}
+
+fn bytesOf(value: *const Value) @Vector(@sizeOf(Value), u8) {
+    return std.mem.asBytes(value).*;
 }
 
 fn same(comptime T: type, a: T, b: T) bool {
@@ -1533,4 +1541,21 @@ fn zeroPercentLength(v: Value) ?f64 {
         }
     }
     return if (zero_percent) px else null;
+}
+
+test "two values are identical by what they say, whatever pads them" {
+    var a: Value = undefined;
+    var b: Value = undefined;
+    @memset(std.mem.asBytes(&a), 0x55);
+    @memset(std.mem.asBytes(&b), 0xAA);
+    a = .{ .number = 0.5 };
+    b = .{ .number = 0.5 };
+    try std.testing.expect(identical(a, b) and identical(a, a));
+    b = .{ .number = -0.0 };
+    a = .{ .number = 0.0 };
+    try std.testing.expect(!identical(a, b));
+    a = .{ .number = std.math.nan(f64) };
+    try std.testing.expect(identical(a, a));
+    b = .{ .keyword = .auto };
+    try std.testing.expect(!identical(a, b));
 }
