@@ -113,6 +113,10 @@ const Socket = struct {
     /// The request's text is kept, and over HTTP/2 the answer's fields as one
     /// (`handshakeText`).
     keeps_text: bool,
+    /// The request's two limits, and the record that moves the one to the other (options.limitConnecting).
+    connect_ms: u32,
+    tls_handshake_ms: u32,
+    handshakes: options.Handshakes = .{},
     request_text: std.ArrayList(u8) = .empty,
     response_text: std.ArrayList(u8) = .empty,
     /// Why no connection was made.
@@ -284,6 +288,8 @@ pub fn open(allocator: std.mem.Allocator, request: *const platform.WebSocketRequ
         .network = network,
         .offer_h2 = http2 and secure,
         .keeps_text = request.keeps_text,
+        .connect_ms = request.connect_timeout_ms,
+        .tls_handshake_ms = request.tls_handshake_timeout_ms,
         .key = handshake.keyFrom(random),
     };
     try startConnection(socket);
@@ -392,6 +398,8 @@ fn startConnection(socket: *Socket) platform.HttpError!void {
     var handle_options = socket.network.handleOptions();
     handle_options.offers_http2 = socket.offer_h2;
     try options.apply(easy, socket.allocator, handle_options);
+    options.trackHandshakes(easy, &socket.handshakes);
+    options.limitConnecting(easy, &socket.handshakes, socket.connect_ms, socket.tls_handshake_ms);
     if (c.curl_multi_add_handle(socket.multi, easy) != c.CURLM_OK) return error.NetworkError;
     socket.easy = easy;
     socket.phase = .connecting;

@@ -152,7 +152,22 @@ pub const Handshakes = struct {
     begun: u32 = 0,
     /// Whose transfer it is (`ownerOf`): the maker's word, for whoever has the handle alone.
     owner: ?*anyopaque = null,
+    /// What curl's limit for the connection becomes as one begins (`limitConnecting`). 0: it stays.
+    limit_from_then_ms: c_long = 0,
 };
+
+/// CURLOPTTYPE_LONG (0) + 156.
+const CURLOPT_CONNECTTIMEOUT_MS: c_uint = 156;
+
+/// `handle` has `connect_ms` until it is connected, from when it is added: for the server's name and for all of its addresses together. (curl begins the
+/// next one a fifth of a second after the last, and waits for none to give up: lib/cf-ip-happy.c.) A TLS handshake that begins by then has `handshake_ms` for
+/// itself: curl counts it as a part of the connection, so its limit is moved as the handshake begins, by `record`, which `trackHandshakes` has given the
+/// handle. A kit that does not see that (`handshakes_observed`) leaves both together `connect_ms`.
+pub fn limitConnecting(handle: *anyopaque, record: *Handshakes, connect_ms: u32, handshake_ms: u32) void {
+    if (connect_ms == 0) return;
+    record.limit_from_then_ms = if (handshake_ms == 0) 0 else @as(c_long, connect_ms) + handshake_ms;
+    _ = curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, @as(c_long, connect_ms));
+}
 
 /// Whether this kit sees a handshake begin at all: only the bundled libcurl
 /// is the fork whose SSL callback counts them (`trust_store.enabled`). With
@@ -183,6 +198,7 @@ pub fn noteHandshakeBegins(easy: ?*anyopaque) void {
     if (curl_easy_getinfo(easy, CURLINFO_PRIVATE, &private) != 0) return;
     const record: *Handshakes = @ptrCast(@alignCast(private orelse return));
     record.begun +%= 1;
+    if (record.limit_from_then_ms != 0) _ = curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, record.limit_from_then_ms);
 }
 
 /// Says whether a request may go out a second time, 0 or 1. libcurl asks when
