@@ -80,6 +80,7 @@ const check = @import("check.zig");
 const linked = @import("linked.zig");
 const reports = @import("reports.zig");
 const copied = @import("copied.zig");
+const lines = @import("lines.zig");
 const cut = @import("cut.zig");
 const program = @import("program.zig");
 const stay = @import("stay.zig");
@@ -111,6 +112,7 @@ pub fn main(init: std.process.Init) !void {
     _ = args.next();
     var object = false;
     var optimized = false;
+    var lines_only = false;
     var cuts = false;
     var whole_path: ?[]const u8 = null;
     var copied_path: ?[]const u8 = null;
@@ -138,6 +140,8 @@ pub fn main(init: std.process.Init) !void {
             stay_in = a["--stay=".len..];
         } else if (std.mem.eql(u8, a, "optimized")) {
             optimized = true;
+        } else if (std.mem.eql(u8, a, "--lines")) {
+            lines_only = true;
         } else if (std.mem.eql(u8, a, "cut")) {
             cuts = true;
         } else if (std.mem.startsWith(u8, a, "--whole=")) {
@@ -269,7 +273,8 @@ pub fn main(init: std.process.Init) !void {
     } else {
         // One part is the file as it is: nothing of it is used from elsewhere, and the
         // program is the same byte for byte as the compiler's own.
-        _ = try writePart(io, parts.items[0], sums.items[0], text);
+        const one = if (lines_only) lines.without(arena, padded, null) catch |err| fail("what the compiler's file says of types and variables cannot be taken out: {t}", .{err}) else text;
+        _ = try writePart(io, parts.items[0], sums.items[0], one);
     }
     if (worth < parts.items.len) {
         const nothing = try split.nothing(arena, text);
@@ -710,6 +715,7 @@ fn rule(arena: Allocator, inputs: []const []const u8) ![]const u8 {
 test {
     _ = @import("parts_test.zig");
     _ = @import("names_test.zig");
+    _ = @import("lines_test.zig");
     _ = @import("cut_test.zig");
     _ = program;
     _ = bitstream;

@@ -3,7 +3,7 @@
 Targets: macOS (arm64, x86_64) and Linux (x86_64, arm64).
 
 > [!WARNING]
-> **Never run a bare `zig build`.** Name a step and pass `-j2` (`zig build crane -j2`): a bare build compiles about nineteen artifacts at once, each analysing the whole tree at 3 to 24 GB of memory.
+> **Never run a bare `zig build`.** Name a step and pass `-j2` (`zig build crane -j2`): a bare build compiles about nineteen artifacts at once, each analysing the whole tree at 3 to 13 GB of memory.
 
 ## Requirements
 
@@ -52,7 +52,7 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
    set -o pipefail
    $ZIG build crane-release -j2 -Dstrip-programs
    - `-Dstrip-programs` leaves out the debug information: with it the build needs 32 GB of memory, and a crash's trace has names. Leave the option away on a machine that has them.
-   - Never run a bare `zig build`, and always pass `-j2`. Every artifact compiles the whole tree at 3 to 24 GB of memory, and a bare build compiles about nineteen of them at once.
+   - Never run a bare `zig build`, and always pass `-j2`. Every artifact compiles the whole tree at 3 to 13 GB of memory, and a bare build compiles about nineteen of them at once.
    - The first build takes about 15 to 45 minutes. Run it in the foreground or wait for it; do not start a second build while it runs.
 
 7. Check the result:
@@ -65,18 +65,20 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 ## How much memory a build takes
 
-Zig compiles a program as one unit, so the whole of Crane is in memory at once, and LLVM optimizes a release as a whole twice. Each of the three is a process of its own. On Linux LLVM's first optimization is the largest; on macOS its second one makes the machine code too and is the largest ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, measured on machines with 14 to 32 cores (December 2026):
+Zig compiles a program as one unit, so the whole of Crane is in memory at once, and LLVM optimizes a release as a whole twice. Each of the three is a process of its own. On Linux LLVM's two optimizations hold about as much as each other, 10 to 11 GB; on macOS the second one makes the machine code too and is the largest ([below](#a-release-in-five-steps)). What all processes of a build with `-j2` from an empty cache hold together at most, in GB of 1,000,000,000 bytes, measured on machines with 14 to 32 cores (December 2026):
 
 | Build | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
 | `zig build crane` (Debug) | 4.9 GB | 5.0 GB | 2.7 GB |
 | `zig build crane -Dstrip-programs=false` | the same: it is the default there | 9.6 GB | 6.5 GB |
-| `zig build crane-release -Dstrip-programs` | 8.7 GB | 8.7 GB | 11.2 GB |
-| `zig build crane-release` | 14.8 GB | 14.3 GB | 21.4 GB |
+| `zig build crane-release -Dstrip-programs` | 9.8 GB | 8.9 GB | 12.0 GB |
+| `zig build crane-release` | 11.5 GB | 11.1 GB | 13.7 GB |
 
-`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). A release with its debug information in 12 GB is still to come ([docs/research/compile-redesign.md](research/compile-redesign.md), step 8).
+The nightly makes its program for arm64 Linux on an x86_64 host, and that build holds 11.5 GB too.
 
-On macOS a release holds more as its counted profile ages: LLVM copies more functions into others where it knows less (GitHub #1841). The last row is of a profile that fits all of the program; with one that fitted 78 % the same build held 33 GB. On Linux LLVM's first optimization is the largest step, which has no counts.
+`-Dstrip-programs` leaves out the debug information: the program does the same, and the trace of a crash has addresses in place of names ([below](#a-crash-of-a-stripped-program)). On a machine that has less memory than its build needs, install a finished program ([install.md](install.md)). The aim for a release with its debug information is 12 GB ([docs/research/compile-redesign.md](research/compile-redesign.md), step 8). On macOS it still needs one more step, and on Linux it is close to that: a release holds more as Crane grows.
+
+On macOS a release holds more as its counted profile ages: LLVM copies more functions into others where it knows less (GitHub #1841). The last row is of profiles that fit 97 % of the counts and more; with one that fitted 78 % a build held half as much again. On Linux half of it is LLVM's first optimization, which has no counts.
 
 ### What a step may hold, and what a build held
 
@@ -162,11 +164,11 @@ In billion instructions and GB for each process, with a counted profile that fit
 | | Linux x86_64 | Linux arm64 | macOS arm64 |
 | :--- | :--- | :--- | :--- |
 | the first two in one process, before | 9,895, 18.9 GB | 8,685, 18.2 GB | 6,667, 13.5 GB |
-| the analysis | 1,724, 3.6 GB | 1,510, 3.6 GB | 1,006, 3.5 GB |
-| LLVM's first optimization | 3,023, 14.8 GB | 2,808, 14.0 GB | 2,877, 9.1 GB |
+| the analysis | 1,725, 3.9 GB | 1,510, 3.9 GB | 1,073, 3.8 GB |
+| LLVM's first optimization | 2,881, 10.3 GB | 2,678, 9.8 GB | 2,721, 5.7 GB |
 | the next two in one process, before | 5,259, 28.4 GB | 4,817, 39.2 GB | 4,524, 21.6 GB |
-| LLVM's second optimization | 1,617, 14.1 GB | 1,538, 14.1 GB | 4,809, 21.1 GB with the machine code |
-| the machine code, in eight processes | 3,888, up to 3.5 GB each | 3,482, up to 4.8 GB each | |
+| LLVM's second optimization | 1,511, 10.5 GB | 1,448, 10.6 GB | 3,944, 13.3 GB with the machine code |
+| the machine code, in eight processes | 2,998, up to 2.4 GB each | 2,775, up to 3.5 GB each | |
 
 ## Getting V8
 
@@ -238,7 +240,7 @@ V8's own `CHECK`s are all in the archives, and they are silent: one that fails e
 
 ### A crash of a release
 
-A crash's entry in the [crash log](crash-reports.md#the-crash-log) has its frames as offsets in the program. Two files of the release's `crane-<tag>-<target>-symbols.tar.gz` say what they are: the program's debug information, for Crane's own code, and `v8-checks.tsv` for V8's, which lists each of about 60,000 places where a check of V8's ends the process, with its line in V8's source and what stands there. Unpack that package where the program was unpacked, and give the entry, in a file, to one command:
+A crash's entry in the [crash log](crash-reports.md#the-crash-log) has its frames as offsets in the program. Two files of the release's `crane-<tag>-<target>-symbols.tar.gz` say what they are: the program's debug information, for Crane's own code (functions and lines, [no variables](releasing.md#what-a-releases-symbols-say-and-what-not)), and `v8-checks.tsv` for V8's, which lists each of about 60,000 places where a check of V8's ends the process, with its line in V8's source and what stands there. Unpack that package where the program was unpacked, and give the entry, in a file, to one command:
 
 ```bash
 zig build crash-symbols -j2 -- <unpacked release>/bin/crane entry.txt

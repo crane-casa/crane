@@ -193,6 +193,18 @@ Crane is MIT-licensed (see `LICENSE`). This file ships beside `LICENSE` in every
 - What was derived: how the outline of a small letter is moved up or down until its edges are on whole pixels: which heights of a font count, how a letter's level edges are found and paired, and where each goes. Translated into Zig, with changes.
 - License: MIT, text F below. Copyright line: Copyright (c) 2026 Context.dev and Blood Browser contributors.
 
+### `tools/llvm_parts/lines.zig`, `cut.zig`, `split.zig`, `records.zig` and `tools/release/counted_profile.zig` (followed)
+
+- Upstream project: LLVM, https://github.com/llvm/llvm-project
+- Revision: tag `llvmorg-22.1.8`, commit `ca7933e47d3a3451d81e72ac174dcb5aa28b59d1`
+- Upstream files:
+  - of all five: `llvm/include/llvm/Bitcode/LLVMBitCodes.h`, `llvm/lib/Bitcode/Writer/BitcodeWriter.cpp`, `llvm/lib/Bitcode/Writer/ValueEnumerator.cpp`
+  - of `lines.zig`: `llvm/lib/IR/DebugInfo.cpp` (`stripNonLineTableDebugInfo`), `llvm/include/llvm/IR/DebugInfoMetadata.h` (`DICompileUnit::DebugEmissionKind`), `llvm/lib/CodeGen/AsmPrinter/DwarfUnit.cpp` (`applySubprogramAttributes`)
+  - of `cut.zig`: `llvm/lib/Transforms/Utils/SplitModule.cpp` (`SplitModule`)
+  - of `counted_profile.zig`: `llvm/include/llvm/ProfileData/InstrProfData.inc`, `llvm/include/llvm/ProfileData/InstrProf.h` (`IndexedInstrProf`), `llvm/include/llvm/Support/OnDiskHashTable.h`, `llvm/lib/ProfileData/ProfileSummaryBuilder.cpp` (`DefaultCutoffsData`, `computeDetailedSummary`)
+- What was derived: the numbers of the blocks, records and fields in LLVM's files, and which of them name a type, a value or another record; which records of the debug information the lines of a program need; how a program is divided into files, and what goes to which; the form of a profile of counts, and the shares for which its summary is made. Written in Zig over the files themselves, without LLVM's classes. These are tools of the build: no release has them in it.
+- License: LLVM's LICENSE.TXT: Apache License 2.0 with LLVM Exceptions (text H below). The heads of the files name nobody: "Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions."
+
 ## Compiled into Crane
 
 Everything below is compiled into the `crane` program, into `libcrane.a`, or into both, and ships in every release archive only as this file: each entry names the project, the exact version Crane builds, its copyright lines and the license Crane takes it under, whose full text is under "License texts". Where a project offers a choice of licenses, the entry says which one Crane takes. `tools/release/notices.zig` lists the same entries and `tests/release/notices_test.zig` fails when a package `build.zig.zon` names, or a license text an entry points to, is missing here. What V8's archives bundle comes from V8's license manifest, `tools/release/engine_licenses.txt`, which `scripts/build-v8.sh licenses` writes (each component, its version, its license and the full text of its license files: GitHub #493): the test fails when a component it lists is claimed by no entry, when an entry does not state its version, or when its license files carry none of the entry's licenses.

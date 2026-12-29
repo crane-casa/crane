@@ -517,6 +517,14 @@ The user decided this on 2026-12-09 ("go 1+2"; lane drain1). Before, a dry run h
   - macOS: macos-1.local, and macos-2 (root made `/opt/crane`; its V8 archives and `sentry-dsn` were copied from macos-1.local).
   - A new host needs the same: the release root `sudo install -d -o $USER /opt/crane`, then the files above.
 
+### What a release's symbols say, and what not
+
+The `-symbols` asset says of each address in Crane's own code the function, its file, line and column, and each function that was copied there, with the same of it. A crash report, `crash-symbols` and Sentry ask for nothing else (GitHub #2039).
+
+**It has no types and no variables of Crane's Zig code and of the C libraries.** A debugger shows a release's functions and lines, and stops at them, but nobody can look at a variable there. For that, build the commit in Debug (`zig build crane -j2 -Dstrip-programs=false`). They were nearly half of the file and most of what LLVM held of a release while it was built, and nobody read them. V8's wrapper, which is C++, keeps all of it: with less, clang would say the last name alone of a function that was copied, `New` for `v8::Local<v8::Object>::New`.
+
+What says it: [`tools/llvm_parts/lines.zig`](../tools/llvm_parts/lines.zig) for the Zig code, `linesOnly` in [`src/platform/kit/kit_build.zig`](../src/platform/kit/kit_build.zig) for the C.
+
 ### No build machine's path in a published file
 
 Every target is built under the release root (`/opt/crane`: the checkout, Zig's lib directory and the caches, `tools/release/targets.zig` `Root`), so the paths its DWARF records (comp_dir, the line table's directories) and its C sources' `__FILE__` strings name `/opt/crane/...`; Sentry shows them in every symbolicated frame, and the `-symbols` asset is public. `build-target` scans every file of each asset - the program, its symbols, the library - for the build machine's home, its user name and the pool's own directory names (`tools/release/scan.zig` `forbidden`), and refuses an asset that holds one; `crane_release scan <asset>...` runs the same scan by hand. The 2026-12-08 dry run's 12 assets held none, and its crash reports showed `/opt/crane/src/tools/crane.zig`. A build from a home directory, outside the flow, names that home in every frame.

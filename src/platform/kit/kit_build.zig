@@ -525,13 +525,74 @@ pub fn libraries(b: *std.Build, target: std.Build.ResolvedTarget, mode: std.buil
     const static_libcurl: ?curl.StaticLibcurl = if (boringssl_libraries) |tls| curl.buildStaticLibcurl(b, target, mode, request.options.http2, sanitize_c, request.as_shipped, tls, request.units, prepare) else null;
     const sqlite_library = sqlite.buildSqlite(b, target, mode, sanitize_c, prepare);
     const made: Libraries = .{ .brotli = brotli_libraries, .image_codecs = codecs, .static_libcurl = static_libcurl, .sqlite = sqlite_library, .boringssl = boringssl_libraries };
-    if (inPieces(target.result, mode)) {
-        for ([_]?*std.Build.Step.Compile{ codecs, sqlite_library, made.mbedtlsLibrary() }) |library| takeApart(library orelse continue);
-        if (brotli_libraries) |both| takeApart(both.encoder); // and the dictionary, which it links
-        if (static_libcurl) |static| takeApart(static.libcurl);
-        if (boringssl_libraries) |tls| for ([_]*std.Build.Step.Compile{ tls.ssl, tls.crypto, tls.pki, tls.verifier }) |library| takeApart(library);
+    const tls = boringssl_libraries;
+    const all = [_]?*std.Build.Step.Compile{
+        codecs,
+        sqlite_library,
+        made.mbedtlsLibrary(),
+        if (brotli_libraries) |both| both.encoder else null, // and the dictionary, which it links
+        if (static_libcurl) |static| static.libcurl else null,
+        if (tls) |each| each.ssl else null,
+        if (tls) |each| each.crypto else null,
+        if (tls) |each| each.pki else null,
+        if (tls) |each| each.verifier else null,
+    };
+    for (all) |one| {
+        const library = one orelse continue;
+        if (inPieces(target.result, mode)) takeApart(library);
+        if (mode != .debug) linesOnly(library);
     }
     return made;
+}
+
+/// Has the C files of `library`, and of each that it links, compiled with this to be said to a
+/// debugger: the names of the functions, their lines, and which one was copied into which, and
+/// nothing of types and variables (GitHub #2039). It is what a crash report says of a release.
+/// Crane's own code says the same (tools/llvm_parts/lines.zig).
+///
+/// Not the C++ files: of a function that was copied clang would then say its last name alone,
+/// `New` for `Local<Object>::New`. Told to say all of it (`-fdebug-info-for-profiling`) it
+/// copies other functions than it does without the word.
+fn linesOnly(library: *std.Build.Step.Compile) void {
+    const b = library.step.owner;
+    const lines_only = "-gline-tables-only";
+    for (library.root_module.link_objects.items) |*object| switch (object.*) {
+        .c_source_files => |files| {
+            for (files.files) |file| {
+                if (!isC(file)) break;
+            } else {
+                if (says(files.flags, lines_only)) continue;
+                // Another list, never a change of this one (`inUnits`).
+                const own = b.allocator.create(std.Build.Module.CSourceFiles) catch @panic("OOM");
+                own.* = files.*;
+                own.flags = std.mem.concat(b.allocator, []const u8, &.{ files.flags, &.{lines_only} }) catch @panic("OOM");
+                object.* = .{ .c_source_files = own };
+            }
+        },
+        .c_source_file => |file| {
+            const path = switch (file.file) {
+                .cwd_relative => |path| path,
+                inline else => |of| of.sub_path,
+            };
+            if (!isC(path) or says(file.flags, lines_only)) continue;
+            const own = b.allocator.create(std.Build.Module.CSourceFile) catch @panic("OOM");
+            own.* = file.*;
+            own.flags = std.mem.concat(b.allocator, []const u8, &.{ file.flags, &.{lines_only} }) catch @panic("OOM");
+            object.* = .{ .c_source_file = own };
+        },
+        .other_step => |other| if (!other.isDynamicLibrary()) linesOnly(other),
+        .static_path, .assembly_file, .win32_resource_file, .system_lib => {},
+    };
+}
+
+fn isC(path: []const u8) bool {
+    return std.mem.endsWith(u8, path, ".c");
+}
+
+fn says(flags: []const []const u8, flag: []const u8) bool {
+    return for (flags) |one| {
+        if (std.mem.eql(u8, one, flag)) break true;
+    } else false;
 }
 
 /// Whether each function and each constant of a C library for `target` in `mode`
