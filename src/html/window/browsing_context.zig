@@ -150,6 +150,12 @@ pub fn reserveContextId() u64 {
     return @atomicRmw(u64, &next_context_id, .Add, 1, .monotonic);
 }
 
+/// The ids that this process draws begin at `first`: in a page's process (GitHub #691),
+/// whose tabs the browser's process names from its own. Before any is drawn.
+pub fn startContextIdsAt(first: u64) void {
+    @atomicStore(u64, &next_context_id, first, .monotonic);
+}
+
 // ============================================================================
 // Sandboxing - HTML Standard §7.1.5
 // ============================================================================
@@ -687,11 +693,12 @@ pub const BrowsingContext = struct {
     /// The style reads that took `kept_media`: counted in Debug only, for the
     /// tests that see the fast path engage; no product code reads it.
     kept_media_reads: if (@import("builtin").mode == .debug) u64 else void = if (@import("builtin").mode == .debug) 0 else {},
-    /// A child navigable on its initial about:blank whose main world a host
-    /// (CDP's Runtime) has not announced yet: the first script to reach its
-    /// Window - its container's contentWindow/contentDocument, window[i],
+    /// A navigable on its initial about:blank whose main world a host
+    /// (CDP's Runtime) has not announced yet: the first script to reach a
+    /// child's Window - its container's contentWindow/contentDocument, window[i],
     /// a named frame, window.open by its name - announces it
-    /// (`touchedByScript`).
+    /// (`touchedByScript`), and whatever first asks for the realm of a tab's
+    /// (engine.WindowRealmOptions.waits).
     inspector_pending: bool = false,
     /// What a host's document-start scripts are to be told of a child
     /// navigable's initial about:blank, while they wait for a script to reach

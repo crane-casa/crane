@@ -326,6 +326,7 @@ pub fn wrapInstanceAsV8Object(
     // destructor run and its slot returned - at its own realm's end (lane
     // winslot1, E3). conversions.instanceToV8Checked answers null for it.
     if (interface_name.len == "Window".len and std.mem.eql(u8, interface_name, "Window")) {
+        _ = instance.ctx.engineContext();
         const bound_global = @import("dom").window_globals.boundGlobal(instance) orelse return error.WindowHasNoGlobal;
         return @ptrCast(bound_global);
     }
@@ -572,6 +573,9 @@ pub fn wrapInstanceAsV8Object(
                 @import("interface_bindings.zig").Document.installNamedShadows(instance, held) catch |err| {
                     log.warn("a document's wrapper has not every named property shadow: {s}", .{@errorName(err)});
                 };
+            } else if (instance.vtable.kept_answer != null) {
+                // Its attribute is read from the wrapper itself: that is done to each of them.
+                if (!in_world) @import("kept_answers.zig").keep(entry, isolate, context, instance, held);
             } else if (own_interface and !in_world and !added_members and !proxied) {
                 // Nothing was done to this wrapper but its link: the next
                 // one of the interface here is one entry into V8.

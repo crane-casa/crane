@@ -56,11 +56,13 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   release (kit_build.zig `linkTimeOptimization` lists them). For macOS too it is the toolchain's ELF
   linker that optimizes, although it links no Mach-O file: the machine code that it makes on the way is
   Mach-O's, and Zig's own linker takes that (kit_build.zig `optimizeAtLink`). On arm64
-  the link leaves the loops as the compile vectorized them, because LLVM's loop vectorizer stops there
+  no loop is vectorized, because LLVM's loop vectorizer stops there
   on an assertion of its own ("VPlan cost model and legacy cost model disagreed", kit_build.zig
-  `vectorizesAtLink`). That optimization is a build step of its own, which begins when the compile has
-  ended and given its memory back (GitHub #970, build.zig `addProgram`) and makes the machine code in
-  eight parts at once (GitHub #805, kit_build.zig `optimizeAtLink`): 886 s for the release build alone on
+  `vectorizesAtLink`). That optimization is a build step of its own, which begins when those before it have
+  ended and given their memory back (GitHub #970, build.zig `addProgram`; the compile is two of them,
+  [docs/building.md](building.md#a-release-in-five-steps)). On Linux the machine code is made after it, in
+  eight parts, each by a process of its own (GitHub #2039). Until then eight threads of the linker's made them
+  (GitHub #805): 886 s for the release build alone on
   linux-1 where one thread took 1,048, and the same program to run - the suite's instructions 1.0000, its
   cycles 1.003, no more than two links of one program differ by. BUILD_INFO's `link=whole-8` says
   so (`perf_bench toolchain`; `whole-1` for a Mac's program, which is made in one part: kit_build.zig
@@ -502,6 +504,7 @@ touched: both its sides run the harness of one tree.
 | `parser.dom-parser` | the same document through `DOMParser` | |
 | `parser.document-write` | the same document in 400 `document.write` calls into a document a script opened | |
 | `json.parse`, `json.stringify` | a 1 MB document of 5,000 records | |
+| `json.stringify-cut`, `json.stringify-parsed` | 5,000 records of 250 kinds, ten names each: with texts that a script cut out of a longer one, which V8 writes in its general way, and the same records out of `JSON.parse`, which it writes in its quick one (workloads/json-records.html). `json.stringify` has one kind of records and jumps by 5 percent when two of its ten names come to one place in V8's table of names, whatever a change was about (GitHub #2058); it goes when /performance/ has had a round with these two | |
 | `fetch.data-url-text` | `fetch('data:...')` and `text()` | fetch-text |
 | `fetch.response-text` | `new Response('x').text()` | response-text |
 | `fetch.loopback-small` | 1 KB from the benchmark server on loopback | |
@@ -548,6 +551,7 @@ touched: both its sides run the harness of one tree.
 | `workers.start-stop` | 8 dedicated workers one after another, each started, sent one message, answered and terminated: an engine instance's whole life, the worker doing nothing (from round 9) | |
 | `workers.start-work-stop` | the same, each worker allocating 4,000 arrays of 1,024 numbers and keeping every second one until it answers: its heap grows and is given back at its end | |
 | `workers.four-at-once` | four allocating workers alive together, then terminated, twice. The three rows exist from round 9 (rounds 0 to 8 have no value for them); an engine that has `Worker` but never runs one - no message, no error within 5 s of the page's first worker - reads `unsupported` (Lightpanda's nightly of 2026-11-05 as the suite launches it: its log says "resource skipped ... resource=worker") | |
+| `load.kept` | a page of 1,500 rows whose script looks at each, loaded 30 times in one tab: the only page that the server does not send with `no-store` (the suite's `kept`; GitHub #2147), so a browser keeps the last ones for going back. It shows what they cost, in memory and in the work of letting the oldest go with each page that comes. **A larger footprint here is a larger cache before it is a leak**: `memory.page-growth`, whose pages no browser keeps, says what a page leaves behind. How many pages each browser still has when its reader goes back from the last one: Crane has 8, for all its tabs together; Chrome 160 has 6, for each tab; Firefox 162 has 3, those next to the page that a tab shows, and at most 8 in all; Safari has 2 (December 28, 2026: the first three counted on x86-64 Linux with this server's headers, Safari's number read in Source/WebKit/Shared/CacheModel.cpp of WebKit's main) | |
 | `load.news`, `load.docs`, `load.app` | a real-world-shaped page loaded 10 times in one tab: from the document's time origin to its load event, or to when its script says it is ready (the app's data rendered) | |
 | `memory.idle-page` | one small page, left alone 3 s: the footprint | |
 | `startup.idle-page` | from launching the engine to that page's load event: start-up, reported apart so no other row includes it | |
@@ -2578,10 +2582,13 @@ before have two levels there as well:
 
 The launches are in the round's `journal.jsonl` (`counters`, `main_thread_instructions`), and the rounds before show
 whether the level is new. `perf_bench count` of the two builds prints each side's spread beside the ratio: a spread of
-.05 or more is a row to read by its levels, and there `get-elements-by-name-large` read 0.998. A middle that has moved
-while both levels stand where they stood is no change of the code. **Cycles that rise over the same instructions** are
-another case (`dom.small-tree-used`, 1.242 in that round): the same build read 158 million cycles there in one round
-and 141 in the next, so such a row goes to a confirm and not to a search for a commit.
+.05 or more is a row to read by its levels, and there `get-elements-by-name-large` read 0.998. Where both levels stand
+where they stood, what is left to ask is how often a build meets the high one, and five launches do not say it. Over
+that round and a confirm of eight launches it was chance for `get-elements-by-name-large` (4 of 13 launches, 4 of 13
+before) and for `exceptions.construct` (8 and 7 of 13), and not for `xpath-id` (6 and 0 of 13). **Cycles that rise
+over the same instructions** are another case (`dom.small-tree-used`, 1.242 in that round): the same build read 158
+million cycles there in one round and 141 in the next, so such a row goes to a confirm before anybody searches for a
+commit. There it stood: 1.229, no launch near the other build's.
 
 **The browser comparison** reads drained wall time and memory first, then instructions and cycles ("The Linux
 series", item 1): instructions summed over a multi-process browser's set charge it for parallel work a page never waits
@@ -2968,6 +2975,17 @@ Each measurement is a file of its own, `<round>.jsonl` in linux-1's store beside
 part and the part that ends once the page is drawn, and every test. Crane lays a page out and does not paint it, so the
 script's part is the fair comparison, and the section says so. A file that does not read is named in the report's log
 and left out.
+
+**JetStream 3 and MotionMark's Images** (the user, December 27, 2026, 4:47 PM ET; GitHub #1174, #2015). Behind Speedometer,
+in the same way: the unchanged copies of WebKit's JetStream (commit 06785cf861ac, branch `JetStream3.0`) and MotionMark 1.3.2
+(commit 0e740d50f232), a new browser with a new profile for each run, three runs of each browser by turns, Crane every day and
+the others when a figure of theirs no longer stands. JetStream's figure is its own score, the average of the three. Of
+MotionMark's eight tests only Images runs, in every browser alike. Canvas Arcs, Canvas Lines and Paths draw on a canvas that nobody
+reads, and Crane keeps such a canvas as a list of its calls and paints it when somebody does: their score would be of writing lists.
+The four others show what a page without pictures of its frames cannot (GitHub #717). So there is a score of each test that runs and
+none of the whole. The stores are `jetstream/` and `motionmark/` with `linux` and `macos` in them,
+one line for each browser (`tools/perf_bench/suites.zig`), and `perf_bench report --jetstream=<store> --motionmark=<store>` puts
+a section for each behind Speedometer's, JetStream's with a row for each of its 77 programs.
 
 **When other work ran beside a round** (GitHub #1503). The page is made anew every hour from the rounds' journals, so
 nothing that is written into it by hand stays. What it is to say of one day stands in the round's directory on linux-1,

@@ -407,6 +407,14 @@ pub fn ancestorsOf(comptime State: type) []const Ancestor {
     }
 }
 
+/// An attribute of an interface that answers one and the same value for as long as its object lives (`VTable.kept_answer`).
+pub const KeptAnswer = struct {
+    /// Its name in the interface.
+    attribute: []const u8,
+    /// The answer of `instance`, BORROWED from it; null where it has none yet.
+    of: *const fn (instance: *Instance) ?@import("engine").JSValue,
+};
+
 /// VTable with function pointers for method dispatch
 ///
 /// Each WebIDL interface has its own VTable populated at comptime.
@@ -470,6 +478,19 @@ pub const VTable = struct {
     /// (dom.wrapper_tracing). The adapter calls it from a holder wrapper's
     /// anchor, and the walk for a node that holds nodes.
     trace_held_nodes: ?*const fn (*Instance, *@import("engine").Tracer) void = null,
+
+    /// The object an instance of this type goes with (`lifetime.rootOf`), for a
+    /// type some of whose instances are a part of another object: a stream's
+    /// controller, the reader a pipe took for itself. Null - the default - for a
+    /// type whose instances are nobody's part. `buildVTable` fills it at comptime
+    /// from a `pub fn rootOf(instance)` on an InternalState
+    /// (`lifetime.rootFinderOf`).
+    root_of: ?*const fn (*Instance) *Instance = null,
+
+    /// The attribute whose answer an object of this type has from its construction to its end, one and the same (ImageData's `data`): the
+    /// engine may keep it with the object's wrapper and read it there. Null - the default - for a type that has none. `buildVTable` fills it
+    /// at comptime from a `pub const kept_answer: runtime.KeptAnswer` on any level's InternalState (`lifetime.keptAnswerOf`; GitHub #2015).
+    kept_answer: ?*const KeptAnswer = null,
 
     /// How many of its traced edges a wrapper of this type has a place for
     /// (engine.TracedSlot.field, `lifetime.tracedFieldsOf`).

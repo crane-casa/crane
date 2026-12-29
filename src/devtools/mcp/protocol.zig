@@ -130,10 +130,7 @@ pub const ServerInfo = struct {
 };
 
 /// One entry of a client's roots/list answer.
-pub const RootEntry = struct {
-    uri: []const u8,
-    name: []const u8 = "",
-};
+pub const RootEntry = @import("paths.zig").Root;
 
 /// Where the client's roots go (the path policy's client roots).
 pub const RootsHooks = struct {
@@ -198,7 +195,7 @@ pub const Protocol = struct {
         const method_value = object.get("method") orelse {
             // A response or something else a client sent: nothing to answer.
             if (has_id and (object.get("result") != null or object.get("error") != null)) {
-                self.response(id, object.get("result"));
+                self.response(arena, id, object.get("result"));
                 return null;
             }
             return try errorMessage(arena, id, .invalid_request, "Invalid Request", null);
@@ -249,7 +246,7 @@ pub const Protocol = struct {
     /// A response the client sent: a roots/list answer gives the client's
     /// roots (a failed one changes nothing, as #updateRoots logs and moves
     /// on).
-    fn response(self: *Protocol, id: json.Value, result: ?json.Value) void {
+    fn response(self: *Protocol, arena: Allocator, id: json.Value, result: ?json.Value) void {
         if (id != .integer) return;
         var ours = false;
         for (&self.pending_roots) |*slot| if (slot.* == id.integer) {
@@ -262,10 +259,10 @@ pub const Protocol = struct {
         if (value != .object) return;
         const list = value.object.get("roots") orelse return;
         if (list != .array) return;
-        var entries: [64]RootEntry = undefined;
+        const entries = arena.alloc(RootEntry, list.array.items.len) catch return;
         var count: usize = 0;
         for (list.array.items) |item| {
-            if (item != .object or count == entries.len) continue;
+            if (item != .object) continue;
             const uri = item.object.get("uri") orelse continue;
             if (uri != .string) continue;
             const name: []const u8 = if (item.object.get("name")) |n| (if (n == .string) n.string else "") else "";
@@ -428,6 +425,9 @@ pub const Protocol = struct {
         return resultMessage(arena, id, body);
     }
 
+    /// The answer of a tool that had not the memory for what it was asked.
+    const no_memory_left: ToolResult = .{ .content = &.{.{ .text = "Error: There is not enough memory for this." }}, .is_error = true };
+
     fn toolsCall(self: *Protocol, arena: Allocator, id: json.Value, params: json.ObjectMap, modern: bool, idle: ?Request.Idle) Allocator.Error!?[]u8 {
         const name_value = params.get("name") orelse return try errorMessage(arena, id, .invalid_params, "Invalid params: name is required", null);
         if (name_value != .string) return try errorMessage(arena, id, .invalid_params, "Invalid params: name must be a string", null);
@@ -442,7 +442,8 @@ pub const Protocol = struct {
             link.* = served.next;
         }
         const result = self.handler.call(self.handler.context, arena, name_value.string, arguments, &served) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
+            // What it had goes with this call, and the next one has it again. The server goes on (GitHub #1870).
+            error.OutOfMemory => no_memory_left,
             error.Cancelled => return null,
             // A failure the tool did not turn into its own error text: an
             // execution error the model can read.
@@ -809,6 +810,34 @@ test "roots: asked for once initialized when the client offers them, again on li
     try testing.expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"roots/list\"}", (try p.handle(arena, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/roots/list_changed\"}")).?);
     try testing.expectEqual(@as(?[]u8, null), try p.handle(arena, "{\"jsonrpc\":\"2.0\",\"id\":77,\"result\":{\"roots\":[]}}"));
     try testing.expectEqual(@as(usize, 1), seen.count);
+}
+
+test "roots: a client may have as many as it likes" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var dummy: u8 = 0;
+    var p = testProtocol(&dummy);
+    const Seen = struct {
+        fn set(context: *anyopaque, roots: []const RootEntry) void {
+            const last: *u32 = @ptrCast(@alignCast(context));
+            for (roots, 0..) |root, i| {
+                const number = std.fmt.parseInt(u32, root.uri["file:///".len..], 10) catch return;
+                if (number != i) return;
+                last.* = number;
+            }
+        }
+    };
+    var last: u32 = 0;
+    p.roots = .{ .context = &last, .set = Seen.set };
+    _ = (try p.handle(arena, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"roots\":{}}}}")).?;
+    _ = (try p.handle(arena, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")).?;
+    var answer: std.ArrayList(u8) = .empty;
+    try answer.appendSlice(arena, "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"roots\":[");
+    for (0..70) |i| try answer.print(arena, "{s}{{\"uri\":\"file:///{d}\"}}", .{ if (i == 0) "" else ",", i });
+    try answer.appendSlice(arena, "]}}");
+    _ = try p.handle(arena, answer.items);
+    try testing.expectEqual(69, last);
 }
 
 test "roots: a client that does not offer them is never asked and no call waits" {

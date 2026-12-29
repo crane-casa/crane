@@ -190,6 +190,8 @@ pub const ReadPathCounts = struct {
     /// its global (`document`, `window`, `self`, `frames`): run only for a
     /// call of the getter itself, never for a property read.
     window_cached_getter_calls: u64 = 0,
+    /// Calls of a getter whose answer its object keeps for the engine to read (kept_answers.zig).
+    kept_answer_getter_calls: u64 = 0,
     /// The promises that specifications' steps had made with what settles them (protocol.createPromise): one that no page can have is none that is needed
     /// (tests/v8/sites2_pipe_promises_test.zig).
     promises_made: u64 = 0,
@@ -444,6 +446,8 @@ pub const AgentRecord = struct {
     /// where a test asks that an ordinary read made no such call and that the
     /// call still happens where it must.
     read_path_counts: ReadPathCounts = .{},
+    /// While a clone is read, the objects that have an answer to get after it (kept_answers.zig `Owed`). BORROWED, on the stack of the read.
+    owed_answers: ?*@import("kept_answers.zig").Owed = null,
     /// GitHub #657, #665: the times this record was found in the registry,
     /// under its lock (recordOf, the accessors, `ownRecordOf` off the
     /// isolate's thread). Debug builds only (a test pins that a listener call
@@ -2462,7 +2466,7 @@ fn runRealmMicrotask(owner: ?*AgentRecord, realm: Context, host: *const engine.P
     // document's), and the realm's handle of its context goes with it.
     // protocol_scripts.prepareToRunJob holds its own for the same reason.
     var run: RealmRun = .{ .owner = owner, .host = host, .data = data };
-    if (realm.engine_ctx) |engine_ctx| if (@import("realm_entry.zig").agentOf(realm)) |isolate| {
+    if (realm.engineContext()) |engine_ctx| if (@import("realm_entry.zig").agentOf(realm)) |isolate| {
         if (ffi.v8_Context_Run(isolate, @ptrCast(@alignCast(engine_ctx)), RealmRun.steps, &run)) return;
     };
     if (host.dropped) |dropped| dropped(data);
@@ -2550,6 +2554,8 @@ fn dropRealmRecord(queued: *QueuedMicrotask) void {
 /// realm's end began. On an error nothing runs and `data` stays the caller's.
 pub fn enqueueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
     const agent = realm.agent orelse return error.NotSupported;
+    // A job of a realm that waits for its context runs in it.
+    if (realm.waitsForEngine() and realm.engineContext() == null) return error.OperationFailed;
     const list = realm_finalizers.listOf(realm) orelse return error.NotSupported;
     if (list.ended) return error.OperationFailed;
     const entered = EnteredIsolate.of(agent);

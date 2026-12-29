@@ -125,12 +125,10 @@ test "a burst to an HTTP/2 server met for the first time rides one connection, a
     defer scheduler.deinit();
 
     var url_buf: [128]u8 = undefined;
-    var request = get(try server.url(&url_buf, "/image"));
-    request.network = &context;
-    request.cert_options = context.certOptions();
+    const request = get(try server.url(&url_buf, "/image"));
     server.hold();
     var outcomes: [50]Outcome = @splat(.{});
-    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, Outcome.record, outcome);
+    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, outcome);
     var wait: Wait = .{ .server = server, .requests = outcomes.len, .outcomes = &outcomes };
     const arrived = pumpUntil(&scheduler, 10_000, Wait.requestsArrived, &wait);
     const counts = server.counts();
@@ -156,12 +154,10 @@ test "once a server is known to speak HTTP/2, a burst after its connections clos
     defer scheduler.deinit();
 
     var url_buf: [128]u8 = undefined;
-    var request = get(try server.url(&url_buf, "/image"));
-    request.network = &context;
-    request.cert_options = context.certOptions();
+    const request = get(try server.url(&url_buf, "/image"));
     // Learn it: one request.
     var first: [1]Outcome = @splat(.{});
-    _ = try scheduler.start(testing.allocator, &request, Outcome.record, &first[0]);
+    _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, &first[0]);
     var learn: Wait = .{ .server = server, .outcomes = &first };
     try testing.expect(pumpUntil(&scheduler, 10_000, Wait.allDone, &learn));
     try expectAllOk(&first);
@@ -170,7 +166,7 @@ test "once a server is known to speak HTTP/2, a burst after its connections clos
     const before = server.counts();
     server.hold();
     var outcomes: [50]Outcome = @splat(.{});
-    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, Outcome.record, outcome);
+    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, outcome);
     var wait: Wait = .{ .server = server, .requests = before.requests + @as(u32, @intCast(outcomes.len)), .outcomes = &outcomes };
     const arrived = pumpUntil(&scheduler, 10_000, Wait.requestsArrived, &wait);
     const after = server.counts();
@@ -195,12 +191,10 @@ test "an HTTP/1.1 server met for the first time still gets six connections at on
     defer scheduler.deinit();
 
     var url_buf: [128]u8 = undefined;
-    var request = get(try server.url(&url_buf, "/image"));
-    request.network = &context;
-    request.cert_options = context.certOptions();
+    const request = get(try server.url(&url_buf, "/image"));
     server.hold();
     var outcomes: [8]Outcome = @splat(.{});
-    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, Outcome.record, outcome);
+    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, outcome);
     var wait: Wait = .{ .server = server, .requests = 6, .outcomes = &outcomes };
     const arrived = pumpUntil(&scheduler, 10_000, Wait.requestsArrived, &wait);
     const counts = server.counts();
@@ -224,15 +218,15 @@ test "a slow first handshake to a server known to speak HTTP/2 holds the other r
     defer scheduler.deinit();
 
     var url_buf: [128]u8 = undefined;
-    var request = get(try server.url(&url_buf, "/image"));
-    request.network = &context;
-    request.cert_options = context.certOptions();
+    const request = get(try server.url(&url_buf, "/image"));
     // Known from before (a handshake or a response of an earlier visit).
-    var destination_buf: [network.network_context.max_host_key]u8 = undefined;
-    try context.noteMultiplexed(network.network_context.destinationOf(&destination_buf, request.url).?);
+    var destination_buf: [network.network_context.max_group_key]u8 = undefined;
+    const destination = network.network_context.connectionGroupOf(&destination_buf, request.url, request.connection_key).?;
+    try context.noteMultiplexed(destination);
+    try testing.expect(context.multiplexes(destination));
     var outcomes: [10]Outcome = @splat(.{});
     const started = clock.monotonicMillis();
-    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, Outcome.record, outcome);
+    for (&outcomes) |*outcome| _ = try scheduler.start(testing.allocator, &request, &.{ .network = &context, .cert_options = context.certOptions() }, Outcome.record, outcome);
     var wait: Wait = .{ .server = server, .outcomes = &outcomes };
     try testing.expect(pumpUntil(&scheduler, 10_000, Wait.anyDone, &wait));
     var first_ms: i64 = std.math.maxInt(i64);

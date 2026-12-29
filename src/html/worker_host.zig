@@ -76,6 +76,8 @@ const webassembly_streaming = @import("webassembly_streaming.zig");
 // Worker types from html_core
 const html_core = @import("html_core");
 const UserAgentSnapshot = html_core.window.host_overrides.UserAgentSnapshot;
+const Region = html_core.window.host_overrides.Region;
+pub const OutsideSettings = @import("outside_settings.zig").OutsideSettings;
 const workers = html_core.workers;
 const WorkerType = workers.WorkerType;
 
@@ -2508,6 +2510,13 @@ pub fn connectSharedWorker(request: SharedWorkerRequest) !void {
 /// worker's realm owns no shared worker, and finds nothing.
 pub fn sharedWorkerOwnerGone(realm: runtime.Context) void {
     const manager = SharedWorkerManager.existingOf(realm) orelse return;
+    if (manager.away) |away| return away.owner(away.context, realm, .gone);
+    sharedWorkerOwnerLeft(manager, realm, realm);
+}
+
+/// `owner` (compared alone) leaves the owner sets of `manager`. `realm`: whose loop times what
+/// goes on for a while, where the manager has no home.
+pub fn sharedWorkerOwnerLeft(manager: *SharedWorkerManager, owner: *const anyopaque, realm: ?runtime.Context) void {
     var extended: std.ArrayListUnmanaged(SharedWorkerManager.Orphan) = .empty;
     defer extended.deinit(manager.allocator);
     // A worker left with only cached owners (the Document going was the
@@ -2515,7 +2524,7 @@ pub fn sharedWorkerOwnerGone(realm: runtime.Context) void {
     // OnClientStateChanged.
     var transitions = SharedWorkerManager.Transitions.init(manager.allocator, true);
     defer transitions.deinit();
-    const closed = manager.removeOwner(realm, &extended, &transitions);
+    const closed = manager.removeOwner(owner, &extended, &transitions);
     if (closed > 0) log.debug("{d} shared worker(s) closed: their owner set emptied", .{closed});
     for (extended.items) |orphan| ExtendedOrphan.arm(manager, realm, orphan);
     applySharedTransitions(manager, realm, &transitions);
@@ -2561,9 +2570,15 @@ pub fn resumeDedicatedWorkersOf(realm: runtime.Context) void {
 /// file's header).
 pub fn sharedWorkerOwnerStored(realm: runtime.Context) void {
     const manager = SharedWorkerManager.existingOf(realm) orelse return;
+    if (manager.away) |away| return away.owner(away.context, realm, .stored);
+    sharedWorkerOwnerInactive(manager, realm, realm);
+}
+
+/// `owner` is fully active no more (`sharedWorkerOwnerLeft`).
+pub fn sharedWorkerOwnerInactive(manager: *SharedWorkerManager, owner: *const anyopaque, realm: ?runtime.Context) void {
     var transitions = SharedWorkerManager.Transitions.init(manager.allocator, true);
     defer transitions.deinit();
-    manager.ownerInactive(realm, &transitions);
+    manager.ownerInactive(owner, &transitions);
     applySharedTransitions(manager, realm, &transitions);
 }
 
@@ -2572,17 +2587,23 @@ pub fn sharedWorkerOwnerStored(realm: runtime.Context) void {
 /// suspended.
 pub fn sharedWorkerOwnerRestored(realm: runtime.Context) void {
     const manager = SharedWorkerManager.existingOf(realm) orelse return;
+    if (manager.away) |away| return away.owner(away.context, realm, .restored);
+    sharedWorkerOwnerActive(manager, realm, realm);
+}
+
+/// `owner` is fully active again (`sharedWorkerOwnerLeft`).
+pub fn sharedWorkerOwnerActive(manager: *SharedWorkerManager, owner: *const anyopaque, realm: ?runtime.Context) void {
     var transitions = SharedWorkerManager.Transitions.init(manager.allocator, false);
     defer transitions.deinit();
-    manager.ownerActive(realm, &transitions);
+    manager.ownerActive(owner, &transitions);
     applySharedTransitions(manager, realm, &transitions);
 }
 
 /// Suspend and resume what the manager asked, with their nested workers, and
 /// arm the extended lifetime ones' timers on the manager's home's thread, or
 /// `realm`'s loop (a window realm's: its Browser's window loop, where the
-/// manager's steps run).
-fn applySharedTransitions(manager: *SharedWorkerManager, realm: runtime.Context, transitions: *SharedWorkerManager.Transitions) void {
+/// manager's steps run). Null: a manager with a home alone.
+fn applySharedTransitions(manager: *SharedWorkerManager, realm: ?runtime.Context, transitions: *SharedWorkerManager.Transitions) void {
     transitions.apply(sharedRegistryOf(manager, realm));
     if (transitions.delayed) |*delayed| {
         for (delayed.items) |item| ExtendedInactive.arm(manager, realm, item);
@@ -2635,7 +2656,7 @@ pub fn evictOwnerPages(registry: *WorkerRegistry, scope: *runtime.BrowserScope, 
     defer root.release();
     const allocator = registry.allocator;
     if (scope.existing(SharedWorkerManager)) |manager| {
-        var doom: DoomPages = .{ .caller = scope, .reason = reason };
+        var doom: DoomPages = .{ .caller = scope, .reason = reason, .elsewhere = manager.owners_elsewhere != null };
         switch (manager.doomForLockContention(root, allocator, &doom, DoomPages.run)) {
             .not_shared => {},
             .kept => return false,
@@ -2645,7 +2666,13 @@ pub fn evictOwnerPages(registry: *WorkerRegistry, scope: *runtime.BrowserScope, 
                 _ = root.terminate();
                 // Each owner Browser's pages, from a task of its own window
                 // loop (a Profile's Browsers share the worker).
-                for (groups) |group| @import("dom").bfcache.queueRealmEvictions(group.scope orelse scope, group.sink orelse root.owner_sink, group.realms, reason);
+                for (groups) |group| {
+                    if (manager.owners_elsewhere) |there| {
+                        there.evict(there.context, group.realms, reason);
+                        continue;
+                    }
+                    @import("dom").bfcache.queueRealmEvictions(group.scope orelse scope, group.sink orelse root.owner_sink, group.realms, reason);
+                }
                 return true;
             },
         }
@@ -2664,9 +2691,13 @@ pub fn evictOwnerPages(registry: *WorkerRegistry, scope: *runtime.BrowserScope, 
 const DoomPages = struct {
     caller: *runtime.BrowserScope,
     reason: @import("dom").bfcache.Reason,
+    /// The pages are other processes', which nobody waits for: they are told.
+    /// One that is shown again as it hears so goes on, without its worker.
+    elsewhere: bool = false,
 
     fn run(context: *anyopaque, scope: ?*runtime.BrowserScope, realms: []const *const anyopaque) bool {
         const self: *DoomPages = @ptrCast(@alignCast(context));
+        if (self.elsewhere) return true;
         return @import("dom").bfcache.doomRealms(scope orelse self.caller, realms, self.reason);
     }
 };
@@ -2736,7 +2767,7 @@ const ExtendedInactive = struct {
 
     /// Arm the timeout for `item` (its link reference taken). With nothing
     /// to arm it on, the worker is suspended now.
-    fn arm(manager: *SharedWorkerManager, realm: runtime.Context, item: SharedWorkerManager.Inactive) void {
+    fn arm(manager: *SharedWorkerManager, realm: ?runtime.Context, item: SharedWorkerManager.Inactive) void {
         const registry = sharedRegistryOf(manager, realm);
         const self = manager.allocator.create(ExtendedInactive) catch return suspendNow(manager, registry, item);
         self.* = .{ .manager = manager, .registry = registry, .item = item };
@@ -2790,7 +2821,7 @@ const ExtendedInactive = struct {
 /// could fire it.
 fn armExtendedTimer(
     manager: *SharedWorkerManager,
-    realm: runtime.Context,
+    realm: ?runtime.Context,
     run: *const fn (?*anyopaque) void,
     data: *anyopaque,
     drop: *const fn (?*anyopaque) void,
@@ -2801,7 +2832,7 @@ fn armExtendedTimer(
         if (id == 0) return null;
         return .{ .on = .{ .home = home.timers }, .id = id };
     }
-    const timer = realm.getOptionalTimer() orelse return null;
+    const timer = (realm orelse return null).getOptionalTimer() orelse return null;
     const id = timer.setTimeoutOwned(ms, run, data, drop);
     if (id == 0) return null;
     return .{ .on = .{ .loop = timer }, .id = id };
@@ -2818,7 +2849,7 @@ const ExtendedOrphan = struct {
 
     /// Arm the timeout for `orphan` (taken). With nothing to arm it on, the
     /// worker is closed now - the earliest the spec allows.
-    fn arm(manager: *SharedWorkerManager, realm: runtime.Context, orphan: SharedWorkerManager.Orphan) void {
+    fn arm(manager: *SharedWorkerManager, realm: ?runtime.Context, orphan: SharedWorkerManager.Orphan) void {
         const self = manager.allocator.create(ExtendedOrphan) catch return closeNow(manager, orphan);
         self.* = .{ .manager = manager, .orphan = orphan };
         const armed = armExtendedTimer(manager, realm, fire, self, drop) orelse {
@@ -2923,198 +2954,36 @@ const SharedConnect = struct {
 
     fn connect(self: *SharedConnect) void {
         const manager = SharedWorkerManager.of(self.owner_realm) orelse return self.fireError();
-        // outsideStorageKey: the full key, so a creator under another
-        // top-level site (or with a cross-site ancestor) never joins this
-        // partition's worker - Chromium and Gecko key shared workers so.
-        const key: SharedWorkerManager.Key = .{ .storage_key = self.storage_key, .url = self.url, .name = self.name };
-        // 1-2. workerGlobalScope: the scope whose constructor storage key
-        // equals outsideStorageKey, whose closing flag is false, whose
-        // constructor URL equals urlRecord and whose name equals
-        // options["name"] - and 5.8, the relevant owner to add (this
-        // Document) joins its owner set.
-        const options: SharedWorkerManager.Options = .{
+        var arena: std.heap.ArenaAllocator = .init(self.allocator);
+        defer arena.deinit();
+        var ask: SharedAsk = .{
+            .allocator = self.allocator,
+            .arena = arena.allocator(),
+            .url = self.url,
+            .name = self.name,
             .worker_type = self.worker_type,
             .credentials = self.credentials,
             .extended_lifetime = self.extended_lifetime,
+            .owner = ownerOf(self.owner_realm),
+            .owner_worker = self.ownerWorker(),
+            .outside = .{ .here = .{ .realm = self.owner_realm, .origin = self.origin, .storage_key = self.storage_key } },
+            .inside_end = self.takeInsideEnd(),
+            .creation_time_ns = self.creation_time_ns,
+            .blob_entry = if (self.blob_entry) |*entry| entry else null,
         };
-        const found = manager.connect(key, options, ownerOf(self.owner_realm)) catch
-            return self.fireError();
-        if (found) |worker| {
-            defer worker.link.release();
-            // 3. No user agent configuration disallows the connection.
-            // 4. A type, credentials or extended lifetime mismatch: `error`
-            // at worker.
-            if (!worker.matched) return self.fireError();
-            // A worker whose owners were all in the back/forward cache was
-            // suspended: with this fully active Document in its owner set
-            // it is actively needed again, and resumes - with its nested
-            // workers - before its `connect` (Chrome's SharedWorkerHost::
-            // AddClient re-evaluates the freeze before Connect).
-            if (worker.resumes) {
-                if (sharedRegistryOf(manager, self.owner_realm)) |registry| {
-                    _ = registry.markSubtree(worker.link, false);
-                } else _ = worker.link.resumeFromSuspension();
-            }
-            // 5.1-5.3: a secure context mismatch fires `error` too. Crane's
-            // settings objects record no secure context yet, so outside and
-            // inside settings of one origin never differ here.
-            // 5.4-5.7: associate, a new inside port entangled with
-            // outsidePort, and a `connect` event carrying it - as a task of
-            // the worker's own loop, on its thread. A worker still fetching
-            // its script runs it once its script has run; one whose start
-            // fails fires `error` at this SharedWorker too. Its pending
-            // activity passes to that task (`Connect.owner`).
-            // The task is the worker's memory (its link's allocator): the
-            // worker's thread frees it, maybe after this Browser ended.
-            if (postConnect(worker.link.allocator, worker.link, worker.host, self.takeInsideEnd(), self.ownerWorker())) self.hold_passed = true;
-            return;
-        }
-        // 6. Otherwise, run a worker.
-        self.runSharedWorker(manager, key);
+        defer ask.discardEnd();
+        // Where each page has a process of its own, another one has this
+        // site's shared workers.
+        const passed = if (manager.away) |away| away.connect(away.context, &ask) else ask.connect(manager);
+        // The SharedWorker's pending activity is the worker's start's: its
+        // outcome ends it.
+        if (passed) self.hold_passed = true else self.fireError();
     }
 
     fn takeInsideEnd(self: *SharedConnect) *anyopaque {
         const end = self.inside_end.?;
         self.inside_end = null;
         return end;
-    }
-
-    /// "Run a worker" with `is shared` true, in parallel: the worker starts
-    /// on a thread of its own now - a constructor with the same key joins it
-    /// from here on - and that thread fetches its script, as a dedicated
-    /// worker's does (`ThreadHost.fetchScript`), while this loop runs on. Its
-    /// CSP violations come back here, to the outside settings' global
-    /// (`CspRelay`). A data: or blob: script is answered here, with no
-    /// network, and comes with the start. (The creator's thread used to
-    /// fetch it, blocking its loop until the script arrived: a slow script
-    /// stalled the page and its timers, queue 294 / GH #197.)
-    fn runSharedWorker(self: *SharedConnect, manager: *SharedWorkerManager, key: SharedWorkerManager.Key) void {
-        // What the worker's thread takes is its home's memory - the
-        // Profile's heap for a worker the Profile hosts, which outlives this
-        // Browser (SharedWorkerManager.Home) - else this Browser's.
-        const allocator = if (manager.home) |home| home.scope.allocator else self.allocator;
-        // 7. The worker's environment, as its reserved client until its
-        // realm adopts it (Service Workers 2.5.2). Released unless the
-        // worker's thread takes it. A worker the Profile hosts is reserved in
-        // the Profile's service worker manager - the one its realm becomes a
-        // client of (lane conc1 B6a-2, [ruling conc1-51]; the interim of
-        // [ruling conc1-46] reserved none).
-        var reserved_client = @import("dom").service_worker_clients.reserve(self.owner_realm, .shared_worker, self.url);
-        defer @import("dom").service_worker_clients.release(reserved_client);
-        // 12. Fetch a classic worker script, or - for a module worker - the
-        // root of its module worker script graph (the rest is fetched in the
-        // worker's realm). A failed fetch is a null script: onComplete 1.
-        var fetch_options: workers.script_fetch.WorkerScriptFetchOptions = .{
-            .worker_type = self.worker_type,
-            // HTML classic-worker fetch step 1 ignores the credentials
-            // option; worklet/module-worker graph steps 1-2 forward it.
-            .credentials = if (self.worker_type == .module) switch (self.credentials) {
-                .omit => .omit,
-                .same_origin => .same_origin,
-                .include => .include,
-            } else .same_origin,
-            .requesting_origin = self.origin,
-            .referrer_source = creatorReferrerSource(self.owner_realm),
-            // A blob: script's blob is in the outside settings' Browser's
-            // blob URL store.
-            .blob_url_store = @ptrCast(@import("dom").browser_state.blobURLStoreOf(self.owner_realm)),
-            // The outside settings' Browser's network.
-            .network = @import("dom").browser_state.networkOf(self.owner_realm),
-            // The script response's cookies belong to the creator's jar,
-            // before the new shared worker receives that same borrowed jar.
-            .cookie_jar = creatorCookieJar(self.owner_realm),
-            // The outside settings' "has cross-site ancestor": the script
-            // request's same-site mode (Fetch "determine the same-site
-            // mode" step 4).
-            .client_has_cross_site_ancestor = creatorHasCrossSiteAncestor(self.owner_realm),
-            .client_reach = @import("dom").local_network.reachOfRealm(self.owner_realm) catch return self.fireError(),
-            .shared = true,
-            // The outside settings' policy container: its CSP decides
-            // whether the script may be fetched at all.
-            .policy_container = creatorPolicyContainer(self.owner_realm),
-            // Its violations are reported to the outside settings' global.
-            .csp_violation_reporter = @import("dom").csp_violations.reporterForRealm(self.owner_realm),
-            // A blob: script is urlRecord's blob URL entry's blob, resolved
-            // when the constructor parsed it - revoked since or not.
-            .blob_entry = if (self.blob_entry) |*entry| entry else null,
-            .reserved_client = reserved_client,
-            .service_worker = @import("dom").service_worker_clients.routeOfReserved(reserved_client),
-            // The outside settings' user agent override, which the request
-            // copies.
-            .user_agent_override = @import("user_agent_override.zig").ofRealm(self.owner_realm),
-        };
-        var start: WorkerStart = .{
-            // The script's source and the global's URL come with the
-            // response (`ThreadHost.adoptScript`), or below for a local
-            // script.
-            .source = "",
-            .script_url = self.url,
-            .worker_type = self.worker_type,
-            .module_fetch_options = .{
-                .credentials = self.credentials,
-                .static_referrer_policy = if (creatorPolicyContainer(self.owner_realm)) |policy| policy.referrer_policy else .empty,
-            },
-            // 8. The global scope's name (its SharedScope has it too).
-            .name = self.name,
-            .policy_container = null,
-            .cookie_jar = creatorCookieJar(self.owner_realm),
-            .owner_realm = self.owner_realm,
-            .owner_worker = self.ownerWorker(),
-            .inside_end = null,
-            // 3. The unsafe worker creation time: the global scope's time
-            // origin.
-            .time_origin_ns = self.creation_time_ns,
-            .service_worker_client = reserved_client,
-        };
-        defer if (start.policy_container) |*container| container.deinit();
-        defer if (start.shared) |*shared| shared.deinit(allocator);
-        // What the worker's thread did not take goes with these steps.
-        defer if (start.request) |request| request.deinit();
-        defer if (start.csp_relay) |relay| relay.destroy();
-        var fetched: ?workers.FetchedScript = null;
-        defer if (fetched) |*script| script.deinit();
-        if (workers.script_fetch.fetchesFromNetwork(self.url)) {
-            // The request is made now, from the outside settings; the
-            // worker's thread fetches it, and the violations it finds come
-            // back to this realm's global through a relay. No timing
-            // reporter: a shared worker's script puts no entry in its
-            // creator's timeline (resource-timing/shared-worker-rt-entry.html,
-            // "Shared workers should not generate Resource Timing Entries"),
-            // as none did when this thread fetched it.
-            const sink = self.owner_realm.task_sink orelse return self.fireError();
-            start.csp_relay = CspRelay.create(allocator, sink, self.ownerWorker()) catch return self.fireError();
-            fetch_options.csp_violation_reporter = start.csp_relay.?.reporter();
-            start.request = workers.script_fetch.workerScriptRequest(allocator, self.url, fetch_options) catch |err| {
-                log.debug("the shared worker's script request could not be made: {}", .{err});
-                return self.fireError();
-            };
-        } else {
-            fetched = workers.fetchWorkerScript(allocator, self.url, fetch_options) catch return self.fireError();
-            start.source = fetched.?.source;
-            start.source_type = fetched.?.content_type;
-            start.script_url = fetched.?.final_url;
-            start.module_fetch_options.response_referrer_policy = if (fetched.?.policy_container) |policy| policy.referrer_policy else .empty;
-            // The global scope's policy container: the creator's, for a
-            // data: or blob: script. Fails closed: a clone that cannot be
-            // made is the start's failure, never a worker without its
-            // creator's policies.
-            start.policy_container = workerPolicyContainer(allocator, &fetched.?, self.owner_realm) catch return self.fireError();
-        }
-        // 10. The constructor key, type and credentials.
-        start.shared = sharedScopeOf(allocator, self) catch return self.fireError();
-
-        startSharedWorker(allocator, &start, manager, key, self.inside_end.?) catch |err| {
-            log.debug("the shared worker's thread did not start: {}", .{err});
-            return self.fireError();
-        };
-        // The worker's thread took the reserved client, and the request with
-        // its relay.
-        reserved_client = start.service_worker_client;
-        // The worker's loop has the inside end now, and the SharedWorker's
-        // pending activity is the worker's start's: its outcome - started,
-        // or `error` - ends it (`OwnerSteps.started`, `.start_failed`).
-        self.inside_end = null;
-        self.hold_passed = true;
     }
 
     /// Queue a global task on the owner's loop to fire `error` at worker
@@ -3136,20 +3005,307 @@ const SharedConnect = struct {
     }
 };
 
-fn sharedScopeOf(allocator: Allocator, connect: *const SharedConnect) !SharedScope {
-    const origin = try allocator.dupe(u8, connect.origin);
-    errdefer allocator.free(origin);
-    const url = try allocator.dupe(u8, connect.url);
-    errdefer allocator.free(url);
-    return .{
-        .constructor_origin = origin,
-        .constructor_url = url,
-        .name = try allocator.dupe(u8, connect.name),
-        .worker_type = connect.worker_type,
-        .credentials = connect.credentials,
-        .extended_lifetime = connect.extended_lifetime,
+/// The shared worker manager's steps (the SharedWorker constructor's step 11) for one
+/// SharedWorker, on the manager's thread: of this process, or of a page in another one, which has
+/// asked the process of its site's workers for it (GitHub #691, shared_workers_away.zig).
+pub const SharedAsk = struct {
+    allocator: Allocator,
+    /// For what is made of the outside settings.
+    arena: Allocator,
+    url: []const u8,
+    /// options["name"], ["type"], ["credentials"] and ["extendedLifetime"].
+    name: []const u8,
+    worker_type: WorkerType,
+    credentials: workers.RequestCredentials,
+    extended_lifetime: bool,
+    /// The Document that joins the worker's owner set.
+    owner: SharedWorkerManager.Owner,
+    /// The SharedWorker: it hears how the worker's start ends.
+    owner_worker: OwnerWorker,
+    outside: Outside,
+    /// The other end of outsidePort's channel. TAKEN (null) once a worker's
+    /// loop has it, or whoever asks for one elsewhere.
+    inside_end: ?*anyopaque,
+    creation_time_ns: ?i64,
+    /// urlRecord's blob URL entry. BORROWED.
+    blob_entry: ?*workers.FetchedScript,
+
+    /// The outside settings.
+    const Outside = union(enum) {
+        /// The settings of a realm of this thread.
+        here: struct {
+            realm: runtime.Context,
+            /// Its origin and its storage key, serialized.
+            origin: []const u8,
+            storage_key: []const u8,
+        },
+        /// What another process's realm said of itself.
+        elsewhere: *const OutsideSettings,
     };
-}
+
+    pub fn discardEnd(self: *SharedAsk) void {
+        if (self.inside_end) |end| message_ports.discard(end);
+        self.inside_end = null;
+    }
+
+    pub fn takeEnd(self: *SharedAsk) *anyopaque {
+        const end = self.inside_end.?;
+        self.inside_end = null;
+        return end;
+    }
+
+    /// The outside settings as data.
+    pub fn settings(self: *const SharedAsk) error{OutOfMemory}!OutsideSettings {
+        return switch (self.outside) {
+            .here => |here| .of(self.arena, here.realm, here.origin, here.storage_key, self.url),
+            .elsewhere => |said| said.*,
+        };
+    }
+
+    /// The scope whose network and cookies the script's fetch uses: the
+    /// outside settings' Browser's, or the worker's.
+    fn scope(self: *const SharedAsk, manager: *const SharedWorkerManager) ?*runtime.BrowserScope {
+        return switch (self.outside) {
+            .here => |here| here.realm.browser_scope,
+            .elsewhere => if (manager.home) |home| home.scope else null,
+        };
+    }
+
+    /// Steps 11.1 to 11.6. True: the SharedWorker's pending activity has
+    /// passed on, to the worker's start. False: `error` is to be fired at it.
+    pub fn connect(self: *SharedAsk, manager: *SharedWorkerManager) bool {
+        const storage_key = switch (self.outside) {
+            .here => |here| here.storage_key,
+            .elsewhere => |said| said.storage_key,
+        };
+        // outsideStorageKey: the full key, so a creator under another
+        // top-level site (or with a cross-site ancestor) never joins this
+        // partition's worker - Chromium and Gecko key shared workers so.
+        const key: SharedWorkerManager.Key = .{ .storage_key = storage_key, .url = self.url, .name = self.name };
+        // 1-2. workerGlobalScope: the scope whose constructor storage key
+        // equals outsideStorageKey, whose closing flag is false, whose
+        // constructor URL equals urlRecord and whose name equals
+        // options["name"] - and 5.8, the relevant owner to add (this
+        // Document) joins its owner set.
+        const options: SharedWorkerManager.Options = .{
+            .worker_type = self.worker_type,
+            .credentials = self.credentials,
+            .extended_lifetime = self.extended_lifetime,
+        };
+        const found = manager.connect(key, options, self.owner) catch return false;
+        if (found) |worker| {
+            defer worker.link.release();
+            // 3. No user agent configuration disallows the connection.
+            // 4. A type, credentials or extended lifetime mismatch: `error`
+            // at worker.
+            if (!worker.matched) return false;
+            // A worker whose owners were all in the back/forward cache was
+            // suspended: with this fully active Document in its owner set
+            // it is actively needed again, and resumes - with its nested
+            // workers - before its `connect` (Chrome's SharedWorkerHost::
+            // AddClient re-evaluates the freeze before Connect).
+            if (worker.resumes) {
+                if (sharedRegistryOf(manager, self.realm())) |registry| {
+                    _ = registry.markSubtree(worker.link, false);
+                } else _ = worker.link.resumeFromSuspension();
+            }
+            // 5.1-5.3: a secure context mismatch fires `error` too. Crane's
+            // settings objects record no secure context yet, so outside and
+            // inside settings of one origin never differ here.
+            // 5.4-5.7: associate, a new inside port entangled with
+            // outsidePort, and a `connect` event carrying it - as a task of
+            // the worker's own loop, on its thread. A worker still fetching
+            // its script runs it once its script has run; one whose start
+            // fails fires `error` at this SharedWorker too. Its pending
+            // activity passes to that task (`Connect.owner`).
+            // The task is the worker's memory (its link's allocator): the
+            // worker's thread frees it, maybe after this Browser ended.
+            return postConnect(worker.link.allocator, worker.link, worker.host, self.takeEnd(), self.owner_worker);
+        }
+        // 6. Otherwise, run a worker.
+        return self.run(manager, key);
+    }
+
+    fn realm(self: *const SharedAsk) ?runtime.Context {
+        return if (self.outside == .here) self.outside.here.realm else null;
+    }
+
+    /// "Run a worker" with `is shared` true, in parallel: the worker starts
+    /// on a thread of its own now - a constructor with the same key joins it
+    /// from here on - and that thread fetches its script, as a dedicated
+    /// worker's does (`ThreadHost.fetchScript`), while this loop runs on. Its
+    /// CSP violations come back here, to the outside settings' global
+    /// (`CspRelay`). A data: or blob: script is answered here, with no
+    /// network, and comes with the start. (The creator's thread used to
+    /// fetch it, blocking its loop until the script arrived: a slow script
+    /// stalled the page and its timers, queue 294 / GH #197.)
+    fn run(self: *SharedAsk, manager: *SharedWorkerManager, key: SharedWorkerManager.Key) bool {
+        const outside = self.settings() catch return false;
+        // What the worker's thread takes is its home's memory - the
+        // Profile's heap for a worker the Profile hosts, which outlives this
+        // Browser (SharedWorkerManager.Home) - else this Browser's.
+        const allocator = if (manager.home) |home| home.scope.allocator else self.allocator;
+        // 7. The worker's environment, as its reserved client until its
+        // realm adopts it (Service Workers 2.5.2). Released unless the
+        // worker's thread takes it. A worker the Profile hosts is reserved in
+        // the Profile's service worker manager - the one its realm becomes a
+        // client of (lane conc1 B6a-2, [ruling conc1-51]; the interim of
+        // [ruling conc1-46] reserved none).
+        const service_worker_clients = @import("dom").service_worker_clients;
+        var reserved_client = if (self.realm()) |its| service_worker_clients.reserve(its, .shared_worker, self.url) else null;
+        defer service_worker_clients.release(reserved_client);
+        // The outside settings' Browser's network and cookies: the script
+        // response's cookies belong to the creator's jar, before the new
+        // shared worker receives that same borrowed jar.
+        const its_scope = self.scope(manager);
+        const cookie_jar = if (self.realm()) |its| creatorCookieJar(its) else if (its_scope) |of| of.of(CookieJar) catch return false else null;
+        const network = if (its_scope) |of| of.of(fetch_mod.network.NetworkContext) catch null else null;
+        const blob_urls = if (its_scope) |of| of.of(@import("dom").browser_state.BlobURLStore) catch null else null;
+        var policy_container = outside.policyContainer(self.arena) catch return false;
+        defer if (policy_container) |*container| container.deinit();
+        const client_policies: ?*const fetch_mod.internal.PolicyContainer = if (policy_container) |*container| container else null;
+        const conditions = [_]fetch_mod.algorithms.http_fetch.NetworkRule{.{ .conditions = outside.network_conditions }};
+        // 12. Fetch a classic worker script, or - for a module worker - the
+        // root of its module worker script graph (the rest is fetched in the
+        // worker's realm). A failed fetch is a null script: onComplete 1.
+        var fetch_options: workers.script_fetch.WorkerScriptFetchOptions = .{
+            .worker_type = self.worker_type,
+            // HTML classic-worker fetch step 1 ignores the credentials
+            // option; worklet/module-worker graph steps 1-2 forward it.
+            .credentials = if (self.worker_type == .module) switch (self.credentials) {
+                .omit => .omit,
+                .same_origin => .same_origin,
+                .include => .include,
+            } else .same_origin,
+            .requesting_origin = outside.origin,
+            .referrer_source = outside.referrer_source,
+            // A blob: script's blob is in the outside settings' Browser's
+            // blob URL store.
+            .blob_url_store = @ptrCast(blob_urls),
+            .network = network,
+            .cookie_jar = cookie_jar,
+            // The outside settings' "has cross-site ancestor": the script
+            // request's same-site mode (Fetch "determine the same-site
+            // mode" step 4).
+            .client_has_cross_site_ancestor = outside.has_cross_site_ancestor,
+            .client_reach = outside.reach.value(),
+            .shared = true,
+            // The outside settings' policy container: its CSP decides
+            // whether the script may be fetched at all.
+            .policy_container = client_policies,
+            // Its violations are reported to the outside settings' global.
+            .csp_violation_reporter = if (self.realm()) |its| @import("dom").csp_violations.reporterForRealm(its) else null,
+            // A blob: script is urlRecord's blob URL entry's blob, resolved
+            // when the constructor parsed it - revoked since or not.
+            .blob_entry = self.blob_entry,
+            .reserved_client = reserved_client,
+            .service_worker = service_worker_clients.routeOfReserved(reserved_client),
+            // The outside settings' user agent override, which the request
+            // copies.
+            .user_agent_override = .{
+                .user_agent = outside.user_agent,
+                .accept_language = outside.accept_language,
+                .extra_headers = outside.extra_headers,
+                .network_rules = if (outside.network_conditions.isDefault()) &.{} else &conditions,
+                // (A tab of another process's is none that is asked here.)
+                .traversable = if (self.outside == .here) outside.traversable else null,
+            },
+        };
+        var start: WorkerStart = .{
+            // The script's source and the global's URL come with the
+            // response (`ThreadHost.adoptScript`), or below for a local
+            // script.
+            .source = "",
+            .script_url = self.url,
+            .worker_type = self.worker_type,
+            .module_fetch_options = .{
+                .credentials = self.credentials,
+                .static_referrer_policy = if (client_policies) |policy| policy.referrer_policy else .empty,
+            },
+            // 8. The global scope's name (its SharedScope has it too).
+            .name = self.name,
+            .policy_container = null,
+            .cookie_jar = cookie_jar,
+            .owner_realm = self.realm(),
+            .outside = &outside,
+            .owner_worker = self.owner_worker,
+            .inside_end = null,
+            // 3. The unsafe worker creation time: the global scope's time
+            // origin.
+            .time_origin_ns = self.creation_time_ns,
+            .service_worker_client = reserved_client,
+        };
+        defer if (start.policy_container) |*container| container.deinit();
+        defer if (start.shared) |*shared| shared.deinit(allocator);
+        // What the worker's thread did not take goes with these steps.
+        defer if (start.request) |request| request.deinit();
+        defer if (start.csp_relay) |relay| relay.destroy();
+        var fetched: ?workers.FetchedScript = null;
+        defer if (fetched) |*script| script.deinit();
+        // A creator elsewhere hears of every violation through the relay, that
+        // of a script which is here already too.
+        if (self.realm() == null) {
+            start.csp_relay = CspRelay.create(allocator, manager.home.?.sink, self.owner_worker) catch return false;
+            fetch_options.csp_violation_reporter = start.csp_relay.?.reporter();
+        }
+        if (workers.script_fetch.fetchesFromNetwork(self.url)) {
+            // The request is made now, from the outside settings; the
+            // worker's thread fetches it, and the violations it finds come
+            // back to this realm's global through a relay. No timing
+            // reporter: a shared worker's script puts no entry in its
+            // creator's timeline (resource-timing/shared-worker-rt-entry.html,
+            // "Shared workers should not generate Resource Timing Entries"),
+            // as none did when this thread fetched it.
+            if (self.realm()) |its| {
+                const sink = its.task_sink orelse return false;
+                start.csp_relay = CspRelay.create(allocator, sink, self.owner_worker) catch return false;
+                fetch_options.csp_violation_reporter = start.csp_relay.?.reporter();
+            }
+            start.request = workers.script_fetch.workerScriptRequest(allocator, self.url, fetch_options) catch |err| {
+                log.debug("the shared worker's script request could not be made: {}", .{err});
+                return false;
+            };
+        } else {
+            fetched = workers.fetchWorkerScript(allocator, self.url, fetch_options) catch return false;
+            start.source = fetched.?.source;
+            start.source_type = fetched.?.content_type;
+            start.script_url = fetched.?.final_url;
+            start.module_fetch_options.response_referrer_policy = if (fetched.?.policy_container) |policy| policy.referrer_policy else .empty;
+            // The global scope's policy container: the creator's, for a
+            // data: or blob: script. Fails closed: a clone that cannot be
+            // made is the start's failure, never a worker without its
+            // creator's policies.
+            start.policy_container = policyContainerFor(allocator, &fetched.?, client_policies, outside.is_secure_context) catch return false;
+        }
+        // 10. The constructor key, type and credentials.
+        start.shared = self.sharedScope(allocator, outside.origin) catch return false;
+
+        startSharedWorker(allocator, &start, manager, key, self.inside_end.?, self.owner) catch |err| {
+            log.debug("the shared worker's thread did not start: {}", .{err});
+            return false;
+        };
+        // The worker's thread took the reserved client, and the request with
+        // its relay; its loop has the inside end now.
+        reserved_client = start.service_worker_client;
+        self.inside_end = null;
+        return true;
+    }
+
+    fn sharedScope(self: *const SharedAsk, allocator: Allocator, constructor_origin: []const u8) !SharedScope {
+        const origin = try allocator.dupe(u8, constructor_origin);
+        errdefer allocator.free(origin);
+        const url = try allocator.dupe(u8, self.url);
+        errdefer allocator.free(url);
+        return .{
+            .constructor_origin = origin,
+            .constructor_url = url,
+            .name = try allocator.dupe(u8, self.name),
+            .worker_type = self.worker_type,
+            .credentials = self.credentials,
+            .extended_lifetime = self.extended_lifetime,
+        };
+    }
+};
 
 /// Start a shared worker on a thread of its own: a link whose owner's loop is
 /// the manager's home's - the Profile thread's (SharedWorkerManager.Home) -
@@ -3169,19 +3325,23 @@ fn startSharedWorker(
     manager: *SharedWorkerManager,
     key: SharedWorkerManager.Key,
     inside_end: *anyopaque,
+    owner: SharedWorkerManager.Owner,
 ) !void {
-    const creator_sink = start.owner_realm.task_sink orelse return error.NoEventLoop;
     const home = manager.home;
-    const owner_sink = if (home) |h| h.sink else creator_sink;
-    const registry = if (home) |h| h.scope.of(WorkerRegistry) catch null else WorkerRegistry.of(start.owner_realm);
-    start.browser_scope = if (home) |h| h.scope else null;
-    const link = try WorkerLink.createIn(start.browser_scope orelse start.owner_realm.browser_scope, allocator, owner_sink);
+    const owner_sink = if (home) |h| h.sink else start.owner_realm.?.task_sink orelse return error.NoEventLoop;
+    const registry = if (home) |h| h.scope.of(WorkerRegistry) catch null else WorkerRegistry.of(start.owner_realm.?);
+    start.browser_scope = if (home) |h| h.scope else start.owner_realm.?.browser_scope;
+    const link = try WorkerLink.createIn(start.browser_scope, allocator, owner_sink);
     // The registry's, the manager's and the thread's references keep it; a
     // shared worker has no object holding an owner side of its own. Its
     // `owner_realm` stays null: no realm's end terminates it - its owner
     // set's emptying does (`sharedWorkerOwnerGone`).
     defer link.release();
-    giveTab(link, start.owner_realm);
+    // (Those of `giveTab`, as the outside settings have them.)
+    const outside = start.outside.?;
+    link.tab = outside.traversable orelse 0;
+    link.region = .{ .time_zone = if (outside.time_zone) |name| .of(name) else null, .locale = if (outside.locale) |name| .of(name) else null };
+    link.tab_off_line.store(outside.is_off_line, .release);
     if (registry) |r| try r.register(link);
     errdefer if (registry) |r| r.unregister(link);
 
@@ -3192,7 +3352,7 @@ fn startSharedWorker(
     errdefer allocator.destroy(owner_end);
     owner_end.* = .{ .allocator = allocator, .owner = start.owner_worker, .registry = registry, .manager = manager };
 
-    try manager.add(key, shared.options(), link, thread_host, ownerOf(start.owner_realm));
+    try manager.add(key, shared.options(), link, thread_host, owner);
     errdefer manager.remove(link);
 
     // Its sink a reference from here on: the end's, which releases it.
@@ -3220,9 +3380,9 @@ fn ownerOf(realm: runtime.Context) SharedWorkerManager.Owner {
 
 /// The WorkerRegistry the manager's workers - and the workers they own -
 /// are in: its home's (a Profile's), else `realm`'s Browser's.
-fn sharedRegistryOf(manager: *SharedWorkerManager, realm: runtime.Context) ?*WorkerRegistry {
+fn sharedRegistryOf(manager: *SharedWorkerManager, realm: ?runtime.Context) ?*WorkerRegistry {
     if (manager.home) |home| return home.scope.existing(WorkerRegistry);
-    return WorkerRegistry.existingOf(realm);
+    return WorkerRegistry.existingOf(realm orelse return null);
 }
 
 /// Post the manager's steps 5.5-5.7 (or "run a worker" onComplete 3, 5 and
@@ -3338,12 +3498,22 @@ const Connect = struct {
 /// start (`OwnerSteps.start_failed`, `.started`). A global task of the
 /// object's relevant global (OwnerWorker.global): a closed sink, or a gone
 /// global, drops it. Any thread.
-fn postStartOutcome(allocator: Allocator, link: *WorkerLink, owner: OwnerWorker, kind: enum { started, start_failed }) void {
+fn postStartOutcome(allocator: Allocator, link: *WorkerLink, owner: OwnerWorker, kind: StartOutcome) void {
+    if (owner.elsewhere) |there| return there.say(switch (kind) {
+        .started => .started,
+        .start_failed => .start_failed,
+    });
+    postOutcome(allocator, owner.sinkVia(link), owner, kind);
+}
+
+const StartOutcome = enum { started, start_failed };
+
+fn postOutcome(allocator: Allocator, sink: *runtime.TaskSink, owner: OwnerWorker, kind: StartOutcome) void {
     const report = switch (kind) {
         .started => ErrorReport.started(allocator, owner),
         .start_failed => ErrorReport.startFailed(allocator, owner),
     } catch return;
-    _ = owner.sinkVia(link).post(.{
+    _ = sink.post(.{
         .run = ErrorReport.run,
         .drop = ErrorReport.drop,
         .data = report,
@@ -3372,6 +3542,11 @@ fn postStartOutcome(allocator: Allocator, link: *WorkerLink, owner: OwnerWorker,
 /// container could not be cloned ran without its creator's policies (lane
 /// leaks2; tests/html/worker_policy_container_oom_test.zig).
 pub fn workerPolicyContainer(allocator: Allocator, fetched: *workers.FetchedScript, owner_realm: runtime.Context) error{OutOfMemory}!fetch_mod.internal.PolicyContainer {
+    return policyContainerFor(allocator, fetched, creatorPolicyContainer(owner_realm), ownerIsSecureContext(owner_realm));
+}
+
+/// `workerPolicyContainer` for an owner with the policies `owner_policies` (null: none to give).
+fn policyContainerFor(allocator: Allocator, fetched: *workers.FetchedScript, owner_policies: ?*const fetch_mod.internal.PolicyContainer, owner_is_secure_context: bool) error{OutOfMemory}!fetch_mod.internal.PolicyContainer {
     const PolicyContainer = fetch_mod.internal.PolicyContainer;
     // Step 2: the response's, when a network fetch made one. Upgrade
     // Insecure Requests 3.3: a worker inherits its creator's insecure
@@ -3382,11 +3557,11 @@ pub fn workerPolicyContainer(allocator: Allocator, fetched: *workers.FetchedScri
         // secure context gets a new policy. The worker's is a secure context
         // only when its owner is one too (HTML 8.1.3.5 step 1.2);
         // script_fetch could ask only the worker's URL.
-        if (!ownerIsSecureContext(owner_realm)) {
+        if (!owner_is_secure_context) {
             // A new policy: setting it allocates nothing, and cannot fail.
             result.setEmbedderPolicy(.{}) catch unreachable;
         }
-        if (creatorPolicyContainer(owner_realm)) |owner| {
+        if (owner_policies) |owner| {
             if (owner.upgradesInsecureRequests()) result.inherited_upgrade_insecure_requests = true;
             // UIR 3.3 also inherits navigation tuples. Omitting that copy
             // here is unobservable: their sole reader (4.1 step 2.4) handles
@@ -3398,7 +3573,7 @@ pub fn workerPolicyContainer(allocator: Allocator, fetched: *workers.FetchedScri
     // Step 1: "If workerGlobalScope's url is local but its scheme is not
     // "blob"": a clone of its owner's - the one owner a dedicated worker,
     // or a shared worker's creator, has.
-    if (creatorPolicyContainer(owner_realm)) |owner| return owner.clone(allocator);
+    if (owner_policies) |owner| return owner.clone(allocator);
     return PolicyContainer.init(allocator);
 }
 
@@ -3432,7 +3607,7 @@ pub fn creatorPolicyContainer(realm: runtime.Context) ?*const fetch_mod.internal
 /// The cookie jar of the global whose realm is `realm`: the worker's
 /// creator's settings object's.
 /// Whether the global of `realm` - a worker's owner - is a secure context.
-fn ownerIsSecureContext(realm: runtime.Context) bool {
+pub fn ownerIsSecureContext(realm: runtime.Context) bool {
     const record = realm.getRealm() orelse return false;
     const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return false));
     const settings = @import("dom").global_settings.of(global) orelse return false;
@@ -3457,7 +3632,7 @@ fn workerCrossOriginIsolated(start: *const WorkerStart) bool {
         return container.embedderPolicy().value.compatibleWithCrossOriginIsolation();
     }
     if (std.ascii.startsWithIgnoreCase(start.script_url, "data:")) return false;
-    return agent_clusters.crossOriginIsolatedCapability(null, start.owner_realm);
+    return agent_clusters.crossOriginIsolatedCapability(null, start.owner_realm.?);
 }
 
 /// Whether the agent cluster of the worker `start` starts has a cross-origin
@@ -3497,7 +3672,7 @@ fn workerAgentClusterIsolated(start: *const WorkerStart) bool {
         const container = if (start.policy_container) |*c| c else return false;
         return container.embedderPolicy().value.compatibleWithCrossOriginIsolation();
     }
-    return agent_clusters.crossOriginIsolationMode(start.owner_realm);
+    return agent_clusters.crossOriginIsolationMode(start.owner_realm.?);
 }
 
 /// Whether a service worker's agent cluster is cross-origin isolated: its
@@ -3525,7 +3700,7 @@ fn serviceWorkerAgentClusterIsolated(start: *const ServiceThreadHost.Start) bool
 
 /// A worker creator's mixed-content answer, read only on its own thread.
 /// A nested data worker captures its owner's already-inherited restriction.
-fn ownerProhibitsMixedSecurityContexts(realm: runtime.Context) error{OutOfMemory}!bool {
+pub fn ownerProhibitsMixedSecurityContexts(realm: runtime.Context) error{OutOfMemory}!bool {
     const record = realm.getRealm() orelse return false;
     const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return false));
     const settings = @import("dom").global_settings.of(global) orelse return false;
@@ -3552,7 +3727,7 @@ fn ownerUserAgentOverride(allocator: Allocator, realm: runtime.Context) error{Ou
 
 /// A dedicated worker's tab, and its owner worker's DevTools relay id, as
 /// its DevTools target needs them (worker_inspection.Opening).
-const OwnerDevtools = struct {
+pub const OwnerDevtools = struct {
     tab: u64 = 0,
     frame: u64 = 0,
     parent: u64 = 0,
@@ -3561,7 +3736,7 @@ const OwnerDevtools = struct {
 /// On the owner's thread: a Window owner's top-level traversable - the tab
 /// whose page sessions auto-attach the worker - or a worker owner's own tab
 /// and relay (a nested worker attaches on its owner worker's sessions).
-fn ownerDevtools(realm: runtime.Context) OwnerDevtools {
+pub fn ownerDevtools(realm: runtime.Context) OwnerDevtools {
     if (forScope(realm)) |owner| return .{
         .tab = owner.devtools_tab,
         .frame = owner.devtools_frame,
@@ -3578,14 +3753,20 @@ fn ownerDevtools(realm: runtime.Context) OwnerDevtools {
 /// zone and the locale that a client gave the tab (html.emulated_region). A worker that
 /// starts another gives it its own as the registry takes it (WorkerRegistry.register).
 fn giveTab(link: *WorkerLink, realm: runtime.Context) void {
-    if (!realm.isWindow()) return;
-    const record = realm.getRealm() orelse return;
-    const window: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return));
-    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return;
+    const tab = tabOf(realm);
+    link.tab = tab.id;
+    link.region = tab.region;
+    link.tab_off_line.store(tab.is_off_line, .release);
+}
+
+/// What `giveTab` gives; 0 and nothing for a realm that is no Window's.
+pub fn tabOf(realm: runtime.Context) struct { id: u64 = 0, region: Region = .{}, is_off_line: bool = false } {
+    if (!realm.isWindow()) return .{};
+    const record = realm.getRealm() orelse return .{};
+    const window: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return .{}));
+    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return .{};
     const top = bc.getTop();
-    link.tab = top.id;
-    link.region = top.host_overrides.region;
-    link.tab_off_line.store(top.host_overrides.network_state_offline, .release);
+    return .{ .id = top.id, .region = top.host_overrides.region, .is_off_line = top.host_overrides.network_state_offline };
 }
 
 /// Whether the worker of the worker global scope's realm `ctx` is off line: its
@@ -3617,7 +3798,7 @@ pub fn requestOverridesOfRealm(ctx: runtime.Context) ?RequestOverrides {
     return .{ .creation = &host.user_agent_override, .devtools = &host.devtools_overrides };
 }
 
-fn ownerTopLevelSite(allocator: Allocator, realm: runtime.Context) error{OutOfMemory}!?[]u8 {
+pub fn ownerTopLevelSite(allocator: Allocator, realm: runtime.Context) error{OutOfMemory}!?[]u8 {
     const record = realm.getRealm() orelse return null;
     const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return null));
     const site = (try @import("dom").global_settings.topLevelSiteOf(global)) orelse return null;
@@ -3658,7 +3839,7 @@ pub fn creatorHasCrossSiteAncestor(realm: runtime.Context) bool {
 /// worker by its creator's storage key - which SharedWorker matching
 /// compares too. A creator with no key gives none (the worker then keys by
 /// its own origin's site).
-fn creatorStoragePartition(allocator: Allocator, realm: runtime.Context, script_url: []const u8) error{OutOfMemory}!struct { top_level_site: ?[]u8, has_cross_site_ancestor: bool, top_level_nonce: ?u128 = null, origin_nonce: ?u128 = null } {
+pub fn creatorStoragePartition(allocator: Allocator, realm: runtime.Context, script_url: []const u8) error{OutOfMemory}!StoragePartition {
     const is_data = std.ascii.startsWithIgnoreCase(script_url, "data:");
     const record = realm.getRealm() orelse return .{ .top_level_site = null, .has_cross_site_ancestor = is_data };
     const global: *runtime.Instance = @ptrCast(@alignCast(record.global_object orelse return .{ .top_level_site = null, .has_cross_site_ancestor = is_data }));
@@ -3673,6 +3854,9 @@ fn creatorStoragePartition(allocator: Allocator, realm: runtime.Context, script_
         .origin_nonce = if (is_data) null else key.origin_nonce,
     };
 }
+
+/// `creatorStoragePartition`'s answer: its text the caller's.
+pub const StoragePartition = struct { top_level_site: ?[]u8, has_cross_site_ancestor: bool, top_level_nonce: ?u128 = null, origin_nonce: ?u128 = null };
 
 fn creatorCookieJar(realm: runtime.Context) ?*CookieJar {
     const record = realm.getRealm() orelse return null;
@@ -4097,6 +4281,54 @@ pub const OwnerWorker = struct {
     /// holder that keeps the value past the call that gave it holds a
     /// reference (`retainSink`, `releaseSink`).
     sink: ?*runtime.TaskSink = null,
+    /// The SharedWorker is a page's in another process: what is done at it is
+    /// said there, and the rest of this is no object.
+    elsewhere: ?Elsewhere = null,
+
+    pub const Elsewhere = struct {
+        /// There as long as the process (shared_workers_away.zig).
+        context: *anyopaque,
+        /// The page's process, and that one's number for the SharedWorker.
+        client: u64,
+        number: u64,
+        /// Any thread.
+        said: *const fn (context: *anyopaque, client: u64, number: u64, what: What) void,
+
+        pub const What = union(enum) {
+            started,
+            start_failed,
+            /// The worker has ended; whether it had started.
+            ended: bool,
+            /// Its script's fetch broke a policy of the page's. BORROWED.
+            violation: *const fetch_mod.internal.CspViolation,
+        };
+
+        fn say(self: Elsewhere, what: What) void {
+            self.said(self.context, self.client, self.number, what);
+        }
+    };
+
+    pub fn ofElsewhere(there: Elsewhere) OwnerWorker {
+        return .{ .instance = undefined, .generation = 0, .steps = undefined, .elsewhere = there };
+    }
+
+    /// The SharedWorker is of this process, and its worker in another one, which says how its start
+    /// ended: it hears so on its own loop. Any thread.
+    pub fn hearOutcome(self: OwnerWorker, allocator: Allocator, outcome: enum { started, start_failed, ended }) void {
+        const sink = self.sink orelse return;
+        switch (outcome) {
+            .started => postOutcome(allocator, sink, self, .started),
+            .start_failed => postOutcome(allocator, sink, self, .start_failed),
+            .ended => OwnerEnded.post(allocator, sink, self, true),
+        }
+    }
+
+    /// The same for a policy of its page's that the worker's script broke (`CspRelay`).
+    pub fn hearViolation(self: OwnerWorker, allocator: Allocator, violation: *const fetch_mod.internal.CspViolation) void {
+        const sink = self.sink orelse return;
+        const copy = RelayedViolation.create(allocator, self, violation) catch return;
+        _ = sink.post(.{ .run = RelayedViolation.run, .drop = RelayedViolation.drop, .data = copy, .source = .dom_manipulation });
+    }
 
     /// The Worker, if it is still the object this was made for. Owner's
     /// thread only.
@@ -4242,6 +4474,7 @@ pub const CspRelay = struct {
     /// On the fetching thread.
     fn relay(context: *anyopaque, violation: *const fetch_mod.internal.CspViolation) void {
         const self: *CspRelay = @ptrCast(@alignCast(context));
+        if (self.owner.elsewhere) |there| return there.say(.{ .violation = violation });
         const copy = RelayedViolation.create(self.allocator, self.owner, violation) catch return;
         // A closed sink - the owner's loop has ended - drops it.
         // CSP "report a violation" step 3 queues a task but names no task source; HTML 8.1.7.5:
@@ -4547,8 +4780,12 @@ pub const WorkerStart = struct {
     /// The user agent's cookie jar, the creating global's (Browser-lifetime,
     /// locked).
     cookie_jar: ?*CookieJar,
-    /// The Worker object's realm - the worker's owner.
-    owner_realm: runtime.Context,
+    /// The Worker object's realm - the worker's owner. Null for a shared
+    /// worker whose creator is in another process.
+    owner_realm: ?runtime.Context,
+    /// What a shared worker takes of its creator; null for a dedicated one,
+    /// which takes it, and more, of `owner_realm`. BORROWED (copied).
+    outside: ?*const OutsideSettings = null,
     owner_worker: OwnerWorker,
     /// The scope the worker's realm is made in: its Profile's for a shared
     /// worker the Profile hosts (SharedWorkerManager.Home); null: its
@@ -4591,12 +4828,13 @@ pub fn startDedicatedWorker(allocator: Allocator, start: *WorkerStart) !*WorkerL
     // its report reaches the owner's observers after this task.
     // The owner's loop's inbox: where the worker's messages, errors and end
     // go. A realm with none (no event loop made it) runs no worker.
-    const owner_sink = start.owner_realm.task_sink orelse return error.NoEventLoop;
-    const registry = WorkerRegistry.of(start.owner_realm);
-    const link = try WorkerLink.createIn(start.owner_realm.browser_scope, allocator, owner_sink);
+    const owner_realm = start.owner_realm.?;
+    const owner_sink = owner_realm.task_sink orelse return error.NoEventLoop;
+    const registry = WorkerRegistry.of(owner_realm);
+    const link = try WorkerLink.createIn(owner_realm.browser_scope, allocator, owner_sink);
     errdefer link.release();
-    link.owner_realm = start.owner_realm;
-    giveTab(link, start.owner_realm);
+    link.owner_realm = owner_realm;
+    giveTab(link, owner_realm);
     if (registry) |r| try r.register(link);
     errdefer if (registry) |r| r.unregister(link);
 
@@ -4646,6 +4884,7 @@ const OwnerEnd = struct {
         link.join();
         if (self.registry) |registry| registry.unregister(link);
         if (self.manager) |manager| manager.remove(link);
+        if (self.owner.elsewhere) |there| return there.say(.{ .ended = !link.startFailed() });
         // A SharedWorker on another loop than this one - its worker the
         // Profile's (SharedWorkerManager.Home), its Browser's thread its own
         // - hears the end there, a task of its loop: this thread never
@@ -4831,33 +5070,39 @@ const ThreadHost = struct {
         // partition. Chromium SharedWorkerHost::ComputeIsolationInfoForNetworkRequest
         // likewise derives it from the worker's creator-keyed StorageKey.
         // A missing site means no cache, not a common unpartitioned cache.
-        const top_level_site = try ownerTopLevelSite(allocator, start.owner_realm);
+        const outside = start.outside;
+        const top_level_site = if (outside) |its| (if (its.top_level_site) |site| try allocator.dupe(u8, site) else null) else try ownerTopLevelSite(allocator, start.owner_realm.?);
         errdefer if (top_level_site) |site| allocator.free(site);
-        const top_level_origin = if (start.shared == null) try creatorTopLevelOrigin(allocator, start.owner_realm) else null;
+        const top_level_origin = if (outside == null) try creatorTopLevelOrigin(allocator, start.owner_realm.?) else null;
         errdefer if (top_level_origin) |origin| allocator.free(origin);
-        const owner_prohibits_mixed_security_contexts = try ownerProhibitsMixedSecurityContexts(start.owner_realm);
+        const owner_prohibits_mixed_security_contexts = if (outside) |its| its.prohibits_mixed_security_contexts else try ownerProhibitsMixedSecurityContexts(start.owner_realm.?);
         // On the creator's thread, in its realm: the storage key partition
         // the worker takes - a shared worker's too (`creatorStoragePartition`).
-        const storage_partition = try creatorStoragePartition(allocator, start.owner_realm, start.script_url);
+        const storage_partition: StoragePartition = if (outside) |its| .{
+            .top_level_site = if (its.partition.top_level_site) |site| try allocator.dupe(u8, site) else null,
+            .has_cross_site_ancestor = its.partition.has_cross_site_ancestor,
+            .top_level_nonce = its.partition.top_level_nonce,
+            .origin_nonce = its.partition.origin_nonce,
+        } else try creatorStoragePartition(allocator, start.owner_realm.?, start.script_url);
         errdefer if (storage_partition.top_level_site) |site| allocator.free(site);
         // On the owner's thread: what a dedicated worker's own thread checks
         // its embedder policy against, and the owner's insecure-requests
         // policy a fetched script's container inherits - a shared worker's
         // too, from its creator (UIR 3.3), as workerPolicyContainer gave it
         // when the creator's thread fetched the script.
-        const owner_container = creatorPolicyContainer(start.owner_realm);
-        var owner_embedder_policy: fetch_mod.internal.EmbedderPolicy = if (start.shared != null) .{} else if (owner_container) |owner| try owner.embedderPolicy().clone(allocator) else .{};
+        const owner_container = if (outside == null) creatorPolicyContainer(start.owner_realm.?) else null;
+        var owner_embedder_policy: fetch_mod.internal.EmbedderPolicy = if (owner_container) |owner| try owner.embedderPolicy().clone(allocator) else .{};
         errdefer owner_embedder_policy.deinit(allocator);
-        const owner_upgrades_insecure_requests = if (owner_container) |owner| owner.upgradesInsecureRequests() else false;
+        const owner_upgrades_insecure_requests = if (outside) |its| its.upgrades_insecure_requests else if (owner_container) |owner| owner.upgradesInsecureRequests() else false;
         // On the owner's thread: a dedicated worker's copy of its tab's user
         // agent override, as Chrome's DedicatedWorker copies its owner's
         // user agent into the worker's creation params. A shared worker has
         // no one tab.
-        var user_agent_override: UserAgentSnapshot = if (start.shared == null) try ownerUserAgentOverride(allocator, start.owner_realm) else .{};
+        var user_agent_override: UserAgentSnapshot = if (outside == null) try ownerUserAgentOverride(allocator, start.owner_realm.?) else .{};
         errdefer user_agent_override.deinit(allocator);
         // On the owner's thread: a dedicated worker's tab, and its owner
         // worker's relay, for DevTools (a shared worker is no tab's).
-        const devtools: OwnerDevtools = if (start.shared == null) ownerDevtools(start.owner_realm) else .{};
+        const devtools: OwnerDevtools = if (outside == null) ownerDevtools(start.owner_realm.?) else .{};
         const self = try allocator.create(ThreadHost);
         self.* = .{
             .allocator = allocator,
@@ -4873,13 +5118,13 @@ const ThreadHost = struct {
                 // A shared worker the Profile hosts is the Profile's
                 // (SharedWorkerManager.Home); any other, its owner's
                 // Browser's.
-                .browser_scope = start.browser_scope orelse start.owner_realm.browser_scope,
+                .browser_scope = start.browser_scope orelse if (start.owner_realm) |realm| realm.browser_scope else null,
                 .owner_worker = start.owner_worker.retainSink(),
                 .inside_end = start.inside_end,
                 .time_origin_ns = start.time_origin_ns,
                 // On the owner's thread, in its realm: HTML 8.1.3.5 step
                 // 1.2.1 asks owner set[0]'s relevant settings object.
-                .owner_is_secure_context = ownerIsSecureContext(start.owner_realm),
+                .owner_is_secure_context = if (outside) |its| its.is_secure_context else ownerIsSecureContext(start.owner_realm.?),
                 .owner_prohibits_mixed_security_contexts = owner_prohibits_mixed_security_contexts,
                 // On the owner's thread: its capability and the worker's
                 // embedder policy decide the worker's.
@@ -4889,11 +5134,11 @@ const ThreadHost = struct {
                 .agent_cluster_cross_origin_isolated = workerAgentClusterIsolated(start),
                 // On the owner's thread: HTML 8.12's "supported" asks the
                 // owner set.
-                .owner_supports_animation_frames = start.shared == null and ownerSupportsAnimationFrames(start.owner_realm),
+                .owner_supports_animation_frames = outside == null and ownerSupportsAnimationFrames(start.owner_realm.?),
                 .shared = start.shared,
                 // On the owner's thread, in its realm: the owner's agent
                 // cluster, for a dedicated worker.
-                .agent_cluster = if (start.shared == null) agent_clusters.ofRealm(start.owner_realm) else 0,
+                .agent_cluster = if (outside == null) agent_clusters.ofRealm(start.owner_realm.?) else 0,
                 .top_level_site = top_level_site,
                 .top_level_origin = top_level_origin,
                 .storage_top_level_site = storage_partition.top_level_site,
@@ -4907,7 +5152,7 @@ const ThreadHost = struct {
                 .owner_upgrades_insecure_requests = owner_upgrades_insecure_requests,
                 .user_agent_override = user_agent_override,
                 .devtools = devtools,
-                .shared_creator_frame = if (start.shared != null) ownerDevtools(start.owner_realm).frame else 0,
+                .shared_creator_frame = if (outside) |its| its.frame else 0,
             },
         };
         return self;
@@ -4919,8 +5164,10 @@ const ThreadHost = struct {
     /// worker's thread: what its own sessions hear of the script comes after
     /// it then, however busy the owner's thread is (GitHub #1233).
     fn tellOfScript(self: *ThreadHost, start: *const WorkerStart) void {
-        const owner = ownerDevtools(start.owner_realm);
-        if (owner.parent == 0) self.start.owner_network = @import("dom").browser_state.networkOf(start.owner_realm);
+        // (The sessions of a page in another process hear nothing of it.)
+        const owner_realm = start.owner_realm orelse return;
+        const owner = ownerDevtools(owner_realm);
+        if (owner.parent == 0) self.start.owner_network = @import("dom").browser_state.networkOf(owner_realm);
         self.start.target = worker_inspection.Slot.askedFor(self.start.browser_scope, .{
             .tab = owner.tab,
             .frame = owner.frame,
@@ -5189,7 +5436,7 @@ const ThreadHost = struct {
             // A turn that moved the fetch - a transfer that ended, a step
             // of its job that follows - goes straight to the next one.
             if (progressed) continue;
-            if (fetches.scheduler.jobs.items.len > 0) {
+            if (fetches.scheduler.inFlight() > 0) {
                 fetches.scheduler.waitForSockets(fetch_slice_ms);
             } else {
                 // Nothing on the sockets - a service worker's answer is

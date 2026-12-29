@@ -205,7 +205,7 @@ pub const EnteredRealm = struct {
 /// Enter `realm`: its isolate - recorded on the realm, which a worker realm on
 /// this thread needs, else the current one - then a HandleScope and its context.
 pub fn enterRealm(realm: runtime.Context) EngineError!EnteredRealm {
-    const engine_ctx = realm.engine_ctx orelse return EngineError.OperationFailed;
+    const engine_ctx = realm.engineContext() orelse return EngineError.OperationFailed;
     const context: *ffi.Context = @ptrCast(@alignCast(engine_ctx));
     const current = ffi.v8_Isolate_GetCurrent();
     // The realm's own agent - a worker realm's is never the page's - as the
@@ -337,8 +337,12 @@ pub fn v8StructuredDeserialize(realm: runtime.Context, bytes: []const u8) Engine
     var host: serializable_objects.Host = .{ .realm = realm, .for_storage = false, .allocator = realm.allocator };
     // A forStorage record holds no WebAssembly.Module: no agent cluster to
     // compare.
+    var owed: @import("kept_answers.zig").Owed = undefined;
+    owed.begin(entered.isolate, realm.allocator);
+    defer owed.end();
     const value = ffi.v8_Value_DeserializeWithTransfer_CrossIsolate(bytes.ptr, bytes.len, &no_buffers, 0, &code, host.hostObjectSteps()) orelse
         return EngineError.DataCloneError;
+    owed.pay(entered.isolate);
     return .{ .handle = .{ .ptr = value } };
 }
 

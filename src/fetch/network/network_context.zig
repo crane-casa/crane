@@ -75,6 +75,7 @@ const MissingIcons = @import("missing_icons.zig").MissingIcons;
 const Share = @import("kit_curl_share").Share;
 const NetworkThread = @import("scheduler.zig").NetworkThread;
 const Tidier = NetworkThread.Tidier;
+const NetworkChannel = @import("channel.zig").NetworkChannel;
 const TrustStore = @import("kit_curl_share").trust.Store;
 const TrustCollector = @import("kit_curl_share").trust.Collector;
 const TrustSource = @import("kit_curl_share").trust.Source;
@@ -215,6 +216,11 @@ pub const NetworkContext = struct {
     /// Whether making it failed: then every transfer fails as a network
     /// error, and it is not tried again.
     network_thread_failed: bool = false,
+    /// In a page's process: the browser's, which has the network, and every
+    /// transfer (channel.zig; GitHub #691). This context has none of its own then,
+    /// nor a proxy or a certificate option that counts. BORROWED: the process's,
+    /// set before anything runs in it.
+    channel: ?*NetworkChannel = null,
     /// The fetch observers (observer.zig): each told of a fetch's progress
     /// and able to hold a request before the network. One per thread that
     /// installed one (`setObserver`): the window thread of each Browser that
@@ -576,8 +582,9 @@ pub const NetworkContext = struct {
         };
         self.allocator.free(self.address_overrides);
         self.address_overrides = address_overrides;
-        // The HTTP cache, once, before any request.
-        if (self.http_cache == null and options.http_cache.max_bytes > 0) {
+        // The HTTP cache, once, before any request. (A page's process has none:
+        // the browser's looks before it goes to the network.)
+        if (self.http_cache == null and options.http_cache.max_bytes > 0 and self.channel == null) {
             self.http_cache = try HttpCache.create(self.allocator, options.http_cache);
         }
     }
@@ -774,6 +781,62 @@ pub const NetworkContext = struct {
             self.proxy_retry.put(self.allocator, list[at].url, @as(i128, platform.monotonicNow().ns) + proxy_retry_delay_ns) catch {};
         }
         return self.firstUsable(list, at);
+    }
+
+    /// By which way a request of this Browser to `url` goes: its proxy, the
+    /// checks of the server's certificate, and its connections. Borrowed for the
+    /// Browser's life.
+    pub fn routeFor(self: *NetworkContext, url: []const u8) backend.Route {
+        // In a page's process that is the browser's to say.
+        if (self.channel != null) return .{ .network = self };
+        return .{ .proxy = self.proxyFor(url), .cert_options = self.certOptions(), .network = self };
+    }
+
+    /// Whether a request that goes by `route` may go by another way after it
+    /// (`nextRoute`): only a list of proxies has a next one.
+    pub fn mayTryAnotherProxy(self: *const NetworkContext, route: *const backend.Route) bool {
+        const proxy = route.proxy orelse return false;
+        return self.proxy == .rules and proxy.url.len != 0;
+    }
+
+    /// By which way `request`, which failed by `route` with `err`, goes next, if
+    /// it does.
+    ///
+    /// Chrome's proxy fallback (net/proxy_resolution/
+    /// configured_proxy_resolution_service.cc ReconsiderProxyAfterError ->
+    /// ProxyList::Fallback, for the connection errors net::
+    /// CanFalloverToNextProxy names - a response, a 407 included, is none):
+    /// the proxy the request went through is marked bad for its retry delay
+    /// (ProxyRetryInfo, `proxyFailed`) and the request takes the next proxy of
+    /// its URL's list - direct:// when listed. Null: it went direct, the error is
+    /// no such failure, or no proxy is left.
+    ///
+    /// A POST, or any other request that is not safe, that has gone out
+    /// through this proxy goes no further: what became of it nobody says
+    /// (RFC 9110 9.2.2; GitHub #1682, [ruling curl1590-8]). Two proxies of
+    /// which the first takes the request and closes without an answer:
+    /// Chrome 160 and Safari 27.3's WebKit end the fetch with an error,
+    /// Firefox 162 sends a POST through the second as well. A GET goes on, as
+    /// in Firefox; Chrome and Safari end that one too.
+    pub fn nextRoute(self: *NetworkContext, route: *const backend.Route, request: *const backend.NetworkRequest, err: backend.NetworkError, requests_sent: u32) ?backend.Route {
+        switch (err) {
+            error.DnsResolutionFailed,
+            error.ConnectionRefused,
+            error.ConnectionTimeout,
+            error.ConnectionReset,
+            error.EmptyResponse,
+            error.NetworkUnreachable,
+            error.HostUnreachable,
+            => {},
+            else => return null,
+        }
+        if (requests_sent > 0 and !request.isSafe()) return null;
+        const proxy = route.proxy orelse return null;
+        if (proxy.url.len == 0) return null;
+        const url = self.proxyFailed(request.url, proxy.url) orelse return null;
+        var next = route.*;
+        next.proxy = .{ .url = url, .no_proxy = proxy.no_proxy };
+        return next;
     }
 
     /// The certificate options a request of this Browser is verified with.
@@ -1081,6 +1144,8 @@ pub const NetworkContext = struct {
     /// The Browser's network thread, made on first use (curl's global state
     /// initialized first: the caller's); null when it could not be made.
     pub fn networkThread(self: *NetworkContext) ?*NetworkThread {
+        // A page's process has no network.
+        invariant.assert(self.channel == null, @src());
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         if (self.network_thread) |thread| return thread;
@@ -1089,6 +1154,7 @@ pub const NetworkContext = struct {
             .kept_connections = self.keeping.connections,
             .early_wait_ns = self.keeping.early_wait_ns,
             .tidier = .{ .context = self, .due_ns = &self.tidy_due_ns, .tidy = tidy },
+            .slots = self,
         }) catch |err| {
             log.warn("no network thread ({s}): the Browser's transfers fail", .{@errorName(err)});
             self.network_thread_failed = true;
@@ -1123,6 +1189,14 @@ pub const NetworkContext = struct {
         return self.slots.tryTake(self.allocator, destination, holder, ask);
     }
 
+    /// The same for who goes without one rather than wait: false where none is free, and nothing is
+    /// left of its asking.
+    pub fn tryTakeFreeConnectionSlot(self: *NetworkContext, destination: []const u8, holder: *const anyopaque, ask: SlotAsk) Allocator.Error!bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        return self.slots.tryTakeFree(self.allocator, destination, holder, ask);
+    }
+
     /// How many transfers wait for a connection slot, across every
     /// destination (a Browser-level test's signal).
     pub fn waitingForConnectionSlot(self: *NetworkContext) usize {
@@ -1131,11 +1205,32 @@ pub const NetworkContext = struct {
         return self.slots.waitingCount();
     }
 
+    /// How many transfers hold a connection slot or wait for one (a unit test's signal that every
+    /// one has ended).
+    pub fn connectionSlotsInUse(self: *NetworkContext) usize {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        return self.slots.members.count();
+    }
+
     /// Give back the slot `holder` took, if it took one.
     pub fn releaseConnectionSlot(self: *NetworkContext, holder: *const anyopaque) void {
         std.Io.Threaded.mutexLockUncancelable(&self.mutex);
         defer std.Io.Threaded.mutexUnlock(&self.mutex);
         self.slots.release(self.allocator, holder);
+    }
+
+    /// Tell of each waiter that a slot was handed to since the last call, or that needs none any
+    /// more, in the order that they were: the network thread starts them. Under this context's
+    /// lock, which whoever ends a waiter takes first: it is there while it is told of. False: some
+    /// could not be named for want of memory, and each has to be asked (`tryTakeConnectionSlot`).
+    pub fn tellHanded(self: *NetworkContext, listener: anytype, comptime tell: fn (@TypeOf(listener), *const anyopaque) void) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.mutex);
+        defer std.Io.Threaded.mutexUnlock(&self.mutex);
+        for (self.slots.handed.items) |holder| tell(listener, holder);
+        self.slots.handed.clearRetainingCapacity();
+        defer self.slots.handed_unnamed = false;
+        return !self.slots.handed_unnamed;
     }
 
     /// Whether `holder` holds one of its destination's slots: taken, or
@@ -1276,6 +1371,9 @@ pub const Keeping = struct {
     /// How long a request waits at most for a connection to its site that is being made ahead of it, before it makes its own (`NetworkThread.awaitEarly`):
     /// as long as Chromium has one wait for a session of HTTP/2 (`NetworkThread.session_wait_ns`).
     early_wait_ns: u64 = 300 * std.time.ns_per_ms,
+    /// How long a WebSocket waits at most for its server while it closes
+    /// (websocket.connection `ClosingWait`).
+    closing_ns: u64 = 20 * std.time.ns_per_s,
 };
 
 /// How long a pool with no transfer is kept: curl's own age past which an
@@ -1594,6 +1692,11 @@ pub const ConnectionSlots = struct {
     /// destination - for the Browser's whole life (infra.tombstones).
     groups_guard: TombstoneGuard = .{},
     members_guard: TombstoneGuard = .{},
+    /// Who was handed a slot, or let go because its destination multiplexes, and has not been
+    /// told (`NetworkContext.tellHanded`): in the order that they were.
+    handed: std.ArrayListUnmanaged(*const anyopaque) = .empty,
+    /// There was no memory to name one of them: any waiter may be one.
+    handed_unnamed: bool = false,
     /// Unit tests only: how many entries the operations looked at (each
     /// map lookup, each queue entry inspected) - the scaling test's measure.
     probes: usize = 0,
@@ -1707,11 +1810,7 @@ pub const ConnectionSlots = struct {
         self.probe();
         const group = try self.groupOf(allocator, destination);
         if (group.multiplexed) return true;
-        const owed = switch (ask.class) {
-            .urgent => group.urgent.waiting,
-            .normal => group.waiting(),
-        };
-        if (group.used < limit(ask.class) and owed == 0) {
+        if (isFree(group, ask.class)) {
             self.members_guard.beforeInsert(&self.members);
             try self.members.put(allocator, holder, .{ .group = group, .ticket = 0, .ask = ask });
             group.used += 1;
@@ -1726,6 +1825,23 @@ pub const ConnectionSlots = struct {
         self.next_ticket += 1;
         q.waiting += 1;
         return false;
+    }
+
+    /// Whether one that asks now has a slot at once: none that may have it waits.
+    fn isFree(group: *const Group, class: SlotClass) bool {
+        const owed = switch (class) {
+            .urgent => group.urgent.waiting,
+            .normal => group.waiting(),
+        };
+        return group.used < limit(class) and owed == 0;
+    }
+
+    /// `tryTake` for a holder that is new and would not wait.
+    pub fn tryTakeFree(self: *ConnectionSlots, allocator: Allocator, destination: []const u8, holder: *const anyopaque, ask: SlotAsk) Allocator.Error!bool {
+        self.probe();
+        const group = try self.groupOf(allocator, destination);
+        if (!group.multiplexed and !isFree(group, ask.class)) return false;
+        return self.tryTake(allocator, destination, holder, ask);
     }
 
     /// Give back `holder`'s slot, if it has one, and `holder`'s place among
@@ -1745,12 +1861,14 @@ pub const ConnectionSlots = struct {
     /// this moment, and hears so when it next asks.
     pub fn release(self: *ConnectionSlots, allocator: Allocator, holder: *const anyopaque) void {
         self.probe();
+        // Whoever it was handed a slot for is not to hear of it any more.
+        if (std.mem.indexOfScalar(*const anyopaque, self.handed.items, holder)) |at| _ = self.handed.orderedRemove(at);
         const member = self.members.get(holder) orelse return;
         if (member.ticket != 0) return self.leaveQueue(allocator, holder, member);
         self.forget(holder);
         const group = member.group;
-        if (self.handOn(group, &group.urgent)) return;
-        if (group.used <= max_connections_per_host and self.handOnOrdinary(group)) return;
+        if (self.handOn(allocator, group, &group.urgent)) return;
+        if (group.used <= max_connections_per_host and self.handOnOrdinary(allocator, group)) return;
         group.used -= 1;
         self.dropIfIdle(allocator, group);
     }
@@ -1784,7 +1902,7 @@ pub const ConnectionSlots = struct {
     /// pass - an urgent start's is not (its own class, #523), nor one to an
     /// older waiter - and a waiter that becomes the oldest counts only its
     /// own passes, so the bound never hands one a slot early.
-    fn handOnOrdinary(self: *ConnectionSlots, group: *Group) bool {
+    fn handOnOrdinary(self: *ConnectionSlots, allocator: Allocator, group: *Group) bool {
         // Each urgency's oldest waiter: the most urgent one's, and the
         // oldest of all of them, the destination's oldest ordinary waiter.
         var most_urgent: ?*Queue = null;
@@ -1805,16 +1923,16 @@ pub const ConnectionSlots = struct {
         }
         const q = if (group.passes >= max_waiter_passes) oldest.? else next;
         if (q != oldest.?) group.passes += 1;
-        self.serveFront(q);
+        self.serveFront(allocator, q);
         return true;
     }
 
     /// The oldest of `q`'s waiters, if one waits, holds the slot a release
     /// gave back (Chromium's ProcessPendingRequest: the group's next request
     /// gets the socket). Whether one did.
-    fn handOn(self: *ConnectionSlots, group: *Group, q: *Queue) bool {
+    fn handOn(self: *ConnectionSlots, allocator: Allocator, group: *Group, q: *Queue) bool {
         _ = self.liveFront(group, q) orelse return false;
-        self.serveFront(q);
+        self.serveFront(allocator, q);
         return true;
     }
 
@@ -1841,12 +1959,20 @@ pub const ConnectionSlots = struct {
     }
 
     /// `q`'s front (`liveFront`) holds the slot from now on.
-    fn serveFront(self: *ConnectionSlots, q: *Queue) void {
+    fn serveFront(self: *ConnectionSlots, allocator: Allocator, q: *Queue) void {
         const waiter = q.entries.items[q.head];
+        self.name(allocator, waiter.holder);
         q.head += 1;
         q.waiting -= 1;
         self.members.getPtr(waiter.holder).?.ticket = 0;
         trimQueue(q);
+    }
+
+    /// `holder` may start.
+    fn name(self: *ConnectionSlots, allocator: Allocator, holder: *const anyopaque) void {
+        self.handed.append(allocator, holder) catch {
+            self.handed_unnamed = true;
+        };
     }
 
     /// Whether `holder` holds a slot now.
@@ -1880,7 +2006,9 @@ pub const ConnectionSlots = struct {
             for (q.entries.items[q.head..]) |waiter| {
                 self.probe();
                 const member = self.members.get(waiter.holder) orelse continue;
-                if (member.group == group and member.ticket == waiter.ticket) self.forget(waiter.holder);
+                if (member.group != group or member.ticket != waiter.ticket) continue;
+                self.forget(waiter.holder);
+                self.name(allocator, waiter.holder);
             }
             q.entries.clearRetainingCapacity();
             q.head = 0;
@@ -1893,6 +2021,7 @@ pub const ConnectionSlots = struct {
         while (it.next()) |group| destroyGroup(allocator, group.*);
         self.groups.deinit(allocator);
         self.members.deinit(allocator);
+        self.handed.deinit(allocator);
         self.* = .{};
     }
 

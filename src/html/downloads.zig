@@ -38,6 +38,10 @@ const html_core = @import("html_core");
 pub const file_name = @import("downloads/file_name.zig");
 pub const SavedFile = @import("downloads/saved_file.zig").SavedFile;
 pub const Store = @import("downloads/store.zig").Store;
+pub const Keeper = @import("downloads/keeper.zig").Keeper;
+/// The two ends of the downloads of a page that is a process of its own (GitHub #691).
+pub const DownloadChannel = @import("downloads/away.zig").DownloadChannel;
+pub const DownloadRelay = @import("downloads/away.zig").DownloadRelay;
 
 const events = html_core.navigation.download_events;
 const fetch_integration = html_core.navigation.fetch_integration;
@@ -367,9 +371,8 @@ const Download = struct {
     received: u64 = 0,
     /// `received` when the host heard of it last.
     told: u64 = 0,
-    file: ?SavedFile = null,
-    /// Its file is in the browser's own folder, and counts there.
-    own: bool = false,
+    /// Its file, until all of it is there.
+    file: ?Keeper = null,
     body: ?*StreamedBody = null,
     /// No more of its body is written: what came could not be.
     broken: bool = false,
@@ -384,17 +387,10 @@ const Download = struct {
         if (!fetch.internal.isOkStatus(response.status orelse return error.NetworkError)) return error.NoSuccess;
         if (comptime platform.capabilities.downloads == .unsupported) return error.NotSupported;
         const allocator = self.live.allocator;
-        const store = try self.scope.of(Store);
-        const place = store.place(allocator) catch |err| {
+        self.file = Keeper.open(allocator, try self.scope.of(Store), &self.guid, self.suggested) catch |err| {
             if (err == error.TooMany) self.refused = .files;
             return err;
-        } orelse return error.NotKept;
-        defer allocator.free(place.folder);
-        self.own = place.own;
-        self.file = try SavedFile.open(allocator, place.folder, if (place.named == .id) &self.guid else self.suggested, .{
-            .taken = if (place.named == .free_name) .kept else .replaced,
-            .readers = if (place.own) .owner else .others,
-        });
+        };
         switch (body.*) {
             .none => self.complete(),
             .whole => |bytes| {
@@ -447,13 +443,11 @@ const Download = struct {
     }
 
     fn write(self: *Download, bytes: []const u8) !void {
-        if (self.own and !(try self.scope.of(Store)).grow(bytes.len)) {
-            self.refused = .bytes;
-            return error.NoSpace;
-        }
-        // Counted with the file, whether all of them are written or not.
+        self.file.?.append(bytes) catch |err| {
+            if (err == error.TooMuch) self.refused = .bytes;
+            return err;
+        };
         self.received += bytes.len;
-        try self.file.?.append(bytes);
     }
 
     fn endSoon(self: *Download) void {
@@ -485,22 +479,22 @@ const Download = struct {
 
     /// Step 5.3: all of it is there.
     fn complete(self: *Download) void {
-        const path = self.file.?.finish() catch |err| {
+        var file = self.file.?;
+        self.file = null;
+        const path = file.finish() catch |err| {
             log.debug("a download of {s} is canceled: {t}", .{ self.url, err });
             return self.cancel();
         };
         const allocator = self.live.allocator;
-        defer allocator.free(path);
+        defer if (path) |one| allocator.free(one);
         self.tell(.completed, path);
         self.destroy();
     }
 
     /// Step 5.2. Nothing is left of its file when the host hears of it.
     fn cancel(self: *Download) void {
-        if (self.file) |*file| file.deinit();
+        if (self.file) |*file| file.discard();
         self.file = null;
-        if (self.own) if (self.scope.existing(Store)) |store| store.giveBack(self.received);
-        self.own = false;
         self.received = 0;
         self.tell(.canceled, null);
         self.destroy();
@@ -510,7 +504,7 @@ const Download = struct {
         const list = &self.live.list;
         _ = list.swapRemove(std.mem.indexOfScalar(*Download, list.items, self).?);
         if (self.body) |body| body.release();
-        if (self.file) |*file| file.deinit();
+        if (self.file) |*file| file.discard();
         if (self.end_task) |task| EndTask.drop(task);
         const allocator = self.live.allocator;
         allocator.free(self.url);

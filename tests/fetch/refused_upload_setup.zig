@@ -116,11 +116,9 @@ pub const Setup = struct {
             .headers = if (body != null) &.{.{ .name = "content-type", .value = "text/plain" }} else &.{},
             .body = body,
             .http_version = .http_2,
-            .network = &self.context,
-            .cert_options = self.context.certOptions(),
             .priority = .{},
         };
-        return page.start(testing.allocator, &request, Outcome.record, outcome);
+        return page.start(testing.allocator, &request, &.{ .network = &self.context, .cert_options = self.context.certOptions() }, Outcome.record, outcome);
     }
 
     /// Both pages take what arrives until `reached`.

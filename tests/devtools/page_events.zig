@@ -38,7 +38,7 @@ pub const echo = "the head of the request";
 /// The body of a page that there is none of: its answer is a 204.
 pub const nothing = "no document";
 
-/// The body of an address that a WebSocket connects to: the socket gets one message, the head of its own handshake, and ends.
+/// The body of an address that a WebSocket connects to: the socket gets one message, the head of its own handshake, and ends (`holdHalf`: once `letGo` is called).
 pub const socket = "the head of a socket's handshake";
 
 /// The first header line of a page whose status is no 200: `status_line ++ "404 Not Found\r\n"`.
@@ -164,7 +164,11 @@ pub const Site = struct {
                 try out.writeAll("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
                 return out.flush();
             }
-            if (std.mem.eql(u8, page[1], socket)) return answerSocket(out, head);
+            if (std.mem.eql(u8, page[1], socket)) {
+                try answerSocket(out, head);
+                while (self.isHalved(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+                return;
+            }
             const body = if (std.mem.eql(u8, page[1], echo)) head else page[1];
             const status = if (std.mem.startsWith(u8, page[2], status_line)) page[2][status_line.len..std.mem.indexOfScalar(u8, page[2], '\r').?] else if (std.mem.startsWith(u8, page[2], "Location: ")) "302 Found" else "200 OK";
             const half = body.len / 2;
@@ -346,6 +350,8 @@ pub const Fixture = struct {
     /// Whether the Browser shares its Profile with every renderer of its context; else it
     /// has its state alone, as an embedder's that gives none.
     shares: bool = true,
+    /// Each page has a process of its own (GitHub #691): the server's pages, and none of `host`.
+    own_processes: bool = false,
     /// The server's options of the same names.
     unread_limit: ?usize = null,
     pipe: ?ServerOptions.Pipe = null,
@@ -380,7 +386,8 @@ pub const Fixture = struct {
         self.host = try browser_mod.BrowserHost.start(allocator, own);
         errdefer self.host.stop();
         self.tab = try self.host.createTab(.{});
-        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = 2, .context_config = config };
+        var options: ServerOptions = .{ .port = 0, .pipe = self.pipe, .default_host = if (self.own_processes) null else self.host, .default_profile = if (self.shares) self.profile else null, .renderer_limit = 2, .context_config = config };
+        if (self.own_processes) options.page_processes = .{};
         if (@hasField(ServerOptions, "unread_limit")) if (self.unread_limit) |limit| {
             @field(options, "unread_limit") = limit;
         };
@@ -391,6 +398,7 @@ pub const Fixture = struct {
         errdefer self.client.close();
         self.rec = .init(allocator, self.client);
         self.origin = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}", .{self.site.listener.port()});
+        if (self.own_processes) _ = try self.rec.result(try self.rec.send("Target.createTarget", "{\"url\":\"about:blank\"}", ""));
         const targets = try self.rec.result(try self.rec.send("Target.getTargets", "{}", ""));
         for (targets.object.get("targetInfos").?.array.items) |info| {
             if (std.mem.eql(u8, info.object.get("type").?.string, "page")) self.target = info.object.get("targetId").?.string;

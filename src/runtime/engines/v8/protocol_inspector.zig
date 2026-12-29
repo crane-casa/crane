@@ -56,6 +56,7 @@ const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const realm_entry = @import("realm_entry.zig");
 const inspector_json = @import("inspector_json.zig");
+const inspector_own_script = @import("inspector_own_script.zig");
 const inspector_breakpoints = @import("inspector_breakpoints.zig");
 const Breakpoints = inspector_breakpoints.Breakpoints;
 
@@ -192,13 +193,14 @@ pub const Inspector = struct {
     pub fn register(self: *Inspector, info: RegisterInfo) Error!c_int {
         if (self.ended) return error.OperationFailed;
         const realm = info.realm;
+        // First: who hears that a realm has its context now may make it known (WindowRealmOptions.engine_made).
+        const engine_ctx = realm.engineContext() orelse return error.OperationFailed;
         if (self.registeredOf(realm)) |known| {
             if (known.group == info.group) return known.id;
             self.forget(known);
         }
         const list = realm_finalizers.listOf(realm);
         if (list) |l| if (l.ended) return error.OperationFailed;
-        const engine_ctx = realm.engine_ctx orelse return error.OperationFailed;
         const context: *ffi.Context = @ptrCast(@alignCast(engine_ctx));
         const registered = try self.allocator.create(Registered);
         errdefer self.allocator.destroy(registered);
@@ -287,6 +289,7 @@ fn unlinkRegistered(registered: *Registered) void {
 /// realm with no wrapper cache (a context a test made by hand, one already
 /// retired), which has no count.
 pub fn mayBeRegistered(realm: Context) bool {
+    if (realm.waitsForEngine()) return false;
     const list = realm_finalizers.listOf(realm) orelse return true;
     const cache = cacheOfList(list);
     if (cache.inspector_registrations == 0) return false;
@@ -382,7 +385,13 @@ fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) voi
         return;
     };
     if (is_ended and std.mem.indexOf(u8, json.items, cut_off) != null) return;
-    if (session.changing) |command| command.hear(allocator, json.items);
+    const own = ffi.v8_KeptAnswers_ScriptId(session.inspector.isolate);
+    if (own != 0) inspector_own_script.hide(&json, own);
+    // Before the host hears the answer: the session's state, which it may ask for then, has the change.
+    if (session.changing) |command| if (command.hear(allocator, json.items)) {
+        session.changing = null;
+        command.apply(allocator, &session.breakpoints) catch log.warn("a breakpoint will not outlive its page: out of memory", .{});
+    };
     session.channel.send(session.channel.context, json.items);
 }
 
@@ -598,8 +607,8 @@ pub fn inspectorDispatch(opaque_session: *engine.InspectorSession, message: []co
     if (debugger and std.mem.indexOf(u8, message, "\"Debugger.enable\"") != null) protocol_agents.raiseMemoryLimitCallback(isolate);
 }
 
-/// Pass `message` on if it changes the session's breakpoints by URL, and note
-/// what it did; false when it is another. (Such a command runs no script, so
+/// Pass `message` on if it changes the session's breakpoints by URL (`onSend` notes
+/// what it did); false when it is another. (Such a command runs no script, so
 /// the session is there when it is done.)
 fn changeBreakpoints(session: *Session, native: *ffi.InspectorSession, message: []const u8) bool {
     const allocator = session.inspector.allocator;
@@ -608,7 +617,6 @@ fn changeBreakpoints(session: *Session, native: *ffi.InspectorSession, message: 
     session.changing = &command;
     ffi.v8_InspectorSession_Dispatch(native, message.ptr, message.len);
     session.changing = null;
-    command.apply(allocator, &session.breakpoints) catch log.warn("a breakpoint will not outlive its page: out of memory", .{});
     return true;
 }
 

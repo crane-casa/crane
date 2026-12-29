@@ -51,6 +51,15 @@ pub const Refusal = struct {
         /// A header of the request's is not allowed: the value is its name, lowercased.
         cors_header,
 
+        // HTTP fetch step 5, the cross-origin resource policy check (4.10), of an answer that a request without CORS got:
+
+        /// The answer's `Cross-Origin-Resource-Policy` is "same-origin", and the request came from another one.
+        corp_same_origin,
+        /// It is "same-site", and the request came from another site.
+        corp_same_site,
+        /// It is none, and the embedder policy of the request's client asks for one.
+        corp_for_embedder,
+
         /// HTTP-redirect fetch steps 9 and 10: the redirect goes to a URL with a user's name or password. The value is that URL without them.
         cors_redirect_credentials,
     };

@@ -1101,7 +1101,7 @@ progress = [
   status = "done"
 
   [[infra.items]]
-  name = "0.3: the rest of the CSS domain (GH #504), DOMStorage (GH #714), Tracing with MCP's trace tools (GH #415), the Debugger of a worker (GH #1234), targets and sessions for each worker (GH #48), Page.stopLoading (GH #50), Audits.issueAdded and Inspector.targetCrashed (GH #49)"
+  name = "0.3: the rest of the CSS domain (GH #504), Tracing with MCP's trace tools (GH #415), the Debugger of a worker (GH #1234), targets and sessions for each worker (GH #48), Page.stopLoading (GH #50), Audits.issueAdded and Inspector.targetCrashed (GH #49)"
   status = "todo"
 
 [[infra]]

@@ -22,6 +22,7 @@ const backend = @import("backend.zig");
 const address_space = @import("address_space.zig");
 const NetworkBackend = backend.NetworkBackend;
 const NetworkRequest = backend.NetworkRequest;
+const Route = backend.Route;
 const NetworkResponse = backend.NetworkResponse;
 const NetworkError = backend.NetworkError;
 const HttpVersion = backend.HttpVersion;
@@ -176,7 +177,7 @@ pub fn globalReferences() usize {
 ///     .body = null,
 /// };
 ///
-/// var response = try backend.backend().send(allocator, &request);
+/// var response = try backend.getBackend().send(allocator, &request, &.{});
 /// defer response.deinit();
 /// ```
 pub const LibcurlBackend = struct {
@@ -325,6 +326,10 @@ pub const LibcurlBackend = struct {
         /// network thread knows from it that the destination multiplexes
         /// before any response has come (Transfer.connectionSpeaksHttp2).
         connection_http2: bool = false,
+        /// `NetworkRequest.tells_certificate`, and what it asks for, read as the request goes
+        /// out: curl has let go of the connection when the transfer has ended. OWNED.
+        tells_certificate: bool = false,
+        certificate: ?backend.Certificate = null,
         /// How many times curl has sent the request on this transfer: its
         /// pre-request callback runs before each (`beforeEachRequest`). More
         /// than one when libcurl itself resent it - a REUSED connection's
@@ -332,6 +337,9 @@ pub const LibcurlBackend = struct {
         /// (lib/transfer.c Curl_retry_request) - which is the one automatic
         /// retry RFC 9110 9.2.2 allows (FetchJob.retryEmptyResponse).
         requests_sent: u32 = 0,
+        /// How many of them before the transfer was last added to the network thread's handle
+        /// (`Transfer.requestIsOut`).
+        sent_before: u32 = 0,
         /// `NetworkRequest.isSafe`, for `mayGoOutAgain`.
         safe: bool = false,
         /// `NetworkRequest.early`: no request goes out (`beforeEachRequest`).
@@ -360,6 +368,9 @@ pub const LibcurlBackend = struct {
         overrides: []const address_space.Override = &.{},
         /// An address of the server's was out of reach (`mayConnect`, `beforeEachRequest`), and the transfer is on no other one's connection.
         out_of_reach: bool = false,
+        /// Whose transfer it is, on the thread that drives it (`Transfer.watchFor`): it looks at
+        /// those alone that something has come for.
+        exchange: ?*scheduler.Exchange = null,
 
         // Strings that must persist until request completes (curl doesn't copy them)
         url_z: ?[:0]u8 = null,
@@ -369,6 +380,11 @@ pub const LibcurlBackend = struct {
         header_list: ?*curl.curl_slist = null,
         /// What the proxy alone is told (kit_curl.options.setProxyHeaders).
         proxy_header_list: ?*curl.curl_slist = null,
+
+        /// Something has come that its thread looks for.
+        fn stir(self: *const CallbackContext) void {
+            if (self.exchange) |exchange| exchange.touched();
+        }
 
         /// The IP address space of the address `ip` that the transfer is
         /// connected to; null through a proxy, whose own address it is.
@@ -408,7 +424,19 @@ pub const LibcurlBackend = struct {
             };
         }
 
+        /// `NetworkResponse.connection_id`.
+        fn sentOn(self: *const CallbackContext) i32 {
+            return std.math.cast(i32, self.sent_on) orelse -1;
+        }
+
+        /// The response's from here on.
+        fn takeCertificate(self: *CallbackContext) ?backend.Certificate {
+            defer self.certificate = null;
+            return self.certificate;
+        }
+
         fn deinit(self: *CallbackContext) void {
+            if (self.certificate) |*certificate| certificate.deinit(self.allocator);
             self.dropDecoder();
             self.dropInterim();
             self.response_body.deinit(self.allocator);
@@ -533,7 +561,7 @@ pub const LibcurlBackend = struct {
         }
     };
 
-    fn sendImpl(ptr: *anyopaque, allocator: Allocator, request: *const NetworkRequest) NetworkError!NetworkResponse {
+    fn sendImpl(ptr: *anyopaque, allocator: Allocator, request: *const NetworkRequest, route: *const Route) NetworkError!NetworkResponse {
         const self: *Self = @ptrCast(@alignCast(ptr));
 
         // Reset abort flag
@@ -554,7 +582,7 @@ pub const LibcurlBackend = struct {
         }
 
         self.requests_sent = 0;
-        const transfer = try Transfer.create(allocator, request, .{
+        const transfer = try Transfer.create(allocator, request, route, .{
             .aborted = &self.aborted,
         });
         defer transfer.destroy();
@@ -598,7 +626,7 @@ pub const LibcurlBackend = struct {
         multi.wakeup();
     }
 
-    fn configureRequest(handle: *curl.CURL, request: *const NetworkRequest, ctx: *CallbackContext) !void {
+    fn configureRequest(handle: *curl.CURL, request: *const NetworkRequest, route: *const Route, ctx: *CallbackContext) !void {
         // URL (must be null-terminated, stored in ctx to persist until request completes)
         ctx.url_z = try ctx.allocator.dupeSentinel(u8, request.url, 0);
         _ = curl.easy_setopt(handle, curl.CURLOPT_URL, ctx.url_z.?.ptr);
@@ -734,8 +762,9 @@ pub const LibcurlBackend = struct {
         // CURLE_ABORTED_BY_CALLBACK: a network error, with nothing sent.
         // Every other request keeps falling back to HTTP/1.1.
         ctx.require_http2 = request.require_http2;
+        ctx.tells_certificate = request.tells_certificate;
         ctx.reach = request.reach;
-        if (request.network) |context| ctx.overrides = context.address_overrides;
+        if (route.network) |context| ctx.overrides = context.address_overrides;
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQFUNCTION, beforeEachRequest);
         _ = curl.easy_setopt(handle, curl.c.CURLOPT_PREREQDATA, @as(?*anyopaque, @ptrCast(ctx)));
         ctx.safe = request.isSafe();
@@ -787,16 +816,16 @@ pub const LibcurlBackend = struct {
         // the same way for a WebSocket handshake. The `User-Agent` is in the
         // request's own header list (HTTP-network-or-cache fetch 8.15).
         try kit_curl.options.apply(handle, ctx.allocator, .{
-            .proxy = if (request.proxy) |proxy| .{
+            .proxy = if (route.proxy) |proxy| .{
                 .url = proxy.url,
                 .username = proxy.username,
                 .password = proxy.password,
                 .no_proxy = proxy.no_proxy,
             } else null,
-            .verify_peer = request.cert_options.verify_peer,
-            .verify_host = request.cert_options.verify_host,
-            .ca_bundle_path = request.cert_options.ca_bundle_path,
-            .trust = request.cert_options.trust,
+            .verify_peer = route.cert_options.verify_peer,
+            .verify_host = route.cert_options.verify_host,
+            .ca_bundle_path = route.cert_options.ca_bundle_path,
+            .trust = route.cert_options.trust,
             // CURL_HTTP_VERSION_2TLS above: ALPN offers h2 (and so ALPS).
             .offers_http2 = request.http_version == .http_2,
         });
@@ -969,10 +998,10 @@ pub const Transfer = struct {
         aborted: ?*std.atomic.Value(bool) = null,
     };
 
-    /// Configure a transfer for `request`. Nothing is sent until the handle
-    /// is performed. `request` is not needed afterwards: everything curl reads
+    /// Configure a transfer for `request` by `route`. Nothing is sent until the handle
+    /// is performed. Neither is needed afterwards: everything curl reads
     /// during the transfer is copied into it.
-    pub fn create(allocator: Allocator, request: *const NetworkRequest, options: Options) NetworkError!*Transfer {
+    pub fn create(allocator: Allocator, request: *const NetworkRequest, route: *const Route, options: Options) NetworkError!*Transfer {
         // curl's global state: the process's, or - with no process started
         // (a unit test) - taken once, before any handle is made.
         ensureGlobalInit() catch return NetworkError.Unknown;
@@ -1016,7 +1045,7 @@ pub const Transfer = struct {
         self.error_buf[0] = 0;
         _ = curl.easy_setopt(handle, curl.CURLOPT_ERRORBUFFER, &self.error_buf);
 
-        LibcurlBackend.configureRequest(handle, request, &self.ctx) catch {
+        LibcurlBackend.configureRequest(handle, request, route, &self.ctx) catch {
             log.warn("{s} {s}: failed to configure the request (out of memory)", .{ request.method, request.url });
             return NetworkError.OutOfMemory;
         };
@@ -1030,7 +1059,7 @@ pub const Transfer = struct {
         // no network context (a unit test's) opens its own. Joined last,
         // when nothing can fail any more: from here `destroy` lets it go,
         // after curl has let go of the handle.
-        if (request.network) |network| {
+        if (route.network) |network| {
             if (network.connectionPool(request.connection_key)) |pool| {
                 self.pool = pool;
                 self.network = network;
@@ -1071,6 +1100,29 @@ pub const Transfer = struct {
         self.ctx.session_race = race;
         self.ctx.destination = destination;
         self.ctx.racing = racing;
+    }
+
+    /// The network thread drives it for `exchange` from here on: what comes for it, and its end,
+    /// are found by it (`kit_curl.options.ownerOf`).
+    pub fn watchFor(self: *Transfer, exchange: *scheduler.Exchange) void {
+        self.ctx.exchange = exchange;
+        self.ctx.handshakes.owner = exchange;
+        kit_curl.options.trackHandshakes(self.handle, &self.ctx.handshakes);
+    }
+
+    /// Before the network thread adds it, for the first time or again: a TLS handshake that was
+    /// under way as it was taken off (NetworkThread.joinSession, endThrottles) is over. Else its
+    /// next connection would end at that one's cap.
+    pub fn beginsAnew(self: *Transfer) void {
+        self.ctx.sent_before = self.ctx.requests_sent;
+        self.ctx.tls_seen = self.ctx.handshakes.begun;
+        self.ctx.tls_started_ns = 0;
+    }
+
+    /// Whether its request has gone out since then: one that a connection's end took back goes out
+    /// again, and may have to wait for that.
+    pub fn requestIsOut(self: *const Transfer) bool {
+        return self.ctx.requests_sent != self.ctx.sent_before;
     }
 
     /// Its request was held back to join its destination's session
@@ -1228,6 +1280,9 @@ pub const Transfer = struct {
             .app_connect_time_ms = connection.app_connect_time_ms,
             .pretransfer_time_ms = connection.pretransfer_time_ms,
             .connection_reused = connection.connection_reused,
+            .connection_id = self.ctx.sentOn(),
+            .head_size = @intCast(block.len),
+            .certificate = self.ctx.takeCertificate(),
             .queue_wait_ms = self.queue_wait_ms,
         };
     }
@@ -1487,6 +1542,9 @@ pub const Transfer = struct {
             .pretransfer_time_ms = connection.pretransfer_time_ms,
             .redirect_time_ms = @intFromFloat(redirect_time * 1000),
             .connection_reused = connection.connection_reused,
+            .connection_id = ctx.sentOn(),
+            .head_size = @intCast(ctx.finalHeaderBlock().len),
+            .certificate = ctx.takeCertificate(),
             .queue_wait_ms = self.queue_wait_ms,
         };
     }
@@ -1506,6 +1564,7 @@ fn writeCallback(data: [*]u8, size: usize, nmemb: usize, userdata: *anyopaque) c
     }
 
     const total_size = size * nmemb;
+    ctx.stir();
     // Decoded as it arrives (0 stops the transfer: an error).
     if (!ctx.receiveBody(data[0..total_size])) return 0;
     return total_size;
@@ -1631,6 +1690,7 @@ fn headerCallback(data: [*]u8, size: usize, nmemb: usize, userdata: *anyopaque) 
     }
 
     const total_size = size * nmemb;
+    ctx.stir();
     const starts_block = ctx.raw_headers.items.len == ctx.block_start;
     if (starts_block) ctx.of_tunnel = !ctx.answersRequest();
     ctx.raw_headers.appendSlice(ctx.allocator, data[0..total_size]) catch {
@@ -1887,6 +1947,7 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
         if (!ctx.admits(ctx.spaceOf(address, port) orelse .public)) return it_ends;
         ctx.out_of_reach = false;
     }
+    ctx.stir();
     // The connection is made, its TLS handshake done: the TLS cap stops.
     ctx.tls_seen = ctx.handshakes.begun;
     ctx.tls_started_ns = 0;
@@ -1913,6 +1974,10 @@ fn beforeEachRequest(clientp: ?*anyopaque, address: [*c]u8, _: [*c]u8, port: c_i
     if (goes and !ctx.early) {
         ctx.requests_sent +|= 1;
         ctx.sent_on = kit_curl.multi.connectionId(ctx.easy.?);
+        if (ctx.tells_certificate) {
+            if (ctx.certificate) |*before| before.deinit(ctx.allocator);
+            ctx.certificate = kit_curl.tls_session.peerOf(@ptrCast(ctx.easy.?), ctx.allocator) catch null;
+        }
     }
     return if (goes) curl.c.CURL_PREREQFUNC_OK else it_ends;
 }
@@ -2010,6 +2075,8 @@ fn tlsHandshakeOverCap(ctx: *LibcurlBackend.CallbackContext) bool {
     if (ctx.handshakes.begun != ctx.tls_seen) {
         ctx.tls_seen = ctx.handshakes.begun;
         ctx.tls_started_ns = now;
+        // Its thread sleeps no longer than to the cap.
+        ctx.stir();
         return false;
     }
     if (ctx.tls_started_ns == 0) return false;
@@ -2339,7 +2406,7 @@ test "LibcurlBackend - a refused connection is mapped, not swallowed" {
 
     try std.testing.expectError(
         NetworkError.ConnectionRefused,
-        back.getBackend().send(allocator, &request),
+        back.getBackend().send(allocator, &request, &.{}),
     );
 }
 

@@ -457,9 +457,11 @@ fn createDocumentForIframe(runtime_ctx_ptr: ?*anyopaque, browsing_ctx_ptr: *html
     // Set the document element (html) on the Document
     document_internals.setDocumentElement(document_instance, html_element);
 
-    // The Document's wrapper, made now in its own realm (see wrapInOwnRealm).
-    if (runtime_ctx.engine_ctx == null) return null;
-    wrapInOwnRealm(document_instance);
+    // The Document's wrapper, made now in its own realm (see wrapInOwnRealm). A
+    // realm that waits makes it itself, before anybody else can: it is among what
+    // the engine's half of it begins with (engine.WindowRealmOptions.waits).
+    if (!runtime_ctx.hasEngine()) return null;
+    if (!runtime_ctx.waitsForEngine()) wrapInOwnRealm(document_instance);
 
     // Get the active window for this browsing context to associate with the document
     if (browsing_ctx_ptr.getActiveWindow()) |window_ptr| {
@@ -806,7 +808,7 @@ fn inRealm(realm: runtime.Context, comptime steps: anytype, args: anytype) bool 
         }
     };
     var call: Call = .{ .args = args };
-    engine.runInRealm(realm, Call.run, &call) catch return false;
+    engine.runStepsOf(realm, Call.run, &call) catch return false;
     return true;
 }
 
@@ -2349,6 +2351,10 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         if (options.outcome) |out| out.* = .same_document;
         navigateToFragment(integration, url, active_url, history_handling, options);
         return;
+    }
+    // A document's script address, for the navigation observer (CDP frameScheduledNavigation).
+    if (navigate_steps.isJavascript(url) and options.traversal_entry == 0 and options.user_involvement != .browser_ui and !options.initial_insertion) {
+        observer.notify(browsing_context.navigables, .{ .navigable_id = browsing_context.id, .event = .{ .script_address = .{ .url = url, .reason = options.reason } } });
     }
 
     // Step 16: "If navigable's parent is non-null, then set navigable's is
@@ -4003,7 +4009,7 @@ fn fetchAlive(context: *anyopaque) bool {
     const ticket = Ticket.of(context);
     const record = navigationById(ticket.navigables, ticket.id) orelse return false;
     const ctx = navigableContext(record.integration) orelse return false;
-    return ctx.engine_ctx != null;
+    return ctx.hasEngine();
 }
 
 /// The fetch was terminated because its navigation's realm went: the
@@ -6233,6 +6239,7 @@ fn givePolicyContainer(document: *runtime.Instance, browsing_context: *html_core
 /// whose commit runs now (IFrameIntegration.committing_navigation_id; 0 for
 /// an initial about:blank document), at the URL that commit recorded.
 fn reportCommitted(browsing_context: *html_core.BrowsingContext, document: *runtime.Instance, mime_type: []const u8) void {
+    if (browsing_context.getActiveWindow()) |window| dom_module.storage_events.hearFor(@ptrCast(@alignCast(window)));
     const list = browsing_context.navigables orelse return;
     if (list.observer == null) return;
     const integration = integrationOfBrowsingContext(browsing_context);
@@ -7585,7 +7592,7 @@ fn navigateToFragment(integration: *IFrameIntegration, url: []const u8, old_url:
     integration.setDocumentUrl(url);
     // The navigation observer: a same-document navigation (CDP
     // navigatedWithinDocument).
-    if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment, .initiator = if (options.user_involvement == .browser_ui) .browser_ui else .document } } });
+    if (integration.browsing_context) |bc| observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = url, .kind = .fragment, .initiator = if (options.user_involvement == .browser_ui) .browser_ui else .document, .reason = if (options.user_involvement == .browser_ui) null else options.reason } } });
     // Steps 17-18: "Append the following session history synchronous
     // navigation steps involving navigable to traversable: finalize a
     // same-document navigation" (lane nav2 E). Deviation, stated ([ruling
@@ -8270,14 +8277,14 @@ fn integrationOfContainer(container: *runtime.Instance) ?*IFrameIntegration {
 /// ever came.
 fn stopLoadingDocument(document: *runtime.Instance, by: dom_module.content_navigables.StoppedBy) void {
     const generation = runtime.SlabAllocator.generationOf(document);
-    const pin = engine.retainValue(document.ctx, .{ .instance = document }) catch null;
+    const pin = dom_module.node_holds.StepsHold.take(document) catch null;
     defer if (pin) |held| held.release();
     if (navigableOfDocument(document)) |integration| {
         // Ending navigation can dispatch events which remove its frame.
         // WebKit FrameLoader::stopAllLoaders retains its frame for this call.
         integration.busy += 1;
         defer finishBusy(integration);
-        if (!document_lifecycle.isUnloading(document)) stopNavigation(integration);
+        if (!document_lifecycle.isUnloading(document)) stopNavigation(integration, by);
     }
     if (runtime.SlabAllocator.generationOf(document) != generation) return;
     // The planned form navigations aimed at this navigable and at its
@@ -8297,13 +8304,13 @@ fn stopLoadingDocument(document: *runtime.Instance, by: dom_module.content_navig
         var start = end;
         while (start > 1 and documents.items[start - 1].depth == depth) start -= 1;
         for (documents.items[start..end]) |entry| {
-            stopFrame(document, entry);
+            stopFrame(document, entry, by);
             if (runtime.SlabAllocator.generationOf(document) != generation) return;
         }
         end = start;
     }
     switch (by) {
-        .stop => document_lifecycle.stop(document),
+        .stop, .user => document_lifecycle.stop(document),
         .open => document_lifecycle.abort(document),
     }
 }
@@ -8323,14 +8330,19 @@ fn stopLoadingDocument(document: *runtime.Instance, by: dom_module.content_navig
 /// no NavigationScheduler). Crane test dw-abort-descendant-navigation-control.html.
 /// Setting the ongoing navigation informs the descendant's navigation API about
 /// aborting navigation, as Blink's does.
-fn stopFrame(root: *runtime.Instance, entry: dom_module.navigables.DocumentEntry) void {
+fn stopFrame(root: *runtime.Instance, entry: dom_module.navigables.DocumentEntry, by: dom_module.content_navigables.StoppedBy) void {
     if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) return;
     const frame = navigableOfDocument(entry.document) orelse return;
-    const pin = engine.retainValue(entry.document.ctx, .{ .instance = entry.document }) catch null;
+    const pin = dom_module.node_holds.StepsHold.take(entry.document) catch null;
     defer if (pin) |held| held.release();
     frame.busy += 1;
     defer finishBusy(frame);
-    if (!document_lifecycle.isUnloading(entry.document)) stopNavigation(frame);
+    if (!document_lifecycle.isUnloading(entry.document)) {
+        stopNavigation(frame, by);
+        // One that its page has intercepted ends too, as the stopped navigable's own does: Chrome 160 and
+        // Firefox 162 abort both, Safari 27.3 and HTML, whose step 3 aborts documents alone, the page's.
+        if (frame.browsing_context) |bc| if (bc.getActiveWindow()) |active| dom_module.navigation_api.informAboutAbortingNavigation(@ptrCast(@alignCast(active)));
+    }
     if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation or !entry.document.ctx.hasEngine()) return;
     engine.runInRealm(entry.document.ctx, stopDocument, entry.document) catch {};
     // "If descendantNavigable's active document's salvageable state is false,
@@ -8352,9 +8364,9 @@ fn stopDocument(data: ?*anyopaque) void {
 /// holds, a navigation just asked for too. What the user has on its way is not
 /// the page's to stop, unless the user has acted on it since (`Asker`): a page
 /// that called stop() from a timer kept its user.
-fn stopNavigation(integration: *IFrameIntegration) void {
+fn stopNavigation(integration: *IFrameIntegration, by: dom_module.content_navigables.StoppedBy) void {
     const window: ?*runtime.Instance = if (integration.browsing_context) |bc| if (bc.getActiveWindow()) |active| @ptrCast(@alignCast(active)) else null else null;
-    if (staysOnItsWay(integration, .{ .page = if (window) |own| html_module.user_activation.transientActivationTime(own) else null }, .anyones)) return;
+    if (by != .user and staysOnItsWay(integration, .{ .page = if (window) |own| html_module.user_activation.transientActivationTime(own) else null }, .anyones)) return;
     const stopped: html_core.navigation.apply_history_step.Replaced = if (integration.browsing_context) |bc| html_core.navigation.apply_history_step.replaceReloads(bc, .user) else .{};
     switch (integration.ongoing_navigation) {
         .id => {
@@ -10030,7 +10042,6 @@ fn attachRealm(
 
     // Store the realm in the integration for cleanup on removal
     integration.setRealmContext(
-        realm.engine_ctx,
         @ptrCast(realm),
         @ptrCast(realm),
         @ptrCast(realm),
@@ -11084,7 +11095,6 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     // navigable's again - its own WindowProxy, never detached.
     // The host's page's realms stay the host's to end (hostRealmCleanup).
     integration.setRealmContext(
-        page.realm.engine_ctx,
         @ptrCast(page.realm),
         @ptrCast(page.realm),
         @ptrCast(page.realm),
@@ -11626,7 +11636,7 @@ fn createHostTraversable(allocator: std.mem.Allocator, window: *runtime.Instance
     // document" step 7, given a null creatorOrigin), as the record starts.
     integration.window_proxy = html_core.WindowProxy.init(allocator, browsing_context);
     const realm = window.ctx;
-    integration.setRealmContext(realm.engine_ctx, @ptrCast(realm), @ptrCast(realm), @ptrCast(realm), createDocumentForIframe, hostRealmCleanup, parseHtmlForIframe);
+    integration.setRealmContext(@ptrCast(realm), @ptrCast(realm), @ptrCast(realm), createDocumentForIframe, hostRealmCleanup, parseHtmlForIframe);
     integration.parse_xml_callback = &parseXmlForIframe;
     integration.update_location_callback = &updateIframeLocation;
     integration.navigate_callback = &navigateFromIntegration;
@@ -11730,7 +11740,7 @@ fn hostRealmCleanup(_: *IFrameIntegration) void {}
 /// next Window - documents and navigations go in it from here.
 fn attachHostRealm(record: *anyopaque, realm: runtime.Context) void {
     const integration: *IFrameIntegration = @ptrCast(@alignCast(record));
-    integration.setRealmContext(realm.engine_ctx, @ptrCast(realm), @ptrCast(realm), @ptrCast(realm), createDocumentForIframe, hostRealmCleanup, parseHtmlForIframe);
+    integration.setRealmContext(@ptrCast(realm), @ptrCast(realm), @ptrCast(realm), createDocumentForIframe, hostRealmCleanup, parseHtmlForIframe);
     integration.parse_xml_callback = &parseXmlForIframe;
     if (windowOfRealm(realm)) |window| giveLocationNavigateCallback(window, integration);
 }

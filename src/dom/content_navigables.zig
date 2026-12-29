@@ -50,6 +50,8 @@ pub const Implementation = struct {
 pub const StoppedBy = enum {
     /// window.stop(): the load of its document is over.
     stop,
+    /// The browser's own Stop, `stop` for its user: what the user has on its way ends too.
+    user,
     /// document.open(), which writes the document anew: its load goes on with
     /// what is written.
     open,

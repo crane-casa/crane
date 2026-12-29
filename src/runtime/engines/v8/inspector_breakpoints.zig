@@ -187,18 +187,22 @@ pub const Command = struct {
         self.parsed.deinit();
     }
 
-    /// The session said `message`, in JSON, while it had the command.
-    pub fn hear(self: *Command, allocator: Allocator, message: []const u8) void {
-        if (self.does != .set or self.answered != null) return;
+    /// The session said `message`, in JSON, while it had the command: whether V8 answers with that that it
+    /// has done it.
+    pub fn hear(self: *Command, allocator: Allocator, message: []const u8) bool {
         const Answer = struct {
             id: ?i64 = null,
-            result: struct { breakpointId: []const u8 = "" } = .{},
+            result: ?struct { breakpointId: []const u8 = "" } = null,
         };
-        const parsed = std.json.parseFromSlice(Answer, allocator, message, .{ .ignore_unknown_fields = true }) catch return;
+        const parsed = std.json.parseFromSlice(Answer, allocator, message, .{ .ignore_unknown_fields = true }) catch return false;
         defer parsed.deinit();
         const answer = parsed.value;
-        if (answer.id != self.parsed.value.id or answer.result.breakpointId.len == 0) return;
-        self.answered = allocator.dupe(u8, answer.result.breakpointId) catch null;
+        const result = answer.result orelse return false;
+        if (answer.id != self.parsed.value.id) return false;
+        if (self.does != .set) return true;
+        if (result.breakpointId.len == 0) return false;
+        self.answered = allocator.dupe(u8, result.breakpointId) catch null;
+        return true;
     }
 
     /// V8 has done it.

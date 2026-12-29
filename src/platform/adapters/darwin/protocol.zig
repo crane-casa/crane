@@ -41,6 +41,8 @@ const devtools_transport_built_in = builtin.os.tag != .ios and for (platform_opt
     if (std.mem.eql(u8, capability, "devtools_transport")) break false;
 } else true;
 const devtools_transport = if (devtools_transport_built_in) posix else headless;
+/// 6.13: an app of iOS starts no process of its own.
+const page_processes = if (builtin.os.tag != .ios) posix else headless;
 const brotli = @import("kit_brotli");
 const inflate = @import("kit_inflate");
 const memory_store = @import("kit_memory_store");
@@ -123,8 +125,8 @@ const Extra = struct {
     }
 
     /// kit/browser_state calls this once the state is at its final address.
-    pub fn start(self: *Extra, events: platform.EventSink) void {
-        self.memory_pressure.start(events);
+    pub fn start(self: *Extra, options: *const platform.BrowserOptions, events: platform.EventSink) void {
+        if (options.watches_memory) self.memory_pressure.start(events);
     }
 
     pub fn deinit(self: *Extra) void {
@@ -210,9 +212,13 @@ pub const protocol = struct {
         c.resident_memory = .native;
         // Reserved address space for each Browser's heap (6.11): kit/posix.
         c.address_space = .native;
+        // A thread's class of service (6.4): kit/posix.
+        c.thread_qos = posix.thread_qos;
         // The remote debugging transport (6.12): kit/posix's loopback
         // listener and inherited pipes.
         if (devtools_transport_built_in) c.devtools_transport = .native;
+        // A process for each page (6.13): kit/posix. iOS starts none.
+        if (builtin.os.tag != .ios) c.page_processes = .native;
         // kit/memory_clipboard per Browser (D2, the user 2026-11-09), as
         // headless Chrome's. Deviation: nothing leaves the Browser and nothing
         // another application copies arrives.
@@ -352,6 +358,7 @@ pub const protocol = struct {
     pub const pollWebSocketHandshake = curl.pollWebSocketHandshake;
     pub const webSocketHandshakeText = curl.webSocketHandshakeText;
     pub const receiveWebSocketFrame = curl.receiveWebSocketFrame;
+    pub const webSocketWaits = curl.webSocketWaits;
     pub const sendWebSocketFrame = curl.sendWebSocketFrame;
     pub const closeWebSocket = curl.closeWebSocket;
     pub const releaseWebSocket = curl.releaseWebSocket;
@@ -556,4 +563,13 @@ pub const protocol = struct {
     pub const devtoolsTlsRead = devtools_transport.devtoolsTlsRead;
     pub const devtoolsTlsWrite = devtools_transport.devtoolsTlsWrite;
     pub const devtoolsTlsClose = devtools_transport.devtoolsTlsClose;
+    pub const startPageProcess = page_processes.startPageProcess;
+    pub const inheritedPageChannel = page_processes.inheritedPageChannel;
+    pub const waitPageProcess = page_processes.waitPageProcess;
+    pub const killPageProcess = page_processes.killPageProcess;
+    pub const newPageChannelPair = page_processes.newPageChannelPair;
+    pub const pageChannelRead = page_processes.pageChannelRead;
+    pub const pageChannelWrite = page_processes.pageChannelWrite;
+    pub const pageChannelShutdown = page_processes.pageChannelShutdown;
+    pub const pageChannelClose = page_processes.pageChannelClose;
 };

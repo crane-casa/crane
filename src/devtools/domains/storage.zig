@@ -128,8 +128,9 @@ fn answer(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.
     // GetCookieManagerForBrowserProcess(); chromium 354778f756b8). The jar is
     // the one every Browser of the Profile shares across threads; a crashed
     // tab's cookie commands use it here too (network.answerWithJar). A live
-    // renderer answers on its Browser's thread, below, as before.
-    if (context.retired) if (context.profile) |profile| if (profile.scope.existing(cookiestore.CookieJar)) |jar| {
+    // renderer answers on its Browser's thread, below, as before - one that is a process
+    // of its own (GitHub #691) has no cookies, and they are answered here.
+    if (context.retired or context.side.remote != null) if (context.profile) |profile| if (profile.scope.existing(cookiestore.CookieJar)) |jar| {
         // The cookies' JSON is this message's arena's, which outlives the call.
         CookieTask.answerWith(jar, switch (op) {
             .get => .{ .get = .{ .link = link.retain(), .id = command.id } },

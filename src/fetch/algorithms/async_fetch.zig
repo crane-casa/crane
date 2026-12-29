@@ -28,10 +28,12 @@
 //! or no one left to read it - the client hears `finished`.
 //!
 //! A page can end with its fetches in flight. The client says whether it is
-//! still there (`alive`), `pump` asks once a turn, and a fetch whose client is
-//! gone is terminated - its transfer cancelled, its body failed - and the
-//! client is told so (`gone`), and nothing else after. Fetch calls this
-//! terminating the fetch group, which happens when its document unloads.
+//! still there (`alive`), and a fetch whose client is gone is terminated - its
+//! transfer cancelled, its body failed - and the client is told so (`gone`),
+//! and nothing else after. Fetch calls this terminating the fetch group, which
+//! happens when its document unloads. `pump` asks every client once a document
+//! or a realm of the Browser has ended (`AgentFetches.owners`), and one whose
+//! client says that it has gone for another reason (`ownerEnded`).
 //!
 //! Except a keepalive one: Fetch 2.4's "terminated" step 1 leaves a record
 //! whose request's keepalive is true, and such a fetch goes on without its
@@ -39,8 +41,19 @@
 //! is over, it has run for `AgentFetches.kept_limit_ms`, or its agent ends.
 //! See `keep` for what a kept fetch may still reach. A worker's goes on past
 //! its agent's end, with its Browser's window agent (left_fetches.zig).
+//!
+//! What a turn costs does not grow with how many fetches wait (GitHub #2073: a
+//! page that asks for 20,000 images at once). Whatever happens to a fetch puts
+//! it into a list of what the agent does next (`AgentFetches.stir`), and `pump`
+//! goes through those lists; it asks every turn only those that wait for
+//! something nobody tells it of (`asksEachTurn`). In place of the lists each
+//! browser has a callback for each request: Chromium's mojom::URLLoaderClient,
+//! Gecko's nsIStreamListener, WebKit's messages from the network process to one
+//! WebResourceLoader. Debug builds go through all of them once a
+//! turn, to find one that would have been forgotten (`missesNone`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.async_fetch);
 const internal_request = @import("../internal/request.zig");
@@ -63,6 +76,8 @@ const service_worker_fetch = @import("../internal/service_worker_fetch.zig");
 const BodyRelay = service_worker_fetch.BodyRelay;
 const Body = @import("../internal/body.zig").Body;
 const LeftFetches = @import("left_fetches.zig").LeftFetches;
+const WalkedList = @import("../internal/walked_list.zig").WalkedList;
+const invariant = @import("invariant");
 
 pub const Failure = body_pipe.Failure;
 
@@ -178,6 +193,28 @@ pub const AsyncFetch = struct {
     /// its agent has ended (`leaveAgent`).
     left_bytes: u32 = 0,
     client: Client,
+
+    // -- The agent's lists (AgentFetches; GitHub #2073) ----------------------
+    /// Its place among the agent's fetches: one that began later has a higher one.
+    number: u64 = 0,
+    in_live: WalkedList.Node = .{},
+    /// In one of the lists of what the agent does next, by `next`.
+    in_next: WalkedList.Node = .{},
+    next: Next = .nothing,
+    /// Among those that the agent asks every turn (`asksEachTurn`).
+    in_asked: WalkedList.Node = .{},
+    is_asked: bool = false,
+
+    /// What the agent has to do about a fetch.
+    const Next = enum {
+        nothing,
+        /// Something has happened to it: the agent finds out what follows.
+        look,
+        /// Hand its outcome to its client.
+        deliver,
+        /// It is over.
+        finish,
+    };
 
     /// Who started the fetch, and hears how it goes.
     pub const Client = struct {
@@ -315,7 +352,7 @@ pub const AsyncFetch = struct {
             .collect = collect_body,
             .client = client,
         };
-        fetches.live.append(fetches.allocator, self) catch return FetchError.OutOfMemory;
+        fetches.take(self);
 
         // A client that takes the whole body: its response may be kept for
         // its document (FetchJob.keepForDocument).
@@ -378,6 +415,13 @@ pub const AsyncFetch = struct {
     /// old client hears nothing more.
     pub fn rebind(self: *AsyncFetch, client: Client) void {
         self.client = client;
+    }
+
+    /// The client has gone (`Client.alive` says no from now on), and does not end the
+    /// fetch itself: the agent does in its next turn. Whatever a client's end is, it says so by
+    /// this, or by the end of a document or of a realm (`AgentFetches.owners`).
+    pub fn ownerEnded(self: *AsyncFetch) void {
+        self.fetches.stir(self);
     }
 
     /// Whether this fetch is one of the fetch group of the Window `global`:
@@ -444,6 +488,7 @@ pub const AsyncFetch = struct {
         request.coep_violation_reporter = null;
         if (request.traversable_for_user_prompts == .traversable) request.traversable_for_user_prompts = .no_traversable;
         request.user_agent_client = null;
+        self.fetches.stir(self);
     }
 
     /// A kept fetch's client: no one. A response is dropped as it comes.
@@ -522,13 +567,7 @@ pub const AsyncFetch = struct {
         self.track_body_end = false;
         // The race's network side is this fetch's to end.
         self.endRace();
-        const live = &self.fetches.live;
-        for (live.items, 0..) |f, i| {
-            if (f == self) {
-                _ = live.orderedRemove(i);
-                break;
-            }
-        }
+        self.fetches.forget(self);
         if (self.transfer) |transfer| self.fetches.scheduler.cancel(transfer);
         if (self.source) |source| source.fail(.{ .kind = .network });
         if (self.relay_source) |source| source.fail(.{ .kind = .network });
@@ -560,6 +599,26 @@ pub const AsyncFetch = struct {
         self.job.destroy();
         if (self.left_bytes != 0) self.fetches.left.over(self.left_bytes);
         self.allocator.destroy(self);
+    }
+
+    /// Whether its client has gone. One that has had all that it will hear is not asked.
+    fn hasLostClient(self: *const AsyncFetch) bool {
+        if (self.kept_since_ms != null or self.saidAll()) return false;
+        return !self.client.alive(self.client.context);
+    }
+
+    /// Whether its client hears nothing more: it may have gone with its `done`, and its context
+    /// with it.
+    fn saidAll(self: *const AsyncFetch) bool {
+        return self.delivered and self.client.finished == null and (self.collect or self.over());
+    }
+
+    /// Whether it waits for something that nobody tells the agent of, or only the agent as a
+    /// whole (`NetworkScheduler.waker`): `pump` asks it every turn.
+    fn asksEachTurn(self: *const AsyncFetch) bool {
+        return self.service_worker_call != null or self.relay != null or self.upload != null or
+            self.awaiting_request_body or self.awaiting_document_resource or self.awaiting_opaque_response or
+            self.awaiting_http_cache or self.kept_since_ms != null;
     }
 
     /// Whether `pump` can hand the outcome to the client now: a collected
@@ -636,6 +695,7 @@ pub const AsyncFetch = struct {
     /// Take the job's next step: hand its request to the network, or keep
     /// its outcome for `pump` to deliver.
     fn advance(self: *AsyncFetch, step: FetchError!FetchJob.Step) void {
+        self.fetches.stir(self);
         var next = step;
         while (true) {
             const s = next catch |err| {
@@ -762,6 +822,7 @@ pub const AsyncFetch = struct {
         self.transfer = self.fetches.scheduler.startStreaming(
             self.allocator,
             request,
+            &self.job.network_route,
             .{ .context = self, .head = networkHead, .data = networkData, .lent = networkLent, .end = networkEnd, .encoded = networkEncoded, .ended = networkEnded },
         ) catch |err| {
             self.awaiting_head = false;
@@ -836,7 +897,7 @@ pub const AsyncFetch = struct {
         if (answer != .provide) {
             self.job.observeResponseHead(&self.held_head.?);
             if (self.holdResponse(.{ .response = &self.held_head.? })) return;
-        }
+        } else self.job.tellAnswer(&self.held_head.?, false);
         const head = self.held_head.?;
         const pipe = self.held_pipe.?;
         self.held_head = null;
@@ -1115,12 +1176,13 @@ pub const AsyncFetch = struct {
     fn networkEnded(context: ?*anyopaque, ended: network.scheduler.StreamClient.Ended) void {
         const self: *AsyncFetch = @ptrCast(@alignCast(context.?));
         self.job.network_end_ms = @as(f64, @floatFromInt(ended.at_ns)) / std.time.ns_per_ms;
-        self.job.noteRequestsSent(ended.requests_sent);
+        self.job.noteRequestsSent(ended.requests_sent, ended.by_proxy);
     }
 
     fn networkEnd(context: ?*anyopaque, result: NetworkError!void) void {
         const self: *AsyncFetch = @ptrCast(@alignCast(context.?));
         self.transfer = null;
+        self.fetches.stir(self);
         if (self.awaiting_head) {
             // No response at all: that is the network's answer - which the
             // observer may hold too (the response stage with an error,
@@ -1178,6 +1240,7 @@ pub const AsyncFetch = struct {
     fn stopProducing(context: *anyopaque) void {
         const self: *AsyncFetch = @ptrCast(@alignCast(context));
         self.source = null;
+        self.fetches.stir(self);
         // Nobody reads it: it ended for Resource Timing too (Chromium's
         // HandleLoaderError reports a cancelled load).
         self.endBody();
@@ -1212,6 +1275,7 @@ pub const AsyncFetch = struct {
         const upload = if (self.upload) |*u| u else return false;
         if (upload.pump()) return false;
         self.upload = null;
+        self.fetches.stir(self);
         return true;
     }
 
@@ -1304,6 +1368,7 @@ pub const AsyncFetch = struct {
     fn endRace(self: *AsyncFetch) void {
         if (self.race.network) |network_side| {
             self.race.network = null;
+            self.fetches.stir(self);
             network_side.terminate();
         }
         if (self.race.kept) |kept| {
@@ -1412,6 +1477,7 @@ pub const AsyncFetch = struct {
     fn raceNetworkFinished(context: *anyopaque) void {
         const self: *AsyncFetch = @ptrCast(@alignCast(context));
         self.race.network = null;
+        self.fetches.stir(self);
         if (self.awaiting_body and self.source == null and self.relay_source == null) {
             self.awaiting_body = false;
             self.advance(self.job.resumeBody());
@@ -1487,6 +1553,7 @@ pub const AsyncFetch = struct {
         self.relay_source = null;
         relay.release();
         self.relay = null;
+        self.fetches.stir(self);
         self.endBody();
         // Main fetch step 23 waited for the whole body, as networkEnd's.
         if (self.awaiting_body) {
@@ -1520,6 +1587,7 @@ pub const AsyncFetch = struct {
     fn letRelayGo(self: *AsyncFetch) void {
         const relay = self.relay orelse return;
         self.relay = null;
+        self.fetches.stir(self);
         relay.cancel();
         relay.release();
     }
@@ -1527,6 +1595,7 @@ pub const AsyncFetch = struct {
     fn cancelTransfer(self: *AsyncFetch) void {
         if (self.transfer) |transfer| self.fetches.scheduler.cancel(transfer);
         self.transfer = null;
+        self.fetches.stir(self);
     }
 
     /// A collected response gets its body as bytes; if the body failed, the
@@ -1563,7 +1632,23 @@ pub const AgentFetches = struct {
     scheduler: NetworkScheduler,
     /// Every fetch of the agent that has not ended, oldest first - kept
     /// ones (`AsyncFetch.keep`) among them.
-    live: std.ArrayListUnmanaged(*AsyncFetch) = .empty,
+    live: WalkedList = .{},
+    /// The last number that a fetch was given.
+    last: u64 = 0,
+    // What a turn looks at is in these alone (GitHub #2073), whose fetches have their own
+    // links: nothing is allocated, and nothing is lost for want of memory. Taken in `live`'s
+    // order, but for `stirred`.
+    /// Something has happened to each: `Next.look`.
+    stirred: WalkedList = .{},
+    deliverable: WalkedList = .{},
+    over: WalkedList = .{},
+    /// Those that are asked every turn (`AsyncFetch.asksEachTurn`).
+    asked: WalkedList = .{},
+    /// Moves whenever a document or a realm of the agent's Browser may have ended
+    /// (runtime.BrowserScope.activity_epoch): every fetch is asked for its client then, once.
+    /// Null for an agent that nobody gave one: it asks every turn.
+    owners: ?*const std.atomic.Value(u64) = null,
+    owners_seen: u64 = 0,
     /// How long a kept fetch may run without its client before it is
     /// terminated (`sweep`). An ENGINE RESOURCE BOUND, not a compatibility
     /// ruling: once its client is gone nothing on the web can observe when
@@ -1602,12 +1687,17 @@ pub const AgentFetches = struct {
     /// The last `pump` did something, which may have made ready what another
     /// fetch waits for: the loop looks once more before it sleeps
     /// (`sleepBoundMs`).
-    stirred: bool = false,
+    moved: bool = false,
+    /// Debug builds: the turns, for `missesNone`.
+    checked: if (builtin.mode == .debug) u32 else u0 = 0,
     /// How many times this agent's fetches asked whether the HTTP cache
     /// response they wait for (`.http_cache`) was stored: once as each
     /// begins to wait, then once a turn until it ends. Read by tests, which
     /// count that a waiter stops being asked once it settled.
     http_cache_polls: u64 = 0,
+    /// Unit tests only: how many fetches the turns looked at (GitHub #2073), the
+    /// measure of a test that they are as few for each fetch among many.
+    looks: std.atomic.Value(u64) = .init(0),
     /// The agent's engine's ParseText(sourceText, Script), which HTTP fetch
     /// step 4.4's opaque-response-safelist check runs for its step 15
     /// (orb.ScriptParser; engine.parseTextAsScript): given by the agent's
@@ -1649,6 +1739,10 @@ pub const AgentFetches = struct {
         }
     };
 
+    fn look(self: *const AgentFetches) void {
+        if (builtin.is_test) _ = @constCast(&self.looks).fetchAdd(1, .monotonic);
+    }
+
     pub fn init(allocator: Allocator) AgentFetches {
         return .{ .allocator = allocator, .scheduler = NetworkScheduler.init(allocator) };
     }
@@ -1676,18 +1770,18 @@ pub const AgentFetches = struct {
         var leaving: std.ArrayListUnmanaged(*AsyncFetch) = .empty;
         defer leaving.deinit(self.allocator);
         self.partFromKept(&leaving);
-        var i: usize = 0;
-        while (i < self.live.items.len) {
-            const f = self.live.items[i];
-            if (f.kept_since_ms == null) {
-                i += 1;
-                continue;
+        {
+            var walk: WalkedList.Walk = undefined;
+            self.live.begin(&walk);
+            defer walk.end();
+            while (walk.next()) |node| {
+                const f = ofLive(node);
+                if (f.kept_since_ms != null) f.terminateWith(.{ .kind = .network });
             }
-            // Removes it from `live`.
-            f.terminateWith(.{ .kind = .network });
         }
-        if (self.live.items.len != 0) log.warn("{d} fetches outlived their agent", .{self.live.items.len});
-        for (self.live.items) |f| f.unwatch();
+        if (self.live.len != 0) log.warn("{d} fetches outlived their agent", .{self.live.len});
+        var node = self.live.first();
+        while (node) |its| : (node = its.next) ofLive(its).unwatch();
         // A relayed body nobody read to its end: the writer stops, and its
         // readers' body fails.
         for (self.relay_readers.items) |reader| {
@@ -1703,7 +1797,6 @@ pub const AgentFetches = struct {
         self.scheduler.deinit();
         // Last: from here on another thread may have them.
         if (leaving.items.len != 0) LeftFetches.leave(leaving.items[0].job.request.network.?, self.leaves.?.browser, leaving.items);
-        self.live.deinit(self.allocator);
     }
 
     /// A worker's agent ends: its kept fetches that go on without it, in the
@@ -1711,8 +1804,9 @@ pub const AgentFetches = struct {
     /// Out of memory they end with it.
     fn partFromKept(self: *AgentFetches, leaving: *std.ArrayListUnmanaged(*AsyncFetch)) void {
         if (self.leaves == null) return;
-        leaving.ensureTotalCapacity(self.allocator, self.live.items.len) catch return;
-        for (self.live.items) |f| if (f.outlivesAgent()) leaving.appendAssumeCapacity(f);
+        leaving.ensureTotalCapacity(self.allocator, self.live.len) catch return;
+        var node = self.live.first();
+        while (node) |its| : (node = its.next) if (ofLive(its).outlivesAgent()) leaving.appendAssumeCapacity(ofLive(its));
         for (leaving.items) |f| {
             self.forget(f);
             if (f.race.network) |side| self.forget(side);
@@ -1720,8 +1814,141 @@ pub const AgentFetches = struct {
         }
     }
 
+    fn ofLive(node: *WalkedList.Node) *AsyncFetch {
+        return @fieldParentPtr("in_live", node);
+    }
+
+    fn ofNext(node: *WalkedList.Node) *AsyncFetch {
+        return @fieldParentPtr("in_next", node);
+    }
+
+    fn ofAsked(node: *WalkedList.Node) *AsyncFetch {
+        return @fieldParentPtr("in_asked", node);
+    }
+
+    /// The agent's oldest fetch.
+    pub fn oldest(self: *const AgentFetches) ?*AsyncFetch {
+        return ofLive(self.live.first() orelse return null);
+    }
+
+    /// Its youngest.
+    pub fn newest(self: *const AgentFetches) ?*AsyncFetch {
+        return ofLive(self.live.list.last orelse return null);
+    }
+
+    /// `f` is the agent's, its last.
+    fn take(self: *AgentFetches, f: *AsyncFetch) void {
+        self.last += 1;
+        f.number = self.last;
+        self.live.append(&f.in_live);
+        self.stir(f);
+    }
+
+    /// `f` is in no list of the agent's any more, if it was in any.
     fn forget(self: *AgentFetches, f: *AsyncFetch) void {
-        if (std.mem.indexOfScalar(*AsyncFetch, self.live.items, f)) |i| _ = self.live.orderedRemove(i);
+        if (f.number == 0) return;
+        f.number = 0;
+        self.live.remove(&f.in_live);
+        self.leaveNext(f);
+        if (f.is_asked) self.asked.remove(&f.in_asked);
+        f.is_asked = false;
+    }
+
+    /// Something has happened to `f`: the turn finds out what follows from it. Whatever changes
+    /// what `AsyncFetch.deliverable`, `over` or `asksEachTurn` say, or whether its client is
+    /// there, calls it: nobody goes through the others to find it.
+    pub fn stir(self: *AgentFetches, f: *AsyncFetch) void {
+        if (f.next == .look or f.number == 0) return;
+        self.leaveNext(f);
+        f.next = .look;
+        self.stirred.append(&f.in_next);
+    }
+
+    fn leaveNext(self: *AgentFetches, f: *AsyncFetch) void {
+        (switch (f.next) {
+            .nothing => return,
+            .look => &self.stirred,
+            .deliver => &self.deliverable,
+            .finish => &self.over,
+        }).remove(&f.in_next);
+        f.next = .nothing;
+    }
+
+    /// `f` takes its place in `asked` among those that began before and after it. (As a rule it is
+    /// the last.)
+    fn ask(self: *AgentFetches, f: *AsyncFetch) void {
+        f.is_asked = true;
+        var before = self.asked.list.last;
+        while (before) |node| : (before = node.prev) {
+            self.look();
+            if (ofAsked(node).number < f.number) break;
+        }
+        self.asked.insertBehind(before, &f.in_asked);
+    }
+
+    /// `f` has `what` before it: in the order that the fetches began, whatever order their answers
+    /// came in. (Many may come at once: each is not to look for its place among them.)
+    fn putNext(self: *AgentFetches, list: *WalkedList, what: AsyncFetch.Next, f: *AsyncFetch) void {
+        self.look();
+        f.next = what;
+        if (list.list.last) |last| if (beganBefore(&f.in_next, last)) {
+            list.is_mixed = true;
+        };
+        list.append(&f.in_next);
+    }
+
+    fn beganBefore(a: *WalkedList.Node, b: *WalkedList.Node) bool {
+        return ofNext(a).number < ofNext(b).number;
+    }
+
+    /// What follows for each that something has happened to. Whether a client had gone.
+    fn placeStirred(self: *AgentFetches) bool {
+        var changed = false;
+        while (self.stirred.first()) |node| {
+            const f = ofNext(node);
+            self.look();
+            self.leaveNext(f);
+            if (self.endWithoutClient(f)) {
+                changed = true;
+                continue;
+            }
+            if (f.over()) {
+                self.putNext(&self.over, .finish, f);
+                continue;
+            }
+            if (f.asksEachTurn()) {
+                if (!f.is_asked) self.ask(f);
+            } else if (f.is_asked) {
+                self.asked.remove(&f.in_asked);
+                f.is_asked = false;
+            }
+            if (f.deliverable()) self.putNext(&self.deliverable, .deliver, f);
+        }
+        return changed;
+    }
+
+    /// Whether `f`'s client had gone, and was told so: the fetch has ended, or goes on for
+    /// nobody (`AsyncFetch.keep`).
+    fn endWithoutClient(self: *AgentFetches, f: *AsyncFetch) bool {
+        _ = self;
+        const client = f.client;
+        if (!f.hasLostClient()) return false;
+        if (f.outlivesClient()) {
+            f.keep(platform.monotonicMillis());
+        } else {
+            // Its client is gone: nothing is reported for it.
+            f.reporting = false;
+            f.terminateWith(.{ .kind = .network });
+        }
+        client.gone(client.context);
+        return true;
+    }
+
+    /// Whether `f` was kept for its agent's limit: it ends, and no one hears.
+    fn endKeptTooLong(self: *AgentFetches, f: *AsyncFetch, now: i64) bool {
+        if (now - f.kept_since_ms.? < self.kept_limit_ms) return false;
+        f.terminateWith(.{ .kind = .network });
+        return true;
     }
 
     /// What ended workers have left since this window agent last looked is its
@@ -1752,7 +1979,6 @@ pub const AgentFetches = struct {
     }
 
     fn takeUp(self: *AgentFetches, f: *AsyncFetch) (Allocator.Error || NetworkError)!void {
-        try self.live.ensureUnusedCapacity(self.allocator, 2);
         var jobs: [2]*NetworkScheduler.Job = undefined;
         var count: usize = 0;
         for ([_]?*AsyncFetch{ f, f.race.network }) |one| {
@@ -1761,8 +1987,8 @@ pub const AgentFetches = struct {
         }
         try self.scheduler.join(jobs[0..count]);
         if (f.service_worker_call) |call| call.watch(&self.scheduler.waker);
-        self.live.appendAssumeCapacity(f);
-        if (f.race.network) |side| self.live.appendAssumeCapacity(side);
+        self.take(f);
+        if (f.race.network) |side| self.take(side);
     }
 
     /// A pipe of this agent fed from `relay` - a request body another thread
@@ -1838,12 +2064,14 @@ pub const AgentFetches = struct {
     /// answer, or with no network needed - is handed to its client, and each
     /// that is over tells its client so. Returns whether anything happened.
     pub fn pump(self: *AgentFetches) bool {
-        self.stirred = self.pumpOnce();
-        return self.stirred;
+        self.moved = self.pumpOnce();
+        return self.moved;
     }
 
     fn pumpOnce(self: *AgentFetches) bool {
-        var progressed = self.sweep();
+        // Fetches whose client has gone end first.
+        var progressed = self.askOwners();
+        if (self.placeStirred()) progressed = true;
 
         // What workers have left as they ended, before the news of it.
         if (self.left.waiting.load(.acquire) != 0) {
@@ -1851,6 +2079,7 @@ pub const AgentFetches = struct {
             if (self.takeUpLeft()) progressed = true;
         }
         if (self.scheduler.pump()) progressed = true;
+        if (self.placeStirred()) progressed = true;
 
         // Service workers answer from their own threads: each fetch waiting
         // on one asks its call, and each response body coming from one takes
@@ -1858,22 +2087,27 @@ pub const AgentFetches = struct {
         // pumped: an answer and what is written wake the loop (`scheduler.
         // waker`), and for what tells nobody the loop turns by itself
         // (`sleepBoundMs`).
-        // The clock the `.http_cache` step's bounds run on: read once a
-        // turn, and only while a fetch waits there.
-        var now_ms: ?i64 = null;
-        var i: usize = 0;
-        while (i < self.live.items.len) : (i += 1) {
-            const f = self.live.items[i];
-            if (f.askServiceWorker()) progressed = true;
-            if (f.drainRelay()) progressed = true;
-            if (f.pumpUpload()) progressed = true;
-            if (f.awaitRequestBody()) progressed = true;
-            if (f.awaitDocumentResource()) progressed = true;
-            if (f.awaitOpaqueResponse()) progressed = true;
-            if (f.awaiting_http_cache) {
-                const now = now_ms orelse platform.monotonicMillis();
-                now_ms = now;
-                if (f.awaitHttpCache(now)) progressed = true;
+        if (self.asked.len != 0) {
+            // The clock that the `.http_cache` step's bounds and a kept fetch's time run on: read
+            // once a turn, and only while a fetch waits there.
+            const now = platform.monotonicMillis();
+            var walk: WalkedList.Walk = undefined;
+            self.asked.begin(&walk);
+            defer walk.end();
+            while (walk.next()) |node| {
+                const f = ofAsked(node);
+                self.look();
+                if (f.kept_since_ms != null and self.endKeptTooLong(f, now)) {
+                    progressed = true;
+                    continue;
+                }
+                if (f.askServiceWorker()) progressed = true;
+                if (f.drainRelay()) progressed = true;
+                if (f.pumpUpload()) progressed = true;
+                if (f.awaitRequestBody()) progressed = true;
+                if (f.awaitDocumentResource()) progressed = true;
+                if (f.awaitOpaqueResponse()) progressed = true;
+                if (f.awaiting_http_cache and f.awaitHttpCache(now)) progressed = true;
             }
         }
         // Request bodies other threads write for this agent's service
@@ -1883,7 +2117,10 @@ pub const AgentFetches = struct {
         // One at a time, from the front afresh: a client may start or
         // terminate fetches from its callbacks.
         while (true) {
-            if (self.nextDeliverable()) |f| {
+            if (self.placeStirred()) progressed = true;
+            if (self.deliverable.firstInOrder(beganBefore)) |node| {
+                const f = ofNext(node);
+                self.look();
                 var outcome = f.outcome.?;
                 f.outcome = null;
                 if (f.collect) outcome = AsyncFetch.settleCollected(outcome);
@@ -1891,11 +2128,14 @@ pub const AgentFetches = struct {
                 f.job.keepForDocument(&outcome);
                 f.delivered = true;
                 // If it is over already, the next round tells the client so.
+                self.stir(f);
                 f.client.done(f.client.context, outcome);
                 progressed = true;
                 continue;
             }
-            if (self.nextOver()) |f| {
+            if (self.over.firstInOrder(beganBefore)) |node| {
+                const f = ofNext(node);
+                self.look();
                 const client = f.client;
                 f.destroy();
                 if (client.finished) |finished| finished(client.context);
@@ -1904,7 +2144,48 @@ pub const AgentFetches = struct {
             }
             break;
         }
+        self.missesNone();
         return progressed;
+    }
+
+    /// Whether every fetch is to be asked for its client now (`owners`).
+    fn asksOwners(self: *const AgentFetches) bool {
+        const owners = self.owners orelse return true;
+        return owners.load(.monotonic) != self.owners_seen;
+    }
+
+    /// Every fetch is asked for its client, once a document or a realm may have ended. Whether one
+    /// had gone.
+    fn askOwners(self: *AgentFetches) bool {
+        if (!self.asksOwners()) return false;
+        if (self.owners) |owners| self.owners_seen = owners.load(.monotonic);
+        return self.sweep();
+    }
+
+    /// Debug builds, the unit tests' and the bug-finding runner's: no fetch has anything to be done that it is in no list for.
+    /// Nothing else would find it: it would stay open for ever.
+    fn missesNone(self: *AgentFetches) void {
+        if (comptime builtin.mode != .debug) return;
+        self.checked +%= 1;
+        // (Of very many each turn would cost what the lists are there to save.)
+        if (self.live.len > 256 and self.checked % 64 != 0) return;
+        var node = self.live.first();
+        while (node) |its| : (node = its.next) {
+            const f = ofLive(its);
+            if (f.next != .nothing) continue;
+            const what: []const u8 = if (f.deliverable())
+                "its outcome was not delivered"
+            else if (f.over())
+                "it is over"
+            else if (f.asksEachTurn() != f.is_asked)
+                "it is not asked"
+            else if (!self.asksOwners() and f.hasLostClient())
+                "its client has gone and did not say so"
+            else
+                continue;
+            log.err("a fetch would have been forgotten: {s} ({s}, {s})", .{ what, @tagName(f.job.request.destination), f.job.request.currentUrl() });
+            invariant.fail(@src(), "a fetch is in no list of its agent's");
+        }
     }
 
     /// Fetch §2.4, the fetch group of the Window `global` is terminated,
@@ -1933,29 +2214,23 @@ pub const AgentFetches = struct {
     /// terminated or kept.
     pub fn terminateGroup(self: *AgentFetches, global: *const anyopaque) bool {
         var changed = false;
-        var now_ms: ?i64 = null;
-        var i: usize = 0;
-        while (i < self.live.items.len) {
-            const f = self.live.items[i];
+        var walk: WalkedList.Walk = undefined;
+        self.live.begin(&walk);
+        defer walk.end();
+        while (walk.next()) |node| {
+            const f = ofLive(node);
             // A race's network side is its raced fetch's to end (`destroy`
             // ends the race): terminated here, the raced fetch would keep
             // pointing at it.
-            if (f.kept_since_ms != null or f.race_owner != null or !f.belongsTo(global)) {
-                i += 1;
-                continue;
-            }
+            if (f.kept_since_ms != null or f.race_owner != null or !f.belongsTo(global)) continue;
             const client = f.client;
             changed = true;
             if (f.outlivesClient()) {
-                const now = now_ms orelse platform.monotonicMillis();
-                now_ms = now;
-                f.keep(now);
-                client.gone(client.context);
-                // Still in `live`, kept: the check above passes it by.
-                continue;
+                f.keep(platform.monotonicMillis());
+            } else {
+                f.reporting = false;
+                f.terminateWith(.{ .kind = .network });
             }
-            f.reporting = false;
-            f.terminateWith(.{ .kind = .network });
             client.gone(client.context);
         }
         return changed;
@@ -1963,7 +2238,8 @@ pub const AgentFetches = struct {
 
     /// Terminate every fetch whose client is gone, and tell each client so -
     /// Fetch's "terminate a fetch group" for every group whose document went
-    /// away. `pump` does this at the start of each turn; teardown can call it
+    /// away. `pump` does this at the start of a turn, once one may have
+    /// (`owners`); teardown can call it
     /// directly, right after a realm ends, so the fetches it left release
     /// what they hold - a promise, and through it the realm - at once rather
     /// than on the next turn. Returns whether any fetch was terminated or
@@ -1976,40 +2252,20 @@ pub const AgentFetches = struct {
     /// it has been kept for `kept_limit_ms`, when it is terminated.
     pub fn sweep(self: *AgentFetches) bool {
         var changed = false;
-        var now_ms: ?i64 = null;
-        var i: usize = 0;
-        while (i < self.live.items.len) {
-            const f = self.live.items[i];
-            if (f.kept_since_ms) |since| {
-                const now = now_ms orelse platform.monotonicMillis();
-                now_ms = now;
-                if (now - since < self.kept_limit_ms) {
-                    i += 1;
-                    continue;
-                }
-                // Kept too long: it ends, and no one hears.
-                f.terminateWith(.{ .kind = .network });
+        var walk: WalkedList.Walk = undefined;
+        self.live.begin(&walk);
+        defer walk.end();
+        while (walk.next()) |node| {
+            self.look();
+            const f = ofLive(node);
+            if (f.kept_since_ms != null) {
+                if (self.endKeptTooLong(f, platform.monotonicMillis())) changed = true;
+            } else if (f.over() and f.client.finished == null) {
+                // Its client's end was its body's too, and has nobody to tell. (An agent that ends has
+                // no turn after this.)
+                f.destroy();
                 changed = true;
-                continue;
-            }
-            if (f.client.alive(f.client.context)) {
-                i += 1;
-                continue;
-            }
-            const client = f.client;
-            changed = true;
-            if (f.outlivesClient()) {
-                const now = now_ms orelse platform.monotonicMillis();
-                now_ms = now;
-                f.keep(now);
-                client.gone(client.context);
-                // Still in `live`, wherever the client's gone left it.
-                continue;
-            }
-            // Its client is gone: nothing is reported for it.
-            f.reporting = false;
-            f.terminateWith(.{ .kind = .network });
-            client.gone(client.context);
+            } else if (self.endWithoutClient(f)) changed = true;
         }
         return changed;
     }
@@ -2037,9 +2293,8 @@ pub const AgentFetches = struct {
     /// an ended worker has left to it.
     pub fn hasToBeSent(self: *const AgentFetches) bool {
         if (self.left.waiting.load(.acquire) != 0) return true;
-        for (self.live.items) |f| {
-            if (f.isToBeSent()) return true;
-        }
+        var node = self.live.first();
+        while (node) |its| : (node = its.next) if (ofLive(its).isToBeSent()) return true;
         return false;
     }
 
@@ -2067,28 +2322,15 @@ pub const AgentFetches = struct {
     /// fetch/api/basic/stream-response.any.js [worker] crashed in
     /// Performance.performanceOfRealm).
     pub fn stopReporting(self: *AgentFetches) void {
-        for (self.live.items) |f| f.reporting = false;
-    }
-
-    fn nextDeliverable(self: *const AgentFetches) ?*AsyncFetch {
-        for (self.live.items) |f| {
-            if (f.deliverable()) return f;
-        }
-        return null;
-    }
-
-    fn nextOver(self: *const AgentFetches) ?*AsyncFetch {
-        for (self.live.items) |f| {
-            if (f.over()) return f;
-        }
-        return null;
+        var node = self.live.first();
+        while (node) |its| : (node = its.next) ofLive(its).reporting = false;
     }
 
     /// The agent's fetches that have not ended. While there are any, its
     /// event loop has work: it must keep turning, though it may sleep between
     /// two turns (`sleepBoundMs`).
     pub fn inFlight(self: *const AgentFetches) usize {
-        return self.live.items.len + self.relay_readers.items.len + self.left.waiting.load(.acquire);
+        return self.live.len + self.relay_readers.items.len + self.left.waiting.load(.acquire);
     }
 
     /// How long the agent's event loop may sleep for its fetches' sake: null,
@@ -2110,16 +2352,34 @@ pub const AgentFetches = struct {
     /// every ticker does. The browsers sleep: their network threads wait in
     /// the system's call for all sockets, and post what comes.
     pub fn sleepBoundMs(self: *const AgentFetches) ?u64 {
-        if (self.stirred) return 1;
+        if (self.moved or self.deliverable.len != 0 or self.over.len != 0) return 1;
+        if (self.live.len != 0 and self.owners != null and self.asksOwners()) return 1;
         var bound: ?u64 = if (self.scheduler.leftNewsBehind()) ask_again_ms else null;
-        for (self.live.items) |f| {
-            if (f.awaiting_http_cache or f.deliverable() or f.over()) return 1;
-            if (f.awaiting_opaque_response and f.job.waitsForParsePlace()) bound = @min(bound orelse ask_again_ms, ask_again_ms);
-            const since = f.kept_since_ms orelse continue;
-            const left: u64 = @intCast(@max(since +| self.kept_limit_ms -| platform.monotonicMillis(), 0));
-            bound = @min(bound orelse left, left);
+        // Those that something has happened to since the last turn: as a rule they have just begun.
+        var node = self.stirred.first();
+        while (node) |its| : (node = its.next) {
+            const f = ofNext(its);
+            if (f.deliverable() or f.over() or f.hasLostClient()) return 1;
+            bound = self.sooner(f, bound) orelse continue;
+            if (bound == 1) return bound;
+        }
+        node = self.asked.first();
+        while (node) |its| : (node = its.next) {
+            bound = self.sooner(ofAsked(its), bound) orelse continue;
+            if (bound == 1) return bound;
         }
         return bound;
+    }
+
+    /// `bound`, or what `f` waits for if that has to be asked for sooner.
+    fn sooner(self: *const AgentFetches, f: *const AsyncFetch, bound: ?u64) ?u64 {
+        self.look();
+        if (f.awaiting_http_cache) return 1;
+        var its = bound;
+        if (f.awaiting_opaque_response and f.job.waitsForParsePlace()) its = @min(its orelse ask_again_ms, ask_again_ms);
+        const since = f.kept_since_ms orelse return its;
+        const left: u64 = @intCast(@max(since +| self.kept_limit_ms -| platform.monotonicMillis(), 0));
+        return @min(its orelse left, left);
     }
 
     /// A frame at 60 Hz.

@@ -13,7 +13,7 @@ const Allocator = std.mem.Allocator;
 /// Eight functions of one type, private but for the first, each with a call of another;
 /// a variable that they share, a constant without a name, one that names a block of a
 /// function, and a second name for one of the functions.
-const Sample = struct {
+pub const Sample = struct {
     /// Whom each function calls.
     calls: [8]u3 = .{ 1, 2, 3, 4, 5, 6, 7, 0 },
     state: i32 = 7,
@@ -31,7 +31,7 @@ const Sample = struct {
     /// What the file says of its source.
     source: []const u8 = "sample",
 
-    fn text(self: Sample, arena: Allocator) ![]const u8 {
+    pub fn text(self: Sample, arena: Allocator) ![]const u8 {
         var b: Builder = try .init(.{ .allocator = arena, .name = self.source, .target = &builtin.target });
         const kind = try b.fnType(.i32, &.{.i32}, .normal);
         var functions: [8]Builder.Function.Index = undefined;
@@ -95,7 +95,7 @@ fn bytesOf(b: *Builder, arena: Allocator) ![]const u8 {
 
 /// A file with nearly every kind of record that Zig writes for a program of Crane's: two
 /// functions that use them, with debug information.
-fn everything(arena: Allocator) ![]const u8 {
+pub fn everything(arena: Allocator) ![]const u8 {
     var b: Builder = try .init(.{ .allocator = arena, .name = "everything", .target = &builtin.target, .strip = false });
     var assembly: std.Io.Writer.Allocating = .init(arena);
     try assembly.writer.writeAll(".globl nothing_of_ours\n");
@@ -173,6 +173,8 @@ fn everything(arena: Allocator) ![]const u8 {
     const version = try b.metadataTuple(&.{ try b.metadataConstant(try b.intConst(.i32, 2)), (try b.metadataString("Debug Info Version")).toMetadata(), try b.metadataConstant(try b.intConst(.i32, 3)) });
     try b.addNamedMetadata(try b.string("llvm.module.flags"), &.{version});
 
+    // One that was copied into both.
+    const copied = try b.debugSubprogram(file, try b.metadataString("copied"), try b.metadataString("everything.copied"), 90, 90, try b.debugSubroutineType(try b.metadataTuple(&.{int})), .{ .di_flags = .{}, .sp_flags = .{ .Definition = true } }, unit);
     for (functions, 0..) |f, i| {
         const line: u32 = @intCast(10 * i + 1);
         const subprogram = try b.debugSubprogram(file, try b.metadataString(if (i == 0) "first" else "second__func_77"), try b.metadataString(if (i == 0) "first" else "everything.second__func_77"), line, line, try b.debugSubroutineType(try b.metadataTuple(&.{ int, int })), .{ .di_flags = .{ .StaticMember = true }, .sp_flags = .{ .Definition = true } }, unit);
@@ -220,12 +222,17 @@ fn everything(arena: Allocator) ![]const u8 {
         _ = try wip.brCond(try wip.fcmp(.normal, .olt, try wip.un(.fneg, half, ""), try b.doubleValue(1.5), ""), round, done, .then_likely);
 
         wip.cursor = .{ .block = cold };
+        // In a block of the function.
+        const inner = try b.debugLexicalBlock(try b.debugLexicalBlock(subprogram, file, line + 5, 7), file, line + 6, 9);
+        wip.debug_location = .{ .location = .{ .line = line + 6, .column = 11, .scope = inner.toOptional(), .inlined_at = .none } };
+        _ = try wip.callIntrinsic(.normal, .none, .@"dbg.value", &.{}, &.{ (try wip.debugValue(try b.intValue(.i32, 43))).toValue(), local, expression.toValue() }, "");
         _ = try wip.call(.normal, .default, .none, nothing_back, clean.toValue(&b), &.{}, "");
         _ = try wip.@"unreachable"();
 
         wip.cursor = .{ .block = done };
         const last = try wip.phi(.i32, "");
         last.finish(&.{ chosen, lane }, &.{ round, again }, &wip);
+        wip.debug_location = .{ .location = .{ .line = 91, .column = 5, .scope = copied.toOptional(), .inlined_at = (try b.debugLocation(line + 7, 13, inner, null)).toOptional() } };
         const both = try wip.insertValue(try b.poisonValue(pair), last.toValue(), &.{0}, "");
         _ = try wip.callAsm(.none, nothing_back, .{ .sideeffect = true }, try b.string("nop"), try b.string("~{memory}"), &.{}, "");
         const printed = try wip.call(.fast, .default, attributes, many, print.toValue(&b), &.{ words.toValue(&b), try wip.extractValue(both, &.{0}, ""), of_thread.toValue(&b) }, "");
