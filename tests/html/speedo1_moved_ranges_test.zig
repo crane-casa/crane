@@ -5,7 +5,8 @@
 //! stays where it is, by these rules and by the DOM's own steps for a removal and an insertion. The move wrote both ends of every
 //! live range of the document again, each with a call into the engine, and that for every node that a command moves: a page that
 //! had made 8,000 ranges and dropped them, as an editor does that makes one at each key, joined two paragraphs in 2.4 ms and not in
-//! 0.4 until the next collection.
+//! 0.4 until the next collection. And a step of the DOM, a node that comes or goes or a text that changes, looked at every range for an end in nodes where
+//! none ever was (dom/mutation.zig noRangeIn).
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
@@ -53,11 +54,70 @@ fn othersAreLeftAlone() !void {
         std.debug.print("one join of two paragraphs wrote the ends of {d} ranges again\n", .{counts.ranges_rewritten});
         return error.OtherRangesRewritten;
     }
+    // Nor is one of them asked where it starts and ends: each step goes by it.
+    if (counts.live_visits > 100) {
+        std.debug.print("one join of two paragraphs asked {d} ranges\n", .{counts.live_visits});
+        return error.OtherRangesAsked;
+    }
     try expect(page, "String(kept.every((r, i) => i === 1000 ? r.startContainer.data === 'baz' && r.startOffset === 1 : r.startContainer === (i % 2 ? document.body : beside.firstChild) && r.startOffset === i % 3))", "true");
 }
 
 test "a command that joins two paragraphs writes to no range beside them" {
     try helpers.onFreshThread(othersAreLeftAlone);
+}
+
+/// What a page does to nodes in which no range ever started or ended, each once.
+const elsewhere = [_][]const u8{
+    "one.appendChild(two.firstChild)",
+    "one.insertBefore(two.firstChild, one.firstChild)",
+    "one.replaceChild(two.firstChild, one.firstChild)",
+    "one.append(document.createElement('b'), 'text')",
+    "one.firstChild.remove()",
+    "two.remove()",
+    "two.replaceWith(one.firstChild)",
+    "two.replaceChildren()",
+    "two.replaceChildren(...one.childNodes)",
+    "two.textContent = 'other'",
+    "two.innerHTML = '<i>other</i>'",
+    "one.firstChild.data = 'other'",
+    "one.firstChild.appendData('other')",
+    "one.firstChild.deleteData(0, 1)",
+    "one.firstChild.insertData(1, 'x')",
+    "one.firstChild.splitText(1)",
+    "one.firstChild.splitText(1), one.normalize()",
+    "place.insertAdjacentHTML('beforeend', '<p>new <b>one</b></p>')",
+    "document.adoptNode(two)",
+    "const fragment = document.createDocumentFragment(); fragment.append(...two.childNodes); one.append(fragment)",
+};
+
+fn whereNoRangeIs() !void {
+    const page = try Page.open();
+    defer page.close();
+    try expect(page,
+        \\document.body.innerHTML = '<p id=beside>beside</p><div id=around></div>';
+        \\globalThis.kept = Array.from({ length: 1000 }, (_, i) => { const r = document.createRange(); r.setStart(i % 2 ? beside : beside.firstChild, i % 2); return r; });
+        \\globalThis.ready = () => {
+        \\  around.innerHTML = '<div id=place><p id=one>one <b>foo</b> <i>two</i></p><p id=two><span>bar</span> three</p></div>';
+        \\};
+        \\'made'
+    , "made");
+    var wrong: usize = 0;
+    for (elsewhere) |line| {
+        try page.run("ready()");
+        var counts: dom.work_counts.Counts = .{};
+        const counting = dom.work_counts.overrideForTest(&counts);
+        defer counting.restore();
+        try page.run(line);
+        if (counts.live_visits == 0) continue;
+        std.debug.print("{s}: looked at {d} ranges\n", .{ line, counts.live_visits });
+        wrong += 1;
+    }
+    if (wrong != 0) return error.RangesAskedForNothing;
+    try expect(page, "String(kept.every((r, i) => r.startContainer === (i % 2 ? beside : beside.firstChild) && r.startOffset === i % 2))", "true");
+}
+
+test "a change of nodes in which no range ever was looks at no range" {
+    try helpers.onFreshThread(whereNoRangeIs);
 }
 
 /// Every command of the draft that changes a page, and what a key does: each has two paragraphs with a selection from the first into
