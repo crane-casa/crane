@@ -15,7 +15,8 @@ const testing = std.testing;
 const protocol = @import("engine");
 const rounds_lib = @import("handle_rounds.zig");
 const collect_now = @import("collect_now.zig");
-const ffi = @import("v8").ffi;
+const v8 = @import("v8");
+const ffi = v8.ffi;
 
 const Page = rounds_lib.Page;
 
@@ -96,6 +97,22 @@ test "whatever a page drops of a stream goes, wherever it stands" {
         if (!try collect_now.expectCollectedLater(&page, case[0], source, 200 * 3)) held = true;
     }
     if (held) return error.HeldForGood;
+}
+
+test "a pipe through a decoder makes the six objects that a page can reach" {
+    var page: Page = undefined;
+    try open(&page, "https://sites2-parts-objects.test");
+    defer close(&page);
+    const cache: *v8.WrapperCache = @ptrCast(@alignCast(page.realm.getV8WrapperCacheStorage() orelse return error.NoCache));
+    for (0..2) |_| {
+        const before = cache.size();
+        try rounds_lib.expectEval(page.realm, "kept.r = body('ab').pipeThrough(new TextDecoderStream()).getReader(); (async () => { while (!(await kept.r.read()).done); log.push('end'); })(); 'ok'", "ok");
+        // The Response, its body's stream, the decoder, `readable`, `writable`, which pipeThrough() reads off it, and the reader.
+        try testing.expectEqual(before + 6, cache.size());
+        try turns(&page);
+        try rounds_lib.expectEval(page.realm, "log.splice(0).join()", "end");
+        try testing.expectEqual(before + 6, cache.size());
+    }
 }
 
 test "a pipe that nobody holds goes in a young collection" {

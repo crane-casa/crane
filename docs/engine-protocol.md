@@ -506,6 +506,20 @@ entered per call.
   read during creation for its window operations, and it is made and left as
   a frame's is. A realm's end never ends an auxiliary realm: a popup's realm
   ends only when its own navigable is destroyed or its Browser ends.
+- **A realm that waits:** with `WindowRealmOptions.waits` the engine may leave
+  its half of a Window realm - V8's context, the global and what stands on it -
+  until something asks for it: most of what a document costs before a script
+  runs in it (GitHub #1981). The realm has its Window and its document, and
+  every operation that needs the engine's half has it made, whoever calls it:
+  no list says who may. The operations that end something make nothing. An
+  edge (`traceChildChecked`) between two objects of such a realm waits with
+  it: no object of it has a wrapper, so no collector could free one.
+  `Context.hasEngine` is true, and `Context.waitsForEngine` tells the host
+  that no script has run there, no listener is a script's and no value: it can
+  keep a node by its count alone (`node_holds.StepsHold`) and fire an event
+  without entering the realm (`runStepsOf`). The first document of a tab that
+  the program itself opens is made so (src/browser/Context.zig). V8:
+  waiting_realm.zig. An engine that makes the realm at once is as right.
 - **Browser:** `WindowRealmOptions.browser_scope` is the realm's Browser
   (runtime.BrowserScope); the engine records it as the realm's
   `ContextData.browser_scope` before `create_global_object`, so the Window

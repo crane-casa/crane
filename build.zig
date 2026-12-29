@@ -1131,7 +1131,6 @@ fn checkOneTargetPerCompile(b: *std.Build, graph: *ModuleGraph, check: *std.Buil
 /// Fail `check` for each library that has many C files compiled one by one, each of
 /// which reads the same headers again (kit_build.zig `inUnits`).
 fn checkCFilesInUnits(b: *std.Build, compile: *std.Build.Step.Compile, check: *std.Build.Step) void {
-    if (!kit_build.hasUnits(compile.root_module.optimize orelse .debug)) return;
     var count: usize = 0;
     for (compile.root_module.link_objects.items) |object| switch (object) {
         .c_source_files => |files| if (files.root != .generated) {
@@ -1533,6 +1532,24 @@ fn compileInParts(b: *std.Build, graph: *ModuleGraph, engine: *const engine_buil
     if (waiting.items.len > 0) check.dependOn(&b.addFail(b.fmt("these programs have the path of the engine's startup data in their code, and are compiled again whenever its bytes change (src/runtime/engine_startup_of_tests.zig):{s}", .{waiting.items})).step);
 }
 
+/// Has every release that LLVM makes at its compile and not at its link - the library, a
+/// counting console - analysed and optimized by processes of their own too: they have the
+/// modules of those that `addProgram` makes so, whose functions of `callconv(hot)` are left to
+/// LLVM (`ModuleConfig.copied_by_llvm`). Read when `compileInParts` is, for its reasons.
+fn compileReleasesApart(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, copied: *const std.AutoHashMapUnmanaged(*std.Build.Module, void), releases: *const program_in_parts.Programs) void {
+    var programs: std.ArrayList(*std.Build.Step.Compile) = .empty;
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    for (b.graph.generated_files.items) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        const program = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = program.root_module;
+        if (program.generated_bin == .none or !engine.isLinkedInto(root)) continue;
+        if (copied.contains(graph.moduleAt(root, "src/base/invariant.zig") orelse continue)) programs.append(b.allocator, program) catch @panic("OOM");
+    }
+    var made: program_in_parts.Programs = .{ .b = b, .graph = graph, .tool = releases.tool, .parts = 1, .analysis_memory = releases.analysis_memory, .llvm_memory = releases.llvm_memory };
+    for (programs.items) |program| _ = made.make(program);
+}
+
 /// Whether LLVM makes the code of `program`, a Debug one with the whole browser in it.
 fn isDebugThroughLlvm(graph: *ModuleGraph, engine: *const engine_build.Engine, program: *std.Build.Step.Compile) bool {
     const root = program.root_module;
@@ -1548,7 +1565,7 @@ fn isDebugOfLlvm(graph: *ModuleGraph, program: *std.Build.Step.Compile) bool {
 }
 
 /// Fails `check` with the names of the Debug programs and libraries that LLVM still makes in
-/// one piece. `compileInParts` has them from the list of who writes each file; this finds them
+/// one piece, and with those of the releases that are analysed and optimized by one process. `compileInParts` has them from the list of who writes each file; this finds them
 /// by what each step waits for and each module links. The tests' library was whole for a day
 /// and nobody saw it: nothing but its memory says so.
 fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath, check: *std.Build.Step) void {
@@ -1556,6 +1573,7 @@ fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_bu
     // steps: it is small.
     const makers = startupDataMakers(b, startup_inputs);
     var whole: std.ArrayList(u8) = .empty;
+    var together: std.ArrayList(u8) = .empty;
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
     for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
@@ -1564,20 +1582,30 @@ fn checkNoneIsWhole(b: *std.Build, graph: *ModuleGraph, engine: *const engine_bu
         stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
         const program = step.cast(std.Build.Step.Compile) orelse continue;
         appendLinked(b, graph, program.root_module, &stack);
-        if (makers.contains(step) or !isDebugThroughLlvm(graph, engine, program)) continue;
-        whole.print(b.allocator, "\n  {s} ({s})", .{ program.name, moduleRootName(b, program.root_module) }) catch @panic("OOM");
+        if (makers.contains(step)) continue;
+        const list = if (isDebugThroughLlvm(graph, engine, program)) &whole else if (isReleaseBeforeItsLink(graph, program)) &together else continue;
+        list.print(b.allocator, "\n  {s} ({s})", .{ program.name, moduleRootName(b, program.root_module) }) catch @panic("OOM");
     }
     if (whole.items.len > 0) check.dependOn(&b.addFail(b.fmt("LLVM makes the code of these Debug programs and libraries, with the browser in them, in one piece (build.zig, compileInParts):{s}", .{whole.items})).step);
+    if (together.items.len > 0) check.dependOn(&b.addFail(b.fmt("the analysis of these releases and LLVM's first optimization of them are one process, which holds the memory of both and copies every function of `callconv(hot)` itself (build.zig, addProgram):{s}", .{together.items})).step);
+}
+
+/// Whether `program` is a release with the whole browser in it whose code goes on to an optimizer
+/// at its link (`addProgram`), and the compiler has LLVM optimize it before that.
+fn isReleaseBeforeItsLink(graph: *ModuleGraph, program: *std.Build.Step.Compile) bool {
+    return program.generated_llvm_bc != .none and (program.root_module.optimize orelse .debug) != .debug and
+        graph.moduleAt(program.root_module, "src/dom/root.zig") != null;
 }
 
 /// What each program with the whole browser in it may hold in memory while it is made
 /// (GitHub #1815). The build runs such steps beside each other only where the machine's
 /// memory, or that of `--maxrss`, holds both, and prints an error with both figures when
 /// one took more than it says. The figures are the most that was seen of each kind on
-/// any system in December 2026 and a fifth more. The steps of a program in parts say
-/// theirs where they are made (`compileInParts`). The step that optimizes a release at
-/// its link says none: it takes 18 to 56 GB, as the machine's cores work beside each other
-/// and as the counted profile fits, and runs when the others are over.
+/// any system in December 2026 and a fifth more. The steps of a program in parts and
+/// those of a release say theirs where they are made (`compileInParts`, `addProgram`). One says
+/// none: the second optimization of a release where it makes the machine code as well
+/// (kit_build.zig `linkTimeParts`). It takes 18 to 33 GB, as the counted profile fits, and
+/// runs when the others are over.
 fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.Engine, startup_inputs: []const std.Build.LazyPath) void {
     const makers = startupDataMakers(b, startup_inputs);
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
@@ -1590,8 +1618,7 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
         const root = program.root_module;
         appendLinked(b, graph, root, &stack);
         if (step.max_rss > 0 or makers.contains(step)) continue;
-        // A release's compile is linked by another step, which has the engine.
-        if (!engine.isLinkedInto(root) and program.generated_llvm_bc == .none) continue;
+        if (!engine.isLinkedInto(root)) continue;
         if (graph.moduleAt(root, "src/dom/root.zig") == null) continue;
         const names = root.strip != true;
         const target = root.resolved_target.?.result;
@@ -1600,7 +1627,7 @@ fn claimMemory(b: *std.Build, graph: *ModuleGraph, engine: *const engine_build.E
             2_000
         else if (root.sanitize_thread == true)
             35_000
-        else if (program.generated_bin == .none and program.generated_llvm_bc == .none)
+        else if (program.generated_bin == .none)
             3_500 // its analysis alone
         else if ((root.optimize orelse .debug) != .debug)
             if (!names)
@@ -3602,6 +3629,11 @@ const ModuleConfig = struct {
     tables: GeneratedTables,
     /// The impls, one module each (`implModuleNames`, `addImplModules`).
     impl_names: []const []const u8,
+    /// Where a graph's `invariant` module is noted when LLVM copies the functions of
+    /// `callconv(hot)` into their callers, and not the compiler (src/base/invariant.zig).
+    /// Each program of such a graph has its analysis and LLVM in processes of their own
+    /// (`addProgram`, `compileInParts`). Null: the compiler copies them.
+    copied_by_llvm: ?*std.AutoHashMapUnmanaged(*std.Build.Module, void) = null,
 };
 
 /// Tables a build step computes once and Zig caches, which modules embed with
@@ -3666,6 +3698,13 @@ fn addGeneratedTables(b: *std.Build) GeneratedTables {
 /// otherwise (one name cannot be registered twice).
 fn graphModule(b: *std.Build, public: bool, name: []const u8, options: std.Build.Module.CreateOptions) *std.Build.Module {
     return if (public) b.addModule(name, options) else b.createModule(options);
+}
+
+/// What src/base/invariant.zig imports as "copied" (`ModuleConfig.copied_by_llvm`).
+fn copiedModule(b: *std.Build, by_llvm: bool) *std.Build.Module {
+    const options = b.addOptions();
+    options.addOption(bool, "by_llvm", by_llvm);
+    return options.createModule();
 }
 
 /// Whether `module` is rooted at a file of this build under src/: one of
@@ -4320,6 +4359,18 @@ pub fn build(b: *std.Build) void {
         }) } },
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
+    // The tool that has a program's analysis and LLVM in processes of their own
+    // (tools/llvm_parts/), and the release programs that are made so (`addProgram`).
+    const llvm_parts_module = b.createModule(.{
+        .root_source_file = b.path("tools/llvm_parts/main.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    const llvm_parts_exe = b.addExecutable(.{ .name = "llvm_parts", .root_module = llvm_parts_module });
+    // Each is read where it is made. The memory: the most that was seen of a release on any
+    // system in December 2026, and a fifth more.
+    var release_graph: ModuleGraph = .{ .gpa = b.allocator };
+    var releases: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1, .analysis_memory = 4_600_000_000, .llvm_memory = 18_200_000_000, .llvm_memory_bare = 10_600_000_000, .machine_code_memory = 6_200_000_000 };
     const release_counts, const why_uncounted = releaseCounts(b, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -4337,8 +4388,10 @@ pub fn build(b: *std.Build) void {
     // .full would not link (docs/lessons/workflow-a-release-root-over-debug-
     // c-libraries-must-link-the-full-sanitizer-runtime.md). The release
     // crane links this same graph (crane_release_exe below).
+    var copied_by_llvm: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     const production_graph = runnerGraph(b, target, production_build, .{
         .module_config = module_config,
+        .copied_by_llvm = &copied_by_llvm,
         .c_units = c_units,
         .target_platform = target_platform,
         .shared = crane_graph,
@@ -4349,6 +4402,7 @@ pub fn build(b: *std.Build) void {
     // private one with its own C libraries in its root's mode.
     const bug_finding_graph = runnerGraph(b, target, bug_finding_build, .{
         .module_config = module_config,
+        .copied_by_llvm = &copied_by_llvm,
         .c_units = c_units,
         .target_platform = target_platform,
         .shared = crane_graph,
@@ -4892,8 +4946,9 @@ pub fn build(b: *std.Build) void {
                     options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
                     options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
                     options.addOptionPath("host_runtime", hostRuntime(b, target));
-                    // A small program through the whole way of a counted profile.
-                    const counted = countedFixture(b, counted_profile_tool, target);
+                    // A small program through the whole way of a counted profile. It takes no memory to speak of.
+                    var small: program_in_parts.Programs = .{ .b = b, .graph = &release_graph, .tool = llvm_parts_exe, .parts = 1 };
+                    const counted = countedFixture(b, &small, counted_profile_tool, target);
                     inline for (@typeInfo(CountedFixture).@"struct".field_names) |name| {
                         if (counted) |made| options.addOptionPath(name, @field(made, name)) else options.addOption([]const u8, name, "");
                     }
@@ -4959,6 +5014,7 @@ pub fn build(b: *std.Build) void {
                         .root_source_file = b.path("src/base/invariant.zig"),
                         .target = target,
                         .optimize = mode,
+                        .imports = &.{.{ .name = "copied", .module = copiedModule(b, false) }},
                     }) }},
                 }),
             });
@@ -6833,6 +6889,7 @@ pub fn build(b: *std.Build) void {
         .name = if (counting_console) "crane-counting" else channel.binaryName(),
         .modes = crane_release_modes,
         .link = engineRequest(crane_release_modes),
+        .apart = &releases,
         .optimizer = counted_profile_tool,
         .counts = if (crane_release_modes.counted_profile) release_counts else .none,
         .recording = true,
@@ -7353,6 +7410,7 @@ pub fn build(b: *std.Build) void {
     const gc_bench = addProgram(b, &engine, .{
         .name = "gc_bench",
         .modes = gc_bench_modes,
+        .apart = &releases,
         .optimizer = counted_profile_tool,
         .link = .{ .handle_accounting = true, .engine_headers_checked = gc_bench_modes.engine_headers_checked, .for_tests = true },
         .program = b.createModule(.{
@@ -7580,6 +7638,7 @@ pub fn build(b: *std.Build) void {
         .check_target = check_target_step,
         .engine = &engine,
         .optimizer = counted_profile_tool,
+        .apart = &releases,
         .release_counts = release_counts,
     });
     const wpt_runner_check = wpt_runner_exe.check;
@@ -7603,6 +7662,7 @@ pub fn build(b: *std.Build) void {
         .check_target = check_target_step,
         .engine = &engine,
         .optimizer = counted_profile_tool,
+        .apart = &releases,
         .release_counts = release_counts,
     });
     // The two runs compared (tests/wpt_runner/build_compare.zig): the
@@ -8003,18 +8063,14 @@ pub fn build(b: *std.Build) void {
     build_cost_run.setCwd(b.path("."));
     build_cost_run.addPassthruArgs();
     b.step("build-cost", "Run a build and say how much memory all of its processes held at once and what it took; fails at 12 GB (-- [--build=<name>] [--limit=<bytes>] [--history=<file>] [--against=<file>] -- zig build <step> -j2)").dependOn(&build_cost_run.step);
-    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_cost_module }), "tools-build_cost", null).step);
+    const build_cost_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = build_cost_module }), "tools-build_cost", null);
+    test_step.dependOn(&build_cost_tests.step);
+    b.step("build-cost-test", "Run tools/build_cost.zig's own tests").dependOn(&build_cost_tests.step);
 
     // ========================================================================
     // A Debug program through LLVM in parts
     // ========================================================================
     const llvm_parts = b.option(u32, "llvm-parts", "In how many parts LLVM gets a Debug program with the browser in it, each in a process of its own (default 64; 0: the compiler gives it the whole program, as it does everywhere else). Only where LLVM makes the code of a Debug build: everywhere but in an x86-64 ELF program with debug information and without -Dsanitize-thread") orelse 64;
-    const llvm_parts_module = b.createModule(.{
-        .root_source_file = b.path("tools/llvm_parts/main.zig"),
-        .target = b.graph.host,
-        .optimize = .ReleaseSafe,
-    });
-    const llvm_parts_exe = b.addExecutable(.{ .name = "llvm_parts", .root_module = llvm_parts_module });
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = llvm_parts_module }), "tools-llvm_parts", null).step);
 
     // ========================================================================
@@ -9704,21 +9760,18 @@ pub fn build(b: *std.Build) void {
     stays.addDirectoryArg2(.{ .relative = .{ .base = .global_cache } }, .{ .make_absolute = true });
     stays.expectExitCode(0);
     llvm_parts_check.dependOn(&stays.step);
-    for ([_]struct { said: []const u8, strip: bool, sanitize_thread: ?bool = null }{
+    for ([_]struct { said: []const u8, strip: bool, mode: std.builtin.OptimizeMode = .debug, sanitize_thread: ?bool = null }{
         .{ .said = "", .strip = true },
+        .{ .said = " as a release", .strip = true, .mode = .safe },
         .{ .said = " with debug information", .strip = false },
         .{ .said = " with the thread checker", .strip = false, .sanitize_thread = true },
     }) |kind| {
         const made = b.addOptions();
         made.addOption([]const u8, "word", "made");
-        // Another program for another tool, though nothing in it reads this: the compiler writes no
-        // file for LLVM of a program that is in its cache, and the tool has it analysed again then,
-        // with other paths in its debug information (main.zig `withOwnCache`).
-        made.addOptionPath("tool", llvm_parts_exe.getEmittedBin());
         const root: std.Build.Module.CreateOptions = .{
             .root_source_file = b.path("tools/llvm_parts/fixture.zig"),
             .target = target,
-            .optimize = .debug,
+            .optimize = kind.mode,
             .strip = kind.strip,
             .sanitize_thread = kind.sanitize_thread,
             .link_libc = true,
@@ -10466,6 +10519,7 @@ pub fn build(b: *std.Build) void {
     };
     if (programs_are_patched) patchPrograms(b, &module_graph, &engine, launch, tests_startup, engine_startup_inputs.items, platform_build.besidePatched(b, target), llvm_parts_exe);
     makeWithLlvm(b);
+    compileReleasesApart(b, &module_graph, &engine, &copied_by_llvm, &releases);
     if (llvm_parts > 0) {
         compileInParts(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_exe, llvm_parts, programs_stay, llvm_parts_check);
         checkNoneIsWhole(b, &module_graph, &engine, engine_startup_inputs.items, llvm_parts_check);
@@ -10799,7 +10853,8 @@ const WptRunnerContext = struct {
     engine: *const engine_build.Engine,
     /// What the optimizer of the release programs is told (`releaseCounts`).
     release_counts: kit_build.Counts,
-    /// `ProgramRequest.optimizer`.
+    /// `ProgramRequest.apart` and `optimizer`.
+    apart: *program_in_parts.Programs,
     optimizer: *std.Build.Step.Compile,
 };
 
@@ -10915,6 +10970,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .name = which.binaryName(),
         .modes = config.modes,
         .link = link,
+        .apart = ctx.apart,
         .optimizer = ctx.optimizer,
         .counts = if (config.modes.counted_profile) ctx.release_counts else .none,
         .program = main_module,
@@ -10984,6 +11040,8 @@ const ProgramRequest = struct {
     modes: runner_build_mode.RunnerModes,
     /// What it asks of the engine.
     link: engine_build.LinkRequest,
+    /// The programs whose analysis and LLVM's first optimization are processes of their own.
+    apart: *program_in_parts.Programs,
     /// tools/release/counted_profile.zig (kit_build.zig `LinkedCode.tool`).
     optimizer: *std.Build.Step.Compile,
     /// What its optimizer is told of how often its blocks run.
@@ -10995,14 +11053,18 @@ const ProgramRequest = struct {
 
 /// A program that links the engine: the release crane, a WPT runner,
 /// gc_bench. Where its modes ask for it and the toolchain can do it for the
-/// target, it is optimized as a whole at its link (GitHub #746), in three
-/// steps in place of one:
+/// target, it is optimized as a whole at its link (GitHub #746), in steps
+/// that each let go of what the next one does not need:
 ///
-/// 1. The compile, down to LLVM's code and no further.
-/// 2. The optimizer (kit_build.zig `optimizeAtLink`): that code and the engine
-///    adapter's C++, as code too, optimized as one program and turned into
-///    machine code by as many threads as it has parts (GitHub #805).
-/// 3. The link: those objects and every library the program links
+/// 1. The analysis, down to the code that LLVM gets and no further.
+/// 2. LLVM's first optimization of it, which copies the functions of
+///    `callconv(hot)` into their callers (tools/llvm_parts/program_in_parts.zig
+///    `code`).
+/// 3. The second one (kit_build.zig `optimizeAtLink`): that code and the engine
+///    adapter's C++, as code too, optimized as one program.
+/// 4. The machine code, in parts that are made beside each other
+///    (`machineCode`, GitHub #805, #2039).
+/// 5. The link: those objects and every library the program links
 ///    (`addLinkOf`). The step compiles no Zig and has no root file.
 ///
 /// As one step the compiler starts the linker as its child and waits for it
@@ -11023,13 +11085,14 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
         return .{ .exe = exe, .program = program, .lto = null };
     };
 
+    // Not a step of the build: what the program is made from, as a compile step says it.
     const compiled = b.addExecutable(.{ .name = request.name, .root_module = program });
-    kit_build.compileForLink(compiled);
+    const code = request.apart.code(compiled);
 
-    const exe, const optimized = linkWhole(b, engine, request, compiled, request.name, request.counts);
+    const exe, const optimized = linkWhole(b, engine, request, compiled, code, request.name, request.counts);
     var made: Program = .{ .exe = exe, .program = program, .lto = lto, .counted = optimized.report };
     if (request.recording) {
-        const recording, const of_it = linkWhole(b, engine, request, compiled, b.fmt("{s}-recording", .{request.name}), .record);
+        const recording, const of_it = linkWhole(b, engine, request, compiled, code, b.fmt("{s}-recording", .{request.name}), .record);
         recording.root_module.addObject(countedRuntime(b, program.resolved_target.?));
         kit_build.keepRecords(recording);
         made.recording = .{ .exe = recording, .functions = of_it.functions.? };
@@ -11056,13 +11119,17 @@ const CountedFixture = struct {
     counted_report: std.Build.LazyPath,
     counted_edited_report: std.Build.LazyPath,
     counted_program: std.Build.LazyPath,
+    /// That program without its debug information, and what it is when the linker makes its
+    /// machine code.
+    counted_apart: std.Build.LazyPath,
+    counted_by_linker: std.Build.LazyPath,
 };
 
 /// A small program through the whole way of a counted profile, each step as the
 /// release crane's (`addProgram`): recorded in a run of itself, optimized with
 /// what that counted, and once more after an edit. Null where no program is
 /// optimized as one at its link, and where the target's programs run elsewhere.
-fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Build.ResolvedTarget) ?CountedFixture {
+fn countedFixture(b: *std.Build, apart: *program_in_parts.Programs, tool: *std.Build.Step.Compile, target: std.Build.ResolvedTarget) ?CountedFixture {
     if (kit_build.linkTimeOptimization(target.result) == null) return null;
     if (!std.mem.eql(u8, kit_build.countedName(b, target.result), kit_build.countedName(b, b.graph.host.result))) return null;
 
@@ -11078,17 +11145,16 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
                 .link_libc = true,
                 .imports = &.{.{ .name = "options", .module = options.createModule() }},
             }) });
-            kit_build.compileForLink(compiled);
             return compiled;
         }
-        fn program(owner: *std.Build, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, name: []const u8, counts: kit_build.Counts) Made {
+        fn program(owner: *std.Build, in_parts: *program_in_parts.Programs, optimizer: *std.Build.Step.Compile, compiled: *std.Build.Step.Compile, code: std.Build.LazyPath, name: []const u8, counts: kit_build.Counts, machine_code: MachineCode, strip: bool) Made {
             const module = compiled.root_module;
             // C code that calls a function of the program by its name.
             const library = owner.addLibrary(.{ .name = "counted_library", .linkage = .static, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
             library.root_module.addCSourceFile(.{ .file = owner.path("tests/release/counted_library.c") });
             if (kit_build.inPieces(module.resolved_target.?.result, module.optimize.?)) kit_build.takeApart(library);
-            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent });
-            const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
+            const optimized = optimizeWhole(owner, in_parts, .{ .name = name, .target = module.resolved_target.?.result, .tool = optimizer, .code = &.{code}, .archives = &.{library.getEmittedBin()}, .counts = counts, .least_counted_percent = counted_bar.least_percent }, machine_code);
+            const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .strip = strip, .link_libc = true }) });
             exe.root_module.linkLibrary(library);
             linkArranged(exe, optimized);
             for (optimized.objects) |object| exe.root_module.addObjectFile(object);
@@ -11098,7 +11164,8 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
     };
 
     const compiled = make.compile(b, target, false);
-    const recording = make.program(b, tool, compiled, "counted_recording", .record);
+    const code = apart.code(compiled);
+    const recording = make.program(b, apart, tool, compiled, code, "counted_recording", .record, .in_parts, false);
     recording.exe.root_module.addObject(countedRuntime(b, target));
     kit_build.keepRecords(recording.exe);
     const run = b.addRunArtifact(recording.exe);
@@ -11130,19 +11197,22 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
     merge.addDirectoryArg(counters);
     // What it says of its work.
     _ = merge.captureStdErr(.{});
-    const counted = make.program(b, tool, compiled, "counted", .{ .profile = profile });
-    const edited = make.program(b, tool, make.compile(b, target, true), "counted_edited", .{ .profile = profile });
+    const counted = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .in_parts, false);
+    const after_edit = make.compile(b, target, true);
+    const edited = make.program(b, apart, tool, after_edit, apart.code(after_edit), "counted_edited", .{ .profile = profile }, .in_parts, false);
     return .{
         .counted_profile = profile,
         .counted_report = counted.optimized.report.?,
         .counted_edited_report = edited.optimized.report.?,
         .counted_program = counted.exe.getEmittedBin(),
+        .counted_apart = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .in_parts, true).exe.getEmittedBin(),
+        .counted_by_linker = make.program(b, apart, tool, compiled, code, "counted", .{ .profile = profile }, .by_linker, true).exe.getEmittedBin(),
     };
 }
 
-/// The second and the third step of `addProgram` for `compiled`, the LLVM code
-/// of a program: a program called `name`, whose optimizer is told `counts`.
-fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: ProgramRequest, compiled: *std.Build.Step.Compile, name: []const u8, counts: kit_build.Counts) struct { *std.Build.Step.Compile, kit_build.Optimized } {
+/// The second and the third step of `addProgram` for `compiled` and its LLVM
+/// `code`: a program called `name`, whose optimizer is told `counts`.
+fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: ProgramRequest, compiled: *std.Build.Step.Compile, own_code: std.Build.LazyPath, name: []const u8, counts: kit_build.Counts) struct { *std.Build.Step.Compile, kit_build.Optimized } {
     const program = request.program;
     var link = request.link;
     const exe = b.addExecutable(.{
@@ -11166,8 +11236,8 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .other_step => |made| if (!made.isDynamicLibrary()) archives.append(b.allocator, made.getEmittedBin()) catch @panic("OOM"),
         .system_lib, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => {},
     };
-    code.append(b.allocator, compiled.getEmittedLlvmBc()) catch @panic("OOM");
-    const optimized = kit_build.optimizeAtLink(b, .{
+    code.append(b.allocator, own_code) catch @panic("OOM");
+    const optimized = optimizeWhole(b, request.apart, .{
         .name = name,
         .target = program.resolved_target.?.result,
         .tool = request.optimizer,
@@ -11175,13 +11245,36 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
         .archives = archives.items,
         .counts = counts,
         .least_counted_percent = counted_bar.least_percent,
-    });
+        // 15,170 MB with debug information and 8,860 without, the most that was seen in December
+        // 2026, and a fifth more.
+        .memory = if (program.strip == true) 10_600_000_000 else 18_200_000_000,
+    }, .in_parts);
     linkArranged(exe, optimized);
     for (optimized.objects) |object| exe.root_module.addObjectFile(object);
     systemRuntime(b, exe);
     platform_build.layOut(exe);
     return .{ exe, optimized };
 }
+
+/// The machine code of a program that is optimized as a whole, in steps none of which holds
+/// what another one needs (GitHub #2039): LLVM's second optimization, down to its own code; an
+/// object of each part of that, each made by a process of its own, as many beside each other
+/// as the build's memory holds; and what the last link has to know of the objects.
+fn optimizeWhole(b: *std.Build, apart: *program_in_parts.Programs, linked: kit_build.LinkedCode, machine_code: MachineCode) kit_build.Optimized {
+    const parts = kit_build.linkTimeParts(linked.target);
+    const whole = kit_build.optimizeAtLink(b, linked, if (machine_code == .by_linker or parts == 1) .objects else .code);
+    const objects = switch (whole.leaves) {
+        .code => |code| apart.machineCode(linked.name, linked.target, code, parts, kit_build.machineCodeFlags(b, linked)),
+        .objects => |made| made,
+    };
+    return kit_build.finish(b, linked, whole, objects);
+}
+
+/// Who makes the machine code of a program that is optimized as a whole. The linker can, in the
+/// process that optimizes it. It does where a program is made in one part, as a Mac's is: a
+/// process of its own for that part would hold as much (23.1 GB where the two in one hold 24.4,
+/// GitHub #2039). And a test holds the parts to what it makes.
+const MachineCode = enum { in_parts, by_linker };
 
 /// Has `exe` link the archives that `optimized` has marked in the places of its
 /// own, and put what is marked in front (kit_build.zig `Optimized.archives`).
@@ -11235,6 +11328,8 @@ fn addLinkOf(b: *std.Build, compiled: *std.Build.Step.Compile, into: *std.Build.
 /// configuration and the graphs it already has.
 const RunnerGraphContext = struct {
     module_config: ModuleConfig,
+    /// `ModuleConfig.copied_by_llvm`, for a graph whose programs are optimized as a whole.
+    copied_by_llvm: *std.AutoHashMapUnmanaged(*std.Build.Module, void),
     /// kit_build.zig `LibrariesRequest.units`.
     c_units: *std.Build.Step.Run,
     target_platform: Platform,
@@ -11274,6 +11369,7 @@ fn runnerGraph(b: *std.Build, target: std.Build.ResolvedTarget, runner: runner_b
     var config = ctx.module_config;
     config.optimize = runner.modes.crane_modules;
     if (runner.modes.crane_modules != runner.modes.root) config.module_mode = runner.modes.crane_modules;
+    config.copied_by_llvm = if (runner.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)) != null) ctx.copied_by_llvm else null;
     config.libraries = kit_build.libraries(b, target, runner.modes.c_libraries, runner.modes.sanitize_c, platform_build.prepareC(target), .{
         .options = config.kit_options,
         .cxx = kitCxxLibrary(b, config.engine),
@@ -11360,7 +11456,9 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     const invariant_mod = graphModule(b, public, "invariant", .{
         .root_source_file = b.path("src/base/invariant.zig"),
         .target = target,
+        .imports = &.{.{ .name = "copied", .module = copiedModule(b, config.copied_by_llvm != null) }},
     });
+    if (config.copied_by_llvm) |modules| modules.put(b.allocator, invariant_mod, {}) catch @panic("OOM");
 
     // Crane's sorts (src/base/sorting.zig, GitHub #302): the standard
     // library's answers, with no buffer filled for a short list. Every module

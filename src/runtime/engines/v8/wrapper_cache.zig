@@ -980,6 +980,8 @@ pub fn holdForPendingActivity(instance: *runtime.Instance) error{OutOfMemory}!vo
     // A node's keep is its agent's (node_wrappers: the keep table), as its
     // wrapper is.
     if (instance.vtable.counted != null) return node_wrappers.keepChecked(instance);
+    // A realm that waits for its context has nowhere to count a keep until then.
+    if (instance.ctx.engine_waits != null) _ = instance.ctx.engineContext();
     const cache = cacheOf(instance) orelse return;
     const protocol_worlds = @import("protocol_worlds.zig");
     if (endedWithRealm(cache)) {
@@ -1485,6 +1487,7 @@ fn traceUnwrapped(data: ?*anyopaque, raw_registry: ?*anyopaque, visitor: ?*anyop
 /// it (`register`): nothing would trace `owner`'s holds, and the next full
 /// collection would empty them (lane rc10; it was swallowed).
 pub fn noteUnwrappedTracedOwner(owner: *runtime.Instance) error{OutOfMemory}!void {
+    if (owner.ctx.engine_waits != null) _ = owner.ctx.engineContext();
     const cache = cacheOf(owner) orelse return;
     if (cache.get(owner) != null) return;
     const protocol_worlds = @import("protocol_worlds.zig");
@@ -2291,11 +2294,13 @@ pub const TeardownHolds = struct {
 
 /// The holds of `realm`'s agent, through the realm's wrapper cache, which
 /// keeps the answer: null for a realm with no engine behind it, or of an
-/// isolate createAgent did not make.
+/// isolate createAgent did not make. A realm that waits for its context has no
+/// cache, and may have one when the hold that begins now ends.
 fn holdsOfRealm(realm: runtime.Context) ?*TeardownHolds {
+    const agent = realm.agent orelse return null;
+    if (realm.waitsForEngine()) return @import("protocol_agents.zig").teardownHoldsOf(@ptrCast(@alignCast(agent)));
     const storage = realm.getV8WrapperCacheStorage() orelse return null;
     const cache: *WrapperCache = @ptrCast(@alignCast(storage));
-    const agent = realm.agent orelse return null;
     return cache.teardownHoldsOf(@ptrCast(@alignCast(agent)));
 }
 

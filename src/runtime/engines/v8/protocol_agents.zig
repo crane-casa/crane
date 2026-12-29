@@ -2470,7 +2470,7 @@ fn runRealmMicrotask(owner: ?*AgentRecord, realm: Context, host: *const engine.P
     // document's), and the realm's handle of its context goes with it.
     // protocol_scripts.prepareToRunJob holds its own for the same reason.
     var run: RealmRun = .{ .owner = owner, .host = host, .data = data };
-    if (realm.engine_ctx) |engine_ctx| if (@import("realm_entry.zig").agentOf(realm)) |isolate| {
+    if (realm.engineContext()) |engine_ctx| if (@import("realm_entry.zig").agentOf(realm)) |isolate| {
         if (ffi.v8_Context_Run(isolate, @ptrCast(@alignCast(engine_ctx)), RealmRun.steps, &run)) return;
     };
     if (host.dropped) |dropped| dropped(data);
@@ -2558,6 +2558,8 @@ fn dropRealmRecord(queued: *QueuedMicrotask) void {
 /// realm's end began. On an error nothing runs and `data` stays the caller's.
 pub fn enqueueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactionSteps, data: ?*anyopaque) Error!void {
     const agent = realm.agent orelse return error.NotSupported;
+    // A job of a realm that waits for its context runs in it.
+    if (realm.waitsForEngine() and realm.engineContext() == null) return error.OperationFailed;
     const list = realm_finalizers.listOf(realm) orelse return error.NotSupported;
     if (list.ended) return error.OperationFailed;
     const entered = EnteredIsolate.of(agent);

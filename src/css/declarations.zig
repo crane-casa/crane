@@ -70,9 +70,11 @@ pub const Says = packed struct(u8) {
     remembers: bool = false,
     /// It is of a scroll-margin-* or a scroll-padding-*.
     scroll_sides: bool = false,
-    _: u4 = 0,
+    /// It makes a scroll container snap (`Entry.snaps`).
+    snaps: bool = false,
+    _: u3 = 0,
 
-    pub const all: Says = .{ .loads = true, .animates = true, .remembers = true, .scroll_sides = true };
+    pub const all: Says = .{ .loads = true, .animates = true, .remembers = true, .scroll_sides = true, .snaps = true };
 
     pub fn isNone(self: Says) callconv(hot) bool {
         return @as(u8, @bitCast(self)) == 0;
@@ -153,6 +155,18 @@ pub const Entry = union(enum) {
             .custom => false,
         };
     }
+
+    /// A declaration of scroll-snap-type that says more than `none`, or may: from then on a layout may scroll what it lays out (CSS Scroll Snap 1 4.1.3).
+    pub fn snaps(self: *const Entry) bool {
+        return switch (self.*) {
+            .typed => |d| d.longhand == .scroll_snap_type and switch (d.value) {
+                .value => |value| !value.isKeyword(.none),
+                .css_wide => false,
+            },
+            .unparsed => |u| namesSnapping(u.name),
+            .custom => false,
+        };
+    }
 };
 
 fn namesAnimation(name: []const u8) bool {
@@ -165,7 +179,7 @@ const longhands_say: [Longhand.count]Says = blk: {
     var out: [Longhand.count]Says = undefined;
     for (&out, 0..) |*says, i| {
         const name = @as(Longhand, @fromBackingInt(@intCast(i))).name();
-        says.* = .{ .animates = namesAnimation(name), .remembers = namesRemembered(name), .scroll_sides = std.mem.startsWith(u8, name, "scroll-margin-") or std.mem.startsWith(u8, name, "scroll-padding-") };
+        says.* = .{ .animates = namesAnimation(name), .remembers = namesRemembered(name), .scroll_sides = std.mem.startsWith(u8, name, "scroll-margin-") or std.mem.startsWith(u8, name, "scroll-padding-"), .snaps = namesSnapping(name) };
     }
     break :blk out;
 };
@@ -182,6 +196,10 @@ fn namesRemembered(name: []const u8) bool {
     return std.ascii.startsWithIgnoreCase(name, "contain-intrinsic-") or std.ascii.eqlIgnoreCase(name, "content-visibility");
 }
 
+fn namesSnapping(name: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(name, "scroll-snap-type");
+}
+
 /// `namesRemembered` of each longhand.
 const remembering_longhands: [Longhand.count]bool = blk: {
     @setEvalBranchQuota(100_000);
@@ -190,10 +208,11 @@ const remembering_longhands: [Longhand.count]bool = blk: {
     break :blk out;
 };
 
-/// The longhands of which only an update of the rendering finds what a declaration does (`DeclarationBlock.Kind.animated`).
+/// The longhands of which only an update of the rendering, or a layout, finds what a declaration does (`DeclarationBlock.Kind.animated`).
 const updated_longhands: [Longhand.count]bool = blk: {
     var out = animation_longhands;
     for (&out, remembering_longhands) |*updated, remembers| updated.* = updated.* or remembers;
+    out[@backingInt(Longhand.scroll_snap_type)] = true;
     break :blk out;
 };
 
@@ -244,15 +263,15 @@ pub const DeclarationBlock = struct {
         in_place: bool = false,
         /// Some entry since the block was empty last animates (`Entry.animates`),
         /// or is of a contain-intrinsic-* and may have a size remembered
-        /// (`Entry.remembers`): asked at every write of an element's own block, few
-        /// of which ever had one.
+        /// (`Entry.remembers`), or of scroll-snap-type (`Entry.snaps`): asked at every
+        /// write of an element's own block, few of which ever had one.
         animated: bool = false,
         /// Some entry since then is of a logical property (`margin-inline-start`): what
         /// a change of a declaration asks of all that stand behind it, a border's
         /// seventeen of each other, begins with this (`mappingConflictAfter`).
         logical: bool = false,
         /// A style rule's that nobody asked for yet: its declarations are in the text of its sheet still, and there are none here (dom.style.rules
-        /// `Rule.block` reads them; GitHub #1080). Of such a one `animated` is the `remembers` of `block_text.laterEnd`.
+        /// `Rule.block` reads them; GitHub #1080). Of such a one `animated` is the `updates` of `block_text.laterEnd`.
         unread: bool = false,
         _: u1 = 0,
     };
@@ -348,7 +367,7 @@ pub const DeclarationBlock = struct {
                 if (updated_longhands[l]) self.kind.animated = true;
                 if (logical_longhands[l]) self.kind.logical = true;
             },
-            else => if (entry.animates() or entry.remembers()) {
+            else => if (entry.animates() or entry.remembers() or entry.snaps()) {
                 self.kind.animated = true;
             },
         }
